@@ -59,6 +59,39 @@ impl Villager {
         self.left_leg.rotation_y = 0.0;
     }
 
+    /// `VillagerModel.render` with an alpha 2 activity pose (`vox_show::pose`) on top of the walking pose: the whole body sits lower, the head hangs,
+    /// the arms and legs take the pose's pitch. The parts' own heights are put back afterwards (`setup` does not reset them).
+    pub fn render_posed(&mut self, a: &Anim, scale: f32, p: &crate::vox_show::VoxPose) {
+        let _region = mx::region();
+        self.setup(a);
+        let (hy, by, ay, ly) = (self.head.y, self.body.y, self.arms.y, self.right_leg.y);
+        self.head.y += p.drop;
+        self.body.y += p.drop;
+        self.arms.y += p.drop;
+        self.right_leg.y += p.drop;
+        self.left_leg.y += p.drop;
+        self.head.rotation_x += p.head_x;
+        if let Some(x) = p.arms_x {
+            self.arms.rotation_x = x;
+        }
+        if let Some(x) = p.legs_x {
+            self.right_leg.rotation_x = x;
+            self.left_leg.rotation_x = x;
+            self.right_leg.rotation_y = 0.2;
+            self.left_leg.rotation_y = -0.2;
+        }
+        self.head.render(scale);
+        self.body.render(scale);
+        self.right_leg.render(scale);
+        self.left_leg.render(scale);
+        self.arms.render(scale);
+        self.head.y = hy;
+        self.body.y = by;
+        self.arms.y = ay;
+        self.right_leg.y = ly;
+        self.left_leg.y = ly;
+    }
+
     /// `VillagerModel.render`.
     pub fn render(&mut self, a: &Anim, scale: f32) {
         // (N1b: the matrix calls here and in the parts are one native region)

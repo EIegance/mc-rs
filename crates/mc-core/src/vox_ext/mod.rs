@@ -3,18 +3,24 @@
 //! a world. With the extension off `World.vox` is `None` and nothing in here is reached.
 
 pub mod books;
+pub mod cleric;
 pub mod config;
+pub mod events;
+pub mod forge;
 pub mod happiness;
+pub mod home_score;
+pub mod hostile;
+pub mod ledger;
 pub mod levels;
 pub mod needs;
 pub mod prof;
+pub mod ranks;
 pub mod trades;
-pub mod ledger;
 pub mod types;
 pub mod view;
 
 pub use config::{VoxConfig, VoxParts};
-pub use types::{Mourning, Kingdom, KingdomId, Need, NeedReport, NeedState, Prof, VoxOffer, VoxVillage, VoxVillager};
+pub use types::{act, rank, tier, Kingdom, KingdomId, Mourning, Need, NeedReport, NeedState, Patrol, Prof, VoxGuardState, VoxOffer, VoxVillage, VoxVillager};
 
 use std::sync::Arc;
 
@@ -55,6 +61,29 @@ pub struct VoxWorld {
     pub kills: std::collections::HashMap<u64, i32>,
     /// The chest found near a bell (by bell position): (day looked, chest).
     pub chests: std::collections::HashMap<[i32; 3], (i64, Option<[i32; 3]>)>,
+    /// Alpha 2 runtime state of the packages (never saved).
+    pub rt: VoxRuntime,
+}
+
+/// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
+pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
+
+/// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
+#[derive(Clone, Debug, Default)]
+pub struct VoxRuntime {
+    /// E1: the chunks (cx, cz) inside the inner band of a covered sector tonight; `World::vox_patrols_spawn_refused` reads it. Filled at dusk, cleared at dawn.
+    pub covered_chunks: std::collections::HashSet<(i32, i32)>,
+    /// E2: the world time each cleric (entity id) may splash again.
+    pub cleric_cd: std::collections::HashMap<u64, i64>,
+    /// E4: the alarm of a village (village id -> (ends at, may ring again from)); the running show (village id -> (kind, ends at); kind 0 none, 1 funeral,
+    /// 2 promotion, 3 feast, 4 festival, 5 alarm); the tolls and fireworks already done of the show (village id -> count).
+    pub alarm: std::collections::HashMap<i32, (i64, i64)>,
+    pub show: std::collections::HashMap<i32, (u8, i64)>,
+    pub show_step: std::collections::HashMap<i32, i32>,
+    /// E5: villages whose bandits already surrendered while unloaded ones wait for their chunk (village id -> pending count).
+    pub surrender_pending: std::collections::HashMap<i32, i32>,
+    /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
+    pub titles: Vec<VoxTitle>,
 }
 
 impl VoxWorld {
@@ -72,6 +101,7 @@ impl VoxWorld {
             last_pass_day: -1,
             kills: Default::default(),
             chests: Default::default(),
+            rt: VoxRuntime::default(),
         }
     }
 }
@@ -85,11 +115,11 @@ mod tests {
         for p in Prof::ALL {
             assert_eq!(Prof::from_id(p.id()), Some(p));
         }
-        // ids 0..=15 are the plan's table in order; 16 is kept for the alpha-2 bandit; the Consul is 17
-        for i in 0..16u8 {
+        // ids 0..=15 are the plan's table in order; 16 is the alpha-2 bandit; the Consul is 17
+        for i in 0..18u8 {
             assert_eq!(Prof::ALL[i as usize].id(), i);
         }
-        assert_eq!((Prof::from_id(16), Prof::from_id(17), Prof::from_id(18)), (None, Some(Prof::Consul), None));
+        assert_eq!((Prof::from_id(16), Prof::from_id(17), Prof::from_id(18)), (Some(Prof::Bandit), Some(Prof::Consul), None));
         assert_eq!(Prof::Consul.workstation(), Some(218));
         assert_eq!(Prof::Librarian.workstation(), Some(116));
         assert_eq!((Prof::Butcher.workstation(), Prof::Mason.workstation()), (Some(209), Some(200)));
@@ -109,7 +139,7 @@ mod tests {
     #[test]
     fn a_fresh_villager_is_an_unemployed_novice() {
         let v = VoxVillager::fresh(1);
-        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, 1));
+        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, 2));
         assert!(v.offers.is_empty() && v.job.is_none());
     }
 }

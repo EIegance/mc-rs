@@ -8,6 +8,11 @@ use super::*;
 use crate::vox_ext::types::flag;
 use std::sync::Arc;
 
+/// A need that does not apply for now (a villager without a bed has no home space, decor or freedom to judge): shown as not applicable, never met.
+fn na(report: &mut Vec<NeedReport>, need: Need) {
+    report.push(NeedReport { need, state: NeedState::NotApplicable, hint: hint::NONE, have: 0, want: 0 });
+}
+
 fn rep(report: &mut Vec<NeedReport>, met: &mut u32, need: Need, ok: bool, hint: u8, have: i32, want: i32) {
     if ok {
         *met |= rules::bit(need);
@@ -20,15 +25,29 @@ impl World {
     pub(in crate::world) fn vox_villager_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         if ax.vil.vox.is_none() {
-            ax.vil.vox = Some(crate::world::vox::share(VoxVillager::fresh(ax.vil.profession)));
+            // (review 10: a villager that never traded - spawn egg, /summon, never opened - has no family limit; only one with 1.6.4 offers keeps its family)
+            let family = if ax.vil.offers.is_some() { ax.vil.profession } else { -1 };
+            ax.vil.vox = Some(crate::world::vox::share(VoxVillager::fresh(family)));
         }
         if ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Guard) {
             if let Some(n) = self.vox.as_mut().and_then(|w| w.kills.remove(&e.id)) {
-                let v = vox_mut(ax);
-                if let Some(g) = v.guard.as_mut() {
-                    g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                if cfg.parts.patrols_on() {
+                    // alpha 2 (E1): merit, form, the night's morale cap, the group kill
+                    self.vox_guard_kills_credit(&cfg, e, ax, n);
+                } else {
+                    let v = vox_mut(ax);
+                    if let Some(g) = v.guard.as_mut() {
+                        g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                    }
                 }
             }
+        }
+        if cfg.parts.cleric_magic && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
+            self.vox_cleric_tick(&cfg, e, l, ax);
+        }
+        if cfg.parts.village_life && self.time % 10 == 0 {
+            // E4: the held item of the work show
+            super::show::tick_held(l, ax);
         }
         let time = self.time;
         if ax.age >= 0 && (time + e.id as i64) % cfg.jobs_claim_interval.max(1) as i64 == 0 {
@@ -170,8 +189,8 @@ impl World {
         rep(&mut report, &mut met, Need::HomeBed, slept && v.bed.is_some(), hint::NO_BED, 0, 0);
         match room {
             None => {
-                rep(&mut report, &mut met, Need::HomeSpace, false, hint::NO_BED, 0, 0);
-                rep(&mut report, &mut met, Need::HomeDecor, false, hint::NO_BED, 0, 0);
+                na(&mut report, Need::HomeSpace);
+                na(&mut report, Need::HomeDecor);
             }
             Some(r) => {
                 let space = r.space();
@@ -198,7 +217,7 @@ impl World {
         rep(&mut report, &mut met, Need::Social, social_ok, if flags & flag::MET == 0 { hint::NOT_AT_BELL } else { hint::FEW_BEDS }, near_beds, cfg.needs_social_beds);
         // freedom: the bed, the job site and the bell in one walkable area
         let freedom = match v.bed {
-            None => (false, hint::NO_BED),
+            None => None,
             Some(b) => {
                 let mut targets = Vec::new();
                 if let Some(j) = v.job {
@@ -209,10 +228,13 @@ impl World {
                 }
                 let w = self.vox_walk(b, &targets, (vill_center, vill_radius + cfg.graph_margin), 3072);
                 let all = targets.iter().enumerate().all(|(i, _)| w.reached[i]);
-                (w.unknown || w.capped || (all && w.cells as i32 >= cfg.needs_freedom_min_cells), hint::NO_WAY_OUT)
+                Some((w.unknown || w.capped || (all && w.cells as i32 >= cfg.needs_freedom_min_cells), hint::NO_WAY_OUT))
             }
         };
-        rep(&mut report, &mut met, Need::Freedom, freedom.0, freedom.1, 0, 0);
+        match freedom {
+            Some((ok, h)) => rep(&mut report, &mut met, Need::Freedom, ok, h, 0, 0),
+            None => na(&mut report, Need::Freedom),
+        }
         // the role
         let mut role_pos = None;
         if !nitwit {
@@ -226,13 +248,13 @@ impl World {
                     let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
                     let walk = self.vox_walk(j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072);
                     let exit = walk.unknown || walk.capped || walk.far > vill_radius + 2;
-                    let chest = self.vox_tally(cfg, j).s.chest >= 1;
-                    let worked = v.flags & flag::WORKED != 0;
+                    let billeted = v.guard.as_ref().is_some_and(|g| g.billet.is_some());
+                    let worked = flags & flag::WORKED != 0;
                     rep(&mut report, &mut met, Need::GuardMorale, morale >= cfg.role_guard_morale, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale);
                     rep(&mut report, &mut met, Need::GuardOutside, exit, hint::NO_WAY_OUT, 0, 0);
                     let basic = morale >= cfg.role_guard_morale && exit;
                     rep(&mut report, &mut met, Need::RoleBasic, basic && worked, if basic { hint::COULD_NOT_REACH_WORKSTATION } else { hint::GUARD_MORALE_LOW }, morale, cfg.role_guard_morale);
-                    rep(&mut report, &mut met, Need::RoleAdvanced, basic && morale >= cfg.role_guard_morale_adv && chest, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale_adv);
+                    rep(&mut report, &mut met, Need::RoleAdvanced, basic && morale >= cfg.role_guard_morale_adv && billeted, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale_adv);
                 }
                 (p, Some(j)) => {
                     role_pos = Some((p, j));
@@ -242,7 +264,7 @@ impl World {
                         r.basic = self.vox_ledger_valid(cfg, j);
                         r.adv = r.basic;
                     }
-                    let worked = v.flags & flag::WORKED != 0;
+                    let worked = flags & flag::WORKED != 0;
                     rep(
                         &mut report,
                         &mut met,
@@ -286,48 +308,35 @@ impl World {
         // the bi-daily cycle (plan 1.7): a villager that reached its job in the closing cycle gets new offers (WP-A rolls them from `cycle`)
         if cfg.parts.economy {
             let c = crate::vox_ext::trades::cycle_of(self.time / 24000, cfg); // the clock of `vox_reroll_offers` (world time, never moved by sleeping or `/time set`)
-            if v.cycle != c && (v.flags & flag::WORKED != 0 || v.cycle < 0) {
+            if v.cycle != c && (flags & flag::WORKED != 0 || v.cycle < 0) {
                 v.offers.clear();
                 v.cycle = c;
-                v.flags &= !flag::WORKED;
                 // WP-A's roll call: new offers for the cycle, seeded by world seed, UUID and cycle; stock by happiness and mourning
                 if crate::vox_ext::prof::trades(v.prof) {
                     self.vox_reroll_offers(me, e.uuid, ax.vil.village, &mut v);
                 }
             }
         }
-        // moving house (round 17)
+        // moving house, the pens, clothing (round 17; alpha 2: E3 and E4 fill the slots), then the guard's morale, ranks and gear (E1, E2)
+        let dv = super::DawnV { cfg, id: me, at: (ex, ey, ez), village: vidx, day, report: &report, role: role_pos, free_night: skipped || self.difficulty == 0 };
         if !nitwit {
-            let home_bad = report.iter().any(|r| matches!(r.need, Need::HomeSpace | Need::HomeDecor) && r.state != NeedState::Met);
-            if home_bad {
-                self.vox_better_bed(cfg, &mut v, (ex, ey, ez), me);
-            }
-            if let Some((p, j)) = role_pos {
-                if report.iter().any(|r| r.need == Need::RoleBasic && r.state != NeedState::Met && r.hint == hint::WORK_AREA_TOO_SMALL) {
-                    self.vox_better_job(cfg, &mut v, p, j, (ex, ey, ez), me);
-                }
-                self.vox_pen_tick(cfg, l, p, j, &report);
-            }
+            self.vox_moving_dawn(&dv, &mut v);
+            self.vox_pens_dawn(&dv, l, &v);
         }
-        // guards (WP-C2): morale falls at each dawn unless the night was slept through or nothing spawns; stats and gear follow level and village
+        if cfg.parts.village_life {
+            self.vox_clothing_dawn(&dv, l, &v);
+        }
         if v.prof == Prof::Guard {
-            let free = skipped || self.difficulty == 0;
-            let mut g = v.guard.clone().unwrap_or_else(|| super::guards::new_guard(cfg));
-            g.morale = super::guards::dawn_morale(cfg, g.morale, free);
-            v.guard = Some(g);
-            let barracks = v.job.is_some_and(|j| self.vox_barracks(j));
-            let (at, wt) = self.vox_guard_stats(cfg, l, &v, vidx, barracks);
-            if let Some(g) = v.guard.as_mut() {
-                (g.armour_tier, g.weapon_tier) = (at, wt);
-            }
+            self.vox_guard_dawn(&dv, &mut v);
+            self.vox_gear_dawn(&dv, l, &mut v);
             if v.flags_prev & flag::ATE != 0 || flags & flag::ATE != 0 {
                 l.health = l.max_health;
             }
         }
         v.need_bits = met as i32;
         v.report = report;
-        v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE);
-        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE);
+        v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
+        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
         ax.vil.vox = Some(Arc::new(v));
     }
 
@@ -341,124 +350,5 @@ impl World {
                 }))
             })
             .count() as i32
-    }
-
-    /// Moves a villager whose home is too small or bare into a free bed whose room is good (round 17).
-    fn vox_better_bed(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64) {
-        let beds = self.vox_poi_near(at.0, at.1, at.2, cfg.beds_search_radius, 16, |id| id == 26);
-        let mut tried = 0;
-        for p in beds {
-            let b = [p.x, p.y, p.z];
-            if v.bed == Some(b) || self.vox_claimed_by_other(false, b, me) || self.vox_block(p.x, p.y + 1, p.z) != 0 {
-                continue;
-            }
-            tried += 1;
-            if tried > 2 {
-                break;
-            }
-            let r = self.vox_room(cfg, b);
-            if r.state == RoomState::Ok && r.space() >= cfg.needs_home_min_space && r.cats.count_ones() as i32 >= cfg.needs_home_decor_min {
-                v.bed = Some(b);
-                return;
-            }
-        }
-    }
-
-    /// Moves a villager whose work area is too small to a free workstation of its kind whose area is good.
-    fn vox_better_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, p: Prof, job: [i32; 3], at: (i32, i32, i32), me: u64) {
-        let Some(ws) = p.workstation() else { return };
-        let cands = self.vox_poi_near(at.0, at.1, at.2, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| id == ws);
-        let mut tried = 0;
-        for c in cands {
-            let pos = [c.x, c.y, c.z];
-            if pos == job || self.vox_claimed_by_other(true, pos, me) {
-                continue;
-            }
-            tried += 1;
-            if tried > 2 {
-                break;
-            }
-            let r = self.vox_role(cfg, p, pos, 1);
-            if r.basic {
-                v.job = Some(pos);
-                v.flags &= !flag::WORKED;
-                return;
-            }
-        }
-    }
-
-    /// Pens (round 17): once a pair is in the work area the villager keeps it stocked; a butcher thins an over-full pen and keeps the meat.
-    fn vox_pen_tick(&mut self, cfg: &Arc<VoxConfig>, l: &mut LivingBase, p: Prof, job: [i32; 3], report: &[NeedReport]) {
-        if !report.iter().any(|r| r.need == Need::RoleBasic && r.state == NeedState::Met) {
-            return;
-        }
-        let (kinds, cap): (&[MobKind], i32) = match p {
-            Prof::Shepherd => (&[MobKind::Sheep], cfg.role_shepherd_sheep_adv + 2),
-            Prof::Fletcher => (&[MobKind::Chicken], cfg.role_fletcher_chickens_adv + 2),
-            Prof::Butcher => (&[MobKind::Cow, MobKind::Pig, MobKind::Chicken, MobKind::Sheep], cfg.role_butcher_animals_adv + 2),
-            Prof::Leatherworker => (&[MobKind::Cow], cfg.role_leatherworker_animals_adv + 2),
-            _ => return,
-        };
-        let (rh, rv) = (cfg.role_animal_radius as f64, cfg.role_animal_vertical as f64);
-        let b = Aabb::new(job[0] as f64 - rh, job[1] as f64 - rv, job[2] as f64 - rh, job[0] as f64 + rh, job[1] as f64 + rv, job[2] as f64 + rh);
-        let mut by_kind: Vec<(MobKind, Vec<u64>)> = Vec::new();
-        for k in kinds {
-            let ids = self.entities_in_box_of_by(None, &b, section_class::MOB, |e| matches!(e, Entity::PathMob(m) if m.kind == *k && !m.living.baby && m.age == 0));
-            by_kind.push((*k, ids));
-        }
-        let total: i32 = by_kind.iter().map(|(_, v)| v.len() as i32).sum();
-        // a pair of a kind in the pen and room for more: one baby of the kind with the fewest
-        if total < cap {
-            if let Some((k, ids)) = by_kind.iter().filter(|(_, v)| v.len() >= 2).min_by_key(|(_, v)| v.len()) {
-                let Some(Entity::PathMob(parent)) = self.entity_map.get(&ids[0]) else { return };
-                let (x, y, z) = (parent.base.x, parent.base.y, parent.base.z);
-                self.vox_spawn_animal_baby(*k, x, y, z);
-                return;
-            }
-        }
-        if p == Prof::Butcher && total >= cap {
-            // the biggest group of a meat animal gives one; the pair stays
-            if let Some((k, ids)) = by_kind.iter().filter(|(k, v)| v.len() >= 3 && *k != MobKind::Sheep).max_by_key(|(_, v)| v.len()) {
-                let victim = ids[(l.random.next_int_bounded(ids.len() as i32)) as usize];
-                if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&victim) {
-                    m.base.removed = true;
-                }
-                let (item, n) = match k {
-                    MobKind::Cow => (364, 2),
-                    MobKind::Pig => (320, 2),
-                    _ => (366, 1),
-                };
-                self.vox_butcher_meat(job, ItemStack::new(item, n, 0));
-            }
-        }
-    }
-
-    /// Hands the meat to the butcher that works at `job` (its inventory; it carries it to the bell chest).
-    fn vox_butcher_meat(&mut self, job: [i32; 3], stack: ItemStack) {
-        let cfg = match self.vox.as_ref() {
-            Some(v) => v.cfg.clone(),
-            None => return,
-        };
-        for id in self.vox_villagers_near(job[0] as f64, job[1] as f64, job[2] as f64, 16.0, 8.0) {
-            let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&id) else { continue };
-            let Some(arc) = m.vil.vox.as_mut() else { continue };
-            if arc.job == Some(job) && arc.prof == Prof::Butcher {
-                schedule::add_item(&cfg, &mut Arc::make_mut(arc).inventory, stack);
-                return;
-            }
-        }
-    }
-
-    /// A baby animal of a kind (the pen's new stock).
-    fn vox_spawn_animal_baby(&mut self, kind: MobKind, x: f64, y: f64, z: f64) {
-        let mut a = self.new_animal(kind, x, y, z);
-        Self::mob_initialize(&mut a);
-        {
-            let crate::entity::PathMob { base, living, age, kind, .. } = &mut a;
-            let k = *kind;
-            self.set_breeding_age(base, living, k, age, -24000);
-        }
-        Self::set_position_and_angles(&mut a.base, &mut a.living, x, y, z, 0.0, 0.0);
-        self.add_entity_id(Entity::PathMob(a));
     }
 }

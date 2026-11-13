@@ -114,7 +114,7 @@ fn hello_only_with_the_overhaul_on_and_the_channel_listed() {
     let (fa, fb) = (sent(&mut on, a), sent(&mut on, b));
     register(&mut on, a);
     // (a vanilla client sends no REGISTER at all)
-    assert_eq!(messages(&mut on, a, fa), vec![ch::Message::Hello { parts: 0b1111 }]);
+    assert_eq!(messages(&mut on, a, fa), vec![ch::Message::Hello { parts: 0xFF }]);
     assert!(messages(&mut on, b, fb).is_empty());
     // a second REGISTER does not say Hello again
     let f2 = sent(&mut on, a);

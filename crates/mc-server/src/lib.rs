@@ -51,6 +51,7 @@ pub mod skin_share;
 pub mod ench_net;
 pub mod vox_net;
 pub mod sort_net;
+pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
 pub mod chan_gate;
@@ -2219,6 +2220,7 @@ impl Server {
         self.with_net(|net, world| net.entity_map_tick(world));
         // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
         self.with_net(|net, world| net.sonar_tick(world));
+        self.with_net(|net, world| net.vox_flush_titles(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)

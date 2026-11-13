@@ -23,6 +23,16 @@ pub fn rare_chance(h: i32, cfg: &VoxConfig) -> f64 {
     cfg.happy_rare_base + cfg.happy_rare_slope * h.clamp(0, 100) as f64 / 100.0
 }
 
+/// The chance of a rare offer when a festival is remembered (`extra_rare`, E4): the rare roll is drawn twice, so `1 - (1 - p)^2`.
+pub fn rare_chance_festival(h: i32, extra_rare: bool, cfg: &VoxConfig) -> f64 {
+    let p = rare_chance(h, cfg);
+    if extra_rare {
+        1.0 - (1.0 - p) * (1.0 - p)
+    } else {
+        p
+    }
+}
+
 /// How many mournings are open at `now`, as production loss (0.0 ..= penalty x max entries): a full entry costs `mourn.penalty`, a guard's
 /// half entry half of it; at most `mourn.max-entries` full entries stack.
 pub fn mourning_factor(entries: &[Mourning], now: i64, cfg: &VoxConfig) -> f64 {
@@ -79,6 +89,10 @@ pub struct HappyInput {
     pub families: i32,
     /// Nitwits at the bell (alpha 2; the room stays empty until then).
     pub nitwits_at_bell: i32,
+    /// Alpha 2: the share of the ring sectors a patrol covered (0..=1; E1), the best leatherworker's level (clothing, E4), a feast is remembered (E4).
+    pub patrol_coverage: f64,
+    pub clothing_level: i32,
+    pub feast: bool,
 }
 
 /// The parts of a happiness total (the panel shows the sum).
@@ -113,6 +127,7 @@ pub fn safety(i: &HappyInput, cfg: &VoxConfig) -> f64 {
     } else if i.has_golem {
         s += cfg.happy_golem_bonus as f64;
     }
+    s += cfg.happy_safety_coverage as f64 * i.patrol_coverage.clamp(0.0, 1.0);
     s -= (i.attacks * cfg.happy_attack_penalty).min(cfg.happy_attack_penalty_cap) as f64;
     s -= (i.mournings * cfg.happy_mourn_penalty).min(cfg.happy_mourn_penalty_cap) as f64;
     s.clamp(0.0, 25.0)
@@ -133,6 +148,10 @@ pub fn leisure(i: &HappyInput, cfg: &VoxConfig) -> f64 {
     }
     l += (i.families * cfg.happy_leisure_family).min(cfg.happy_leisure_family_cap) as f64;
     l += (i.nitwits_at_bell * cfg.happy_leisure_nitwit).min(cfg.happy_leisure_nitwit_cap) as f64;
+    l += (i.clothing_level.max(0) * cfg.happy_leisure_clothing).min(cfg.happy_leisure_clothing_cap) as f64;
+    if i.feast {
+        l += cfg.happy_leisure_feast as f64;
+    }
     l.min(25.0)
 }
 
@@ -257,10 +276,78 @@ mod tests {
     }
 
     #[test]
+    fn coverage_clothing_and_the_feast_feed_the_parts_and_the_caps_hold() {
+        let c = cfg();
+        let i = HappyInput { patrol_coverage: 1.0, clothing_level: 5, feast: true, adults: 10, ..Default::default() };
+        assert_eq!(safety(&i, &c), 10.0 + 5.0);
+        assert_eq!(leisure(&i, &c), 8.0 + 3.0, "clothing 2 x 5 is capped at 8");
+        let max = HappyInput {
+            needs_avg: 1.0,
+            adults: 8,
+            guards: 8,
+            guard_morale_avg: 90,
+            patrol_coverage: 1.0,
+            bell_reachable: true,
+            well_decorated_share: 1.0,
+            jukebox_played: true,
+            garden_flowers: 9,
+            families: 9,
+            nitwits_at_bell: 9,
+            clothing_level: 5,
+            feast: true,
+            ..Default::default()
+        };
+        let p = happiness(&max, &c);
+        assert_eq!((p.safety, p.leisure, p.total_u8()), (25.0, 25.0, 100));
+        // no coverage, no clothing, no feast: the alpha-1 numbers
+        assert_eq!(safety(&HappyInput { adults: 10, ..Default::default() }, &c), 10.0);
+    }
+
+    #[test]
     fn master_needs_a_guard_per_twelve_with_morale() {
         assert!(guards_cover_master(12, 1, 30));
         assert!(!guards_cover_master(13, 1, 30));
         assert!(!guards_cover_master(12, 1, 29));
         assert!(!guards_cover_master(5, 0, 50));
+    }
+
+    #[test]
+    fn a_festival_draws_the_rare_roll_twice() {
+        let c = cfg();
+        for h in [0, 50, 100] {
+            let p = rare_chance(h, &c);
+            assert_eq!(rare_chance_festival(h, false, &c), p);
+            assert!((rare_chance_festival(h, true, &c) - (1.0 - (1.0 - p) * (1.0 - p))).abs() < 1e-12);
+            assert!(rare_chance_festival(h, true, &c) > p);
+        }
+    }
+
+    #[test]
+    fn the_parts_keep_their_caps_with_every_input_maxed() {
+        let c = cfg();
+        let max = HappyInput {
+            needs_avg: 1.0,
+            adults: 10,
+            guards: 10,
+            guard_morale_avg: 100,
+            has_golem: true,
+            bell_reachable: true,
+            well_decorated_share: 1.0,
+            jukebox_played: true,
+            garden_flowers: 100,
+            families: 100,
+            nitwits_at_bell: 100,
+            patrol_coverage: 1.0,
+            clothing_level: 5,
+            feast: true,
+            ..Default::default()
+        };
+        let p = happiness(&max, &c);
+        assert!(p.safety <= 25.0 && p.leisure <= 25.0 && p.needs <= 50.0, "{p:?}");
+        assert!(p.total() <= 100.0);
+        // the event inputs alone: nitwits +3 each up to +9, clothing +2 per level up to +8, the feast +3
+        let ev = HappyInput { nitwits_at_bell: 5, clothing_level: 5, feast: true, ..Default::default() };
+        assert_eq!(leisure(&ev, &c), 9.0 + 8.0 + 3.0);
+        assert_eq!(leisure(&HappyInput { clothing_level: 2, ..Default::default() }, &c), 4.0);
     }
 }

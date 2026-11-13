@@ -757,7 +757,7 @@ impl World {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
                 if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
-                    self.vox_guard_kill(a.id);
+                    self.vox_guard_kill_by(a.id, matches!(l.loot, Loot::Witch));
                 }
             }
         }
@@ -3441,6 +3441,9 @@ impl World {
             // VOX: the schedule goal joins the villager's goals
             self.vox_ensure_goal(g);
             self.vox_ensure_guard(g, ts, ax);
+            if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
+                self.vox_ensure_bandit(g, ts, ax);
+            }
         }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
@@ -3981,6 +3984,10 @@ impl World {
         let k = *kind;
         self.set_breeding_age(base, living, k, age, -24000);
         Self::set_position_and_angles(&mut child.base, &mut child.living, e.x, e.y, e.z, 0.0, 0.0);
+        if self.vox.is_some() {
+            // VOX (alpha 2, E3): a baby of a pair a villager set in love is a kept animal
+            self.vox_pens_on_baby(&mut ax.vil, mate, &mut child);
+        }
         self.add_entity(Entity::PathMob(child));
         for _ in 0..7 {
             l.random.next_gaussian();

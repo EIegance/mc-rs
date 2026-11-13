@@ -120,58 +120,6 @@ pub fn mourning_factor(cfg: &VoxConfig, v: &VoxVillage, now: i64) -> f64 {
     (open.min(cfg.mourn_max_entries) as f64 * cfg.mourn_penalty).min(0.99)
 }
 
-/// What the happiness formula reads (plan 1.6).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HappyIn {
-    /// The average over adult villagers of needs met / needs required for their next level, 0..=1.
-    pub needs_ratio: f64,
-    pub adults: i32,
-    pub guards: i32,
-    pub guard_morale_avg: i32,
-    pub golems: i32,
-    pub mourning_entries: i32,
-    pub attacks: i32,
-    pub bell_reachable: bool,
-    /// The share of homes that are well decorated, 0..=1.
-    pub decorated_share: f64,
-    pub families: i32,
-    pub nitwits_at_bell: i32,
-    pub jukebox: bool,
-    pub garden: bool,
-}
-
-/// Village happiness 0..=100 (plan 1.6).
-pub fn happiness(cfg: &VoxConfig, h: &HappyIn) -> i32 {
-    let needs = cfg.happy_needs_max as f64 * h.needs_ratio.clamp(0.0, 1.0);
-    let mut safety = cfg.happy_safety_base as f64;
-    if h.guards > 0 && h.adults > 0 {
-        let want = (h.adults as f64 / cfg.happy_guards_per_villagers as f64).max(1.0);
-        safety += cfg.happy_safety_guards as f64 * (h.guards as f64 / want).min(1.0);
-        if h.guard_morale_avg >= cfg.happy_guard_morale_min {
-            safety += cfg.happy_guard_morale_bonus as f64;
-        }
-    } else if h.golems > 0 {
-        safety += cfg.happy_golem_bonus as f64;
-    }
-    safety -= (h.attacks * cfg.happy_attack_penalty).min(cfg.happy_attack_penalty_cap) as f64;
-    safety -= (h.mourning_entries * cfg.happy_mourn_penalty).min(cfg.happy_mourn_penalty_cap) as f64;
-    let safety = safety.clamp(0.0, 25.0);
-    let mut leisure = 0.0;
-    if h.bell_reachable {
-        leisure += cfg.happy_leisure_bell as f64;
-    }
-    leisure += cfg.happy_leisure_homes as f64 * h.decorated_share.clamp(0.0, 1.0);
-    if h.jukebox {
-        leisure += cfg.happy_leisure_jukebox as f64;
-    }
-    if h.garden {
-        leisure += cfg.happy_leisure_garden as f64;
-    }
-    leisure += (h.families * cfg.happy_leisure_family).min(cfg.happy_leisure_family_cap) as f64;
-    leisure += (h.nitwits_at_bell * cfg.happy_leisure_nitwit).min(cfg.happy_leisure_nitwit_cap) as f64;
-    (needs + safety + leisure.min(25.0)).round().clamp(0.0, 100.0) as i32
-}
-
 /// The price multiplier of happiness (plan 1.6): +10 % at 0, -20 % at 100.
 pub fn price_happy(cfg: &VoxConfig, h: i32) -> f64 {
     cfg.happy_price_base - cfg.happy_price_slope * h as f64 / 100.0
@@ -297,12 +245,13 @@ mod tests {
 
     #[test]
     fn happiness_is_bounded_and_prices_follow_the_slope() {
+        use crate::vox_ext::happiness::{happiness, HappyInput};
         let c = cfg();
-        let best = HappyIn { needs_ratio: 1.0, adults: 12, guards: 3, guard_morale_avg: 60, bell_reachable: true, decorated_share: 1.0, families: 5, ..Default::default() };
-        assert!(happiness(&c, &best) <= 100);
-        assert!(happiness(&c, &best) >= 80);
-        let worst = HappyIn { mourning_entries: 5, attacks: 5, ..Default::default() };
-        assert!(happiness(&c, &worst) < 15);
+        let best = HappyInput { needs_avg: 1.0, adults: 12, guards: 3, guard_morale_avg: 60, bell_reachable: true, well_decorated_share: 1.0, families: 5, ..Default::default() };
+        assert!(happiness(&best, &c).total_u8() <= 100);
+        assert!(happiness(&best, &c).total_u8() >= 80);
+        let worst = HappyInput { mournings: 5, attacks: 5, ..Default::default() };
+        assert!(happiness(&worst, &c).total_u8() < 15);
         assert!((price_happy(&c, 0) - 1.10).abs() < 1e-9 && (price_happy(&c, 100) - 0.80).abs() < 1e-9);
     }
 

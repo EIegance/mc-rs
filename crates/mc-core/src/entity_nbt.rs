@@ -557,6 +557,9 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                 MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                     n.put("Age", Nbt::Int(c.age));
                     n.put("InLove", Nbt::Int(c.in_love));
+                    if c.vil.vox_bred {
+                        put_bool(&mut n, "VoxBred", true);
+                    }
                 }
                 MobKind::Villager => {
                     // PassiveEntity.writeCustomNbt, VillagerEntity.writeCustomNbt
@@ -569,6 +572,8 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                     // VOX: the `Vox` compound stays in the file whether or not the extension is on (dormant when off)
                     if let Some(v) = &c.vil.vox {
                         n.put("Vox", Nbt::Compound(crate::world::vox::nbt::vox_to_nbt(v)));
+                    } else if let Some(raw) = &c.vil.vox_raw {
+                        n.put("Vox", Nbt::Compound((**raw).clone()));
                     }
                 }
                 MobKind::IronGolem => put_bool(&mut n, "PlayerCreated", c.living.golem_player_created),
@@ -635,6 +640,8 @@ pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
                         put_bool(&mut n, "IsVillager", true);
                         if let Some(v) = &c.vil.vox {
                             n.put("Vox", Nbt::Compound(crate::world::vox::nbt::vox_to_nbt(v)));
+                        } else if let Some(raw) = &c.vil.vox_raw {
+                            n.put("Vox", Nbt::Compound((**raw).clone()));
                         }
                     }
                     n.put("ConversionTime", Nbt::Int(c.zombie_conversion));
@@ -957,6 +964,17 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
 }
 
 impl World {
+    /// The `Vox` compound of a villager or zombie villager: read with the overhaul on; kept raw (written back untouched) with it off.
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn read_vox_compound(&self, n: &NbtCompound, vil: &mut crate::village::VillagerState) {
+        if self.vox.is_some() {
+            vil.vox = n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share);
+        } else {
+            vil.vox = None;
+            vil.vox_raw = n.get_compound("Vox").map(|c| std::sync::Arc::new(c.clone()));
+        }
+    }
+
     /// `Entities.create(nbt, world)` for the ported kinds: the entity is constructed (its Random takes the next seed, the
     /// constructor's `Math.random()` calls are made), then `readNbt`. None for an unknown id or a damaged tag. The caller
     /// adds it (`add_loaded_entity`).
@@ -1207,6 +1225,7 @@ impl World {
                     MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                         m.age = get_int(n, "Age").ok()?;
                         m.in_love = get_int(n, "InLove").ok()?;
+                        m.vil.vox_bred = self.vox.is_some() && n.contains("VoxBred") && get_boolean(n, "VoxBred").unwrap_or(false);
                         if matches!(kind, MobKind::Wolf | MobKind::Ocelot | MobKind::MushroomCow | MobKind::Horse) {
                             // PassiveEntity.setBreedingAge: the baby's size
                             m.living.baby = m.age < 0;
@@ -1236,7 +1255,7 @@ impl World {
                         m.vil.offers = crate::village::offers_from_nbt(n.get_compound("Offers")?);
                         assert!(m.vil.offers.is_some(), "a villager's offers with an unregistered item are not ported");
                     }
-                    m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
+                    self.read_vox_compound(n, &mut m.vil);
                 }
                 match kind {
                     MobKind::Sheep => {
@@ -1342,7 +1361,7 @@ impl World {
                         }
                         if get_boolean(n, "IsVillager").ok()? {
                             m.zombie_villager = true;
-                            m.vil.vox = if self.vox.is_some() { n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share) } else { None };
+                            self.read_vox_compound(n, &mut m.vil);
                         }
                         if n.contains("ConversionTime") && get_int(n, "ConversionTime").ok()? > -1 {
                             let time = get_int(n, "ConversionTime").ok()?;

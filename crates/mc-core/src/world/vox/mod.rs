@@ -7,17 +7,48 @@
 // (`VoxVillager` holds item stacks, whose NBT tags use `Cell`s; the world is single-threaded, so the shared record is an `Arc` for its cheap clone)
 #![allow(clippy::arc_with_non_send_sync)]
 
+pub mod barracks;
+pub mod clerics;
+pub mod clothing;
 pub mod eval;
+pub mod events;
 pub mod food;
+pub mod gear;
 pub mod guards;
+pub mod hostile;
+pub mod larder;
+pub mod moving;
 pub mod nbt;
+pub mod patrols;
+pub mod pens;
 pub mod poi;
 pub mod rules;
 pub mod scan;
 pub mod schedule;
+pub mod show;
+pub mod tiers;
 pub mod village_data;
 #[cfg(test)]
 mod tests;
+
+/// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
+pub(in crate::world) struct DawnV<'a> {
+    pub cfg: &'a std::sync::Arc<VoxConfig>,
+    /// The entity id.
+    pub id: u64,
+    /// The villager's cell.
+    pub at: (i32, i32, i32),
+    /// The index of its VOX village record, if it has one.
+    pub village: Option<usize>,
+    /// The day number of this dawn.
+    pub day: i64,
+    /// The needs report of this dawn (the new one).
+    pub report: &'a [NeedReport],
+    /// Its profession and job site, when it has both and is not a nitwit.
+    pub role: Option<(Prof, [i32; 3])>,
+    /// The night does not cost a guard morale (it was slept through, or nothing spawns).
+    pub free_night: bool,
+}
 
 /// A shared `Vox` record.
 pub fn share(v: VoxVillager) -> std::sync::Arc<VoxVillager> {
