@@ -66,7 +66,7 @@ pub const KEYS: &[KeyDef] = &[
     k("spawn-monsters", Kind::Bool, "true", "Monsters spawn."),
     k("spawn-npcs", Kind::Bool, "true", "Villagers spawn."),
     k("spawn-protection", Kind::Int(0, 1000), "16", "Radius around the world spawn in which only operators build."),
-    k("view-distance", Kind::Int(3, 32), "10", "Chunks sent around a player. Vanilla stops at 15; above that needs extended-view-distance=true."),
+    k("view-distance", Kind::Int(3, 80), "10", "Chunks sent around a player. Vanilla stops at 15; above that (up to 80) needs extended-view-distance=true."),
     k("max-build-height", Kind::Int(64, 256), "256", "Build height."),
     k("op-permission-level", Kind::Int(1, 4), "4", "Permission level of operators."),
     k("player-idle-timeout", Kind::Int(0, 100000), "0", "Minutes of idling before a player is kicked (0 = never)."),

@@ -42,7 +42,8 @@ fn view_distance_24_is_limited_without_the_extension_and_honoured_with_it() {
         (&b"view-distance=24\n"[..], 15),
         (b"view-distance=24\nextended-view-distance=false\n", 15),
         (b"view-distance=24\nextended-view-distance=true\n", 24),
-        (b"view-distance=40\nextended-view-distance=true\n", 32),
+        (b"view-distance=40\nextended-view-distance=true\n", 40),
+        (b"view-distance=99\nextended-view-distance=true\n", 80),
         (b"view-distance=10\nextended-view-distance=true\n", 10),
     ] {
         let view = from_properties(props);
@@ -58,11 +59,11 @@ fn view_distance_24_is_limited_without_the_extension_and_honoured_with_it() {
 }
 
 #[test]
-fn the_chunk_map_takes_3_to_32_and_refuses_the_rest() {
-    for v in [3, 15, 16, 24, 32] {
+fn the_chunk_map_takes_3_to_80_and_refuses_the_rest() {
+    for v in [3, 15, 16, 24, 32, 64, 80] {
         assert_eq!(ChunkMap::new(v).view_distance, v);
     }
-    for v in [33, 100, 2, 0, -1] {
+    for v in [81, 100, 2, 0, -1] {
         assert!(std::panic::catch_unwind(|| ChunkMap::new(v)).is_err(), "{v}");
     }
 }

@@ -57,15 +57,15 @@ pub fn world_type_key(prop: &str) -> &'static str {
 pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
 /// The extension `chunk-send-rate`'s default (the registry's `chunk_send_rate`): 0 is Auto (HZ-2, the rate follows the client's acks).
 pub const DEFAULT_CHUNK_SEND_RATE: i32 = 0;
-/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice).
-pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 32;
+/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice: 32, since 2026-11-13 80 for stress tests and freedom).
+pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 80;
 /// `lod-server-cache` when the file lacks the key (the registry row's default is the same).
 pub const LOD_SERVER_CACHE_DEFAULT: bool = false;
 
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
 pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
 
-/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 32 with the extension. Below the range nothing
+/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 80 with the extension. Below the range nothing
 /// changes: `ChunkMap` refuses a view distance under 3 as vanilla does ("Too small view radius!").
 pub fn clamp_view_distance(requested: i32, extended: bool) -> i32 {
     requested.min(if extended { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE })
@@ -98,7 +98,7 @@ pub struct DedicatedSettings {
     pub view_distance: i32,
     /// `view-distance` as the file says (differs from [`Self::view_distance`] when it was limited: [`Self::notices`] says so).
     pub view_distance_requested: i32,
-    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 32 (the owner's choice). Default false
+    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 80 (the owner's choice; 32 before 2026-11-13). Default false
     /// (vanilla); read only when the file has it, and never written to a file that lacks it.
     pub extended_view_distance: bool,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
@@ -569,7 +569,7 @@ impl DedicatedSettings {
         let mut v = Vec::new();
         if self.view_distance != self.view_distance_requested {
             v.push(format!(
-                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 32)",
+                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 80)",
                 self.view_distance_requested,
                 if self.extended_view_distance { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE },
                 self.view_distance
@@ -613,7 +613,7 @@ impl DedicatedSettings {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
         }
         if self.extended_view_distance {
-            v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
+            v.push("extended-view-distance=true is an extension: view-distance may go up to 80 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
         if self.max_lod_render_distance > 0 && self.lod_server_cache {
             v.push("lod-server-cache=true: an extension: the server keeps a LOD store of the world under lod/ and sends distant terrain to Rust clients that ask".to_string());
@@ -1013,14 +1013,15 @@ ca-trash-days=9999
         assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (15, 24, false));
         assert!(s.notices().iter().any(|n| n.contains("view-distance=24") && n.contains("using 15")), "{:?}", s.notices());
         assert_eq!(read_text(b"view-distance=99999\n").0.view_distance, 15);
-        // the extension: honoured up to 32, more is limited to 32
+        // the extension: honoured up to 80, more is limited to 80
         let s = read_text(b"view-distance=24\nextended-view-distance=true\n").0;
         assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (24, 24, true));
         assert!(s.notices().iter().all(|n| !n.contains("using")), "{:?}", s.notices());
         assert_eq!(read_text(b"view-distance=32\nextended-view-distance=true\n").0.view_distance, 32);
-        let s = read_text(b"view-distance=33\nextended-view-distance=true\n").0;
-        assert_eq!(s.view_distance, 32);
-        assert!(s.notices().iter().any(|n| n.contains("view-distance=33") && n.contains("using 32")), "{:?}", s.notices());
+        assert_eq!(read_text(b"view-distance=80\nextended-view-distance=true\n").0.view_distance, 80);
+        let s = read_text(b"view-distance=81\nextended-view-distance=true\n").0;
+        assert_eq!(s.view_distance, 80);
+        assert!(s.notices().iter().any(|n| n.contains("view-distance=81") && n.contains("using 80")), "{:?}", s.notices());
         // a false or bad value of the extension is vanilla
         assert_eq!(read_text(b"view-distance=24\nextended-view-distance=false\n").0.view_distance, 15);
         assert_eq!(read_text(b"view-distance=24\nextended-view-distance=perhaps\n").0.view_distance, 15);
@@ -1028,7 +1029,8 @@ ca-trash-days=9999
         let file = read_text(b"view-distance=8\n").1;
         assert!(!file.contains("extended-view-distance") && !file.contains("max-lod"), "{file}");
         // the limit as a function; below the range nothing changes (ChunkMap refuses it, as vanilla does)
-        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 32));
+        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 40));
+        assert_eq!((clamp_view_distance(80, true), clamp_view_distance(99, true), clamp_view_distance(99, false)), (80, 80, 15));
         assert_eq!(clamp_view_distance(1, true), 1);
     }
 

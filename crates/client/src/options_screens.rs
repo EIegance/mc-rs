@@ -297,8 +297,8 @@ mod video_tests {
     #[test]
     fn render_distance_presets_release_their_key() {
         // the render distance: a preset distance removes the key (the override is released), an exact one is written
-        assert_eq!(crate::gfx_options::render_distance_edit(8, false).2, None);
-        assert_eq!(crate::gfx_options::render_distance_edit(5, false).2.as_deref(), Some("5"));
+        assert_eq!(crate::gfx_options::render_distance_edit(8, false, false).2, None);
+        assert_eq!(crate::gfx_options::render_distance_edit(5, false, false).2.as_deref(), Some("5"));
     }
 
     #[test]

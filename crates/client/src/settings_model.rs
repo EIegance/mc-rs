@@ -178,11 +178,15 @@ struct Notches {
     high: Option<End>,
     unit: &'static str,
     div: i32,
+    /// Render Dist.: the memory estimate follows the number above 32 chunks (`rd_state::memory_label`).
+    memory: bool,
 }
 
 fn notches(s: &Setting) -> Option<Notches> {
     let Control::Slider { min, max, step, unit, low, high, file_div } = s.control else { return None };
-    Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div })
+    // (Render Dist. goes past 32 only with Extended View Distance on; the registry row holds the largest, the file's value above 32 is limited anyway)
+    let max = if s.key == "render_distance" && !crate::ext_options::extended_view_distance() { max.min(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { max };
+    Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div, memory: s.key == "render_distance" })
 }
 
 impl Notches {
@@ -242,7 +246,10 @@ impl Notches {
         if let (true, Some(end)) = (notch == self.total() - 1, self.high) {
             return end.label().to_string();
         }
-        format!("{}{}", self.number(notch), self.unit)
+        match self.memory.then(|| crate::rd_state::memory_label(self.number(notch))).flatten() {
+            Some(m) => format!("{}{} ({m})", self.number(notch), self.unit),
+            None => format!("{}{}", self.number(notch), self.unit),
+        }
     }
 }
 

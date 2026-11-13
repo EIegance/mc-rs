@@ -230,11 +230,11 @@ const FLIGHT_KEYS: &[(&str, &str)] = &[
 /// Every key, in the order of the file.
 pub static SETTINGS: &[Setting] = &[
     // ---- Video ----
-    ends(slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
+    ends(slider("render_distance", Video, "Render Dist.", 2, 80, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings.")
+        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -1048,10 +1048,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 32, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: chunks around you the server sends; vanilla is 10, and 15 is the most without Extended View Distance.")
+        .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
@@ -1259,7 +1259,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
-        .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
+        .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
     // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
     tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
