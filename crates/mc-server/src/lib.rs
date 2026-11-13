@@ -2170,6 +2170,8 @@ impl Server {
                 net.broadcast_dim(0, t, &pkt);
             }
         });
+        // (`save-off` sets `ServerWorld.savingDisabled` on every world: `ServerChunkCache.tick` unloads nothing)
+        self.world.saving_disabled = self.net().saving_disabled;
         self.world.tick_server();
         self.with_net(|net, world| net.refresh_foreign_throwers(world));
         self.with_net(|net, world| net.refresh_ghost_players(world));
@@ -2191,6 +2193,7 @@ impl Server {
                     net.broadcast_dim(dim, t, &pkt);
                 }
             });
+            self.world.saving_disabled = self.net().saving_disabled;
             self.world.tick_server();
             self.with_net(|net, world| net.refresh_foreign_throwers(world));
             self.with_net(|net, world| net.refresh_ghost_players(world));

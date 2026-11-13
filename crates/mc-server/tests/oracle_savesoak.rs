@@ -6,6 +6,7 @@
 
 #[allow(dead_code)]
 mod common;
+use common::Ticks;
 #[path = "common/cells.rs"]
 mod cells;
 mod stage;
@@ -16,6 +17,10 @@ fn soak(name: &str, ticks: usize, probes: &[(i32, bool)]) {
     // (tick, out, loaded chunks, entities)
     let mut counts: Vec<(i32, bool, usize, usize)> = Vec::new();
     stage::run_stage(&format!("world{name}.golden"), ticks, name, |run, t| {
+        // `lc i:tick i:size`: `ServerChunkCache.size()` (the probe's save-off variant)
+        if let Some(r) = run.records.at_tick(t).find(|r| r.op == "lc" && r.v(0).i() == t).cloned() {
+            assert_eq!(run.server.world.loaded_chunk_count() as i32, r.v(1).i(), "loaded chunks after tick {t}");
+        }
         let c = cells.get_or_insert_with(|| cells::Cells::new(run));
         c.check(run, t, ticks as i32);
         if let Some(&(_, out)) = probes.iter().find(|p| p.0 == t) {
@@ -46,4 +51,11 @@ fn savesoak_matches_oracle() {
 #[test]
 fn savesoak2_matches_oracle() {
     soak("savesoak2", 900, &[(200, false), (250, true), (300, false), (355, true), (400, false), (470, true), (600, false)]);
+}
+
+/// `save-off` (250 / 620) and `save-on` (350 / 700): while saving is off no chunk is unloaded or written (the area stays loaded and
+/// keeps running while the player is away); `save-on` lets the queue drain.
+#[test]
+fn savesoak3_matches_oracle() {
+    soak("savesoak3", 900, &[(200, false), (330, false), (380, true), (580, false), (690, false), (720, true)]);
 }
