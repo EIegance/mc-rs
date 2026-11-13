@@ -237,7 +237,7 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
             vec4<f32>(t5, 1.0));
         let eye4 = m * vec4<f32>(local, 1.0);
         var clip = pass_u.mvp * eye4;
-        clip.z = (clip.w - clip.z) * 0.5;
+        clip.z = reverse_z_depth(pass_u.mvp, eye4, clip);
         out.clip = clip;
         out.fog_dist = select(abs(eye4.z), length(eye4.xyz), pass_u.misc.y > 0.5);
     } else if pass_u.cam_floor.w == 2 {

@@ -158,7 +158,7 @@ fn vs_main(
     let obj = vec4<f32>(pos, 1.0);
     let eye = ub.mv * obj;
     var clip = ub.proj * eye;
-    clip.z = (clip.w - clip.z) * 0.5;
+    clip.z = reverse_z_depth(ub.proj, eye, clip);
     o.pos = clip;
     var base = pc.color;
     if (pc.flags & FLAG_VERTEX_COLOR) != 0u {
@@ -226,7 +226,7 @@ fn vs_cloud(
     let obj = vec4<f32>(x, y, z, 1.0);
     let eye = ub.mv * obj;
     var clip = ub.proj * eye;
-    clip.z = (clip.w - clip.z) * 0.5;
+    clip.z = reverse_z_depth(ub.proj, eye, clip);
     o.pos = clip;
     var base = pc.color;
     if (pc.flags & FLAG_VERTEX_COLOR) != 0u {
@@ -273,7 +273,7 @@ fn inst_vertex(ii: u32, pos: vec3<f32>, uv: vec2<f32>, normal: vec4<f32>) -> VsO
     let obj = vec4<f32>(pos, 1.0);
     let eye = vec4<f32>(dot(inst.m0, obj), dot(inst.m1, obj), dot(inst.m2, obj), 1.0);
     var clip = ub.proj * eye;
-    clip.z = (clip.w - clip.z) * 0.5;
+    clip.z = reverse_z_depth(ub.proj, eye, clip);
     o.pos = clip;
     var base = inst.color;
     if (pc.flags & FLAG_LIGHTING) != 0u {

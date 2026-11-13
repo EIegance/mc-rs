@@ -8,12 +8,18 @@ use std::path::Path;
 use naga::back::spv;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+/// The shaders that turn a GL clip position into the reverse-Z depth (`shaders/parts/depth.wgsl` goes in front of them).
+const DEPTH_USERS: [&str; 4] = ["emu", "terrain", "lod", "particle"];
+
 fn main() {
     let dir = Path::new("shaders");
     let out = std::env::var_os("OUT_DIR").expect("OUT_DIR");
     println!("cargo:rerun-if-changed=shaders");
     println!("cargo:rerun-if-changed=build.rs");
     let mut found = 0;
+    let depth_part_path = dir.join("parts").join("depth.wgsl");
+    println!("cargo:rerun-if-changed={}", depth_part_path.display());
+    let depth_part = std::fs::read_to_string(&depth_part_path).expect("read the depth part");
     for entry in std::fs::read_dir(dir).expect("shaders dir") {
         let path = entry.expect("dir entry").path();
         if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
@@ -21,8 +27,12 @@ fn main() {
         }
         found += 1;
         println!("cargo:rerun-if-changed={}", path.display());
-        let src = std::fs::read_to_string(&path).expect("read shader");
+        let mut src = std::fs::read_to_string(&path).expect("read shader");
         let name = path.file_stem().expect("stem").to_string_lossy().into_owned();
+        // (the reverse-Z depth helper, see the part's header)
+        if DEPTH_USERS.contains(&name.as_str()) {
+            src = format!("{depth_part}\n{src}");
+        }
         // (the terrain shader replays the original's matrix chain with separate rounding steps: no fused multiply-adds, see `no_contraction`)
         compile(&path.display().to_string(), &src, &Path::new(&out).join(format!("{name}.spv")), name == "terrain" || name == "entity_pose");
     }
@@ -30,7 +40,7 @@ fn main() {
     // the modern tier's module: the uber shader plus its bindless entry points
     let part = dir.join("parts").join("emu_bindless.wgsl");
     println!("cargo:rerun-if-changed={}", part.display());
-    let emu = std::fs::read_to_string(dir.join("emu.wgsl")).expect("read emu.wgsl");
+    let emu = format!("{depth_part}\n{}", std::fs::read_to_string(dir.join("emu.wgsl")).expect("read emu.wgsl"));
     let tail = std::fs::read_to_string(&part).expect("read the bindless part");
     // (naga wants binding arrays announced: an `enable` directive comes before every item)
     compile("emu_bindless", &format!("enable wgpu_binding_array;\n{emu}\n{tail}"),&Path::new(&out).join("emu_bindless.spv"), false);
