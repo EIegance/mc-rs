@@ -68,9 +68,7 @@ pub fn place_structures_only(world: &mut World, cx: i32, cz: i32) {
     rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
     let features = world.source.as_ref().unwrap().structures.len();
     for i in 0..features {
-        let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
-        f.place_in_chunk(world, rnd, cx, cz);
-        world.source.as_mut().unwrap().structures[i] = Some(f);
+        crate::structure::StructureFeature::place_in_chunk(world, i, rnd, cx, cz);
     }
 }
 
@@ -98,9 +96,7 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
         // (ST-4: a world with standalone custom structures has a fifth feature; a vanilla one has exactly these four)
         let features = world.source.as_ref().unwrap().structures.len();
         for i in 0..features {
-            let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
-            let placed = f.place_in_chunk(world, rnd, cx, cz);
-            world.source.as_mut().unwrap().structures[i] = Some(f);
+            let placed = crate::structure::StructureFeature::place_in_chunk(world, i, rnd, cx, cz);
             if i == 1 {
                 village = placed;
             }
@@ -148,7 +144,7 @@ pub fn populate_flat(world: &mut World, cx: i32, cz: i32) {
     let (seed, kinds, water_lake, lava_lake, dungeons, decoration, cfg) = {
         let s = world.source.as_ref().expect("populate needs the chunk source");
         let f = s.flat.as_ref().expect("a superflat chunk source");
-        let kinds: Vec<StartKind> = s.structures.iter().map(|f| f.as_ref().expect("structure feature re-entered").kind).collect();
+        let kinds: Vec<StartKind> = s.structures.iter().map(|f| f.as_ref().expect("the structure feature").kind).collect();
         (s.seed, kinds, f.water_lake, f.lava_lake, f.has_dungeons, f.has_decoration, s.config.clone())
     };
     // (the generator's own Random is reseeded here, and nothing else reads it)
@@ -160,9 +156,7 @@ pub fn populate_flat(world: &mut World, cx: i32, cz: i32) {
     rnd.set_seed((cx as i64).wrapping_mul(a).wrapping_add((cz as i64).wrapping_mul(b)) ^ seed);
     let mut village = false;
     for (i, kind) in kinds.iter().enumerate() {
-        let mut f = world.source.as_mut().unwrap().structures[i].take().expect("structure feature re-entered");
-        let placed = f.place_in_chunk(world, rnd, cx, cz);
-        world.source.as_mut().unwrap().structures[i] = Some(f);
+        let placed = crate::structure::StructureFeature::place_in_chunk(world, i, rnd, cx, cz);
         if *kind == StartKind::Village {
             village |= placed;
         }
@@ -1103,9 +1097,7 @@ pub fn populate_nether(world: &mut World, cx: i32, cz: i32) {
     let random = world.source.as_ref().expect("populate needs the chunk source").nether.as_ref().expect("nether").random.clone();
     let rnd: &JavaRandom = &random;
     // the fortress
-    let mut f = world.source.as_mut().unwrap().structures[0].take().expect("structure feature re-entered");
-    f.place_in_chunk(world, rnd, cx, cz);
-    world.source.as_mut().unwrap().structures[0] = Some(f);
+    crate::structure::StructureFeature::place_in_chunk(world, 0, rnd, cx, cz);
     for _ in 0..8 {
         let px = x + rnd.next_int_bounded(16) + 8;
         let py = rnd.next_int_bounded(120) + 4;

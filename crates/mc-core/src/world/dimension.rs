@@ -96,9 +96,10 @@ impl World {
         w.dimension = -1;
         w.generator_flat = overworld.generator_flat;
         w.yeets_water = true;
-        let structures = overworld.source.as_ref().is_none_or(|s| s.place_structures);
         let mut source = ChunkSource::new_nether(seed);
-        source.place_structures = structures;
+        // (`NetherChunkGenerator` ignores `mapFeaturesEnabled`: its fortress places even with "Generate Structures" off. Only a
+        // Beta region world, an extension with no nether fortress, switches it off.)
+        source.place_structures = overworld.source.as_ref().is_none_or(|s| s.beta.is_none());
         w.source = Some(Box::new(source));
         w.random.set_seed(random_seed);
         w.portal_forcer = super::portal::PortalForcer::new(seed);
