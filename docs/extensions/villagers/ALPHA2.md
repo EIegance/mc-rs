@@ -38,9 +38,9 @@ Files: `vox_ext/{mod,types,config}.rs`, `mc-settings/src/{registry,ext_vox}.rs`,
   (12000), `patrols::dusk` (13000); schedule phases -> `show::set_activity`; `mobs.rs` baby -> `pens::on_baby(a, b, child)`; `spawner.rs`
   hostile attempt -> `patrols::spawn_refused(x,z)`; `siege.rs` start -> `events::alarm`; `villagers.rs` -> `hostile::on_interact`, bandit AI.
 - Network: metadata index 17 gains `rank << 14` (2 bits) and `bandit << 16`; new index 18 byte = activity (Idle 0, Work 1, Gather 2, Meal 3, Sleep
-  4, Sit 5, Mourn 6, Celebrate 7, March 8, Ring 9, Throw 10, Surrender 11). Channel kinds 6 Guards (S2C rows: entity, rank, merit, form sum, morale,
-  patrol, level, armour/weapon tier, billeted), 7 PatrolEdit (C2S: op move/pin/garrison/rename, entity, patrol, sector, name), 8 Title (S2C: kind
-  tier-up/conquest, tier, village name). New hint codes (barracks, forge, bell chest). COMPAT +1 (one bump for alpha 2). Tests: codec round-trips,
+  4, Sit 5, Mourn 6, Celebrate 7, March 8, Ring 9, Throw 10, Surrender 11). Channel kinds **7** Guards (S2C: village, coverage, tier, patrol rows, guard rows: entity, rank, merit, form sum, morale,
+  patrol, level, armour/weapon tier, billeted), **8** PatrolEdit (C2S: village, op move/pin/garrison/rename, entity, patrol, sector, name), **9** Title (S2C: kind
+  tier-up/conquest, tier, village name); kind 6 stays alpha 1's Inspect. New hint codes (barracks, forge, bell chest). COMPAT +1 (one bump for alpha 2). Tests: codec round-trips,
   V1 -> V2 NBT load, `ext_schema`.
 
 ### E1 - patrol groups and ranks (server; Sonnet, L)
@@ -198,3 +198,29 @@ Files: `client/src/entity_render.rs`, `client/src/mob_models.rs`, NEW `client/sr
 | 17 | Find a hostile village (about 1 in 20) | skulls at the well, bandits attack you, guards in iron; the vault chest is empty |
 | 18 | Cure one bandit (weakness + golden apple), then kill every bandit guard | the cured one turns passive after 60 s; the rest surrender (white puffs), title "Village conquered", the vault fills |
 | 19 | Turn Guard Patrols / Cleric Magic / Village Life / Hostile Villages off, reload | each part back to alpha-1 behaviour |
+
+## 5. E0 result: the contracts the packages fill (landed with the skeleton, 2026-11-12)
+**Dawn slots.** Per village, in `vox_village_pass` after the happiness (gated by the part): `vox_barracks_dawn` (guards), `vox_larder_dawn`, `vox_tiers_dawn`,
+`vox_events_dawn` (village life), `vox_patrols_dawn` (patrols), `vox_hostile_dawn` (hostile), all `(cfg, vi, day)`. Per villager, in `vox_dawn_eval` with a `DawnV`:
+`vox_moving_dawn`, `vox_pens_dawn` (the alpha-1 code until E3; with `vox_village_life` off the alpha-1 behaviour must stay), `vox_clothing_dawn` (village life),
+`vox_guard_dawn` (E1: morale, ranks) then `vox_gear_dawn` (E2). `vox_patrols_muster` / `vox_patrols_dusk` run once per village when the clock passes 12000 / 13000.
+**Schedule.** New goal phases 7 SUPPORT (E2), 8 MUSTER (E1), 9 EVENT (E4), 10 PEN, 11 CHEST (E3): each has a `*_pick` (`vox_override_pick`, first match wins: events,
+cleric support, chest, pens) and a goal tick with the same signature as `vox_patrol_tick` (`spot` and `timer` are the goal's scratch). The guard's pick is
+`guards::vox_guard_pick` (E1: muster, patrol, sleep). The schedule writes `activity` through `show::set_activity` (it never overwrites 6..=11).
+**Other hooks.** `vox_cleric_tick` (E2, every cleric tick with `vox_cleric_magic`), `vox_pens_on_baby` (E3; sets `vil.vox_bred`, `vil.vox_love`), spawner ->
+`vox_patrols_spawn_refused` (E1, only while `rt.covered_chunks` is not empty), siege start -> `vox_events_alarm`, `vox_hostile_on_interact` (combat.rs), `vox_ensure_bandit` (mobs.rs).
+**Runtime state** (`VoxWorld.rt`, never saved): `covered_chunks` (E1), `cleric_cd` (E2), `alarm` / `show` / `show_step` / `titles` (E4, E5), `surrender_pending` (E5); per village
+`forge_armour`, `forge_weapon`, `barracks_beds` (E2), `bell_food`, `bell_food_kinds` (E3), `professions`, `clothing_level` (filled by E0). `titles` is drained by
+`Net::vox_flush_titles`. **Config:** 127 keys in `villagers.properties` (sections Patrols and ranks, Cleric magic, Forge and barracks, Village life, Hostile villages), typed fields in `VoxConfig`.
+**Happiness:** one formula, `vox_ext::happiness` (E0 already wired coverage, clothing and the feast; E4 only fills the data and the events). **Changed from section 2:** the channel kinds above;
+E0 also owns `mc-server/src/vox_patrol_net.rs` (stub, E1 fills), `combat.rs` (one hook line) and the empty `vox_ext/{ranks,forge,cleric,events,home_score,hostile}.rs` so no package edits a shared file.
+
+### File map (who edits what)
+| package | files |
+|---|---|
+| E1 patrols | `world/vox/{guards,patrols}.rs`, `vox_ext/ranks.rs`, `mc-server/src/vox_patrol_net.rs` |
+| E2 barracks, gear, clerics | `world/vox/{gear,barracks,clerics}.rs`, `vox_ext/{forge,cleric}.rs`, `vox_ext/needs.rs` (smith, guard rows), `world/trade.rs` (supply buys) |
+| E3 larder, pens, moving | `world/vox/{larder,pens,moving,food}.rs`, `vox_ext/home_score.rs` |
+| E4 events, tiers, shows, clothing | `world/vox/{events,tiers,show,clothing}.rs`, `vox_ext/{events,happiness}.rs` |
+| E5 hostile | `world/vox/hostile.rs`, `vox_ext/hostile.rs`, `structure/village.rs`, `village.rs`, `world/targets.rs` |
+| E6 client | `client/src/{entity_render,mob_models,vox_show,title,vox_ui}.rs`, Ledger screens, `net_client/mod.rs`, `assets.tsv` |
