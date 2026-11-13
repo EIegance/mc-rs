@@ -1241,8 +1241,8 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("extended-view-distance")
         .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
         .at(U::World, "Simulation"),
-    // (a single-player row too since the review of batch 3b: the launcher's World Rules page is full, so it sits with the sorting rows)
-    tog("sort_assist", InventorySorting, "Sort Assist", "on", NextWorld)
+    // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
+    tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
         .integrated("sort-assist")
         .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
         .at(U::Interface, "Inventory Sorting"),
