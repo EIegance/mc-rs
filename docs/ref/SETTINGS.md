@@ -224,9 +224,9 @@ Every key of the settings registry: 320 rows on 9 pages, in registry order, one 
 | `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
 | `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
 | `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
-| `vox_patrols` | Guard Patrols | `on` | on / off | - | Next world | - | Guards form patrol groups under a Centurion and an Optio, march out at dusk and keep monsters away from the walls. |
-| `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash slowness, weakness and regeneration in the village by day; high-level clerics support a patrol at night. |
-| `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts and festivals, village tiers, a food chest at the bell, kept animal pens, moving house, clothing and nitwit leisure. |
+| `vox_patrols` | Guard Patrols | `on` | on / off | - | Next world | - | Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls. |
+| `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
+| `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
 | `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |

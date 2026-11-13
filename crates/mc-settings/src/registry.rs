@@ -1080,17 +1080,17 @@ pub static SETTINGS: &[Setting] = &[
     tog("vox_patrols", Villagers, "Guard Patrols", "on", NextWorld)
         .integrated("vox-patrols")
         .needs("vox_guards")
-        .hint("Guards form patrol groups under a Centurion and an Optio, march out at dusk and keep monsters away from the walls.")
+        .hint("Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_cleric_magic", Villagers, "Cleric Magic", "on", NextWorld)
         .integrated("vox-cleric-magic")
         .needs("villager_overhaul")
-        .hint("Clerics splash slowness, weakness and regeneration in the village by day; high-level clerics support a patrol at night.")
+        .hint("Clerics splash potions to defend the village by day; high-level clerics support a patrol at night.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
         .integrated("vox-village-life")
         .needs("villager_overhaul")
-        .hint("Funerals, feasts and festivals, village tiers, a food chest at the bell, kept animal pens, moving house, clothing and nitwit leisure.")
+        .hint("Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_hostile", Villagers, "Hostile Villages", "on", NextWorld)
         .integrated("vox-hostile-villages")
