@@ -73,8 +73,14 @@ pub struct HostConfig {
     pub deep_rules: mc_core::world::DeepRules,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
+    /// The extension `entity-net-smooth` (MOB-WALL-SNAP; default on): clients that list `MCRS|Prec` are sent the exact positions of the entities they track.
+    pub entity_net_smooth: bool,
     pub stats_survival_only: bool,
     pub fix_traveller_position: bool,
+    /// The extension `dry-nether-end`: the Nether and the End made at start-up stay dry although the overworld rains (default on in the servers; off is vanilla).
+    pub dry_nether_end: bool,
+    /// The extension `announce-sleep`: the `announceSleep` game rule exists (chat lines when a player gets into a bed). Default false (vanilla).
+    pub announce_sleep: bool,
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
     pub modern_commands: bool,
@@ -85,6 +91,9 @@ pub struct HostConfig {
     pub mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     /// The extension `breakable-bedrock` (BEDROCK-TNT): the parameters of the bedrock damage, or None (off, the default: vanilla, bedrock is immune).
     pub breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
+    /// The extension `villager-overhaul` (VOX): the parameters of the Balanced Villager Overhaul (with its part switches), or None (off: vanilla villagers).
+    /// The default of every test config is None; the settings of a real server and of single player say Some by default (the master default is on).
+    pub villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
     /// The extension `worldgen` (WG-A4): `None` (off, the default) is vanilla, nothing read, nothing written. `Some(preset id)`: a world with a
     /// `worldgen/` folder generates with its active config (and stamps its chunks); a NEW world gets the folder with this preset as
     /// version 0. A world that exists without the folder is left alone (vanilla, nothing written). Superflat worlds never get one.
@@ -583,6 +592,8 @@ impl Host {
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
         apply_world_rules(&mut world, &cfg, level.hardcore);
+        // (read by the Nether and the End made below: `World.initWeather` of a world that starts while it rains)
+        world.dry_nether_end = cfg.dry_nether_end;
         // (`SavedDataStorage.getNextCount` writes `data/idcounts.dat` at once; the three dimensions share one storage)
         world.id_counts_file = Some(dir.join("data").join("idcounts.dat"));
         let mut server = Server::new(world, cfg.view_distance, cfg.max_players, cfg.spawn_protection);
@@ -610,7 +621,9 @@ impl Host {
         server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.set_craft_shift_grid(cfg.craft_shift_grid);
         server.set_backports(cfg.backports);
+        server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
         server.set_enderman_griefing(cfg.enderman_griefing);
+        server.set_announce_sleep(cfg.announce_sleep);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
         server.set_deep_rules(cfg.deep_rules);
@@ -628,15 +641,19 @@ impl Host {
         server.net().allow_flight = cfg.allow_flight;
         server.net().announce_achievements = cfg.announce_achievements;
         server.net().stats_survival_only = cfg.stats_survival_only;
+        server.net().entity_net_smooth = cfg.entity_net_smooth;
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
         server.net().modern_commands = cfg.modern_commands;
+        server.net().content_packs = cfg.content_packs;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
         if cfg.mob_difficulty.is_some() {
             server.net().dmd_file = Some(cfg.files.join(crate::dmd_config_file::FILE_NAME));
         }
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
+        server.set_villager_overhaul(cfg.villagers.clone());
+        load_vox_villages(&mut server.world, &dir);
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -729,7 +746,7 @@ impl Host {
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
     pub fn save(&mut self, _silent: bool) {
-        self.save_worlds(true);
+        self.save_worlds(true, true);
     }
 
     /// WG-UPG, `/worldgen upgrade confirm`: everything is saved and written out, the world folder is backed up and upgraded to the deep &
@@ -752,7 +769,7 @@ impl Host {
     /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
     /// writes them and the region files while the server goes on ticking (every NBT is built on the tick thread, now).
     pub fn autosave(&mut self) {
-        self.save_worlds(false);
+        self.save_worlds(false, false);
     }
 
     /// `ChunkIo.waitUntilFinished` for the three dimensions: everything queued is in the region files (before a world's folder is deleted).
@@ -762,9 +779,14 @@ impl Host {
         self.server.with_end(|w| w.wait_chunk_io());
     }
 
-    fn save_worlds(&mut self, wait: bool) {
+    fn save_worlds(&mut self, wait: bool, force: bool) {
         // (`deleteWorldAndStop` set `stopping`: `saveWorlds` does nothing from then on)
         if self.server.net().delete_world_requested {
+            return;
+        }
+        // (`ServerWorld.save`: `if (chunkSource.shouldSave())`, i.e. not under `save-off`; `save-all` lifts the flag around its own save, `force`)
+        if !force && self.server.net().saving_disabled {
+            self.server.save_players();
             return;
         }
         // (a dedicated server's `/defaultgamemode` changed the level's data; an integrated server's did not)
@@ -785,17 +807,24 @@ impl Host {
     /// uses; a world that never stored one gets no file, and a stamp that already names them is not rewritten.
     pub fn write_backport_stamp(&mut self) {
         let used = self.server.bp_blocks_used();
-        if used == 0 {
+        let mounts = self.server.bp_mounts_used();
+        if used == 0 && !mounts {
             return;
         }
         if let Err(e) = mc_backports::stamp::Stamp::record(&self.dir, &mc_core::bp_ext::blocks::stamp_keys(used), &[]) {
             eprintln!("The backports stamp of the world could not be written: {e}");
         }
+        if mounts {
+            if let Err(e) = mc_backports::stamp::Stamp::record_mounts(&self.dir) {
+                eprintln!("The backports stamp of the world could not be written: {e}");
+            }
+        }
     }
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
     pub fn shutdown(&mut self) {
-        self.save(false);
+        // (`saveWorlds` -> `ServerWorld.save` does nothing while `save-off` is in force: only the players are written)
+        self.save_worlds(true, false);
         // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age; a newer owner's lock is left as it is)
         if mc_core::session_lock::check_token(&self.dir, self.session_token).is_ok() {
             mc_core::worldgen_upgrade::release_session_lock(&self.dir);
@@ -878,6 +907,7 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
         server.with_end(|w| w.autosave_chunks());
     }
     save_villages(server, dir);
+    save_vox_villages(server, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
     save_structures(server, dir);
@@ -934,6 +964,49 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     match result {
         Ok(()) => server.world.villages.dirty = false,
         Err(e) => eprintln!("Saving the villages failed: {e}"),
+    }
+}
+
+/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone.
+fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
+    let Some(root) = server.world.vox_villages_nbt() else { return };
+    let path = dir.join("data").join("mcrs_villages.dat");
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(old) = mc_core::nbt::read_compressed(&bytes) {
+            if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
+                return;
+            }
+        }
+    }
+    let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Saving mcrs_villages.dat failed: {e:?}");
+            return;
+        }
+    };
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let data = dir.join("data");
+    let tmp = data.join("mcrs_villages.dat.tmp");
+    if let Err(e) = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, &path)) {
+        eprintln!("Saving mcrs_villages.dat failed: {e}");
+    }
+}
+
+/// VOX: loads `data/mcrs_villages.dat` (nothing when the extension is off or the file is missing).
+fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
+    if world.vox.is_none() {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(dir.join("data").join("mcrs_villages.dat")) {
+        match mc_core::nbt::read_compressed(&bytes) {
+            Ok(root) => {
+                if !world.vox_villages_load(&root.compound) {
+                    eprintln!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
+                }
+            }
+            Err(e) => eprintln!("Failed to load mcrs_villages.dat: {e:?}"),
+        }
     }
 }
 
@@ -1170,12 +1243,16 @@ mod tests {
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
+            announce_sleep: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
+            villagers: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,
@@ -1330,6 +1407,23 @@ mod tests {
             LevelLoad::Loaded { data, .. } => assert_eq!(data.game_type, 2),
             _ => panic!("level.dat does not load"),
         }
+    }
+
+    #[test]
+    fn stop_under_save_off_writes_no_world_but_save_all_does() {
+        let tmp = Temp::new("stopoff");
+        let mut host = open(&tmp.0);
+        host.server.net().saving_disabled = true;
+        for _ in 0..3 {
+            host.tick(|_| {});
+        }
+        host.server.net().save_requested = true;
+        host.tick(|_| {});
+        assert_eq!(saved_time(&tmp.0), 4, "save-all saves although saving is off");
+        host.tick(|_| {});
+        host.server.net().stop_requested = true;
+        assert!(host.tick(|_| {}));
+        assert_eq!(saved_time(&tmp.0), 4, "a stop under save-off leaves the world files as they are");
     }
 
     #[test]

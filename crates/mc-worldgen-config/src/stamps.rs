@@ -16,7 +16,7 @@ use crate::canonical::sha256_hex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub const MAGIC: &[u8; 4] = b"MCST";
 pub const STAMP_VERSION: u8 = 1;
@@ -381,8 +381,9 @@ pub fn load_dir(dir: &Path) -> usize {
         let p = e.path();
         if p.extension().is_some_and(|x| x == "stamp") && e.metadata().is_ok_and(|m| m.len() as usize <= MAX_STAMP_BYTES) {
             if let Ok(bytes) = std::fs::read(&p) {
-                if register(&bytes).is_ok() {
-                    n += 1;
+                match register(&bytes) {
+                    Ok(_) => n += 1,
+                    Err(e) => eprintln!("[worldgen] {}: not a usable stamp, skipped ({e})", p.display()),
                 }
             }
         }
@@ -629,8 +630,8 @@ pub fn placements(seed: u64, owner: u64, index: u32, s: &StampScatter, reach: f6
                 x: (i as f64 + d_x) * sp,
                 z: (j as f64 + d_z) * sp,
                 y_frac: d_y,
-                cos: angle.cos(),
-                sin: angle.sin(),
+                cos: mc_jvm::det_math::cos(angle),
+                sin: mc_jvm::det_math::sin(angle),
                 mirror: s.mirror && d_mirror < 0.5,
                 scale: s.scale[0] + (s.scale[1] - s.scale[0]) * d_scale,
                 amp: s.amplitude[0] + (s.amplitude[1] - s.amplitude[0]) * d_amp,
@@ -684,6 +685,14 @@ impl CavePlacement<'_> {
     }
 }
 
+/// Says once per stamp that a scatter entry was left out because the library does not have the stamp (the terrain then differs from the config's).
+fn warn_dropped(r: &StampRef) {
+    static SAID: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    if SAID.get_or_init(Default::default).lock().map_or(true, |mut s| s.insert(r.sha.clone())) {
+        eprintln!("[worldgen] the stamp \"{}\" ({}) is not available: its scatter entries are left out, so the terrain differs from the config", r.name, r.sha);
+    }
+}
+
 impl ScatterSet {
     /// Compiles the entries whose stamp is in the library and of the wanted kind (`first_index` numbers the entries, so two lists of one owner
     /// draw differently). `None` when nothing is left.
@@ -692,7 +701,10 @@ impl ScatterSet {
             .iter()
             .enumerate()
             .filter_map(|(k, s)| {
-                let stamp = lookup(&s.stamp.sha)?;
+                let Some(stamp) = lookup(&s.stamp.sha) else {
+                    warn_dropped(&s.stamp);
+                    return None;
+                };
                 let ok = match want {
                     Want::Height => stamp.kind() == StampKind::Height,
                     Want::Cave => stamp.kind() != StampKind::Height,

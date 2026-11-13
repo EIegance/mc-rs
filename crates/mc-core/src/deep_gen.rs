@@ -23,6 +23,7 @@
 //!
 //! The cave builder (WG-F6) adds to stage 4: the config's extra carvers (large caverns, noise caves, shafts, `overworld::extra_carvers`) run
 //! after the caves and ravines, with the deep carvers' liquid; a config that lists none, and has no stone mix, makes the blocks it always made.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use crate::biome::block;
 use crate::chunk::Section;
@@ -605,7 +606,7 @@ fn mix_threshold(fraction: f64) -> f32 {
         return -1.0;
     }
     let f = fraction.clamp(0.001, 0.999);
-    (0.5 - SIGMA * 0.5513 * (f / (1.0 - f)).ln()) as f32
+    (0.5 - SIGMA * 0.5513 * mc_jvm::det_math::ln(f / (1.0 - f))) as f32
 }
 
 /// Smooth 3D value noise (0..1, blotches about `scale` blocks wide) at the points of a grid 4 blocks apart: `n` points from the world position

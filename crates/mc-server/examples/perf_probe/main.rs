@@ -432,6 +432,7 @@ fn run() {
     let mut fly_ticks = 400u32;
     let mut busy_ticks = 1200u32;
     let mut digest = false;
+    let mut viewers = 0usize;
     let mut crowd = 8usize;
     let mut crowd_speed = 1.0f64;
     let mut dmd_level: Option<i32> = None;
@@ -455,6 +456,8 @@ fn run() {
             "--fly" => fly_ticks = args.next().unwrap().parse().unwrap(),
             "--busy" => busy_ticks = args.next().unwrap().parse().unwrap(),
             "--digest" => digest = true,
+            // more connected players standing at the spawn (viewers of every tracked entity there: the tracker's per-viewer work)
+            "--viewers" => viewers = args.next().unwrap().parse().unwrap(),
             "--crowd" => crowd = args.next().unwrap().parse().unwrap(),
             "--crowd-speed" => crowd_speed = args.next().unwrap().parse().unwrap(),
             "--dmd" => dmd_level = Some(args.next().unwrap().parse().unwrap()),
@@ -523,6 +526,9 @@ fn run() {
         p.abilities.allow_flying = true;
         p.abilities.flying = true;
         p.abilities.invulnerable = true;
+    }
+    for i in 0..viewers {
+        server.login(&format!("viewer{i}"));
     }
     net.drain(&mut server);
     for ph in phases.iter().filter(|p| *p != "gen") {

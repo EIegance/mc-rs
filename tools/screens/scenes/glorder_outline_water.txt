@@ -1,0 +1,12 @@
+# GLORDER: the block outline seen from under water (GameRenderer.renderWorld: the submerged branch draws it before the water pass, so it shows through the surface)
+world=water_shore
+seed=1
+x=16.5
+y=5.6
+z=8.5
+yaw=0
+pitch=-40
+time=6000
+weather=clear
+wait=200
+outline=16:7:10

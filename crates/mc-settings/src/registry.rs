@@ -57,6 +57,8 @@ pub static PAGES: &[Page] = &[
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
+    // (VOX: the Villager Overhaul's switches; the game lists them under Gameplay > Villagers, `UiPage::Gameplay`)
+    page(Villagers, "Villagers", None, "Villagers..."),
     // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
     page(MobRules, "Mobs", None, "Mobs..."),
     page(MobCaps, "Mob Caps", Some(MobRules), "Mob Caps..."),
@@ -186,6 +188,8 @@ const ANTIALIASING: &[(&str, &str)] = &[("off", "Off"), ("fxaa", "FXAA"), ("smaa
 const ANISOTROPIC: &[(&str, &str)] = &[("off", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x"), ("16", "16x")];
 /// (the radius of the square of biome columns: 1 is vanilla's 3 x 3)
 const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"), ("3", "7x7"), ("4", "9x9"), ("5", "11x11"), ("6", "13x13"), ("7", "15x15")];
+/// ATM-2: the biome atmosphere's particle quality (`auto` follows the graphics card until the micro-bench exists).
+const ATMOS_PARTICLES: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
@@ -282,6 +286,18 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
         .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
+    // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
+    tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)
+        .vk()
+        .env(&["MC_GFX_BIOME_ATMOSPHERE"])
+        .hint("A world's packs may bring drifting particles for their biomes, such as mist, spores or falling leaves; off draws none.")
+        .at(U::Graphics, "Atmosphere").cost(C::LowCost),
+    choice("atmos_particles", Particles, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
+        .vk()
+        .needs("biome_atmosphere")
+        .env(&["MC_GFX_ATMOS_PARTICLES"])
+        .hint("The most atmosphere particles alive at once; Auto picks by your graphics card.")
+        .at(U::Graphics, "Atmosphere").cost(C::MediumCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
@@ -1016,6 +1032,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
         .at(U::Gameplay, "Statistics"),
+    tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
+        .integrated("entity-net-smooth")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks.")
+        .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
         .hint("Statistics count only in survival and hardcore; creative and adventure pause them.")
@@ -1032,6 +1052,31 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")
         .at(U::Gameplay, "Mobs"),
+    // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
+    tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
+        .integrated("villager-overhaul")
+        .hint("Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_levels", Villagers, "Needs & Levels", "on", NextWorld)
+        .integrated("vox-levels")
+        .needs("villager_overhaul")
+        .hint("Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_economy", Villagers, "Village Economy", "on", NextWorld)
+        .integrated("vox-economy")
+        .needs("villager_overhaul")
+        .hint("Offers re-roll every two days with a stock; village size and happiness change the prices.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_happiness", Villagers, "Village Happiness", "on", NextWorld)
+        .integrated("vox-happiness")
+        .needs("villager_overhaul")
+        .hint("Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_guards", Villagers, "Guards", "on", NextWorld)
+        .integrated("vox-guards")
+        .needs("villager_overhaul")
+        .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
+        .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
@@ -1040,6 +1085,15 @@ pub static SETTINGS: &[Setting] = &[
     tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
         .integrated("fix-traveller-position")
         .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
+        .at(U::World, "Rules"),
+    tog("dry_nether_end", WorldRules, "Dry Nether and End", "on", NextWorld)
+        .integrated("dry-nether-end")
+        .shown(Shown::Launcher)
+        .hint("The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops.")
+        .at(U::World, "Rules"),
+    tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
+        .integrated("announce-sleep")
+        .hint("Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla.")
         .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
         .integrated("spectator-mode")
@@ -1194,6 +1248,9 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_pet_death", BackportFixes, "Pet Death Messages", "A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does.")
         .integrated("bp-pet-death")
         .at(U::Backports, "Fixes"),
+    bp("bp_dupe_guards", BackportFixes, "Dupe Fixes", "Closes item duplications of 1.6.4, such as emptying a chest minecart twice through a portal.")
+        .integrated("bp-dupe-guards")
+        .at(U::Backports, "Fixes"),
     // ---- Backports > Building ----
     bp("bp_floor_buttons", BackportBuilding, "Floor Buttons", "Buttons can be placed on the top and underside of blocks.")
         .integrated("bp-floor-buttons")
@@ -1282,6 +1339,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Backports, "New Blocks"),
     bp("bp_stonecutter", NewBlocks, "Stonecutter", "A stonecutter block cuts stone blocks into stairs, slabs and walls with one click.")
         .integrated("bp-stonecutter")
+        .at(U::Backports, "New Blocks"),
+    bp("bp_vox_blocks", NewBlocks, "Villager Workstations", "Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe.")
+        .integrated("bp-vox-blocks")
         .at(U::Backports, "New Blocks"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 308 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 320 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -43,6 +43,9 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `clouds_far_distance` | Far Cloud Dist. | `32` | 8..64 step 1 | `MC_GFX_CLOUDS_FAR_DISTANCE` | Live | Low cost | How many chunks away the far clouds end. |
 | `clouds_far_fade` | Far Cloud Fade | `70` | 0..100% step 5 | `MC_GFX_CLOUDS_FAR_FADE` | Live | No cost | Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge. |
 | `cloud_height` | Cloud Height | `128` | 128..512 step 8 | `MC_GFX_CLOUD_HEIGHT` | Live | No cost | The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world. |
+| **Atmosphere** | | | | | | | |
+| `biome_atmosphere` | Biome Atmosphere | `off` | on / off | `MC_GFX_BIOME_ATMOSPHERE` | Live | Low cost | A world's packs may bring drifting particles for their biomes, such as mist, spores or falling leaves; off draws none. |
+| `atmos_particles` | Atmosphere Particles | `auto` | `auto` / `off` / `low` / `medium` / `high` | `MC_GFX_ATMOS_PARTICLES` | Live | Medium cost | The most atmosphere particles alive at once; Auto picks by your graphics card. |
 | **Distant Terrain** | | | | | | | |
 | `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
@@ -215,12 +218,19 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla. |
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
+| **Villagers** | | | | | | | |
+| `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
+| `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
+| `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
+| `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
+| `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks. |
 | `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
 | `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
 | **Voice Chat** | | | | | | | |
@@ -299,6 +309,8 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | **Rules** | | | | | | | |
 | `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
+| `dry_nether_end` | Dry Nether and End | `on` | on / off | - | Next world | - | The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops. |
+| `announce_sleep` | Sleep Announcements | `on` | on / off | - | Next world | - | Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla. |
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
 | `modern_commands` | Modern Commands | `on` | on / off | - | Next world | - | Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
@@ -339,6 +351,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `bp_axe_ladder` | Axe on Ladders | `on` | on / off | - | Next world | - | Axes break ladders at their tool speed. |
 | `bp_bed_wood` | Wood Beds | `on` | on / off | - | Next world | - | Beds make the wood sound, and an axe breaks them at its tool speed, as in modern Minecraft. |
 | `bp_pet_death` | Pet Death Messages | `on` | on / off | - | Next world | - | A named tamed wolf, cat or horse that dies tells its owner how, as a player's death does. |
+| `bp_dupe_guards` | Dupe Fixes | `on` | on / off | - | Next world | - | Closes item duplications of 1.6.4, such as emptying a chest minecart twice through a portal. |
 | **Building** | | | | | | | |
 | `bp_jukebox_automation` | Jukebox Automation | `on` | on / off | - | Next world | - | A playing jukebox gives redstone power, and hoppers and droppers load and unload it. |
 | `bp_hopper_bowl` | Hopper Bowl | `on` | on / off | - | Next world | - | A hopper is a bowl, not a full block: drops over it stay in it and are taken instead of being pushed out. |
@@ -373,6 +386,7 @@ Every key of the settings registry: 308 rows on 9 pages, in registry order, one 
 | `bp_wither_rose` | Wither Roses | `on` | on / off | - | Next world | - | Mobs killed by a wither leave a wither rose, which poisons with wither on touch. |
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
+| `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe. |
 
 ## Server
 

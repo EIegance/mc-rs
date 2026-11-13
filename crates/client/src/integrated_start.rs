@@ -15,7 +15,7 @@ use crate::screen::{Action, MessageScreen};
 use crate::{worlds, App, Ctx};
 use mc_core::level::LevelData;
 use mc_server::host::HostConfig;
-use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe};
+use mc_server::integrated::{Handle, IntegratedConfig, IntegratedServer, MemoryPipe, StopWait};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use winit::event_loop::ActiveEventLoop;
@@ -35,19 +35,24 @@ pub struct Integrated {
 
 impl Integrated {
     /// `Minecraft.setWorld(null)`'s `server.stop()` (`running = false`), after the connection ended: the server thread saves the players
-    /// and the worlds in `shutdown()`; this waits for it.
-    fn stop(mut self) {
+    /// and the worlds in `shutdown()`; this waits for it, for at most the stop limit ([`mc_server::crash_watch::stop_limit`], the watchdog's
+    /// own, plus a grace). `Err(reason)`: the thread did not end (a tick that never ends, a save that never ends); it is left running, and
+    /// nothing may open the world again in this process.
+    fn stop(mut self) -> Result<(), String> {
         // (a connection that never got into the game says goodbye as it is dropped)
         drop(self.remote.take());
         crate::exit_save::clear();
         self.pipe.close_client();
         self.pipe.request_stop();
-        if let Some(h) = self.handle.take() {
-            match h.join() {
-                Ok(()) => eprintln!("[client] the integrated server stopped"),
-                Err(e) => eprintln!("[client] the integrated server ended with an error: {e}"),
-            }
+        let Some(h) = self.handle.take() else { return Ok(()) };
+        eprintln!("[client] saving the world and stopping the integrated server");
+        let limit = mc_server::crash_watch::stop_limit() + std::time::Duration::from_secs(15);
+        match h.wait_stopped(limit, || {}) {
+            StopWait::Stopped(Ok(())) => eprintln!("[client] the integrated server stopped"),
+            StopWait::Stopped(Err(e)) => eprintln!("[client] the integrated server ended with an error: {e}"),
+            StopWait::Hung(why) => return Err(why),
         }
+        Ok(())
     }
 
     /// `LocalConnection.setPaused` (the game loop sets it when `Minecraft.paused` changes; a plain store every frame is the same).
@@ -68,6 +73,11 @@ impl Integrated {
     }
 }
 
+/// The crash text when Save and Quit (or leaving, or closing the window) could not stop the server thread.
+pub(crate) fn hung_stop_message(why: &str) -> String {
+    format!("Save and Quit could not finish: {why}. The game ends now; the world keeps its last save (see crash-reports for the server's state).")
+}
+
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
 /// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, the base spawn
 /// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
@@ -75,6 +85,7 @@ impl Integrated {
 /// below or above 10) sets the view distance (3..=15); `MC_SIMULATION_DISTANCE` (the launcher's "Simulation distance"; D1, an
 /// extension) the radius of random ticks around the player, 1..=15, vanilla 7 (the spawner's radius is one more). Both are options of the
 /// Extensions screens too (`ext_options`: the variable, else the game's file, else vanilla's number), read here when a world is opened.
+#[allow(clippy::too_many_arguments)]
 fn host_config(
     ctx: &Ctx,
     dir: PathBuf,
@@ -83,6 +94,7 @@ fn host_config(
     enchanting_rework: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     mob_difficulty: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
     breakable_bedrock: Option<std::sync::Arc<mc_core::bedrock_ext::BedrockConfig>>,
+    villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
     // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
@@ -106,7 +118,10 @@ fn host_config(
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         stats_survival_only: ext.stats_survival_only,
+        entity_net_smooth: ext.entity_net_smooth,
         fix_traveller_position: ext.fix_traveller_position,
+        dry_nether_end: ext.dry_nether_end,
+        announce_sleep: ext.announce_sleep,
         spectator_mode: ext.spectator_mode,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
@@ -116,6 +131,7 @@ fn host_config(
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,
+        villagers,
         worldgen: ext.world_gen.then(|| "vanilla".to_string()),
         worldgen_bounds: None,
         content_packs: ext.content_packs,
@@ -242,6 +258,28 @@ impl App {
         } else {
             None
         };
+        // the extension `villager-overhaul` (VOX): `<game dir>/villagers.properties`, as for mob-difficulty; the part switches are the options'
+        let villagers = if crate::ext_options::current().villager_overhaul {
+            match mc_server::vox_config_file::load_or_create(&ctx.game_dir.join(mc_server::vox_config_file::FILE_NAME)) {
+                Ok(loaded) => {
+                    for n in &loaded.notes {
+                        eprintln!("[client] {n}");
+                    }
+                    let o = crate::ext_options::current();
+                    let mut config = loaded.config;
+                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards };
+                    Some(std::sync::Arc::new(config))
+                }
+                Err(errs) => {
+                    let lines: Vec<&str> = errs.iter().map(String::as_str).collect();
+                    let screen = MessageScreen::new(&ctx.lang.translate("selectWorld.title"), &lines);
+                    self.handle(Action::Open(Box::new(screen)), event_loop);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let owner = ctx.local.name.clone();
         let save_dir = dir.clone();
         {
@@ -253,7 +291,7 @@ impl App {
             st.increment(mc_core::stats::GAMES_STARTED, 1);
         }
         // (the owner, cheats and the other single-player rules are `IntegratedServer::open`'s: `integrated::apply_rules`)
-        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock), &owner);
+        let mut cfg = IntegratedConfig::new(host_config(ctx, dir, &name, &level, enchanting_rework, mob_difficulty, breakable_bedrock, villagers), &owner);
         // (the extension `chunk-send-rate`: the integrated server's `Net` is set while the world opens)
         let setting = crate::ext_options::current().chunk_send_rate as i32;
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
@@ -374,11 +412,16 @@ impl App {
     /// has to be gone first.
     pub(crate) fn stop_integrated(&mut self) {
         if let Some(i) = self.integrated.take() {
-            i.stop();
+            let stopped = i.stop();
             // (a world that did not start leaves the statistics of its record too)
             if let Some(c) = self.ctx.as_ref() {
                 c.stats.borrow_mut().store.leave();
                 crate::inv_sort::store::set_scope(None);
+            }
+            // THREADS-AUDIT 1: a server thread that cannot end (the watchdog's hang report is written) is not waited for for ever; the
+            // program ends as a crash of the server thread (what is already on disk stays; saving from here would race the hung thread)
+            if let Err(why) = stopped {
+                self.game_crashed(&hung_stop_message(&why));
             }
         }
     }
@@ -613,5 +656,14 @@ mod server_rules_tests {
             assert_eq!(d.get(key).as_deref(), Some(default), "{key}");
             assert_eq!(row.apply, mc_settings::Apply::NextWorld, "{key}");
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    #[test]
+    fn the_hung_stop_message_says_what_happened() {
+        let m = super::hung_stop_message("the server thread did not end within 135 s of the stop");
+        assert!(m.contains("Save and Quit could not finish") && m.contains("135 s") && m.contains("last save"), "{m}");
     }
 }

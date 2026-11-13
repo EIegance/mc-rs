@@ -265,6 +265,22 @@ impl WalkClient {
         }
     }
 
+    /// The tick of a player that rides (the movement is the vehicle's): the timers `PlayerEntity.tick` / `InputClientPlayerEntity.mobTick` still
+    /// count (the sprint and double-tap timers, the portal / nausea overlay, the item in use) without the body's own travel.
+    pub fn rider_tick(&mut self, world: &mut World, p: &mut PlayerEntity) {
+        world.player_tick_item_use(p);
+        if self.sprint_timer > 0 {
+            self.sprint_timer -= 1;
+            if self.sprint_timer == 0 {
+                self.set_sprinting(p, false);
+            }
+        }
+        if self.double_tap_sprint_time > 0 {
+            self.double_tap_sprint_time -= 1;
+        }
+        self.portal_tick(p);
+    }
+
     /// The portal part of `InputClientPlayerEntity.mobTick`: `inPortal` (set by `PortalBlock.onEntityCollision` in the last tick's move)
     /// counts `portalTime` up by 0.0125 (the trigger sound and the screen closed at 0), nausea of more than 60 ticks by 0.006666667,
     /// else it falls by 0.05; the portal cooldown counts down.

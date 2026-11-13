@@ -162,7 +162,15 @@ pub struct DedicatedSettings {
     /// The extension `stats-survival-only` (STATS-SURVIVAL; not a vanilla property): no statistic counts while a player is in creative or
     /// adventure (achievements still count). Default false (vanilla); read only when the file has it.
     pub stats_survival_only: bool,
+    /// The extension `entity-net-smooth` (MOB-WALL-SNAP; not a vanilla property): Rust clients are sent exact entity positions. Default on; never added to the file.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
+    /// The extension `dry-nether-end` (not a vanilla property): the Nether and the End stay dry when the server is started while it rains
+    /// (vanilla: they take the overworld's rain for the whole run). Default on; never added to the file.
+    pub dry_nether_end: bool,
+    /// The extension `announce-sleep` (not a vanilla property): the `announceSleep` game rule exists and a player getting into a bed is announced
+    /// in chat. Default on; never added to the file.
+    pub announce_sleep: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
     /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
@@ -179,6 +187,11 @@ pub struct DedicatedSettings {
     /// The extension `breakable-bedrock` (BEDROCK-TNT; not a vanilla property): a lot of TNT breaks bedrock, parameters in `bedrock-tnt.properties`
     /// next to `server.properties`. Default TRUE (the user's; the core keeps `World.bedrock_tnt = None`); read (and never written back) only when the file has it.
     pub breakable_bedrock: bool,
+    /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul, parameters in `villagers.properties` next to
+    /// `server.properties`. Default TRUE (the user's; the core keeps `World.vox = None`); read (and never written back) only when the file has it.
+    pub villager_overhaul: bool,
+    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default true, read only when the file has them).
+    pub vox_parts: mc_core::vox_ext::VoxParts,
     /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
     /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
     pub illumination_enchant: bool,
@@ -392,13 +405,24 @@ impl DedicatedSettings {
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
+        let entity_net_smooth = if p.contains("entity-net-smooth") { p.get_bool("entity-net-smooth", true) } else { true };
         let fix_traveller_position = if p.contains("fix-traveller-position") { p.get_bool("fix-traveller-position", true) } else { true };
+        let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
+        let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
         // (the dedicated default is on, as the registry's; a file that lacks the key is never given it)
         let breakable_bedrock = if p.contains("breakable-bedrock") { p.get_bool("breakable-bedrock", true) } else { true };
+        let villager_overhaul = if p.contains("villager-overhaul") { p.get_bool("villager-overhaul", true) } else { true };
+        let mut vox_part = |key: &str| if p.contains(key) { p.get_bool(key, true) } else { true };
+        let vox_parts = mc_core::vox_ext::VoxParts {
+            levels: vox_part("vox-levels"),
+            economy: vox_part("vox-economy"),
+            happiness: vox_part("vox-happiness"),
+            guards: vox_part("vox-guards"),
+        };
         let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
         let worldgen_preset = if p.contains("worldgen-preset") { p.get_string("worldgen-preset", "vanilla") } else { "vanilla".to_string() };
@@ -464,12 +488,17 @@ impl DedicatedSettings {
             voice,
             announce_achievements,
             stats_survival_only,
+            entity_net_smooth,
             fix_traveller_position,
+            dry_nether_end,
+            announce_sleep,
             spectator_mode,
             modern_commands,
             enchanting_rework,
             mob_difficulty,
             breakable_bedrock,
+            villager_overhaul,
+            vox_parts,
             illumination_enchant,
             worldgen,
             worldgen_preset,
@@ -895,6 +924,22 @@ ca-trash-days=9999
 ").0.spectator_mode);
         assert!(read_text(b"spectator-mode=true
 ").0.spectator_mode);
+    }
+
+    #[test]
+    fn dry_nether_end_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.dry_nether_end && !file.contains("dry-nether-end"), "{file}");
+        assert!(!read_text(b"dry-nether-end=false\n").0.dry_nether_end);
+        assert!(read_text(b"dry-nether-end=true\n").0.dry_nether_end);
+    }
+
+    #[test]
+    fn announce_sleep_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.announce_sleep && !file.contains("announce-sleep"), "{file}");
+        assert!(!read_text(b"announce-sleep=false\n").0.announce_sleep);
+        assert!(read_text(b"announce-sleep=true\n").0.announce_sleep);
     }
 
     #[test]

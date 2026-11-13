@@ -13,6 +13,7 @@
 //! The context is `None` ([`crate::world::ChunkSource::blend`]) while the active version has no frontier (a new world, or nothing
 //! was there when it was switched on): the generator's cost is then one `Option` test. A chunk with no frontier chunk within
 //! [`MAX_BLEND_BLOCKS`] gets `None` from [`BlendContext::field`] after at most four hash lookups.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -93,6 +93,8 @@ const LOGIN_IDS: [u8; 7] = [1, 2, 108, 205, 250, 252, 254];
 /// The most bytes that may wait unwritten in a connection's send buffer (`RemoteConnection`: `sendQueueSize > 2097152` is
 /// "disconnect.overflow"). Measured after the socket was written to, so a burst that a reading client takes at once does not count.
 pub const MAX_PENDING_SEND: usize = 2 * 1024 * 1024;
+/// The capacity a player's outbox keeps after a write (a chunk burst's larger buffer is let go).
+const OUTBOX_KEEP: usize = 256 * 1024;
 
 /// The most packets (and bytes) a player may have waiting for the tick's handler; a client that sends faster than the 1001 a tick the
 /// handler reads is "disconnect.overflow" (a valid client sends a few dozen a tick).
@@ -379,13 +381,25 @@ impl Listener {
     /// [`Listener::write_out`] on the server's state: the mid-tick flush of [`Net::flush_now`] has no `Server`, only the `Net`.
     fn write_out_net(c: &mut Conn, net: &mut Net) {
         if let Some(eid) = c.player {
-            let out = if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
+            if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
                 // the keep-alive leaves now: its send time is the write, not the tick that queued it (tick work after it is not wire time)
                 if p.keepalive_unwritten && !p.outbox.is_empty() {
                     p.keepalive_unwritten = false;
                     p.keepalive_sent = p.keepalive_sent.map(|(_, id)| (Instant::now(), id));
                 }
-                std::mem::take(&mut p.outbox)
+                // (SP3-SEND: the outbox is copied to the end of the write buffer and encrypted there, and keeps its capacity for the next
+                // tick: it was taken out whole, encrypted in a `Vec` and copied again, and grown from zero every tick)
+                if !p.outbox.is_empty() {
+                    let n = c.wbuf.len();
+                    c.wbuf.extend_from_slice(&p.outbox);
+                    p.outbox.clear();
+                    if p.outbox.capacity() > OUTBOX_KEEP {
+                        p.outbox.shrink_to(OUTBOX_KEEP);
+                    }
+                    if let Some(e) = &mut c.enc {
+                        e.encrypt(&mut c.wbuf[n..]);
+                    }
+                }
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
                 let mut p = net.departed.remove(i);
@@ -397,12 +411,9 @@ impl Listener {
                 if let Some(n) = p.closed_at {
                     p.outbox.truncate(n);
                 }
-                p.outbox
-            } else {
-                Vec::new()
-            };
-            if !out.is_empty() {
-                Self::send_raw(c, out);
+                if !p.outbox.is_empty() {
+                    Self::send_raw(c, p.outbox);
+                }
             }
         }
         let mut written = 0;

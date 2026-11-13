@@ -777,7 +777,9 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::Zombie => (Kind::Zombie { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::ZombiePigman => (Kind::ZombiePigman { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
-                MobKind::Villager => (Kind::Villager { profession: m.vil.profession }, m.age < 0),
+                // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
+                MobKind::Villager if m.vil.vox.as_deref().is_some_and(|v| v.prof == mc_core::vox_ext::types::Prof::Guard) => (Kind::ZombieVillager { converting: false }, m.age < 0),
+                MobKind::Villager => (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0) }, m.age < 0),
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
@@ -1266,7 +1268,8 @@ enum Kind {
     Mooshroom,
     Wolf(WolfKind),
     Horse(HorseKind),
-    Villager { profession: i32 },
+    /// `sleeping`: VOX, the villager lies in its bed (metadata index 17).
+    Villager { profession: i32, sleeping: bool },
     /// `getAttackTicksLeft`, `getLookingAtVillagerTicks`.
     IronGolem { attack_ticks: i32, looking_ticks: i32 },
     SnowGolem,
@@ -1326,7 +1329,7 @@ impl Kind {
             Kind::ZombieVillager { .. } => "textures/entity/zombie/zombie_villager.png",
             Kind::ZombiePigman { .. } => "textures/entity/zombie_pigman.png",
             // VillagerRenderer.getTextureLocation
-            Kind::Villager { profession } => match profession {
+            Kind::Villager { profession, .. } => match profession {
                 0 => "textures/entity/villager/farmer.png",
                 1 => "textures/entity/villager/librarian.png",
                 2 => "textures/entity/villager/priest.png",
@@ -2020,6 +2023,13 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         body_yaw = rider_body_yaw(head_yaw, last, now, t);
     }
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
+    // RAGDOLL (not vanilla): a player that went limp is drawn from the frames the physics published (None: every other entity, and every
+    // player with nobody collapsed)
+    let limp = if matches!(k, Kind::Player) { crate::ragdoll::published(base.id) } else { None };
+    if let Some(lp) = limp.filter(|lp| lp.limp) {
+        // (the model does not turn with the player while limp)
+        body_yaw = lp.yaw0;
+    }
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
     let sleep = if matches!(k, Kind::Player) { ctx.look().and_then(|l| l.sleeping) } else { None };
     let so = sleep.map_or((0.0f32, 0.0f32, 0.0f32), |s| s.offset);
@@ -2060,6 +2070,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
                 let mut rot_yaw = body_yaw;
                 rot_yaw += zombie_shake(&k, base.ticks);
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
+                // VOX: a sleeping villager lies on its side in its bed (the same roll a dying mob ends on)
+                if let Kind::Villager { sleeping: true, .. } = k {
+                    gl::Translatef(0.0, 0.1, 0.0);
+                    gl::Rotatef(90.0, 0.0, 0.0, 1.0);
+                }
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
                     let mut var6 = var5.sqrt();
@@ -2200,6 +2215,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         invisible: base.invisible,
         ..Default::default()
     };
+    if let Some(lp) = limp {
+        // the model's root as the lines above set it: the entity's feet, turned by `body_yaw`
+        let origin = [v.cam.0 + d.0, v.cam.1 + dy, v.cam.2 + d.2];
+        a.limp = Some(crate::ragdoll::pose::LimpPose { frames: lp.frames, blend: lp.blend, root: crate::ragdoll::pose::Root { origin, yaw_deg: body_yaw as f64 } });
+    }
     if let Kind::IronGolem { attack_ticks, looking_ticks } = k {
         a.golem = GolemAnim { attack_ticks, looking_ticks, partial: t };
     }
@@ -2301,7 +2321,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look()) {
-        if look.cape && !base.invisible {
+        if look.cape && !base.invisible && limp.is_none() {
             draw_cape(ctx.full(), r, &look, l, base.sneaking, t);
         }
     }
@@ -3079,7 +3099,7 @@ pub fn render_item_forced(ctx: &mut Ctx, it: &mc_core::entity::ItemEntity, d: (f
             }
             let atlas = gui.map_or(1, |g| g.atlas);
             let sprite = gui.and_then(|g| g.sprite[pass]);
-            let c = tint_of(gui.map_or(0xFFFFFF, |g| g.tint[pass]), bright);
+            let c = tint_of(item_render::color_tint(stack, pass), bright);
             let [u_min, u_max, v_min, v_max] = ctx.bind_atlas_sprite(atlas, sprite);
             let fix = if v.fancy { ctx.item_fix(atlas, sprite, [u_max, v_min, u_min, v_max]) } else { None };
             if v.fancy {

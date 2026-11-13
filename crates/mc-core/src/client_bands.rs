@@ -31,9 +31,18 @@ type BandList = Arc<Vec<(u8, ClientBand)>>;
 
 static BANDS: RwLock<Option<BandList>> = RwLock::new(None);
 
+/// How many times the list was replaced (ATM-2: whoever resolved biome names against it looks again when this moved).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of [`set`] calls so far.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Replace the list (a join). An empty list clears it.
 pub fn set(list: Vec<(u8, ClientBand)>) {
     *BANDS.write().unwrap_or_else(|e| e.into_inner()) = (!list.is_empty()).then(|| Arc::new(list));
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Forget every definition (a disconnect, a world without bands).

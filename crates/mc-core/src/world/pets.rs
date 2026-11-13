@@ -192,7 +192,7 @@ impl World {
             let (x, y, z, yaw, pitch, health, body_yaw, height) = (m.base.x, m.base.y, m.base.z, m.base.yaw, m.living.pitch, m.living.health, m.living.body_yaw, m.base.height);
             let mut cow = self.new_animal(MobKind::Cow, 0.0, 0.0, 0.0);
             Self::set_position_and_angles(&mut cow.base, &mut cow.living, x, y, z, yaw, pitch);
-            cow.living.health = health.clamp(0.0, cow.living.max_health);
+            cow.living.health = crate::math_helper::clamp_f(health, 0.0, cow.living.max_health);
             cow.living.body_yaw = body_yaw;
             self.add_entity(Entity::PathMob(cow));
             for _ in 0..5 {
@@ -219,7 +219,7 @@ impl World {
                         }
                         // heal(points): setHealth(health + points) when alive
                         if m.living.health > 0.0 {
-                            m.living.set_health((m.living.health + points as f32).clamp(0.0, m.living.max_health));
+                            m.living.set_health(crate::math_helper::clamp_f(m.living.health + points as f32, 0.0, m.living.max_health));
                         }
                         if p.inventory.items[sel].as_ref().is_some_and(|s| s.size <= 0) {
                             p.inventory.items[sel] = None;
@@ -271,7 +271,7 @@ impl World {
                 m.old_path = None;
                 Self::wolf_set_attack_target(&mut m.mob, &mut m.tame, true, None);
                 m.living.sit_enabled = true;
-                m.living.health = 20.0f32.clamp(0.0, m.living.max_health);
+                m.living.health = crate::math_helper::clamp_f(20.0f32, 0.0, m.living.max_health);
                 m.tame.owner = p.name.clone();
             }
             // addTamingParticles: 7 x (3 gaussians, 3 floats)

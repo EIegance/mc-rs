@@ -142,7 +142,7 @@ impl Hollow {
         let span = f64::from(self.top - self.bottom).max(1.0);
         let t = ((y - f64::from(self.bottom)) / span).clamp(0.0, 1.0);
         if t < 0.3 {
-            self.radius_max * (0.6 + 0.4 * (t / 0.3 * std::f64::consts::FRAC_PI_2).sin())
+            self.radius_max * (0.6 + 0.4 * mc_jvm::det_math::sin(t / 0.3 * std::f64::consts::FRAC_PI_2))
         } else {
             let s = ((t - 0.3) / 0.7).clamp(0.0, 1.0);
             let s = s * s * (3.0 - 2.0 * s);
@@ -168,11 +168,11 @@ impl Hollow {
             return Cell::Rock;
         }
         let (dx, dz) = (f64::from(x) + 0.5 - self.cx, f64::from(z) + 0.5 - self.cz);
-        let r = dx.hypot(dz);
+        let r = mc_jvm::det_math::hypot(dx, dz);
         if r > self.reach() {
             return Cell::Rock;
         }
-        let theta = dz.atan2(dx);
+        let theta = mc_jvm::det_math::atan2(dz, dx);
         let rad = self.radius(x, y, z, theta);
         if r >= rad {
             return Cell::Rock;
@@ -230,7 +230,7 @@ pub(super) fn carve(idx: usize, e: &ExtraCarver, sink: &mut Sink) {
             for z in z0..=z1 {
                 let (wx, wz) = (x.wrapping_add(sink.base_x), z.wrapping_add(sink.base_z));
                 let (dx, dz) = (f64::from(wx) + 0.5 - a.cx, f64::from(wz) + 0.5 - a.cz);
-                if dx.hypot(dz) > reach {
+                if mc_jvm::det_math::hypot(dx, dz) > reach {
                     continue;
                 }
                 for y in y0..=y1 {

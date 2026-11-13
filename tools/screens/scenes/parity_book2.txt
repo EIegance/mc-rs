@@ -1,0 +1,17 @@
+# PARITY-CLIENT 3: the survival inventory with the mouse over an enchanted book with two stored enchantments (hotbar slot 3: Sharpness III +
+# Unbreaking II, as the anvil combines them): both lines, the name in yellow. The books glint on the wall clock, which cannot match pixel for
+# pixel: the mask leaves that box (slots 2 and 3) out; the tooltip and the rest of the frame are compared.
+mask=336,358,406,389
+world=ents_survival
+seed=1
+time=18000
+weather=clear
+wait=200
+x=16.5
+y=5.62
+z=2.5
+yaw=0
+pitch=75
+inventory=195:187
+invitems=2:403:1:0,3:403:1:0
+invstored=2:16-1+34-1,3:16-3+34-2

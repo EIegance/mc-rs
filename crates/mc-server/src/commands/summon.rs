@@ -45,7 +45,7 @@ impl Net {
             }
             // a name without a pack is an entity that does not exist
             if !args[0].contains(':') || args[0].to_ascii_lowercase().starts_with("minecraft:") {
-                let all: Vec<&str> = ENTITY_NAMES.iter().map(|e| e.0).collect();
+                let all: Vec<&str> = ENTITY_NAMES.to_vec();
                 return Err(CmdErr::cmd(&format!("Unknown entity '{}'. Entities: {}", args[0], all.join(", ")), Vec::new()));
             }
         } else if self.modern_commands {
@@ -103,10 +103,10 @@ impl Net {
         });
         match made {
             Ok(_) => {
-                self.send_success(src, 0, &format!("Summoned {} at {x:.1} {y:.1} {z:.1}", names::norm(&args[0])), Vec::new());
+                self.send_success(src, 0, &format!("Summoned {save} at {x:.1} {y:.1} {z:.1}"), Vec::new());
                 Ok(())
             }
-            Err(e) => Err(CmdErr::cmd(&format!("Could not summon {}: {e}", names::norm(&args[0])), Vec::new())),
+            Err(e) => Err(CmdErr::cmd(&format!("Could not summon {save}: {e}"), Vec::new())),
         }
     }
 }

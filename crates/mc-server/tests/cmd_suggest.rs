@@ -87,10 +87,10 @@ fn command_names_follow_the_players_command_rights() {
 fn the_extension_commands_appear_with_their_switch_only() {
     let (mut s, _) = stage(false);
     let a = ask(&mut s, &Source::Console, "/");
-    for c in ["locate", "setblock", "fill", "clone", "summon", "art", "mobdifficulty", "worldgen"] {
+    for c in ["locate", "setblock", "fill", "clone", "summon", "setworldspawn", "art", "mobdifficulty", "worldgen"] {
         assert!(!has(&a, c), "{c} is off: {:?}", texts(&a));
     }
-    assert!(has(&a, "give") && has(&a, "setworldspawn"));
+    assert!(has(&a, "give"));
     assert!(ask(&mut s, &Source::Console, "/locate ").items.is_empty(), "an unknown command has no arguments");
     let (mut s, _) = stage(true);
     let a = ask(&mut s, &Source::Console, "/lo");
@@ -220,7 +220,16 @@ fn names_need_the_modern_commands_switch() {
     assert!(has(&ask(&mut s, &c, "/effect tester sp"), "speed"));
     assert!(has(&ask(&mut s, &c, "/effect tester c"), "clear"));
     assert!(has(&ask(&mut s, &c, "/enchant tester sharp"), "sharpness"));
-    assert!(has(&ask(&mut s, &c, "/summon zomb"), "zombie"));
+    assert!(has(&ask(&mut s, &c, "/summon zomb"), "Zombie"));
+    // the names are the 1.6.4 EntityList names, never a modern one
+    assert!(has(&ask(&mut s, &c, "/summon pigz"), "PigZombie"));
+    assert!(has(&ask(&mut s, &c, "/summon lava"), "LavaSlime"));
+    assert!(!has(&ask(&mut s, &c, "/summon pigl"), "zombified_piglin"));
+    for typed in ["/summon ", "/summon z", "/summon m", "/summon i", "/summon s", "/summon e"] {
+        for t in texts(&ask(&mut s, &c, typed)) {
+            assert!(mc_core::world::summon::ENTITY_NAMES.contains(&t), "{typed}: {t}");
+        }
+    }
     assert!(has(&ask(&mut s, &c, "/locate vill"), "village"));
     assert!(has(&ask(&mut s, &c, "/locate bio"), "biome"));
     assert!(has(&ask(&mut s, &c, "/locate biome des"), "desert"));

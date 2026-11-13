@@ -96,7 +96,7 @@ impl World {
     /// The inventory's slot set to a stack by something other than the menu (`SimpleInventory.setItem(slot, stack)`: the
     /// stack is cut to 64, the listener runs).
     pub fn horse_set_slot(&mut self, horse: u64, slot: usize, stack: Option<ItemStack>) {
-        let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&horse) else { panic!("no horse {horse}") };
+        let Some((mut m, live)) = self.take_horse_object(horse) else { return };
         let h = m.living.horse.as_mut().expect("a horse");
         let (tier, saddled) = (h.armor, h.flag(4));
         let mut stack = stack;
@@ -108,13 +108,13 @@ impl World {
         h.inventory[slot] = stack;
         let PathMob { base, living, .. } = &mut m;
         self.horse_inventory_changed(base, living, tier, saddled);
-        self.entity_map.insert(horse, Entity::PathMob(m));
+        self.put_horse_object(horse, m, live);
     }
 
     /// The inventory of the horse `horse` as the menu left it after a click: the slots differing from the horse's are
     /// replaced, then the listener runs once (the leather / armour sounds are by the change from before to after).
     pub fn horse_store_inventory(&mut self, horse: u64, items: &[Option<ItemStack>]) {
-        let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&horse) else { panic!("no horse {horse}") };
+        let Some((mut m, live)) = self.take_horse_object(horse) else { return };
         let h = m.living.horse.as_mut().expect("a horse");
         // (a menu over a horse killed with a chest shows only the first 2 of its 17 slots)
         assert!(items.len() <= h.inventory.len(), "the horse's inventory changed size under its menu");
@@ -122,12 +122,43 @@ impl World {
         h.inventory.splice(..items.len(), items.iter().cloned());
         let PathMob { base, living, .. } = &mut m;
         self.horse_inventory_changed(base, living, tier, saddled);
-        self.entity_map.insert(horse, Entity::PathMob(m));
+        self.put_horse_object(horse, m, live);
     }
 
-    /// The horse's inventory, for the menu.
+    /// The horse object `horse` for a change by its menu: the entity (taken out of the map) or, once it left the world, the object
+    /// that left ([`World::ghosts`]: `HorseMenu` keeps its inventory and the horse's listener alive). `None` when not even that is
+    /// kept any more (2048 mobs left since): the menu then works on its own copy of the slots, as the orphan's changes cannot be seen.
+    fn take_horse_object(&mut self, horse: u64) -> Option<(PathMob, bool)> {
+        match self.entity_map.remove(&horse) {
+            Some(Entity::PathMob(m)) => Some((m, true)),
+            Some(other) => {
+                self.entity_map.insert(horse, other);
+                None
+            }
+            None => match self.ghosts.get(&horse) {
+                Some(Entity::PathMob(m)) if m.living.horse.is_some() => Some((m.clone(), false)),
+                _ => None,
+            },
+        }
+    }
+
+    /// Puts back what [`World::take_horse_object`] took.
+    fn put_horse_object(&mut self, horse: u64, m: PathMob, live: bool) {
+        if live {
+            self.entity_map.insert(horse, Entity::PathMob(m));
+        } else {
+            self.ghosts.insert(horse, Entity::PathMob(m));
+        }
+    }
+
+    /// The horse's inventory, for the menu (the object that left the world once the horse is gone). With `bp_dupe_guards` a horse that
+    /// has died or is removed has none: `die` dropped its stacks as clones, and vanilla hands the *same* stacks to the item entities
+    /// (a later pickup shrinks the menu's copy), so the viewer's menu must not keep serving them.
     pub fn horse_inventory(&self, horse: u64) -> Option<Vec<Option<ItemStack>>> {
-        match self.entity_map.get(&horse) {
+        // (a horse that left the world only has its ghost: with the guard that is no longer a horse to serve)
+        let found = if self.backports.is(mc_backports::Feature::DupeGuards) { self.entity_map.get(&horse) } else { self.entity_or_ghost(horse) };
+        match found {
+            Some(Entity::PathMob(m)) if self.backports.is(mc_backports::Feature::DupeGuards) && (m.base.removed || m.living.health <= 0.0) => None,
             Some(Entity::PathMob(m)) => m.living.horse.as_ref().map(|h| h.inventory.clone()),
             _ => None,
         }

@@ -93,7 +93,8 @@ impl World {
     fn button_update_neighbors(&mut self, id: i32, x: i32, y: i32, z: i32, dir: i32) {
         self.update_neighbors(x, y, z, id);
         // (`bp_floor_buttons`: a ceiling button is on the block above)
-        if matches!(dir, 0 | 7) && self.backports.is(mc_backports::Feature::FloorButtons) {
+        // (a button placed with it keeps working when the switch is turned off: `floor_buttons_kept`)
+        if matches!(dir, 0 | 7) && self.floor_buttons_kept() {
             self.update_neighbors(x, y + 1, z, id);
             return;
         }
@@ -133,7 +134,7 @@ impl World {
         let m = self.get_block_metadata(x, y, z);
         let f = m & 7;
         let pressed = m & 8 != 0;
-        let b = Self::button_box(m, x, y, z, self.backports.is(mc_backports::Feature::FloorButtons));
+        let b = Self::button_box(m, x, y, z, self.floor_buttons_kept());
         let arrows = self
             .entities_in_box(None, &b)
             .into_iter()
@@ -182,8 +183,9 @@ impl World {
 
     /// `ButtonBlock.neighborChanged`: a button whose block is gone drops.
     pub(super) fn button_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
-        // (`bp_floor_buttons`: a button on a floor or ceiling holds while that block does, a wall one while its own wall does)
-        if self.backports.is(mc_backports::Feature::FloorButtons) {
+        // (`bp_floor_buttons`: a button on a floor or ceiling holds while that block does, a wall one while its own wall does; in a world that has had
+        // one placed that stays so with the switch off)
+        if self.floor_buttons_kept() {
             let held = match self.get_block_metadata(x, y, z) & 7 {
                 1 => self.is_solid_block(x - 1, y, z),
                 2 => self.is_solid_block(x + 1, y, z),

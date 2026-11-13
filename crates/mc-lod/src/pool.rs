@@ -117,10 +117,20 @@ fn worker<R: Send + 'static>(sh: Arc<Shared<R>>, tx: Sender<R>) {
                 st = sh.cv.wait(st).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let r = (job.work)();
+        // THREADS-AUDIT 5: a panicking job must not kill the worker (a single-thread pool would stop for good, silently) nor leave `running`
+        // raised (`busy()` / `pending()` never reaching 0 holds the world exit for its full wait): the job is lost, the worker goes on
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.work));
         sh.state.lock().unwrap_or_else(|e| e.into_inner()).running -= 1;
-        if tx.send(r).is_err() {
-            return;
+        match r {
+            Ok(r) => {
+                if tx.send(r).is_err() {
+                    return;
+                }
+            }
+            Err(payload) => {
+                let what = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+                eprintln!("[lod] a pool job panicked and was dropped: {what}");
+            }
         }
     }
 }
@@ -212,6 +222,20 @@ mod tests {
         release_tx.send(()).unwrap();
         let got = wait_for(&p, 6);
         assert_eq!(got, vec![0, 2, 4, 5, 1, 3]);
+    }
+
+    #[test]
+    fn a_panicking_job_is_dropped_and_the_worker_and_the_counts_survive() {
+        let p: JobPool<u8> = JobPool::new("lod-panic-test", 1);
+        p.submit(0, || panic!("a bad job"));
+        p.submit(1, || 7);
+        // the one worker ran both: the second result arrives, and nothing stays counted as running
+        assert_eq!(wait_for(&p, 1), vec![7]);
+        let t0 = Instant::now();
+        while p.pending() != 0 {
+            assert!(t0.elapsed() < Duration::from_secs(20), "pending stuck at {}", p.pending());
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

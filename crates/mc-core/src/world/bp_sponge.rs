@@ -18,7 +18,14 @@ impl World {
     /// absorb sound plays, when at least one water cell went. Nothing happens in a world whose chunks around are not all loaded (the search would
     /// load them), or inside a search already running. Returns the number of cells taken.
     pub(crate) fn sponge_try_absorb(&mut self, x: i32, y: i32, z: i32) -> usize {
-        if self.sponge_busy || self.get_block(x, y, z) != 19 || self.get_block_metadata(x, y, z) & sp::WET != 0 {
+        if self.get_block(x, y, z) != 19 || self.get_block_metadata(x, y, z) & sp::WET != 0 {
+            return 0;
+        }
+        if self.sponge_busy {
+            // (another sponge is taking its water: this one goes after it, with whatever water is left)
+            if !self.sponge_pending.contains(&(x, y, z)) {
+                self.sponge_pending.push((x, y, z));
+            }
             return 0;
         }
         let r = sp::MAX_DEPTH;
@@ -36,6 +43,10 @@ impl World {
         self.sponge_busy = false;
         self.set_block_metadata(x, y, z, sp::WET, 2);
         self.entity_notify(EntityEvent::Sound { name: "bp.sponge.absorb", x: x as f64 + 0.5, y: y as f64 + 0.5, z: z as f64 + 0.5, volume: 1.0, pitch: 1.0, except: None });
+        // the sponges that heard of the removals meanwhile
+        for (px, py, pz) in std::mem::take(&mut self.sponge_pending) {
+            self.sponge_try_absorb(px, py, pz);
+        }
         cells.len()
     }
 

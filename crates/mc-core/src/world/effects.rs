@@ -457,7 +457,7 @@ impl World {
     pub(super) fn living_heal(l: &mut LivingBase, amount: f32) {
         let h = l.health;
         if h > 0.0f32 {
-            l.set_health((h + amount).clamp(0.0, l.max_health));
+            l.set_health(crate::math_helper::clamp_f(h + amount, 0.0, l.max_health));
         }
     }
 

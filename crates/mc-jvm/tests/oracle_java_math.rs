@@ -18,7 +18,7 @@ fn java_math_matches_oracle() {
                 let got = if r.op == "msin" { java_math::sin(x) } else { java_math::cos(x) };
                 assert_eq!(got.to_bits(), r.v(1).d_bits(), "line {}: {}({x:e} = {:016x}) = {got:e}", r.line, r.op, x.to_bits());
                 if java_math::LINUX_X87 && x.abs() < std::f64::consts::FRAC_PI_4 {
-                    // the software model of the x87 (what aarch64 runs) must give the same bits as the recorded x86 run
+                    // the software model of the x87 (what every host runs; `got` above) must give the bits of the recorded run
                     let soft = if r.op == "msin" { soft_math::fsin(x) } else { soft_math::fcos(x) };
                     if soft.to_bits() != r.v(1).d_bits() {
                         eprintln!("SOFT MISMATCH line {}: {}({:016x}) soft {:016x} golden {:016x}", r.line, r.op, x.to_bits(), soft.to_bits(), r.v(1).d_bits());

@@ -188,6 +188,22 @@ fn main() {
         }
         std::sync::Arc::new(loaded.config)
     });
+    // the extension `villager-overhaul` (VOX): its parameter file sits next to server.properties, read only when the master switch is on
+    let villagers = s.villager_overhaul.then(|| {
+        let loaded = mc_server::vox_config_file::load_or_create(&files.join(mc_server::vox_config_file::FILE_NAME)).unwrap_or_else(|errs| {
+            for e in errs {
+                eprintln!("{e}");
+            }
+            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            std::process::exit(1);
+        });
+        for n in &loaded.notes {
+            eprintln!("(note) {n}");
+        }
+        let mut config = loaded.config;
+        config.parts = s.vox_parts;
+        std::sync::Arc::new(config)
+    });
     let max = max_arg.unwrap_or(s.max_players);
     let spawn_protection = spawn_protection_arg.unwrap_or(s.spawn_protection);
     let motd = motd_arg.unwrap_or_else(|| s.motd.clone());
@@ -245,12 +261,16 @@ fn main() {
         deep_rules: s.deep_rules,
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
+        entity_net_smooth: s.entity_net_smooth,
         fix_traveller_position: s.fix_traveller_position,
+        dry_nether_end: s.dry_nether_end,
+        announce_sleep: s.announce_sleep,
         spectator_mode: s.spectator_mode,
         modern_commands: s.modern_commands,
         enchanting_rework,
         mob_difficulty,
         breakable_bedrock,
+        villagers,
         worldgen: s.worldgen.then_some(new_world_preset),
         worldgen_bounds: (s.worldgen_height == "tall").then_some(mc_worldgen_config::WorldBounds::TALL),
         content_packs: s.content_packs,
@@ -292,9 +312,11 @@ fn main() {
         net.lod_cache = s.lod_server_cache;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;
+        net.entity_net_smooth = s.entity_net_smooth;
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.modern_commands = s.modern_commands;
+        net.content_packs = s.content_packs;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
         net.enforce_whitelist = s.white_list;
         net.properties = Some(props);

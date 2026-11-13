@@ -506,10 +506,10 @@ mod tests {
     fn a_known_file_without_a_schema_gets_its_page_from_its_comments() {
         let d = dir("dmd");
         // only the enchanting page (a schema file is always listed) until the file is there
-        assert_eq!(ExtPage::discover(d.path()).iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["enchanting-rework.properties"]);
+        assert_eq!(ExtPage::discover(d.path()).iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["enchanting-rework.properties", "villagers.properties"]);
         std::fs::write(d.path().join("mob-difficulty.properties"), DMD_LIKE).unwrap();
         let mut pages = ExtPage::discover(d.path());
-        assert_eq!(pages.len(), 2);
+        assert_eq!(pages.len(), 3);
         let p = &mut pages[1];
         assert_eq!((p.title.as_str(), p.enable_key, p.has_defaults), ("Dynamic Mob Difficulty", Some("mob-difficulty"), false));
         assert_eq!(p.keys.len(), 4);
@@ -543,8 +543,8 @@ mod tests {
         )
         .unwrap();
         let pages = ExtPage::discover(d.path());
-        assert_eq!(pages.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["enchanting-rework.properties", "my-plugin.properties"]);
-        let p = &pages[1];
+        assert_eq!(pages.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(), ["enchanting-rework.properties", "villagers.properties", "my-plugin.properties"]);
+        let p = &pages[2];
         assert_eq!((p.title.as_str(), p.file.as_str(), p.enable_key), ("My plugin", "my-plugin.properties", None));
         assert_eq!(p.keys.iter().map(|k| (k.key.as_str(), control_of(k))).collect::<Vec<_>>(), [("things", Control::Whole), ("enabled", Control::Check), ("greeting", Control::Text)]);
         assert_eq!(p.keys[0].section, "Limits");

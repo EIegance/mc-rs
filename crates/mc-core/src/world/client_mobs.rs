@@ -218,6 +218,10 @@ impl World {
             l.forward_speed = 0.0;
             l.rotation_speed = 0.0;
         }
+        // (`entity_net_smooth`: no velocity deeper into a block the box already overlaps)
+        if self.remote_net_smooth {
+            self.net_smooth_guard(e);
+        }
         // (`jumping` stays false: the jump block only resets the cooldown)
         l.jumping = false;
         l.jumping_cooldown = 0;
@@ -609,7 +613,7 @@ impl World {
             if !ctx.crystals.iter().any(|(id, _)| *id == cid) {
                 d.connected_crystal = None;
             } else if c.base.ticks % 10 == 0 && c.living.health < c.living.max_health {
-                c.living.health = (c.living.health + 1.0f32).clamp(0.0, c.living.max_health);
+                c.living.health = crate::math_helper::clamp_f(c.living.health + 1.0f32, 0.0, c.living.max_health);
             }
         }
         if c.living.random.next_int_bounded(10) == 0 {

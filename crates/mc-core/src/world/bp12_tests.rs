@@ -211,16 +211,18 @@ fn a_flower_pot_holds_a_wither_rose_and_gives_it_back() {
     assert_eq!(World::flower_pot_metadata(&ItemStack::new(38, 1, 0)), 1, "the rose is unchanged");
     let (mut w, mut p) = plateau(on());
     w.set_block_with_metadata(12, 64, 12, 140, 0, 3);
-    p.inventory.items[p.selected_slot as usize] = Some(ItemStack::new(ROSE, 2, 0));
+    let h = p.held_idx();
+    p.inventory.items[h] = Some(ItemStack::new(ROSE, 2, 0));
     assert!(w.flower_pot_use(12, 64, 12, &mut p), "the pot takes it");
     assert_eq!(w.get_block_metadata(12, 64, 12), 12);
-    assert_eq!(p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.size), Some(1));
+    assert_eq!(p.inventory.items[p.held_idx()].as_ref().map(|s| s.size), Some(1));
     w.drop_items(12, 64, 12, 140, 12);
     assert_eq!(rose_items(&w), 1, "breaking the pot returns the rose");
     // off: the pot refuses it
     let (mut off, mut q) = plateau(Backports::none());
     off.set_block_with_metadata(12, 64, 12, 140, 0, 3);
-    q.inventory.items[q.selected_slot as usize] = Some(ItemStack::new(ROSE, 2, 0));
+    let h = q.held_idx();
+    q.inventory.items[h] = Some(ItemStack::new(ROSE, 2, 0));
     assert!(!off.flower_pot_use(12, 64, 12, &mut q));
     assert_eq!(off.get_block_metadata(12, 64, 12), 0);
 }

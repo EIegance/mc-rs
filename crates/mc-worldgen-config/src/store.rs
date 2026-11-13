@@ -106,8 +106,28 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    io(&tmp, std::fs::write(&tmp, bytes))?;
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return io(&tmp, Err(e));
+    }
     io(path, std::fs::rename(&tmp, path))
+}
+
+/// Warns once per version about what today's validator would say of a stored version (the world keeps opening: see `WorldgenConfig::load_stored`).
+fn warn_stored(path: &Path, issues: &[crate::validate::Issue]) {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    if issues.is_empty() {
+        return;
+    }
+    let first = WARNED.get_or_init(Default::default).lock().map_or(true, |mut s| s.insert(path.to_path_buf()));
+    if first {
+        eprintln!("[worldgen] {}: this build's validator now objects ({} issue(s), first: {} {}); the stored version is used as it is", path.display(), issues.len(), issues[0].path, issues[0].message);
+    }
 }
 
 impl WorldGenStore {
@@ -143,9 +163,9 @@ impl WorldGenStore {
             return Err(ConfigError::Invalid(issues).into());
         }
         io(&root, std::fs::create_dir_all(root.join("versions")))?;
-        io(&root, std::fs::write(root.join("engine.txt"), format!("{ENGINE_VERSION}\n")))?;
+        write_atomic(&root.join("engine.txt"), &format!("{ENGINE_VERSION}\n"))?;
         let mut store = Self { root, versions: Vec::new(), active: 0, registry: BiomeRegistry::vanilla() };
-        io(&store.root, std::fs::write(store.root.join("biome_ids.json"), store.registry.to_json()))?;
+        write_atomic(&store.root.join("biome_ids.json"), &store.registry.to_json())?;
         let number = store.add_version(first)?;
         store.activate_impl(number, frontier)?;
         Ok(store)
@@ -154,6 +174,17 @@ impl WorldGenStore {
     /// Open the folder of a world: `Ok(None)` when it has none (vanilla). An unreadable or inconsistent folder is an error (the
     /// caller refuses to open the world: generating other terrain than the world's would be worse).
     pub fn open(world_dir: &Path) -> Result<Option<Self>> {
+        Self::open_impl(world_dir, true)
+    }
+
+    /// What is wrong with the stamps of a world's folder (see `open`), `None` when they are fine or the folder is not usable otherwise (the
+    /// other problems are `open`'s). For a tool that opens a world gently (the Studio) and still has to say so.
+    pub fn stamp_problem(world_dir: &Path) -> Option<String> {
+        let store = Self::open_impl(world_dir, false).ok()??;
+        store.check_stamps().err().map(|e| e.0)
+    }
+
+    fn open_impl(world_dir: &Path, stamps: bool) -> Result<Option<Self>> {
         let root = Self::folder(world_dir);
         if !root.is_dir() {
             return Ok(None);
@@ -191,7 +222,40 @@ impl WorldGenStore {
         crate::stamps::load_dir(&store.root.join("stamps"));
         // the active file must hold what its name says (a hand-edited version would change every new chunk silently)
         store.active_config()?;
+        // and every stamp a version names must be in the world's folder: a missing one would make new chunks come out without the sculpted
+        // features (a seam against the old terrain) and the hash check would still pass
+        if stamps {
+            store.check_stamps()?;
+        }
         Ok(Some(store))
+    }
+
+    /// Every stamp a readable version refers to is a good file in `worldgen/stamps/` (the folder, not the process-wide library another pack read
+    /// may have filled: the world must generate the same in every process).
+    fn check_stamps(&self) -> Result<()> {
+        let dir = self.root.join("stamps");
+        for v in &self.versions {
+            let Ok(cfg) = self.load_version(v) else { continue }; // (a damaged old version is reported where it is read)
+            for r in crate::stamps::referenced(&cfg.gen) {
+                let path = dir.join(format!("{}.stamp", r.sha));
+                let problem = match std::fs::read(&path) {
+                    Err(_) => Some("is missing"),
+                    Ok(bytes) if crate::canonical::sha256_hex(&bytes) != r.sha => Some("does not hold the stamp its name says (damaged or edited)"),
+                    Ok(bytes) if crate::stamps::Stamp::decode(&bytes).is_err() => Some("is damaged"),
+                    Ok(_) => None,
+                };
+                if let Some(p) = problem {
+                    return Err(StoreError(format!(
+                        "{}: version {} uses the stamp \"{}\" ({}), whose file {p}; the world is not opened because its new chunks would come out different (restore the file in worldgen/stamps)",
+                        self.root.display(),
+                        v.number,
+                        r.name,
+                        path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn versions(&self) -> &[VersionInfo] {
@@ -255,7 +319,8 @@ impl WorldGenStore {
     fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
         let path = self.root.join("versions").join(v.file_name());
         let text = io(&path, std::fs::read_to_string(&path))?;
-        let cfg = WorldgenConfig::load_with(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
+        warn_stored(&path, &issues);
         if cfg.content_hash() != v.hash {
             return Err(StoreError(format!("{}: the file's content hashes to {}, not the {} in its name (edited?)", path.display(), cfg.content_hash(), v.hash)));
         }
@@ -289,7 +354,13 @@ impl WorldGenStore {
         self.register_band_biomes(&cfg.gen)?;
         self.keep_stamps(&cfg.gen)?;
         let hash = cfg.content_hash();
-        if let Some(v) = self.versions.iter().find(|v| v.hash == hash) {
+        if let Some(v) = self.versions.iter().find(|v| v.hash == hash).cloned() {
+            // a file a crash or a full disk left damaged is written again (atomically) before its number is handed out: the version is
+            // immutable, so the config in hand is exactly what the file should hold
+            if self.load_version(&v).is_err() {
+                write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.pretty_json())?;
+                self.log("repaired", &v, &cfg.name);
+            }
             return Ok(v.number);
         }
         let number = self.versions.last().map_or(0, |v| v.number + 1);
@@ -298,9 +369,11 @@ impl WorldGenStore {
         }
         let info = VersionInfo { number, hash };
         let path = self.root.join("versions").join(info.file_name());
-        // create_new: an existing file is never overwritten
-        let mut file = io(&path, std::fs::OpenOptions::new().write(true).create_new(true).open(&path))?;
-        io(&path, std::io::Write::write_all(&mut file, cfg.pretty_json().as_bytes()))?;
+        // (a file with this number is never overwritten: the list says it does not exist; a leftover that was not listed is a refused write)
+        if path.exists() {
+            return Err(StoreError(format!("{}: exists already but is not one of the world's versions", path.display())));
+        }
+        write_atomic(&path, &cfg.pretty_json())?;
         self.log("created", &info, &cfg.name);
         self.versions.push(info);
         Ok(number)
@@ -477,7 +550,8 @@ impl ConfigLoader {
     pub fn config_for_hash(&self, hash: &str) -> Option<WorldgenConfig> {
         let v = self.versions.iter().find(|v| v.hash == hash)?;
         let text = std::fs::read_to_string(self.root.join("versions").join(v.file_name())).ok()?;
-        let cfg = WorldgenConfig::load_with(&text, &self.context).ok()?;
+        let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context).ok()?;
+        warn_stored(&self.root.join("versions").join(v.file_name()), &issues);
         (cfg.content_hash() == v.hash).then_some(cfg)
     }
 }

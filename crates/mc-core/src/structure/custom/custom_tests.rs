@@ -239,6 +239,21 @@ fn terrain_fit_and_air_and_loot_table() {
     }
 }
 
+/// A foundation block that is no block of this game (160..=169; a def that skipped the validator) does not panic the population: stone stands in.
+#[test]
+fn a_foundation_block_the_world_cannot_place_falls_back_to_stone() {
+    let def = village_def();
+    let mut world = world_with(5, None, true);
+    load(&mut world, 0, 0, 3);
+    let mut ps = PreparedStructure::new("p:hut", &def, &hut()).unwrap();
+    let (w, h, l) = ps.dims(0);
+    ps.def.fit.foundation_block = 165;
+    let b = StructureBox::new(20, 100, 20, 20 + w - 1, 100 + h - 1, 20 + l - 1);
+    let clip = StructureBox::columns(0, 0, 47, 47);
+    place(&mut world, &ps, 0, false, &b, false, &clip);
+    assert_eq!(world.get_block(22, 90, 22), 1, "stone, not a panic");
+}
+
 /// ST-6: a chest of a structure with a loot table is filled from the world's table, the same every time at the same place.
 #[test]
 fn a_structure_chest_with_a_loot_table_is_filled_from_it() {

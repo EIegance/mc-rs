@@ -26,7 +26,7 @@ impl World {
     pub(super) fn new_modern_bobber_by(&self, p: &PlayerEntity) -> BobberEntity {
         let mut t = BobberEntity::new(p.base.id, p.base.network_id, self.entity_randoms);
         let (luck, lure) = if self.backports.is(Feature::FishingEnchants) {
-            p.inventory.items[p.selected_slot as usize].as_ref().map_or((0, 0), |s| (fx::level_on(s, fx::LUCK_OF_THE_SEA), fx::level_on(s, fx::LURE)))
+            p.inventory.items[p.held_idx()].as_ref().map_or((0, 0), |s| (fx::level_on(s, fx::LUCK_OF_THE_SEA), fx::level_on(s, fx::LURE)))
         } else {
             (0, 0)
         };

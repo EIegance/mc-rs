@@ -370,7 +370,7 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
             let (wx, wz) = (ox + x, oz + z);
             if fit.clear_above {
                 let mut wy = oy + h;
-                while wy < 255 && !world.is_air(wx, wy, wz) {
+                while wy < world.max_y() - 1 && !world.is_air(wx, wy, wz) {
                     if wy >= clip.min_y && wy <= clip.max_y {
                         world.set_block_with_metadata(wx, wy, wz, 0, 0, 2);
                     }
@@ -378,9 +378,11 @@ pub fn place(world: &mut World, ps: &PreparedStructure, rot: u8, mirror: bool, b
                 }
             }
             if fit.foundation && v.get(x as usize, 0, z as usize).0 != 0 {
-                let (found, fmeta) = swap(fit.foundation_block as u16, 0);
+                // (a definition the pack validator refused cannot get here; a block the world cannot place would panic the population, so stone stands in)
+                let fb = if mc_content::structures::valid_foundation_block(fit.foundation_block) { fit.foundation_block as u16 } else { 1 };
+                let (found, fmeta) = swap(fb, 0);
                 let mut wy = oy - 1;
-                while wy > 1 {
+                while wy > world.min_y() + 1 {
                     let id = world.get_block(wx, wy, wz);
                     let liquid = id != 0 && crate::block::by_id(id).is_some_and(|p| p.material.props().liquid);
                     if !(id == 0 || liquid) {

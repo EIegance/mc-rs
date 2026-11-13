@@ -204,6 +204,9 @@ impl BuildsState {
                     if !p.pruned.is_empty() {
                         t.push_str(&format!(" Removed: {}.", p.pruned.join(", ")));
                     }
+                    if let crate::builds::SetupState::Refused(why) = &p.setup {
+                        t.push_str(&format!(" The web setup was NOT published ({why}); /setup.exe is not served until a build whose signed manifest names it is published."));
+                    }
                     t
                 });
             let _ = tx.send(r);

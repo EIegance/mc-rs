@@ -239,9 +239,46 @@ pub struct LodIngest {
     session_done: Arc<Mutex<HashSet<(i8, i32, i32)>>>,
 }
 
+/// THREADS-AUDIT 6: the store roots whose [`LodIngest`] is being closed on its background thread (the mips are written to the files in place). A
+/// second ingest on the same root must not open the files while that goes on.
+static CLOSING: (Mutex<BTreeSet<PathBuf>>, std::sync::Condvar) = (Mutex::new(BTreeSet::new()), std::sync::Condvar::new());
+
+/// Waits (at most `limit`) until no background close of `root` is running.
+fn wait_closed(root: &Path, limit: Duration) {
+    let t0 = Instant::now();
+    let mut g = lock(&CLOSING.0);
+    while g.contains(root) {
+        let Some(left) = limit.checked_sub(t0.elapsed()) else { return };
+        g = CLOSING.1.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
 impl LodIngest {
+    /// Closes the ingest on a thread of its own (its drop waits for the running job and rebuilds the mips, which must not hold a frame). The
+    /// root counts as closing from this call on, so [`LodIngest::open`] of the same root waits for the end of it.
+    pub fn close_in_background(self) {
+        let root = self.root.clone();
+        lock(&CLOSING.0).insert(root.clone());
+        let slot = Arc::new(Mutex::new(Some(self)));
+        let s2 = slot.clone();
+        let r2 = root.clone();
+        let started = std::thread::Builder::new().name("lod-close".into()).spawn(move || {
+            let ingest = lock(&s2).take();
+            drop(ingest);
+            lock(&CLOSING.0).remove(&r2);
+            CLOSING.1.notify_all();
+        });
+        if started.is_err() {
+            // (no thread: close here)
+            drop(lock(&slot).take());
+            lock(&CLOSING.0).remove(&root);
+            CLOSING.1.notify_all();
+        }
+    }
+
     /// Opens the store under `root` (`<game dir>/lodcache/<server>/<world>`; `budget_bytes` 0 = unlimited) and starts the two worker threads.
     pub fn open(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
+        wait_closed(root, Duration::from_secs(20));
         let store = LodStore::open(root, budget_bytes)?;
         let core = Core {
             store,
@@ -1077,5 +1114,33 @@ mod tests {
         assert!(ing.finish(Duration::from_secs(20)));
         assert_eq!(ing.stats().errors, 1);
         assert!(ing.store().contains(key));
+    }
+
+    #[test]
+    fn opening_a_root_waits_for_its_background_close_and_not_for_other_roots() {
+        let busy = PathBuf::from("lod-close-test-busy-root");
+        let other = PathBuf::from("lod-close-test-other-root");
+        lock(&CLOSING.0).insert(busy.clone());
+        // another root is not held up
+        let t = Instant::now();
+        wait_closed(&other, Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(1));
+        // the busy one waits for the close's end ...
+        let b2 = busy.clone();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            lock(&CLOSING.0).remove(&b2);
+            CLOSING.1.notify_all();
+        });
+        let t = Instant::now();
+        wait_closed(&busy, Duration::from_secs(20));
+        assert!(t.elapsed() >= Duration::from_millis(100) && t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        closer.join().unwrap();
+        // ... but only up to the limit when the close never ends
+        lock(&CLOSING.0).insert(busy.clone());
+        let t = Instant::now();
+        wait_closed(&busy, Duration::from_millis(100));
+        assert!(t.elapsed() < Duration::from_secs(10));
+        lock(&CLOSING.0).remove(&busy);
     }
 }

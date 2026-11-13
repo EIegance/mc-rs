@@ -18,7 +18,7 @@ impl World {
         }
         let Some(rider) = e.rider else { return false };
         match self.entity_map.get(&rider) {
-            Some(Entity::Player(p)) => moving || p.inventory.items[p.selected_slot as usize].as_ref().is_some_and(|s| s.id == CARROT_ON_A_STICK),
+            Some(Entity::Player(p)) => moving || p.inventory.items[p.held_idx()].as_ref().is_some_and(|s| s.id == CARROT_ON_A_STICK),
             _ => false,
         }
     }
@@ -109,12 +109,12 @@ impl World {
         if !creative && *speed >= MAX_VELOCITY * 0.5f32 && l.random.next_float() < 0.006f32 && !*moving {
             // the carrot wears (the player is changed on a copy, which replaces it)
             let held = match self.entity_map.get(&rider) {
-                Some(Entity::Player(p)) => p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id),
+                Some(Entity::Player(p)) => p.inventory.items[p.held_idx()].as_ref().map(|s| s.id),
                 _ => None,
             };
             if held == Some(CARROT_ON_A_STICK) {
                 let Some(Entity::Player(mut p)) = self.entity_map.get(&rider).cloned() else { unreachable!("the rider") };
-                let sel = p.selected_slot as usize;
+                let sel = p.held_idx();
                 let mut st = p.inventory.items[sel].take().expect("the held carrot");
                 if self.stack_take_damage_and_break(&mut p, &mut st, 1) {
                     // ItemStack.takeDamageAndBreak: the broken-item statistic
@@ -137,7 +137,7 @@ impl World {
     /// not running, enough speed built up and 7 uses left: the boost starts and the stick wears by 7 (a worn-out stick
     /// becomes a fishing rod). True when the stack changed (the caller sends the menu).
     pub fn player_use_carrot_stick(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let mut stack = p.inventory.items[sel].take().expect("the held carrot on a stick");
         let (old_size, old_damage) = (stack.size, stack.metadata);
         let mut replaced = None;

@@ -5,6 +5,7 @@
 //! (`populateChunk`) is a separate slice.
 //!
 //! `Math.cos` (the height map's y curve) is computed with fdlibm (`StrictMath`), as everywhere (D29).
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 // `!(x < a)` is kept as written: unlike `x >= a` it is true for NaN, as in the original.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

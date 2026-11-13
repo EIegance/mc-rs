@@ -3,6 +3,7 @@
 //! Block arrays are 32768 bytes indexed `x << 11 | z << 7 | y`. The terrain is end stone where the density is
 //! positive; `buildSurfaces` looks for stone, which the End never has, so it changes nothing (kept literally).
 //! Every biome is THE_END ("Sky", 9). Population is `populate::populate_end`.
+#![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 // The two-step clamps are kept as written (their order and NaN behaviour are vanilla's).
 #![allow(clippy::manual_clamp)]

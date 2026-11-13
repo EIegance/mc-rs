@@ -39,12 +39,14 @@ pub mod message_line;
 mod play;
 mod play_d210;
 pub mod remote;
+mod apply_pace;
 mod pickup;
 mod scene_sim;
 mod stairs_aim;
 pub mod sign;
 mod sleep;
 mod orbit;
+mod limp;
 pub mod third_person;
 
 /// `ClientPlayerInteractionManager.getReach()`: 5 blocks in creative, 4.5 in survival.
@@ -109,6 +111,10 @@ mod fill_budget {
     /// The part of the budget out-of-view sections may use in a frame: the sections in view are meshed first (`DirtyChunkSorter`), and once a call took
     /// none, the frame is not spent on what nobody sees (the invisible ones follow in the next frames).
     pub const INVISIBLE_SHARE: f64 = 0.35;
+    /// The share of a slow frame the meshing may take at most: the 0.4 a fast frame already gives (`MIN_BUDGET_MS` x 800 fps), per second of wall time.
+    pub const SLOW_FRAME_SHARE: f64 = 0.4;
+    /// The most a slow frame spends on meshing (ms): at 30 fps 13 ms of a 33 ms frame, at 15 fps no more than this.
+    pub const SLOW_MAX_MS: f64 = 14.0;
 
     thread_local! {
         /// A fill is running: from more than `BACKLOG` waiting until the queue is empty (so the tail of a fill is not left to one call a frame).
@@ -131,7 +137,14 @@ mod fill_budget {
     /// The meshing budget (ms) for frames of `base_ms` without their meshing: [`SHARE`] of it between the minimum and the maximum.
     pub fn budget_ms(base_ms: f64) -> f64 {
         let (share, min, max) = tuned();
-        budget_with(base_ms, share, min, max)
+        budget_with(base_ms, share, min, slow_max(base_ms, max))
+    }
+
+    /// The maximum for frames of `base_ms`: the fixed `max`, but at least [`SLOW_FRAME_SHARE`] of a slow frame, up to [`SLOW_MAX_MS`]. The fixed 6 ms
+    /// was 40 % of a frame at 800 fps (0.5 ms x 800) but 18 % at 30 fps (6 ms x 30): a weak iGPU filled sections ~2x slower per second than the
+    /// frame had room for. Frames up to 15 ms (67 fps and more) keep the 6 ms.
+    pub fn slow_max(base_ms: f64, max: f64) -> f64 {
+        max.max((base_ms * SLOW_FRAME_SHARE).min(SLOW_MAX_MS))
     }
 
     fn budget_with(base_ms: f64, share: f64, min: f64, max: f64) -> f64 {
@@ -276,6 +289,27 @@ mod fill_budget {
             // a fast frame gets the small budget
             let b = |base: f64| budget_with(base, SHARE, MIN_BUDGET_MS, MAX_BUDGET_MS);
             assert_eq!(deadline_with(&mut a, None, now, 500, b(0.5)), Some(now + Duration::from_secs_f64(MIN_BUDGET_MS / 1000.0)));
+        }
+
+        /// Meshing time per second of wall time (ms/s) at `fps`, the meshing's own time not in the frame length (`base`).
+        fn per_second(fps: f64, slow: bool) -> f64 {
+            let base = 1000.0 / fps;
+            let max = if slow { slow_max(base, MAX_BUDGET_MS) } else { MAX_BUDGET_MS };
+            budget_with(base, SHARE, MIN_BUDGET_MS, max) * fps
+        }
+
+        #[test]
+        fn slow_frames_mesh_the_same_share_per_second_as_fast_ones() {
+            // 800 fps: 0.8 ms x 800 = 640 ms/s; the fixed 6 ms maximum gave 30 fps only 180 ms/s and 60 fps 360 ms/s
+            assert!(per_second(800.0, true) > 600.0);
+            assert!(per_second(30.0, false) < 200.0);
+            assert!(per_second(30.0, true) > 390.0, "{}", per_second(30.0, true));
+            assert!(per_second(60.0, true) > 390.0, "{}", per_second(60.0, true));
+            // fast frames are unchanged, a slow one is bounded, a stall does not mean a long hitch
+            assert_eq!(slow_max(10.0, MAX_BUDGET_MS), MAX_BUDGET_MS);
+            assert_eq!(slow_max(1.2, MAX_BUDGET_MS), MAX_BUDGET_MS);
+            assert_eq!(slow_max(1000.0, MAX_BUDGET_MS), SLOW_MAX_MS);
+            assert!(budget_with(100.0, SHARE, MIN_BUDGET_MS, slow_max(100.0, MAX_BUDGET_MS)) <= SLOW_MAX_MS);
         }
 
         #[test]
@@ -493,6 +527,9 @@ pub struct Game {
     orbit_saved_perspective: i32,
     orbit_dimension: i32,
     orbit_clock: Option<std::time::Instant>,
+    /// RAGDOLL (not vanilla): the bodies that went limp (the own player's, `game/limp.rs`) and the perspective the collapse replaced.
+    ragdoll: crate::ragdoll::Bodies,
+    ragdoll_perspective: Option<i32>,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -570,6 +607,8 @@ pub struct Game {
     zoom: crate::zoom::ZoomState,
     /// EXT-ZOOM2: when `set_zoom` last ran (the glide's real-time step).
     zoom_clock: Option<std::time::Instant>,
+    /// F8, the cinematic camera (`GameRenderer`'s mouse smoothing).
+    smooth: crate::smooth_camera::SmoothCamera,
     /// A container menu was opened by the last click: the client opens its screen.
     screen_request: bool,
     /// The last use was a book (`openEditBookScreen`): `screen_request` is the book's screen, not a container's.
@@ -649,6 +688,8 @@ pub struct Game {
     pub downloading_screen: bool,
     /// The client's particles (`ParticleManager`, D178): the layers, the block displays and the events' particles.
     particles: crate::particles::ParticleManager,
+    /// ATM-2 (not vanilla): the biome atmosphere's per-game state (idle unless `biome_atmosphere` is on and a pack brought profiles).
+    atmos: crate::atmos_client::AtmosClient,
 }
 
 /// `Minecraft.runTick`: a left click runs `handleMouseClick(0)` only when the player is not using an item (`hasItemInUse`).
@@ -932,10 +973,13 @@ impl Game {
             sneaking: false,
             zoom: crate::zoom::ZoomState::default(),
             zoom_clock: None,
+            smooth: Default::default(),
             orbit: None,
             orbit_saved_perspective: 0,
             orbit_dimension: 0,
             orbit_clock: None,
+            ragdoll: Default::default(),
+            ragdoll_perspective: None,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -973,6 +1017,7 @@ impl Game {
             lod_ns: 0,
             lod_ticks: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
+            atmos: crate::atmos_client::AtmosClient::default(),
             last_world_render: None,
             deferred_hand: None,
             remote: None,
@@ -1160,11 +1205,32 @@ impl Game {
             o.mouse(mx * 0.15, -my * inv * 0.15, ctx.mouse_middle);
             return;
         }
-        third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my * inv);
+        // F8 (`options.smoothCamera`): the motion waits for the tick's smoothing, the frame turns the camera (`smooth_look_frame`)
+        if ctx.options.smooth_camera {
+            self.smooth.add(mx, my);
+            return;
+        }
+        self.turn_camera(mx, my * inv);
+    }
+
+    /// `Entity.updateLocalPlayerCamera(dx, dy)` of the camera's player and of its body.
+    fn turn_camera(&mut self, mx: f32, my: f32) {
+        third_person::update_local_player_camera(&mut self.yaw, &mut self.pitch, &mut self.last_yaw, &mut self.last_pitch, mx, my);
         // (the same entity: the body's own fields, which the model of the third person views reads)
         if let Some(b) = self.body.as_mut() {
-            third_person::update_local_player_camera(&mut b.base.yaw, &mut b.living.pitch, &mut b.living.last_yaw, &mut b.living.last_pitch, mx, my * inv);
+            third_person::update_local_player_camera(&mut b.base.yaw, &mut b.living.pitch, &mut b.living.last_yaw, &mut b.living.last_pitch, mx, my);
         }
+    }
+
+    /// `GameRenderer.updateCameraAndRender` with the cinematic camera on: each frame the camera turns by the tick's smoothed motion times the
+    /// part of the tick since the last frame (also when the mouse did not move).
+    pub fn smooth_look_frame(&mut self, ctx: &Ctx, partial: f32) {
+        if !ctx.options.smooth_camera || self.orbit.is_some() {
+            return;
+        }
+        let (dx, dy) = self.smooth.frame(partial);
+        let inv = if ctx.options.invert_mouse { -1.0 } else { 1.0 };
+        self.turn_camera(dx, dy * inv);
     }
 
     /// Mouse wheel over the game: the selected hotbar slot (vanilla: `inventory.changeCurrentItem`).
@@ -1321,6 +1387,11 @@ impl Game {
     }
 
     pub fn tick(&mut self, ctx: &mut Ctx, playing: bool, paused: bool) {
+        // F8: the totals of the tick are smoothed (`GameRenderer.tick`)
+        if ctx.options.smooth_camera && !paused {
+            let f = ctx.options.sensitivity * 0.6 + 0.2;
+            self.smooth.tick(f * f * f * 8.0);
+        }
         self.tick_inner(ctx, playing, paused);
         // (SNDAUDIT: the `[snd]` lines of the sound engine are stamped with the ticks completed so far, as `SoundLog.java` stamps them)
         crate::sound::with(|e| e.trace_tick += 1);
@@ -1960,7 +2031,7 @@ impl Game {
         if self.remote.is_some() {
             // (a server game ticks with a screen open too: the connection and the body do not wait)
             // (ORBIT-CAM, not vanilla: the player stands still while the orbit view is on, so no key moves it)
-            let orbit = self.orbit.is_some();
+            let orbit = self.input_blocked();
             let key = |i: usize| !orbit && ctx.keys_down.contains(&ctx.options.keys[i].code);
             // (the Ctrl sprint is not vanilla and off unless `--ctrl-sprint` says so: a server game sprints by the double tap of forward only)
             let sprint = !orbit && crate::ctrl_sprint::sprint_key(crate::ctrl_sprint::enabled(), ctx.keys_down.contains(&crate::ctrl_sprint::LCONTROL));
@@ -1977,6 +2048,8 @@ impl Game {
             let waiting = self.remote.as_ref().is_some_and(|r| crate::instant_travel::holds_body(crate::instant_travel::enabled(), r.travelling, r.started));
             if !paused && !waiting {
                 self.tick_remote(ctx, playing, &keys);
+                // (RAGDOLL, not vanilla: the limp body's physics, after the entity's tick)
+                self.ragdoll_tick(ctx);
             } else if self.downloading_screen || waiting {
                 self.tick_remote_network(ctx);
             }
@@ -3411,9 +3484,6 @@ impl Game {
         crate::frame_log::lap("l_terrain");
         crate::frame_log::span("entities", || self.render_entities(ctx, cam, partial));
         crate::frame_log::lap("l_entities");
-        // GameRenderer.renderWorld: the lit particles, then the rest (the lightmap still enabled)
-        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
-        crate::frame_log::lap("l_particles");
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             if let Some(w) = self.world.as_mut() {
@@ -3463,9 +3533,22 @@ impl Game {
             crate::entity_render::end();
         }
         crate::frame_log::lap("l_blockent");
+        // GameRenderer.renderWorld: `renderEntities` holds the tile entity loop (WorldRenderer.java:387-392), and only then the lit particles and the
+        // rest (the lightmap still enabled; vanilla's `Lighting.turnOff` + `setupFog` between the two: the lights are off here already)
+        crate::frame_log::span("particles", || self.render_particles(ctx, cam, partial));
+        crate::frame_log::lap("l_particles");
         lighting::turn_off();
         self.setup_fog(ctx, 0, cam);
         render_gl::LightMapTexture::disable();
+        // GameRenderer.java:873-882: under water the outline comes right after the particles, before the translucent pass (seen through the
+        // surface, tinted by it); the other branch is after the water, below
+        let outline_target = self.target.filter(|_| (!self.hide_gui || self.scene_outline) && self.orbit.is_none());
+        let submerged = outline_target.is_some() && self.submerged_in_water();
+        if let Some(h) = outline_target.filter(|_| submerged) {
+            if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
+                render_world::draw_outline(b, cam);
+            }
+        }
         unsafe {
             gl::Disable(gl::BLEND);
             gl::Enable(gl::CULL_FACE);
@@ -3531,7 +3614,7 @@ impl Game {
             gl::Disable(gl::BLEND);
         }
         crate::frame_log::lap("l_water");
-        if let Some(h) = self.target.filter(|_| (!self.hide_gui || self.scene_outline) && self.orbit.is_none()) {
+        if let Some(h) = outline_target.filter(|_| !submerged) {
             // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
             if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
                 render_world::draw_outline(b, cam);
@@ -3625,6 +3708,16 @@ impl Game {
             crate::anim_lazy::use_gl_mask(self.particle_sprites);
         }
         pm.settings.camera = cam;
+        // ATM-2 (not vanilla): the atmosphere's particles ride with the frame's (nothing at all while it is idle, the default)
+        if self.atmos.active() {
+            if let Some(w) = self.world.as_ref() {
+                let this = &*self;
+                let light = |x: i32, y: i32, z: i32| this.light_color(x, y, z);
+                let frustum = crate::gfx_options::particle_culling().then(crate::frustum::Frustum::current);
+                pm.content = this.atmos.draw_list(partial, cam, w, &this.colors, &light, frustum.as_ref());
+                pm.content_atlas = this.atmos.atlas();
+            }
+        }
         if pm.sink.wants_view() {
             // the native Vulkan pass cannot read the GL state: it gets the world camera, the fog and the lightmap as the terrain does
             let (proj, model_view) = crate::cam_matrix::matrices();
@@ -4585,6 +4678,8 @@ impl Game {
                 crate::entity_render::set_camera_entity(false);
             }
         };
+        // (RAGDOLL, not vanilla: the frames of the limp bodies for this frame's draw)
+        self.ragdoll.publish(view.partial);
         crate::entity_render::begin();
         // `WorldRenderer.renderEntities`: the global entities first (a lightning bolt, while it strikes: `shouldRender` is `stage >= 0`)
         for bolt in w.global_entities.iter().filter(|b| b.stage >= 0) {
@@ -4773,7 +4868,7 @@ impl Game {
                 temperature: 0.8,
                 band: self.band_sky,
                 // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
-                deep_void: (self.bounds().min_y < 0 && crate::depth_fog::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
+                deep_void: crate::depth_fog::hole_view(self.bounds().min_y, crate::gfx_options::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
             },
             None => self.sky,
         };
@@ -5581,8 +5676,13 @@ impl Game {
             10
         };
         // the native Vulkan terrain's draw list (VK10; Rust-only, no lines while the GL renderer runs)
-        for (i, l) in crate::vk_backend::terrain_f3_lines().iter().enumerate() {
+        let vk_lines = crate::vk_backend::terrain_f3_lines();
+        for (i, l) in vk_lines.iter().enumerate() {
             gui::draw_string(ctx, l, 2, 116 + shift + 10 * i as i32, grey);
+        }
+        // ATM-2 (not vanilla): the atmosphere's line, only while it runs
+        if let Some(l) = crate::atmos_client::f3_line() {
+            gui::draw_string(ctx, &l, 2, 116 + shift + 10 * vk_lines.len() as i32, grey);
         }
     }
 

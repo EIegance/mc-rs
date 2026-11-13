@@ -409,6 +409,11 @@ pub struct Remote {
     chunk_max: u32,
     /// `MCRS|Far` (SRV-RD): the far chunks this connection holds (see `far`).
     pub far: far::FarSet,
+    /// `MCRS|Far` was listed in this connection's REGISTER (Far Chunks was on at login). The option is read at the join only (NextWorld): a server
+    /// that sends far chunks keeps being served (the distance, the pruning) when the option is switched off in the session.
+    far_registered: bool,
+    /// `MCRS|Voice` was listed in a REGISTER of this connection (at login, or late: Voice Chat switched on in the session).
+    voice_registered: bool,
     /// `MCRS|Lod` (LOD-SERVER-CACHE): the server's messages not yet taken by the game's LOD code (`lod_remote`).
     lod_inbox: Vec<Vec<u8>>,
 }
@@ -453,6 +458,7 @@ fn forget_local_world_flags() {
 pub(crate) fn forget_earlier_connection() {
     mc_core::client_bands::clear();
     crate::content_entities::set_packs(&[]);
+    crate::atmos_client::set_packs(&[]);
 }
 
 impl Remote {
@@ -536,6 +542,7 @@ impl Remote {
                 crate::custom_disc::new_connection();
                 crate::custom_painting::new_connection();
                 crate::my_art::new_connection();
+                crate::vox_ui::new_connection();
                 mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
             },
             art_remote: false,
@@ -560,6 +567,8 @@ impl Remote {
             chunk_done: 0,
             chunk_max: u32::MAX,
             far: Default::default(),
+            far_registered: false,
+            voice_registered: false,
             lod_inbox: Vec::new(),
         }
     }
@@ -693,6 +702,13 @@ impl Remote {
         Ok(None)
     }
 
+    /// `MCRS|Vox`: what the trading screen and the Ledger screen asked for goes out (nothing before the server's `Hello`: the screens ask only after it).
+    fn vox_pump(&mut self) {
+        for data in crate::vox_ui::take_outbox() {
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::vox_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
     /// `MCRS|Art`: the wants and upload chunks that are due go out (nothing before the server's `Hello`).
     fn art_pump(&mut self) {
         // (CUSTOM-ART discs: the Disc Lathe's upload and write, the jukeboxes' Custom Discs; `crate::custom_disc`)
@@ -763,6 +779,10 @@ impl Remote {
         if self.phase != Phase::Play {
             return;
         }
+        // (the settings are looked up only until the channel is listed: this runs every frame)
+        if !self.voice_registered {
+            self.voice_late_register(crate::voice::Settings::current().enabled);
+        }
         let (control, tcp) = crate::voice::net::take_outgoing();
         if control.is_empty() && tcp.is_empty() {
             return;
@@ -779,10 +799,11 @@ impl Remote {
     }
 
     /// `MCRS|Far` (SRV-RD), once a tick after the packets: tells the server our render distance when it changed, and every 20th tick drops the far
-    /// chunks that are beyond it (their events are returned). Nothing without the setting or on a server that runs no far ring.
+    /// chunks that are beyond it (their events are returned). Nothing without the setting at the join (it is latched, see `far_registered`) or on a
+    /// server that runs no far ring.
     pub fn far_tick(&mut self, world: &mut World, center: (i32, i32), render_distance: i32) -> Vec<Event> {
         let mut ev = Vec::new();
-        if !crate::ext_options::current().far_chunks || self.phase != Phase::Play {
+        if !self.far_registered || self.phase != Phase::Play {
             return ev;
         }
         if self.far.due() {
@@ -799,6 +820,23 @@ impl Remote {
             }
         }
         ev
+    }
+
+    /// LIVE-APPLY: Voice Chat switched on in the session (it was off at the login, so the channel is not in the REGISTER sent then) lists the channel
+    /// in a REGISTER of its own, once: the server (which takes any REGISTER) then gives it the session and the Hello, as at a join. Nothing when the
+    /// channel was listed already, with the switch off, and in the tests' vanilla-like client.
+    fn voice_late_register(&mut self, enabled: bool) {
+        #[cfg(test)]
+        let skip = self.vanilla;
+        #[cfg(not(test))]
+        let skip = false;
+        if skip || !enabled || self.voice_registered || self.phase != Phase::Play {
+            return;
+        }
+        self.voice_registered = true;
+        let data = mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL]);
+        self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
+        self.conn.flush();
     }
 
     /// `MCRS|Lod` (LOD-SERVER-CACHE): sends a payload (the client's Hello and Wants).
@@ -830,6 +868,13 @@ impl Remote {
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
+            // (the extension channels the server sends only to a client that listed them: the spectator list, the dust crosses, the bobber's hook and bite)
+            channels.push(mc_net::spec_channel::CHANNEL);
+            channels.push(mc_net::dust_channel::CHANNEL);
+            channels.push(mc_net::hook_channel::CHANNEL);
+            channels.push(mc_net::hook_channel::BITE_CHANNEL);
+            // (VOX: a server with the overhaul off ignores it and sends no Hello)
+            channels.push(mc_net::vox_channel::CHANNEL);
             // (CMD-SUGGEST: with Command Suggestions off at login no structured answer is asked for or sent)
             if crate::ext_options::command_suggestions() {
                 channels.push(mc_net::suggest_channel::CHANNEL);
@@ -837,10 +882,17 @@ impl Remote {
             // (VOICE: a client with Voice Chat off does not list the channel, so the server sends it no Hello and its microphone is never opened for a session)
             if crate::voice::Settings::current().enabled {
                 channels.push(mc_voice::control::CHANNEL);
+                self.voice_registered = true;
             }
             // (SRV-RD: a client with Far Chunks off does not list it, and the server sends it no far chunk)
             if crate::ext_options::current().far_chunks {
                 channels.push(mc_net::far_ring::CHANNEL);
+                self.far_registered = true;
+            }
+            // (MOB-WALL-SNAP: with Smooth Mob Movement off at login no exact position is asked for or sent, and the bodies are the vanilla ones)
+            self.entities.smooth = crate::ext_options::current().entity_net_smooth;
+            if self.entities.smooth {
+                channels.push(mc_net::prec_channel::CHANNEL);
             }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
@@ -864,7 +916,11 @@ impl Remote {
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
         mc_core::bp_ext::set_process_flags(self.backports);
-        mc_core::bp_ext::blocks::set_keep_on_load(!self.backports.is_empty());
+        // (only ever raised here: the integrated server in this process sets it from ALL its backports, and this client only hears the announced subset, so
+        // a server with only server-side backports must not make the loader erase a stonecutter placed this session)
+        if !self.backports.is_empty() {
+            mc_core::bp_ext::blocks::set_keep_on_load(true);
+        }
         mc_core::bp_ext::render::set(self.backports);
     }
 
@@ -948,6 +1004,7 @@ impl Remote {
                         if session.is_complete() {
                             self.content_packs = session.packs();
                             crate::content_entities::set_packs(&self.content_packs);
+                            crate::atmos_client::set_packs(&self.content_packs);
                         }
                         self.content = Some(session);
                         send(self, replies);
@@ -962,6 +1019,7 @@ impl Remote {
                         if let Some(r) = ready {
                             self.content_packs = session.packs();
                             crate::content_entities::set_packs(&self.content_packs);
+                            crate::atmos_client::set_packs(&self.content_packs);
                             self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
                             send(self, vec![r]);
                         }
@@ -1056,6 +1114,7 @@ impl Remote {
         self.use_age = self.use_age.saturating_add(1);
         self.pace_answer();
         self.art_pump();
+        self.vox_pump();
         self.deep_view_pump();
         let mut budget = 4000;
         let mut apply_us = 0u64;
@@ -1778,6 +1837,12 @@ impl Remote {
                 if p.channel.to_string() == mc_net::art_channel::CHANNEL {
                     self.art_message(p.data.as_deref());
                 }
+                if p.channel.to_string() == mc_net::vox_channel::CHANNEL {
+                    // (VOX: the Hello, the trader's Offers and Needs, the Ledger's VillageInfo; a payload that does not decode is ignored)
+                    if let Some(d) = p.data.as_deref() {
+                        crate::vox_ui::on_message(d);
+                    }
+                }
                 if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
                     self.ext_message(p.data.as_deref(), world);
                 }
@@ -1823,6 +1888,14 @@ impl Remote {
                     // the server's voice Hello (a message that does not decode is ignored)
                     if let (Some(d), Some(ip)) = (p.data.as_deref(), self.conn.peer_ip()) {
                         crate::voice::net::on_control(d, ip);
+                    }
+                }
+                if p.channel.to_string() == mc_net::prec_channel::CHANNEL {
+                    // the exact positions behind this tick's position packets (MOB-WALL-SNAP; a message that does not decode is ignored)
+                    if let Some(es) = p.data.as_deref().and_then(mc_net::prec_channel::decode) {
+                        for e in es {
+                            self.entities.precise(e.id, e.r);
+                        }
                     }
                 }
                 if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
@@ -2056,6 +2129,8 @@ impl Remote {
             self.conn.send(&Disconnect { reason: JString::from("Quitting") });
             self.conn.finish();
             self.phase = Phase::Closed;
+            // (ATM-2: the world's atmosphere goes with it)
+            crate::atmos_client::set_packs(&[]);
         }
     }
 }
@@ -2124,7 +2199,9 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod prec_tests;
     mod join_reset_tests;
+    mod live_apply_tests;
     mod proto2_tests;
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
@@ -2534,12 +2611,16 @@ mod tests {
             deep_rules: mc_core::world::DeepRules::OFF,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
+            announce_sleep: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
             breakable_bedrock: None,
+            villagers: None,
             worldgen: None,
             worldgen_bounds: None,
             content_packs: false,

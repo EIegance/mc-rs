@@ -248,8 +248,8 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert_eq!(page(PageId::WorldRules).parent, Some(PageId::Gameplay));
     assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
-    // the rows of the two pages: the sub-page holds the four world rules, Gameplay keeps the rest with its sub-page button under the cap
-    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "spectator_mode", "modern_commands", "modern_trapdoors", "world_gen", "content_packs", "ca_enabled", "server_relight"]);
+    // the rows of the two pages: the sub-page holds the world rules, Gameplay keeps the rest with its sub-page button under the cap
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "modern_commands", "modern_trapdoors", "world_gen", "content_packs", "ca_enabled", "server_relight"]);
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
     assert_eq!(gameplay, 12, "Gameplay has {gameplay} controls and navs (the update row, the World Rules button and the Voice Chat screen's button among them)");
     assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);
@@ -267,7 +267,8 @@ fn the_flight_letters_are_the_ones_f3_does_not_use() {
 #[test]
 fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch() {
     let backport_pages = [PageId::Backports, PageId::BackportFixes, PageId::BackportBuilding, PageId::BackportGameplay, PageId::NewBlocks];
-    let rows: Vec<&Setting> = SETTINGS.iter().filter(|s| s.shown == Shown::Launcher).collect();
+    // (a launcher-only extension that is no Backports switch, `dry_nether_end`, lives on its own page and is not one of these rows)
+    let rows: Vec<&Setting> = SETTINGS.iter().filter(|s| s.shown == Shown::Launcher && (s.key == "backports" || s.key.starts_with("bp_"))).collect();
     assert!(rows.len() >= 30, "{} launcher rows", rows.len());
     for s in &rows {
         assert!(backport_pages.contains(&s.page), "{} is launcher-only but not on a Backports page", s.key);
@@ -284,7 +285,7 @@ fn the_backports_rows_are_launcher_only_on_by_default_and_need_the_master_switch
     // the game's lists skip them: no button on any page, the launcher's lists have them all
     for p in PAGES {
         assert!(page_settings(p.id).all(|s| s.shown == Shown::Everywhere));
-        assert!(backport_pages.contains(&p.id) || launcher_page_settings(p.id).all(|s| s.shown == Shown::Everywhere));
+        assert!(backport_pages.contains(&p.id) || launcher_page_settings(p.id).all(|s| s.shown == Shown::Everywhere || s.key == "dry_nether_end"));
     }
     for id in backport_pages {
         assert_eq!(page_settings(id).count(), 0, "{id:?} has a button in the game");
@@ -389,7 +390,7 @@ fn the_ui_pages_list_every_game_row_once_in_category_order() {
     // the Backports switches and the master are rows of the game now; the partner key of a pair and the file-only keys are not
     assert!(ui_page_settings(UiPage::Backports).iter().any(|s| s.key == "backports"));
     assert!(!seen.contains("render_distance_gl") && !seen.contains("update_auto") && !seen.contains("client_relight"));
-    assert_eq!(ui_page_settings(UiPage::Backports).len(), SETTINGS.iter().filter(|s| s.shown == Shown::Launcher).count());
+    assert_eq!(ui_page_settings(UiPage::Backports).len(), SETTINGS.iter().filter(|s| s.shown == Shown::Launcher && s.key != "dry_nether_end").count());
 }
 
 /// A row that needs a toggle is on the same big page as the toggle (so the greyed row sits near its switch), the Backports excepted by their master.

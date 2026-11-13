@@ -12,11 +12,6 @@ use super::*;
 use crate::orbit_cam::{self, Orbit};
 
 impl Game {
-    /// The orbit view is on.
-    pub fn orbit_active(&self) -> bool {
-        self.orbit.is_some()
-    }
-
     /// The orbit key was pressed with no screen open: starts the view, or ends it. Does nothing outside a server game, for a dead or sleeping
     /// player, or with the setting off.
     pub fn toggle_orbit(&mut self) {

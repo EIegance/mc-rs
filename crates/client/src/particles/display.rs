@@ -93,7 +93,11 @@ impl ParticleManager {
                 let a = cell_f(x, self.wrnd.next_float());
                 let b = cell_f(y, self.wrnd.next_float());
                 let c = cell_f(z, self.wrnd.next_float());
-                self.try_add(world, "depthsuspend", a, b, c, 0.0, 0.0, 0.0);
+                // (ATM-2, not vanilla: a profile of the biome atmosphere may replace the dust; false at once without one, so the draws above and this
+                // call are vanilla's, and the manager's own Random loses only the skipped constructors' draws, in the biome that replaces it)
+                if !crate::atmos_client::replaces_dust_at(world, x, y, z) {
+                    self.try_add(world, "depthsuspend", a, b, c, 0.0, 0.0, 0.0);
+                }
             } else if id > 0 {
                 self.block_random_display(world, id, x, y, z);
             }

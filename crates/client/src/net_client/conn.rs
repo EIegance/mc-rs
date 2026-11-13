@@ -278,6 +278,11 @@ impl Connection {
 
     /// Reads what the socket (or the pipe) has and hands it to the decoder; nothing is parsed here.
     fn fill(&mut self) {
+        self.fill_up_to(FILL_CAP);
+    }
+
+    /// [`Connection::fill`] reading at most about `cap` bytes from a socket in this call.
+    fn fill_up_to(&mut self, cap: usize) {
         let stream = match &mut self.transport {
             Transport::Tcp(stream) => stream,
             Transport::Memory(pipe) => {
@@ -311,7 +316,9 @@ impl Connection {
         let mut buf = [0u8; 16384];
         let mut got: Vec<u8> = Vec::new();
         let mut closed = None;
-        while closed.is_none() && self.closed.is_none() {
+        // (THREADS-AUDIT 13: a server that keeps the socket full - a chunk flood on localhost or a LAN - would keep the frame thread in this
+        // loop; what is left waits for the next call)
+        while closed.is_none() && self.closed.is_none() && got.len() < cap {
             match stream.read(&mut buf) {
                 Ok(0) => closed = Some("End of stream".to_string()),
                 Ok(n) => {
@@ -716,6 +723,41 @@ mod tests {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(Connection::open("localhost", port).is_ok());
+    }
+}
+
+/// The most one [`Connection::fill`] reads from a socket (1 MiB; the rest waits for the next call).
+const FILL_CAP: usize = 1 << 20;
+
+#[cfg(test)]
+mod fill_cap_tests {
+    use super::Connection;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn one_fill_reads_a_bounded_amount_and_the_rest_comes_with_the_next_calls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut conn = Connection::open("127.0.0.1", port).ok().unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        // 20000 keep-alives (5 bytes each, ids 0): well over the 16 KiB cap used here
+        let total = 5 * 20_000;
+        let sender = std::thread::spawn(move || peer.write_all(&vec![0u8; total]).map(|()| peer));
+        let mut calls = 0;
+        let mut max_step = 0;
+        let until = Instant::now() + Duration::from_secs(10);
+        while conn.received < total as u64 && Instant::now() < until {
+            let before = conn.received;
+            conn.fill_up_to(16384);
+            max_step = max_step.max(conn.received - before);
+            calls += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(conn.received, total as u64, "everything arrives");
+        assert!(max_step <= 2 * 16384, "one call read {max_step} bytes");
+        assert!(calls > 3, "the capped reads took {calls} calls");
+        let _ = sender.join();
     }
 }
 

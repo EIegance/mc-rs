@@ -22,9 +22,6 @@ use mc_core::world::EntityEvent;
 use mc_net::packets::CommandSuggestions;
 use mc_net::packets_gen::{CloseInventoryMenu, KeepAlive};
 
-/// `chunk_apply_cap`: the most received columns put in the world per frame (a teleport's burst is spread over frames).
-const CHUNK_APPLY_CAP: u32 = 64;
-
 pub(super) struct RemoteGame {
     pub net: Box<Remote>,
     pub inter: Interaction,
@@ -1544,9 +1541,13 @@ impl Game {
     /// The start of a frame: the main thread's time for putting chunks in the world starts again (1 ms; the screen of the first download takes more:
     /// nothing moves behind it).
     pub fn begin_remote_frame(&mut self) {
-        let budget = if self.downloading_screen { std::time::Duration::from_millis(8) } else { std::time::Duration::from_millis(1) };
-        // `chunk_apply_cap`: a burst of arrivals (a teleport: hundreds of columns at once) is put in over a few frames; the download screen takes all it can
-        let cap = if self.downloading_screen || !crate::ext_options::chunk_apply_cap() { u32::MAX } else { CHUNK_APPLY_CAP };
+        // `chunk_apply_cap` on: the budget and the cap are a share of the frame (`apply_pace`: 1 ms / 64 columns at 500+ fps, more on a slow frame);
+        // off: the fixed 1 ms of the port
+        let on = crate::ext_options::chunk_apply_cap();
+        let (paced, paced_cap) = if on { super::apply_pace::begin(std::time::Instant::now()) } else { (std::time::Duration::from_millis(1), u32::MAX) };
+        let budget = if self.downloading_screen { paced.max(std::time::Duration::from_millis(8)) } else { paced };
+        // a burst of arrivals (a teleport: hundreds of columns at once) is put in over a few frames; the download screen takes all it can
+        let cap = if self.downloading_screen || !on { u32::MAX } else { paced_cap };
         if let Some(r) = self.remote.as_mut() {
             r.net.begin_frame(budget);
             r.net.set_chunk_cap(cap);
@@ -1609,7 +1610,7 @@ impl Game {
             r.inter.update_slot(&mut r.net, selected);
         }
         // (ORBIT-CAM, not vanilla: no attacking, mining or using while the orbit view is on)
-        let orbit = self.orbit.is_some();
+        let orbit = self.input_blocked();
         let holding = playing && !orbit && ctx.mouse_down && !self.is_dead();
         // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
         if !holding {
@@ -1875,6 +1876,8 @@ impl Game {
         if let Some(w) = self.world.as_mut() {
             crate::frame_log::span("t_part", || crate::particles::client_tick(&mut self.particles, w, &self.colors, self.pos, body));
         }
+        // ATM-2 (not vanilla): the biome atmosphere's tick, after the vanilla particles' (its own random stream; idle and cheap while the master is off)
+        self.atmos_tick();
         if super::trace_p86() {
             self.p86_trace_line();
         }
@@ -1882,6 +1885,28 @@ impl Game {
             self.flight_tick(ctx, playing, &keys);
         }
         self.remesh();
+    }
+
+    /// ATM-2 (not vanilla): one tick of the biome atmosphere's particles (`atmos_client.rs`). With `biome_atmosphere` off (the default) and nothing
+    /// left from an earlier run it is a single comparison.
+    fn atmos_tick(&mut self) {
+        let opts = crate::gfx_options::atmos();
+        if !opts.on && self.atmos.idle() {
+            return;
+        }
+        let native = crate::vk_backend::particles_native();
+        let entity_id = self.remote.as_ref().and_then(|r| r.net.login.as_ref()).map_or(0, |l| l.entity_id);
+        let mut at = std::mem::take(&mut self.atmos);
+        match self.world.as_ref() {
+            Some(w) => {
+                let this = &*self;
+                let light = |x: i32, y: i32, z: i32| this.light_color(x, y, z);
+                let input = crate::atmos_client::TickInput { world: w, cam: [this.pos.0, this.pos.1, this.pos.2], light: &light, entity_id };
+                crate::frame_log::span("t_atmos", || at.tick(opts, native, &input));
+            }
+            None => at.stop(),
+        }
+        self.atmos = at;
     }
 
     /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
@@ -1980,6 +2005,13 @@ impl Game {
         r.net.entities.own_box = Some(b.base.shape);
         if tick_riding(r, w, b, keys, self.yaw, self.pitch) {
             self.pos = (b.base.x, b.base.y, b.base.z);
+            // (the rest of the player's tick is the vehicle's to move: what still counts is the item in use and the portal / nausea timer)
+            swap_inventory(&self.player, b);
+            self.walk.rider_tick(w, b);
+            if let Some((slot, _)) = r.use_state {
+                r.use_state = b.item_in_use.map(|_| (slot, b.item_use_timer));
+            }
+            swap_inventory(&self.player, b);
             return;
         }
         // (DESYNC-2) the world below y 0 / above 256 is not there yet: no gravity, no walking, no movement packet until it is

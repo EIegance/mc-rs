@@ -260,6 +260,11 @@ pub struct SceneExtra {
     pub inv_items: Vec<(usize, i32, i32, i32)>,
     /// `invbook=<slot>:<title>[:<author>],...` (Q27 leftover): a written book's `title` (and `author`) tags on the stack in that slot.
     pub inv_books: Vec<(usize, String, Option<String>)>,
+    /// `invdye=<slot>:<rgb>,...`, `invfw=<slot>:<flight>:<type>:<c1>+<c2>:<f1>+<f2>:<trail>:<flicker>,...`, `invstored=<slot>:<id>-<lvl>+<id>-<lvl>,...`
+    /// (PARITY-CLIENT): the tags of a dyed leather piece, of a firework star / rocket and of an enchanted book with several stored enchantments.
+    pub inv_dye: Vec<(usize, i32)>,
+    pub inv_fw: Vec<(usize, String)>,
+    pub inv_stored: Vec<(usize, String)>,
     /// `inveffects=<id>:<amplifier>,...` (E1, with `inventory=`): permanent status effects of the player (the list shows `**:**`).
     pub inv_effects: Vec<(i32, i32)>,
     /// `creative=<tab>` (D22x, with `inventory=`): the creative screen at that tab instead of the survival inventory.

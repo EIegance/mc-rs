@@ -320,7 +320,7 @@ impl World {
                 let (cv, cn) = (*check_visibility, *check_can_navigate);
                 let mut found: Vec<(u64, f64)> = Vec::new();
                 for id in self.entities_in_box_of(None, &b, section_class::MOB) {
-                    if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
+                    if !matches!(self.entity_map.get(&id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind) && !(ax.kind == MobKind::Villager && matches!(o.kind, MobKind::Creeper | MobKind::Enderman))) {
                         continue;
                     }
                     let state = if cn { Some((&mut *nav_flag, &mut *nav_cooldown)) } else { None };

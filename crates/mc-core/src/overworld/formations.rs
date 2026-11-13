@@ -190,7 +190,7 @@ impl Compiled {
         let balls = [(); 3].map(|_| {
             let a = next() * std::f64::consts::TAU;
             let d = next().sqrt() * 0.9;
-            (a.cos() * d, a.sin() * d, 0.5 + 0.3 * next())
+            (mc_jvm::det_math::cos(a) * d, mc_jvm::det_math::sin(a) * d, 0.5 + 0.3 * next())
         });
         Some(Draft { wx, wz, r, h: height, angle, span, shape_seed, balls })
     }
@@ -233,7 +233,7 @@ impl<'a> Shape<'a> {
             t_r = d.r / (0.5 * (half + rise));
             ha = rise / (1.0 + t_r);
         }
-        Some(Self { c, d, ground, top, base, half, yc, ha, t_r, cos: d.angle.cos(), sin: d.angle.sin() })
+        Some(Self { c, d, ground, top, base, half, yc, ha, t_r, cos: mc_jvm::det_math::cos(d.angle), sin: mc_jvm::det_math::sin(d.angle) })
     }
 
     fn wobble(&self, x: i32, y: i32, z: i32) -> f64 {
@@ -277,7 +277,7 @@ impl<'a> Shape<'a> {
         let rr = match self.c.f.kind {
             FormationKind::Pillar => r * (1.0 - taper * t),
             FormationKind::Spire => {
-                let rr = r * (1.0 - t).powf(1.0 + taper);
+                let rr = r * mc_jvm::det_math::powf(1.0 - t, 1.0 + taper);
                 if rr < 0.45 {
                     return false;
                 }

@@ -14,11 +14,11 @@ fn props(id: i32) -> &'static crate::block::BlockProps {
 /// The held stack's item id (`PlayerEntity.getItemInHand`), if any.
 /// The held stack (`PlayerEntity.getDisplayItemInHand` on the server).
 fn held_stack(p: &PlayerEntity) -> Option<&crate::item::ItemStack> {
-    p.inventory.items[p.selected_slot as usize].as_ref()
+    p.inventory.items[p.held_idx()].as_ref()
 }
 
 fn held_id(p: &PlayerEntity) -> Option<i32> {
-    p.inventory.items[p.selected_slot as usize].as_ref().map(|s| s.id)
+    p.inventory.items[p.held_idx()].as_ref().map(|s| s.id)
 }
 
 impl World {
@@ -77,7 +77,7 @@ impl World {
         }
         // inventory.getMiningSpeed(block): the held item's (1 for an empty hand); efficiency (32) adds level * level + 1 to
         // a speed above 1 (`!canMineBlock && !(speed > 1)` can not hold inside that test: always the plain addition)
-        let held = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref());
+        let held = p.inventory.items.get(p.held_idx()).and_then(|s| s.as_ref());
         let mut speed = held.map_or(1.0f32, |h| self.tool_for(h.id, b.id).0);
         if speed > 1.0f32 {
             let eff = super::monsters::ench_level(held, 32);
@@ -137,7 +137,7 @@ impl World {
             if props(id).material.props().can_be_broken_in_adventure_mode {
                 return true;
             }
-            if let Some(h) = p.inventory.items.get(p.selected_slot as usize).and_then(|s| s.as_ref()) {
+            if let Some(h) = p.inventory.items.get(p.held_idx()).and_then(|s| s.as_ref()) {
                 let (speed, harvest) = self.tool_for(h.id, id);
                 if harvest || speed > 1.0f32 {
                     return true;
@@ -150,7 +150,7 @@ impl World {
     /// `Item.mineBlock(stack, world, block, x, y, z, player)` for the held stack (tools: 1 damage unless the block breaks
     /// at once, swords 2, shears 1 on their blocks); true when the item counts as used. Returns (used, broken).
     pub fn held_item_mine_block(&mut self, p: &mut PlayerEntity, block: i32) -> (bool, bool) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) else { return (false, false) };
         let hardness = crate::block::by_id(block).map_or(0.0, |b| b.mining_time);
         let (used, damage) = match id {
@@ -181,7 +181,7 @@ impl World {
         let bow_gone = broken && st.size == 0 && st.id == 261;
         p.inventory.items[sel] = Some(st);
         if bow_gone {
-            let held = p.selected_slot as usize;
+            let held = p.held_idx();
             p.inventory.items[held] = None;
         }
         broken
@@ -272,7 +272,7 @@ impl World {
 
     /// `SwordItem.startUsing`: `setItemInUse(stack, 72000)`. The caller sends nothing (the use duration is positive).
     pub fn player_start_sword(&mut self, p: &mut PlayerEntity) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if p.item_in_use != Some(sel) {
             p.item_in_use = Some(sel);
             p.item_use_timer = 72000;
@@ -283,7 +283,7 @@ impl World {
     /// `ArmorItem.startUsing`: the held armour goes into the empty armour slot of its kind (the stack is consumed).
     /// True if it did (the slot was empty).
     pub fn player_equip_armor(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(st) = p.inventory.items[sel].as_ref() else { return false };
         let Some((slot, _)) = armor_item(st.id) else { return false };
         let idx = 3 - slot;
@@ -294,6 +294,22 @@ impl World {
         p.inventory.armor[idx] = Some(st.copy());
         p.inventory.items[sel] = None;
         true
+    }
+
+    /// `ArmorItem.startUsing` as the server's `ServerPlayerInteractionManager.useItem` runs it: in creative mode the stack that
+    /// `startUsing` emptied (`stack.size = 0`) gets its old size back (and its old damage), so the hand keeps the armour while
+    /// the armour slot holds the copy. (The client's own `useItem` has no such restore: `player_equip_armor`.)
+    pub fn player_equip_armor_use_item(&mut self, p: &mut PlayerEntity) -> bool {
+        let sel = p.selected_slot as usize;
+        let held = p.inventory.items[sel].clone();
+        let equipped = self.player_equip_armor(p);
+        if equipped && p.abilities.creative_mode {
+            let mut st = held.expect("the held armour");
+            let (old_size, old_damage) = (st.size, st.metadata);
+            super::tools::creative_use_item_restore(&mut st, old_size, old_damage);
+            p.inventory.items[sel] = Some(st);
+        }
+        equipped
     }
 
     /// `Block.startMining(world, x, y, z, player)` for the ported blocks: the note block plays its note (`playNote` with
@@ -355,7 +371,7 @@ impl World {
             // `TntBlock.use` with flint and steel in hand: `ignite` does nothing on a client (`!isMultiplayer`), but the block goes (`removeBlock`) and the
             // stack wears by 1 (`takeDamageAndBreak`; a break is the local player's `random.break`)
             "TntBlock" => {
-                let sel = p.selected_slot as usize;
+                let sel = p.held_idx();
                 if p.inventory.items[sel].as_ref().is_some_and(|s| s.id == 259) {
                     self.set_block_with_metadata(x, y, z, 0, 0, 3);
                     let mut stack = p.inventory.items[sel].take().expect("the flint and steel");
@@ -643,6 +659,8 @@ pub enum BlockUse {
     OpenDiscLathe(i32, i32, i32),
     /// CUSTOM-ART: the Easel's use: true, the player opens the easel's menu (window type 13).
     OpenEasel(i32, i32, i32),
+    /// VOX: the Ledger's use (only with the overhaul on): the player is shown the village's Ledger UI (`MCRS|Vox` VillageInfo; a client without the channel sees nothing).
+    OpenLedger(i32, i32, i32),
 }
 
 /// The block item ids `BlockItem.useOn` places (D135 part I): the blocks whose classes override none of
@@ -720,6 +738,9 @@ impl World {
     /// pots, jukeboxes and dragon eggs (the cake and the pot read the `player`: see `block_use_needs_player`).
     pub fn block_use(&mut self, x: i32, y: i32, z: i32, nid: i32, yaw: f32, player: Option<&mut PlayerEntity>) -> BlockUse {
         let id = self.get_block(x, y, z);
+        if id == i32::from(mc_backports::ids::LEDGER) && self.vox.is_some() {
+            return BlockUse::OpenLedger(x, y, z);
+        }
         if id > 0 {
             let b = crate::block::by_id(id).expect("a registered block");
             match b.class {
@@ -841,6 +862,13 @@ impl World {
                     None => BlockUse::Used,
                 };
             }
+            if b.class == "BarrelBlock" {
+                // the VOX barrel: it opens like a chest, one block of 27 slots, under any block (a placed one works whatever the switch says)
+                return match self.barrel_menu_inventory(x, y, z) {
+                    Some(inv) => BlockUse::OpenChest(inv),
+                    None => BlockUse::Used,
+                };
+            }
             if b.class == "BeaconBlock" {
                 // BeaconBlock.use: true; the menu opens if there is a block entity
                 return match self.get_block_entity(x, y, z) {
@@ -918,7 +946,7 @@ impl World {
 
     /// `Block.canBePlaced(world, x, y, z, face, item)` of the block: the class's own rule (soil, support, the chest
     /// count, ...) or the default (air or a replaceable material).
-    fn can_be_placed(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
+    pub(super) fn can_be_placed(&mut self, block: i32, x: i32, y: i32, z: i32, face: i32) -> bool {
         let at = self.get_block(x, y, z);
         let free = at == 0 || crate::block::by_id(at).is_some_and(|b| b.material.props().replaceable);
         let below = self.get_block(x, y - 1, z);
@@ -957,7 +985,7 @@ impl World {
             // LeverBlock.canBePlaced(face)
             69 => {
                 (face == 0 && self.is_solid_block(x, y + 1, z))
-                    || (face == 1 && self.floor_mount_ok(x, y, z))
+                    || (face == 1 && self.floor_mount_place_ok(x, y, z))
                     || (face == 2 && self.is_solid_block(x, y, z + 1))
                     || (face == 3 && self.is_solid_block(x, y, z - 1))
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
@@ -970,7 +998,7 @@ impl World {
                     || (face == 4 && self.is_solid_block(x + 1, y, z))
                     || (face == 5 && self.is_solid_block(x - 1, y, z))
                     || (self.backports.is(mc_backports::Feature::FloorButtons)
-                        && ((face == 1 && self.floor_mount_ok(x, y, z)) || (face == 0 && self.is_solid_block(x, y + 1, z))))
+                        && ((face == 1 && self.floor_mount_place_ok(x, y, z)) || (face == 0 && self.is_solid_block(x, y + 1, z))))
             }
             // DeadBushBlock.canBePlacedOn: sand
             32 => free && below == 12,
@@ -1216,7 +1244,8 @@ impl World {
                 if dir == 0 && self.is_solid_block(x, y + 1, z) {
                     f = 0;
                 }
-                if dir == 1 && self.floor_mount_ok(x, y, z) {
+                if dir == 1 && self.floor_mount_place_ok(x, y, z) {
+                    self.note_post_mount(x, y, z);
                     f = 5;
                 }
                 if dir == 2 && self.is_solid_block(x, y, z + 1) {
@@ -1239,10 +1268,12 @@ impl World {
                 let powered = here & 8;
                 // (`bp_floor_buttons`: clicked on the top of a block 5, on the underside 0; `onPlaced` turns them with the player)
                 if self.backports.is(mc_backports::Feature::FloorButtons) {
-                    if dir == 1 && self.floor_mount_ok(x, y, z) {
+                    if dir == 1 && self.floor_mount_place_ok(x, y, z) {
+                        self.bp_mounts_used = true;
                         return 5 + powered;
                     }
                     if dir == 0 && self.is_solid_block(x, y + 1, z) {
+                        self.bp_mounts_used = true;
                         return powered;
                     }
                 }
@@ -1483,6 +1514,16 @@ impl World {
             // the horizontal direction its front looks at (0 south, 1 west, 2 north, 3 east, the yaw quarters' order): the way the player looks, turned round
             200 => {
                 self.set_block_metadata(x, y, z, crate::bp_ext::stonecutter::facing_for_yaw(yaw), 2);
+            }
+            // the VOX blocks with a front (butcher block, grindstone, ...) face the player like the stonecutter; the barrel's opening faces the player like a dispenser's
+            // front (the piston's numbering, up and down included)
+            id if crate::bp_ext::vox_blocks::has_front(id) => {
+                self.set_block_metadata(x, y, z, crate::bp_ext::vox_blocks::facing_for_yaw(yaw), 2);
+            }
+            crate::bp_ext::vox_blocks::BARREL => {
+                let f = Self::piston_facing_for_placement(p, x, y, z);
+                self.set_block_metadata(x, y, z, f, 2);
+                self.name_placed_container(x, y, z, stack);
             }
             // CUSTOM-ART's Easel and Disc Lathe: they face the player, like the stonecutter
             crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => {
@@ -1950,7 +1991,7 @@ impl World {
     /// leaves the slot, otherwise `split`), and the stack is dropped as `dropItem(stack, false)`. An empty hand drops
     /// nothing.
     pub fn player_drop_selected_item(&mut self, p: &mut PlayerEntity, whole: bool) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let amount = if whole { p.inventory.items[sel].as_ref().map_or(1, |s| s.size) } else { 1 };
         let Some(s) = p.inventory.items[sel].as_mut() else { return };
         let stack = if s.size <= amount {
@@ -2279,6 +2320,10 @@ impl World {
             if source.attacker_is_player() {
                 p.living.player_hit_timer = 100;
                 p.living.attacking_player = Some(a);
+            } else if source.attacker_living() && matches!(self.entity_or_ghost(a), Some(Entity::PathMob(wolf)) if wolf.kind == crate::entity::MobKind::Wolf && wolf.tame.tamed) {
+                // `attacker instanceof WolfEntity && isTamed()`: playerHitTimer 100, attackingPlayer null
+                p.living.player_hit_timer = 100;
+                p.living.attacking_player = None;
             }
         }
         let nid = p.base.network_id;
@@ -2367,7 +2412,7 @@ impl World {
             p.exhaustion = (p.exhaustion + exhaustion).min(40.0f32);
             let l = &mut p.living;
             let h = l.health;
-            l.set_health((h - rest).clamp(0.0, l.max_health));
+            l.set_health(crate::math_helper::clamp_f(h - rest, 0.0, l.max_health));
             self.player_record_damage(p, source, h, rest);
         }
     }
@@ -2488,7 +2533,7 @@ impl World {
     /// `ItemStack.startUsing` -> `FoodItem.startUsing`: a player that can eat (`canEat`: not full or always edible,
     /// not invulnerable) starts using the stack for 32 ticks. True if it did.
     pub fn player_start_eating(&mut self, p: &mut PlayerEntity) -> bool {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         let Some(id) = p.inventory.items[sel].as_ref().map(|s| s.id) else { return false };
         let Some((_, _, _, _, always)) = food(id) else { return false };
         if (always || p.food_level < 20) && !p.abilities.invulnerable {
@@ -2507,7 +2552,7 @@ impl World {
     /// `SwordItem.startUsing` / `MilkBucketItem.startUsing`: `setItemInUse(stack, duration)` with no animation (the use
     /// action is BLOCK or DRINK; only EAT sends one, `ServerPlayerEntity.setItemInUse`). The stack stays where it is.
     pub fn player_start_using(p: &mut PlayerEntity, duration: i32) {
-        let sel = p.selected_slot as usize;
+        let sel = p.held_idx();
         if p.item_in_use != Some(sel) {
             p.item_in_use = Some(sel);
             p.item_use_timer = duration;

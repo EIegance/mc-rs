@@ -18,6 +18,7 @@ pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
 pub mod tracker;
+pub mod prec_net;
 
 use mc_core::entity::{Entity, PlayerAbilities as Abilities, PlayerEntity};
 use mc_core::world::{ServerHooks, World};
@@ -37,6 +38,7 @@ pub mod interact;
 pub mod achievement_ext;
 pub mod stats_survival;
 pub mod ench_config_file;
+pub mod vox_config_file;
 pub mod dmd_config_file;
 pub mod bedrock_config_file;
 pub mod chat;
@@ -47,8 +49,10 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod vox_net;
 pub mod ext_net;
 pub mod spectator;
+pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
@@ -79,6 +83,8 @@ mod fix_traveller_tests;
 mod portal_death_tests;
 #[cfg(test)]
 mod deep_entities_tests;
+#[cfg(test)]
+mod dupe_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
@@ -240,6 +246,8 @@ pub struct ServerPlayer {
     /// `MCRS|Ench` (ENCH-4, extension): the client registered the channel and was sent the Config; it acknowledged it (ext-capable).
     pub ench_registered: bool,
     pub ench_capable: bool,
+    /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
+    pub vox_registered: bool,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -253,6 +261,10 @@ pub struct ServerPlayer {
     pub pace: chunk_pace_net::PaceLink,
     /// `MCRS|Sugg` (CMD-SUGGEST): the client registered the channel (it got the Hello), and its requests of the current tick (tick, count).
     pub sugg_registered: bool,
+    /// The gated extension channels (`chan_gate::CH_*`) the client listed in its `REGISTER`: a message on one of them goes only to a player that did.
+    pub channels: u8,
+    /// `MCRS|Prec` (MOB-WALL-SNAP): the client registered the channel; the residuals of this tick (see `prec_net`).
+    pub prec: prec_net::PrecLink,
     pub sugg_budget: (i32, u8),
     /// `MCRS|Far` (SRV-RD): the client registered the channel and told its render distance; the chunks it holds past the real view (see `far_ring`).
     pub far: far_ring::FarLink,
@@ -323,6 +335,7 @@ impl ServerPlayer {
             furnace_props: [0; 3],
             skin_channel: false,
             ench_registered: false,
+            vox_registered: false,
             ench_capable: false,
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
@@ -332,6 +345,8 @@ impl ServerPlayer {
             biomes: Default::default(),
             pace: Default::default(),
             sugg_registered: false,
+            channels: 0,
+            prec: Default::default(),
             sugg_budget: (i32::MIN, 0),
             content: Default::default(),
             content_offer: None,
@@ -339,6 +354,9 @@ impl ServerPlayer {
         }
     }
 }
+
+/// The most data bytes of one plugin message (packet 250) the reader takes (`size < 32767`).
+pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -382,6 +400,10 @@ pub struct Net {
     ping_update_time: i32,
     /// Keep the bytes of packets up to this length in the log.
     pub keep_bytes_up_to: usize,
+    /// The buffer a packet is encoded into (kept between sends: one allocation per packet before).
+    pub(crate) send_scratch: Vec<u8>,
+    /// A direct-mapped guess of the index in `players` of a network id (see [`Net::player_index_of`]).
+    pub(crate) player_slot: Vec<(i32, u32)>,
     /// Real sockets: packets go to each player's outbox and are not logged.
     pub net_mode: bool,
     /// Tests that compare no entity packets: any fixed identity hash will do for an entity's attributes.
@@ -476,6 +498,9 @@ pub struct Net {
     pub announce_achievements: bool,
     /// `stats-survival-only` (STATS-SURVIVAL, extension, default off): the statistics of a player who is not in survival do not count (`stats_survival.rs`).
     pub stats_survival_only: bool,
+    /// `entity-net-smooth` (MOB-WALL-SNAP, extension, default off here, on from the settings): a client that registered `MCRS|Prec` is sent the exact position
+    /// of each entity its tracker moves (`prec_net`). Off sends nothing.
+    pub entity_net_smooth: bool,
     pub fix_traveller_position: bool,
     /// `fix-traveller-position` (extension, default on in the servers, off in the core): a player who changed dimension is put at its
     /// placed position for its watchers at once (`tracker_sync_placed_player`); off is vanilla's misplaced spawn.
@@ -486,6 +511,8 @@ pub struct Net {
     /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
     /// vanilla's command set.
     pub modern_commands: bool,
+    /// `content-packs` (ST-5, extension): the world's content packs are loaded; `/summon <pack:name>` exists only while it is on.
+    pub content_packs: bool,
     /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
     pub spectators: Vec<String>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
@@ -621,6 +648,8 @@ impl Net {
             allow_flight: false,
             ping_update_time: 0,
             keep_bytes_up_to: 300,
+            send_scratch: Vec::new(),
+            player_slot: vec![(0, 0); 256],
             net_mode: false,
             eager_flush: None,
             arbitrary_attr_hashes: false,
@@ -667,9 +696,11 @@ impl Net {
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
+            entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
             modern_commands: false,
+            content_packs: false,
             spectators: Vec::new(),
             ench_config: None,
             modern_trapdoors: false,
@@ -841,16 +872,61 @@ impl Net {
     /// `ServerPlayNetworkHandler.sendPacket`: encode and log (the stream a client would read).
     pub fn send(&mut self, player: usize, tick: i32, packet: &dyn Packet) {
         let tick = self.log_tick.unwrap_or(tick);
-        let mut o = Out::new();
+        let mut o = Out { buf: std::mem::take(&mut self.send_scratch) };
+        o.buf.clear();
         packet.write(&mut o).expect("a server packet encodes");
-        let p = &mut self.players[player];
-        if self.net_mode {
-            p.outbox.push(packet.id());
-            p.outbox.extend_from_slice(&o.buf);
+        // a plugin message's length is a signed 16 bit number and the reader takes data only below 32767: a longer payload wraps and
+        // the rest is parsed as packets (a desync and a disconnect), so it is dropped here (the channels cap their own payloads)
+        if packet.id() == 250 && !self.channel_allowed(player, &chan_gate::channel_of(&o.buf).unwrap_or_default()) {
             return;
         }
-        let keep = o.buf.len() <= self.keep_bytes_up_to;
-        p.sent.push(Sent { tick, id: packet.id(), len: o.buf.len(), hash: fnv(&o.buf), bytes: keep.then(|| o.buf.clone()) });
+        if packet.id() == 250 && !Self::plugin_payload_fits(&o.buf) {
+            eprintln!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
+            return;
+        }
+        let hash = if self.net_mode { 0 } else { fnv(&o.buf) };
+        self.send_encoded(player, tick, packet.id(), &o.buf, hash);
+        self.recycle_scratch(o.buf);
+    }
+
+    /// Keeps the encode buffer for the next packet (one a chunk burst grew large is let go).
+    pub(crate) fn recycle_scratch(&mut self, buf: Vec<u8>) {
+        if buf.capacity() <= 1 << 20 {
+            self.send_scratch = buf;
+        }
+    }
+
+    /// [`Net::send`] of a packet that is already encoded: `bytes` is its body (after the id byte), `hash` is `fnv(bytes)` (read in log
+    /// mode only). The tracker encodes a packet once for all its viewers.
+    pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
+        let tick = self.log_tick.unwrap_or(tick);
+        let p = &mut self.players[player];
+        if self.net_mode {
+            p.outbox.push(id);
+            p.outbox.extend_from_slice(bytes);
+            return;
+        }
+        let keep = bytes.len() <= self.keep_bytes_up_to;
+        p.sent.push(Sent { tick, id, len: bytes.len(), hash, bytes: keep.then(|| bytes.to_vec()) });
+    }
+
+    /// The index in `players` of the player with network id `nid`: a guess kept per id is checked against the list (so a login, a leave or any
+    /// reorder only costs the scan it was before), else the first match of a scan.
+    pub(crate) fn player_index_of(&mut self, nid: i32) -> Option<usize> {
+        let slot = (nid as u32 & 255) as usize;
+        let (guess_nid, guess) = self.player_slot[slot];
+        if guess_nid == nid && self.players.get(guess as usize).is_some_and(|q| q.network_id == nid) {
+            return Some(guess as usize);
+        }
+        let i = self.players.iter().position(|q| q.network_id == nid)?;
+        self.player_slot[slot] = (nid, i as u32);
+        Some(i)
+    }
+
+    /// Whether the body of a packet 250 (the channel string, the length, the data) carries at most [`MAX_PLUGIN_PAYLOAD`] data bytes.
+    pub(crate) fn plugin_payload_fits(body: &[u8]) -> bool {
+        let chars = body.get(..2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
+        body.len().saturating_sub(4 + chars * 2) <= MAX_PLUGIN_PAYLOAD
     }
 
     /// What the packets sent so far to player `idx` are doing on the wire when the tick is not over: they go to the transport now (see
@@ -1568,6 +1644,19 @@ impl Server {
         self.with_net(|net, world| net.others.iter().fold(world.bp_blocks_used, |m, o| m | o.world.bp_blocks_used))
     }
 
+    /// [`World::bp_mounts_used`] in any dimension.
+    pub fn bp_mounts_used(&mut self) -> bool {
+        self.with_net(|net, world| world.bp_mounts_used || net.others.iter().any(|o| o.world.bp_mounts_used))
+    }
+
+    /// Sets [`World::bp_mounts_used`] on every dimension (from the world stamp when the world opens).
+    pub fn set_bp_mounts_used(&mut self, used: bool) {
+        self.world.bp_mounts_used = used;
+        for o in self.net().others.iter_mut() {
+            o.world.bp_mounts_used = used;
+        }
+    }
+
     /// [`Server::with_net`] with the dimension `dim` in the world slot (the overworld again afterwards).
     pub fn with_net_in<R>(&mut self, dim: i32, f: impl FnOnce(&mut Net, &mut World) -> R) -> R {
         self.with_net(|net, world| {
@@ -1651,6 +1740,18 @@ impl Server {
         }
     }
 
+    /// The extension `villager-overhaul` (VOX): sets [`World::vox`] on the overworld, the Nether and the End. `None` is vanilla: every world's `vox`
+    /// stays `None` and no villager code path changes. Call after the dimensions exist.
+    pub fn set_villager_overhaul(&mut self, cfg: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>) {
+        let make = |w: &mut mc_core::world::World| {
+            w.vox = cfg.as_ref().map(|c| Box::new(mc_core::vox_ext::VoxWorld::new(c.clone())));
+        };
+        make(&mut self.world);
+        for o in self.net().others.iter_mut() {
+            make(&mut o.world);
+        }
+    }
+
     /// The extension `server-relight` (P7-14, SRL-1): sets [`World::server_relight`] on the overworld, the Nether and the End.
     /// False is vanilla. Call after the dimensions exist.
     pub fn set_server_relight(&mut self, on: bool) {
@@ -1698,6 +1799,12 @@ impl Server {
         self.net().backports = b;
         mc_core::bp_ext::set_process_flags(b);
         mc_core::bp_ext::blocks::set_keep_on_load(!b.is_empty());
+    }
+
+    /// The extension `announce-sleep`: the `announceSleep` game rule exists (listed, read) and a player getting into a bed is announced in
+    /// chat ([`World::set_announce_sleep`]). Off is vanilla: no such rule.
+    pub fn set_announce_sleep(&mut self, on: bool) {
+        self.world.set_announce_sleep(on);
     }
 
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.
@@ -1876,8 +1983,10 @@ impl Server {
             }
             net.log_tick = Some(tick);
             // PlayerManager.onLogin: the world of the dimension the player file says (the Nether, when it exists)
+            // `MinecraftServer.getWorld`: -1 is the Nether, 1 the End, every other id (a hand-edited file) the overworld; the
+            // player keeps its odd id until a respawn (`base.dimension` is only read when a portal moves it)
             let dim = p.base.dimension;
-            if dim != 0 {
+            if (dim == -1 || dim == 1) && net.has_dimension(world, dim) {
                 net.enter_dim(world, dim);
             }
             let idx = net.on_login(world, p, riding, tick);
@@ -1952,6 +2061,22 @@ impl Server {
             net.drain_entity_events(world);
             net.log_tick = None;
         });
+    }
+
+    /// `ServerPlayerEntity.changeDimension(to)` of player `idx` between ticks (logged at `tick`), as a portal does it (the packet fuzz and tests
+    /// use it; false and nothing done when the pair of dimensions is not one the game travels).
+    pub fn change_dimension_at(&mut self, idx: usize, tick: i32, to: i32) -> bool {
+        let dim = self.net().players[idx].dim;
+        if !matches!((dim, to), (0, -1) | (-1, 0) | (0, 1) | (1, -1) | (-1, 1)) {
+            return false;
+        }
+        self.with_net_in(dim, |net, world| {
+            net.log_tick = Some(tick);
+            net.change_dimension(world, idx, to);
+            net.drain_entity_events(world);
+            net.log_tick = None;
+        });
+        true
     }
 
     /// A change of the world of dimension `dim` between ticks, the trackers' packets logged at `tick`.
@@ -2050,6 +2175,8 @@ impl Server {
                 net.broadcast_dim(0, t, &pkt);
             }
         });
+        // (`save-off` sets `ServerWorld.savingDisabled` on every world: `ServerChunkCache.tick` unloads nothing)
+        self.world.saving_disabled = self.net().saving_disabled;
         self.world.tick_server();
         self.with_net(|net, world| net.refresh_foreign_throwers(world));
         self.with_net(|net, world| net.refresh_ghost_players(world));
@@ -2071,6 +2198,7 @@ impl Server {
                     net.broadcast_dim(dim, t, &pkt);
                 }
             });
+            self.world.saving_disabled = self.net().saving_disabled;
             self.world.tick_server();
             self.with_net(|net, world| net.refresh_foreign_throwers(world));
             self.with_net(|net, world| net.refresh_ghost_players(world));

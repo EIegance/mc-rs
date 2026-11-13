@@ -93,7 +93,7 @@ impl Net {
         }
     }
 
-    fn spectator_send(&mut self, idx: usize) {
+    pub(crate) fn spectator_send(&mut self, idx: usize) {
         let data = mc_net::spec_channel::encode(&self.spectators);
         let tick = self.ticks;
         self.send(idx, tick, &CustomPayload { channel: JString::from(mc_net::spec_channel::CHANNEL), size: data.len() as i32, data: Some(data) });

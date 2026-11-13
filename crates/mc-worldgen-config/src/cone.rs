@@ -189,8 +189,8 @@ impl ConeSpec {
 impl ConeGeom {
     /// The height of the cone (blocks above the ground) at the offset `(dx, dz)` blocks from its centre.
     pub fn offset(&self, dx: f64, dz: f64) -> f64 {
-        let theta = dz.atan2(dx);
-        let r0 = dx.hypot(dz);
+        let theta = mc_jvm::det_math::atan2(dz, dx);
+        let r0 = mc_jvm::det_math::hypot(dx, dz);
         let r = if self.roughness > 0.0 { r0 / (1.0 + self.roughness * (0.7 * ring_noise(self.key, theta, 7) + 0.3 * ring_noise(self.key ^ 0x51ed, theta, 19))) } else { r0 };
         if r >= self.radius {
             return 0.0;
@@ -201,12 +201,12 @@ impl ConeGeom {
             return (self.height - self.crater_depth) + self.crater_depth * t * t;
         }
         let f = ((1.0 - r / big_r) / (1.0 - rc / big_r)).clamp(0.0, 1.0);
-        let mut off = self.height * f.powf(self.profile);
+        let mut off = self.height * mc_jvm::det_math::powf(f, self.profile);
         if self.gullies >= 1.0 && self.gully_depth > 0.0 {
             let span = big_r - rc;
             let env = smooth((r - rc) / (0.15 * span)) * (1.0 - smooth((r - rc) / (0.9 * span)));
             let phase = (self.key >> 7) as f64 / (1u64 << 40) as f64 * std::f64::consts::TAU;
-            let g = 0.5 + 0.5 * (self.gullies * theta + 1.5 * ring_noise(self.key ^ 0x6011, theta, 9) + phase).cos();
+            let g = 0.5 + 0.5 * mc_jvm::det_math::cos(self.gullies * theta + 1.5 * ring_noise(self.key ^ 0x6011, theta, 9) + phase);
             off -= self.gully_depth * g * g * g * env;
         }
         off.max(0.0)
@@ -229,7 +229,7 @@ impl ConeGeom {
         if h >= self.height {
             return 0.0;
         }
-        let f = (h.max(0.0) / self.height).powf(1.0 / self.profile);
+        let f = mc_jvm::det_math::powf(h.max(0.0) / self.height, 1.0 / self.profile);
         self.radius * (1.0 - f * (1.0 - self.crater_radius / self.radius))
     }
 
@@ -370,7 +370,7 @@ mod tests {
         let g = ConeSpec::default().geom([0.5, 0.5], 99);
         // far away nothing; the foot eases in (no spike); the rim is the highest ring; the floor is the lowest point inside
         assert_eq!(g.offset(g.radius * 1.5, 0.0), 0.0);
-        let rim = (0..360).map(|d| g.offset(g.crater_radius * 1.02 * (f64::from(d).to_radians()).cos(), g.crater_radius * 1.02 * (f64::from(d).to_radians()).sin())).fold(0.0, f64::max);
+        let rim = (0..360).map(|d| g.offset(g.crater_radius * 1.02 * mc_jvm::det_math::cos(f64::from(d).to_radians()), g.crater_radius * 1.02 * mc_jvm::det_math::sin(f64::from(d).to_radians()))).fold(0.0, f64::max);
         assert!(rim > g.height * 0.85 && rim < g.height * 1.01, "rim {rim} of {}", g.height);
         assert!((g.offset(0.0, 0.0) - g.floor()).abs() < 1e-9);
         assert!(g.offset(0.0, 0.0) < rim - g.crater_depth * 0.9);

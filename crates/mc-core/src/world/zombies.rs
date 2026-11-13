@@ -103,6 +103,9 @@ impl World {
         Self::mob_initialize(&mut v);
         v.vil.profession = self.random.next_int_bounded(5);
         v.vil.converted_zombie = true;
+        if self.vox.is_some() {
+            self.vox_zombie_cured(c, &mut v);
+        }
         if c.living.baby {
             let PathMob { base, living, age, kind, .. } = &mut v;
             let k = *kind;
@@ -139,6 +142,9 @@ impl World {
         let mut data = None;
         self.monster_initialize(&mut z, &mut data);
         z.zombie_villager = true;
+        if self.vox.is_some() {
+            self.vox_zombie_keeps(&mut z, victim);
+        }
         if victim_l.baby {
             self.zombie_set_baby(&mut z);
         }

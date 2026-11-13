@@ -316,6 +316,8 @@ pub struct Anim {
     /// `Entity.isSprinting()` and `TameableEntity.isSitting()` (the ocelot's poses; `sneaking` is above).
     pub sprinting: bool,
     pub sitting: bool,
+    /// RAGDOLL (not vanilla): a limp player's pose; the humanoid's parts are placed by it instead of the animation (None: vanilla).
+    pub limp: Option<crate::ragdoll::pose::LimpPose>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -500,6 +502,9 @@ pub struct Humanoid {
     pub left_arm: Part,
     pub right_leg: Part,
     pub left_leg: Part,
+    /// RAGDOLL: the parts' pivots as built (head, hat, body, arms, legs), restored once a limp pose stops overriding them.
+    rest: [[f32; 3]; 7],
+    limp_applied: bool,
 }
 
 impl Humanoid {
@@ -510,7 +515,8 @@ impl Humanoid {
 
     /// The parts (head, hat, body, right arm, left arm, right leg, left leg) of one of `mc_model::defs`' humanoids.
     fn from_parts(kind: HumanoidKind, [head, hat, body, right_arm, left_arm, right_leg, left_leg]: [Part; 7]) -> Self {
-        Self { kind, head, hat, body, right_arm, left_arm, right_leg, left_leg }
+        let rest = [&head, &hat, &body, &right_arm, &left_arm, &right_leg, &left_leg].map(|p| [p.x, p.y, p.z]);
+        Self { kind, head, hat, body, right_arm, left_arm, right_leg, left_leg, rest, limp_applied: false }
     }
 
     /// `HumanoidModel(reduction)` (the player; the armor models).
@@ -702,12 +708,40 @@ impl Humanoid {
     }
 
     pub fn setup(&mut self, a: &Anim) {
+        // (RAGDOLL: the pivots a limp pose moved are back before the animation sets the pose again)
+        if self.limp_applied {
+            self.limp_applied = false;
+            let rest = self.rest;
+            for (p, r) in self.parts_mut().into_iter().zip(rest) {
+                (p.x, p.y, p.z) = (r[0], r[1], r[2]);
+                // (the animation sets x and y of every part's angles and z of the arms only: the limp z goes too)
+                (p.rotation_x, p.rotation_y, p.rotation_z) = (0.0, 0.0, 0.0);
+            }
+        }
         self.setup_base(a);
         match self.kind {
             HumanoidKind::Biped => {}
             HumanoidKind::Zombie | HumanoidKind::Skeleton => self.setup_zombie(a),
             HumanoidKind::Enderman => self.setup_enderman(a),
         }
+        if let Some(limp) = &a.limp {
+            self.apply_limp(limp);
+        }
+    }
+
+    fn parts_mut(&mut self) -> [&mut Part; 7] {
+        [&mut self.head, &mut self.hat, &mut self.body, &mut self.right_arm, &mut self.left_arm, &mut self.right_leg, &mut self.left_leg]
+    }
+
+    /// RAGDOLL: overwrites every part's pivot and angles with the limp pose (blended with the animation's while getting up).
+    fn apply_limp(&mut self, limp: &crate::ragdoll::pose::LimpPose) {
+        let animated = crate::ragdoll::poses_of(self);
+        let poses = limp.apply(&animated);
+        for (p, pose) in self.parts_mut().into_iter().zip(poses) {
+            (p.x, p.y, p.z) = (pose.pivot[0], pose.pivot[1], pose.pivot[2]);
+            (p.rotation_x, p.rotation_y, p.rotation_z) = (pose.rot[0], pose.rot[1], pose.rot[2]);
+        }
+        self.limp_applied = true;
     }
 
     pub fn render(&mut self, a: &Anim, scale: f32) {
