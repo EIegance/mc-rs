@@ -161,9 +161,9 @@ mod tests {
         let mut rng = Lcg(7);
         let (mut c, mut r) = (2, 2);
         let mut skipped = 0;
-        for frame in 0..600 {
+        for frame in 0..1500 {
             // what changes between frames: mostly nothing (a standing player), sometimes the camera, a compile, a recycle
-            match rng.next(100) {
+            match rng.next(150) {
                 0 => c = rng.next(6) as i32,
                 1 => r = 1 + rng.next(4) as i32,
                 2 | 3 => {
