@@ -21,7 +21,7 @@ who runs it and how its rows reach the buffer changed.
 - New columns: `rt_work` (busy tags minus fence, acquire, present), `rt_fence`, `rt_swap`, `lod_gpu` (`#gp_lod`), `lod_cpu` (`#rt_lod_us`, new counter round
   `draw_in_frame`, `rt_stats::lod_cpu`), plus printed p99s. The old `render` column (the `frame` tag) is kept as `rt_frame` in the JSON.
 - New scenario `lodfly256` (LOD 256, RD 16, flight at 1 block a tick): the clipmap churn the static `lod256` look-around does not have.
-- Baseline re-recorded for lod256, flyover32 and lodfly256 on origin/main + the instrumentation only (branch `tmpbase-ab7`, not landed), alone on the GPU.
+- Baseline re-recorded for lod256, flyover32 and lodfly256 on origin/main + the instrumentation only (branch `tmpbase-ab7`, not landed); flyover32 alone on the GPU, lod256 with one other agent client on it (no quiet window came).
 
 ## Not done
 - LG-3 style device-local arena for the clipmap (fix 1 of the render-thread note); unit tests of `lod_tint` ran only in the preland (feature `client/vulkan`).
