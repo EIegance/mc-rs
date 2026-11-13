@@ -1863,6 +1863,9 @@ pub struct DragonState {
     pub restrict_movement: bool,
     /// `target`: the entity id of the player it follows.
     pub target: Option<u64>,
+    /// The `target` object's `x`, `z` and `shape.minY` when the dragon last read them: Java holds the object itself, whose
+    /// fields outlive its leaving the world; the world's table of such objects is bounded, so this is the fallback.
+    pub target_last: Option<(f64, f64, f64)>,
     pub ticks_since_death: i32,
     /// `connectedCrystal`: an entity id.
     pub connected_crystal: Option<u64>,
@@ -1897,6 +1900,7 @@ impl DragonState {
             needs_new_target: false,
             restrict_movement: false,
             target: None,
+            target_last: None,
             ticks_since_death: 0,
             connected_crystal: None,
         }

@@ -1,0 +1,2 @@
+{"worldweatherboot": {"level-seed": "3", "level-type": "DEFAULT", "mode": "players 120 weatherboot", "boot": true, "main": "oracle.WeatherBoot",
+                      "spawn-animals": "true", "spawn-monsters": "false"}}

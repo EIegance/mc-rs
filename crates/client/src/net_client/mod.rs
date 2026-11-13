@@ -2613,6 +2613,7 @@ mod tests {
             stats_survival_only: false,
             entity_net_smooth: false,
             fix_traveller_position: false,
+            dry_nether_end: false,
             spectator_mode: false,
             modern_commands: false,
             enchanting_rework: None,

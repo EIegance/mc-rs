@@ -1086,6 +1086,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("fix-traveller-position")
         .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
         .at(U::World, "Rules"),
+    tog("dry_nether_end", WorldRules, "Dry Nether and End", "on", NextWorld)
+        .integrated("dry-nether-end")
+        .shown(Shown::Launcher)
+        .hint("The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops.")
+        .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")

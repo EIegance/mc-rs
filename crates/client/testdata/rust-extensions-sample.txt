@@ -43,6 +43,7 @@ vox_economy=off
 vox_happiness=off
 vox_guards=off
 fix_traveller_position=off
+dry_nether_end=off
 spectator_mode=off
 modern_commands=off
 world_gen=on

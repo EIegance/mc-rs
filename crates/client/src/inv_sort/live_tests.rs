@@ -47,6 +47,7 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         stats_survival_only: false,
         entity_net_smooth: false,
         fix_traveller_position: false,
+        dry_nether_end: false,
         spectator_mode: false,
         modern_commands: false,
         enchanting_rework: None,

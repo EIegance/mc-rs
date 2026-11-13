@@ -148,6 +148,12 @@ pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::serv
     assert_eq!(world.random.internal_seed(), generated, "World.random after generation");
     world.random_tick_lcg = TICK_LCG;
     world.ambient_sound_cooldown = TICK_SOUND_COOLDOWN;
+    // (a server started while it rains, `wboot i:raining ..`: WeatherBoot's level.dat - raining, rain time and thunder time 100000, no thunder)
+    if records.iter().any(|r| r.op == "wboot" && r.v(0).i() != 0) {
+        world.weather.raining = true;
+        world.weather.rain_time = 100000;
+        world.weather.thunder_time = 100000;
+    }
     world.init_weather_and_darkness();
     let warm = records.iter().find(|r| r.op == "circwarm").expect("circwarm").v(0).i();
     for _ in 0..warm {
@@ -204,7 +210,10 @@ pub fn start_records_in(records: Vec<Record>, _seed: i64, started: mc_core::serv
     }
     // the tracker's HashSet table is as large as the entities of generation made it
     let cap = records.iter().find(|r| r.op == "trackcap").expect("trackcap").v(0).i();
-    server.net().entity_map.set_table_size(cap as usize);
+    // (0: the HashSet's table was never allocated - no entity was tracked in generation, as in a world with no structures or animals)
+    if cap > 0 {
+        server.net().entity_map.set_table_size(cap as usize);
+    }
     server.net().generator_key = generator_key.to_string();
     let idx = server.login("probe");
     assert_eq!(server.world.random.internal_seed(), records.iter().find(|r| r.op == "seedlogin").unwrap().v(0).l(), "World.random after the login");

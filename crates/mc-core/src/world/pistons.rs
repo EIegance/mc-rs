@@ -630,14 +630,22 @@ impl World {
                     let (ops, fizz) = self.move_entity_ex(&mut c.base, dx, dy, dz, false, true);
                     assert!(!fizz, "a burning ender crystal put out while a piston moves it is not ported (its Random is not kept)");
                     let mut hurt = false;
+                    let mut crossed = false;
                     for op in ops {
                         match op {
                             crate::entity::HazardOp::Portal => c.base.on_portal_block_collision(lx, lz),
-                            crate::entity::HazardOp::EndPortal => panic!("an ender crystal in an end portal block while a piston moves it is not ported"),
+                            crate::entity::HazardOp::EndPortal => {
+                                // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): the crystal is carried over, the rest of the move runs there
+                                crossed = true;
+                                break;
+                            }
                             _ => hurt = true,
                         }
                     }
-                    if hurt {
+                    if crossed {
+                        self.queue_end_portal_change(crate::entity::Entity::Crystal(c.clone()));
+                        c.base.removed = true;
+                    } else if hurt {
                         // EnderCrystalEntity.takeDamage (cactus, fire): any damage makes it explode; the moved crystal is where the blast finds it
                         self.entity_map.insert(id, crate::entity::Entity::Crystal(c.clone()));
                         self.crystal_take_damage(id);
@@ -1025,5 +1033,20 @@ mod tests {
             added(w, Entity::Crystal(c))
         });
         assert!(w.entity_map[&id].base().removed);
+    }
+
+    /// An ender crystal pushed into an end portal block changes the dimension (it used to panic): queued for the End like any other entity.
+    #[test]
+    fn a_pushed_crystal_in_an_end_portal_block_is_queued_for_the_end() {
+        let (w, id) = push(119, |w| {
+            let mut c = CrystalEntity::new(9);
+            c.place(-0.5, 64.0, 0.5, 0.0);
+            added(w, Entity::Crystal(c))
+        });
+        assert!(w.entity_map[&id].base().removed);
+        assert_eq!(w.pending_transfers.len(), 1);
+        let (e, to) = &w.pending_transfers[0];
+        assert!(matches!(e, Entity::Crystal(_)) && !e.base().removed && e.base().move_only_tail);
+        assert_eq!((*to, e.base().dimension), (1, 1));
     }
 }

@@ -263,6 +263,7 @@ fn main() {
         stats_survival_only: s.stats_survival_only,
         entity_net_smooth: s.entity_net_smooth,
         fix_traveller_position: s.fix_traveller_position,
+        dry_nether_end: s.dry_nether_end,
         spectator_mode: s.spectator_mode,
         modern_commands: s.modern_commands,
         enchanting_rework,

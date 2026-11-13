@@ -102,7 +102,9 @@ impl Net {
             p.inventory = old_player.inventory.clone();
             // (`PlayerInventory.copy` copies the selected slot too)
             p.selected_slot = old_player.selected_slot;
-            p.living.health = old_player.living.health;
+            // (`setHealth(player.getHealth())` clamps to the new player's maximum, 20: a Health Boost left behind with the effects)
+            let (h, max) = (old_player.living.health, p.living.max_health);
+            p.living.health = if h < 0.0 { 0.0 } else if h > max { max } else { h };
             p.food_level = old_player.food_level;
             p.saturation = old_player.saturation;
             p.exhaustion = old_player.exhaustion;
