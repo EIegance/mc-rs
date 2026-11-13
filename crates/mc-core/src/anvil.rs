@@ -191,9 +191,16 @@ pub(crate) fn weight_cost(ench: i32) -> i32 {
     }
 }
 
-/// `StringUtils.isBlank`.
+/// Java 8's `Character.isWhitespace(char)` (Unicode 6.2): the space, line and paragraph separators except the no-break ones
+/// (U+00A0, U+2007, U+202F), the controls U+0009..U+000D and U+001C..U+001F. Not Rust's `char::is_whitespace`: that counts the
+/// no-break spaces and U+0085 and not U+001C..U+001F and U+180E (a space separator before Unicode 6.3).
+pub(crate) fn java_is_whitespace(c: char) -> bool {
+    matches!(c as u32, 0x09..=0x0D | 0x1C..=0x20 | 0x1680 | 0x180E | 0x2000..=0x2006 | 0x2008..=0x200A | 0x2028 | 0x2029 | 0x205F | 0x3000)
+}
+
+/// `StringUtils.isBlank` (`Character.isWhitespace` of every char).
 pub(crate) fn is_blank(s: &Option<String>) -> bool {
-    s.as_ref().is_none_or(|s| s.chars().all(|c| c.is_whitespace()))
+    s.as_ref().is_none_or(|s| s.chars().all(java_is_whitespace))
 }
 
 /// `ItemStack.getHoverName()` of a stack without a custom name: `Item.getName(stack)`, the English name (the table is the
@@ -429,7 +436,7 @@ pub(crate) fn update_result_with(
 
 /// `AnvilMenu.setItemName(name)`'s edit of the result stack already in the output slot.
 pub fn rename_result(result: &mut ItemStack, name: &str) {
-    if name.chars().all(|c| c.is_whitespace()) {
+    if name.chars().all(java_is_whitespace) {
         reset_hover_name(result);
     } else {
         set_name(result, name);

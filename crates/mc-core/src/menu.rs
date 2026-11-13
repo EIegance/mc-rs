@@ -1125,6 +1125,11 @@ impl Menu<'_> {
             }
             return self.menu.result.take();
         }
+        if slot < 4 && matches!(self.menu.kind, MenuKind::Brewing(..)) {
+            // BrewingStandBlockEntity.removeItem(slot, amount): the whole stack and the slot emptied, whatever the amount (a mode 0
+            // right-click takes it all, Q drops it all, a double-click takes `amount` for the cursor and the slot's rest is gone)
+            return self.menu.grid[slot].take();
+        }
         let s = self.raw(slot);
         let out = match s {
             None => return None,
@@ -1532,17 +1537,20 @@ impl Menu<'_> {
                 self.move_item_from_slot(slot, &mut st, 3, 39, false)
             }
         } else if let MenuKind::Horse(c) = &self.menu.kind {
-            assert!(c.size == n, "a quick move in a horse menu whose inventory is larger than its slots is not ported");
             // HorseMenu.quickMoveItem: the horse's slots to the player's (from the end); a horse armour into the empty armour
-            // slot, a saddle into the empty saddle slot, anything else into the chest slots (if there are any)
-            if slot < n {
-                self.move_item_from_slot(slot, &mut st, n, n + 36, true)
+            // slot, a saddle into the empty saddle slot, anything else into the chest slots (if there are any). The bounds are
+            // `inventory.getSize()`, which is 17 for a donkey whose chest is gone (the menu then has 2 container slots: the move
+            // runs over player slots as if they were the horse's: bug-for-bug, as the Java does)
+            let isz = c.size;
+            let total = n + 36;
+            if slot < isz {
+                self.move_item_from_slot(slot, &mut st, isz, total, true)
             } else if self.allowed(1, &orig) && self.menu.grid[1].is_none() {
                 self.move_item_from_slot(slot, &mut st, 1, 2, false)
             } else if self.allowed(0, &orig) {
                 self.move_item_from_slot(slot, &mut st, 0, 1, false)
             } else {
-                n > 2 && self.move_item_from_slot(slot, &mut st, 2, n, false)
+                isz > 2 && self.move_item_from_slot(slot, &mut st, 2, isz, false)
             }
         } else if matches!(self.menu.kind, MenuKind::Chest(_) | MenuKind::Dispenser(..) | MenuKind::Hopper(..) | MenuKind::EnderChest(..) | MenuKind::Cart(..)) {
             // ChestMenu / DispenserMenu / HopperMenu.quickMoveItem: the container's slots to the player's (from the end),

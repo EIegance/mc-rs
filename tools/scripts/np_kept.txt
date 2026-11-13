@@ -90,7 +90,6 @@ crates/mc-core/src/world/lightning.rs:a global entity added while | addGlobalEnt
 
 # --- np9: the last open sites (reachability audit) ---
 crates/mc-core/src/item_attrs.rs:a horse's jumpStrength modifier | a horse has no equipment slot an item can sit in (its armour is in the chest inventory, `canPickUpLoot` is false): only a crafted Equipment tag AND a crafted AttributeModifiers tag reach it | np9-open-sites
-crates/mc-core/src/menu.rs:a quick move in a horse menu whose inventory is larger | `dropChest` (hasChest false with 17 slots kept) runs in `HorseBaseEntity.die`, health <= 0: `HorseMenu.isValid` (isAlive) is false and `handleWindowClick` refuses the click | np9-open-sites
 crates/mc-core/src/world/boats.rs:the fall of a rider that is not a living entity | boats are mounted by players, `MinecartEntity.push` pushees and spawner / chunk `Riding` tags only (a crafted compound puts an item on one) | np9-open-sites
 crates/mc-core/src/world/drops.rs:dropItems of block | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites
 crates/mc-core/src/world/horse_ride.rs:a rider of a horse that is neither a player nor | a horse is mounted by `interact` (players) and by a crafted Riding tag; no vanilla mob mounts a horse in 1.6.4 | np9-open-sites
@@ -152,7 +151,6 @@ crates/mc-core/src/world/projectiles.rs:an arrow whose shooter (entity {sid}) is
 crates/mc-core/src/world/protection.rs:an enchantment id outside 0..255 | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/sb.rs:the attacking player of that damage source is out of the entity map | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/sb.rs:the killer {id} is out of the entity map | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/trade.rs:a trader that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/vehicles.rs:dismounting from a vehicle that is not in the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/wither.rs:a skull's target that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-server/src/interact.rs:mining a block that startMining removed | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
