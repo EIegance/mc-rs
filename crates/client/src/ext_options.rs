@@ -31,7 +31,7 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
 pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
 /// The single-player server's view distance in chunks, and vanilla's.
-pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
+pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 32);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 /// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
 pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 83] = [
+pub const KEYS: [&str; 84] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -116,6 +116,7 @@ pub const KEYS: [&str; 83] = [
     "mob_cap_deep_ambient",
     "mob_cap_deep_water",
     "server_relight",
+    "extended_view_distance",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -302,6 +303,8 @@ pub struct ExtOptions {
     pub mob_cap_deep_water: u32,
     /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default off, off is vanilla).
     pub server_relight: bool,
+    /// The single-player server's: Server View may go above vanilla's 15, up to 32 (`extended-view-distance`; default off, off is vanilla).
+    pub extended_view_distance: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -345,7 +348,7 @@ impl Default for ExtOptions {
             command_suggestions: true,
             craft_shift_into_grid: true,
             craft_shift_into_inv_grid: false,
-            stats_per_world: false,
+            stats_per_world: true,
             modern_stats_screen: true,
             share_skin: true,
             entity_distance: 100,
@@ -407,6 +410,7 @@ impl Default for ExtOptions {
             mob_cap_deep_ambient: 15,
             mob_cap_deep_water: 5,
             server_relight: false,
+            extended_view_distance: false,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -514,6 +518,7 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => self.mob_cap_deep_ambient.to_string(),
             "mob_cap_deep_water" => self.mob_cap_deep_water.to_string(),
             "server_relight" => on_off(self.server_relight),
+            "extended_view_distance" => on_off(self.extended_view_distance),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -615,6 +620,7 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_ambient = v).is_some(),
             "mob_cap_deep_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_water = v).is_some(),
             "server_relight" => parse_bool(value).map(|v| self.server_relight = v).is_some(),
+            "extended_view_distance" => parse_bool(value).map(|v| self.extended_view_distance = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -1158,6 +1164,7 @@ mod tests {
             mob_cap_deep_ambient: 18,
             mob_cap_deep_water: 7,
             server_relight: true,
+            extended_view_distance: true,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -1304,7 +1311,7 @@ taau_sharpness=30");
         let store = crate::settings_store::Store::new(parse_file(SAMPLE), None);
         let text = store.text();
         assert!(text.starts_with(crate::settings_store::FORMAT_HEADER), "{text}");
-        // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, and occlusion_culling=off
+        // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, which is not the default now, but occlusion_culling=off
         // is the default of a build without the performance layer)
         let d = ExtOptions::default();
         let mut want: Vec<String> = body(SAMPLE).into_iter().filter(|l| l.split_once('=').is_some_and(|(k, v)| d.get(k).as_deref() != Some(v))).map(str::to_string).collect();
@@ -1365,7 +1372,7 @@ taau_sharpness=30");
     fn a_start_with_nothing_gets_the_defaults_a_client_always_had() {
         let o = resolve(&[], &no_env, &HashMap::new());
         assert_eq!(o, ExtOptions::default());
-        assert!(!o.ctrl_sprint && o.instant_travel && !o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
+        assert!(!o.ctrl_sprint && o.instant_travel && o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
         assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (100, 0, 7, 10));
         assert_eq!((o.flight_recorder, o.flight_seconds, o.flight_key), (true, 30, 'R'));
     }
@@ -1495,6 +1502,7 @@ taau_sharpness=30");
             want.mob_cap_deep_ambient = d.mob_cap_deep_ambient;
             want.mob_cap_deep_water = d.mob_cap_deep_water;
             want.server_relight = d.server_relight;
+            want.extended_view_distance = d.extended_view_distance;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
             // (nor do the VOX switches: the file above does not list them, the game default is on)
@@ -1569,7 +1577,7 @@ ctrl_sprint=off"), None);
         assert_eq!(live_changes(Some(&o), &n), [Live::CtrlSprint(true), Live::EntityDistance(175)]);
         // the options that are read later change nothing now
         let mut later = o;
-        later.stats_per_world = true;
+        later.stats_per_world = !o.stats_per_world;
         later.share_skin = false;
         later.fast_fill = true;
         later.simulation_distance = 3;

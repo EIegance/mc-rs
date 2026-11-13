@@ -29,7 +29,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `dynamic_lights` | Dynamic Lights | `off` | `off` / `fast` / `fancy` | `MC_GFX_DYNAMIC_LIGHTS` | Live | Low cost | Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second. |
 | `dynamic_lights_strength` | Dyn. Light Strength | `50` | 0..100% step 5 | `MC_GFX_DYNAMIC_LIGHTS_STRENGTH` | Live | No cost | How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength. |
 | **Fog** | | | | | | | |
-| `fog_mode` | Fog Mode | `vanilla` | `vanilla` / `preset` / `curve` | `MC_GFX_FOG_MODE` | Live | No cost | Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only. |
+| `fog_mode` | Fog Mode | `vanilla` | `vanilla` / `preset` / `curve` | `MC_GFX_FOG_MODE` | Live | No cost | Vanilla keeps the original fog, Preset uses Fog Start, and Custom Curve (Vulkan only) draws its own curve. |
 | `fog_start` | Fog Start | `0.8` | `off` / `0.8` / `0.6` / `0.4` / `0.2` | `MC_GFX_FOG_START` | Live | No cost | With the Preset mode, where the fog begins as a share of the render distance; Off draws none. |
 | `fog_scale` | Fog Scale | `1` | 25..400% step 5; file holds 0.25..4 | `MC_GFX_FOG_SCALE` | Live | No cost | Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla. |
 | `fog_curve` | Edit Fog Curve... | `0.25:0,1:1` | curve as `x:y,x:y,...` (editor) | `MC_GFX_FOG_CURVE` | Live | No cost | Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog. |
@@ -86,7 +86,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `renderer` | Renderer | `vulkan` | `gl` / `vulkan` | `MC_GFX_RENDERER` | Restart | Saves time | Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer. |
 | `perf_layer` | Performance Layer | `on` | on / off | `MC_PERF_LAYER` | Restart | Saves time | Chunk generation, meshing and saving run on several threads; the game behaves the same. |
 | `vk_tier` | Vulkan Tier | `auto` | `auto` / `baseline` / `modern` | `MC_GFX_VK_TIER` | Restart | No cost | Auto uses the modern paths where the card can; Baseline never does; Modern insists. |
-| `chunk_audit` | Chunk Self-Check | `light` | `off` / `light` / `full` | `MC_GFX_CHUNK_AUDIT` | Live | Low cost | Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost. |
+| `chunk_audit` | Chunk Self-Check | `light` | `off` / `light` / `full` | `MC_GFX_CHUNK_AUDIT` | Live | Low cost | Light checks the drawn sections and heals losses, Off checks nothing, and Full checks the whole table at more cost. |
 | **Chunk Loading** | | | | | | | |
 | `fill_order` | Chunk Fill | `vanilla` | `vanilla` / `fast` | `MC_FILL_ORDER` | Next world | Saves time | Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you. |
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
@@ -146,7 +146,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `section_graph` | Graph Culling | `on` | on / off | `MC_GFX_SECTION_GRAPH` | Live | Saves time | Terrain sections no line of sight can reach are not drawn; every frame stays pixel-identical. |
 | `section_graph_gl` | Graph Culling | `off` | on / off | `MC_GFX_SECTION_GRAPH_GL` | Live | Saves time | The same with OpenGL, which then no longer makes the original's exact draw calls. |
 | `gpu_culling` | GPU Culling | `on` | on / off | `MC_GFX_GPU_CULLING` | Live | Saves time | The terrain's frustum and facing tests run in a compute shader. |
-| `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same. |
+| `vk_gpu_occlusion` | GPU Occlusion Culling | `on` | on / off | `MC_GFX_VK_GPU_OCCLUSION` | Live | Saves time | Terrain hidden behind other terrain is not drawn, and its section boxes are tested on the GPU with the same picture. |
 | `be_cheap_culling` | Cheap Culling | `on` | on / off | `MC_GFX_BE_CHEAP_CULLING` | Live | Saves time | Hiding chests, signs, skulls and mobs behind terrain costs less and is kept while you stand still; the picture is the same. |
 | **Frame Rate** | | | | | | | |
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
@@ -210,14 +210,14 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
 | `portal_death_screen` | Respawn In Portals | `on` | on / off | - | Live | - | Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on. |
 | **Enchanting** | | | | | | | |
-| `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties. |
+| `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file. |
 | `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer). |
 | `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
 | **Mobs** | | | | | | | |
-| `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties. |
+| `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase. |
 | `snow_golem_damage` | Snow Golem Damage | `1` | 0..20 step 1 | - | Next world | - | Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3. |
-| `enderman_griefing` | Enderman Griefing | `on` | on / off | - | Next world | - | Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; on is vanilla. |
-| `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla. |
+| `enderman_griefing` | Enderman Griefing | `on` | on / off | - | Next world | - | Endermen pick up and put down blocks, and off stops it as the mobGriefing rule does (on is vanilla). |
+| `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this (the night sky does not count), and 7 is vanilla. |
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
 | **Villagers** | | | | | | | |
@@ -227,7 +227,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
 | `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
 | **Statistics** | | | | | | | |
-| `stats_per_world` | Stats per World | `off` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
+| `stats_per_world` | Stats per World | `on` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
@@ -241,8 +241,8 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `voice_mic_device` | Microphone | `default` | `default` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | - | Live | - | Which input device to use; Default follows the system. |
 | `voice_activation_db` | Activation Level | `-50` | -80..0 dB step 1 | - | Live | - | The level your voice must reach to open the microphone in Activation mode. |
 | `voice_mic_gain` | Mic Volume | `100` | 0..400% step 5 | - | Live | - | Amplifies or lowers the microphone before anything else. |
-| `voice_denoise` | Noise Suppression | `off` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default. |
-| `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down; off by default. |
+| `voice_denoise` | Noise Suppression | `off` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk. |
+| `voice_agc` | Auto Gain | `off` | on / off | - | Live | - | Evens out how loud you are, quiet voices up and shouts down. |
 | `voice_bitrate` | Voice Quality | `24` | `16` / `24` / `32` / `48` | - | Live | - | Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it. |
 | `voice_mic_test` | Mic Test | `off` | on / off | - | Live | - | Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start. |
 | `voice_icons` | Voice Icons | `on` | on / off | - | Live | - | A speaker beside the name of a player who talks, a red one for a player you muted: above heads and in the Tab list. |
@@ -309,7 +309,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | **World Generation** | | | | | | | |
 | `world_gen` | World Generation | `off` | on / off | - | Next world | - | New worlds keep their own world generation settings in a worldgen folder; Create World offers presets. |
 | **Rules** | | | | | | | |
-| `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties. |
+| `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
 | `dry_nether_end` | Dry Nether and End | `on` | on / off | - | Next world | - | The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops. |
 | `announce_sleep` | Sleep Announcements | `on` | on / off | - | Next world | - | Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla. |
@@ -321,7 +321,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
-| `server_view_distance` | Server View | `10` | 3..15 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10. |
+| `server_view_distance` | Server View | `10` | 3..32 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
@@ -336,6 +336,7 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth. |
 
 ## Backports
 
@@ -395,7 +396,6 @@ Every key of the settings registry: 322 rows on 9 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
-| `extended-view-distance` | Extended View Distance | `false` | on / off | - | Restart | - | Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth. |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |

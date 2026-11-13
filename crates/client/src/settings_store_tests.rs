@@ -115,7 +115,7 @@ fn the_users_files_migrate_without_losing_a_changed_value() {
             }
         }
     }
-    // (the launcher's samples keep a few keys at the default: stats_per_world=off, and in a build without the performance layer occlusion_culling=off)
+    // (the launcher's samples keep a few keys at the default: announce_achievements=off, and in a build without the performance layer occlusion_culling=off)
     assert!(at_default >= 1, "the sample is meant to have a default or two");
     assert_eq!(new_map.len() + at_default, old.len());
 
@@ -152,7 +152,7 @@ fn only_the_graphics_file_or_only_the_extensions_file_migrates_alone() {
     assert!(!d.path("rust-extensions.txt.old").exists(), "there was no extensions file to keep");
 
     let d = Dir::new();
-    let e = d.write(FILE_NAME, "# written by the launcher\nctrl_sprint=on\nshare_skin=on\nstats_per_world=on\n");
+    let e = d.write(FILE_NAME, "# written by the launcher\nctrl_sprint=on\nshare_skin=on\nstats_per_world=off\n");
     let (_, opened) = open(&e, &[d.path(LEGACY_GRAPHICS_FILE)]);
     assert!(matches!(opened, Opened::Migrated(_)));
     assert_eq!(keys_of(&d.read(FILE_NAME)), ["ctrl_sprint", "stats_per_world"]);
