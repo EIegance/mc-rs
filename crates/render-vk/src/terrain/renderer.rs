@@ -27,6 +27,7 @@
 //! `upload_cmd` (which runs before the draws), the later ones only draw. A section uploaded after that first pass waits for the next frame.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -455,6 +456,8 @@ struct Inner {
     /// The self-check (`check`), when on.
     check: Option<CheckState>,
     opts: DrawOptions,
+    /// The mask of [`Terrain::ghosts_needed`], shared with the `Terrain`.
+    ghost_mask: Arc<AtomicU8>,
     /// `vk_watertight_seams` (not vanilla): the vertices are placed seam-exact, see `pass::uniform_bytes_mode`.
     watertight: bool,
     /// FADE-IN (`chunk_fade_in`, not vanilla): the seconds a new section takes to fade in (0 = off).
@@ -549,9 +552,16 @@ fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
     }
 }
 
+/// `Terrain::ghost_mask` bits: `gpu_pass` (opaque and depth-only passes) / `ordered_pass` (the translucent passes) are in use.
+const GHOST_FREE_CULL: u8 = 1;
+const GHOST_FREE_ORDERED: u8 = 2;
+
 /// A native terrain: share it between the sink (`upload_section`, `queue_pass`) and the renderer (`Renderer::set_world_pass`).
 pub struct Terrain {
     inner: Mutex<Inner>,
+    /// CLIENT-PERF-5: which passes the GPU makes without reading the game's ghosts (`GHOST_FREE_*`), kept current by `Inner::publish_ghost_mask`; read by
+    /// the game's thread without the lock (the render thread holds it while it records).
+    ghost_mask: Arc<AtomicU8>,
     ids: Mutex<IdAlloc>,
     audit: Arc<Mutex<audit::Shared>>,
     /// LOD slice L3: the distant-terrain pass of this device, made on first use (`Terrain::lod`).
@@ -625,7 +635,8 @@ impl Terrain {
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
         let inner = Inner::new(dev, filter)?;
         let audit = Arc::clone(&inner.audit);
-        Ok(Terrain { inner: Mutex::new(inner), ids: Mutex::default(), audit, lod: Mutex::new(None) })
+        let ghost_mask = Arc::clone(&inner.ghost_mask);
+        Ok(Terrain { inner: Mutex::new(inner), ghost_mask, ids: Mutex::default(), audit, lod: Mutex::new(None) })
     }
 
     /// The distant-terrain pass (LOD slice L3) of this terrain's device, made on the first call (None if it cannot be made). It draws with the
@@ -874,7 +885,9 @@ impl Terrain {
 
     /// Changes how the draw lists are made, from the next pass on (the tests and tools; the picture does not change).
     pub fn set_draw_options(&self, opts: DrawOptions) {
-        self.lock().opts = opts;
+        let mut g = self.lock();
+        g.opts = opts;
+        g.publish_ghost_mask();
     }
 
     /// Seam-exact vertices (`vk_watertight_seams`, not vanilla), from the next pass on: a vertex is placed from its absolute position alone, so the
@@ -924,7 +937,9 @@ impl Terrain {
 
     /// Turns the GPU culling (VK11) on or off, from the next pass on. It needs `drawIndirectCount`; without it the CPU path draws.
     pub fn set_gpu_culling(&self, on: bool) {
-        self.lock().opts.gpu_cull = on;
+        let mut g = self.lock();
+        g.opts.gpu_cull = on;
+        g.publish_ghost_mask();
     }
 
     /// The two-phase occlusion culling of the opaque terrain (`occlude`), from the next pass on. It needs the GPU culling, `fragmentStoresAndAtomics` and the
@@ -948,7 +963,9 @@ impl Terrain {
     /// Turns the ordered translucent pass on the GPU (SOD-7, `gpuorder`) on or off, from the next pass on. It needs `drawIndirectCount`; without it the
     /// CPU path draws the blended pass. It does not need the GPU culling ([`Terrain::set_gpu_culling`]) of the opaque pass.
     pub fn set_gpu_translucent(&self, on: bool) {
-        self.lock().opts.gpu_translucent = on;
+        let mut g = self.lock();
+        g.opts.gpu_translucent = on;
+        g.publish_ghost_mask();
     }
 
     /// Draws the regions of the GPU-made opaque pass nearest first (SOD-15), from the next pass on. Only the order of the draws changes.
@@ -967,6 +984,15 @@ impl Terrain {
     pub fn gpu_translucent_active(&self) -> bool {
         let g = self.lock();
         g.opts.gpu_translucent && !g.gpu_failed && g.dev.has_indirect_count()
+    }
+
+    /// CLIENT-PERF-5: whether the pass of `layer` (`depth_only`: fancy water's depth twin) reads the game's *ghosts* (SOD-6, `GHOST`): only the CPU path does, to place its
+    /// region groups; the two GPU paths (`gpu_pass`, `ordered_pass`) skip them. False: the game may leave the ghosts out of the list (the picture is the same: they draw
+    /// nothing and the GPU's regions are not drawn in the list's order). It turns true again when the GPU path fails (`gpu_failed`) or is switched off. Lock-free.
+    pub fn ghosts_needed(&self, layer: usize, depth_only: bool) -> bool {
+        let m = self.ghost_mask.load(Ordering::Relaxed);
+        let free = if layer == 1 { m & GHOST_FREE_ORDERED != 0 || (depth_only && m & GHOST_FREE_CULL != 0) } else { layer == 0 && m & GHOST_FREE_CULL != 0 };
+        !free
     }
 
     /// Whether the GPU culling is on, usable and has not failed: the opaque and the depth-only passes are made by it.
@@ -1210,6 +1236,7 @@ impl Inner {
             in_frame: false,
             check: None,
             opts: DrawOptions::from_env(),
+            ghost_mask: Arc::new(AtomicU8::new(0)),
             watertight: false,
             fade_seconds: 0.0,
             fade_hold: None,
@@ -2648,6 +2675,7 @@ impl Inner {
                 Err(e) => {
                     eprintln!("[render-vk] terrain: the GPU culling failed, the CPU draws from now on: {e}");
                     self.gpu_failed = true;
+                    self.publish_ghost_mask();
                 }
             }
         }
@@ -2655,6 +2683,13 @@ impl Inner {
             self.retire(Retired::Buf(b));
         }
         self.gpu_record_us = self.gpu_record_us.saturating_add(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
+    }
+
+    /// Publishes which GPU paths are in use now (`Terrain::ghosts_needed`). Call after each change of `opts` or `gpu_failed`.
+    fn publish_ghost_mask(&self) {
+        let usable = !self.gpu_failed && self.dev.has_indirect_count();
+        let m = u8::from(self.opts.gpu_cull && usable) * GHOST_FREE_CULL | u8::from(self.opts.gpu_translucent && usable) * GHOST_FREE_ORDERED;
+        self.ghost_mask.store(m, Ordering::Relaxed);
     }
 
     /// One pass' culling: the list, the regions' room, the compute pass, and the region draws that follow.

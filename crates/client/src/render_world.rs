@@ -1799,6 +1799,12 @@ impl WorldRenderer {
             crate::frame_log::span("tsort", || self.update_translucent_sort(cam));
         }
         let use_graph = self.walk.used && crate::section_graph::active();
+        // CLIENT-PERF-5: a sink whose pass does not read the ghosts gets the list without them (`dropped` counts them, so the figures below stay the list's)
+        let keep_ghosts = self.sink.wants_ghosts(pass, self.depth_only);
+        let mut dropped = 0usize;
+        // (the glass test below looks at the ghosts too: it decides whether the depth-only pass is left out)
+        let watch_glass = !sorted && pass == 1 && !self.tint_glass.is_empty();
+        let mut ghost_glass = false;
         let mut graph_culled = 0u64;
         let mut fog_culled = 0u64;
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
@@ -1859,10 +1865,15 @@ impl WorldRenderer {
             let fogged = !ghost && self.fog_cull.is_some_and(|p| p.culls(cam, o));
             fog_culled += u64::from(fogged);
             let ghost = ghost || fogged;
+            if ghost && !keep_ghosts {
+                dropped += 1;
+                ghost_glass |= watch_glass && self.tint_glass.contains(&(o.0 >> 4, o.1 >> 4, o.2 >> 4));
+                continue;
+            }
             draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
         }
         if use_graph {
-            crate::section_graph::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::TESTED.fetch_add((draws.len() + dropped) as u64, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
             if pass == 0 {
                 crate::frame_log::count("#graph_culled", graph_culled);
@@ -1897,7 +1908,7 @@ impl WorldRenderer {
                 }
             });
         }
-        let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
+        let glass = watch_glass && (ghost_glass || draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4))));
         let leave_out = glass && self.depth_only;
         if !leave_out {
             crate::frame_log::span("t_sink", || {
@@ -1914,13 +1925,14 @@ impl WorldRenderer {
             });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
-        let count = draws.len() as i32;
+        let listed = draws.len() + dropped;
+        let count = listed as i32;
         if pass == 0 {
-            self.walk.audit.last = [draws.len() as u64, graph_culled, fog_culled];
+            self.walk.audit.last = [listed as u64, graph_culled, fog_culled];
             // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
-            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled - fog_culled);
+            crate::frame_log::count("#terrain_drawn", listed as u64 - graph_culled - fog_culled);
             if self.fog_cull.is_some() {
-                crate::fog_cull::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                crate::fog_cull::TESTED.fetch_add(listed as u64, std::sync::atomic::Ordering::Relaxed);
                 crate::fog_cull::CULLED.fetch_add(fog_culled, std::sync::atomic::Ordering::Relaxed);
             }
             crate::frame_log::count("#fog_culled", fog_culled);
@@ -2816,6 +2828,51 @@ mod tests {
         fn draw_pass(&mut self, pass: &PassDraw) {
             self.0.borrow_mut().push(Ev::Draw(pass.layer, pass.sections.iter().map(|s| (s.handle, s.origin)).collect()));
         }
+    }
+
+    /// A sink that records every entry with its ghost flag and says whether it wants the ghosts (CLIENT-PERF-5).
+    #[derive(Clone)]
+    struct GhostRec(std::rc::Rc<std::cell::RefCell<Vec<Vec<(u32, bool)>>>>, bool);
+
+    impl TerrainSink for GhostRec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            self.0.borrow_mut().push(pass.sections.iter().map(|s| (s.handle, s.ghost)).collect());
+        }
+        fn wants_ghosts(&self, _: usize, _: bool) -> bool {
+            self.1
+        }
+    }
+
+    /// CLIENT-PERF-5: a sink that does not read ghosts gets the list without them; the count the pass returns (and so the caller's choices) is the same.
+    #[test]
+    fn a_sink_that_ignores_ghosts_gets_the_list_without_them_and_the_count_is_unchanged() {
+        let run = |keep: bool| {
+            let rec = GhostRec(Default::default(), keep);
+            let mut r = headless_with(0, Box::new(rec.clone()));
+            // (10, 4, 0) is 160 blocks from the camera: past the fog end below, so its section is a ghost
+            for (key, h) in [((0, 4, 0), 7), ((10, 4, 0), 8), ((1, 4, 0), 9)] {
+                r.sections.insert(key, SectionHandle([h, 0]));
+            }
+            r.sort_chunks(8, 70, 8);
+            for i in 0..r.slots.len() {
+                r.refresh_slot(i);
+            }
+            r.set_fog_cull(crate::fog_cull::Plan::new(crate::fog_cull::Mode::On, crate::fog_cull::FogFacts { linear: true, radial: true, start: 5.0, end: 20.0 }, crate::fog_cull::Sky::None));
+            let n = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| true);
+            let seen = rec.0.borrow()[0].clone();
+            (n, seen)
+        };
+        let (n_keep, kept) = run(true);
+        let (n_drop, dropped) = run(false);
+        assert_eq!(n_keep, 3);
+        assert_eq!(n_drop, 3, "the ghosts still count");
+        assert_eq!(kept.iter().filter(|e| e.1).count(), 1, "one ghost with the sink that reads them: {kept:?}");
+        let live: Vec<_> = kept.iter().copied().filter(|e| !e.1).collect();
+        assert_eq!(dropped, live, "without the ghosts the same live entries in the same order");
     }
 
     /// A sink that takes uploads (PERF-STREAM's test of `replace`): every section gets a handle, nothing is drawn.
