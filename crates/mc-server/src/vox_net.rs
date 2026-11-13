@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(edit_of(ch::EDIT_INVITE_ONLY, "0"), Some(Edit::InviteOnly(false)));
         assert_eq!(edit_of(ch::EDIT_LEAVE, ""), Some(Edit::Leave));
         assert_eq!(edit_of(99, ""), None);
-        assert_eq!(parts_bits(mc_core::vox_ext::VoxParts::default()), 0b1111);
+        assert_eq!(parts_bits(mc_core::vox_ext::VoxParts::default()), 0xFF);
     }
 
     #[test]
