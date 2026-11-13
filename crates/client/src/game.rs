@@ -591,6 +591,8 @@ pub struct Game {
     tick_pick: Option<Hit>,
     /// The dirty render chunks and their order of compiling (`WorldRenderer.dirtyChunks`, D181).
     mesh: MeshQueue,
+    /// CLIENT-PERF-6 A: the inputs of the last culls (`cull_memo`).
+    cull_memo: crate::cull_memo::CullMemo,
     /// The performance layer: meshes made ahead on workers, used where they equal the inline mesh (`mesh_ahead.rs`).
     #[cfg(feature = "perf-layer")]
     mesh_ahead: Option<crate::mesh_ahead::MeshAhead>,
@@ -964,6 +966,7 @@ impl Game {
             target: None,
             tick_pick: None,
             mesh,
+            cull_memo: Default::default(),
             #[cfg(feature = "perf-layer")]
             mesh_ahead: None,
             #[cfg(feature = "perf-layer")]
@@ -2173,6 +2176,16 @@ impl Game {
     /// `Frustum.getInstance()` + `FrustumCuller.prepare(camera)` + `WorldRenderer.cullChunks` over the sections of the loaded chunks.
     fn cull_chunks(&mut self, cam: (f64, f64, f64)) -> Frustum {
         let frustum = Frustum::current();
+        // CLIENT-PERF-6 A: a cull that cannot change a flag (the same frustum, camera, columns and section states for 16 culls) is not made
+        if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
+            let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
+            let key = crate::cull_memo::Key::new(&frustum, cam, self.mesh.span(), self.mesh.state_rev(), flags);
+            if self.cull_memo.skip(key, || crate::cull_memo::column_signature(w.chunk_map().keys().copied())) {
+                self.mesh.skip_cull();
+                crate::frame_log::count("#cull_skipped", 1);
+                return frustum;
+            }
+        }
         let visible = |key| {
             let (lo, hi) = mesh_queue::bounds(key);
             frustum.is_visible(cam, lo, hi)
@@ -2186,7 +2199,10 @@ impl Game {
                 // (the column list is a buffer kept from frame to frame: slice VK-A)
                 thread_local! {
                     static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                    static COLS_ALL: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                 }
+                // (below this many loaded columns the hand-over to a worker costs more than half the work)
+                const PAR_MIN_COLUMNS: usize = 1500;
                 let mut cols = COLS.with(|c| std::mem::take(&mut *c.borrow_mut()));
                 cols.clear();
                 let (smin, scount) = self.mesh.span();
@@ -2194,9 +2210,32 @@ impl Game {
                     // SOD-19: regions, columns and quarter columns that are wholly in or out set their flags without the per-section test
                     let mut rc = crate::region_cull::RegionCuller::new(&frustum, cam).with_span(smin, scount);
                     let mut visible = visible;
+                    // CLIENT-PERF-6 A: with many columns, half of them are looked at on a worker thread (read only: which have nothing to do), the rest by this one
+                    let par = chunks.len() >= PAR_MIN_COLUMNS && !crate::cp3_switch::off("cullpar");
+                    if par {
+                        let mut all = COLS_ALL.with(|c| std::mem::take(&mut *c.borrow_mut()));
+                        all.clear();
+                        all.extend(chunks.keys().copied());
+                        let (a, b) = all.split_at(all.len() / 2);
+                        let (view, fr) = (self.mesh.cull_view(), &frustum);
+                        let vis_in = |key| {
+                            let (lo, hi) = mesh_queue::bounds(key);
+                            fr.is_visible(cam, lo, hi)
+                        };
+                        let plan = |part: &[(i32, i32)]| {
+                            let mut rc = crate::region_cull::RegionCuller::new(fr, cam).with_span(smin, scount);
+                            let mut out = Vec::new();
+                            view.plan(part, |x, z, y0, y1| rc.class(x, z, y0, y1), &vis_in, &mut out);
+                            out
+                        };
+                        let (pa, pb) = crate::frame_log::span("cull_filter", || crate::fork_join::join(|| plan(a), || plan(b)));
+                        COLS_ALL.with(|c| *c.borrow_mut() = all);
+                        crate::frame_log::span("cull_apply", || self.mesh.apply_cull_plans(pa.into_iter().chain(pb)));
+                    } else {
                     // (PERF-GEN-2: the loaded columns first, from the map itself; the cull gives each flags, so that more columns with flags than
                     // loaded ones are the ones whose chunk is gone, which are looked for (a hash lookup per column) only then)
-                    self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    crate::frame_log::span("cull_apply", || self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible));
+                    }
                     if self.mesh.flagged_columns() > chunks.len() {
                         self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                         self.mesh.cull_classified_part(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
