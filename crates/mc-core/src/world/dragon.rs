@@ -129,7 +129,7 @@ impl World {
                 self.dragon_hit_part(c, d, crate::entity::DRAGON_HEAD, DragonDamage::Explosion, 10.0f32);
                 d.connected_crystal = None;
             } else if c.base.ticks % 10 == 0 && c.living.health < c.living.max_health {
-                c.living.health = (c.living.health + 1.0f32).clamp(0.0, c.living.max_health);
+                c.living.health = crate::math_helper::clamp_f(c.living.health + 1.0f32, 0.0, c.living.max_health);
             }
         }
         if c.living.random.next_int_bounded(10) == 0 {

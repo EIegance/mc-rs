@@ -325,7 +325,7 @@ impl Net {
             Entity::Player(p) => (nx - p.base.x, ny - p.base.y, nz - p.base.z, (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z)),
             _ => unreachable!(),
         };
-        let (mx, my, mz) = (dx.abs().min(vel.0.abs()), dy.abs().min(vel.1.abs()), dz.abs().min(vel.2.abs()));
+        let (mx, my, mz) = (mc_jvm::jmin_d(dx.abs(), vel.0.abs()), mc_jvm::jmin_d(dy.abs(), vel.1.abs()), mc_jvm::jmin_d(dz.abs(), vel.2.abs()));
         let speed2 = mx * mx + my * my + mz * mz;
         // (the owner of an integrated world may move as fast as it likes)
         if speed2 > 100.0 && !self.is_owner(&self.players[idx].name) {

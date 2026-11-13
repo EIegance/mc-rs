@@ -211,7 +211,9 @@ pub(crate) fn creature_entries(biome: i32) -> Vec<(&'static str, i32, i32, i32)>
         21 | 22 => v.push(("Chicken", 10, 4, 4)),
         14 | 15 => v = vec![("MushroomCow", 8, 4, 8)],
         3 | 6 | 12 | 13 | 20 => {}
-        other => panic!("creature spawn entries of biome {other} not ported"),
+        // a biome id the tables do not know (a custom surface biome whose definition is gone from the config, a stray id in a chunk's biome
+        // array): the plains list, as `creature_entries_in` does; a spawn tick must never take the server down
+        _ => return creature_entries(1),
     }
     v
 }

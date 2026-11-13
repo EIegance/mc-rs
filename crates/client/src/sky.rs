@@ -174,7 +174,7 @@ impl SkyEnv {
 
     /// `Dimension.getMoonPhase(time)`.
     pub fn moon_phase(&self) -> i32 {
-        ((self.day_time / 24000) % 8) as i32
+        ((self.day_time / 24000) as i32).rem_euclid(8)
     }
 
     /// `World.getSunAngle(tickDelta)`.

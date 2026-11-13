@@ -613,7 +613,7 @@ impl World {
             if !ctx.crystals.iter().any(|(id, _)| *id == cid) {
                 d.connected_crystal = None;
             } else if c.base.ticks % 10 == 0 && c.living.health < c.living.max_health {
-                c.living.health = (c.living.health + 1.0f32).clamp(0.0, c.living.max_health);
+                c.living.health = crate::math_helper::clamp_f(c.living.health + 1.0f32, 0.0, c.living.max_health);
             }
         }
         if c.living.random.next_int_bounded(10) == 0 {

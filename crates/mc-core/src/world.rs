@@ -3609,3 +3609,5 @@ mod bp12_tests;
 #[cfg(test)]
 #[path = "world/vox_blocks_tests.rs"]
 mod vox_blocks_tests;
+#[path = "world/crash_fix_tests.rs"]
+mod crash_fix_tests;
