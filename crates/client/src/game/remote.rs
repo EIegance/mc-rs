@@ -1919,37 +1919,25 @@ impl Game {
         self.atmos = at;
     }
 
-    /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
-    /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
+    /// `GameRenderer.pick` over the server's entities: the nearest with a collision box (or, for an ender dragon, one of its seven
+    /// parts: the id is the dragon's + 1 + the part's index) that the view ray meets within the entity reach (3 blocks, 6 in
+    /// creative; each box grown by its `getPickRadius`: 0.1, a fireball's 1.0) and before the targeted block.
     pub(super) fn pick_remote_entity(&self) -> Option<i32> {
         let r = self.remote.as_ref()?;
-        let creative = self.player.borrow().creative;
         let o = self.pos;
-        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
-        let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
-        let reach = if creative { 6.0 } else { 3.0 };
-        let block = self.target.map(|h| {
-            let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
-            ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
-        });
-        let limit = block.map_or(reach, |b| b.min(reach));
-        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
-        let mut best: Option<(f64, i32)> = None;
-        for (id, e) in r.net.entities.map.iter() {
-            // the vehicle that carries the camera is looked through
-            if r.vehicle == Some(*id) || e.hidden || e.entity.base().removed || !e.entity.has_collision() {
-                continue;
-            }
-            let bb = e.entity.base().shape.grown(0.1, 0.1, 0.1);
-            let inside = o.0 > bb.min_x && o.0 < bb.max_x && o.1 > bb.min_y && o.1 < bb.max_y && o.2 > bb.min_z && o.2 < bb.max_z;
-            let dist = if inside { Some(0.0) } else { bb.clip(o, end).map(|p| ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()) };
-            if let Some(dist) = dist {
-                if dist < limit && best.is_none_or(|(b, _)| dist < b) {
-                    best = Some((dist, *id));
-                }
-            }
-        }
-        best.map(|(_, id)| id)
+        let pick = crate::name_target::Pick {
+            origin: o,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            extended_reach: self.player.borrow().creative,
+            block_distance: self.target.map(|h| {
+                let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+                ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
+            }),
+            vehicle: r.vehicle.map(|v| v as u64),
+        };
+        let all = r.net.entities.map.iter().filter(|(_, e)| !e.hidden).map(|(id, e)| (*id as u64, &e.entity));
+        crate::name_target::targeted_any(all, &pick).map(|(id, _)| id as i32)
     }
 
     /// `f` with the connection, the world and the body, the body holding the inventory the player sees.

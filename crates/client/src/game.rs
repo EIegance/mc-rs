@@ -5243,7 +5243,7 @@ impl Game {
             },
         };
         match h.boss {
-            Some(x) => k1.u(1).f(x).s(crate::entity_render::boss_bar_name()),
+            Some(x) => k1.u(1).f(x).s(&crate::entity_render::boss_bar_text(|k| k.to_string())),
             None => k1.u(0),
         };
         // 1: the items (the glint reads the clock every frame: no key)
@@ -5448,7 +5448,7 @@ impl Game {
                 if filled > 0 {
                     gui::draw_texture(&mut ctx.tess, offset, bx, by, 0, 79, filled, 5);
                 }
-                let name = ctx.lang.translate(crate::entity_render::boss_bar_name());
+                let name = crate::entity_render::boss_bar_text(|k| ctx.lang.translate(k));
                 let x = width / 2 - ctx.font.width(&name) / 2;
                 ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &name, x, by - 10, 16777215);
                 unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
