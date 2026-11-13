@@ -1,4 +1,4 @@
-// LOD slice L3: distant terrain (docs/extensions/lod/PLAN.md section 5). One instance per 8-byte quad (mc-lod mesh.rs), six vertices per instance.
+// LOD slice L3: distant terrain (docs/extensions/lod/PLAN.md section 5). One instance per 8-byte quad (mc-lod mesh.rs), four vertices (a triangle strip) per instance.
 // The vertex shader builds the rectangle from the packed quad; the fragment shader samples the block's own texture (LK-2: a layer of the tile array,
 // one 2D array image with the mip chain of every tile), tiled once per block over the merged rectangle (world-space tiling), and applies vanilla's face
 // shading, the lightmap, the biome tint and the fog of the pass. Fragments over a column the exact renderer draws are discarded.
@@ -76,7 +76,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     return place(vi, q, pc.origin.xyz, pc.origin.w);
 }
 
-// The indirect path: `firstVertex` of the draw is the section's table slot * 16 (16 words an entry), so the vertex index is slot * 16 + the corner (0..5).
+// The indirect path: `firstVertex` of the draw is the section's table slot * 16 (16 words an entry), so the vertex index is slot * 16 + the strip's vertex (0..3).
 @vertex
 fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     let slot = vi >> 4u;
@@ -88,7 +88,8 @@ fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsO
 }
 
 fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
-    var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    // LG-1: a triangle strip of four vertices: its triangles (1, 2, 0) and (0, 2, 3) are the old list's (0, 1, 2) and (0, 2, 3) with the same winding and diagonal
+    var corner_of = array<u32, 4>(1u, 2u, 0u, 3u);
     let c = corner_of[vi];
     let face = (q.x >> 25u) & 7u;
     let x = f32(q.x & 31u);

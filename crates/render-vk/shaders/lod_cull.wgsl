@@ -398,7 +398,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         let pos = atomicLoad(&ctl[OFFSETS + key]) + local;
         if (pos < u.segs[a].x + u.segs[a].y) {
             let w = pos * 4u;
-            cmds[w] = 6u;
+            cmds[w] = 4u;
             cmds[w + 1u] = count;
             cmds[w + 2u] = h;
             cmds[w + 3u] = first;
@@ -413,7 +413,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         let pos = pos0 + k;
         if (k < r.n && pos < u.segs[a].x + u.segs[a].y) {
             let w = pos * 4u;
-            cmds[w] = 6u;
+            cmds[w] = 4u;
             cmds[w + 1u] = r.len;
             cmds[w + 2u] = h;
             cmds[w + 3u] = first + r.start;

@@ -86,6 +86,9 @@ def cam_tnt(m):  # 22 blocks west of the 9 x 9 x 9 cube, looking east
 CLIENT = {
     "flyover32": {"title": "flyover, RD 32, mixed terrain (bench world 4242)", "world": "bench", "cam": cam_bench, "view": 32, "gfx": {},
                   "path": {"warm": 900, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
+    "lodfly32": {"title": "flyover, RD 32 with the distant terrain out to 256 (a far LOD view with the camera moving)", "world": "bench", "cam": cam_bench, "view": 32,
+                 "gfx": {"lod": "on", "lod_distance": "256"},
+                 "path": {"warm": 1200, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
     "forest16": {"title": "dense jungle forest (natural jungle + 576 planted oaks, leaf decay), RD 16", "world": "forest", "cam": cam_forest, "view": 16, "gfx": {},
                  "path": {"warm": 400, "spin": 0, "fly": 500, "tail": 0, "speed": 0.35, "flyyaw": -90, "back": 1}},
     "mobs420": {"title": "420 creepers in an open pen + 20 hopper chains, RD 16", "world": "hall", "cam": cam_hall, "view": 16, "gfx": {}, "options": {"difficulty": "2"},
