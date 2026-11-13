@@ -97,6 +97,7 @@ mod custom_painting;
 mod my_art;
 mod my_art_screen;
 mod vox_ledger_screen;
+mod vox_show;
 mod vox_ui;
 mod creative;
 mod credits;
@@ -564,6 +565,11 @@ impl Ctx {
             for (name, rgba) in std::mem::take(self.skin_inbox.get_mut()) {
                 self.set_remote_skin(&name, rgba);
             }
+        }
+        // VOX alpha 2: the white texel the rank badge's tinted boxes are drawn with (`vox_show`)
+        if path == "vox:solid" && !self.textures.contains_key(path) {
+            let white = Image { width: 2, height: 2, rgba: [0xFFu8; 16].to_vec() };
+            self.textures.insert(path.to_string(), Texture::upload(&white));
         }
         if let Some(t) = self.textures.get(path) {
             t.bind();

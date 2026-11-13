@@ -7,6 +7,7 @@
 use crate::font::TextRenderer;
 use crate::gui::{self, Button};
 use crate::screen::{render_background, Action, Base, Screen};
+use crate::container_screens::ledger_guards as lg;
 use crate::vox_ui::{self, VillageInfo};
 use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
@@ -15,6 +16,7 @@ use mc_net::vox_channel as ch;
 const TAB_OVERVIEW: i32 = 1;
 const TAB_VILLAGERS: i32 = 2;
 const TAB_PEOPLE: i32 = 3;
+const TAB_GUARDS: i32 = 5;
 const DONE: i32 = 4;
 const RENAME: i32 = 10;
 const SET_KINGDOM: i32 = 11;
@@ -34,6 +36,8 @@ enum Tab {
     Overview,
     Villagers,
     People,
+    /// Alpha 2: the guards, their ranks and patrols (`container_screens::ledger_guards`).
+    Guards,
 }
 
 /// A name of the people lists, as selected.
@@ -54,11 +58,14 @@ pub struct VoxLedgerScreen {
     picked: Option<Picked>,
     /// The people list's name rows of the last frame: (picked, y).
     name_rows: Vec<(Picked, i32)>,
+    /// The Guards tab: the selected guard's entity, and the guards this screen set to garrison.
+    gsel: Option<i32>,
+    garrison: std::collections::HashSet<i32>,
 }
 
 impl VoxLedgerScreen {
     pub fn new() -> Self {
-        Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new() }
+        Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new(), gsel: None, garrison: Default::default() }
     }
 
     fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
@@ -70,7 +77,7 @@ impl VoxLedgerScreen {
     fn active_field(&mut self) -> Option<&mut TextField> {
         match self.tab {
             Tab::Overview => [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten().find(|f| f.is_focused()),
-            Tab::People => self.player.as_mut().filter(|f| f.is_focused()),
+            Tab::People | Tab::Guards => self.player.as_mut().filter(|f| f.is_focused()),
             Tab::Villagers => None,
         }
     }
@@ -136,6 +143,11 @@ pub fn overview_lines(v: &VillageInfo) -> Vec<(String, i32)> {
     lines
 }
 
+/// Whether the King's guard buttons show: on the Guards tab, for a King only (a member or a stranger reads).
+pub fn guard_buttons_shown(v: &VillageInfo, on_guards_tab: bool) -> bool {
+    on_guards_tab && v.is_king()
+}
+
 /// The line under a villager's title: when the next level comes, or the bad days.
 pub fn villager_line(r: &ch::VillagerRow) -> String {
     if r.bad_days > 0 && r.level > 1 {
@@ -159,8 +171,8 @@ impl Screen for VoxLedgerScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
         let cx = width / 2;
-        for (i, (id, label)) in [(TAB_OVERVIEW, "Overview"), (TAB_VILLAGERS, "Villagers"), (TAB_PEOPLE, "People")].into_iter().enumerate() {
-            self.base.buttons.push(Button::sized(id, cx - 110 + i as i32 * 74, 22, 72, 18, label));
+        for (i, (id, label)) in [(TAB_OVERVIEW, "Overview"), (TAB_VILLAGERS, "Villagers"), (TAB_PEOPLE, "People"), (TAB_GUARDS, "Guards")].into_iter().enumerate() {
+            self.base.buttons.push(Button::sized(id, cx - 114 + i as i32 * 58, 22, 56, 18, label));
         }
         self.base.buttons.push(Button::sized(DONE, cx - 100, height - 26, 200, 20, &ctx.lang.translate("gui.done")));
         // the overview: rename and kingdom
@@ -185,6 +197,11 @@ impl Screen for VoxLedgerScreen {
         self.base.buttons.push(Button::sized(ADD_MEMBER, cx - 36, y - 22, 72, 18, "Add member"));
         self.base.buttons.push(Button::sized(REMOVE, cx + 38, y - 22, 72, 18, "Remove"));
         self.base.buttons.push(Button::sized(INVITE_ONLY, cx + 44, height - 58, 66, 20, "Invite"));
+        // the guards (alpha 2): the King's buttons for the selected guard
+        self.base.buttons.push(Button::sized(lg::MOVE, cx - 110, y - 22, 72, 18, "Move"));
+        self.base.buttons.push(Button::sized(lg::PIN, cx - 36, y - 22, 72, 18, "Pin sector"));
+        self.base.buttons.push(Button::sized(lg::GARRISON, cx + 38, y - 22, 72, 18, "Garrison"));
+        self.base.buttons.push(Button::sized(lg::RENAME, cx + 44, height - 58, 66, 20, "Rename"));
         self.base.buttons.push(Button::sized(JOIN, cx - 110, 44, 105, 18, "Join village"));
         self.base.buttons.push(Button::sized(LEAVE, cx + 5, 44, 105, 18, "Leave village"));
         self.list = ListWidget::new(width, height, LIST_TOP + 20, height - 34 - 54, ROW_H);
@@ -205,11 +222,14 @@ impl Screen for VoxLedgerScreen {
             self.base.render_buttons(ctx, mouse_x, mouse_y);
             return;
         };
-        gui::draw_centered_string(ctx, &cut(&ctx.font, &title_of(&v), width - 20), cx, 8, 0xFFFFFF);
+        // (alpha 2: the village's tier word beside its name, once the Guards message has told it)
+        let tier = vox_ui::tier_word(v.village);
+        let header = if tier.is_empty() { title_of(&v) } else { format!("{} ({tier})", title_of(&v)) };
+        gui::draw_centered_string(ctx, &cut(&ctx.font, &header, width - 20), cx, 8, 0xFFFFFF);
         let king = v.is_king();
         // what each button says and does now
         {
-            for (id, tab) in [(TAB_OVERVIEW, Tab::Overview), (TAB_VILLAGERS, Tab::Villagers), (TAB_PEOPLE, Tab::People)] {
+            for (id, tab) in [(TAB_OVERVIEW, Tab::Overview), (TAB_VILLAGERS, Tab::Villagers), (TAB_PEOPLE, Tab::People), (TAB_GUARDS, Tab::Guards)] {
                 self.base.button(id).active = self.tab != tab;
             }
             let on_people = self.tab == Tab::People;
@@ -223,6 +243,14 @@ impl Screen for VoxLedgerScreen {
                 let b = self.base.button(id);
                 b.visible = on_people;
                 b.active = king;
+            }
+            // (the King's guard buttons: hidden for everyone else, who only read)
+            let show = guard_buttons_shown(&v, self.tab == Tab::Guards);
+            let picked_guard = self.gsel.is_some();
+            for id in [lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
+                let b = self.base.button(id);
+                b.visible = show;
+                b.active = picked_guard;
             }
             let invite_label = if v.invite_only { "Invite: on" } else { "Invite: off" };
             let b = self.base.button(INVITE_ONLY);
@@ -287,6 +315,50 @@ impl Screen for VoxLedgerScreen {
                     }
                 }
             }
+            Tab::Guards => {
+                let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) else {
+                    gui::draw_centered_string(ctx, "Loading the guards...", cx, height / 2, 0xA0A0A0);
+                    self.base.render_buttons(ctx, mouse_x, mouse_y);
+                    return;
+                };
+                let bottom = if v.is_king() { height - 108 } else { height - 34 };
+                self.list.set_bounds(width, height, LIST_TOP + 22, bottom);
+                let content = info.guards.len() as i32 * lg::ROW_H;
+                if let Some((i, _)) = self.list.input(ctx, mouse_x, mouse_y, info.guards.len(), content) {
+                    self.gsel = Some(info.guards[i].entity);
+                }
+                gui::draw_string(ctx, &cut(&ctx.font, &lg::header_line(&info), width - 20), cx - 110, LIST_TOP + 8, 0xA0A0A0);
+                let selected = self.gsel.and_then(|e| info.guards.iter().position(|g| g.entity == e));
+                let garrison = &self.garrison;
+                self.list.draw(ctx, info.guards.len(), content, selected, &mut |ctx, i, x, y, _h| {
+                    let g = &info.guards[i];
+                    let (first, second) = lg::guard_lines(g, &info.patrols, garrison.contains(&g.entity));
+                    let colour = match g.rank {
+                        3 => 0xFF5555,
+                        2 => 0xFFFFFF,
+                        _ => 0xC0C0C0,
+                    };
+                    gui::draw_string(ctx, &first, x + 2, y + 1, colour);
+                    let merit = lg::merit_text(g);
+                    let mw = ctx.font.width(&merit);
+                    gui::draw_string(ctx, &merit, x + 218 - mw, y + 1, 0xA0A0A0);
+                    gui::draw_string(ctx, &second, x + 2, y + 10, 0x808080);
+                });
+                if info.guards.is_empty() {
+                    gui::draw_centered_string(ctx, "No guards", cx, LIST_TOP + 40, 0x707070);
+                }
+                // the pinned sector of the selected guard's patrol, under the list
+                if v.is_king() {
+                    if let Some(p) = selected.and_then(|i| info.patrols.iter().find(|p| p.id == info.guards[i].patrol)) {
+                        let n = lg::sector_count(&info.patrols);
+                        gui::draw_string(ctx, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), cx - 110, height - 98, 0xA0A0A0);
+                    }
+                    gui::draw_string(ctx, "Patrol name", cx - 110, height - 68, 0xA0A0A0);
+                    if let Some(f) = self.player.as_mut() {
+                        f.render(ctx);
+                    }
+                }
+            }
             Tab::People => {
                 self.name_rows.clear();
                 let mut y = LIST_TOP + 22;
@@ -339,6 +411,14 @@ impl Screen for VoxLedgerScreen {
                 TAB_OVERVIEW => self.tab = Tab::Overview,
                 TAB_VILLAGERS => self.tab = Tab::Villagers,
                 TAB_PEOPLE => self.tab = Tab::People,
+                TAB_GUARDS => self.tab = Tab::Guards,
+                lg::MOVE | lg::PIN | lg::GARRISON | lg::RENAME => {
+                    if let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) {
+                        if let Some(m) = lg::edit_for(id, v.village, &info, self.gsel, &text_of(&self.player), &mut self.garrison) {
+                            vox_ui::send(&m);
+                        }
+                    }
+                }
                 RENAME => vox_ui::edit(v.village, ch::EDIT_RENAME, &text_of(&self.rename)),
                 SET_KINGDOM => vox_ui::edit(v.village, ch::EDIT_SET_KINGDOM, &text_of(&self.kingdom)),
                 LEAVE_KINGDOM => vox_ui::edit(v.village, ch::EDIT_SET_KINGDOM, ""),
@@ -359,6 +439,13 @@ impl Screen for VoxLedgerScreen {
             Tab::Overview => {
                 for f in [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten() {
                     f.mouse_clicked(ctx, mouse_x, mouse_y, button);
+                }
+            }
+            Tab::Guards => {
+                if v.is_king() {
+                    if let Some(f) = self.player.as_mut() {
+                        f.mouse_clicked(ctx, mouse_x, mouse_y, button);
+                    }
                 }
             }
             Tab::People => {
@@ -413,6 +500,14 @@ mod tests {
 
     fn village(role: u8) -> VillageInfo {
         VillageInfo { village: 1, role, name: "Oakvale".into(), kingdom: "Westmark".into(), ledger: Some([1, 64, 2]), happiness: 72, population: 14, size_pct: 8, mourn_pct: 30, mourn_days: 5, guard_morale: 41, ..Default::default() }
+    }
+
+    #[test]
+    fn the_guards_tab_hides_the_king_buttons_from_members() {
+        assert!(guard_buttons_shown(&village(ch::ROLE_KING), true));
+        assert!(!guard_buttons_shown(&village(ch::ROLE_MEMBER), true));
+        assert!(!guard_buttons_shown(&village(ch::ROLE_STRANGER), true));
+        assert!(!guard_buttons_shown(&village(ch::ROLE_KING), false));
     }
 
     #[test]

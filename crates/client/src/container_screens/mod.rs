@@ -17,6 +17,7 @@ pub mod enchanting_table;
 pub mod furnace;
 pub mod hopper;
 pub mod horse;
+pub mod ledger_guards;
 pub mod stonecutter;
 pub mod trade;
 pub mod trade_vox;
