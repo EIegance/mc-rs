@@ -182,6 +182,8 @@ struct Notches {
 
 fn notches(s: &Setting) -> Option<Notches> {
     let Control::Slider { min, max, step, unit, low, high, file_div } = s.control else { return None };
+    // (Render Dist. goes past 32 only with Extended View Distance on; the registry row holds the largest, the file's value above 32 is limited anyway)
+    let max = if s.key == "render_distance" && !crate::ext_options::extended_view_distance() { max.min(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { max };
     Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div })
 }
 

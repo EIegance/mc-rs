@@ -127,10 +127,10 @@ fn main() {
             std::process::exit(1);
         })
     });
-    // (`--view` obeys the same limit as `view-distance`: 15, or 32 with `extended-view-distance=true`)
+    // (`--view` obeys the same limit as `view-distance`: 15, or 80 with `extended-view-distance=true`)
     let view = view_arg.map_or(s.view_distance, |v| mc_server::settings::clamp_view_distance(v, s.extended_view_distance));
     if let Some(v) = view_arg.filter(|v| *v != view) {
-        eprintln!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 32 } else { 15 });
+        eprintln!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 80 } else { 15 });
     }
     // the extension (D1): the flag, else `simulation-distance` of server.properties, else vanilla's 7
     let simulation = simulation_arg.or(s.simulation_distance).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);

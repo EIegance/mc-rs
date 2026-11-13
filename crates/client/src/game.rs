@@ -2538,7 +2538,7 @@ impl Game {
         let chunks = w.chunk_map();
         let confirmed = self.mesh.gate_confirmed();
         // (the window of the render distance, or the radius the server was seen to send, and a ring more)
-        let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(36);
+        let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(if crate::ext_options::extended_view_distance() { 84 } else { 36 });
         let flow = self.mesh.gate_flow(now);
         // (WG-D6: the column's height is the world's: -6..262 for vanilla bounds)
         let b = w.bounds();

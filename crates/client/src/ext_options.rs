@@ -31,7 +31,7 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
 pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
 /// The single-player server's view distance in chunks, and vanilla's.
-pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 32);
+pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 80);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 /// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
 pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
@@ -852,6 +852,12 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
     let start = resolve_store(&store, args, &env_lookup);
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { start, cur: start });
     start
+}
+
+/// Whether Extended View Distance is on now (the render distance slider goes up to 80, the single-player server sends that far): read by the
+/// render distance's range on every call, so no copy of the options.
+pub fn extended_view_distance() -> bool {
+    with_state(|s| s.cur.extended_view_distance)
 }
 
 /// The options now.

@@ -2628,18 +2628,18 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn render_distance_is_a_number_of_chunks_from_2_to_32() {
+    fn render_distance_is_a_number_of_chunks_from_2_to_80() {
         // absent: none (the presets decide); the key is known; nothing else changes
         let (o, w) = options("", &[]);
         assert_eq!((o.render_distance, w.len()), (None, 0));
-        for (text, want) in [("12", 12), ("2", 2), ("32", 32), (" 24 ", 24), ("16", 16)] {
+        for (text, want) in [("12", 12), ("2", 2), ("32", 32), (" 24 ", 24), ("16", 16), ("33", 33), ("80", 80)] {
             let (o, w) = options(&format!("render_distance={text}"), &[]);
             assert_eq!((o.render_distance, w.len()), (Some(want), 0), "{text}");
         }
         let (o, _) = options("render_distance=20", &[]);
         assert_eq!(GfxOptions { render_distance: None, ..o }, GfxOptions::default());
         // outside the range: limited, with one warning
-        for (text, want) in [("33", 32), ("1000000", 32), ("1", 2), ("0", 2), ("-4", 2), ("99999999999", 32)] {
+        for (text, want) in [("81", 80), ("1000000", 80), ("1", 2), ("0", 2), ("-4", 2), ("99999999999", 80)] {
             let (o, w) = options(&format!("render_distance={text}"), &[]);
             assert_eq!((o.render_distance, w.len()), (Some(want), 1), "{text}");
             assert!(w[0].contains("render_distance") && w[0].contains(&format!("using {want}")), "{w:?}");

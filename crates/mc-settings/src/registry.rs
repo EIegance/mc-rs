@@ -215,11 +215,11 @@ const FLIGHT_KEYS: &[(&str, &str)] = &[
 /// Every key, in the order of the file.
 pub static SETTINGS: &[Setting] = &[
     // ---- Video ----
-    ends(slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
+    ends(slider("render_distance", Video, "Render Dist.", 2, 80, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings.")
+        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings. Above 32 needs Extended View Distance.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -1022,7 +1022,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 32, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance.")
@@ -1201,7 +1201,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
-        .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
+        .hint("Lets Server View go up to 80 and the Render Dist. slider past 32 (full chunks, not LOD) where vanilla stops at 15; it costs a lot of memory, chunk generation and bandwidth.")
         .at(U::World, "Simulation"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])

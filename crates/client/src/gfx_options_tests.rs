@@ -344,19 +344,28 @@ fn the_slider_at_a_preset_distance_is_that_preset_and_in_between_the_nearest() {
 #[test]
 fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_opengl() {
     // Vulkan: 2 to 32, every value kept (also a preset's number)
-    assert_eq!(render_distance_edit(20, true), (20, "render_distance", Some("20".to_string())));
-    assert_eq!(render_distance_edit(16, true), (16, "render_distance", Some("16".to_string())));
-    assert_eq!(render_distance_edit(99, true), (32, "render_distance", Some("32".to_string())));
-    assert_eq!(render_distance_edit(0, true), (2, "render_distance", Some("2".to_string())));
+    assert_eq!(render_distance_edit(20, true, false), (20, "render_distance", Some("20".to_string())));
+    assert_eq!(render_distance_edit(16, true, false), (16, "render_distance", Some("16".to_string())));
+    assert_eq!(render_distance_edit(99, true, false), (32, "render_distance", Some("32".to_string())));
+    assert_eq!(render_distance_edit(0, true, false), (2, "render_distance", Some("2".to_string())));
+    // Extended View Distance on: the same slider goes to 80
+    assert_eq!(render_distance_edit(64, true, true), (64, "render_distance", Some("64".to_string())));
+    assert_eq!(render_distance_edit(99, true, true), (80, "render_distance", Some("80".to_string())));
+    assert_eq!(render_distance_edit(64, true, false).0, 32, "off: the 32 the game always had");
     // OpenGL: 2 to 16; a preset's distance removes the key (options.txt has the preset), the others keep it
-    assert_eq!(render_distance_edit(12, false), (12, "render_distance_gl", Some("12".to_string())));
-    assert_eq!(render_distance_edit(3, false), (3, "render_distance_gl", Some("3".to_string())));
+    assert_eq!(render_distance_edit(12, false, false), (12, "render_distance_gl", Some("12".to_string())));
+    assert_eq!(render_distance_edit(3, false, false), (3, "render_distance_gl", Some("3".to_string())));
     for c in [16, 8, 4, 2] {
-        assert_eq!(render_distance_edit(c, false), (c, "render_distance_gl", None), "{c}");
+        assert_eq!(render_distance_edit(c, false, false), (c, "render_distance_gl", None), "{c}");
     }
-    assert_eq!(render_distance_edit(30, false), (16, "render_distance_gl", None), "limited to Far");
-    assert_eq!(range_for(true), (2, 32));
-    assert_eq!(range_for(false), (2, 16));
+    assert_eq!(render_distance_edit(30, false, false), (16, "render_distance_gl", None), "limited to Far");
+    assert_eq!(render_distance_edit(60, false, true).0, 16, "OpenGL never goes past Far");
+    assert_eq!(range_for(true, false), (2, 32));
+    assert_eq!(range_for(true, true), (2, 80));
+    assert_eq!(range_for(false, false), (2, 16));
+    assert_eq!(range_for(false, true), (2, 16));
+    // a value above 32 in the file stands only with the option on
+    assert_eq!((limit_render_distance(64, false), limit_render_distance(64, true), limit_render_distance(80, true), limit_render_distance(12, false)), (32, 64, 80, 12));
 }
 
 #[test]
