@@ -137,6 +137,11 @@ pub trait TerrainSink {
     fn wants_view(&self) -> bool {
         false
     }
+    /// CLIENT-PERF-5: whether the sink reads [`SectionDraw::ghost`] entries in the pass of `layer` (`depth_only`). False: the game leaves the ghosts out of the list
+    /// (they draw nothing, and this sink's order does not depend on them), which saves building, sorting and handing over ~94 % of a far list. True is always safe.
+    fn wants_ghosts(&self, _layer: usize, _depth_only: bool) -> bool {
+        true
+    }
     /// The blocks atlas, whole (RGBA, row 0 at the top), at its first frames or a new stitch. Only for a sink that `wants_view`.
     fn atlas_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) {}
     /// A rectangle of the atlas changed (an animated sprite's next frame). Only for a sink that `wants_view`.
