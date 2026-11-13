@@ -15,12 +15,19 @@ use crate::entity::{Aabb, Entity, MobKind, PrimedTntEntity};
 use crate::math_helper::{floor_d, sqrt_d};
 use mc_jvm::JavaHashMap;
 
-/// `DamageSource.explosion(explosion).getAttacker()`: the player who lit the TNT, else the creeper (a living source).
-fn explosion_attacker(source: Option<(u64, f64, f64)>, igniter: Option<(u64, f64, f64)>) -> Option<Attacker> {
-    match igniter {
-        Some((id, x, z)) => Some(Attacker { id, x, y: 0.0, z, player: true, living: true, looting: 0 }),
-        None => source.map(|(id, x, z)| Attacker { id, x, y: 0.0, z, player: false, living: true, looting: 0 }),
-    }
+/// `Explosion.getSource()`: the living entity a blast is credited to (a primed TNT's igniter, a creeper), where that object is (or was last).
+#[derive(Clone, Copy, Debug)]
+struct BlastCredit {
+    id: u64,
+    x: f64,
+    z: f64,
+    /// A `PlayerEntity` (else any other living entity: a skeleton that shot a burning arrow, a creeper).
+    player: bool,
+}
+
+/// `DamageSource.explosion(explosion).getAttacker()`.
+fn explosion_attacker(credit: Option<BlastCredit>) -> Option<Attacker> {
+    credit.map(|c| Attacker { id: c.id, x: c.x, y: 0.0, z: c.z, player: c.player, living: true, looting: 0 })
 }
 
 /// A hurt player's entity id and its velocity change (`Explosion.damagedPlayers`).
@@ -115,14 +122,42 @@ impl World {
         }
     }
 
+    /// `Explosion.getSource()` of the blast's source entity, as an id: a primed TNT's igniter, else a living source itself.
+    fn explosion_source_id(&self, source: Option<u64>) -> Option<u64> {
+        let sid = source?;
+        match self.entity_map.get(&sid) {
+            Some(Entity::PrimedTnt(t)) => t.igniter,
+            Some(Entity::PathMob(_) | Entity::Bat(_)) => Some(sid),
+            _ => None,
+        }
+    }
+
+    /// [`World::explosion_source_id`] with where that object is: in the world, or (a player who died, changed dimension or left; a mob
+    /// that died) where its removal left it.
+    fn explosion_credit(&self, source: Option<u64>) -> Option<BlastCredit> {
+        let id = self.explosion_source_id(source)?;
+        Some(match self.entity_or_ghost(id) {
+            Some(Entity::Player(p)) => BlastCredit { id, x: p.base.x, z: p.base.z, player: true },
+            Some(Entity::PathMob(m)) => BlastCredit { id, x: m.base.x, z: m.base.z, player: false },
+            Some(Entity::Bat(b)) => BlastCredit { id, x: b.base.x, z: b.base.z, player: false },
+            // (the object's ghost was pushed out of its table: the last position is all that is left, a player the likeliest igniter)
+            _ => {
+                let (x, _, z) = self.removed_positions.get(&id).copied().unwrap_or((0.0, 0.0, 0.0));
+                BlastCredit { id, x, z, player: true }
+            }
+        })
+    }
+
     /// `TntBlock.onExploded`: a primed TNT at the block centre (float) with a fuse of `nextInt(20) + 10`.
-    fn tnt_on_exploded(&mut self, x: i32, y: i32, z: i32) {
+    fn tnt_on_exploded(&mut self, x: i32, y: i32, z: i32, igniter: Option<u64>) {
         // (`if (!world.isMultiplayer)`: a client world does not make the entity, nor draw from its Random)
         if self.is_multiplayer {
             return;
         }
         let mut t = PrimedTntEntity::new((x as f32 + 0.5f32) as f64, (y as f32 + 0.5f32) as f64, (z as f32 + 0.5f32) as f64);
         t.fuse = self.random.next_int_bounded(t.fuse / 4) + t.fuse / 8;
+        // `new PrimedTntEntity(world, .., explosion.getSource())`: the blast's credit goes on to the TNT it sets off
+        t.igniter = igniter;
         self.add_entity(Entity::PrimedTnt(t));
     }
 
@@ -229,7 +264,8 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn explode_full_body(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, destructive: bool, create_fire: bool, drop_all: bool) {
         let (mut blocks, hurt) = self.explosion_damage_entities(source, x, y, z, power);
-        self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z), drop_all);
+        let igniter = self.explosion_source_id(source);
+        self.explosion_damage_blocks(&blocks, power, destructive, (x, y, z), drop_all, igniter);
         if create_fire {
             for p in &blocks {
                 if self.get_block(p.x, p.y, p.z) == 0 {
@@ -329,6 +365,10 @@ impl World {
             floor_d(z + p as f64 + 1.0) as f64,
         );
         let mut hurt_players = Vec::new();
+        // (the rays above used what the blast's own source says about blocks - `TntMinecartEntity` / `WitherSkullEntity`'s
+        // `getBlastResistance` / `canExplodeBlock`; the blasts it sets off in the loop below (a crystal, another cart, a skull) have
+        // sources of their own, so the flags are put away until the loop is done)
+        let own_source_flags = (self.cart_blast.take(), std::mem::take(&mut self.explosion_charged_skull));
         // (`Vec3d var37 = getVec3dPool().create(x, y, z)`, the blast's centre)
         self.vec3_pool.create_n(1);
         for id in self.entities_in_box(source, &b) {
@@ -395,21 +435,9 @@ impl World {
             let density = self.block_density(x, y, z, &eb.shape) as f64;
             let impact = (1.0 - dist) * density;
             let damage = ((impact * impact + impact) / 2.0 * 8.0 * p as f64 + 1.0) as i32;
-            // DamageSource.explosion(this): the source is the creeper (a living, non-player entity), else none
-            let attacker = source.and_then(|sid| match self.entity_map.get(&sid) {
-                Some(Entity::PathMob(m)) => Some((sid, m.base.x, m.base.z)),
-                _ => None,
-            });
-            // Explosion.getSource() of a primed TNT: its igniter (a player lit it with flint and steel), with its position
-            let tnt_igniter = source.and_then(|sid| match self.entity_map.get(&sid) {
-                Some(Entity::PrimedTnt(t)) => t.igniter,
-                _ => None,
-            });
-            // (the igniter is the player object the TNT holds: one that left the world is still at the place it was removed from)
-            let igniter_pos = tnt_igniter.map(|ig| match self.entity_or_ghost(ig) {
-                Some(Entity::Player(p)) => (ig, p.base.x, p.base.z),
-                _ => panic!("an explosion credited to an igniter that was never a player in the world is not ported"),
-            });
+            // Explosion.getSource(): the igniter of a primed TNT (a player, or any other living entity: a skeleton's burning arrow
+            // lit it), else a living source itself (a creeper); none otherwise
+            let credit = self.explosion_credit(source);
             match self.entity_map.get(&id).expect("entity") {
                 Entity::Item(it) => {
                     // ItemEntity.takeDamage (explosions spare only nether stars)
@@ -427,9 +455,10 @@ impl World {
                 Entity::Player(pl) => {
                     // the player is in the map: hurt a copy of it and put it back
                     let mut p = pl.clone();
-                    let dmg = match igniter_pos {
-                        Some((ig, ax, az)) => super::mining::PlayerDamage::PlayerExplosion { id: ig, x: ax, z: az },
-                        None => super::mining::PlayerDamage::Explosion { source: attacker },
+                    let dmg = match credit {
+                        Some(c) if c.player => super::mining::PlayerDamage::PlayerExplosion { id: c.id, x: c.x, z: c.z },
+                        Some(c) => super::mining::PlayerDamage::Explosion { source: Some((c.id, c.x, c.z)) },
+                        None => super::mining::PlayerDamage::Explosion { source: None },
                     };
                     self.player_take_damage(&mut p, dmg, damage as f32);
                     self.entity_map.insert(id, Entity::Player(p));
@@ -448,7 +477,7 @@ impl World {
                 // DecorationEntity.takeDamage(explosion source): removed, its items dropped unless the blast is a creative
                 // player's (the TNT's igniter)
                 Entity::Hanging(_) => {
-                    let creative = igniter_pos.map(|(ig, _, _)| matches!(self.entity_or_ghost(ig), Some(Entity::Player(p)) if p.abilities.creative_mode));
+                    let creative = credit.filter(|c| c.player).map(|c| matches!(self.entity_or_ghost(c.id), Some(Entity::Player(p)) if p.abilities.creative_mode));
                     let Some(Entity::Hanging(mut h)) = self.entity_map.remove(&id) else { unreachable!() };
                     self.hanging_take_damage(&mut h, creative);
                     self.entity_map.insert(id, Entity::Hanging(h));
@@ -456,14 +485,14 @@ impl World {
                 // any other mob: its `takeDamage` chain with the explosion's attacker (`Explosion.getSource()`: a creeper, or
                 // the player who lit a TNT; none for a TNT lit by a dispenser or fire)
                 Entity::PathMob(_) => {
-                    let who = self.attacker_with_looting(explosion_attacker(attacker, igniter_pos));
+                    let who = self.attacker_with_looting(explosion_attacker(credit));
                     let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { unreachable!() };
                     m.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     self.pathmob_take_damage_src(&mut m, who, damage as f32, false);
                     self.entity_map.insert(id, Entity::PathMob(m));
                 }
                 Entity::Bat(_) => {
-                    let who = self.attacker_with_looting(explosion_attacker(attacker, igniter_pos));
+                    let who = self.attacker_with_looting(explosion_attacker(credit));
                     let Some(Entity::Bat(mut b)) = self.entity_map.remove(&id) else { unreachable!() };
                     b.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
                     Self::living_take_damage_from(self, &mut b.base, &mut b.living, damage as f32, false, false, Some(&mut b.roosting), who);
@@ -473,10 +502,13 @@ impl World {
                 // the creeper or the igniting player (a creative one breaks it at once)
                 Entity::Minecart(_) | Entity::Boat(_) => {
                     // (the igniter stays in the map - the tracker looks the players up when the broken vehicle's drops are added -: a copy
-                    // is hurt and put back)
-                    let mut igniter = igniter_pos.map(|(ig, _, _)| match self.entity_map.get(&ig) {
-                        Some(Entity::Player(p)) => (ig, p.clone()),
-                        _ => panic!("a vehicle blown up by an igniter that left the world is not ported"),
+                    // is hurt and put back; one that left the world is the object its ghost holds)
+                    let mut igniter = credit.filter(|c| c.player).and_then(|c| match self.entity_map.get(&c.id) {
+                        Some(Entity::Player(p)) => Some((c.id, p.clone(), true)),
+                        _ => match self.ghosts.get(&c.id) {
+                            Some(Entity::Player(p)) => Some((c.id, p.clone(), false)),
+                            _ => None,
+                        },
                     });
                     match self.entity_map.remove(&id).expect("entity") {
                         Entity::Minecart(mut m) => {
@@ -497,8 +529,12 @@ impl World {
                         }
                         _ => unreachable!(),
                     }
-                    if let Some((ig, p)) = igniter {
-                        self.entity_map.insert(ig, Entity::Player(p));
+                    if let Some((ig, p, in_world)) = igniter {
+                        if in_world {
+                            self.entity_map.insert(ig, Entity::Player(p));
+                        } else {
+                            self.ghosts.insert(ig, Entity::Player(p));
+                        }
                     }
                 }
                 // SmallFireballEntity / WitherSkullEntity.takeDamage: false (no markDamaged)
@@ -524,12 +560,13 @@ impl World {
                 b.velocity_z += nz * push;
             }
         }
+        (self.cart_blast, self.explosion_charged_skull) = own_source_flags;
         (blocks, hurt_players)
     }
 
     /// `Explosion.damageBlocks(false)`: the sound's two `nextFloat`; then each position in order: a block drops (TNT
     /// does not) with chance `1 / power`, is removed (flags 3), and `onExploded` (TNT primes).
-    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32, destructive: bool, at: (f64, f64, f64), drop_all: bool) {
+    fn explosion_damage_blocks(&mut self, blocks: &[BlockPos], power: f32, destructive: bool, at: (f64, f64, f64), drop_all: bool, igniter: Option<u64>) {
         // playSound(x, y, z, "random.explode", 4.0F, (1 + (nextFloat - nextFloat) * 0.2) * 0.7)
         let pitch = (1.0f32 + (self.random.next_float() - self.random.next_float()) * 0.2f32) * 0.7f32;
         self.entity_notify(EntityEvent::Sound { name: "random.explode", x: at.0, y: at.1, z: at.2, volume: 4.0f32, pitch, except: None });
@@ -545,7 +582,7 @@ impl World {
                 }
                 self.set_block_with_metadata(p.x, p.y, p.z, 0, 0, 3);
                 if id == 46 {
-                    self.tnt_on_exploded(p.x, p.y, p.z);
+                    self.tnt_on_exploded(p.x, p.y, p.z, igniter);
                 }
             }
         }
