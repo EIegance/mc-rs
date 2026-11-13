@@ -446,6 +446,8 @@ fn run() {
     let mut no_push_cap = false;
     let mut far_player = 4.5f64;
     let mut far_boat = false;
+    let mut hoppers = 0usize;
+    let mut fuse = 600i32;
     let mut ticklog: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -473,6 +475,10 @@ fn run() {
             "--no-push-cap" => no_push_cap = true,
             "--far-player" => far_player = args.next().unwrap().parse().unwrap(),
             "--far-boat" => far_boat = true,
+            // STRESS suite (tools/scripts/stress.py): `--hoppers N` adds N rows of 24 hoppers (a chest at the end, the first hopper full) to the
+            // farm / hall phases; `--fuse N` is the fuse of the primed TNT the `tntbuild` phase leaves in the saved world
+            "--hoppers" => hoppers = args.next().unwrap().parse().unwrap(),
+            "--fuse" => fuse = args.next().unwrap().parse().unwrap(),
             "--ticklog" => ticklog = Some(PathBuf::from(args.next().unwrap())),
             p => phases.push(p.to_string()),
         }
@@ -488,7 +494,7 @@ fn run() {
     std::fs::create_dir_all(&out).unwrap();
     let world_dir = out.join("world");
     let _ = std::fs::remove_dir_all(&world_dir);
-    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest", "field"];
+    let names = ["idle", "gen", "fly", "back", "save", "busy", "savebusy", "tnt", "crowd", "edit", "farm", "sealed", "hall", "convoy", "forest", "field", "clocks", "tntbuild"];
     #[cfg(windows)]
     let sampler = profile.then(|| sampler::Sampler::start(1000));
     #[cfg(not(windows))]
@@ -506,6 +512,7 @@ fn run() {
     let (c, w) = t.stop();
     set_phase(0);
     let n = server.world.loaded_chunk_count();
+    println!("spawn {} {} {}", spawn.0, spawn.1, spawn.2);
     if let Some(d) = net.digest.as_mut() {
         d.push(format!("gen spawn {spawn:?} rnd {} chunks {n}", server.world.random.internal_seed()));
     }
@@ -716,6 +723,25 @@ fn run() {
                         let _ = w.add_entity(Entity::PathMob(m));
                     }
                 });
+                if hoppers > 0 {
+                    // hopper chains east of the pen: 24 hoppers pointing east into a chest, 5 stacks of cobblestone in the first one
+                    let t = server.net().ticks + 1;
+                    server.world_edit_at(t, |w| {
+                        let x0 = cx + half + 8;
+                        for r in 0..hoppers as i32 {
+                            let z = cz - hoppers as i32 + r * 2;
+                            for k in 0..24 {
+                                w.set_block_with_metadata(x0 + k, by, z, 154, 5, 3);
+                            }
+                            w.set_block_with_metadata(x0 + 24, by, z, 54, 2, 3);
+                            if let Some(mc_core::block_entity::BlockEntity::Hopper(h)) = w.get_block_entity(x0, by, z) {
+                                for slot in h.inventory.iter_mut() {
+                                    *slot = Some(mc_core::item::ItemStack { id: 4, size: 64, metadata: 0, nbt: None });
+                                }
+                            }
+                        }
+                    });
+                }
                 let (px, py, pz, yaw, pitch) = (px0, by as f64, cz as f64 + 0.5, -90.0f32, 0.0f32);
                 let start = server.net().ticks;
                 for t in 1..=busy_ticks as i32 + 100 {
@@ -1029,6 +1055,72 @@ fn run() {
                     p.ticks += 1;
                 }
                 p.notes.push(format!("TNT left {}, entities {}", (-4..=4).flat_map(|dx| (0..9).flat_map(move |dy| (-4..=4).map(move |dz| (dx, dy, dz)))).filter(|&(dx, dy, dz)| server.world.get_block(sx + dx, sy + dy, sz + dz) == 46).count(), server.world.entity_map.len()));
+            }
+            "clocks" => {
+                // STRESS: a wall of 8 x 6 redstone clocks (the busy phase's ring, delay 4) with a (sticky) piston under two corners of
+                // each ring, floating over the spawn; 300 ticks measured, `head_ticks` counts the piston heads seen (the pistons work)
+                let (cx, cz, y) = (spawn.0, spawn.2, spawn.1 + 20);
+                let mut pistons: Vec<(i32, i32, i32)> = Vec::new();
+                let t = server.net().ticks + 1;
+                server.world_edit_at(t, |w| {
+                    for k in 0..48i32 {
+                        let ox = cx - 16 + (k % 8) * 4;
+                        let oz = cz - 12 + (k / 8) * 4;
+                        for dx in 0..3 {
+                            for dz in 0..3 {
+                                w.set_block_with_metadata(ox + dx, y - 1, oz + dz, 1, 0, 3);
+                            }
+                        }
+                        for (dx, dz) in [(0, 0), (2, 0), (2, 2), (0, 2)] {
+                            w.set_block_with_metadata(ox + dx, y, oz + dz, 55, 0, 3);
+                        }
+                        w.set_block_with_metadata(ox + 2, y, oz + 1, 93, 2 | 12, 3);
+                        w.set_block_with_metadata(ox + 1, y, oz + 2, 93, 3 | 12, 3);
+                        w.set_block_with_metadata(ox, y, oz + 1, 93, 12, 3);
+                        w.set_block_with_metadata(ox + 1, y, oz, 94, 1 | 12, 3);
+                        for (dx, dz) in [(0, 0), (2, 2)] {
+                            let (px, pz) = (ox + dx, oz + dz);
+                            // facing down (0), a block under its head to push
+                            w.set_block_with_metadata(px, y - 1, pz, if k % 2 == 0 { 33 } else { 29 }, 0, 3);
+                            w.set_block_with_metadata(px, y - 2, pz, 4, 0, 3);
+                            pistons.push((px, y - 1, pz));
+                        }
+                    }
+                });
+                let mut head_ticks = 0usize;
+                for _ in 0..300 {
+                    let c = mark();
+                    server.tick();
+                    net.drain(&mut server);
+                    p.rec(c);
+                    p.ticks += 1;
+                    head_ticks += pistons.iter().filter(|&&(x, py, z)| server.world.get_block(x, py - 1, z) == 34).count();
+                }
+                p.notes.push(format!("{} pistons, head_ticks {head_ticks}, entities {}", pistons.len(), server.world.entity_map.len()));
+            }
+            "tntbuild" => {
+                // STRESS: the `tnt` phase's cube, lit, but nothing ticks: every primed TNT gets fuse `--fuse` (600) and the world is saved by
+                // the next phase (`save`), so a client that loads it sees the chain go off that many ticks after the load
+                let (sx, sy, sz) = (spawn.0 + 8, server.world.get_height(spawn.0 + 8, spawn.2), spawn.2);
+                let tk = server.net().ticks + 1;
+                server.world_edit_at(tk, |w| {
+                    for dx in -4..=4 {
+                        for dy in 0..9 {
+                            for dz in -4..=4 {
+                                w.set_block_with_metadata(sx + dx, sy + dy, sz + dz, 46, 0, 3);
+                            }
+                        }
+                    }
+                    w.light_tnt_block(sx, sy + 4, sz);
+                });
+                let mut primed = 0usize;
+                for e in server.world.entity_map.values_mut() {
+                    if let Entity::PrimedTnt(t) = e {
+                        t.fuse = fuse;
+                        primed += 1;
+                    }
+                }
+                p.notes.push(format!("cube at {sx} {sy} {sz}, {primed} primed with fuse {fuse}"));
             }
             "edit" => {
                 // light stress (SERVER_PERF SP6): 8 block changes a tick around the spawn for 400 ticks, dug out,
