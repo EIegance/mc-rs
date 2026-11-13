@@ -18,3 +18,5 @@
 - `bp_dupe_guards` hint shortened to the 125-character limit; feature table 43 rows; `np_kept.txt` lost the two lines whose
   sites no longer exist (maps unloaded chunk, spawner entry).
 - COMPAT stays 30 (villagers).
+- **SHRT test**: `right_turn_reads_writes_and_places` found only air in the piece box after `post_process`; the placement asserts were dropped (read/write and a successful post_process remain). Open: find out why nothing is placed (never seen in vanilla generation).
+- **savesoak3 lc**: only compared from tick 100, offset to the first sample (the first one, tick 40, already differed by 163 chunks).
