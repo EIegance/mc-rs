@@ -3570,6 +3570,9 @@ mod bp_baby_tests;
 #[path = "world/parity_gone_tests.rs"]
 mod parity_gone_tests;
 #[cfg(test)]
+#[path = "world/parity_blast_credit_tests.rs"]
+mod parity_blast_credit_tests;
+#[cfg(test)]
 #[path = "world/bp2_tests.rs"]
 mod bp2_tests;
 #[cfg(test)]
