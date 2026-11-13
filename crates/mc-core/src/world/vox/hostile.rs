@@ -10,7 +10,7 @@
 use super::guards::{damage_of, health_of};
 use super::schedule::vox_mut;
 use super::*;
-use crate::entity::{Goal, GoalSelector, PathMob, TargetGoal, TargetKind, TargetSelector};
+use crate::entity::{Goal, GoalSelector, MobBase, PathMob, TargetGoal, TargetKind, TargetSelector};
 use crate::block_entity::BlockEntity;
 use crate::chunk::BlockPos;
 use crate::vox_ext::hostile as hr;
