@@ -250,11 +250,106 @@ impl World {
         }
     }
 
-    /// `Explosion.damageEntities`: 1352 rays from the faces of a 16^3 grid, each with strength
-    /// `power * (0.7 + nextFloat * 0.6)` (World.random) losing `(resistance / 5 + 0.3) * 0.3` per solid block and 0.225
-    /// per 0.3 step; the positions reached with strength left, as a `HashSet` (its iteration order is the blast
-    /// order). Then every entity within twice the power is hurt and pushed by `(1 - distance) * density`.
-    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> (Vec<BlockPos>, Vec<PlayerVelocity>) {
+    /// One cell of a blast ray: the cost of the block (`None` for air) as vanilla computes it, in f32 and in this order, and whether the
+    /// block may be blown up (a primed TNT minecart as the source: no resistance for a rail or the block under one, and those blocks are
+    /// not blown up: `TntMinecartEntity.getBlastResistance / canExplodeBlock`).
+    #[inline]
+    fn ray_cell(&mut self, bx: i32, by: i32, bz: i32, step: f32) -> (Option<f32>, bool) {
+        let id = self.get_block(bx, by, bz);
+        let rail_cover = self.cart_blast == Some(true) && (super::vehicles::is_rail(id) || super::vehicles::is_rail(self.get_block(bx, by + 1, bz)));
+        // (none for air; else the cost as vanilla computes it, in f32 and in this order)
+        let c = (id > 0).then(|| {
+            let mut res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
+            // WitherSkullEntity.getBlastResistance: a charged skull caps it at 0.8F but for bedrock and the end blocks
+            if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 {
+                res = res.min(0.8f32);
+            }
+            (res + 0.3f32) * step
+        });
+        (c, !rail_cover)
+    }
+
+    /// The blast's rays with a dense per-blast table of the cells they cross (SP3-BLAST): every ray starts in the middle, so the rays
+    /// cross the same cells again and again, and a cell is looked at (block, resistance, rail cover) once, not once per ray. The set gets
+    /// each position once, at the step that first reaches it with strength left: a repeated insert of a key already in the set changes
+    /// nothing (no resize, no reordering: the argument of the scan below), so the first insertions are the same sequence of keys as the
+    /// scan's, and `insert_absent` is what `insert` does for a key that is not there. `None` (before a single draw) when the power is
+    /// outside what the table is sized for: the scan then.
+    fn explosion_rays_fast(&mut self, x: f64, y: f64, z: f64, power: f32) -> Option<JavaHashMap<(), BlockPos>> {
+        const STEP: f32 = 0.3f32;
+        // strength < power * 1.3 (nextFloat < 1), and every step takes at least 0.225 of it: at most `n` steps of 0.3 blocks
+        if !(power > 0.0 && power <= 10.0) {
+            return None;
+        }
+        let n = (power * 1.3f32 / (STEP * 0.75f32)).ceil() as i32 + 2;
+        let r = (0.3 * n as f64).ceil() as i32 + 2;
+        let side = 2 * r + 1;
+        let (cx, cy, cz) = (floor_d(x), floor_d(y), floor_d(z));
+        // bit 32: seen, 33: has a cost, 34: may be blown up, 35: in the set; low 32 bits: the cost
+        const SEEN: u64 = 1 << 32;
+        const COST: u64 = 1 << 33;
+        const CAN: u64 = 1 << 34;
+        const IN_SET: u64 = 1 << 35;
+        let mut grid = vec![0u64; (side * side * side) as usize];
+        let mut set: JavaHashMap<(), BlockPos> = JavaHashMap::new();
+        let range = 16;
+        for i in 0..range {
+            for j in 0..range {
+                for k in 0..range {
+                    if !(i == 0 || i == range - 1 || j == 0 || j == range - 1 || k == 0 || k == range - 1) {
+                        continue;
+                    }
+                    let d = |v: i32| (v as f32 / (range as f32 - 1.0f32) * 2.0f32 - 1.0f32) as f64;
+                    let (dx, dy, dz) = (d(i), d(j), d(k));
+                    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let (dx, dy, dz) = (dx / len, dy / len, dz / len);
+                    let mut strength = power * (0.7f32 + self.random.next_float() * 0.6f32);
+                    let (mut px, mut py, mut pz) = (x, y, z);
+                    while strength > 0.0 {
+                        let (bx, by, bz) = (floor_d(px), floor_d(py), floor_d(pz));
+                        let (ox, oy, oz) = (bx - cx + r, by - cy + r, bz - cz + r);
+                        if (ox as u32) < side as u32 && (oy as u32) < side as u32 && (oz as u32) < side as u32 {
+                            let idx = ((ox * side + oy) * side + oz) as usize;
+                            let mut cell = grid[idx];
+                            if cell & SEEN == 0 {
+                                let (c, can) = self.ray_cell(bx, by, bz, STEP);
+                                cell = SEEN | if can { CAN } else { 0 };
+                                if let Some(c) = c {
+                                    cell |= COST | c.to_bits() as u64;
+                                }
+                            }
+                            if cell & COST != 0 {
+                                strength -= f32::from_bits(cell as u32);
+                            }
+                            if strength > 0.0 && cell & CAN != 0 && cell & IN_SET == 0 {
+                                cell |= IN_SET;
+                                set.insert_absent(BlockPos { x: bx, y: by, z: bz }, ());
+                            }
+                            grid[idx] = cell;
+                        } else {
+                            // (not reached for the sizes above: a cell outside the table is asked directly)
+                            debug_assert!(false, "a blast ray left its table");
+                            let (c, can) = self.ray_cell(bx, by, bz, STEP);
+                            if let Some(c) = c {
+                                strength -= c;
+                            }
+                            if strength > 0.0 && can {
+                                set.insert(BlockPos { x: bx, y: by, z: bz }, ());
+                            }
+                        }
+                        px += dx * STEP as f64;
+                        py += dy * STEP as f64;
+                        pz += dz * STEP as f64;
+                        strength -= STEP * 0.75f32;
+                    }
+                }
+            }
+        }
+        Some(set)
+    }
+
+    /// The blast's rays as vanilla walks them (see `explosion_rays_fast` for the quicker table version of the same walk).
+    fn explosion_rays_scan(&mut self, x: f64, y: f64, z: f64, power: f32) -> JavaHashMap<(), BlockPos> {
         let range = 16;
         let mut set: JavaHashMap<(), BlockPos> = JavaHashMap::new();
         for i in 0..range {
@@ -314,6 +409,18 @@ impl World {
                 }
             }
         }
+        set
+    }
+
+    /// `Explosion.damageEntities`: 1352 rays from the faces of a 16^3 grid, each with strength
+    /// `power * (0.7 + nextFloat * 0.6)` (World.random) losing `(resistance / 5 + 0.3) * 0.3` per solid block and 0.225
+    /// per 0.3 step; the positions reached with strength left, as a `HashSet` (its iteration order is the blast
+    /// order). Then every entity within twice the power is hurt and pushed by `(1 - distance) * density`.
+    fn explosion_damage_entities(&mut self, source: Option<u64>, x: f64, y: f64, z: f64, power: f32) -> (Vec<BlockPos>, Vec<PlayerVelocity>) {
+        let set = match self.explosion_rays_fast(x, y, z, power) {
+            Some(set) => set,
+            None => self.explosion_rays_scan(x, y, z, power),
+        };
         // (a bucket of 9 `ChunkPosition`s becomes a red-black tree bin in JDK 8; `JavaHashMap` keeps its `next` chain order - the root moved
         // to the front, a new node linked after its parent. The tie break by identity hash is reached only for equal hash codes, and no two
         // positions of a blast have one: `8976890 dx + 981131 dy + dz` is not 0 for distances this small; `JavaKey` for `BlockPos` has no
@@ -1505,5 +1612,73 @@ mod query_tests {
         assert!(total > 500, "the boxes found entities ({total})");
         // items, minecarts, boats and the two mob kinds were all in the world (a mob needs read_entity to succeed)
         assert!(classes & section_class::ITEM != 0 && classes & section_class::BOAT != 0 && classes & section_class::MINECART != 0 && classes & section_class::OTHER != 0 && classes & section_class::MOB != 0 && classes & section_class::PLAYER != 0, "{classes:#b}");
+    }
+}
+
+#[cfg(test)]
+mod blast_ray_tests {
+    use super::*;
+    use mc_jvm::JavaRandom;
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    /// A world of random solid / soft / air blocks (a few chunks, some cells left unloaded on one side).
+    fn world(rng: &mut Lcg, density: u64) -> World {
+        let mut w = World::new(true);
+        for cx in -2..2 {
+            for cz in -2..2 {
+                let mut c = crate::chunk::Chunk::empty(cx, cz);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..48 {
+                            if rng.next(100) < density {
+                                // stone, dirt, obsidian, water, glass, rails, a plant, a chest
+                                let id = [1, 3, 49, 9, 20, 66, 31, 54, 7][rng.next(9) as usize];
+                                c.set_block(x, y, z, id);
+                            }
+                        }
+                    }
+                }
+                w.insert_chunk(c);
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn the_cell_table_rays_give_the_scans_set_and_draws() {
+        let mut rng = Lcg(11);
+        for round in 0..24 {
+            let mut w = world(&mut rng, [0, 5, 30, 60][round % 4]);
+            w.cart_blast = [None, Some(true), Some(false)][round % 3];
+            w.explosion_charged_skull = round % 5 == 4;
+            for k in 0..6 {
+                let power = [0.5f32, 1.0, 3.0, 4.0, 5.0, 6.0, 7.0, 10.0, 0.1][(round + k) % 9];
+                let (x, y, z) = (rng.next(40) as f64 - 20.0 + 0.5, 4.0 + rng.next(30) as f64 + 0.25 * k as f64, rng.next(40) as f64 - 20.0 + 0.1);
+                let seed = rng.next(1 << 40) as i64;
+                w.random = std::rc::Rc::new(JavaRandom::new(seed));
+                let fast = w.explosion_rays_fast(x, y, z, power).expect("a power the table covers");
+                let after_fast = (w.random.next_int(), w.random.next_int());
+                w.random = std::rc::Rc::new(JavaRandom::new(seed));
+                let scan = w.explosion_rays_scan(x, y, z, power);
+                let after_scan = (w.random.next_int(), w.random.next_int());
+                assert_eq!(fast.key_list(), scan.key_list(), "round {round} power {power} at {x} {y} {z}");
+                assert_eq!(after_fast, after_scan, "World.random after the rays");
+            }
+        }
+    }
+
+    #[test]
+    fn a_power_outside_the_table_takes_the_scan() {
+        let mut w = world(&mut Lcg(3), 20);
+        for power in [0.0f32, -1.0, 10.5, 100.0, f32::NAN, f32::INFINITY] {
+            assert!(w.explosion_rays_fast(0.5, 20.5, 0.5, power).is_none(), "{power}");
+        }
     }
 }
