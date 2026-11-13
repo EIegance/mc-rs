@@ -194,6 +194,35 @@ struct VisTable {
     overflow: bool,
 }
 
+/// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`).
+pub struct CullView<'a> {
+    vis: &'a VisTable,
+    min: i32,
+    rows: i32,
+}
+
+impl CullView<'_> {
+    /// The columns of `columns` that [`MeshQueue::cull_classified_part`] would not leave at its first test: a column wholly out of the frustum with no visible
+    /// section to hide, or wholly in with none to show, is not listed. The part then needs only the listed columns (a column it skips is skipped by the
+    /// same test there).
+    pub fn filter(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, out: &mut Vec<(i32, i32)>) {
+        let (min, rows) = (self.min, self.rows);
+        let all = (1u64 << rows) - 1;
+        for &(x, z) in columns {
+            if let Some(e) = self.vis.get(x, z) {
+                let (live, dead) = (e.ne & !e.hidden & all, e.ne & e.hidden & all);
+                if live == 0 || dead == 0 {
+                    let c = class_of(x, z, min, min + rows);
+                    if (c == Class::Outside && live == 0) || (c == Class::Inside && dead == 0) {
+                        continue;
+                    }
+                }
+            }
+            out.push((x, z));
+        }
+    }
+}
+
 /// The most columns the change log of the visible mirror keeps.
 const LOG_MAX: usize = 1024;
 
@@ -1631,6 +1660,11 @@ impl MeshQueue {
             }
             vis.store(x, z, states, rows as usize);
         }
+    }
+
+    /// CLIENT-PERF-6 A: the read-only part of a cull, which two threads can share.
+    pub fn cull_view(&self) -> CullView<'_> {
+        CullView { vis: &self.vis, min: self.sy_min, rows: self.sy_count }
     }
 
     /// `cullStep++`: the end of a cull made of [`MeshQueue::cull_classified_part`]s.

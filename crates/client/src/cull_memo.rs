@@ -192,4 +192,52 @@ mod tests {
         }
         assert!(skipped > 100, "the walk stands still long enough to skip ({skipped})");
     }
+
+    /// The class of a column's sections for `sees`: whole columns are in or out (the walk's frustum does not look at y).
+    fn class(c: i32, r: i32, x: i32, z: i32) -> crate::frustum::Class {
+        if (x - c).abs() <= r && (z - c).abs() <= r {
+            crate::frustum::Class::Inside
+        } else {
+            crate::frustum::Class::Outside
+        }
+    }
+
+    /// The columns the read-only filter leaves for the cull's part (CLIENT-PERF-6 A, the two-thread cull) give the flags of the cull of every column.
+    #[test]
+    fn a_filtered_cull_leaves_the_flags_of_the_whole_cull() {
+        let cols: Vec<(i32, i32)> = (0..7).flat_map(|x| (0..7).map(move |z| (x, z))).collect();
+        let mut full = MeshQueue::new(8);
+        let mut part = MeshQueue::new(8);
+        let mut rng = Lcg(11);
+        let (mut c, mut r) = (3, 2);
+        for frame in 0..400 {
+            match rng.next(8) {
+                0 => c = rng.next(7) as i32,
+                1 => r = 1 + rng.next(5) as i32,
+                2 | 3 | 4 => {
+                    let k = (rng.next(7) as i32, rng.next(16) as i32, rng.next(7) as i32);
+                    let empty = rng.next(3) == 0;
+                    full.compiled(k, empty);
+                    part.compiled(k, empty);
+                }
+                5 => {
+                    let k = (rng.next(7) as i32, rng.next(16) as i32, rng.next(7) as i32);
+                    full.recycle_section(k, true);
+                    part.recycle_section(k, true);
+                }
+                _ => {}
+            }
+            full.cull_classified(cols.iter().copied(), |x, z, _, _| class(c, r, x, z), |k| sees(c, r, k));
+            // (two halves, as the frame's two threads filter them, then the part for what is left)
+            let view = part.cull_view();
+            let (a, b) = cols.split_at(cols.len() / 2);
+            let (mut wa, mut wb) = (Vec::new(), Vec::new());
+            view.filter(a, |x, z, _, _| class(c, r, x, z), &mut wa);
+            view.filter(b, |x, z, _, _| class(c, r, x, z), &mut wb);
+            part.cull_classified_part(wa.into_iter().chain(wb), |x, z, _, _| class(c, r, x, z), |k| sees(c, r, k));
+            part.end_cull();
+            assert_eq!(flags(&full, &cols), flags(&part, &cols), "frame {frame}: camera {c}, reach {r}");
+            assert_eq!(full.visible_epoch(), part.visible_epoch());
+        }
+    }
 }
