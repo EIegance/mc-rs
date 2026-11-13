@@ -1,0 +1,15 @@
+# CLIENT-PERF-5 picture proof (Vulkan, translucent sort on)
+world=ctm
+seed=1
+x=129.0
+y=6.8
+z=22.0
+yaw=180
+pitch=2
+time=6000
+weather=clear
+wait=60
+rustonly=1
+golden=ctm_glass_window
+env.MC_GFX_RENDERER=vulkan
+env.MC_GFX_TRANSLUCENT_SORT=on

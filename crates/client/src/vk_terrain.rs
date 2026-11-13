@@ -199,6 +199,10 @@ impl TerrainSink for VkTerrainSink {
         true
     }
 
+    fn wants_ghosts(&self, layer: usize, depth_only: bool) -> bool {
+        self.terrain.ghosts_needed(layer, depth_only)
+    }
+
     fn atlas_image(&mut self, width: u32, height: u32, rgba: &[u8]) {
         let rgba = rgba.to_vec();
         self.in_stream(move |t| t.set_atlas(width, height, rgba));
