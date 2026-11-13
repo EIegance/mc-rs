@@ -25,3 +25,6 @@ Recommendation is the audit's; "none" means the audit gave no recommendation.
 - **`voice-enabled` (server)**: hint says a new profile starts on, default is `false`, no `SERVER_DIFFERENCES` row. Rec: none; fix the stale hint or add the row.
 - **Client rows with server-side logic** (`survival_pick_block`, `portal_death_screen`, `command_suggestions`, `craft_shift_into_grid`, `craft_shift_into_inv_grid`, `inv_sort*`): Rec: confirm they need no server row.
 - **`emu_thread`, `vk_vertex_palette`**: Live. Rec: confirm with `live-apply-audit.md`.
+
+## Decision 2026-11-12 (user)
+`update_auto` stays file/launcher-only (no in-game row); recorded at the integration batch.
