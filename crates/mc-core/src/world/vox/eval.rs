@@ -45,6 +45,10 @@ impl World {
         if cfg.parts.cleric_magic && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
             self.vox_cleric_tick(&cfg, e, l, ax);
         }
+        if cfg.parts.village_life && self.time % 10 == 0 {
+            // E4: the held item of the work show
+            super::show::tick_held(l, ax);
+        }
         let time = self.time;
         if ax.age >= 0 && (time + e.id as i64) % cfg.jobs_claim_interval.max(1) as i64 == 0 {
             self.vox_claim_pass(&cfg, e, ax);

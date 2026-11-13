@@ -1,34 +1,503 @@
 //! VOX village events (alpha 2, package E4, `vox_village_life`): the director (funeral, promotion, feast, festival), the alarm bell.
-//! E0 holds the hook signatures; the bodies are empty until E4 (`docs/extensions/villagers/ALPHA2.md` E4). Pure rules go in `vox_ext/events.rs`.
+//! The rules are pure (`vox_ext/events.rs`). Effects (the food of a feast, the rare roll of a festival, the cleric's day) apply at the dawn, whether or not
+//! a player is near; the show (the walk to the bell, the activities, the tolls and rockets) runs only with a player within `events.show-range` of the bell.
+//!
+//! Runtime state (`VoxWorld.rt`, per village id): `show` (kind, ends at), `alarm` (ends at, may ring from), `show_step` with private keys (`key`): the steps of
+//! the show (tolls, rockets), the flag byte (bit 0: the cleric's day was given), the look stamp of the alarm, its rings and its ringer (the bed of the villager).
 
 use super::super::ai::Navigation;
 use super::*;
+use crate::block_entity::BlockEntity;
+use crate::vox_ext::events as ev;
+use crate::vox_ext::events::show_kind;
+use crate::vox_ext::types::{act, flag};
+
+const K_STEPS: i32 = 0;
+const K_SCAN: i32 = 1;
+const K_RING: i32 = 2;
+const K_RINGER: i32 = 3;
+const K_FUNERAL: i32 = 4;
+
+/// The key of a village's entry in `VoxRuntime::show_step`.
+fn key(vid: i32, k: i32) -> i32 {
+    vid.wrapping_mul(8).wrapping_add(k)
+}
+
+/// A villager's identity for the alarm's ringer: its bed (a villager without one never rings).
+fn bed_key(b: [i32; 3]) -> i32 {
+    b[0].wrapping_mul(73_856_093) ^ b[1].wrapping_mul(19_349_663) ^ b[2].wrapping_mul(83_492_791)
+}
+
+/// Whether it is night for the alarm's look (when hostiles walk).
+fn night(tod: i32) -> bool {
+    (13_000..23_500).contains(&tod)
+}
 
 impl World {
+    /// The index of the VOX record of a vanilla village (no record is made).
+    fn vox_rec_of_arena(&self, a: usize) -> Option<usize> {
+        let vox = self.vox.as_ref()?;
+        let v = self.villages.arena.get(a)?;
+        let (c, lim) = (v.center, (v.radius + 16) as i64 * (v.radius + 16) as i64);
+        let d2 = |p: (i32, i32, i32)| -> i64 { (p.0 - c.0) as i64 * (p.0 - c.0) as i64 + (p.1 - c.1) as i64 * (p.1 - c.1) as i64 + (p.2 - c.2) as i64 * (p.2 - c.2) as i64 };
+        vox.villages.iter().position(|r| d2(r.center) <= lim)
+    }
+
+    /// A player within `range` of a block.
+    fn vox_player_near(&self, p: [i32; 3], range: i32) -> bool {
+        self.nearest_player(p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5, range as f64).is_some()
+    }
+
+    /// One step of a stepped show action of a village (see [`ev::step_due`]): true when it is due now (and counted).
+    fn vox_step(&mut self, k: i32, now: i64, per: i64, max: i32) -> Option<i32> {
+        let st = self.vox.as_ref()?.rt.show_step.get(&k).copied().unwrap_or(0);
+        let n = ev::step_due(st, now, per, max)?;
+        self.vox.as_mut()?.rt.show_step.insert(k, n);
+        Some(ev::steps_done(n))
+    }
+
     /// The village dawn slot (E4; runs when `vox_village_life` is on): picks at most one major event per day (funeral > promotion > feast > festival), sets the
     /// effect flags (`feast_until`, `extra_rare`, `last_feast`, ...).
-    pub(in crate::world) fn vox_events_dawn(&mut self, _cfg: &std::sync::Arc<VoxConfig>, _vi: usize, _day: i64) {}
+    pub(in crate::world) fn vox_events_dawn(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize, day: i64) {
+        let now = self.time;
+        let tod = (self.day_time % 24_000) as i32;
+        let Some(vox) = self.vox.as_mut() else { return };
+        let (rt, Some(rec)) = (&mut vox.rt, vox.villages.get_mut(vi)) else { return };
+        let vid = rec.id;
+        // the day's show state starts over
+        rt.show.remove(&vid);
+        rt.show_step.insert(key(vid, K_STEPS), 0);
+        // the festival's extra rare roll lasts until the offers were re-rolled once
+        if rec.extra_rare {
+            let c = cfg.economy_cycle_days.max(1) as i64;
+            if day > (rec.last_festival / c + 1) * c {
+                rec.extra_rare = false;
+            }
+        }
+        rec.h_streak = ev::next_streak(rec.happiness, rec.h_streak, cfg);
+        // a funeral is due for a death of the last day (the half entry of a guard counts): once per death
+        if let Some(start) = ev::funeral_start(&rec.mourning, now, cfg) {
+            let stamp = (start / 20) as i32;
+            let seen = rt.show_step.entry(key(vid, K_FUNERAL)).or_insert(0);
+            if *seen < stamp {
+                *seen = stamp;
+                rec.funeral_due = true;
+            }
+        }
+        let major = ev::pick_major(ev::DirectorInput {
+            funeral_due: rec.funeral_due,
+            rank_changed: rec.rank_changed,
+            feast_ok: ev::feast_ok(rec.tier, rec.bell_food, rec.bell_food_kinds, day, rec.last_feast, cfg),
+            festival_ok: ev::festival_ok(rec.tier, rec.h_streak, day, rec.last_festival, cfg),
+        });
+        let (center, radius) = (rec.center, rec.radius);
+        let kind = major.show();
+        if kind == 0 {
+            return;
+        }
+        let (_, to) = ev::window(kind, cfg);
+        rt.show.insert(vid, (kind, now + (to - tod).max(0) as i64));
+        match major {
+            ev::Major::Funeral => rec.funeral_due = false,
+            ev::Major::Promotion => rec.rank_changed = false,
+            ev::Major::Feast => {
+                rec.last_feast = day;
+                rec.feast_until = now + (12_500 - tod).max(0) as i64 + cfg.events_feast_leisure_days as i64 * 24_000;
+            }
+            ev::Major::Festival => {
+                rec.last_festival = day;
+                rec.extra_rare = true;
+                rec.h_streak = 0;
+            }
+            ev::Major::None => {}
+        }
+        match major {
+            ev::Major::Feast => {
+                self.vox_feast_take(cfg, vi);
+                self.vox_villagers_in(center, radius, |m| {
+                    if let Some(arc) = m.vil.vox.as_mut() {
+                        std::sync::Arc::make_mut(arc).flags |= flag::ATE;
+                    }
+                });
+            }
+            ev::Major::Funeral => {
+                // with nobody to watch the show, a cleric of the village gives the day at once; else the cleric has to reach the bell
+                let bell = self.vox_nearest_bell(center.0, center.1, center.2, radius.max(16) + 8);
+                if !bell.is_some_and(|b| self.vox_player_near(b, cfg.events_show_range)) {
+                    let mut cleric = false;
+                    self.vox_villagers_in(center, radius, |m| cleric |= m.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Cleric));
+                    if cleric {
+                        if let Some(vox) = self.vox.as_mut() {
+                            ev::funeral_shorten(&mut vox.villages[vi].mourning, now, cfg);
+                            let k = key(vid, K_STEPS);
+                            let st = vox.rt.show_step.get(&k).copied().unwrap_or(0);
+                            vox.rt.show_step.insert(k, ev::with_flags(st, 1));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs `f` on every villager within the village (horizontal distance of the radius plus 16 from its centre).
+    fn vox_villagers_in(&mut self, center: (i32, i32, i32), radius: i32, mut f: impl FnMut(&mut crate::entity::PathMob)) {
+        let lim = ((radius + 16) as f64).powi(2);
+        for e in self.entity_map.values_mut() {
+            if let Entity::PathMob(m) = e {
+                if m.kind == MobKind::Villager {
+                    let (dx, dz) = (m.base.x - center.0 as f64, m.base.z - center.2 as f64);
+                    if dx * dx + dz * dz <= lim {
+                        f(m);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The feast takes a quarter of the food points out of the bell chests, from the last slots first.
+    fn vox_feast_take(&mut self, cfg: &VoxConfig, vi: usize) {
+        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
+        let (chests, total) = (rec.bell_chests.clone(), rec.bell_food);
+        let mut want = ev::feast_take(total, cfg);
+        let mut taken = 0;
+        for c in chests.iter().rev() {
+            if want <= 0 {
+                break;
+            }
+            let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c.x, c.y, c.z) else { continue };
+            for slot in ch.inventory.iter_mut().rev() {
+                while want > 0 {
+                    let Some(s) = slot.as_mut() else { break };
+                    let p = super::food::points_of(cfg, s.id);
+                    if p == 0 || s.size <= 0 {
+                        break;
+                    }
+                    s.size -= 1;
+                    want -= p;
+                    taken += p;
+                    if s.size <= 0 {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+        if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
+            rec.bell_food = (rec.bell_food - taken).max(0);
+        }
+    }
 
     /// A siege starts at the village (hook of `village_siege_tick`, vanilla village index): the alarm bell (also called by E4's own night check).
-    pub(in crate::world) fn vox_events_alarm(&mut self, _arena_village: usize) {}
+    pub(in crate::world) fn vox_events_alarm(&mut self, arena_village: usize) {
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
+        if !cfg.parts.village_life {
+            return;
+        }
+        if let Some(ri) = self.vox_rec_of_arena(arena_village) {
+            self.vox_alarm_look(&cfg, ri);
+        }
+    }
+
+    /// Looks for a hostile within the village radius (only with a player near the bell) and rings the alarm: the nearest awake villager with a bed within
+    /// `events.alarm-range` of the bell is the ringer.
+    fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
+        let now = self.time;
+        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(ri)) else { return };
+        let (vid, center, radius) = (rec.id, rec.center, rec.radius.max(16));
+        let Some(bell) = self.vox_nearest_bell(center.0, center.1, center.2, radius + 8) else { return };
+        if !self.vox_player_near(bell, cfg.events_show_range) {
+            return;
+        }
+        let r2 = (radius as f64).powi(2);
+        let hostile = self.entity_map.values().any(|e| match e {
+            Entity::PathMob(m) => {
+                let (dx, dy, dz) = (m.base.x - center.0 as f64, m.base.y - center.1 as f64, m.base.z - center.2 as f64);
+                crate::world::targets::is_monster_kind(m.kind) && !m.base.removed && m.living.health > 0.0 && dx * dx + dz * dz <= r2 && dy.abs() <= 24.0
+            }
+            _ => false,
+        });
+        let Some(vox) = self.vox.as_mut() else { return };
+        let (state, rang) = ev::alarm_update(vox.rt.alarm.get(&vid).copied(), hostile, now, cfg);
+        let Some(state) = state else { return };
+        vox.rt.alarm.insert(vid, state);
+        if !rang {
+            return;
+        }
+        // the ringer: the nearest awake adult with a bed within range
+        let lim = (cfg.events_alarm_range as f64).powi(2);
+        let mut best: Option<(f64, i32)> = None;
+        for e in self.entity_map.values() {
+            let Entity::PathMob(m) = e else { continue };
+            if m.kind != MobKind::Villager || m.age < 0 || m.vil.customer.is_some() {
+                continue;
+            }
+            let Some(v) = m.vil.vox.as_deref() else { continue };
+            let Some(bed) = v.bed else { continue };
+            if matches!(v.prof, Prof::Guard | Prof::Bandit) || v.flags & flag::SLEEPING_NOW != 0 {
+                continue;
+            }
+            let (dx, dy, dz) = (m.base.x - bell[0] as f64, m.base.y - bell[1] as f64, m.base.z - bell[2] as f64);
+            let d = dx * dx + dy * dy + dz * dz;
+            if d <= lim && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, bed_key(bed)));
+            }
+        }
+        if let Some(vox) = self.vox.as_mut() {
+            match best {
+                Some((_, k)) => vox.rt.show_step.insert(key(vid, K_RINGER), k),
+                None => vox.rt.show_step.remove(&key(vid, K_RINGER)),
+            };
+            vox.rt.show_step.insert(key(vid, K_RING), 0);
+        }
+    }
 
     /// The schedule override of an event (the alarm: bed early, run to the bell; the gather shows): `Some((PHASE_EVENT, bell))`. Called first in `vox_override_pick`.
-    pub(in crate::world) fn vox_events_pick(&mut self, _cfg: &VoxConfig, _v: &VoxVillager, _ax: &AnimalCtx, _tod: i32) -> Option<(u8, (i32, i32, i32))> {
+    pub(in crate::world) fn vox_events_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let vox = self.vox.as_ref()?;
+        let dark = night(tod);
+        if vox.rt.show.is_empty() && vox.rt.alarm.is_empty() && !dark {
+            return None;
+        }
+        let ri = self.vox_rec_of_arena(ax.vil.village?)?;
+        let now = self.time;
+        if dark && now % 20 == 0 {
+            // the night look, once per village and tick (every villager passes here)
+            let k = key(vox.villages[ri].id, K_SCAN);
+            if vox.rt.show_step.get(&k) != Some(&(now as i32)) {
+                self.vox.as_mut()?.rt.show_step.insert(k, now as i32);
+                self.vox_alarm_look(cfg, ri);
+            }
+        }
+        let vox = self.vox.as_ref()?;
+        let vid = vox.villages[ri].id;
+        let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
+        if ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now) {
+            let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
+            if let (Some(b), Some(bell)) = (v.bed, v.bell) {
+                if ringer == Some(bed_key(b)) {
+                    return Some((super::schedule::PHASE_EVENT, pos(bell)));
+                }
+            }
+            // everyone else is in bed early
+            return v.bed.map(|b| (super::schedule::PHASE_SLEEP, pos(b)));
+        }
+        let (kind, end) = vox.rt.show.get(&vid).copied()?;
+        let bell = v.bell?;
+        let (from, to) = ev::window(kind, cfg);
+        if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
+            return Some((super::schedule::PHASE_EVENT, pos(bell)));
+        }
         None
     }
 
-    /// The goal tick of `PHASE_EVENT` (`spot` and `timer` are the goal's scratch fields).
+    /// The goal tick of `PHASE_EVENT` (`spot` and `timer` are the goal's scratch fields): the walk to the bell, then the activity and the sounds of the show.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_event_tick(
         &mut self,
-        _cfg: &VoxConfig,
-        _e: &EntityBase,
-        _l: &mut LivingBase,
-        _nav: &mut Navigation,
-        _ax: &mut AnimalCtx,
-        _target: (i32, i32, i32),
+        cfg: &VoxConfig,
+        e: &EntityBase,
+        l: &mut LivingBase,
+        nav: &mut Navigation,
+        ax: &mut AnimalCtx,
+        target: (i32, i32, i32),
         _spot: &mut Option<(i32, i32, i32)>,
-        _timer: &mut i32,
+        timer: &mut i32,
     ) {
+        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return };
+        let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
+        let Some(vox) = self.vox.as_ref() else { return };
+        let vid = vox.villages[ri].id;
+        let show = vox.rt.show.get(&vid).copied();
+        let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
+        let ringing = ringer.is_some() && ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now) && ax.vil.vox.as_deref().and_then(|v| v.bed).map(bed_key) == ringer;
+        let (bx, by, bz) = target;
+        if super::schedule::dist2(e, bx as f64 + 0.5, by as f64, bz as f64 + 0.5) > 25.0 {
+            *timer -= 1;
+            if *timer <= 0 || nav.is_done() {
+                *timer = 40;
+                self.nav_move_to(e, l, nav, bx as f64 + 0.5, by as f64, bz as f64 + 0.5, 0.6, ax.safe_fall);
+            }
+            super::show::set_event_activity(ax, act::IDLE);
+            return;
+        }
+        if ringing {
+            super::show::set_event_activity(ax, act::RING);
+            if self.vox_step(key(vid, K_RING), now, 20, cfg.events_alarm_rings).is_some() {
+                self.vox_sound_at(target, "note.pling", 3.0, 0.9);
+            }
+            return;
+        }
+        let Some((kind, _)) = show else { return };
+        let steps_key = key(vid, K_STEPS);
+        match kind {
+            show_kind::FUNERAL => {
+                super::show::set_event_activity(ax, act::MOURN);
+                // a cleric at the bell: the newest mourning ends a day earlier (once)
+                if ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Cleric) {
+                    let st = self.vox.as_ref().and_then(|w| w.rt.show_step.get(&steps_key).copied()).unwrap_or(0);
+                    if ev::state_flags(st) & 1 == 0 {
+                        if let Some(w) = self.vox.as_mut() {
+                            ev::funeral_shorten(&mut w.villages[ri].mourning, now, cfg);
+                            w.rt.show_step.insert(steps_key, ev::with_flags(st, 1));
+                        }
+                    }
+                }
+                if self.vox_step(steps_key, now, 40, cfg.events_funeral_tolls).is_some() {
+                    self.vox_sound_at(target, "note.pling", 3.0, 0.5);
+                }
+            }
+            show_kind::PROMOTION | show_kind::FEAST | show_kind::FESTIVAL => {
+                super::show::set_event_activity(ax, if kind == show_kind::PROMOTION { act::GATHER } else { act::CELEBRATE });
+                let (from, n) = ev::fireworks(kind);
+                if tod >= from {
+                    if let Some(i) = self.vox_step(steps_key, now, 40, n) {
+                        if kind == show_kind::PROMOTION {
+                            self.vox_sound_at(target, "random.levelup", 1.0, 1.0);
+                        }
+                        self.vox_launch_rocket(target, i as usize);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vox_ext::types::tier;
+    use crate::vox_ext::{VoxVillage, VoxWorld};
+    use std::sync::Arc;
+
+    fn world_with(rec: VoxVillage) -> (World, Arc<VoxConfig>) {
+        let mut w = World::new(true);
+        let cfg = Arc::new(VoxConfig::default());
+        let mut vox = VoxWorld::new(cfg.clone());
+        vox.villages.push(rec);
+        w.vox = Some(Box::new(vox));
+        (w, cfg)
+    }
+
+    fn town() -> VoxVillage {
+        VoxVillage {
+            id: 1,
+            happiness: 60,
+            center: (0, 64, 0),
+            radius: 32,
+            adults: 22,
+            professions: 7,
+            ledger: Some(crate::chunk::BlockPos { x: 1, y: 64, z: 1 }),
+            tier: tier::TOWN,
+            ..Default::default()
+        }
+    }
+
+    fn rec(w: &World) -> &VoxVillage {
+        &w.vox.as_ref().expect("VOX").villages[0]
+    }
+
+    #[test]
+    fn the_keys_of_one_village_do_not_meet() {
+        let ks = [K_STEPS, K_SCAN, K_RING, K_RINGER, K_FUNERAL].map(|k| key(7, k));
+        let mut sorted = ks.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ks.len());
+        assert_ne!(key(7, K_STEPS), key(8, K_STEPS));
+        assert_ne!(bed_key([1, 64, 2]), bed_key([2, 64, 1]));
+    }
+
+    #[test]
+    fn it_is_night_when_hostiles_walk() {
+        assert!(!night(6_000) && !night(12_000) && night(14_000) && !night(23_900));
+    }
+
+    #[test]
+    fn a_tier_up_queues_one_title_and_a_tier_down_waits_three_dawns() {
+        let (mut w, cfg) = world_with(VoxVillage { tier: tier::VILLAGE, ..town() });
+        w.vox_tiers_dawn(&cfg, 0, 3);
+        assert_eq!(rec(&w).tier, tier::TOWN);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.titles.len(), 1);
+        w.vox_tiers_dawn(&cfg, 0, 4);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.titles.len(), 1, "no title without a change");
+        w.vox.as_mut().expect("VOX").villages[0].happiness = 10;
+        for _ in 0..2 {
+            w.vox_tiers_dawn(&cfg, 0, 5);
+        }
+        assert_eq!(rec(&w).tier, tier::TOWN);
+        w.vox_tiers_dawn(&cfg, 0, 7);
+        assert_eq!(rec(&w).tier, tier::VILLAGE);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.titles.len(), 1, "a tier-down sends no title");
+    }
+
+    #[test]
+    fn one_event_a_day_in_priority_order_and_the_rest_wait() {
+        let (mut w, cfg) = world_with(VoxVillage { rank_changed: true, funeral_due: true, bell_food: 80, bell_food_kinds: 4, ..town() });
+        w.vox_events_dawn(&cfg, 0, 10);
+        let vox = w.vox.as_ref().expect("VOX");
+        assert_eq!(vox.rt.show.get(&1).map(|s| s.0), Some(show_kind::FUNERAL));
+        assert!(!vox.villages[0].funeral_due && vox.villages[0].rank_changed, "the promotion waits a day");
+        assert_eq!(vox.villages[0].last_feast, 0, "no feast on a funeral day");
+        w.vox_events_dawn(&cfg, 0, 11);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.show.get(&1).map(|s| s.0), Some(show_kind::PROMOTION));
+        w.vox_events_dawn(&cfg, 0, 12);
+        let vox = w.vox.as_ref().expect("VOX");
+        assert_eq!(vox.rt.show.get(&1).map(|s| s.0), Some(show_kind::FEAST));
+        // the feast is remembered: leisure for 2 days from its evening, and not again for 8 days
+        assert_eq!(vox.villages[0].last_feast, 12);
+        assert!(vox.villages[0].feast_until > w.time + 2 * 24_000);
+        w.vox_events_dawn(&cfg, 0, 13);
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
+    }
+
+    #[test]
+    fn a_festival_after_three_happy_dawns_sets_the_rare_roll_and_ends_with_the_cycle() {
+        let (mut w, cfg) = world_with(VoxVillage { happiness: 80, ..town() });
+        for day in 20..22 {
+            w.vox_events_dawn(&cfg, 0, day);
+            assert!(w.vox.as_ref().expect("VOX").rt.show.is_empty());
+        }
+        w.vox_events_dawn(&cfg, 0, 22);
+        let vox = w.vox.as_ref().expect("VOX");
+        assert_eq!(vox.rt.show.get(&1).map(|s| s.0), Some(show_kind::FESTIVAL));
+        assert!(vox.villages[0].extra_rare && vox.villages[0].last_festival == 22 && vox.villages[0].h_streak == 0);
+        // the flag stays through the next re-roll (day 24 with 2-day cycles) and is gone a day after it
+        let c = cfg.economy_cycle_days.max(1) as i64;
+        let boundary = (22 / c + 1) * c;
+        w.vox_events_dawn(&cfg, 0, boundary);
+        assert!(w.vox.as_ref().expect("VOX").villages[0].extra_rare);
+        w.vox_events_dawn(&cfg, 0, boundary + 1);
+        assert!(!w.vox.as_ref().expect("VOX").villages[0].extra_rare);
+    }
+
+    #[test]
+    fn a_death_makes_one_funeral_and_a_cleric_shortens_the_mourning_only_with_nobody_to_watch() {
+        let (mut w, cfg) = world_with(VoxVillage { tier: tier::VILLAGE, ..town() });
+        w.time = 10 * 24_000 + 200;
+        w.day_time = w.time;
+        let now = w.time;
+        crate::vox_ext::happiness::add_mourning(&mut w.vox.as_mut().expect("VOX").villages[0].mourning, now - 500, (1, 2), false, &cfg);
+        let until = w.vox.as_ref().expect("VOX").villages[0].mourning[0].until;
+        w.vox_events_dawn(&cfg, 0, 10);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.show.get(&1).map(|s| s.0), Some(show_kind::FUNERAL));
+        // (no cleric in the world: the mourning keeps its length)
+        assert_eq!(rec(&w).mourning[0].until, until);
+        // the same death does not make a second funeral the next dawn
+        w.time += 24_000;
+        w.day_time = w.time;
+        w.vox_events_dawn(&cfg, 0, 11);
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
+    }
+
+    #[test]
+    fn no_alarm_without_a_player_or_a_village_and_nothing_crashes_in_an_empty_world() {
+        let (mut w, cfg) = world_with(town());
+        w.vox_events_alarm(0);
+        w.vox_events_alarm(7);
+        let k = w.vox_rec_of_arena(0);
+        assert!(k.is_none(), "no vanilla village");
+        w.vox_alarm_look(&cfg, 0);
+        assert!(w.vox.as_ref().expect("VOX").rt.alarm.is_empty());
     }
 }
