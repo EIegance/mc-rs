@@ -302,7 +302,7 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
 
     let (atlas, rgba, aw, ah) = synthetic_atlas();
     let colors = crate::render_world::Colormaps { grass: vec![0xFF5CA03C; 65536], foliage: vec![0xFF3C8C28; 65536] };
-    let tables = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES);
+    let tables = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES, true);
     let mut r = LodReplay::new(&device, size().0, size().1).unwrap();
     r.set_atlas(aw, ah, &rgba).unwrap();
     r.lod.set_tables(&lod::Tables { faces: tables.faces, tiles: tables.tiles, tints: tables.tints, images: tables.images, tile_edge: tables.tile_edge }).unwrap();

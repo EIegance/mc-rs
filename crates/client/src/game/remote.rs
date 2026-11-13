@@ -1520,6 +1520,7 @@ impl Game {
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
                     atlas: &self.atlas,
                     colors: &self.colors,
+                    fancy: self.fancy,
                 });
             }
             for msg in l.remote_tick(now) {

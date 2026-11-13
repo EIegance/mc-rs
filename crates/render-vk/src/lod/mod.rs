@@ -29,6 +29,7 @@
 
 pub mod cull;
 pub mod gpu;
+pub mod look;
 pub mod replay;
 pub mod tiles;
 
@@ -46,7 +47,7 @@ use crate::terrain::octree::{Class, Frustum};
 use crate::terrain::pass::{self, Fog};
 use cull::{CullPass, NodeSet, Part, Selection, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
 
-/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `fs_main`).
+/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `vs_indirect`, `fs_main`, `fs_a2c`).
 pub fn lod_spirv() -> Vec<u32> {
     include_bytes!(concat!(env!("OUT_DIR"), "/lod.spv")).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
@@ -310,21 +311,21 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
     let (floor, frac) = pass::split_camera(p.cam);
-    for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
+    let k = look_knobs();
+    for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, k[4]] {
         f(v);
     }
     for v in [floor[0], floor[1], floor[2], debug_view() as i32] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
-    for v in [frac[0], frac[1], frac[2], 0.0] {
+    for v in [frac[0], frac[1], frac[2], k[3]] {
         f(v);
     }
     for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     // the look lane (LK-2): x the terrain's mip levels, y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
-    let k = look_knobs();
     for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
         b.extend_from_slice(&v.to_le_bytes());
     }
@@ -339,11 +340,11 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
 }
 
 /// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
-fn look_knobs() -> [f32; 3] {
-    static K: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+fn look_knobs() -> [f32; 5] {
+    static K: std::sync::OnceLock<[f32; 5]> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
         let get = |n: &str, d: f32| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS)]
+        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS), get("MC_LOD_LEAF_K", tiles::LEAF_K), get("MC_LOD_LEAF_DARK", tiles::LEAF_DARK)]
     })
 }
 
@@ -916,9 +917,12 @@ impl Inner {
             return Ok(*p);
         }
         let d = self.device.raw().clone();
+        // LK-3: into a multisampled target the opaque layer's foliage leaves as alpha-to-coverage (the terrain's F2 rule: no alpha test per pixel, the leaves' coverage
+        // per sample); the other pixels of the layer write alpha 1, which covers every sample
+        let a2c = layer == 0 && samples != vk::SampleCountFlags::TYPE_1;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if indirect { c"vs_indirect" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if a2c { c"fs_a2c" } else { c"fs_main" }),
         ];
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
         let attributes = [vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32_UINT).offset(0)];
@@ -931,7 +935,7 @@ impl Inner {
             .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples).alpha_to_coverage_enable(a2c);
         // reverse-Z: GL's LEQUAL is GREATER_OR_EQUAL; the water does not write depth
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(layer == 0).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let att = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA);

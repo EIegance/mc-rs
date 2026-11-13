@@ -6,6 +6,11 @@
 // tile's level 0, point sampled, the real chunks' look; tier B: trilinear + anisotropic, one level sharper than the footprint says (BIAS); tier C (a block
 // under NOISE_P0 pixels): the filtered colour fades into the tile's mean plus a world-anchored noise that draws a random texel of the tile's own 4 x 4 mip
 // for every cell of 2^k blocks (the block's palette, not grey; the same block has the same noise in every frame and at every level).
+// LK-3 foliage (the layer count is scaled by frame.camf.w (LEAF_K), the shade of what the holes of a filtered face show is frame.cam.w) (leaves tiles, flag bit 2 of the tile table; the quad's leaf depth - 1 in word 0 bits 30..31 and, at levels >= 1, the fill quartile in the leaves'
+// meta bits 2..3): a leaf face stands for n = min(1 + depth * voxel * fill, 8) layers of leaves. Tier A (the real chunks' look): a hole of the texture shows the
+// mean colour of the leaves behind it with the chance the deeper layers cover it, else the sky; tier B and C: the filtered coverage alpha becomes 1 - (1 - a)^n
+// and is tested against a hashed threshold in world texels of the sampled mip level (the holes sit still when the camera moves; Wyman and McGuire's remap keeps
+// the threshold uniform while two levels of the hash are blended), or with multisampling goes out as alpha-to-coverage (entry point `fs_a2c`).
 // Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
 
 struct Frame {
@@ -55,6 +60,9 @@ struct Pc {
 const NOISE_P0: f32 = 3.0;
 const NOISE_P1: f32 = 1.5;
 const NOISE_CELL_PX: f32 = 2.0;
+// LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
+const LEAF_BEHIND_SHADE: f32 = 0.8;
+const LEAF_LAYERS_MAX: f32 = 8.0;
 
 var<immediate> pc: Pc;
 
@@ -69,6 +77,9 @@ struct VsOut {
     @location(5) @interpolate(flat) qd: vec3<f32>,
     // the camera-relative position of the fragment (the noise's world block)
     @location(6) rel: vec3<f32>,
+    // LK-3: the quad's leaf depth - 1, and its minimum corner in world blocks along the face's two axes (the hashed alpha's world texels)
+    @location(7) @interpolate(flat) leaf: u32,
+    @location(8) @interpolate(flat) anchor: vec2<i32>,
 }
 
 @vertex
@@ -148,6 +159,10 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     out.face = face;
     out.qd = vec3<f32>(w * scale, h * scale, scale);
     out.rel = rel;
+    out.leaf = q.x >> 30u;
+    let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
+    var wa = array<i32, 3>(w0.x, w0.y, w0.z);
+    out.anchor = vec2<i32>(wa[au], wa[av]);
     if (frame.misc.x != 0.0) {
         out.fog_coord = length(eye.xyz);
     } else {
@@ -215,8 +230,60 @@ fn noise_delta(blk: vec3<i32>, face: u32, k: u32, layer: i32, lg: u32, mean: vec
     return textureLoad(tile_tex, c, layer, i32(lv)).rgb - mean;
 }
 
+fn u01(h: u32) -> f32 {
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// LK-3: the hashed-alpha threshold of a world texel (`tp`: world blocks along the face's axes times the tile's edge) at a mip `lod`: two levels of the hash are
+// blended (a hole at one level does not pop into the next) and remapped (Wyman and McGuire 2017: the lerp of two uniforms is not uniform) so the threshold stays
+// uniform on (0, 1) and the holes' fraction is the coverage. Mirrored by `look.rs` `hashed_threshold`.
+fn hashed_threshold(plane: i32, face: u32, tp: vec2<f32>, lod: f32) -> f32 {
+    let l = clamp(lod, 0.0, 20.0);
+    let l0 = floor(l);
+    let t = l - l0;
+    let sh = u32(l0);
+    let i0 = vec2<i32>(floor(tp));
+    let a = u01(hash4(vec3<i32>(i0 >> vec2<u32>(sh), plane), face | 0x100u | (sh << 12u)));
+    let b = u01(hash4(vec3<i32>(i0 >> vec2<u32>(sh + 1u), plane), face | 0x100u | ((sh + 1u) << 12u)));
+    let x = mix(a, b, t);
+    let s = max(min(t, 1.0 - t), 1e-4);
+    var r = (x - 0.5 * s) / (1.0 - s);
+    if (x < s) {
+        r = x * x / (2.0 * s * (1.0 - s));
+    } else if (x > 1.0 - s) {
+        r = 1.0 - (1.0 - x) * (1.0 - x) / (2.0 * s * (1.0 - s));
+    }
+    return clamp(r, 1e-6, 1.0);
+}
+
+// the world block a fragment belongs to (exact far from the origin; the nudge puts a face on a block boundary into its owner)
+fn world_block(in: VsOut) -> vec3<i32> {
+    var n = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0));
+    return vec3<i32>(floor(in.rel + frame.camf.xyz - n[in.face] * 0.5)) + frame.cami.xyz;
+}
+
+fn plane_of(blk: vec3<i32>, face: u32) -> i32 {
+    if (face < 2u) {
+        return blk.y;
+    }
+    if (face < 4u) {
+        return blk.z;
+    }
+    return blk.x;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return frag(in, false);
+}
+
+// the same with multisampling: the foliage's coverage leaves as the fragment's alpha (the pipeline has alpha-to-coverage on)
+@fragment
+fn fs_a2c(in: VsOut) -> @location(0) vec4<f32> {
+    return frag(in, true);
+}
+
+fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     // (derivatives first: the discards below make the flow non-uniform)
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
@@ -298,8 +365,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let edge_texels = f32(tile.y & 65535u);
     let avg = unpack4x8unorm(tile.z);
     let cut_out = (tile.w & 1u) != 0u;
+    let foliage = cut_out && (tile.w & 4u) != 0u && edge_texels > 0.5;
     var col = avg;
     var alpha_ref = frame.misc.y;
+    var leaf_hashed = false;
+    var leaf_a = 1.0;
     if (edge_texels > 0.5) {
         let layer = i32(tile.x);
         var uvw = in.uvb;
@@ -316,13 +386,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let g_min = min(length(dx), length(dy));
         let rate = g * edge_texels;
         let mips = frame.look.x >= 0.5;
-        if (rate <= frame.look.z && !mips) {
+        let tier_a = rate <= frame.look.z && !mips;
+        let bias = select(frame.look.w, 1.0, mips);
+        if (tier_a) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
         } else {
-            let bias = select(frame.look.w, 1.0, mips);
             col = textureSampleGrad(tile_tex, s_tri, uvw, layer, gx * bias, gy * bias);
-            // the coverage of a cut-out tile is a fraction here: the half of it is the test
-            if (cut_out) {
+            // the coverage of a cut-out tile is a fraction here: the half of it is the test (the foliage has its own: LK-3, below)
+            if (cut_out && !foliage) {
                 alpha_ref = 0.5;
             }
         }
@@ -330,9 +401,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let wc = 1.0 - smoothstep(NOISE_P1, NOISE_P0, 1.0 / max(g_min, 1e-6));
         let dims = textureDimensions(tile_tex);
         let lg = firstLeadingBit(dims.x);
+        var blk = vec3<i32>(0);
+        if (wc > 0.0 || foliage) {
+            blk = world_block(in);
+        }
         if (wc > 0.0 && lg >= 2u) {
-            var n = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0));
-            let blk = vec3<i32>(floor(in.rel + frame.camf.xyz - n[in.face] * 0.5)) + frame.cami.xyz;
             let mean = textureLoad(tile_tex, vec2<i32>(0, 0), layer, i32(lg)).rgb;
             // cells of 2^k blocks, at least ~NOISE_CELL_PX pixels on the longer axis (no shimmer)
             let kf = max(log2(NOISE_CELL_PX * g), 0.0);
@@ -341,6 +414,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let k = u32(k0);
             let d = mix(noise_delta(blk, in.face, k, layer, lg, mean), noise_delta(blk, in.face, k + 1u, layer, lg, mean), t) / sqrt(t * t + (1.0 - t) * (1.0 - t));
             col = vec4<f32>(clamp(mix(col.rgb, mean + frame.look.y * d, wc), vec3<f32>(0.0), vec3<f32>(1.0)), col.a);
+        }
+        if (foliage) {
+            // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
+            let sc = in.qd.z;
+            var fill = 1.0;
+            if (sc > 1.5) {
+                fill = 1.0 - f32((in.word1 >> 2u) & 3u) * 0.25;
+            }
+            let layers = min(1.0 + frame.camf.w * f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX);
+            let tp = (vec2<f32>(in.anchor) + in.uvb) * edge_texels;
+            let plane = plane_of(blk, in.face);
+            if (tier_a) {
+                if (col.a <= alpha_ref) {
+                    // a hole of the point-sampled texture: the leaves behind it (mean colour, a little darker) with the chance the deeper layers cover the texel
+                    let top = textureLoad(tile_tex, vec2<i32>(0, 0), layer, i32(lg));
+                    let r = u01(hash4(vec3<i32>(vec2<i32>(floor(tp)), plane), in.face | 0x200u));
+                    if (layers <= 1.0 || r >= 1.0 - pow(1.0 - top.a, layers - 1.0)) {
+                        discard;
+                    }
+                    col = vec4<f32>(top.rgb * LEAF_BEHIND_SHADE, 1.0);
+                }
+            } else {
+                leaf_a = 1.0 - pow(1.0 - col.a, layers);
+                leaf_hashed = true;
+                if (!msaa && leaf_a <= hashed_threshold(plane, in.face, tp, log2(max(rate * bias, 1.0)))) {
+                    discard;
+                }
+                // (the part of the footprint the front leaves do not cover shows leaves deeper in, in shade: frame.cam.w, 1 = no shade)
+                col = vec4<f32>(col.rgb * mix(frame.cam.w, 1.0, col.a), 1.0);
+            }
         }
     }
     if (kind != 0u) {
@@ -351,10 +454,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = col.rgb * lm_color(light) * shade[in.face];
     var a = col.a;
     if (frame.misc.w < 0.5) {
-        if (a <= alpha_ref) {
-            discard;
+        if (leaf_hashed) {
+            // (alpha-to-coverage: the coverage is the alpha; else the hashed test above was the cut)
+            a = select(1.0, leaf_a, msaa);
+        } else {
+            if (a <= alpha_ref) {
+                discard;
+            }
+            a = 1.0;
         }
-        a = 1.0;
     } else {
         a = frame.misc.z * col.a;
     }

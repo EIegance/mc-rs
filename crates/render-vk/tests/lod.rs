@@ -952,3 +952,111 @@ fn an_animated_layer_changes_the_picture_after_set_tile_layer_and_a_bad_chain_is
     drop(r);
     e.finish();
 }
+
+// ----- LK-3: foliage
+
+const LEAVES: u16 = 18;
+
+fn leaf_table() -> ClassTable {
+    let mut t = table();
+    t.set(LEAVES, Class::Translucent, false);
+    t.set_leaves(LEAVES, true);
+    t
+}
+
+/// A slab of leaves one voxel thick at y = 7 over the whole section (its top face is at y = 8, depth 1: two layers).
+fn leaf_slab() -> Section {
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for z in 0..32 {
+        for x in 0..32 {
+            v[voxel::index(x, 7, z)] = voxel::pack(LEAVES << 4, 1, 0xF0);
+        }
+    }
+    Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, &leaf_table())
+}
+
+/// The rig with tile 3 = leaves (cut-out + foliage flags) whose level 0 is `level0` (16 x 16 RGBA) and whose other levels are a flat green of coverage 128.
+fn leaf_rig(e: &Env, level0: Vec<u8>) -> LodReplay {
+    let mut r = LodReplay::new(&e.device, W, H).unwrap();
+    let (rgba, w, h) = atlas();
+    r.set_atlas(w, h, &rgba).unwrap();
+    let mut t = tables();
+    for face in 0..6 {
+        t.faces[((LEAVES as usize) << 4) * 6 + face] = 3;
+    }
+    t.tiles.push([3, 16, 0xFF28_C828, 1 | 4]);
+    let mut chain = solid_chain([40, 200, 40, 128]);
+    chain[0] = level0;
+    t.images.push(chain);
+    r.lod.set_tables(&t).unwrap();
+    let s = leaf_slab();
+    let m = mesh_section(&s, &Neighbors::default(), &leaf_table(), &|_, _| false);
+    assert!(m.solid.iter().any(|q| q[0] >> 30 == 0 && (q[0] >> 25) & 7 == 1), "the top face has depth 1");
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &m.solid, &m.water));
+    r
+}
+
+/// The share of sky pixels in the window `(x0, y0, w, h)`.
+fn sky_fraction(f: &render_vk::Frame, x0: u32, y0: u32, w: u32, h: u32) -> f64 {
+    let sky = (y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (x, y))).filter(|&(x, y)| is_sky(px(f, x, y))).count();
+    sky as f64 / (w * h) as f64
+}
+
+#[test]
+fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
+    let Some(e) = env() else { return };
+    // every level has half coverage (a = 128 / 255): the sky shows through (1 - a)^n of the pixels, n = 1 + K layers for a single leaf block
+    let mut r = leaf_rig(&e, solid_chain([40, 200, 40, 128])[0].clone());
+    let lm = [0xFFFF_FFFFu32; 256];
+    // about four pixels a block (tier B): the camera 21 blocks over the slab's top
+    let p = params((16.0, 29.0, 16.0), [0.0, -1.0, 0.001], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("lk3_far.png", &f);
+    let a = 128.0f64 / 255.0;
+    let layers = 1.0 + lod::tiles::LEAF_K as f64;
+    let want = (1.0 - a).powf(layers);
+    let got = sky_fraction(&f, W / 2 - 24, H / 2 - 24, 48, 48);
+    assert!((got - want).abs() < 0.03, "sky fraction {got:.3}, wanted (1 - a)^n = {want:.3}");
+    drop(r);
+    e.finish();
+}
+
+#[test]
+fn a_near_leaf_face_fills_a_hole_with_the_leaves_behind_it_and_the_holes_sit_still() {
+    let Some(e) = env() else { return };
+    // level 0: a checker of 4 x 4 texel squares, opaque green and clear (the level above has half coverage)
+    let mut l0 = vec![0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let on = ((x / 4) + (y / 4)) % 2 == 0;
+            l0[(y * 16 + x) * 4..][..4].copy_from_slice(&if on { [40, 200, 40, 255] } else { [40, 200, 40, 0] });
+        }
+    }
+    let mut r = leaf_rig(&e, l0);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // about 57 pixels a block, a texel 3.6 px (tier A): the holes are half of the picture; the layer behind (n = 2, the tile's coverage 0.5) fills half of them
+    let p = params((16.3, 9.5, 16.3), [0.0, -1.0, 0.001], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("lk3_near.png", &f);
+    let got = sky_fraction(&f, W / 2 - 40, H / 2 - 40, 80, 80);
+    let filled = render_vk::lod::look::behind_chance(128.0 / 255.0, 1.0 + lod::tiles::LEAF_K) as f64;
+    let want = 0.5 * (1.0 - filled);
+    assert!((got - want).abs() < 0.06, "sky fraction {got:.3}, wanted {want:.3} (half the pixels are holes, {filled:.2} of them filled)");
+    // the filled holes show the mean colour a little darker than a solid texel
+    let behind = (H / 2 - 40..H / 2 + 40).flat_map(|y| (W / 2 - 40..W / 2 + 40).map(move |x| (x, y))).filter(|&(x, y)| {
+        let c = px(&f, x, y);
+        !is_sky(c) && (c[1] as i32 - (200.0 * 0.8) as i32).abs() <= 3
+    });
+    assert!(behind.count() as f64 > 0.5 * 6400.0 * filled * 0.4, "pixels of the leaves behind a hole");
+    // half a pixel to the side: only the pixels at a texel border change (the hashes belong to world texels)
+    let p2 = params((16.3 + 0.5 / 57.0, 9.5, 16.3), [0.0, -1.0, 0.001], &lm);
+    let (g, _) = r.render(SKY, &p2).unwrap();
+    let differ = (H / 2 - 40..H / 2 + 40).flat_map(|y| (W / 2 - 40..W / 2 + 40).map(move |x| (x, y))).filter(|&(x, y)| {
+        let (a, b) = (px(&f, x, y), px(&g, x, y));
+        (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum::<u32>() > 40
+    });
+    let n = differ.count();
+    assert!(n * 100 < 80 * 80 * 8, "{n} of 6400 pixels changed for a half pixel of camera movement");
+    drop(r);
+    e.finish();
+}
