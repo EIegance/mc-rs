@@ -37,7 +37,7 @@ pub fn breed_wanted(adults: i32, total: i32, target: i32, over: i32) -> bool {
 
 /// Slaughter is wanted: more adults than the target, and one fewer still leaves the minimum.
 pub fn slaughter_wanted(adults: i32, target: i32, min_kept: i32) -> bool {
-    adults > target && adults - 1 >= min_kept
+    adults > target && adults > min_kept
 }
 
 /// The meat of a slaughtered animal (1.6.4 has no mutton: a sheep gives the steak too).
@@ -48,6 +48,9 @@ fn meat_of(kind: MobKind) -> i32 {
         _ => 364,
     }
 }
+
+/// A breeding plan: the kind, the two adults, where the first one is.
+type PenPlan = (MobKind, [u64; 2], (f64, f64, f64));
 
 /// One kind of the pen: its adults (ids), its babies.
 struct PenKind {
@@ -196,7 +199,7 @@ impl World {
     }
 
     /// The breeding plan: the kind furthest below its target (with a pair), its two adults nearest to `from` (within the path limit), and where the first one is.
-    pub(in crate::world) fn vox_pen_plan(&mut self, cfg: &VoxConfig, prof: Prof, job: [i32; 3], from: (f64, f64, f64)) -> Option<(MobKind, [u64; 2], (f64, f64, f64))> {
+    pub(in crate::world) fn vox_pen_plan(&mut self, cfg: &VoxConfig, prof: Prof, job: [i32; 3], from: (f64, f64, f64)) -> Option<PenPlan> {
         let pens = self.vox_pen_kinds(cfg, kept_kinds(prof), job);
         let mut best: Option<(i32, MobKind, Vec<u64>)> = None;
         for p in pens {
