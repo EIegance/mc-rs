@@ -189,7 +189,7 @@ fn every_ladder_ends_in_always_and_its_fallbacks_are_its_words() {
 /// Rules whose registry row does not exist yet (MB-3 adds the row and SPIN-UMA's reading of it).
 const PENDING_ROWS: &[&str] = &["vk_spin"];
 /// Rules whose row exists but has no `auto` word yet (MB-3).
-const PENDING_AUTO: &[&str] = &["vk_solid_split"];
+const PENDING_AUTO: &[&str] = &[];
 
 #[test]
 fn every_rule_names_a_registry_row_with_auto_and_its_words() {

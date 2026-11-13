@@ -3269,6 +3269,7 @@ impl App {
                 }
                 // (P-1: the terrain's transfer block, beside the passes)
                 frame_log::count(LOG[6], g[6]);
+                frame_log::count("#gp_stamps", render_vk::emu::gpass::take_written());
             }
         }
         let limiter_at = std::time::Instant::now();

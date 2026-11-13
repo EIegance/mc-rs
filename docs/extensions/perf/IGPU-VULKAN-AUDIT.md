@@ -214,3 +214,9 @@ Rule: an item whose gain depends on vendor behaviour the RTX does not share (I-1
 - Arm, [Picking the most efficient load/store operations](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/picking-the-most-efficient-load-store-operations)
 - Mesa, [anv: emit timestamp & availability using the same part of CS](https://lists.freedesktop.org/archives/mesa-commit/2022-March/130759.html)
 - Traverse Research, [gpu-allocator `vulkan/mod.rs`](https://github.com/Traverse-Research/gpu-allocator/blob/main/src/vulkan/mod.rs)
+
+## 6. Status (2026-11-11, branch worktree-agent-a37d9e0c0780f2212; see docs/decisions/pending/igpu-vulkan-wins.md)
+- I-1 built: `vk_solid_split` = auto / on / off, default auto (on for `INTEGRATED_GPU`). RTX at 3840x2160 (GPU-bound stand-in): on = -1.07 ms of 2.73 ms frame GPU time at RD16 (steady rounds), -1.17 of 2.97 at RD24; at 1080p on = +0.03 / +0.09 ms (slower, as SOD-10 found). First run of a fresh game dir was 0.1 ms slower at 4K (unexplained, probably the remesh after the live option change). So early-Z helps exactly when pixel-bound: strong sign for default-on for pixel-bound GPUs; the user decides.
+- I-2 built (first whole-target glClear folded into the scope's CLEAR load ops; the two mid-frame depth clears untouched): 4K proxy, RD16: frame GPU 2.80 -> 2.73 ms (3 rounds), pixel-identical on 9 screens scenes (GUI, hand, animated blocks, MSAA, Render Scale, FXAA, solid split).
+- I-3 built (iGPU only: one frame in 16 writes the per-pass stamps; `MC_GPU_SAMPLE=n` forces it on any device): stamps per frame 15.9 -> 1.04 on the bench world (up to 512 in crowds); no GPU change on the RTX (expected).
+- I-5 built (texture uploads for `upload_cmd` recorded together, one barrier pair per frame).

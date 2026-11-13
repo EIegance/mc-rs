@@ -255,6 +255,8 @@ pub const BINDLESS_IMAGES: u32 = 256;
 pub struct Caps {
     pub device_name: String,
     pub device_type: String,
+    /// The device is an integrated GPU (`PhysicalDeviceType::INTEGRATED_GPU`; shares memory and power budget with the CPU).
+    pub integrated: bool,
     pub vendor_id: u32,
     pub device_id: u32,
     pub api_version: ApiVersion,
@@ -570,6 +572,7 @@ impl Caps {
         Ok(Caps {
             device_name: cstr_field(&props.device_name),
             device_type: format!("{:?}", props.device_type),
+            integrated: props.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU,
             vendor_id: props.vendor_id,
             device_id: props.device_id,
             api_version: api,

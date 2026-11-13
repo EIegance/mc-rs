@@ -27,7 +27,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert!(!o.lazy_animation);
     assert_eq!(o.vk_gpu_translucent, !VK_GPU_TRANSLUCENT_DEFAULT);
     assert_eq!(o.vk_opaque_front_to_back, !VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
-    assert_eq!(o.vk_solid_split, !VK_SOLID_SPLIT_DEFAULT);
+    assert_eq!(o.vk_solid_split, SolidSplit::On);
     assert_eq!(o.vk_gpu_occlusion, !VK_GPU_OCCLUSION_DEFAULT);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
@@ -263,7 +263,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.gpu_culling = !start.gpu_culling;
     live.vk_gpu_translucent = !start.vk_gpu_translucent;
     live.vk_opaque_front_to_back = !start.vk_opaque_front_to_back;
-    live.vk_solid_split = !start.vk_solid_split;
+    live.vk_solid_split = if start.vk_solid_split == SolidSplit::On { SolidSplit::Off } else { SolidSplit::On };
     live.vk_gpu_occlusion = !start.vk_gpu_occlusion;
     live.region_cull = !start.region_cull;
     live.cull_faces = !start.cull_faces;

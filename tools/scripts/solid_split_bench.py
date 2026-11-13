@@ -68,9 +68,11 @@ def means(log, skip):
     rows = rows[skip:]
     if not rows:
         return None
-    col = lambda k: statistics.fmean(r[1].get(k, 0.0) for r in rows)  # noqa: E731
+    # (the pass columns were `#g_l_terrain`; since the sampled-timestamp rework they are `#gp_terrain`)
+    tk = "#gp_terrain" if "#gp_terrain" in names else "#g_l_terrain"
+    col = lambda k:statistics.fmean(r[1].get(k, 0.0) for r in rows)  # noqa: E731
     med = lambda k: statistics.median(r[1].get(k, 0.0) for r in rows)  # noqa: E731
-    return {"frames": len(rows), "terrain": col("#g_l_terrain") / 1000.0, "terrain_med": med("#g_l_terrain") / 1000.0, "gpu": col("#gpu_us") / 1000.0}
+    return {"frames": len(rows), "terrain": col(tk) / 1000.0, "terrain_med": med(tk) / 1000.0, "gpu": col("#gpu_us") / 1000.0}
 
 
 def main():
