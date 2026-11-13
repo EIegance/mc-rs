@@ -1117,7 +1117,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
         .integrated("world-newer-warning")
-        .hint("Saves stamp the world with this build; opening a world a newer build saved asks first. Never makes a backup.")
+        .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")
         .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")

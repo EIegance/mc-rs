@@ -49,6 +49,7 @@ spectator_mode=off
 modern_commands=off
 world_gen=on
 content_packs=off
+world_newer_warning=off
 ca_enabled=off
 snow_golem_damage=5
 enderman_griefing=off

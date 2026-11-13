@@ -230,7 +230,7 @@ pub fn put_build_stamp(data: &mut NbtCompound, version: &str, commit: &str) {
 /// The `(version, commit)` stamp of a level.dat file's bytes (gzip), or None: no file content, no `Data`, no tag, a tag of another type.
 /// Never an error: a world whose level.dat cannot be read is the loader's problem, not the warning's.
 pub fn read_build_stamp(level_dat: &[u8]) -> Option<(String, String)> {
-    let root = nbt::read(level_dat).ok()?;
+    let root = nbt::read_compressed(level_dat).ok()?;
     let data = root.compound.get_compound("Data")?;
     let text = |k: &str| match data.get(k) {
         Some(Nbt::String(s)) => Some(s.to_string_lossy()),
