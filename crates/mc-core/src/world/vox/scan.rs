@@ -419,7 +419,7 @@ impl World {
             Prof::Mason => (s.furnace >= 1, l.furnace >= cfg.role_mason_furnaces_adv && l.water >= 1, s.furnace, 1),
             // the Consul's room check is the Ledger's (`vox_ledger_valid`); the guard's role is WP-C2's
             Prof::Consul => (true, true, 0, 0),
-            Prof::Guard | Prof::Unemployed | Prof::Nitwit => (false, false, 0, 0),
+            Prof::Guard | Prof::Unemployed | Prof::Nitwit | Prof::Bandit => (false, false, 0, 0),
         };
         r.basic = basic;
         r.adv = basic && adv;

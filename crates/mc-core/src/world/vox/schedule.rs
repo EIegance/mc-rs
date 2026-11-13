@@ -276,7 +276,7 @@ impl World {
         }
         v.prof = p;
         if p == Prof::Guard && v.guard.is_none() {
-            v.guard = cfg.map(|c| super::guards::new_guard(&c));
+            v.guard = cfg.map(|c| super::guards::new_guard(&c, day));
         }
         v.cycle = -1;
         let _ = day;

@@ -457,7 +457,7 @@ fn a_guards_gear_follows_the_smiths_and_the_barracks_and_its_health_its_level() 
     let mut v = VoxVillager::fresh(-1);
     v.prof = Prof::Guard;
     v.level = 3;
-    v.guard = Some(guards::new_guard(&cfg));
+    v.guard = Some(guards::new_guard(&cfg, 0));
     // no barracks: leather and wood whatever the smiths forge
     assert_eq!(w.vox_guard_stats(&cfg, &mut living, &v, Some(0), false), (0, 0));
     assert_eq!(living.equipment[0].as_ref().map(|s| s.id), Some(268));
