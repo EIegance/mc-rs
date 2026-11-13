@@ -222,7 +222,8 @@ fn creature_entries_in(cfg: &GenConfig, biome: i32) -> Vec<(&'static str, i32, i
             .spawns
             .creatures
             .iter()
-            .filter_map(|e| mc_worldgen_config::SPAWNABLE.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max)))
+            // (validation rejects the others; a config that skipped it must not make the first populate panic)
+            .filter_map(|e| mc_worldgen_config::POPULATION_ANIMALS.iter().find(|n| **n == e.name).map(|n| (*n, e.weight, e.min, e.max)))
             .collect(),
         None => creature_entries(1),
     }
@@ -1295,3 +1296,37 @@ fn end_pillar(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) -> bo
     true
 }
 
+#[cfg(test)]
+mod custom_animal_tests {
+    use super::*;
+
+    fn config_with(creatures: &[&str]) -> GenConfig {
+        let mut cfg = GenConfig::default();
+        let mut b = mc_worldgen_config::BandBiome::frozen_peaks();
+        b.name = "crystal_forest".into();
+        b.id = 44;
+        b.decorator.biome = 44;
+        b.spawns.creatures = creatures.iter().map(|n| mc_worldgen_config::SpawnEntry::new(n, 10, 1, 2)).collect();
+        cfg.band_biomes.push(b);
+        cfg
+    }
+
+    /// A surface biome's creature list holding monsters, bats or squid (a config that skipped the validation) reaches only the animals
+    /// chunk population can place, and placing a name it cannot place does nothing: a chunk of the biome must populate.
+    #[test]
+    fn a_creature_list_with_other_mobs_does_not_take_the_chunk_down() {
+        let cfg = config_with(&["Bat", "Zombie", "Pig", "Squid", "Sheep"]);
+        let names: Vec<_> = creature_entries_in(&cfg, 44).iter().map(|e| e.0).collect();
+        assert_eq!(names, ["Pig", "Sheep"]);
+        assert!(creature_entries_in(&config_with(&["Bat", "Zombie", "Squid"]), 44).is_empty());
+        let mut w = World::new(true);
+        w.populate_entities = true;
+        w.insert_chunk(crate::chunk::Chunk::empty(0, 0));
+        for name in ["Bat", "Zombie", "Squid", "Skeleton", "Nonsense"] {
+            w.population_spawn(name, 1.5, 64.0, 1.5, 0.0, -1);
+        }
+        assert!(w.entity_order.is_empty(), "nothing was made");
+        w.population_spawn("Pig", 1.5, 64.0, 1.5, 0.0, -1);
+        assert_eq!(w.entity_order.len(), 1, "a pig is");
+    }
+}

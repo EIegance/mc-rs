@@ -468,7 +468,12 @@ impl Net {
                 return Ok(());
             }
         };
-        self.in_dim(world, 0, |_, w| w.spawn_point = pos);
+        // (one `WorldInfo` in vanilla: the Nether's and the End's views of it, which are copies here, follow the overworld's)
+        for dim in [0, -1, 1] {
+            if self.has_dimension(world, dim) {
+                self.in_dim(world, dim, |_, w| w.spawn_point = pos);
+            }
+        }
         self.save_requested = true;
         let tick = self.ticks;
         for i in 0..self.players.len() {

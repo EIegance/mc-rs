@@ -2701,7 +2701,9 @@ impl World {
             "MushroomCow" => MobKind::MushroomCow,
             "Wolf" => MobKind::Wolf,
             "EntityHorse" => MobKind::Horse,
-            other => panic!("the population of {other} entities is not ported"),
+            // vanilla constructs whatever class a list holds; our lists only carry animals (config validation, `creature_entries_in`),
+            // so any other name is a stale config: skip it rather than take the server down
+            _ => return,
         };
         let mut m = self.new_animal(kind, x, y, z);
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);

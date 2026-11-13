@@ -120,6 +120,7 @@ impl World {
         w.deep_rules = overworld.deep_rules;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
+        w.calendar_clock = overworld.calendar_clock;
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());
@@ -156,6 +157,7 @@ impl World {
         w.deep_rules = overworld.deep_rules;
         w.game_rules = overworld.game_rules.clone();
         w.calendar = overworld.calendar;
+        w.calendar_clock = overworld.calendar_clock;
         w.spawn_point = overworld.spawn_point;
         w.sync_time_from(overworld);
         w.put_statics(overworld.take_statics());

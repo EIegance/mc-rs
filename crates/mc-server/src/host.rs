@@ -410,7 +410,8 @@ impl Host {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
         // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
         // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
-        let t = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok())).unwrap_or(t);
+        let pinned = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok()));
+        let t = pinned.unwrap_or(t);
         eprintln!("(clock seed {t})");
         let mut player_data = None;
         let mut worldgen = None;
@@ -586,8 +587,12 @@ impl Host {
         world.ambient_sound_cooldown = r.next_int_bounded(12000);
         // the container blocks' own Randoms (unseeded in the original)
         world.container_seed = r.next_long();
-        // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
-        world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
+        // World.getCalendar() (bats near Halloween, the pumpkins of Oct 31): today's date in the local time zone, set again from the
+        // clock on every 600th tick (`World.tick_server`). A run with a pinned clock seed replays its date and keeps it.
+        world.calendar = crate::local_clock::local_month_day(t.div_euclid(1_000_000));
+        if pinned.is_none() {
+            world.calendar_clock = Some(crate::local_clock::today);
+        }
         world.init_weather_and_darkness();
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
@@ -1181,20 +1186,6 @@ fn load_villages(world: &mut World, dir: &std::path::Path) {
     }
 }
 
-/// (month, day) of the day `days` after 1970-01-01 (the proleptic Gregorian calendar).
-fn civil_date(days: i64) -> (i32, i32) {
-    // Howard Hinnant's days_from_civil, inverted
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (m as i32, d as i32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1537,9 +1528,6 @@ mod tests {
         assert!(matches!(generator_type(""), WorldGeneratorType::Default));
         assert!(matches!(generator_type("largeBiomes"), WorldGeneratorType::LargeBiomes));
         assert!(matches!(generator_type("default_1_1"), WorldGeneratorType::Default11));
-        assert_eq!(civil_date(0), (1, 1));
-        assert_eq!(civil_date(59), (3, 1));
-        assert_eq!(civil_date(11_016), (2, 29)); // 2000-02-29
-        assert_eq!(civil_date(20_392), (10, 31)); // 2025-10-31
+        assert_eq!(crate::local_clock::civil_month_day(20_392), (10, 31)); // 2025-10-31
     }
 }

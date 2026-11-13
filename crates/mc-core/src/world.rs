@@ -869,6 +869,9 @@ pub struct World {
     pub all_players_sleeping: bool,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
     pub calendar: (i32, i32),
+    /// The clock `World.getCalendar()` rereads (`calendar.setTimeInMillis(System.currentTimeMillis())`) when it is asked on a tick with
+    /// `getTime() % 600 == 0`: today's (month, day), set by the host (a test or an oracle run leaves it unset and keeps `calendar`).
+    pub calendar_clock: Option<fn() -> (i32, i32)>,
     /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
     /// original's, by position, from a test).
     pub(crate) spawn_chunks: mc_jvm::JavaHashMap<bool, tick::ChunkPos>,
@@ -1312,6 +1315,7 @@ impl World {
             equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,
             calendar: (1, 1),
+            calendar_clock: None,
             spawn_chunks: mc_jvm::JavaHashMap::new(),
             spawn_identities: Default::default(),
             spawn_identity_override: None,
