@@ -350,7 +350,7 @@ impl Screen for VoxLedgerScreen {
                 // the pinned sector of the selected guard's patrol, under the list
                 if v.is_king() {
                     if let Some(p) = selected.and_then(|i| info.patrols.iter().find(|p| p.id == info.guards[i].patrol)) {
-                        let n = lg::sector_count(info);
+                        let n = lg::sector_count(&info);
                         gui::draw_string(ctx, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), cx - 110, height - 98, 0xA0A0A0);
                     }
                     gui::draw_string(ctx, "Patrol name", cx - 110, height - 68, 0xA0A0A0);
