@@ -2225,13 +2225,13 @@ impl Game {
                             view.filter(part, |x, z, y0, y1| rc.class(x, z, y0, y1), &mut out);
                             out
                         };
-                        let (wa, wb) = crate::fork_join::join(|| filter(a), || filter(b));
+                        let (wa, wb) = crate::frame_log::span("cull_filter", || crate::fork_join::join(|| filter(a), || filter(b)));
                         COLS_ALL.with(|c| *c.borrow_mut() = all);
-                        self.mesh.cull_classified_part(wa.into_iter().chain(wb), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                        crate::frame_log::span("cull_apply", || self.mesh.cull_classified_part(wa.into_iter().chain(wb), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible));
                     } else {
                     // (PERF-GEN-2: the loaded columns first, from the map itself; the cull gives each flags, so that more columns with flags than
                     // loaded ones are the ones whose chunk is gone, which are looked for (a hash lookup per column) only then)
-                    self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                    crate::frame_log::span("cull_apply", || self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible));
                     }
                     if self.mesh.flagged_columns() > chunks.len() {
                         self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
