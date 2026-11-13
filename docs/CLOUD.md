@@ -194,6 +194,7 @@ The PC runs no cargo (user 2026-11-06). `tools/scripts/cross_build.py` (also run
 - Icons: `build-support/icon.rs` embeds the exe icon with winresource on any host (windres from llvm-mingw); the script copies the user's `.gib/icons` PNGs (own art, no Mojang file) to `~/mcrs-icons`. Mojang files (client.jar, sounds) never go to the VM.
 - The programs import only Windows system DLLs (msvcrt, kernel32, bcryptprimitives ...): no MinGW runtime DLL, no vcruntime to ship (the script fails if one is imported). DWARF debug info is stripped on the VM (`--keep-debug` keeps it).
 - Time (16 vCPU, warm dep cache): 3-5 min for the `dist` build; first cold build longer.
+- PGO (2026-11-13, `docs/decisions/pending/build-perf.md`): `cross_build.py` builds the `dist` programs with `-Cprofile-use=vendor-private/pgo/mc.profdata` when that file exists (not in git); `--pgo-gen` makes the instrumented client + server, `tools/scripts/pgo_collect.py run` / `merge` collects the profile on the PC and merges it on the VM (rustc's llvm-tools). About -8 % server worldgen tick, -16 % client farm cpu_total, 10 % smaller client.
 - Differences from MSVC: a crash backtrace has symbol names but no PDB lines. The plain `x86_64-pc-windows-gnu` target (mingw-w64 gcc, msvcrt) was used for 0.6.34 and was about 35 % slower in the entity / block-entity renderers (libm, memcpy): the script refuses a program that imports msvcrt.dll. Details: `docs/decisions/pending/cross-build.md`.
 
 ## Azure build VM (2026-10-28): the default heavy VM
