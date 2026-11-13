@@ -25,6 +25,12 @@ path (cargo on this machine, MSVC, target/<profile>): for machines that are not 
 
 Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"] [--fast] [--vm gcp]
                                                     [--local-build]
+                                                    [--no-smoke] [--smoke-validation]
+
+The programs that go into the zip are smoke-tested first (package_smoke.py, about 1-2 minutes on this PC's GPU, a window that never takes
+focus): a new world on Vulkan for ~120 frames with the inventory opened and closed and a save, then mc_serve on 127.0.0.1 with a client
+that joins and leaves. A crash, a panic, a crash report or the 2 minute budget fails the package (exit 4) before the zip is written and
+before VERSION / docs/BUILDS.md change. --no-smoke skips it; --smoke-validation also turns the Vulkan validation layer on (needs the SDK).
 """
 import argparse
 import shutil
@@ -40,6 +46,7 @@ import backport_assets  # noqa: E402
 import update_sign  # noqa: E402
 import make_installer  # noqa: E402
 import cross_build  # noqa: E402
+import package_smoke  # noqa: E402
 import make_studio_icon  # noqa: E402
 # the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); --fast builds release (a much shorter
 # build, programs a little slower); tests, preland and screens keep release
@@ -145,6 +152,8 @@ def main(argv):
     ap.add_argument("--fast", action="store_true", help="release profile instead of dist (no thin LTO): a much shorter build")
     ap.add_argument("--local-build", action="store_true",
                     help="cargo on THIS machine (MSVC, target/<profile>) instead of the cross build on the VM: never on the user's PC")
+    ap.add_argument("--no-smoke", action="store_true", help="skip the smoke test of the programs (package_smoke.py)")
+    ap.add_argument("--smoke-validation", action="store_true", help="the smoke test runs the Vulkan validation layer too (needs the Vulkan SDK) and fails on errors")
     ap.add_argument("--vm", default=cross_build.remote.DEFAULT_VM, choices=sorted(cross_build.remote.VMS), help="the VM of the cross build")
     a = ap.parse_args(argv)
     version = buildver.read_version()
@@ -178,6 +187,17 @@ def main(argv):
         # a newer copy from a side target dir wins (built there while the release exe was running / locked); the cross build has none
         alt = ROOT / "target" / "pkg" / profile / exe
         exes[exe] = alt if not cross and alt.is_file() and alt.stat().st_mtime > (rel / exe).stat().st_mtime else rel / exe
+    if not a.no_smoke:
+        # the exact programs of the zip run once before they are packed (nothing is written or bumped when they do not)
+        print("[personal] smoke test of mc-client.exe and mc_serve.exe (package_smoke.py; --no-smoke skips) ...")
+        problems = package_smoke.smoke(exes["mc-client.exe"], exes["mc_serve.exe"], GAME / "client.jar", ROOT / "run" / "package-smoke",
+                                       validation=a.smoke_validation)
+        if problems:
+            print("[personal] SMOKE FAILED: nothing packed, VERSION unchanged (logs: run/package-smoke/)", file=sys.stderr)
+            for pr in problems:
+                print(f"[personal]   {pr}", file=sys.stderr)
+            return 4
+        print("[personal] smoke test OK")
     # (the MinGW build links no Visual C++ runtime: nothing to ship)
     dlls = {} if cross else {dll: SYS32 / dll for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") if (SYS32 / dll).is_file()}
     # SRV-UPDATE: the signed client update (our own binaries and the runtime DLLs, never a Mojang file) is made first and goes INSIDE the zip, where
