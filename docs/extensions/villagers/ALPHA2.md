@@ -176,28 +176,38 @@ Files: `client/src/entity_render.rs`, `client/src/mob_models.rs`, NEW `client/sr
 - Bench (after all lands): the PLAN 3 world (3 x 30 villagers, 12 guards each), one player parked at a bell: day <= +5 %, night window <= +5 % vs
   alpha 1, event day peak <= +0.3 ms per tick.
 
-## 4. User test checklist (alpha 2; a new survival world with 2 villages, 12+ guards in one)
+## 4. User test checklist (alpha 2 integration, 2026-11-13; a new survival world with 2 villages, 12+ guards in one)
+Settings: master `villager_overhaul` on, plus Guard Patrols, Cleric Magic, Village Life, Hostile Villages (all NextWorld: make a NEW world). Hostile villages
+only exist in chunks generated after the switch, about 1 village in 20: use a few seeds or `/tp` along a long line.
+Tip: `/time set 11900` for the muster, `/time set 12900` for dusk, `/time set 23000` for dawn; `/give` the gear and `/summon` zombies as needed.
+
 | # | try | expected |
 |---|---|---|
-| 1 | 7 guards with morale >= 30 at dusk; follow a patrol | muster at the bell 12000, 2 patrols (4 + 3) march out at 13000, each led by a crested Centurion; followers keep formation, fight near the leader, walk home at dawn |
-| 2 | Let a Legionary out-kill its Optio for 3 nights | ranks swap at dawn; a promotion ceremony at the bell (level-up sound, a firework) |
-| 3 | Kill a Centurion | its Optio leads that night; the next dusk the vacancy is filled by merit; half mourning (-15 %, 3 days) |
-| 4 | Ledger as King: Guards tab | move a guard, pin a patrol to north, set garrison; as a member: read only |
-| 5 | Many patrols around the village | fewer monsters at the walls; panel safety shows the coverage bonus |
-| 6 | L4 cleric at night | joins one patrol, walks behind it, throws healing/regen/strength/speed; next dawn its sleep need is met |
-| 7 | Zombie walks into the village by day | an L2+ cleric splashes slowness/weakness; hurt villagers get regeneration |
-| 8 | Armorer L4 with anvil + 3 furnaces + water, no barracks; then a barracks (post, 6 beds, roofed) for 8 guards | first all leather; then the 6 billeted guards (officers first) wear iron at muster, 2 Legionaries stay in leather; no ingots asked anywhere |
-| 9 | Chest next to the bell | farmers/fishers/butchers fill it at 9000; hungry villagers take food at the meal |
-| 10 | Put 2 cows near a butcher block | the butcher breeds them up to 5-6 and culls villager-bred extras above 4 (about one a day); cooked beef appears in the bell chest; your own bred/named cows are never killed |
-| 11 | Build a better 3x4 decorated room with a free bed | a villager from a worse home moves in within 2 dawns |
-| 12 | A villager dies, a cleric lives here | funeral at the bell next gather (slow tolls); mourning shows 1 day less |
-| 13 | In a Town: fill the bell chest with 3 food kinds; keep H >= 75 for 3 days | a feast evening with fireworks (Leisure +3); a festival day, then more rare offers at the re-roll |
-| 14 | Zombie at night inside the walls | a villager rings the bell, others run home, guards converge |
-| 15 | Grow to 20 adults with 6 professions and a Ledger | title "X is now a Town" |
-| 16 | Leatherworker L3 | villagers gain hearts and armour; Leisure +6 |
-| 17 | Find a hostile village (about 1 in 20) | skulls at the well, bandits attack you, guards in iron; the vault chest is empty |
-| 18 | Cure one bandit (weakness + golden apple), then kill every bandit guard | the cured one turns passive after 60 s; the rest surrender (white puffs), title "Village conquered", the vault fills |
-| 19 | Turn Guard Patrols / Cleric Magic / Village Life / Hostile Villages off, reload | each part back to alpha-1 behaviour |
+| 1 | 7 guards with morale >= 30 at dusk (time 11900, stay near the bell) | at 12000 they muster at the bell and form 2 patrols (e.g. 4 + 3), each with a Centurion (large red crest, red tunic band) and an Optio (small red crest, white band); Legionaries grey. At 13000 they march out; followers keep formation behind the leader; the leader hunts in its sector; they walk home at dawn |
+| 2 | Let a Legionary out-kill its Optio for 3 nights (or `/kill` the Optio) | ranks swap at dawn; at the next gather (9000-11000) with you at the bell: the members of that patrol line up at the bell, level-up sound, one firework |
+| 3 | Kill a Centurion | its Optio leads that night; the next muster fills the vacancy by merit; half mourning (-15 % production, 3 days) |
+| 4 | Ledger as King: Guards tab | list with rank, patrol, level, gear tiers, billeted; buttons Move / Pin sector / Garrison / Rename a patrol; as a plain member: read only |
+| 5 | Run many patrols around one village for 2-3 nights | fewer monsters spawn at the walls (about half refused in covered chunks); the needs panel Safety shows the coverage bonus |
+| 6 | L4 cleric with a patrol at night | it joins one patrol, walks behind it, throws healing / regeneration / strength / speed splashes; next dawn its sleep need is met |
+| 7 | Zombie walks into the village by day | an L2+ cleric splashes slowness / weakness; hurt villagers get regeneration |
+| 8 | Armorer L4 with anvil + 3 furnaces + WATER (no chest needed), no barracks; then build a barracks (guard post block, 6 beds, roofed) for 8 guards | smith panel: advanced role met by water. First all guards leather + stone sword; then the 6 billeted guards (officers first) wear iron at muster, 2 Legionaries stay in leather; no ingots asked anywhere. Guard advanced role needs morale >= 60 and a billet (not a chest) |
+| 9 | Chest or barrel next to the bell | farmers / fishers / butchers walk there and fill it at 9000; hungry villagers walk to it at the meal. A fisherman who worked brings `1 + level` cooked fish |
+| 10 | Put 2 cows near a butcher block | the butcher breeds them up to 5-6 and culls villager-bred extras above 4 (about one a day); cooked beef appears in the bell chest; your own bred / named cows are never killed |
+| 11 | Build a better 3x4 decorated room with a free bed | a villager from a worse home moves in within 2 dawns (a worker also takes a better workstation tier; one move per 2 days; guards are billeted, not moved) |
+| 12 | A villager dies, a cleric lives here | funeral at the bell at the next gather (slow tolls, mourning pose); the newest mourning ends a day earlier |
+| 13 | In a Town: fill the bell chest with 3 food kinds; keep happiness >= 75 for 3 days | a feast evening with fireworks (Leisure +3 for 2 days); a festival day (work 2000-5500, gather, 4 fireworks at dusk); the next offer re-roll draws the rare roll twice (more rare offers, books) |
+| 14 | Zombie inside the walls at night, you near the bell | a villager with a bed within 32 of the bell walks to it and rings it 3 times (note-block pling, ring pose); the other villagers go to bed early; garrison guards, and billeted guards in their sleep hours, walk to the bell. Ends 200 ticks after the last hostile; 1200-tick cooldown |
+| 15 | Grow to 20 adults with 6 professions and a Ledger, happiness >= 50 | screen title "X is now a Town"; the tier word in the Ledger header. Drop below for 3 dawns: it steps down one tier |
+| 16 | Leatherworker L3 (and L5) | villagers gain hearts (+1 per level) and armour; guards get the hearts too (added to their level health); Leisure +2 per level |
+| 17 | Find a hostile village | 4 skulls on the well; bandit villagers (dark red) attack you within range; guards (1 in 3) in iron; the vault (stone-brick hut, iron door, buttons) holds an empty chest; no golems, no mourning for bandits |
+| 18 | Cure one bandit (weakness splash + golden apple), then kill every bandit guard | the cured one turns passive after 60 s; the rest surrender (white puffs), screen title "Village conquered", the vault chest fills |
+| 19 | Watch a villager at work | poses and held item (hoe, rod, shears, book...), 1.6.4 particles and quiet sounds; nitwits sit at the bell during the gather |
+| 20 | Turn Guard Patrols / Cleric Magic / Village Life / Hostile Villages off, reload (new world) | each part back to alpha-1 behaviour; master `villager_overhaul` off = vanilla villagers |
+
+**Stubbed in this alpha (do not report as bugs):** the Centurion hands out no targets and followers have no 12-block leash (they fight with their own
+target goal); no path-length caps for patrols; the "0 morale on a slept night with many dark spots" rule; the 2 bandit guards standing at the vault
+(they wander); no entering-title when walking into a village; held-item / pose offsets are not visually checked (adjust after you look); the bell uses
+`note.pling` (1.6.4 has no bell sound); alpha 3 items (repairs, chronicle, weddings, raids, user schematics) are out.
 
 ## 5. E0 result: the contracts the packages fill (landed with the skeleton, 2026-11-12)
 **Dawn slots.** Per village, in `vox_village_pass` after the happiness (gated by the part): `vox_barracks_dawn` (guards), `vox_larder_dawn`, `vox_tiers_dawn`,
