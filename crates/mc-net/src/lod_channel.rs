@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(ToClient::decode(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80, 5]), None, "v1 Caps");
         assert_eq!(ToClient::decode(&[1, 6, 0, 0, 0]), None, "v1 Same");
         assert!(!ToServer::is_want(&[1, 3]), "a v1 Want is not counted");
-        assert_eq!(ToServer::Hello { distance_chunks: 80 }.encode()[0], 2);
+        assert_eq!(ToServer::Hello { distance_chunks: 80 }.encode()[0], VERSION);
         assert_eq!(ToServer::decode(&[VERSION, 9, 0, 80]), None, "another kind");
         assert_eq!(ToServer::decode(&[VERSION, 1, 0]), None, "short");
         let mut w = ToServer::Want { dim: 0, nodes: vec![((0, 1, 1), 5)] }.encode();
