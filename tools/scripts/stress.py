@@ -13,8 +13,9 @@ per commit in SCRATCH/exe) and played through `MC_BENCH_SPEC` (crates/client/src
 `MC_FRAME_LOG` + `MC_GPU_TIMER` (the rig of gpu_gate.py). The scenario worlds are built ONCE by the server's perf probe on the VM (the
 `remote.py perf --phases ... save --world-out` of the probe's own builders, seeded: `forest`, `hall --mobs 420 --hoppers`, `clocks`, `tntbuild`)
 and cached in SCRATCH/worlds; the flyover, native-RD-80 (skipped on a client whose render-distance slider stops below 80) and LOD scenarios use the 4242 bench world of chunk_insert_bench.py (view 32 around the spawn).
-Per scenario: fps (average, 1 % low = the mean of the slowest 1 % of frames), main-thread CPU ms per frame (`cpu_total`), render-thread CPU ms
-(`#rt_frame_us`), GPU ms (`#gpu_us`), medians over the rounds, measured over the window of the path ticks in `CLIENT[...]`.
+Per scenario: fps (average, 1 % low = the mean of the slowest 1 % of frames), main-thread CPU ms per frame (`cpu_total`), render-thread work ms
+(`rt_work`: the busy tags minus the fence wait, the image acquire and the present), the render thread's fence wait (`rt_fence`) and acquire + present (`rt_swap`),
+GPU ms (`#gpu_us`), the LOD pass's GPU ms (`#gp_lod`) and CPU ms (`#rt_lod_us`: its draw call, inside the terrain tag), medians over the rounds, measured over the window of the path ticks in `CLIENT[...]`.
 
 SERVER scenarios (the VM `oracle`, the only one with a PMU): `remote.py perf` with the probe phases `fly crowd busy` (8 simulated players spread
 out, the busy survival world) and `hall --mobs 420 --hoppers 20` (a mob farm + hopper chains); per scenario the tick wall ms, the tick thread's
@@ -113,7 +114,8 @@ SERVER_GROUPS = {
     "farm": {"phases": ["hall"], "probe_args": "--mobs 420 --hoppers 20 --busy 600"},
 }
 
-CLIENT_METRICS = [("fps", "fps avg", True), ("low1", "1% low", True), ("main_ms", "main ms", False), ("rt_ms", "render ms", False), ("gpu_ms", "gpu ms", False)]
+CLIENT_METRICS = [("fps", "fps avg", True), ("low1", "1% low", True), ("main_ms", "main ms", False), ("rt_work", "rt work ms", False), ("rt_fence", "rt fence ms", False),
+                  ("rt_swap", "rt acq+pres ms", False), ("gpu_ms", "gpu ms", False), ("lod_gpu", "lod gpu ms", False), ("lod_cpu", "lod cpu ms", False)]
 SERVER_METRICS = [("wall_ms", "tick ms", False), ("cpu_ms", "cpu ms", False), ("p99_ms", "cpu p99", False), ("minsn", "Minsn/tick", False)]
 
 
@@ -170,7 +172,10 @@ def low1_fps(walls):
 def frame_stats(rows, w0, w1):
     """rows: [(wall_ms, {column: value})] of a frame log; the frames of the bench ticks w0..w1 -> the scenario's metrics, or None for fewer than 30 frames.
 
-    `cpu_total` is the main thread's CPU ms per frame, `#rt_frame_us` the render thread's busy microseconds, `#gpu_us` the frame's GPU time.
+    `cpu_total` is the main thread's CPU ms per frame; the render thread's busy time is the sum of its eight tags (`#rt_other_us` ... `#rt_frame_us`) minus
+    the blocking calls inside the `frame` tag (`#rt_fence_us` the wait for the GPU, `#rt_acquire_us`, `#rt_present_us`): `rt_work` is what it really does,
+    `rt_fence` / `rt_swap` is what it waits for (`rt_frame` the old single column: the `frame` tag alone). `#gpu_us` is the frame's GPU time, `#gp_lod` the
+    distant terrain's share of it, `#rt_lod_us` the CPU time of the distant terrain's draw (prepare + record, inside the terrain tag).
     """
     win = [(w, c) for w, c in rows if w0 <= c.get("#bt", 0) <= w1]
     if len(win) < 30:
@@ -178,9 +183,16 @@ def frame_stats(rows, w0, w1):
     walls = [w for w, _ in win]
     col = lambda k, k_div=1.0: [c.get(k, 0.0) / k_div for _, c in win]  # noqa: E731
     gpu = col("#gpu_us", 1000.0)
+    tags = ("other", "ent", "be", "terrain", "part", "gui", "sky", "frame")
+    busy = [sum(c.get(f"#rt_{t}_us", 0.0) for t in tags) for _, c in win]
+    wait = [c.get("#rt_fence_us", 0.0) + c.get("#rt_acquire_us", 0.0) + c.get("#rt_present_us", 0.0) for _, c in win]
+    work = [max(0.0, (b - w)) / 1000.0 for b, w in zip(busy, wait)]
     return {"frames": len(win), "fps": 1000.0 / statistics.mean(walls), "low1": low1_fps(walls), "wall_p99": quantile(walls, 0.99),
             "main_ms": statistics.mean(col("cpu_total")), "main_p99": quantile(col("cpu_total"), 0.99),
-            "rt_ms": statistics.mean(col("#rt_frame_us", 1000.0)), "gpu_ms": statistics.mean(gpu), "gpu_p99": quantile(gpu, 0.99)}
+            "rt_work": statistics.mean(work), "work_p99": quantile(work, 0.99), "rt_fence": statistics.mean(col("#rt_fence_us", 1000.0)),
+            "rt_swap": statistics.mean([(c.get("#rt_acquire_us", 0.0) + c.get("#rt_present_us", 0.0)) / 1000.0 for _, c in win]),
+            "rt_frame": statistics.mean(col("#rt_frame_us", 1000.0)), "gpu_ms": statistics.mean(gpu), "gpu_p99": quantile(gpu, 0.99),
+            "lod_gpu": statistics.mean(col("#gp_lod", 1000.0)), "lod_cpu": statistics.mean(col("#rt_lod_us", 1000.0))}
 
 
 def median_runs(runs):
@@ -274,7 +286,7 @@ def history_cells(kind, results):
     out = {}
     for name, r in results.items():
         if kind == "client":
-            out[name] = f"{r['fps']:.0f}/{r['low1']:.0f}/{r['main_ms']:.1f}/{r['rt_ms']:.1f}/{r['gpu_ms']:.1f}"
+            out[name] = f"{r['fps']:.0f}/{r['low1']:.0f}/{r['main_ms']:.1f}/{r['rt_work']:.1f}/{r['rt_fence']:.1f}/{r['rt_swap']:.1f}/{r['gpu_ms']:.1f}/{r['lod_gpu']:.1f}/{r['lod_cpu']:.2f}"
         else:
             out[name] = f"{r['wall_ms']:.1f}/{r['cpu_ms']:.1f}/{r.get('minsn', 0.0):.2f}"
     return out
@@ -282,8 +294,9 @@ def history_cells(kind, results):
 
 HISTORY_HEAD = """# Stress-suite history
 
-One row per `python -I tools/scripts/stress.py` run (newest last), appended by the script. Client cells: `fps avg / 1% low fps / main-thread CPU ms /
-render-thread CPU ms / GPU ms` per frame. Server cells: `tick wall ms / tick-thread CPU ms / Minsn per tick` (judge by the instructions: wall time follows
+One row per `python -I tools/scripts/stress.py` run (newest last), appended by the script. Client cells (since the 2026-11-13 re-record): `fps avg / 1% low fps / main-thread
+CPU ms / render-thread work ms / render-thread fence wait ms / acquire+present ms / GPU ms / LOD GPU ms / LOD CPU ms` per frame (older rows: `fps / 1% low /
+main / render-thread `frame` tag / GPU`, a column that mostly held the fence wait). Server cells: `tick wall ms / tick-thread CPU ms / Minsn per tick` (judge by the instructions: wall time follows
 the VM's load). Scenarios and recipes: the header of `tools/scripts/stress.py`. The stored baseline is `stress-baseline.json`.
 
 """
@@ -484,7 +497,7 @@ def client_half(a, head_sha, exes):
                 r = run_scenario(exe, lab, n, rnd, wdir, meta, size, busy, a.shots if rnd == 0 else None)
                 if r:
                     runs[lab][n].append(r)
-                    print(f"  round {rnd} {lab:10} {n:10} {r['fps']:6.0f} fps (1% low {r['low1']:5.0f})  main {r['main_ms']:5.2f}  render {r['rt_ms']:5.2f}  gpu {r['gpu_ms']:5.2f} ms", flush=True)
+                    print(f"  round {rnd} {lab:10} {n:10} {r['fps']:6.0f} fps (1% low {r['low1']:5.0f})  main {r['main_ms']:5.2f}  rt work {r['rt_work']:5.2f} (fence {r['rt_fence']:5.2f}, acq+pres {r['rt_swap']:5.2f})  gpu {r['gpu_ms']:5.2f} (lod {r['lod_gpu']:5.2f}, cpu {r['lod_cpu']:5.3f}) ms", flush=True)
     return {lab: {n: m for n, rs in sc.items() if (m := median_runs(rs))} for lab, sc in runs.items()}  # (a skipped scenario has no row: `-` in the table)
 
 

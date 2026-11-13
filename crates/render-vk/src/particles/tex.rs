@@ -61,6 +61,38 @@ impl HostBuffer {
         Ok(())
     }
 
+    /// Copies runs of little-endian words (`(byte offset, words)`) into the mapping and flushes once, whatever their number: no byte copy of the words in
+    /// between, one flush call for the whole batch. A run past the buffer is an error; the runs before it are written.
+    pub fn write_words<'a>(&mut self, runs: impl IntoIterator<Item = (u64, &'a [u32])>) -> Result<(), VkError> {
+        let alloc = self.alloc.as_mut().ok_or_else(|| VkError::Alloc("no buffer memory".into()))?;
+        let slice = alloc.mapped_slice_mut().ok_or_else(|| VkError::Alloc("the buffer is not mapped".into()))?;
+        let mut first: Option<u64> = None;
+        let mut failed = false;
+        for (offset, words) in runs {
+            let end = offset as usize + words.len() * 4;
+            let Some(dst) = slice.get_mut(offset as usize..end) else {
+                failed = true;
+                break;
+            };
+            for (d, w) in dst.chunks_exact_mut(4).zip(words) {
+                d.copy_from_slice(&w.to_le_bytes());
+            }
+            first = Some(first.map_or(offset, |f| f.min(offset)));
+        }
+        if let Some(offset) = first {
+            if !alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+                let atom = self.device.instance().caps().limits.non_coherent_atom_size.max(1);
+                let from = (alloc.offset() + offset) / atom * atom;
+                let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(from).size(vk::WHOLE_SIZE);
+                unsafe { self.device.raw().flush_mapped_memory_ranges(&[range]) }.ctx("vkFlushMappedMemoryRanges")?;
+            }
+        }
+        if failed {
+            return Err(VkError::Alloc("write past the buffer".into()));
+        }
+        Ok(())
+    }
+
     /// The mapped bytes after the GPU wrote them (a readback); invalidates the range when the memory is not coherent.
     pub fn read(&self, len: usize) -> Result<Vec<u8>, VkError> {
         let alloc = self.alloc.as_ref().ok_or_else(|| VkError::Alloc("no buffer memory".into()))?;

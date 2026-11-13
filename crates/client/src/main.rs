@@ -3349,6 +3349,9 @@ impl App {
                 frame_log::count("#rt_breaks", breaks);
                 frame_log::count("#rt_uploads_kb", upload_kb);
                 frame_log::count("#rt_vkcmds", vkcmds);
+                // (the distant terrain's draw, a share of the terrain tag)
+                #[cfg(feature = "vulkan")]
+                frame_log::count("#rt_lod_us", render_vk::emu::rt_stats::take_lod_us());
                 // (the order of `render_vk::emu::rt_stats::NAMES`: other, ent, be, terrain, part, gui, sky, frame)
                 for (stage, us) in [S::RtOther, S::RtEnt, S::RtBe, S::RtTerrain, S::RtPart, S::RtGui, S::RtSky, S::RtFrame].into_iter().zip(busy) {
                     flight::stage_add(stage, us);

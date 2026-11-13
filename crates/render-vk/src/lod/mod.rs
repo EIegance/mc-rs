@@ -473,21 +473,16 @@ impl LodRenderer {
     /// flight that reads the old origins sees at worst the exposed strip of the old window changed.
     pub fn set_tint_clip(&self, header: Option<[i32; 12]>, rows: &[(usize, Vec<u32>)]) {
         let mut g = self.lock();
-        for (at, words) in rows {
-            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            if let Err(e) = g.clip.write(((16 + at) * 4) as u64, &bytes) {
-                eprintln!("[lod] the tint clipmap could not be written: {e}");
-                return;
+        // (the rows go straight into the mapping as words, the origins last, one flush for all of it: no byte vector a row, no flush a row)
+        let mut head = [0u32; 16];
+        if let Some(h) = header {
+            for (d, v) in head.iter_mut().zip(h) {
+                *d = v as u32;
             }
         }
-        if let Some(h) = header {
-            let mut words = [0u8; 64];
-            for (i, v) in h.iter().enumerate() {
-                words[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-            }
-            if let Err(e) = g.clip.write(0, &words) {
-                eprintln!("[lod] the tint clipmap could not be written: {e}");
-            }
+        let runs = rows.iter().map(|(at, words)| (((16 + at) * 4) as u64, words.as_slice())).chain(header.map(|_| (0u64, &head[..])));
+        if let Err(e) = g.clip.write_words(runs) {
+            eprintln!("[lod] the tint clipmap could not be written: {e}");
         }
     }
 

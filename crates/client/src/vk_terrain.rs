@@ -176,7 +176,11 @@ impl TerrainSink for VkTerrainSink {
                         };
                         // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
                         nf.stamp(render_vk::emu::gpass::Pass::Lod, true);
+                        let t0 = render_vk::emu::rt_stats::enabled().then(std::time::Instant::now);
                         l.draw_in_frame(nf, &p, terrain.atlas_view());
+                        if let Some(t0) = t0 {
+                            render_vk::emu::rt_stats::lod_cpu(t0.elapsed().as_nanos() as u64);
+                        }
                         nf.stamp(render_vk::emu::gpass::Pass::Lod, false);
                     }
                 };

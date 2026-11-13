@@ -19,12 +19,18 @@ def frames(n, wall=10.0, bt0=0, **cols):
 
 class FrameStats(unittest.TestCase):
     def test_window_and_means(self):
-        rows = frames(100, wall=8.0, cpu_total=2.0, **{"#rt_frame_us": 3000.0, "#gpu_us": 4000.0})
+        rows = frames(100, wall=8.0, cpu_total=2.0, **{"#rt_terrain_us": 500.0, "#rt_frame_us": 3000.0, "#rt_fence_us": 2000.0, "#rt_acquire_us": 100.0, "#rt_present_us": 200.0,
+                                                       "#gpu_us": 4000.0, "#gp_lod": 1500.0, "#rt_lod_us": 80.0})
         st = stress.frame_stats(rows, 10, 59)
         self.assertEqual(st["frames"], 50)
         self.assertAlmostEqual(st["fps"], 125.0)
         self.assertAlmostEqual(st["main_ms"], 2.0)
-        self.assertAlmostEqual(st["rt_ms"], 3.0)
+        self.assertAlmostEqual(st["rt_frame"], 3.0)
+        self.assertAlmostEqual(st["rt_work"], 1.2)  # 3500 busy - 2300 of blocking calls
+        self.assertAlmostEqual(st["rt_fence"], 2.0)
+        self.assertAlmostEqual(st["rt_swap"], 0.3)
+        self.assertAlmostEqual(st["lod_gpu"], 1.5)
+        self.assertAlmostEqual(st["lod_cpu"], 0.08)
         self.assertAlmostEqual(st["gpu_ms"], 4.0)
 
     def test_too_few_frames_is_none(self):
@@ -99,7 +105,7 @@ class ServerParsing(unittest.TestCase):
 
 
 class Tables(unittest.TestCase):
-    RES = {"flyover32": {"fps": 100.0, "low1": 60.0, "main_ms": 4.0, "rt_ms": 3.0, "gpu_ms": 5.0}}
+    RES = {"flyover32": {"fps": 100.0, "low1": 60.0, "main_ms": 4.0, "rt_work": 3.0, "rt_fence": 1.0, "rt_swap": 0.5, "gpu_ms": 5.0, "lod_gpu": 2.0, "lod_cpu": 0.1}}
 
     def test_deltas_are_positive_when_better(self):
         self.assertAlmostEqual(stress.delta_pct(100.0, 110.0, True), 10.0)
@@ -107,7 +113,7 @@ class Tables(unittest.TestCase):
         self.assertIsNone(stress.delta_pct(0, 5, True))
 
     def test_compare_table(self):
-        base = {"flyover32": {"fps": 50.0, "low1": 60.0, "main_ms": 8.0, "rt_ms": 3.0, "gpu_ms": 5.0}}
+        base = {"flyover32": {"fps": 50.0, "low1": 60.0, "main_ms": 8.0, "rt_work": 3.0, "gpu_ms": 5.0}}
         t = stress.compare_table("client", self.RES, base, "baseline abc")
         self.assertIn("flyover32", t)
         self.assertIn("100.0 (+100%)", t)
@@ -120,7 +126,7 @@ class Tables(unittest.TestCase):
 
     def test_history_rows_append_in_their_own_table(self):
         row = stress.history_row("client", "2026-11-13", "abc", "pc / gpu", "baseline x2", self.RES)
-        self.assertIn("| 100/60/4.0/3.0/5.0 |", row)
+        self.assertIn("| 100/60/4.0/3.0/1.0/0.5/5.0/2.0/0.10 |", row)
         text = stress.append_history("", "client", row)
         srow = stress.history_row("server", "2026-11-13", "abc", "oracle", "", {"srv-farm": {"wall_ms": 3.0, "cpu_ms": 2.5, "minsn": 7.25}})
         text = stress.append_history(text, "server", srow)

@@ -11,7 +11,7 @@
 mod real {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::{channel, Receiver};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Instant;
 
     use mc_core::lod_ingest::StoreHandle;
@@ -22,7 +22,7 @@ mod real {
     use crate::lod_render::{LodTarget, LodView, PlanInfo, ViewParams};
     use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
-    use crate::lod_tint::TintClip;
+    use crate::lod_tint::{TintShared, TintWorker};
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
     static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -60,14 +60,12 @@ mod real {
         }
     }
 
-    /// The renderer, and (LK-4) the tint clipmap the surface maps of the uploaded sections feed.
-    struct VkTarget(Arc<LodRenderer>, Arc<Mutex<TintClip>>);
+    /// The renderer, and (LK-4) the tint clipmap's queue the surface maps of the uploaded sections go to (the worker applies them).
+    struct VkTarget(Arc<LodRenderer>, Arc<TintShared>);
 
     impl VkTarget {
         fn surface(&self, key: SectionKey, s: Option<Box<mc_lod::mesh::Surface>>) {
-            if let Ok(mut t) = self.1.lock() {
-                t.set_surface(key.level(), key.x(), key.y(), key.z(), s);
-            }
+            self.1.surface(key.level(), key.x(), key.y(), key.z(), s);
         }
     }
 
@@ -149,8 +147,8 @@ mod real {
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
-        /// LK-4: the tint clipmap (shared with the target, which feeds it the surface maps), the dimension it was made for.
-        tint: Arc<Mutex<TintClip>>,
+        /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
+        tint: TintWorker,
         tint_dim: Option<i8>,
     }
 
@@ -200,9 +198,9 @@ mod real {
         /// None without a running Vulkan terrain.
         pub fn start(store: StoreHandle) -> Option<LodDraw> {
             let renderer = crate::vk_backend::terrain_handle()?.lod()?;
-            let tint = Arc::new(Mutex::new(TintClip::new()));
+            let tint = TintWorker::spawn();
             Some(LodDraw {
-                target: VkTarget(renderer.clone(), tint.clone()),
+                target: VkTarget(renderer.clone(), tint.shared().clone()),
                 tint,
                 tint_dim: None,
                 renderer,
@@ -284,9 +282,7 @@ mod real {
                     // (the animation follows the atlas the tables were built from, not the game's current one: see `TableAnim`)
                     let (t, built_from) = t;
                     self.animator = crate::lod_tables::TableAnim::new(built_from, &t);
-                    if let Ok(mut c) = self.tint.lock() {
-                        c.set_table(t.tints.clone());
-                    }
+                    self.tint.shared().table(t.tints.clone());
                     let tables = lod::Tables { faces: t.faces, tiles: t.tiles, tints: t.tints, images: t.images, tile_edge: t.tile_edge };
                     in_stream(move || {
                         if let Err(e) = l.set_tables(&tables) {
@@ -308,29 +304,30 @@ mod real {
             }
         }
 
-        /// LK-4: the tint clipmap follows the camera, the loaded real chunks' biomes and the `biome_blend` radius; the rows it made go to the renderer.
+        /// LK-4: the tint clipmap follows the camera, the loaded real chunks' biomes and the `biome_blend` radius. The clipmap lives on its worker thread: this
+        /// only queues what the game knows (the camera, the chunks' biomes) and sends on the rows the worker has made.
         fn tint_tick(&mut self, a: &DrawArgs<'_>) {
-            let Ok(mut t) = self.tint.lock() else { return };
+            let t = self.tint.shared();
             if self.tint_dim != Some(a.dim) {
                 self.tint_dim = Some(a.dim);
                 t.reset();
             }
-            t.set_radius(crate::biome_blend::radius());
-            t.move_to(a.pos.0.floor() as i32, a.pos.2.floor() as i32);
-            if t.wants_feed() || self.age.is_multiple_of(crate::lod_tint::FEED_EVERY) {
-                if let Some((ox, oz)) = t.origin(0) {
+            t.camera(a.pos.0.floor() as i32, a.pos.2.floor() as i32, crate::biome_blend::radius());
+            // (`None`: the worker holds the clipmap, asked again next tick)
+            if let Some((wants, Some((ox, oz)))) = t.feed_state() {
+                if wants || self.age.is_multiple_of(crate::lod_tint::FEED_EVERY) {
+                    let mut chunks = Vec::new();
                     for cz in (oz >> 4)..=((oz + crate::lod_tint::EDGE - 1) >> 4) {
                         for cx in (ox >> 4)..=((ox + crate::lod_tint::EDGE - 1) >> 4) {
                             if let Some(b) = (a.chunk_biomes)(cx, cz) {
-                                t.feed_chunk(cx, cz, &b);
+                                chunks.push((cx, cz, b));
                             }
                         }
                     }
+                    t.feed(chunks, (ox, oz));
                 }
-                t.fed();
             }
-            let batch = t.process(crate::lod_tint::WORK_PER_TICK);
-            drop(t);
+            let batch = t.take_batch();
             if !batch.is_empty() {
                 let l = self.renderer.clone();
                 in_stream(move || l.set_tint_clip(batch.header, &batch.rows));

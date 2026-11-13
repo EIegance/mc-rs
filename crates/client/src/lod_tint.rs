@@ -13,6 +13,9 @@
 //! Plain data and no Vulkan: [`TintClip::process`] turns what changed into the rows the renderer writes into its buffer ([`Batch`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use mc_lod::mesh::Surface;
 
@@ -245,9 +248,11 @@ impl TintClip {
         let k = (level, sx, sz);
         match s {
             Some(s) => {
-                if self.surfaces.entry(k).or_default().insert(sy, s.clone()).as_deref() == Some(&*s) {
+                let col = self.surfaces.entry(k).or_default();
+                if col.get(&sy).is_some_and(|old| **old == *s) {
                     return;
                 }
+                col.insert(sy, s);
             }
             None => {
                 let Some(col) = self.surfaces.get_mut(&k) else { return };
@@ -412,6 +417,11 @@ impl TintClip {
         batch
     }
 
+    /// Whether `process` has anything to do (rows to compute, origins to report).
+    pub fn has_work(&self) -> bool {
+        self.header_dirty || self.dirty.iter().any(|d| !d.is_empty())
+    }
+
     /// Rows still to compute.
     #[cfg(test)]
     pub fn pending(&self) -> usize {
@@ -426,6 +436,195 @@ impl TintClip {
 
     pub fn origin(&self, k: usize) -> Option<(i32, i32)> {
         self.org[k]
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the worker thread
+
+/// What [`TintClip::process`] does in one slice of the worker (samples): about 50 microseconds, the longest the game thread can wait for the lock
+/// while rows are computed.
+pub const SLICE_WORK: usize = 12_000;
+/// How often the worker wakes (milliseconds), and its budget per wake: [`WORK_PER_TICK`] per 50 ms, as the game thread had it.
+pub const CYCLE_MS: u64 = 25;
+pub const CYCLE_WORK: usize = WORK_PER_TICK / 2;
+
+/// What the game thread asks of the clipmap; the worker applies it in order.
+enum Cmd {
+    Surface(u8, i32, i32, i32, Option<Box<Surface>>),
+    /// Loaded real chunks' biomes `(cx, cz, biomes)`, read while level 0's window had this origin.
+    Feed(Vec<(i32, i32, Vec<u8>)>, (i32, i32)),
+    Table(Vec<u32>),
+    Reset,
+}
+
+#[derive(Default)]
+struct Inbox {
+    cmds: Vec<Cmd>,
+    cam: Option<(i32, i32)>,
+    radius: Option<u8>,
+}
+
+/// The clipmap and its queues (LK-4 cost fix): everything that costs CPU (the windows' moves, the surface maps, the real chunks' biomes, the rows)
+/// runs on the worker thread; the game thread only queues what happened and takes the rows that are ready ([`TintShared::take_batch`]).
+pub struct TintShared {
+    clip: Mutex<TintClip>,
+    inbox: Mutex<Inbox>,
+    outbox: Mutex<Batch>,
+    stop: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Batch {
+    /// Appends `b`: its rows go after ours, its origins (the later ones) replace ours.
+    pub fn merge(&mut self, b: Batch) {
+        if b.header.is_some() {
+            self.header = b.header;
+        }
+        self.rows.extend(b.rows);
+    }
+}
+
+impl TintShared {
+    fn new() -> TintShared {
+        TintShared { clip: Mutex::new(TintClip::new()), inbox: Mutex::default(), outbox: Mutex::default(), stop: AtomicBool::new(false) }
+    }
+
+    /// The surface map of section `(level, x, y, z)` arrives, changes or goes.
+    pub fn surface(&self, level: u8, x: i32, y: i32, z: i32, s: Option<Box<Surface>>) {
+        lock(&self.inbox).cmds.push(Cmd::Surface(level, x, y, z, s));
+    }
+
+    /// The camera's block column and the `biome_blend` radius (the last call before the worker wakes counts).
+    pub fn camera(&self, x: i32, z: i32, radius: u8) {
+        let mut i = lock(&self.inbox);
+        i.cam = Some((x, z));
+        i.radius = Some(radius);
+    }
+
+    /// The colour table of a new atlas.
+    pub fn table(&self, table: Vec<u32>) {
+        lock(&self.inbox).cmds.push(Cmd::Table(table));
+    }
+
+    /// A new world or dimension: what is queued and what is ready is dropped, the clipmap starts again.
+    pub fn reset(&self) {
+        let mut i = lock(&self.inbox);
+        i.cmds.clear();
+        i.cmds.push(Cmd::Reset);
+        drop(i);
+        *lock(&self.outbox) = Batch::default();
+    }
+
+    /// Whether the real chunks should be read now, and the origin of level 0's window to read them for; `None` while the worker holds the clipmap
+    /// (asked again next tick: the game thread never waits for it).
+    pub fn feed_state(&self) -> Option<(bool, Option<(i32, i32)>)> {
+        let c = self.clip.try_lock().ok()?;
+        Some((c.wants_feed(), c.origin(0)))
+    }
+
+    /// The biomes of the real chunks round level 0's window, read while it had `origin` (a later window drops what it does not cover).
+    pub fn feed(&self, chunks: Vec<(i32, i32, Vec<u8>)>, origin: (i32, i32)) {
+        lock(&self.inbox).cmds.push(Cmd::Feed(chunks, origin));
+    }
+
+    /// The rows that are ready, to go to the renderer in order.
+    pub fn take_batch(&self) -> Batch {
+        std::mem::take(&mut *lock(&self.outbox))
+    }
+
+    /// One wake of the worker: the queued changes, then up to [`CYCLE_WORK`] samples of rows. Returns whether rows are still to compute.
+    pub fn cycle(&self) -> bool {
+        let (cmds, cam, radius) = {
+            let mut i = lock(&self.inbox);
+            (std::mem::take(&mut i.cmds), i.cam.take(), i.radius.take())
+        };
+        for cmd in cmds {
+            let mut c = lock(&self.clip);
+            match cmd {
+                Cmd::Surface(l, x, y, z, s) => c.set_surface(l, x, y, z, s),
+                Cmd::Feed(chunks, origin) => {
+                    for (cx, cz, b) in &chunks {
+                        c.feed_chunk(*cx, *cz, b);
+                    }
+                    if c.origin(0) == Some(origin) {
+                        c.fed();
+                    }
+                }
+                Cmd::Table(t) => c.set_table(t),
+                Cmd::Reset => c.reset(),
+            }
+        }
+        if cam.is_some() || radius.is_some() {
+            let mut c = lock(&self.clip);
+            if let Some(r) = radius {
+                c.set_radius(r);
+            }
+            if let Some((x, z)) = cam {
+                c.move_to(x, z);
+            }
+        }
+        let mut left = CYCLE_WORK as i64;
+        while left > 0 {
+            let b = {
+                let mut c = lock(&self.clip);
+                if !c.has_work() {
+                    return false;
+                }
+                c.process(SLICE_WORK)
+            };
+            left -= SLICE_WORK as i64;
+            if !b.is_empty() {
+                lock(&self.outbox).merge(b);
+            }
+        }
+        true
+    }
+}
+
+/// The thread that runs [`TintShared::cycle`]; it ends when this is dropped.
+pub struct TintWorker {
+    shared: Arc<TintShared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TintWorker {
+    pub fn spawn() -> TintWorker {
+        let shared = Arc::new(TintShared::new());
+        let s = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("lod-tint".into())
+            .spawn(move || {
+                while !s.stop.load(Ordering::Relaxed) {
+                    s.cycle();
+                    std::thread::park_timeout(Duration::from_millis(CYCLE_MS));
+                }
+            })
+            .ok();
+        TintWorker { shared, thread }
+    }
+
+    /// No thread: the caller runs [`TintShared::cycle`] itself (tests).
+    #[cfg(test)]
+    pub fn manual() -> TintWorker {
+        TintWorker { shared: Arc::new(TintShared::new()), thread: None }
+    }
+
+    pub fn shared(&self) -> &Arc<TintShared> {
+        &self.shared
+    }
+}
+
+impl Drop for TintWorker {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
     }
 }
 
@@ -632,5 +831,92 @@ mod tests {
         assert_eq!(c.origin(0), None);
         c.move_to(i32::MAX / 2, i32::MIN / 2);
         drain(&mut c);
+    }
+
+    /// The words of a clipmap buffer (without its header) after the batches were written in order.
+    fn buffer_of(batches: &[Batch]) -> Vec<u32> {
+        let mut buf = vec![0u32; LEVELS * KINDS * LAYER_WORDS];
+        for b in batches {
+            for (at, words) in &b.rows {
+                buf[*at..*at + words.len()].copy_from_slice(words);
+            }
+        }
+        buf
+    }
+
+    fn edge_chunks(origin: (i32, i32)) -> Vec<(i32, i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        for cz in (origin.1 >> 4)..=((origin.1 + EDGE - 1) >> 4) {
+            for cx in (origin.0 >> 4)..=((origin.0 + EDGE - 1) >> 4) {
+                out.push((cx, cz, (0..256).map(|i| edge(cx * 16 + i % 16, cz * 16 + i / 16)).collect()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_worker_makes_the_rows_the_direct_calls_make() {
+        let mut direct = clip_at(0, 0);
+        feed(&mut direct, -8..=7, -8..=7, edge);
+        let want = buffer_of(&[drain(&mut direct)]);
+
+        let w = TintWorker::manual();
+        let s = w.shared();
+        s.table(table());
+        s.camera(0, 0, biome_blend::VANILLA);
+        let mut batches = Vec::new();
+        s.cycle();
+        let (wants, origin) = s.feed_state().unwrap();
+        assert!(wants);
+        s.feed(edge_chunks(origin.unwrap()), origin.unwrap());
+        for _ in 0..1000 {
+            let more = s.cycle();
+            batches.push(s.take_batch());
+            if !more {
+                break;
+            }
+        }
+        batches.push(s.take_batch());
+        assert!(!s.feed_state().unwrap().0, "the feed is done");
+        assert_eq!(buffer_of(&batches), want);
+        assert!(batches.iter().any(|b| b.header.is_some()), "the origins went out");
+    }
+
+    #[test]
+    fn a_cycle_with_nothing_queued_does_nothing_and_a_reset_drops_what_is_ready() {
+        let w = TintWorker::manual();
+        let s = w.shared();
+        assert!(!s.cycle());
+        assert!(s.take_batch().is_empty());
+        s.table(table());
+        s.camera(0, 0, 1);
+        s.cycle();
+        assert!(!s.take_batch().is_empty());
+        s.camera(5, 5, 1);
+        s.cycle();
+        s.reset();
+        assert!(s.take_batch().is_empty(), "the rows of the old world are gone");
+        // (no camera yet: the clipmap has no window, the cycle finds no work)
+        assert!(!s.cycle());
+        assert_eq!(s.feed_state(), Some((true, None)));
+        s.camera(0, 0, 1);
+        assert!(s.cycle() || !s.take_batch().is_empty());
+    }
+
+    #[test]
+    fn the_worker_thread_makes_rows_and_ends_with_its_owner() {
+        let w = TintWorker::spawn();
+        w.shared().table(table());
+        w.shared().camera(100, 100, 1);
+        let mut got = Batch::default();
+        for _ in 0..500 {
+            got.merge(w.shared().take_batch());
+            if got.header.is_some() && got.rows.len() >= 3 * 256 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(got.header.is_some() && got.rows.len() >= 3 * 256, "{} rows", got.rows.len());
+        drop(w); // (joins: a hang here is the test failing)
     }
 }
