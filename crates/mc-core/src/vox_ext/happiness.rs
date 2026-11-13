@@ -23,6 +23,16 @@ pub fn rare_chance(h: i32, cfg: &VoxConfig) -> f64 {
     cfg.happy_rare_base + cfg.happy_rare_slope * h.clamp(0, 100) as f64 / 100.0
 }
 
+/// The chance of a rare offer when a festival is remembered (`extra_rare`, E4): the rare roll is drawn twice, so `1 - (1 - p)^2`.
+pub fn rare_chance_festival(h: i32, extra_rare: bool, cfg: &VoxConfig) -> f64 {
+    let p = rare_chance(h, cfg);
+    if extra_rare {
+        1.0 - (1.0 - p) * (1.0 - p)
+    } else {
+        p
+    }
+}
+
 /// How many mournings are open at `now`, as production loss (0.0 ..= penalty x max entries): a full entry costs `mourn.penalty`, a guard's
 /// half entry half of it; at most `mourn.max-entries` full entries stack.
 pub fn mourning_factor(entries: &[Mourning], now: i64, cfg: &VoxConfig) -> f64 {
@@ -299,5 +309,45 @@ mod tests {
         assert!(!guards_cover_master(13, 1, 30));
         assert!(!guards_cover_master(12, 1, 29));
         assert!(!guards_cover_master(5, 0, 50));
+    }
+
+    #[test]
+    fn a_festival_draws_the_rare_roll_twice() {
+        let c = cfg();
+        for h in [0, 50, 100] {
+            let p = rare_chance(h, &c);
+            assert_eq!(rare_chance_festival(h, false, &c), p);
+            assert!((rare_chance_festival(h, true, &c) - (1.0 - (1.0 - p) * (1.0 - p))).abs() < 1e-12);
+            assert!(rare_chance_festival(h, true, &c) > p);
+        }
+    }
+
+    #[test]
+    fn the_parts_keep_their_caps_with_every_input_maxed() {
+        let c = cfg();
+        let max = HappyInput {
+            needs_avg: 1.0,
+            adults: 10,
+            guards: 10,
+            guard_morale_avg: 100,
+            has_golem: true,
+            bell_reachable: true,
+            well_decorated_share: 1.0,
+            jukebox_played: true,
+            garden_flowers: 100,
+            families: 100,
+            nitwits_at_bell: 100,
+            patrol_coverage: 1.0,
+            clothing_level: 5,
+            feast: true,
+            ..Default::default()
+        };
+        let p = happiness(&max, &c);
+        assert!(p.safety <= 25.0 && p.leisure <= 25.0 && p.needs <= 50.0, "{p:?}");
+        assert!(p.total() <= 100.0);
+        // the event inputs alone: nitwits +3 each up to +9, clothing +2 per level up to +8, the feast +3
+        let ev = HappyInput { nitwits_at_bell: 5, clothing_level: 5, feast: true, ..Default::default() };
+        assert_eq!(leisure(&ev, &c), 9.0 + 8.0 + 3.0);
+        assert_eq!(leisure(&HappyInput { clothing_level: 2, ..Default::default() }, &c), 4.0);
     }
 }
