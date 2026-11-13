@@ -1241,10 +1241,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("extended-view-distance")
         .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
         .at(U::World, "Simulation"),
-    tog("sort_assist", WorldRules, "Sort Assist", "on", NextWorld)
+    // (a single-player row too since the review of batch 3b: the launcher's World Rules page is full, so it sits with the sorting rows)
+    tog("sort_assist", InventorySorting, "Sort Assist", "on", NextWorld)
         .integrated("sort-assist")
         .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
-        .at(U::World, "Rules"),
+        .at(U::Interface, "Inventory Sorting"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")

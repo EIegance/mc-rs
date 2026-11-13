@@ -296,6 +296,7 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `inv_sort_buttons` | Sort Buttons | `off` | on / off | - | Live | - | Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers. |
 | `inv_sort_middle` | Middle-Click Sort | `off` | on / off | - | Live | - | The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied. |
 | `inv_sort_editor` | Edit Layouts... | absent | opens the `inv_sort` editor | - | Live | - | Set what each inventory slot should hold, and which slots a deposit leaves alone. |
+| `sort_assist` | Sort Assist | `on` | on / off | - | Next world | - | Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks. |
 | **Mouse Tweaks** | | | | | | | |
 | `mouse_tweaks` | Mouse Tweaks | `on` | on / off | - | Live | - | Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's. |
 | `mt_collect` | Drag to Collect | `on` | on / off | - | Live | - | Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand. |
@@ -322,7 +323,6 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | `sonar_block` | Sonar Block | `off` | on / off | - | Next world | - | Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe. |
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
-| `sort_assist` | Sort Assist | `on` | on / off | - | Next world | - | Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..32 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends; vanilla is 10, and 15 is the most without Extended View Distance. |

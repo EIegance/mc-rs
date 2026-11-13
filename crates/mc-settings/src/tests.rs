@@ -249,7 +249,7 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
     // the rows of the two pages: the sub-page holds the world rules, Gameplay keeps the rest with its sub-page button under the cap
-    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "modern_commands", "modern_trapdoors", "ca_enabled", "sonar_block", "server_relight", "extended_view_distance", "sort_assist"]);
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "modern_commands", "modern_trapdoors", "ca_enabled", "sonar_block", "server_relight", "extended_view_distance"]);
     assert_eq!(page_settings(PageId::Structures).map(|s| s.key).collect::<Vec<_>>(), ["world_gen", "content_packs", "surface_ruins", "deep_ruins"]);
     assert_eq!(page(PageId::Structures).parent, Some(PageId::WorldRules));
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();

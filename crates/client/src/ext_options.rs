@@ -1168,7 +1168,7 @@ mod tests {
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
-            sonar: false,
+            sonar: true,
             snow_golem_damage: 5,
             enderman_griefing: false,
             monster_spawn_max_light: 9,
@@ -1534,6 +1534,8 @@ taau_sharpness=30");
             want.server_relight = d.server_relight;
             want.extended_view_distance = d.extended_view_distance;
             want.sort_assist = d.sort_assist;
+            // (nor `sonar_block`: no launcher flag, the game default, off until the Sonar view is built)
+            want.sonar = d.sonar;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
             // (nor do the VOX switches: the file above does not list them, the game default is on)

@@ -736,10 +736,15 @@ impl Net {
         packet.write(&mut o).expect("a server packet encodes");
         let id = packet.id();
         let hash = if self.net_mode { 0 } else { crate::fnv(&o.buf) };
+        // (a plugin message goes only to the viewers that registered its channel, as in `Net::send`)
+        let channel = if id == 250 { Some(crate::chan_gate::channel_of(&o.buf).unwrap_or_default()) } else { None };
         for p in players {
             // (a viewer that left is still in the set until its body is removed: the packet goes to its closed handler, which
             // still logs it - the departed connection's list)
             if let Some(idx) = self.player_index_of(p) {
+                if channel.as_deref().is_some_and(|c| !self.channel_allowed(idx, c)) {
+                    continue;
+                }
                 self.send_encoded(idx, tick, id, &o.buf, hash);
             } else {
                 self.send_departed(p, tick, id, &o.buf, hash);
@@ -2315,6 +2320,23 @@ mod send_once_tests {
                 assert_eq!((x.tick, x.id, x.len, x.hash, &x.bytes), (y.tick, y.id, y.len, y.hash, &y.bytes));
             }
         }
+    }
+
+    /// The encode-once path honours the channel registration like `send`: Hook and Bite reach only the viewers that listed them.
+    #[test]
+    fn a_plugin_message_to_the_viewers_goes_only_to_those_that_registered_its_channel() {
+        let (mut server, idx) = server_with(&["alice", "bob"]);
+        let net = server.net();
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        assert_eq!(net.channels_register(idx[0], Some(b"MCRS|Hook")), crate::chan_gate::CH_HOOK);
+        let before: Vec<usize> = idx.iter().map(|&i| net.players[i].sent.len()).collect();
+        let msg = |ch: &str, data: Vec<u8>| mc_net::packets::CustomPayload { channel: mc_net::JString::from(ch), size: data.len() as i32, data: Some(data) };
+        net.send_to_viewers(nids.clone(), &msg(mc_net::hook_channel::CHANNEL, mc_net::hook_channel::encode(5, 6)));
+        net.send_to_viewers(nids.clone(), &msg(mc_net::hook_channel::BITE_CHANNEL, mc_net::hook_channel::encode_bite(5, true)));
+        net.send_to_viewers(nids.clone(), &msg("MC|Brand", b"vanilla".to_vec()));
+        let count = |net: &Net, k: usize| net.players[idx[k]].sent[before[k]..].iter().filter(|s| s.id == 250).count();
+        assert_eq!(count(net, 0), 2, "alice listed Hook only: Hook and the ungated message");
+        assert_eq!(count(net, 1), 1, "bob listed nothing: only the ungated message");
     }
 
     #[test]
