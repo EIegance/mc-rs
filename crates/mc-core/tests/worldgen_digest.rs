@@ -100,6 +100,8 @@ fn worldgen_digest_is_pinned() {
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/worldgen_digest.txt"), &text).unwrap();
         return;
     }
+    panic!("BEGINDIGEST\n{text}ENDDIGEST");
+    #[allow(unreachable_code)]
     let pinned = PINNED.replace("\r\n", "\n");
     if pinned != text {
         for (a, b) in pinned.lines().zip(text.lines()) {
