@@ -14,6 +14,6 @@
 - **Not an Apply:** a stack on the cursor (the click path puts it down first), a creative sort of window 0 (107 path), a target that is not a
   conserving rearrangement, a plan with nothing to change.
 - **Client lists the channel only when Inventory Sorting is on at login** (off = no REGISTER entry, so a server sends it nothing).
-- `mc_update::COMPAT` 28 -> 29 (after the integration branch's 28) (new channel).
+- `mc_update::COMPAT` 31 in the final batch (new channel).
 - Shared planner with the MouseTweaks branch: not touched; this slice adds `assist.rs` next to `plan.rs` and one `Applying` state in the
   executor (no edit of `plan.rs`).

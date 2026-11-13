@@ -522,3 +522,47 @@ fn a_client_world_of_a_multiplayer_game_neither_burns_nor_pings() {
         assert_eq!(fuel_of(&mut w, 12, 64, 12), (4, 0));
     });
 }
+
+// ---------------------------------------------------------------------------------------------------------------- the scan in parts
+
+#[test]
+fn a_column_scanned_in_budgeted_parts_gives_the_cells_of_the_whole_scan_and_never_overruns_a_stack() {
+    let (mut w, _) = plateau();
+    carve(&mut w, 4, 20, 4, 6, 22, 6);
+    carve(&mut w, 10, 30, 2, 12, 31, 9);
+    let center = (5, 21, 5);
+    let whole = scan_chunk0(&mut w, center);
+    assert!(!whole.is_empty());
+    let mut parts = Vec::new();
+    let (mut at, mut calls) = (0usize, 0);
+    while at < 256 {
+        let mut budget = 300i64;
+        at = scan_column_budget(&mut w, 0, 0, center, RADIUS, at, &mut budget, &mut parts);
+        calls += 1;
+        // a call stops once the budget is gone: at most one stack (a column's height) over
+        assert!(300 - budget <= 300 + 260, "one call read {}", 300 - budget);
+        assert!(calls < 10_000);
+    }
+    assert!(calls > 1, "a small budget needs several calls");
+    assert_eq!(parts, whole, "the same cells in the same order");
+    // an exhausted budget does nothing
+    let mut none = 0i64;
+    let mut out = Vec::new();
+    assert_eq!(scan_column_budget(&mut w, 0, 0, center, RADIUS, 7, &mut none, &mut out), 7);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn bins_added_in_parts_equal_the_bins_of_the_whole() {
+    let cells: Vec<SonarCell> = (0..500).map(|i| cell(i * 3 - 700, (i % 37) - 18, (i * 7) % 200 - 100, 1 + (i % 8) as u8)).collect();
+    for edge in [BIN, BIN_COARSE] {
+        let whole = bin_cells(&cells, (0, 0, 0), edge);
+        let mut b = Binner::new((0, 0, 0), edge);
+        assert!(b.is_empty());
+        for part in cells.chunks(37) {
+            b.add(part);
+        }
+        assert_eq!(b.len(), whole.len());
+        assert_eq!(b.finish(), whole);
+    }
+}

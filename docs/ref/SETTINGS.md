@@ -55,7 +55,8 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
 | `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
 | `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
-| `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant terrain you have not visited from the world's seed on spare processor threads; off shows only land you have seen. |
+| `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen. |
+| `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
 | **Shine** | | | | | | | |
 | `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
 | `shine_glow` | Glow Strength | `100` | 0..100% step 5 | `MC_GFX_SHINE_GLOW` | Live | No cost | How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting. |
@@ -92,7 +93,6 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
 | `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
-| `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
 | **Frame Rate** | | | | | | | |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `background_fps` | Background FPS | `0` | 1..60 fps step 1; extra notch left: Off | `MC_BG_FPS` | Live | Saves time | While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times. |
@@ -320,11 +320,12 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
-| `sonar_block` | Sonar Block | `on` | on / off | - | Next world | - | Adds the craftable Sonar block that shows dark spawnable cave pockets through the ground; off hides the recipe. |
+| `sonar_block` | Sonar Block | `off` | on / off | - | Next world | - | Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe. |
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
+| `sort_assist` | Sort Assist | `on` | on / off | - | Next world | - | Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
-| `server_view_distance` | Server View | `10` | 3..32 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: how many chunks around you the integrated server sends; vanilla is 10, and 15 is the most without Extended View Distance. |
+| `server_view_distance` | Server View | `10` | 3..32 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends; vanilla is 10, and 15 is the most without Extended View Distance. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
@@ -402,7 +403,6 @@ Every key of the settings registry: 326 rows on 9 pages, in registry order, one 
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
-| `sort-assist` | Sort Assist | `true` | on / off | - | Restart | - | Rust clients with Inventory Sorting can sort a chest or inventory in one step; vanilla clients are not affected. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` / `jagged-peaks` / `jagged-peaks-tall` / `stony-peaks` / `stony-peaks-tall` / `peaks-and-valleys` / `peaks-and-valleys-tall` / `new-lands` / `winding-caverns` / `cheese-hollows` / `underground-rivers` / `cathedral-halls` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |

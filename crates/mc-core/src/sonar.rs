@@ -218,38 +218,53 @@ pub fn can_scan(world: &World, cx: i32, cz: i32) -> bool {
 /// Scans one chunk column inside the sphere of `radius` round `center`, appending the spawnable cells (the chunk and its neighbours must be loaded: [`can_scan`]).
 /// Each (x, z) of the column is walked upwards with a sliding window of three cells, so a solid cell (most of them) costs one block read.
 pub fn scan_column(world: &mut World, cx: i32, cz: i32, center: (i32, i32, i32), radius: i32, out: &mut Vec<SonarCell>) {
+    let mut budget = i64::MAX;
+    scan_column_budget(world, cx, cz, center, radius, 0, &mut budget, out);
+}
+
+/// [`scan_column`] in parts: the stacks `from..256` of the column (stack `i` is x `i & 15`, z `i >> 4`; the order of the whole scan is the same), until `budget` cells
+/// (block reads) are used up; each stack costs at least one. Returns the next stack (256: the column is done).
+#[allow(clippy::too_many_arguments)]
+pub fn scan_column_budget(world: &mut World, cx: i32, cz: i32, center: (i32, i32, i32), radius: i32, from: usize, budget: &mut i64, out: &mut Vec<SonarCell>) -> usize {
+    let mut i = from;
+    while i < 256 && *budget > 0 {
+        let (x, z) = (cx * 16 + (i & 15) as i32, cz * 16 + (i >> 4) as i32);
+        *budget -= i64::from(scan_stack(world, x, z, center, radius, out)).max(1);
+        i += 1;
+    }
+    i
+}
+
+/// One (x, z) stack of the sphere, walked upwards with the sliding window; returns the cells it covered (its height inside the sphere).
+fn scan_stack(world: &mut World, x: i32, z: i32, center: (i32, i32, i32), radius: i32, out: &mut Vec<SonarCell>) -> i32 {
     let (sx, sy, sz) = center;
     let (min_y, max_y) = (world.bounds().min_y, world.bounds().max_y);
-    for lz in 0..16 {
-        for lx in 0..16 {
-            let (x, z) = (cx * 16 + lx, cz * 16 + lz);
-            let d2 = (x - sx) * (x - sx) + (z - sz) * (z - sz);
-            if d2 > radius * radius {
-                continue;
-            }
-            let half = ((radius * radius - d2) as f64).sqrt() as i32;
-            let (lo, hi) = ((sy - half).max(min_y), (sy + half).min(max_y - 1));
-            if lo > hi {
-                continue;
-            }
-            // the sliding window: below / feet / head
-            let mut below = if lo > min_y { world.get_block(x, lo - 1, z) } else { 7 };
-            let mut feet = world.get_block(x, lo, z);
-            for y in lo..=hi {
-                let head = if y + 1 < max_y { world.get_block(x, y + 1, z) } else { 0 };
-                if below != 0 && below != 7 && !crate::block::is_solid(head) && feet_free(feet) {
-                    let meta = world.get_block_metadata(x, y - 1, z);
-                    if crate::populate::spawn_cells_ok(below, meta, feet, head) && world.is_underground(x, y, z) {
-                        if let Some(w) = light_weight(world, x, y, z) {
-                            out.push(SonarCell { x, y, z, eighths: w });
-                        }
-                    }
+    let d2 = (x - sx) * (x - sx) + (z - sz) * (z - sz);
+    if d2 > radius * radius {
+        return 0;
+    }
+    let half = ((radius * radius - d2) as f64).sqrt() as i32;
+    let (lo, hi) = ((sy - half).max(min_y), (sy + half).min(max_y - 1));
+    if lo > hi {
+        return 0;
+    }
+    // the sliding window: below / feet / head
+    let mut below = if lo > min_y { world.get_block(x, lo - 1, z) } else { 7 };
+    let mut feet = world.get_block(x, lo, z);
+    for y in lo..=hi {
+        let head = if y + 1 < max_y { world.get_block(x, y + 1, z) } else { 0 };
+        if below != 0 && below != 7 && !crate::block::is_solid(head) && feet_free(feet) {
+            let meta = world.get_block_metadata(x, y - 1, z);
+            if crate::populate::spawn_cells_ok(below, meta, feet, head) && world.is_underground(x, y, z) {
+                if let Some(w) = light_weight(world, x, y, z) {
+                    out.push(SonarCell { x, y, z, eighths: w });
                 }
-                below = feet;
-                feet = head;
             }
         }
+        below = feet;
+        feet = head;
     }
+    hi - lo + 1
 }
 
 #[inline]
@@ -271,41 +286,77 @@ pub struct Bin {
     pub pocket: u16,
 }
 
+/// The running sums of [`bin_cells`]: cells are added in parts (a few thousand a tick) and the bins read at the end.
+#[derive(Debug)]
+pub struct Binner {
+    bin: i32,
+    center: (i32, i32, i32),
+    map: HashMap<(i32, i32, i32), BinAcc>,
+}
+
+#[derive(Debug)]
+struct BinAcc {
+    eighths: u32,
+    cells: u32,
+    sum: (u32, u32, u32),
+    inner: bool,
+}
+
+impl Binner {
+    pub fn new(center: (i32, i32, i32), bin: i32) -> Self {
+        Self { bin, center, map: HashMap::new() }
+    }
+
+    pub fn add(&mut self, cells: &[SonarCell]) {
+        let (bin, center) = (self.bin, self.center);
+        for c in cells {
+            let (dx, dy, dz) = (c.x - center.0, c.y - center.1, c.z - center.2);
+            let key = (dx.div_euclid(bin), dy.div_euclid(bin), dz.div_euclid(bin));
+            let a = self.map.entry(key).or_insert(BinAcc { eighths: 0, cells: 0, sum: (0, 0, 0), inner: false });
+            a.eighths += u32::from(c.eighths);
+            a.cells += 1;
+            a.sum.0 += dx.rem_euclid(bin) as u32;
+            a.sum.1 += dy.rem_euclid(bin) as u32;
+            a.sum.2 += dz.rem_euclid(bin) as u32;
+            a.inner |= dx * dx + dy * dy + dz * dz <= INNER * INNER;
+        }
+    }
+
+    /// The bins so far.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// The bins, sorted by position (deterministic). Pocket ids are 0 until [`pockets`].
+    pub fn finish(self) -> Vec<Bin> {
+        let mut v: Vec<Bin> = self
+            .map
+            .into_iter()
+            .map(|((bx, by, bz), a)| Bin {
+                bx: bx.clamp(-128, 127) as i8,
+                by: by.clamp(-128, 127) as i8,
+                bz: bz.clamp(-128, 127) as i8,
+                eighths: a.eighths,
+                cells: a.cells.min(u32::from(u16::MAX)) as u16,
+                centroid: ((a.sum.0 / a.cells) as u8, (a.sum.1 / a.cells) as u8, (a.sum.2 / a.cells) as u8),
+                inner: a.inner,
+                pocket: 0,
+            })
+            .collect();
+        v.sort_by_key(|b| (b.bx, b.by, b.bz));
+        v
+    }
+}
+
 /// The cells in bins of `bin` blocks round `center` (sorted by bin position: deterministic). Pocket ids are 0 until [`pockets`].
 pub fn bin_cells(cells: &[SonarCell], center: (i32, i32, i32), bin: i32) -> Vec<Bin> {
-    struct Acc {
-        eighths: u32,
-        cells: u32,
-        sum: (u32, u32, u32),
-        inner: bool,
-    }
-    let mut map: HashMap<(i32, i32, i32), Acc> = HashMap::new();
-    for c in cells {
-        let (dx, dy, dz) = (c.x - center.0, c.y - center.1, c.z - center.2);
-        let key = (dx.div_euclid(bin), dy.div_euclid(bin), dz.div_euclid(bin));
-        let a = map.entry(key).or_insert(Acc { eighths: 0, cells: 0, sum: (0, 0, 0), inner: false });
-        a.eighths += u32::from(c.eighths);
-        a.cells += 1;
-        a.sum.0 += dx.rem_euclid(bin) as u32;
-        a.sum.1 += dy.rem_euclid(bin) as u32;
-        a.sum.2 += dz.rem_euclid(bin) as u32;
-        a.inner |= dx * dx + dy * dy + dz * dz <= INNER * INNER;
-    }
-    let mut v: Vec<Bin> = map
-        .into_iter()
-        .map(|((bx, by, bz), a)| Bin {
-            bx: bx.clamp(-128, 127) as i8,
-            by: by.clamp(-128, 127) as i8,
-            bz: bz.clamp(-128, 127) as i8,
-            eighths: a.eighths,
-            cells: a.cells.min(u32::from(u16::MAX)) as u16,
-            centroid: ((a.sum.0 / a.cells) as u8, (a.sum.1 / a.cells) as u8, (a.sum.2 / a.cells) as u8),
-            inner: a.inner,
-            pocket: 0,
-        })
-        .collect();
-    v.sort_by_key(|b| (b.bx, b.by, b.bz));
-    v
+    let mut b = Binner::new(center, bin);
+    b.add(cells);
+    b.finish()
 }
 
 /// Bins the cells at [`BIN`] and, when that gives more than [`MAX_BINS`], again at [`BIN_COARSE`]. Returns the bins and the edge used.

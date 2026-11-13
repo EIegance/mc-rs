@@ -57,6 +57,8 @@ pub struct HostConfig {
     pub modern_trapdoors: bool,
     /// The extension `craft-shift-into-grid`: the server serves the grid shift-click (button 2 of mode 1) and says so to its clients. Applied to the three dimensions.
     pub craft_shift_grid: bool,
+    /// The extension `sort-assist` (EXT-SORT-8, default on): a client that lists `MCRS|Sort` can sort a window in one message. Off: the channel is ignored.
+    pub sort_assist: bool,
     /// The backports in force (`mc_backports`, BP-1; the registry's `bp_*` rows). None (the default here) is vanilla; applied to the three
     /// dimensions and announced to the clients (`MCRS|Ext` v2).
     pub backports: mc_backports::Backports,
@@ -656,6 +658,7 @@ impl Host {
         server.net().spectator_mode = cfg.spectator_mode;
         server.net().modern_commands = cfg.modern_commands;
         server.net().content_packs = cfg.content_packs;
+        server.net().sort_assist = cfg.sort_assist;
         server.net().ench_config = cfg.enchanting_rework.clone();
         server.set_mob_difficulty(cfg.mob_difficulty.clone());
         if cfg.mob_difficulty.is_some() {
@@ -1246,6 +1249,7 @@ mod tests {
             server_relight: false,
             modern_trapdoors: false,
             craft_shift_grid: true,
+            sort_assist: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             snow_golem_damage: 0,

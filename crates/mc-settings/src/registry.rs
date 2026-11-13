@@ -1152,9 +1152,9 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
-    tog("sonar_block", WorldRules, "Sonar Block", "on", NextWorld)
+    tog("sonar_block", WorldRules, "Sonar Block", "off", NextWorld)
         .integrated("sonar-block")
-        .hint("Adds the craftable Sonar block that shows dark spawnable cave pockets through the ground; off hides the recipe.")
+        .hint("Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
         .integrated("snow-golem-damage")
@@ -1241,6 +1241,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("extended-view-distance")
         .hint("Lets Server View go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
         .at(U::World, "Simulation"),
+    tog("sort_assist", WorldRules, "Sort Assist", "on", NextWorld)
+        .integrated("sort-assist")
+        .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
+        .at(U::World, "Rules"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")
@@ -1456,10 +1460,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
-        .at(U::Server, "Server"),
-    tog("sort-assist", Server, "Sort Assist", "true", Restart)
-        .dedicated()
-        .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; vanilla clients are not affected.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)

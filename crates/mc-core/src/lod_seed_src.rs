@@ -252,7 +252,13 @@ fn worker(sh: Arc<Shared>, purge: bool) {
             }
             c => {
                 let t0 = Instant::now();
-                let sections = sampler.node(level, x, z);
+                // (a panic in the sampler loses that node, not the worker: the node leaves the in-flight set and the counters stay true)
+                let Ok(sections) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sampler.node(level, x, z))) else {
+                    eprintln!("[lod-seed] the sampler panicked on node L{level} ({x}, {z}): skipped");
+                    sh.running.fetch_sub(1, Ordering::AcqRel);
+                    lock(&sh.q).in_flight.remove(&node);
+                    continue;
+                };
                 let ns = t0.elapsed().as_nanos() as u64;
                 sh.gen_ns.fetch_add(ns, Ordering::Relaxed);
                 sh.level_nodes[level as usize & 7].fetch_add(1, Ordering::Relaxed);

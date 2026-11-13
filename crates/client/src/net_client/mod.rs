@@ -873,6 +873,9 @@ impl Remote {
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
+            // (SPAWN-SONAR: this client knows the Sonar block; a server sends a client that does not list the channel a note block in its place, so an older client never meets
+            // the unknown id. SN-3, the view of a ping, is not built: the ping messages are ignored)
+            channels.push(mc_net::sonar_channel::CHANNEL);
             // (the extension channels the server sends only to a client that listed them: the spectator list, the dust crosses, the bobber's hook and bite)
             channels.push(mc_net::spec_channel::CHANNEL);
             channels.push(mc_net::dust_channel::CHANNEL);

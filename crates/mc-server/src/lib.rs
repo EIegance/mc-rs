@@ -69,6 +69,7 @@ pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
 pub mod sonar;
+pub mod sonar_sub;
 pub mod easel_net;
 pub mod far_ring;
 pub mod lod_service;
@@ -253,6 +254,9 @@ pub struct ServerPlayer {
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
+    /// `MCRS|Sonar` (SPAWN-SONAR): the client listed the channel in its `REGISTER`, so it knows the Sonar block. Any other client is sent a note block instead
+    /// (`sonar_sub`) and no ping data.
+    pub sonar_registered: bool,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -344,6 +348,7 @@ impl ServerPlayer {
             ench_capable: false,
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,
+            sonar_registered: false,
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
             skin: None,
@@ -912,6 +917,22 @@ impl Net {
     /// [`Net::send`] of a packet that is already encoded: `bytes` is its body (after the id byte), `hash` is `fnv(bytes)` (read in log
     /// mode only). The tracker encodes a packet once for all its viewers.
     pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
+        // (SPAWN-SONAR: a client that does not know the Sonar block is sent a note block in its place; the switch off: the bytes are untouched)
+        if self.sonar_sub_for(player) && sonar_sub::may_carry(id) {
+            if let Some(patched) = sonar_sub::substitute(id, bytes) {
+                let hash = if self.net_mode { 0 } else { fnv(&patched) };
+                return self.push_encoded(player, tick, id, &patched, hash);
+            }
+        }
+        self.push_encoded(player, tick, id, bytes, hash);
+    }
+
+    /// Whether what is sent to player `idx` is rewritten for a client without the Sonar block.
+    pub(crate) fn sonar_sub_for(&self, idx: usize) -> bool {
+        !self.players[idx].sonar_registered && mc_core::sonar::active()
+    }
+
+    fn push_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         let tick = self.log_tick.unwrap_or(tick);
         let p = &mut self.players[player];
         if self.net_mode {

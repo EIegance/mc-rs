@@ -120,6 +120,7 @@ pub const KEYS: [&str; 87] = [
     "mob_cap_deep_water",
     "server_relight",
     "extended_view_distance",
+    "sort_assist",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -265,7 +266,7 @@ pub struct ExtOptions {
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
-    /// SPAWN-SONAR (`sonar_block`; default on): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
+    /// SPAWN-SONAR (`sonar_block`; default off until the client view SN-3 is built): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
     pub sonar: bool,
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
     /// registry's default, 0 is vanilla). Applies to the next world.
@@ -314,6 +315,8 @@ pub struct ExtOptions {
     pub server_relight: bool,
     /// The single-player server's: Server View may go above vanilla's 15, up to 32 (`extended-view-distance`; default off, off is vanilla).
     pub extended_view_distance: bool,
+    /// The single-player server's: a Rust client that lists `MCRS|Sort` can sort a window in one message (`sort-assist`, EXT-SORT-8; default on).
+    pub sort_assist: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -399,7 +402,7 @@ impl Default for ExtOptions {
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
-            sonar: true,
+            sonar: false,
             snow_golem_damage: 1,
             enderman_griefing: true,
             monster_spawn_max_light: 7,
@@ -423,6 +426,7 @@ impl Default for ExtOptions {
             mob_cap_deep_water: 5,
             server_relight: false,
             extended_view_distance: false,
+            sort_assist: true,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -534,6 +538,7 @@ impl ExtOptions {
             "mob_cap_deep_water" => self.mob_cap_deep_water.to_string(),
             "server_relight" => on_off(self.server_relight),
             "extended_view_distance" => on_off(self.extended_view_distance),
+            "sort_assist" => on_off(self.sort_assist),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -639,6 +644,7 @@ impl ExtOptions {
             "mob_cap_deep_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_water = v).is_some(),
             "server_relight" => parse_bool(value).map(|v| self.server_relight = v).is_some(),
             "extended_view_distance" => parse_bool(value).map(|v| self.extended_view_distance = v).is_some(),
+            "sort_assist" => parse_bool(value).map(|v| self.sort_assist = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -1186,6 +1192,7 @@ mod tests {
             mob_cap_deep_water: 7,
             server_relight: true,
             extended_view_distance: true,
+            sort_assist: false,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -1500,7 +1507,6 @@ taau_sharpness=30");
             want.content_packs = true;
             // (nor does `ca_enabled`: no launcher flag, the game default, on)
             want.ca_enabled = true;
-            want.sonar = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
             want.snow_golem_damage = 1;
             // (nor do the single-player server rules of SP-SERVER-ROWS: no launcher flag, no key in the file above)
@@ -1527,6 +1533,7 @@ taau_sharpness=30");
             want.mob_cap_deep_water = d.mob_cap_deep_water;
             want.server_relight = d.server_relight;
             want.extended_view_distance = d.extended_view_distance;
+            want.sort_assist = d.sort_assist;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
             // (nor do the VOX switches: the file above does not list them, the game default is on)

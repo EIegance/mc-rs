@@ -49,7 +49,8 @@ impl ParticleManager {
                 let fx = random.next_float();
                 let fz = random.next_float();
                 if id > 0 {
-                    let props = block::by_id(id).expect("registered");
+                    // (an id this build does not know, a newer server's block: no splash)
+                    let Some(props) = block::by_id(id) else { continue };
                     let min_y = props.shape[1];
                     let (px, py, pz) = ((x as f32 + fx) as f64, (h as f32 + 0.1f32) as f64 - min_y, (z as f32 + fz) as f64);
                     if props.material == Material::Lava {

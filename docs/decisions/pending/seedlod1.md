@@ -24,7 +24,7 @@ Branch `worktree-agent-a21b1d93dd1b67932`, plan `docs/extensions/lod/SEEDGEN-LOD
 7. **Thread priority:** below normal (`SetThreadPriority(-1)` on Windows, `nice(5)` on Linux), no new crate. The 3 s pause after a join comes from the
    source's `pause`; the "above the fill gate" pause is exposed as `SeedSource::set_paused` but not wired to `fill_gate.rs` yet (the gate is
    perf-layer code with no public "chunks are streaming" signal).
-8. **Settings:** `lod_seed` (Graphics > Distant Terrain, on, needs `lod`) and `lod_seed_threads` (Performance > Chunk Loading, Auto = cores / 4 clamped
+8. **Settings:** `lod_seed` (Graphics > Distant Terrain, on, needs `lod`) and `lod_seed_threads` (Graphics > Distant Terrain, Auto = cores / 4 clamped
    1..6, manual 1..16, Live). LOD itself keeps its default (off).
 9. **Not done here (plan slices):** GenInfo / blobs (S3), the stamp-keyed folder for servers and not wiping `client-built` (S4 rest), blending with
    frontiers, Beta regions, structures and trees (S6), deltas (S8), server-built opt-in (S7), determinism harness on 1/2/8 workers with hash tables (S2).

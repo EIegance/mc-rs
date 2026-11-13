@@ -207,7 +207,7 @@ Tests (feature lane: the feature's own tests, `preland.py --quick`; no oracle):
   one dust burns `BURN_TICKS` = 600 ticks (30 s); while it burns the sonar pings again every `REPING_TICKS` = 160 ticks (8 s = the show time) and every right-click or
   redstone edge pings at once, free. With nothing burning, a ping takes the next dust, or is a dull click without one. A sonar that is **powered** takes the next dust
   when one is used up (a hopper-fed powered sonar projects for good). The rates are constants in `mc_core::sonar`; the user can retune them.
-- Settings: `sonar_block` (World Rules, server property `sonar-block`, default on, single-player switch through `.integrated`). `sonar_cooldown` is dropped; the radius stays 128 (a constant);
+- Settings: `sonar_block` (World Rules, server property `sonar-block`, default off until the client view SN-3 is built (then the default is the user's choice again), single-player switch through `.integrated`). `sonar_cooldown` is dropped; the radius stays 128 (a constant);
   `sonar_show` belongs to SN-3 (the client).
 - Not in SN-1/SN-2: the client state, the Vulkan pass and the ring (SN-3). A multiplayer client does not learn the server's switch yet, so its creative list does not
   offer the Sonar (survival crafting works: the server sends the result).

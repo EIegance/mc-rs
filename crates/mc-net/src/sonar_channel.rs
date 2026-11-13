@@ -21,6 +21,11 @@ pub const MAX_BLOBS: usize = 2000;
 /// The most pockets one `Pockets` message holds.
 pub const MAX_POCKETS: usize = 6000;
 
+/// Whether a `REGISTER` message lists this channel.
+pub fn registers(data: &[u8]) -> bool {
+    data.len() <= 16 * 1024 && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
 /// One blob: a bin of the result, relative to the sonar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blob {

@@ -117,7 +117,8 @@ impl Net {
     /// the layer is off; the caller sends it inline.
     pub(crate) fn send_chunks_deferred(&mut self, world: &World, idx: usize, tick: i32, list: &[(i32, i32)]) -> bool {
         // (HZ-4: nothing to compress for a memory connection: the caller stores the bytes inline)
-        if !self.may_defer() || self.raw_chunks_for(idx) {
+        // (SPAWN-SONAR: a client without the Sonar block is sent a rewritten copy inline, see `sonar_sub`)
+        if !self.may_defer() || self.raw_chunks_for(idx) || self.sonar_sub_for(idx) {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);
@@ -151,8 +152,12 @@ impl Net {
         if receivers.is_empty() {
             return true;
         }
+        // (SPAWN-SONAR: one encoding for every receiver cannot serve a client without the Sonar block: all are sent inline)
+        if receivers.iter().any(|&idx| self.sonar_sub_for(idx)) {
+            return false;
+        }
         let id = packet.id();
-        let job = self.submit_zlib(bytes, false, DeferredPacket::Chunk(packet));
+        let job =self.submit_zlib(bytes, false, DeferredPacket::Chunk(packet));
         for idx in receivers {
             self.reserve(idx, tick, job, id);
         }

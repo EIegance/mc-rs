@@ -143,8 +143,28 @@ struct SeedLink {
     busy_since: Option<Instant>,
 }
 
+/// SEEDGEN-LOD: the seed's work that runs off the frame thread: reading the save's seed and config, making the source (the generator is built there), and the sources that
+/// end. The threads that can write to the cache are joined when the cache closes (`LodClient::drop`), so a quick rejoin cannot open it beside them.
+#[derive(Default)]
+struct SeedAsync {
+    /// The save's seed info being read.
+    info: Option<std::sync::mpsc::Receiver<Option<SeedInfo>>>,
+    /// A source being made.
+    start: Option<SeedStart>,
+    /// Retired sources ending, and finished starts.
+    retiring: Vec<std::thread::JoinHandle<()>>,
+}
+
+struct SeedStart {
+    rx: std::sync::mpsc::Receiver<Option<SeedSource>>,
+    /// The `lod_seed_threads` word it is made for.
+    setting: u32,
+    handle: std::thread::JoinHandle<()>,
+}
+
 pub struct LodClient {
     ingest: Option<LodIngest>,
+    seed_async: SeedAsync,
     /// SEEDGEN-LOD: what the sampler needs (single player: the save's seed and config; a server: slice S3), and the source while it runs.
     seed_info: Option<SeedInfo>,
     seed: Option<SeedLink>,
@@ -190,6 +210,7 @@ impl LodClient {
                 draw_wait: 0,
                 ingest: Some(ingest),
                 seed_info: None,
+                seed_async: SeedAsync::default(),
                 seed: None,
                 dim: dimension,
                 has_sky,
@@ -234,6 +255,7 @@ impl LodClient {
                     draw_wait: 0,
                     ingest: Some(ingest),
                     seed_info: None,
+                    seed_async: SeedAsync::default(),
                     seed: None,
                     dim: dimension,
                     has_sky,
@@ -261,35 +283,83 @@ impl LodClient {
         }
     }
 
-    /// SEEDGEN-LOD: the world's seed and generator config (`None`: this world cannot be made from the seed, or it is not known yet).
-    pub fn set_seed_info(&mut self, info: Option<SeedInfo>) {
-        self.seed_info = info;
+    /// SEEDGEN-LOD: reads the save's seed and generator config (single player) on a thread of its own: it opens the save and the worldgen store, which must not hold a frame.
+    /// [`LodClient::apply_seed`] takes the answer when it is there; until then the world is "not known yet".
+    pub fn set_seed_save(&mut self, save_dir: PathBuf) {
+        self.seed_info = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("lod-seed-info".into()).spawn(move || drop(tx.send(SeedInfo::from_save(&save_dir)))).is_ok() {
+            self.seed_async.info = Some(rx);
+        }
+    }
+
+    /// Ends the source `old` on a thread of its own (ending the workers waits for the node that runs); the cache's close waits for that thread.
+    fn retire_seed(&mut self, old: SeedLink) {
+        if let Ok(h) = std::thread::Builder::new().name("lod-seed-close".into()).spawn(move || drop(old)) {
+            self.seed_async.retiring.push(h);
+        }
     }
 
     /// SEEDGEN-LOD: the settings `lod_seed` (already ANDed with `lod`) and `lod_seed_threads` (0 = Auto), once a second: starts, restarts or ends the source.
-    /// Only the overworld of a world the client knows the seed of, and never while a server fills the cache.
+    /// Only the overworld of a world the client knows the seed of, and never while a server fills the cache. Nothing here waits: the save is read, the source made
+    /// (its generator built, its config hashed) and the old one ended on helper threads, and the answers are taken on a later call.
     pub fn apply_seed(&mut self, enabled: bool, threads_setting: u32) {
+        self.seed_async.retiring.retain(|h| !h.is_finished());
+        if let Some(rx) = self.seed_async.info.as_ref() {
+            match rx.try_recv() {
+                Ok(info) => {
+                    self.seed_info = info;
+                    self.seed_async.info = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.seed_async.info = None,
+            }
+        }
         let want = enabled && self.dim == 0 && !self.is_server_fed() && self.seed_info.is_some() && self.ingest.is_some();
         let running = self.seed.as_ref().map(|s| s.setting);
         if !want || running.is_some_and(|r| r != threads_setting) {
             if let Some(old) = self.seed.take() {
-                // (ending the workers waits for the node that runs: not on the frame thread)
-                let _ = std::thread::Builder::new().name("lod-seed-close".into()).spawn(move || drop(old));
+                self.retire_seed(old);
             }
         }
-        if want && self.seed.is_none() {
+        // (a start that is no longer wanted: its receiver goes, and the thread drops the source it made)
+        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting) {
+            if let Some(st) = self.seed_async.start.take() {
+                drop(st.rx);
+                self.seed_async.retiring.push(st.handle);
+            }
+        }
+        if let Some(st) = self.seed_async.start.as_ref() {
+            let got = match st.rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+            };
+            if let Some(result) = got {
+                let st = self.seed_async.start.take().expect("a start");
+                let setting = st.setting;
+                self.seed_async.retiring.push(st.handle);
+                match result {
+                    Some(src) => {
+                        eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
+                        self.seed = Some(SeedLink { src, setting, age: 0, busy_since: None });
+                    }
+                    None => {
+                        eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
+                        self.seed_info = None;
+                    }
+                }
+            }
+        }
+        if want && self.seed.is_none() && self.seed_async.start.is_none() {
             let (Some(info), Some(ingest)) = (self.seed_info.clone(), self.ingest.as_ref()) else { return };
+            let sink = ingest.seed_sink();
             let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
             let threads = thread_count(threads_setting, logical);
-            match SeedSource::start(info, ingest.seed_sink(), threads, SEED_PAUSE) {
-                Some(src) => {
-                    eprintln!("[lod] terrain from the seed: {threads} worker threads");
-                    self.seed = Some(SeedLink { src, setting: threads_setting, age: 0, busy_since: None });
-                }
-                None => {
-                    eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
-                    self.seed_info = None;
-                }
+            let (tx, rx) = std::sync::mpsc::channel();
+            // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
+            if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
+                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, handle });
             }
         }
         #[cfg(feature = "vulkan")]
@@ -591,10 +661,21 @@ impl Drop for LodClient {
     /// Ends the workers on a thread of their own: the service waits for the job that runs and rebuilds the mips, which must not hold a frame.
     fn drop(&mut self) {
         let seed = self.seed.take();
+        // (the retired sources and a start under way write to the cache too: the close waits for their threads)
+        let mut waits = std::mem::take(&mut self.seed_async.retiring);
+        if let Some(st) = self.seed_async.start.take() {
+            drop(st.rx);
+            waits.push(st.handle);
+        }
         if let Some(ingest) = self.ingest.take() {
             // (the root counts as closing at once: a quick rejoin of the same world waits for the end of this close; THREADS-AUDIT 6;
             // the seed workers hold the cache open: they end first)
-            ingest.close_in_background_after(move || drop(seed));
+            ingest.close_in_background_after(move || {
+                drop(seed);
+                for h in waits {
+                    let _ = h.join();
+                }
+            });
         }
     }
 }

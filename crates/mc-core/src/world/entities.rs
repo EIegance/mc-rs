@@ -1749,7 +1749,8 @@ impl World {
                                 if b.intersects(&c) {
                                     out.push(c);
                                 }
-                            } else if id > 0 && block::by_id(id).is_some() {
+                            } else if id > 0 {
+                                // (an id this build does not know is a solid cube: `collision_box`)
                                 if let Some(c) = self.collision_box(id, x, y, z) {
                                     if b.intersects(&c) {
                                         out.push(c);
@@ -1765,7 +1766,8 @@ impl World {
 
     /// `Block.addCollisions` / `getCollisionShape` of the block at a position, for the classes ported so far.
     fn collision_box(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<Aabb> {
-        let props = block::by_id(id).expect("registered");
+        // an id this build does not know (a newer server's block): a solid full cube, never a panic
+        let Some(props) = block::by_id(id) else { return Some(Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0)) };
         let table = |s: &[f64; 6]| {
             Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5])
         };
@@ -2634,4 +2636,18 @@ pub fn class_table() -> &'static [u8; 4096] {
         }
         t
     })
+}
+
+#[cfg(test)]
+mod unknown_block_tests {
+    use super::*;
+
+    /// A block id this build lacks (a newer server's) is a solid cube for the collision, never a panic.
+    #[test]
+    fn an_unknown_block_id_is_a_solid_cube() {
+        let mut w = World::new(true);
+        assert!(block::by_id(3000).is_none());
+        let c = w.collision_box(3000, 4, 5, 6).expect("a solid cube");
+        assert_eq!((c.min_x, c.min_y, c.min_z, c.max_x, c.max_y, c.max_z), (4.0, 5.0, 6.0, 5.0, 6.0, 7.0));
+    }
 }

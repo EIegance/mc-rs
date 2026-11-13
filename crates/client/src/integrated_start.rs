@@ -137,6 +137,7 @@ fn host_config(
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         craft_shift_grid: ext.craft_shift_into_grid,
+        sort_assist: ext.sort_assist,
         backports: crate::backport::current(),
         snow_golem_damage: ext.snow_golem_damage as i32,
         enchanting_rework,

@@ -302,7 +302,7 @@ pub(super) fn right_click_block(
     let bounds0 = if std::env::var_os("MC_TRACE_P86_BOUNDS").is_some() {
         [67, 44, 85, 53, 126]
             .map(|id| {
-                let s = world.block_bounds.get(&id).unwrap_or_else(|| mc_core::block::by_id(id).expect("registered").shape);
+                let s = world.block_bounds.get(&id).unwrap_or_else(|| mc_core::block::by_id(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |b| b.shape));
                 format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
             })
             .join(";")
@@ -1043,7 +1043,7 @@ impl Game {
         }
         let Some(w) = self.world.as_ref() else { return };
         let one = |id: i32| {
-            let s = w.block_bounds.get(&id).unwrap_or_else(|| block::by_id(id).expect("registered").shape);
+            let s = w.block_bounds.get(&id).unwrap_or_else(|| block::by_id(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |b| b.shape));
             format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
         };
         let line = [67, 44, 85, 53, 126].map(one).join(";");
@@ -1438,7 +1438,7 @@ impl Game {
                                 l.adopt_world(w, std::time::Instant::now());
                             }
                             // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
-                            l.set_seed_info(mc_core::lod_seed::SeedInfo::from_save(&site.save_dir));
+                            l.set_seed_save(site.save_dir.clone());
                             l.apply_seed(p.seed, p.seed_threads);
                             self.lod = Some(l);
                         }
