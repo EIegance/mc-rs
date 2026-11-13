@@ -27,3 +27,14 @@ or a test before any fix (parity lane, `docs/ref/PARITY.md`).
 - `ServerPlayerEntity.tick`: removed-entity batches of 127, 5 chunks per tick, block entities then `EntityMap.addPlayer`.
 - Keep-alive every 21 handler ticks, `PlayerManager.tick` ping rotation (600), tick order overworld, Nether, End, then
   connections, then the player list.
+
+## Fixed 2026-11-12 (branch worktree-agent-ac00d19e5ba68ecf4)
+- Row 1 (crash): the item-frame branch of `tracker_update_entity` now offers the map to `world.player_ids` (the frame's own world, in
+  that list's order) and `World::map_frame_tick` skips any id that is not a player of its entity map, so no panic path is left.
+  Test: `crates/mc-server/tests/parity_tracker_frames.rs::a_map_frame_ignores_the_players_of_other_dimensions` (alice in the
+  overworld, bob in the Nether, a frame with a filled map at the spawn: alice gets map packets, bob none, no panic).
+- Row 3: `tracker_update_player` now sends the velocity packet right after the add / data / attributes packets and before attach, leash
+  and equipment (as `TrackedEntity.updatePlayer`). Test `the_velocity_packet_comes_before_the_attach_packet` (an item riding an item:
+  the only way to see the order without the `bp_leads` extension). No byte change for vanilla entities.
+- Row 2 (the send queue dropping superseded entity packets, `RemoteConnection.shouldDiscard`): DEFERRED by the coordinator's
+  decision, not changed. Row 4 untouched.

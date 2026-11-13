@@ -1480,6 +1480,20 @@ impl Net {
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
+                let (vx, vy, vz) = {
+                    let b = e.base();
+                    (b.velocity_x, b.velocity_y, b.velocity_z)
+                };
+                let sync_velocity = {
+                    let t = self.tracked_mut(nid);
+                    t.vx = vx;
+                    t.vy = vy;
+                    t.vz = vz;
+                    t.sync_velocity
+                };
+                if sync_velocity && !is_living(e) {
+                    self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
+                }
                 // a rider is attached to its vehicle for the new viewer
                 if let Some(v) = world.entity_map[&eid].base().vehicle {
                     let vn = Self::vehicle_network_id(world, v);
@@ -1504,20 +1518,6 @@ impl Net {
                 };
                 for (i, item) in eq {
                     self.send(pidx, tick, &EntityEquipment { id: nid, slot: i as i32, item: Some(item) });
-                }
-                let (vx, vy, vz) = {
-                    let b = e.base();
-                    (b.velocity_x, b.velocity_y, b.velocity_z)
-                };
-                let sync_velocity = {
-                    let t = self.tracked_mut(nid);
-                    t.vx = vx;
-                    t.vy = vy;
-                    t.vz = vz;
-                    t.sync_velocity
-                };
-                if sync_velocity && !is_living(e) {
-                    self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
                 }
                 // a bobber that hooks something (bp_rod_pull): the new tracker is told what it hooks
                 if let Entity::Bobber(_) = e {
@@ -1976,7 +1976,8 @@ impl Net {
         let frame_tick = ticks % 10 == 0 && v.is_frame;
         if frame_tick {
             // ItemFrameEntity holding a map: every player of the world is a holder and gets the map's update packet
-            let eids: Vec<u64> = self.players.iter().map(|p| p.eid).collect();
+            // (`TrackedEntity.tick`: `this.world.players`, the frame's own world; players of other dimensions are no holders)
+            let eids: Vec<u64> = world.player_ids.iter().copied().filter(|e| matches!(world.entity_map.get(e), Some(Entity::Player(_)))).collect();
             for (pid, id, data) in world.map_frame_tick(eid, &eids) {
                 let i = self.player_index(pid);
                 let tick = self.ticks;
