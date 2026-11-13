@@ -545,8 +545,10 @@ impl World {
             // WolfEntity.takeDamage: sitGoal.setEnabledWithOwner(false); an attacker that is not a player halves it
             l.sit_enabled = false;
             // (`attacker != null && !(attacker instanceof PlayerEntity) && !(attacker instanceof ArrowEntity)`)
+            // (a shooterless arrow is its own attacker, an ArrowEntity: no halving; a shooterless fireball (a dispenser's fire charge)
+            // is its own attacker too and is none of the excluded classes: it halves)
             if let Some(a) = attacker {
-                if !a.player && a.living {
+                if !a.player && (a.living || !matches!(w.entity_or_ghost(a.id), Some(Entity::Arrow(_)))) {
                     amount = (amount + 1.0f32) / 2.0f32;
                 }
             }

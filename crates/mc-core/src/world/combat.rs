@@ -124,6 +124,11 @@ impl World {
                         }
                         hit
                     } else {
+                    if m.kind == MobKind::Horse && m.base.rider == Some(attacker.id) {
+                        // HorseBaseEntity.takeDamage: its rider's blows do nothing (`rider.equals(attacker) ? false : super.takeDamage`:
+                        // AnimalEntity's flee cooldown and love reset are in the super call, which is not made)
+                        false
+                    } else {
                     if !matches!(m.kind, MobKind::Squid | MobKind::Slime | MobKind::MagmaCube | MobKind::Ghast | MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem) {
                         // AnimalEntity.takeDamage: the flee cooldown, no walk target, out of love
                         m.fast_movement_cooldown = 60;
@@ -133,10 +138,6 @@ impl World {
                         // (the walk target is cleared by AnimalEntity.takeDamage too: wolves have none)
                         m.mob.walk_target = None;
                     }
-                    if m.kind == MobKind::Horse && m.base.rider == Some(attacker.id) {
-                        // HorseBaseEntity.takeDamage: its rider's blows do nothing
-                        false
-                    } else {
                         Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker))
                     }
                     }
@@ -154,8 +155,8 @@ impl World {
             };
             let tid = t.base().network_id;
             if hit {
-                // PlayerEntity.attack: setLastAttackedMob(target)
-                p.living.last_attacked_mob = Some(target);
+                // PlayerEntity.attack: setLastAttackedMob(target): only a LivingEntity is kept
+                p.living.last_attacked_mob = matches!(t, Entity::PathMob(_) | Entity::Bat(_) | Entity::Player(_)).then_some(target);
                 p.living.last_attack_time = p.base.ticks;
                 if knockback > 0 {
                     let a = p.base.yaw * std::f32::consts::PI / 180.0f32;
@@ -707,7 +708,8 @@ impl World {
                 if dmg >= 18.0f32 {
                     self.entity_notify(EntityEvent::Stat { player: p.base.id, stat: 5242880 + 25, amount: 1 });
                 }
-                p.living.last_attacked_mob = Some(target);
+                // setLastAttackedMob(boat / minecart): not a LivingEntity, so null (the time is still set)
+                p.living.last_attacked_mob = None;
                 p.living.last_attack_time = p.base.ticks;
             }
             // the entity may have been removed (the world drops it at the end of the tick); what its damage changed stays
