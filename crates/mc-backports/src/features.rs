@@ -57,6 +57,9 @@ pub enum Feature {
     /// The VOX workstation blocks (`bp_vox_blocks`, VOX WP-B): the butcher block, kiln, composter, grindstone, smithing table, fletching table, loom,
     /// cartography table, barrel, ledger and guard post - their recipes, creative entries and the user's textures (and the Easel's and Disc Lathe's).
     VoxBlocks,
+    /// Server-only (`bp_dupe_guards`): item duplications and losses that 1.6.4 has are closed (a chest or hopper minecart sent through a portal while a
+    /// player has it open can no longer be emptied twice).
+    DupeGuards,
     /// Server-only (`bp_hopper_bowl`): a hopper is a bowl, not a full cube, for what an item or an orb does inside it (no push-out through the sides of the
     /// kill chamber), and a hopper takes the items lying in its bowl as well as those above it (modern 1.13 hopper shape).
     HopperBowl,
@@ -107,6 +110,7 @@ const TABLE: [(Feature, &str, Option<u8>); 42] = [
     (Feature::JukeboxMulti, "bp_jukebox_multi", None),
     (Feature::BeaconTallBeam, "bp_beacon_tall_beam", None),
     (Feature::VoxBlocks, "bp_vox_blocks", Some(23)),
+    (Feature::DupeGuards, "bp_dupe_guards", None),
     (Feature::HopperBowl, "bp_hopper_bowl", None),
 ];
 

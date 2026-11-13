@@ -83,6 +83,8 @@ mod fix_traveller_tests;
 mod portal_death_tests;
 #[cfg(test)]
 mod deep_entities_tests;
+#[cfg(test)]
+mod dupe_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;

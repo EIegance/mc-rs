@@ -151,9 +151,12 @@ impl World {
         }
     }
 
-    /// The horse's inventory, for the menu (the object that left the world once the horse is gone).
+    /// The horse's inventory, for the menu (the object that left the world once the horse is gone). With `bp_dupe_guards` a horse that
+    /// has died or is removed has none: `die` dropped its stacks as clones, and vanilla hands the *same* stacks to the item entities
+    /// (a later pickup shrinks the menu's copy), so the viewer's menu must not keep serving them.
     pub fn horse_inventory(&self, horse: u64) -> Option<Vec<Option<ItemStack>>> {
         match self.entity_or_ghost(horse) {
+            Some(Entity::PathMob(m)) if (m.base.removed || m.living.health <= 0.0) && self.backports.is(mc_backports::Feature::DupeGuards) => None,
             Some(Entity::PathMob(m)) => m.living.horse.as_ref().map(|h| h.inventory.clone()),
             _ => None,
         }

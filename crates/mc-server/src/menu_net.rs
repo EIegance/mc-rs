@@ -52,6 +52,16 @@ fn same(a: Option<&ItemStack>, b: &Option<NetItem>) -> bool {
     }
 }
 
+/// The block entity under an open container menu is gone (broken, exploded, replaced). Vanilla's `breakBlock` drains the
+/// *shared* stacks to size 0 as it scatters them (`stackSize -= n`), so the viewer's open menu sees empty ghosts. The port
+/// scatters a clone and removes the block entity, which would leave the menu its last copy to take from (a dupe until the
+/// viewer's next tick closes the window): empty the menu's copy as vanilla's drain does.
+fn drain_gone(grid: &mut [Option<mc_core::item::ItemStack>]) {
+    for s in grid.iter_mut() {
+        *s = None;
+    }
+}
+
 impl Net {
     /// The network id of the player's current menu.
     pub(crate) fn menu_id(&self, idx: usize) -> i32 {
@@ -64,7 +74,7 @@ impl Net {
     }
 
     /// [`Net::with_menu`] on the player's own inventory menu (`own`) instead of the open one.
-    fn with_menu_of<R>(&mut self, world: &mut World, idx: usize, own: bool, f: impl FnOnce(&mut Menu) -> R) -> R {
+    pub(crate) fn with_menu_of<R>(&mut self, world: &mut World, idx: usize, own: bool, f: impl FnOnce(&mut Menu) -> R) -> R {
         let eid = self.players[idx].eid;
         let mut was_horse = false;
         let (r, events) = with_player(world, eid, |w, p| {
@@ -92,29 +102,42 @@ impl Net {
             }
             // a horse menu works on the horse's inventory
             let horse = if let MenuKind::Horse(c) = &menu.kind { Some((c.horse, c.slots())) } else { None };
+            let mut horse_live = false;
             if let Some((hid, slots)) = horse {
-                if let Some(mut inv) = w.horse_inventory(hid) {
-                    inv.truncate(slots);
-                    menu.grid = inv;
+                match w.horse_inventory(hid) {
+                    Some(mut inv) => {
+                        inv.truncate(slots);
+                        menu.grid = inv;
+                        horse_live = true;
+                    }
+                    // dead or gone: nothing to take (and nothing to write back to)
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             // a chest or hopper minecart's menu works on the cart's slots
             let cart = if let MenuKind::Cart(id, _) = &menu.kind { Some(*id) } else { None };
+            let mut cart_live = false;
             if let Some(cid) = cart {
-                if let Some(inv) = w.cart_inventory(cid) {
-                    menu.grid = inv;
+                match w.cart_inventory(cid) {
+                    Some(inv) => {
+                        menu.grid = inv;
+                        cart_live = true;
+                    }
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             let furnace = if let MenuKind::Furnace(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = furnace {
-                if let Some((items, ..)) = w.furnace_state(x, y, z) {
-                    menu.grid = items;
+                match w.furnace_state(x, y, z) {
+                    Some((items, ..)) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             let brewing = if let MenuKind::Brewing(x, y, z) = menu.kind { Some((x, y, z)) } else { None };
             if let Some((x, y, z)) = brewing {
-                if let Some((items, _)) = w.brewing_state(x, y, z) {
-                    menu.grid = items;
+                match w.brewing_state(x, y, z) {
+                    Some((items, _)) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             // a dispenser, dropper or hopper menu likewise
@@ -123,15 +146,18 @@ impl Net {
                 _ => None,
             };
             if let Some((x, y, z)) = simple {
-                if let Some(items) = w.simple_container_contents(x, y, z) {
-                    menu.grid = items;
+                match w.simple_container_contents(x, y, z) {
+                    Some(items) => menu.grid = items,
+                    None => drain_gone(&mut menu.grid),
                 }
             }
             w.enchant_prepare(menu);
             // an anvil's result slot asks whether the player has the levels
             menu.anvil.xp_level = p.xp_level;
             let mut m = Menu { inv: &mut p.inventory, menu, creative, events: Vec::new(), world: Some(&mut *w) };
-            let r = f(&mut m);
+            // (a panic inside the click has moved items between the player's inventory, changed in place, and the menu's copy of the
+            // container: the stores below run before it goes on, or the items moved so far exist twice)
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut m)));
             let events = m.events;
             if let Some((x, y, z)) = simple {
                 let items = menu.grid.clone();
@@ -148,7 +174,7 @@ impl Net {
                 let item = menu.grid[0].clone();
                 w.beacon_store(x, y, z, item);
             }
-            if let Some(cid) = cart {
+            if let Some(cid) = cart.filter(|_| cart_live) {
                 let items = menu.grid.clone();
                 w.cart_store_inventory(cid, &items);
             }
@@ -160,13 +186,16 @@ impl Net {
                 let items = menu.grid.clone();
                 w.brewing_store(x, y, z, &items);
             }
-            if let Some(hid) = horse {
+            if let Some(hid) = horse.filter(|_| horse_live) {
                 was_horse = true;
                 // (the horse's listener: the leather and armour sounds)
                 let items = menu.grid.clone();
                 w.horse_store_inventory(hid.0, &items);
             }
-            (r, events)
+            match r {
+                Ok(r) => (r, events),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
         });
         if was_horse {
             self.drain_entity_events(world);
@@ -408,6 +437,20 @@ impl Net {
         }
     }
 
+    /// A menu is about to replace the open one without closing it (vanilla: no `onClose`, the old grid's items are lost, the cursor stays).
+    /// The stonecutter, easel and disc lathe are new menus whose input and output stacks are the player's items: they are given back
+    /// as on a close (the cursor stays); the vanilla menus keep their vanilla loss.
+    pub(crate) fn rescue_replaced_menu(&mut self, world: &mut World, idx: usize) {
+        let eid = self.players[idx].eid;
+        let owns_items = matches!(&world.entity_map[&eid], Entity::Player(p) if matches!(p.open_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Stonecutter(..) | MenuKind::Easel(..) | MenuKind::DiscLathe(..))));
+        if !owns_items {
+            return;
+        }
+        let cursor = with_player(world, eid, |_w, p| p.inventory.cursor.take());
+        self.with_menu(world, idx, |m| m.close());
+        with_player(world, eid, |_w, p| p.inventory.cursor = cursor);
+    }
+
     /// `menu.close(player)` of the open (or the own) menu: the cursor and the grid dropped, a villager let go, a chest's or an ender
     /// chest's viewer count and its block event, in the container's world.
     fn menu_close_effects(&mut self, world: &mut World, idx: usize) {
@@ -461,29 +504,36 @@ impl Net {
                 }
             }
             if let MenuKind::Horse(c) = &m.kind {
-                if let Some(mut inv) = world.horse_inventory(c.horse) {
-                    inv.truncate(c.slots());
-                    m.grid = inv;
+                match world.horse_inventory(c.horse) {
+                    Some(mut inv) => {
+                        inv.truncate(c.slots());
+                        m.grid = inv;
+                    }
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Cart(id, _) = m.kind {
-                if let Some(inv) = world.cart_inventory(id) {
-                    m.grid = inv;
+                match world.cart_inventory(id) {
+                    Some(inv) => m.grid = inv,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Furnace(x, y, z) = m.kind {
-                if let Some((items, ..)) = world.furnace_state(x, y, z) {
-                    m.grid = items;
+                match world.furnace_state(x, y, z) {
+                    Some((items, ..)) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Dispenser(x, y, z) | MenuKind::Hopper(x, y, z) = m.kind {
-                if let Some(items) = world.simple_container_contents(x, y, z) {
-                    m.grid = items;
+                match world.simple_container_contents(x, y, z) {
+                    Some(items) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
             if let MenuKind::Brewing(x, y, z) = m.kind {
-                if let Some((items, _)) = world.brewing_state(x, y, z) {
-                    m.grid = items;
+                match world.brewing_state(x, y, z) {
+                    Some((items, _)) => m.grid = items,
+                    None => drain_gone(&mut m.grid),
                 }
             }
         }
@@ -510,6 +560,7 @@ impl Net {
     /// `addListener` (the slots and cursor, `updateListeners` with the brew time when it is not 0, then the brew time
     /// again).
     pub(crate) fn open_brewing_stand(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::BREWING_STAND, 1);
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
@@ -568,6 +619,7 @@ impl Net {
     /// `ServerPlayerEntity.openFurnaceMenu(furnace)`: `OpenInventoryMenu` (type 2), the menu, `addListener` (the slots,
     /// the cursor, then the three properties).
     pub(crate) fn open_furnace(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::FURNACE, 1);
         // (getInventoryName / hasCustomName: a custom name of at least one character)
         let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
@@ -618,6 +670,7 @@ impl Net {
 
     #[allow(clippy::too_many_arguments)]
     fn open_simple_container(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), type_: i32, kind: MenuKind, name: &str, size: i32) {
+        self.rescue_replaced_menu(world, idx);
         // (a custom name is `hasCustomName` and the displayed name: a dispenser or dropper counts any name, even the empty one,
         // a hopper one of at least one character)
         let (name, custom) = match world.get_block_entity(pos.0, pos.1, pos.2) {
@@ -656,6 +709,7 @@ impl Net {
     /// then `OpenInventoryMenu` (type 6, the villager's custom name - an empty string, but a name nonetheless - and 3
     /// slots), then the villager's offers (made now if it has none) as the `MC|TrList` plugin message.
     pub fn open_trader(&mut self, world: &mut World, idx: usize, villager: u64) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::TALKED_TO_VILLAGER, 1);
         // VOX: a Consul shows its village's Ledger instead of trading (only to a client that has the channel)
         if self.vox_consul_opens(world, idx, villager) {
@@ -726,6 +780,7 @@ impl Net {
     /// the inventory's name - the horse's custom name or its kind's - its size, a custom name and the horse's network id),
     /// `new HorseMenu`, `addListener`.
     pub(crate) fn open_horse_menu(&mut self, world: &mut World, idx: usize, horse: u64) {
+        self.rescue_replaced_menu(world, idx);
         if self.players[idx].open_id != 0 {
             self.close_menu(world, idx);
         }
@@ -781,6 +836,7 @@ impl Net {
     /// `ServerPlayerEntity.openChestMenu(inventory)`: any other open menu closes first; `OpenInventoryMenu` (type 0, the
     /// inventory's name and size), `new ChestMenu` (the chests' `onOpen`), then `addListener`.
     pub(crate) fn open_chest(&mut self, world: &mut World, idx: usize, inv: mc_core::world::chests::ChestInventory) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::OPEN_CHEST, 1);
         if inv.parts.first().is_some_and(|&(cx, cy, cz)| world.get_block(cx, cy, cz) == 146) {
             self.bp_stat(world, idx, mc_core::bp_ext::stats::TRIGGER_TRAPPED_CHEST, 1);
@@ -830,6 +886,7 @@ impl Net {
     /// `openHopperMinecartMenu(cart)` (type 9, nothing closed): `OpenInventoryMenu` (the cart's custom name or
     /// "container.minecart", its size), the menu, `addListener`.
     pub(crate) fn open_cart_menu(&mut self, world: &mut World, idx: usize, cart: u64, hopper: bool) {
+        self.rescue_replaced_menu(world, idx);
         // (the hopper's menu replaces an open one without closing it, as `openEnchantingTableMenu` does: no onClose, the cursor stays)
         if self.players[idx].open_id != 0 && !hopper {
             self.close_menu(world, idx);
@@ -866,6 +923,7 @@ impl Net {
     /// block entity: as [`Net::open_chest`] (type 0, "container.enderchest", 27 slots); the chest's `onOpen` is the viewer
     /// count and its block event.
     pub(crate) fn open_ender_chest(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::OPEN_ENDER_CHEST, 1);
         if self.players[idx].open_id != 0 {
             self.close_menu(world, idx);
@@ -925,6 +983,7 @@ impl Net {
     /// slots), the menu, `addListener` (the slots and cursor, `updateListeners` with the three costs, then the three
     /// costs again).
     pub fn open_enchant_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), name: Option<mc_net::JString>) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::ENCHANTING_TABLE, 1);
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
@@ -1082,6 +1141,7 @@ impl Net {
     /// or not), the menu, `addListener` (the slots and cursor, the changed slots, then the levels and the two effects as
     /// window properties 0..2).
     pub(crate) fn open_beacon(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::BEACON, 1);
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
@@ -1140,6 +1200,7 @@ impl Net {
     /// `ServerPlayerEntity.openAnvilMenu(x, y, z)`: `OpenInventoryMenu` (type 8, "Repairing", 9 slots, a custom name), the
     /// menu, `addListener` (the slots and cursor, the changed slots, then the repair cost as window property 0).
     pub fn open_anvil(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::ANVIL, 1);
         // (vanilla replaces the open menu without closing it: no onClose, the old menu's items are lost, the cursor stays;
         // the player's own menu's sync state is the one saved before the first replacement)
@@ -1172,6 +1233,7 @@ impl Net {
     /// `bp_stonecutter` (`ServerPlayer.openMenu(StonecutterMenu)`): `OpenInventoryMenu` (type 12, "Stonecutter", 2 slots, a custom name), the menu (the
     /// input and the result live in the menu itself), `addListener`.
     pub fn open_stonecutter(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];
         sp.menu_counter = sp.menu_counter % 100 + 1;
@@ -1194,6 +1256,7 @@ impl Net {
 
     /// `ServerPlayerEntity.openCraftingTableMenu(x, y, z)`.
     pub(crate) fn open_crafting_table(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        self.rescue_replaced_menu(world, idx);
         self.bp_stat(world, idx, mc_core::bp_ext::stats::CRAFTING_TABLE, 1);
         let tick = self.ticks;
         let sp = &mut self.players[idx];
