@@ -229,6 +229,11 @@ impl Net {
         let mut jobs = std::mem::take(&mut self.sonar.jobs);
         let mut keep = Vec::with_capacity(jobs.len());
         for mut job in jobs.drain(..) {
+            // (a job nobody that can read it is connected for any more is not finished)
+            job.recipients.retain(|&c| self.players.iter().any(|p| p.conn == c && p.sonar_registered));
+            if job.recipients.is_empty() {
+                continue;
+            }
             let mut done = false;
             let msgs = job.advance(world, &mut budget, &mut done);
             for m in &msgs {

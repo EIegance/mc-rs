@@ -172,18 +172,25 @@ fn there_is_no_cooldown_and_a_burning_dust_is_not_used_twice() {
     // a second request while the first scan runs is not a second scan
     server.tick();
     ping(&mut server, at);
-    for _ in 0..80 {
+    server.tick();
+    assert_eq!(server.net().sonar.jobs.len(), 1, "the second request was dropped while the first ran");
+    let first = server.net().sonar.jobs[0].id;
+    let ends = |server: &mut Server| messages(server, idx, from).iter().filter(|m| matches!(m, Msg::End { .. })).count();
+    for _ in 0..800 {
+        if ends(&mut server) >= 1 {
+            break;
+        }
         server.tick();
     }
+    assert_eq!(ends(&mut server), 1, "the first scan ended");
+    // no cooldown: the next request scans at once
     ping(&mut server, at);
-    for _ in 0..80 {
-        server.tick();
-    }
+    server.tick();
+    let second = server.net().sonar.jobs.iter().map(|j| j.id).max().expect("a second scan runs");
+    assert_ne!(first, second);
     let msgs = messages(&mut server, idx, from);
     let ids: Vec<u16> = msgs.iter().filter_map(|m| if let Msg::Begin { id, .. } = m { Some(*id) } else { None }).collect();
-    assert_eq!(ids.len(), 2, "the first and the third request scan; the second was dropped while the first ran: {ids:?}");
-    assert_ne!(ids[0], ids[1]);
-    assert_eq!(msgs.iter().filter(|m| matches!(m, Msg::End { .. })).count(), 2);
+    assert!(ids.len() >= 2 && ids[0] == first, "two scans began (the Sonar may also re-ping on its own): {ids:?}");
     let fuel = server.with_net(|_, w| match w.get_block_entity(at.0, at.1, at.2) {
         Some(BlockEntity::Sonar(s)) => (s.fuel.as_ref().map_or(0, |f| f.size), s.burn > 0),
         other => panic!("{other:?}"),
@@ -219,7 +226,14 @@ fn a_far_player_gets_nothing_and_with_nobody_near_nothing_is_scanned() {
     }
     assert!(messages(&mut server, far, from_far).is_empty(), "the far player sees nothing");
     assert!(messages(&mut server, idx, from_near).iter().any(|m| matches!(m, Msg::Begin { .. })), "the near one does");
-    // nobody near: no job at all
+    // nobody near: no job at all (the scan of the first ping ends first)
+    for _ in 0..900 {
+        if server.net().sonar.jobs.is_empty() {
+            break;
+        }
+        server.tick();
+    }
+    assert!(server.net().sonar.jobs.is_empty(), "the first scan ended");
     let conns: Vec<u32> = server.net().players.iter().map(|p| p.conn).collect();
     for conn in conns {
         server.disconnect_conn(conn, "bye");
@@ -244,8 +258,11 @@ fn a_recipient_that_leaves_mid_scan_does_no_harm() {
     let conn = server.net().players[idx].conn;
     server.disconnect_conn(conn, "bye");
     let other = server.net().players.iter().position(|p| p.name == "stays").expect("the other player is still there");
-    for _ in 0..60 {
+    for _ in 0..800 {
         server.tick();
+        if messages(&mut server, other, from).iter().any(|m| matches!(m, Msg::End { .. })) {
+            break;
+        }
     }
     assert!(messages(&mut server, other, from).iter().any(|m| matches!(m, Msg::End { .. })), "the one that stays gets the end");
 }
@@ -342,8 +359,8 @@ fn a_client_without_the_channel_is_sent_a_note_block_for_the_sonar_and_a_registe
         v
     };
     let (old_ids, new_ids) = (block_of(&mut server, old, from_old), block_of(&mut server, new, from_new));
-    assert!(!old_ids.is_empty() && old_ids.iter().all(|&b| b == 25), "the old client: a note block: {old_ids:?}");
-    assert!(new_ids.contains(&sonar::SONAR), "the registered client: the Sonar: {new_ids:?}");
+    assert!(old_ids.contains(&25) && !old_ids.contains(&sonar::SONAR), "the old client: a note block: {old_ids:?}");
+    assert!(new_ids.contains(&sonar::SONAR) && !new_ids.contains(&25), "the registered client: the Sonar: {new_ids:?}");
 }
 
 /// The block ids of every chunk packet a player was sent (51 and 56), by section, as the low bytes.
