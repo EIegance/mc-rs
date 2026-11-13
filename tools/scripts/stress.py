@@ -12,7 +12,7 @@ CLIENT scenarios (the PC, the GPU; nothing is compiled here): the Windows client
 per commit in SCRATCH/exe) and played through `MC_BENCH_SPEC` (crates/client/src/bench.rs: a fixed camera path, the same ticks every run) with
 `MC_FRAME_LOG` + `MC_GPU_TIMER` (the rig of gpu_gate.py). The scenario worlds are built ONCE by the server's perf probe on the VM (the
 `remote.py perf --phases ... save --world-out` of the probe's own builders, seeded: `forest`, `hall --mobs 420 --hoppers`, `clocks`, `tntbuild`)
-and cached in SCRATCH/worlds; the flyover and LOD scenarios use the 4242 bench world of chunk_insert_bench.py (view 32 around the spawn).
+and cached in SCRATCH/worlds; the flyover, native-RD-80 (skipped on a client whose render-distance slider stops below 80) and LOD scenarios use the 4242 bench world of chunk_insert_bench.py (view 32 around the spawn).
 Per scenario: fps (average, 1 % low = the mean of the slowest 1 % of frames), main-thread CPU ms per frame (`cpu_total`), render-thread CPU ms
 (`#rt_frame_us`), GPU ms (`#gpu_us`), medians over the rounds, measured over the window of the path ticks in `CLIENT[...]`.
 
@@ -94,6 +94,9 @@ CLIENT = {
                  "path": {"warm": 300, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": 0, "back": 0}},
     "tnt": {"title": "TNT chain, 729 blocks, RD 16", "world": "tnt", "cam": cam_tnt, "view": 16, "gfx": {},
             "path": {"warm": 380, "spin": 0, "fly": 0, "tail": 700, "speed": 0, "flyyaw": -90, "back": 0}},
+    # native render distance 80 (user 2026-11-13): skipped for a client whose render-distance slider stops below 80 (rd_max)
+    "native80": {"title": "flyover, native RD 80 (bench world, ring beyond it generated on the fly)", "world": "bench", "cam": cam_bench, "view": 80, "gfx": {}, "min_rd": 80,
+                 "path": {"warm": 1200, "spin": 0, "fly": 400, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
     "lod256": {"title": "distant terrain at its maximum distance (256), RD 16, look-around", "world": "bench", "cam": cam_bench, "view": 16,
                "gfx": {"lod": "on", "lod_distance": "256"},
                "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
@@ -112,6 +115,21 @@ SERVER_GROUPS = {
 
 CLIENT_METRICS = [("fps", "fps avg", True), ("low1", "1% low", True), ("main_ms", "main ms", False), ("rt_ms", "render ms", False), ("gpu_ms", "gpu ms", False)]
 SERVER_METRICS = [("wall_ms", "tick ms", False), ("cpu_ms", "cpu ms", False), ("p99_ms", "cpu p99", False), ("minsn", "Minsn/tick", False)]
+
+
+def rd_max(registry_text):
+    """The render-distance slider's maximum in a registry.rs (the client's reach), 0 when not found.
+
+    >>> rd_max('slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live)')
+    32
+    """
+    m = re.search(r'slider\("render_distance",\s*\w+,\s*"[^"]*",\s*\d+,\s*(\d+)', registry_text)
+    return int(m.group(1)) if m else 0
+
+
+def runnable(name, reach):
+    """A scenario that needs a render distance (`min_rd`) the client cannot reach is skipped (printed, not an error)."""
+    return reach >= CLIENT[name].get("min_rd", 0)
 
 
 def window(path):
@@ -428,16 +446,23 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients):
 
 
 def client_half(a, head_sha, exes):
-    """exes: [(label, exe path)]; returns {label: {scenario: metrics}}."""
+    """exes: [(label, exe path, commit)]; returns {label: {scenario: metrics}}."""
     import chunk_insert_bench as cb
     names = pick(CLIENT, a.scenarios)
     size = tuple(int(v) for v in a.size.split("x"))
     worlds = {w: ensure_world(w) for w in dict.fromkeys(CLIENT[n]["world"] for n in names)}
-    runs = {lab: {n: [] for n in names} for lab, _ in exes}
+    reach = {lab: rd_max(subprocess.run(["git", "-C", str(ROOT), "show", f"{sha}:crates/mc-settings/src/registry.rs"], capture_output=True, text=True).stdout) for lab, _, sha in exes}
+    for n in names:
+        for lab, _, _ in exes:
+            if not runnable(n, reach[lab]):
+                print(f"  skipped {n} on {lab}: the client's render distance stops at {reach[lab]} (needs {CLIENT[n]['min_rd']})", flush=True)
+    runs = {lab: {n: [] for n in names} for lab, _, _ in exes}
     for rnd in range(a.rounds):
         for n in names:
             wdir, meta = worlds[CLIENT[n]["world"]]
-            for lab, exe in exes:
+            for lab, exe, _ in exes:
+                if not runnable(n, reach[lab]):
+                    continue
                 busy = cb.wait_idle(120)
                 if busy:
                     print(f"  note: {busy} other client(s) still on the PC: the numbers share the GPU", flush=True)
@@ -445,7 +470,7 @@ def client_half(a, head_sha, exes):
                 if r:
                     runs[lab][n].append(r)
                     print(f"  round {rnd} {lab:10} {n:10} {r['fps']:6.0f} fps (1% low {r['low1']:5.0f})  main {r['main_ms']:5.2f}  render {r['rt_ms']:5.2f}  gpu {r['gpu_ms']:5.2f} ms", flush=True)
-    return {lab: {n: m for n, rs in sc.items() if (m := median_runs(rs))} for lab, sc in runs.items()}
+    return {lab: {n: m for n, rs in sc.items() if (m := median_runs(rs))} for lab, sc in runs.items()}  # (a skipped scenario has no row: `-` in the table)
 
 
 # ---- the server half --------------------------------------------------------------------------------------------------------------------------
@@ -535,9 +560,9 @@ def main(argv):
                 cb.WORK.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(a.bench_world_from / "world", cb.WORLD)
                 shutil.copy2(a.bench_world_from / "spawn.txt", cb.WORK / "spawn.txt")
-        exes = [("B" if cmp_sha else "R", a.exe or ensure_exe(head_sha))]
+        exes = [("B" if cmp_sha else "R", a.exe or ensure_exe(head_sha), head_sha)]
         if cmp_sha:
-            exes.insert(0, ("A", ensure_exe(cmp_sha)))
+            exes.insert(0, ("A", ensure_exe(cmp_sha), cmp_sha))
         res = client_half(a, head_sha, exes)
         report("client", a, head, res, a.compare, machine)
     if do_server:
