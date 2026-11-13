@@ -341,6 +341,12 @@ fn biome_decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, biome: i
     // FeatureDecorator.decorate(world, random, x, z): throws if this biome's decorator is already decorating
     let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
     assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
+    if d.kind == BiomeKind::TheEnd {
+        // `TheEndBiome.decorator` is an `EndIslandDecorator`: no plants, no biome extras (a superflat world of biome 9 reaches it here)
+        end_island_decorate(world, rnd, cfg, x, z);
+        world.source.as_mut().unwrap().decorating.remove(&biome);
+        return;
+    }
     decorate(world, rnd, cfg, d, x, z);
     world.source.as_mut().unwrap().decorating.remove(&biome);
     let _t = crate::gen_timing::scope(crate::gen_timing::Stage::BiomeExtras);
@@ -1231,7 +1237,15 @@ pub fn populate_end(world: &mut World, cx: i32, cz: i32) {
     let fresh = world.source.as_mut().unwrap().decorating.insert(biome);
     assert!(fresh, "RuntimeException: Already decorating!! (biome {biome})");
     let cfg = world.source.as_ref().expect("populate needs the chunk source").config.clone();
-    place_veins(world, rnd, &cfg, x, z);
+    end_island_decorate(world, rnd, &cfg, x, z);
+    world.source.as_mut().unwrap().decorating.remove(&biome);
+    world.fall_immediately = false;
+}
+
+/// `EndIslandDecorator.decorate()` (`TheEndBiome.decorate`): the veins, a 1 in 5 pillar, the dragon at chunk 0, 0. The End's own population
+/// and a superflat world of biome 9 with `decoration` (`FlatChunkGenerator.populateChunk` -> `Biome.decorate`) both run it.
+fn end_island_decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, x: i32, z: i32) {
+    place_veins(world, rnd, cfg, x, z);
     if rnd.next_int_bounded(5) == 0 {
         let px = x + rnd.next_int_bounded(16) + 8;
         let pz = z + rnd.next_int_bounded(16) + 8;
@@ -1242,12 +1256,11 @@ pub fn populate_end(world: &mut World, cx: i32, cz: i32) {
         // EnderDragonEntity(world) (the living constructor's Math.random draws), setPositionAndAngles(0, 128, 0, nextFloat * 360, 0)
         let mut d = world.new_animal(crate::entity::MobKind::EnderDragon, 0.0, 0.0, 0.0);
         let yaw = rnd.next_float() * 360.0f32;
-        world.end_entities.push(("EnderDragon".to_string(), 0.0, 128.0, 0.0, yaw));
         World::set_position_and_angles(&mut d.base, &mut d.living, 0.0, 128.0, 0.0, yaw, 0.0);
+        // (recorded where the entity stands: `setPositionAndAngles` adds the eye height)
+        world.end_entities.push(("EnderDragon".to_string(), d.base.x, d.base.y, d.base.z, yaw));
         world.add_entity(crate::entity::Entity::PathMob(d));
     }
-    world.source.as_mut().unwrap().decorating.remove(&biome);
-    world.fall_immediately = false;
 }
 
 /// `EndPillarFeature(END_STONE).place`: on end stone, a pillar of obsidian (height 6..37, radius 1..4) where the whole
@@ -1282,14 +1295,9 @@ fn end_pillar(world: &mut World, rnd: &JavaRandom, x: i32, y: i32, z: i32) -> bo
     // EnderCrystalEntity(world), setPositionAndAngles(x + 0.5F, y + height, z + 0.5F, nextFloat * 360, 0), addEntity
     let mut crystal = crate::entity::CrystalEntity::new(world.entity_randoms);
     let yaw = rnd.next_float() * 360.0f32;
-    world.end_entities.push((
-        "EnderCrystal".to_string(),
-        (x as f32 + 0.5f32) as f64,
-        (y + height) as f64,
-        (z as f32 + 0.5f32) as f64,
-        yaw,
-    ));
     crystal.place((x as f32 + 0.5f32) as f64, (y + height) as f64, (z as f32 + 0.5f32) as f64, yaw);
+    // (recorded where the entity stands: `setPositionAndAngles` adds the eye height)
+    world.end_entities.push(("EnderCrystal".to_string(), crystal.base.x, crystal.base.y, crystal.base.z, yaw));
     world.add_entity(crate::entity::Entity::Crystal(crystal));
     world.set_block_with_metadata(x, y + height, z, 7, 0, 2);
     true

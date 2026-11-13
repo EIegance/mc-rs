@@ -165,6 +165,18 @@ fn check_with(file: &str, seed: i64, options: &str, structures: bool) -> usize {
     if let Some(k) = (0..want.len().max(ours.len())).find(|&k| want.get(k) != ours.get(k)) {
         panic!("{file}: villager {k} differs: ours {:?}, golden {:?}", ours.get(k), want.get(k));
     }
+    // the ender crystals and the dragon the End decorator of a biome-9 world adds (FlatProbe's worldendent), in the order they were added
+    let want_end: Vec<(String, u64, u64, u64, u32)> = records
+        .iter()
+        .filter(|r| r.op == "worldendent")
+        .map(|r| (match &r.tokens[0] { mc_golden::Token::Word(w) => w.clone(), t => panic!("{t:?}") }, r.v(1).d_bits(), r.v(2).d_bits(), r.v(3).d_bits(), r.v(4).f_bits()))
+        .collect();
+    let ours_end: Vec<(String, u64, u64, u64, u32)> =
+        world.end_entities.iter().map(|(n, x, y, z, yaw)| (n.clone(), x.to_bits(), y.to_bits(), z.to_bits(), yaw.to_bits())).collect();
+    assert_eq!(ours_end, want_end, "{file}: ender crystals and dragon");
+    if want_end.len() > 0 {
+        eprintln!("{file}: {} end entities identical", want_end.len());
+    }
     // no animals: FlatChunkGenerator does not run NaturalSpawner.populateChunk
     assert!(records.iter().all(|r| r.op != "worldentity"), "{file}: the original's flat world made animals");
     assert!(world.spawned_animals.is_empty(), "{file}: animals in a flat world");
@@ -259,4 +271,17 @@ fn flat_clamped_layers_match_oracle() {
 #[test]
 fn flat_layers_only_string_matches_oracle() {
     check("worldflatx4.golden", 9, "7,2x3,2x12");
+}
+
+/// A superflat world of biome 9 (The End) with `decoration`: `Biome.decorate` is `EndIslandDecorator.decorate` (veins, an obsidian pillar with a
+/// crystal on end stone, the dragon at chunk 0, 0), not the plant decorator.
+#[test]
+fn flat_end_biome_decoration_matches_oracle() {
+    check_with("worldflatend.golden", 42, "2;7,2x3,121;9;decoration", false);
+}
+
+/// The same on a grass top (the pillar finds no end stone but still draws), with lakes and dungeons.
+#[test]
+fn flat_end_biome_grass_top_matches_oracle() {
+    check_with("worldflatend2.golden", 17, "2;7,2x3,2;9;decoration,lake,dungeon", false);
 }

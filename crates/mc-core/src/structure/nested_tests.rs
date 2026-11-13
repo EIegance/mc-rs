@@ -12,6 +12,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 thread_local! {
     /// The chunk to generate in the middle of the next start's placing (test hook in `place_in_chunk`).
     pub(super) static NESTED: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// The side of the block of chunks loaded from the armed corner (1: just that chunk).
+    pub(super) static SPAN: Cell<i32> = const { Cell::new(1) };
+    /// How many pieces are placing right now (`StructureStart.postProcess` running), and how often one began while another was.
+    pub(super) static PLACING: Cell<u32> = const { Cell::new(0) };
+    pub(super) static REENTERED: Cell<u32> = const { Cell::new(0) };
 }
 
 fn nether() -> World {
@@ -97,4 +102,35 @@ fn right_turn_reads_writes_and_places() {
     assert!(left.post_process(&mut w2, &JavaRandom::new(1), &clip));
     // (what the two turns place is not asserted: a sample of the box found only air in the integration run and the cause was not found;
     // the piece exists only in a saved structure, the original never creates one - see the integration-b3 decision file)
+}
+
+/// A nested population that reaches a start while its pieces are placing re-enters `postProcess` (the original goes on, sharing the piece
+/// objects): no panic, and no crash except the iterator's `ConcurrentModificationException` for a new start. Corners of a 4x4 block loaded in the
+/// middle of the first start's placing; some of them complete the population of a chunk the same fortress reaches.
+#[test]
+fn nested_population_reenters_a_placing_start() {
+    let (mut ok, mut cme, mut reentered) = (0, 0, 0);
+    SPAN.with(|c| c.set(4));
+    for nx in 3..=8 {
+        for nz in 3..=8 {
+            REENTERED.with(|c| c.set(0));
+            PLACING.with(|c| c.set(0));
+            let r = catch_unwind(AssertUnwindSafe(|| run((nx, nz))));
+            PLACING.with(|c| c.set(0));
+            NESTED.with(|c| c.set(None));
+            match r {
+                Ok(_) => ok += 1,
+                Err(e) => {
+                    let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                    assert!(msg.starts_with("ConcurrentModificationException"), "block at {nx},{nz}: {msg}");
+                    cme += 1;
+                }
+            }
+            reentered += REENTERED.with(|c| c.get());
+        }
+    }
+    SPAN.with(|c| c.set(1));
+    eprintln!("nested blocks: {ok} finished, {cme} crashed like Java, {reentered} piece placings began inside another");
+    assert!(ok > 0);
+    assert!(reentered > 0, "the scenario reaches a start that is placing");
 }
