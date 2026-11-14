@@ -155,5 +155,5 @@ fn a_generated_area_saves_the_same_bytes_dense_or_uniform_and_loads_back_equal()
     }
     assert!(chunks > 0 && uniform_arrays > 0, "the generated area has uniform arrays ({uniform_arrays} in {chunks} chunks)");
     // the shared static slices were never written through (the light engine and the setters densify first)
-    assert!(Nibbles::Zero.iter().all(|&b| b == 0) && Nibbles::Full.iter().all(|&b| b == 0xFF));
+    assert!(Nibbles::ZERO.iter().all(|&b| b == 0) && Nibbles::FULL.iter().all(|&b| b == 0xFF));
 }

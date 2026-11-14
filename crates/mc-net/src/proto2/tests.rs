@@ -258,7 +258,7 @@ fn uniform_light_sections_send_the_same_bytes_as_dense_ones() {
         uni.set_block_light(1, 2, 3, 4);
         uni.set_block_light(1, 2, 3, 0); // dense again, all 0
         if has_sky {
-            uni.sky_light = Some(Nibbles::Full);
+            uni.sky_light = Some(Nibbles::FULL);
         }
         let mut dense = Section::new(-16, has_sky);
         dense.blocks[5] = 3;

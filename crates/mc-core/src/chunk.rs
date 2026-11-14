@@ -145,9 +145,9 @@ impl Section {
             random_ticking: 0,
             blocks: vec![0; 4096],
             add: None,
-            data: Nibbles::Zero,
-            block_light: Nibbles::Zero,
-            sky_light: has_sky_light.then_some(Nibbles::Zero),
+            data: Nibbles::ZERO,
+            block_light: Nibbles::ZERO,
+            sky_light: has_sky_light.then_some(Nibbles::ZERO),
         }
     }
 
@@ -268,7 +268,7 @@ impl Section {
     }
 
     pub fn get_sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
-        nibble_get(self.sky_light.as_ref().expect("NullPointerException"), x, y, z).expect("ArrayIndexOutOfBoundsException")
+        self.sky_light.as_ref().expect("NullPointerException").get_at(nibble_index(x, y, z)).expect("ArrayIndexOutOfBoundsException")
     }
 
     pub fn set_sky_light(&mut self, x: i32, y: i32, z: i32, light: i32) {
@@ -276,11 +276,11 @@ impl Section {
     }
 
     pub fn get_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
-        nibble_get(&self.block_light, x, y, z).expect("ArrayIndexOutOfBoundsException")
+        self.block_light.get_at(nibble_index(x, y, z)).expect("ArrayIndexOutOfBoundsException")
     }
 
     pub fn get_metadata(&self, x: i32, y: i32, z: i32) -> i32 {
-        nibble_get(&self.data, x, y, z).expect("ArrayIndexOutOfBoundsException")
+        self.data.get_at(nibble_index(x, y, z)).expect("ArrayIndexOutOfBoundsException")
     }
 
     pub fn set_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32) {

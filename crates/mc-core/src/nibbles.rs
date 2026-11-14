@@ -12,24 +12,46 @@ pub const NIBBLE_BYTES: usize = 2048;
 static ZEROS: [u8; NIBBLE_BYTES] = [0; NIBBLE_BYTES];
 static FULLS: [u8; NIBBLE_BYTES] = [0xFF; NIBBLE_BYTES];
 
-/// A section nibble array: all 0, all 15, or dense (as stored: a loaded array may have another length).
-#[derive(Clone, Default)]
+/// A section nibble array: every nibble 0 or every nibble 15 (`Uniform(0)` / `Uniform(15)`), or dense (as stored: a loaded array may
+/// have another length). Two variants, so a read is one branch.
+#[derive(Clone)]
 pub enum Nibbles {
-    #[default]
-    Zero,
-    Full,
+    Uniform(u8),
     Dense(Vec<u8>),
 }
 
+impl Default for Nibbles {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 impl Nibbles {
+    /// Every nibble 0.
+    pub const ZERO: Nibbles = Nibbles::Uniform(0);
+    /// Every nibble 15 (bytes 0xFF).
+    pub const FULL: Nibbles = Nibbles::Uniform(15);
+
+    /// Nibble `i` (`y << 8 | z << 4 | x`), `None` past the end of a short dense array.
+    #[inline(always)]
+    pub fn get_at(&self, i: usize) -> Option<i32> {
+        match self {
+            Nibbles::Uniform(n) => Some(*n as i32),
+            Nibbles::Dense(v) => {
+                let b = *v.get(i >> 1)? as i32;
+                Some(if i & 1 == 0 { b & 15 } else { b >> 4 & 15 })
+            }
+        }
+    }
+
     /// Collapses an array of 2048 equal 0x00 / 0xFF bytes; every other array stays dense.
     pub fn from_vec(v: Vec<u8>) -> Self {
         if v.len() == NIBBLE_BYTES {
             if v.iter().all(|&b| b == 0) {
-                return Nibbles::Zero;
+                return Nibbles::ZERO;
             }
             if v.iter().all(|&b| b == 0xFF) {
-                return Nibbles::Full;
+                return Nibbles::FULL;
             }
         }
         Nibbles::Dense(v)
@@ -40,8 +62,8 @@ impl Nibbles {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Nibbles::Dense(v) => v,
-            Nibbles::Zero => &ZEROS,
-            Nibbles::Full => &FULLS,
+            Nibbles::Uniform(0) => &ZEROS,
+            Nibbles::Uniform(_) => &FULLS,
         }
     }
 
@@ -54,8 +76,8 @@ impl Nibbles {
     #[inline]
     pub fn uniform_byte(&self) -> Option<u8> {
         match self {
-            Nibbles::Zero => Some(0),
-            Nibbles::Full => Some(0xFF),
+            Nibbles::Uniform(0) => Some(0),
+            Nibbles::Uniform(_) => Some(0xFF),
             Nibbles::Dense(_) => None,
         }
     }
@@ -82,7 +104,7 @@ impl Nibbles {
 
     #[cold]
     fn densify(&mut self) {
-        let b = if matches!(self, Nibbles::Full) { 0xFF } else { 0 };
+        let b = if matches!(self, Nibbles::Uniform(0)) { 0 } else { 0xFF };
         *self = Nibbles::Dense(vec![b; NIBBLE_BYTES]);
     }
 
@@ -92,8 +114,7 @@ impl Nibbles {
         let v = (value & 15) as u8;
         match self {
             Nibbles::Dense(d) => put(d, i, v),
-            Nibbles::Zero if v == 0 => {}
-            Nibbles::Full if v == 15 => {}
+            Nibbles::Uniform(n) if *n == v => {}
             _ => put(self.make_dense(), i, v),
         }
     }
@@ -102,8 +123,8 @@ impl Nibbles {
     pub fn fill(&mut self, b: u8) {
         match self {
             Nibbles::Dense(v) if v.len() != NIBBLE_BYTES => v.fill(b),
-            _ if b == 0 => *self = Nibbles::Zero,
-            _ if b == 0xFF => *self = Nibbles::Full,
+            _ if b == 0 => *self = Nibbles::ZERO,
+            _ if b == 0xFF => *self = Nibbles::FULL,
             _ => self.make_dense().fill(b),
         }
     }
@@ -113,11 +134,11 @@ impl Nibbles {
         assert_eq!(src.len(), self.len(), "source slice length does not match destination slice length");
         if src.len() == NIBBLE_BYTES {
             if src.iter().all(|&b| b == 0) {
-                *self = Nibbles::Zero;
+                *self = Nibbles::ZERO;
                 return;
             }
             if src.iter().all(|&b| b == 0xFF) {
-                *self = Nibbles::Full;
+                *self = Nibbles::FULL;
                 return;
             }
         }
@@ -131,9 +152,9 @@ impl Nibbles {
                 return false;
             }
             if v.iter().all(|&b| b == 0) {
-                *self = Nibbles::Zero;
+                *self = Nibbles::ZERO;
             } else if v.iter().all(|&b| b == 0xFF) {
-                *self = Nibbles::Full;
+                *self = Nibbles::FULL;
             } else {
                 return false;
             }
@@ -173,8 +194,7 @@ impl From<Vec<u8>> for Nibbles {
 impl std::fmt::Debug for Nibbles {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Nibbles::Zero => f.write_str("Nibbles::Zero"),
-            Nibbles::Full => f.write_str("Nibbles::Full"),
+            Nibbles::Uniform(n) => write!(f, "Nibbles::Uniform({n})"),
             Nibbles::Dense(v) => f.debug_tuple("Nibbles::Dense").field(&v.len()).finish(),
         }
     }
@@ -213,7 +233,7 @@ mod tests {
 
     #[test]
     fn uniform_reads_like_the_dense_array() {
-        for (n, byte) in [(Nibbles::Zero, 0u8), (Nibbles::Full, 0xFF)] {
+        for (n, byte) in [(Nibbles::ZERO, 0u8), (Nibbles::FULL, 0xFF)] {
             assert_eq!(n.len(), NIBBLE_BYTES);
             assert!(!n.is_dense());
             assert_eq!(n.as_slice(), &vec![byte; NIBBLE_BYTES][..]);
@@ -226,8 +246,8 @@ mod tests {
 
     #[test]
     fn from_vec_collapses_only_uniform_2048() {
-        assert!(matches!(Nibbles::from_vec(vec![0; 2048]), Nibbles::Zero));
-        assert!(matches!(Nibbles::from_vec(vec![0xFF; 2048]), Nibbles::Full));
+        assert!(matches!(Nibbles::from_vec(vec![0; 2048]), Nibbles::Uniform(0)));
+        assert!(matches!(Nibbles::from_vec(vec![0xFF; 2048]), Nibbles::Uniform(15)));
         assert!(matches!(Nibbles::from_vec(vec![0x77; 2048]), Nibbles::Dense(_)));
         assert!(matches!(Nibbles::from_vec(vec![0; 100]), Nibbles::Dense(_)), "a short array stays as stored");
         let mut v = vec![0; 2048];
@@ -237,7 +257,7 @@ mod tests {
 
     #[test]
     fn same_value_write_keeps_it_uniform_and_a_different_one_densifies() {
-        let mut n = Nibbles::Zero;
+        let mut n = Nibbles::ZERO;
         n.set_at(10, 0);
         n.set_at(11, 16); // & 15 = 0
         assert!(!n.is_dense());
@@ -246,7 +266,7 @@ mod tests {
         assert_eq!(nib(&n, 11), 5);
         assert_eq!(nib(&n, 10), 0);
         assert_eq!(n.iter().filter(|&&b| b != 0).count(), 1);
-        let mut f = Nibbles::Full;
+        let mut f = Nibbles::FULL;
         f.set_at(3, 15);
         assert!(!f.is_dense());
         f.set_at(3, 2);
@@ -260,18 +280,18 @@ mod tests {
 
     #[test]
     fn fill_copy_and_deref_mut() {
-        let mut n = Nibbles::Full;
+        let mut n = Nibbles::FULL;
         n.fill(0);
-        assert!(matches!(n, Nibbles::Zero));
+        assert!(matches!(n, Nibbles::Uniform(0)));
         n.fill(0x33);
         assert!(n.is_dense() && n.iter().all(|&b| b == 0x33));
         n.copy_from_slice(&[0xFF; 2048]);
-        assert!(matches!(n, Nibbles::Full));
+        assert!(matches!(n, Nibbles::Uniform(15)));
         let mut src = vec![0u8; 2048];
         src[5] = 9;
         n.copy_from_slice(&src);
         assert_eq!(n, src);
-        let mut z = Nibbles::Zero;
+        let mut z = Nibbles::ZERO;
         z[7] = 1; // DerefMut
         assert!(z.is_dense() && z[7] == 1);
         let mut short = Nibbles::Dense(vec![1; 10]);
