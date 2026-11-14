@@ -407,16 +407,45 @@ impl WorldGenStore {
 
     fn activate_impl(&mut self, number: u32, frontier: bool) -> Result<()> {
         let info = self.versions.iter().find(|v| v.number == number).cloned().ok_or_else(|| StoreError(format!("version {number} does not exist")))?;
+        let mut taken = String::new();
         if frontier && (self.active != number || self.versions.len() == 1) {
-            // the frontier first: a failure leaves the old version active
-            self.snapshot_frontier(number)?;
+            // the frontier first: a failure leaves the old version active (PACK-AUTO-FRONTIER: every switch to another version takes it by itself,
+            // from the region headers of the chunks on disk, so swapping packs needs no manual re-take)
+            let started = std::time::Instant::now();
+            let n = self.snapshot_frontier(number)?;
+            taken = format!("frontier {n} chunks, {} ms", started.elapsed().as_millis());
         }
         write_atomic(&self.root.join("active.txt"), &format!("{}\n", info.file_name().trim_end_matches(".json")))?;
         if self.active != number || self.versions.len() == 1 {
-            self.log("activated", &info, "");
+            self.log("activated", &info, &taken);
         }
         self.active = number;
         Ok(())
+    }
+
+    /// Go back to `number` without taking a frontier: the undo of a switch that failed after its frontier was taken (taking it again for the
+    /// old version would replace its real frontier with the chunks that exist now).
+    pub fn reactivate_without_frontier(&mut self, number: u32) -> Result<()> {
+        self.activate_impl(number, false)
+    }
+
+    /// PACK-AUTO-FRONTIER: make sure the ACTIVE version has a frontier, at the moment a pack's world gen is (re)applied. A switch to another version
+    /// takes it by itself ([`activate`](Self::activate)); this covers the version that is already active but has no usable file (a pack applied
+    /// again after a lost or damaged file, a world switched by an older build). The chunks on disk now count as old, exactly like
+    /// [`retake_frontier`](Self::retake_frontier). `Ok(Some(chunks))` when one was taken; `Ok(None)` when there is nothing to do (the world's first
+    /// config, a good frontier already, or no chunks yet). The world must be closed or its chunks saved.
+    pub fn ensure_frontier(&self) -> Result<Option<usize>> {
+        if self.versions.len() <= 1 || self.load_frontier(self.active).is_some() {
+            return Ok(None);
+        }
+        let started = std::time::Instant::now();
+        let n = self.snapshot_frontier(self.active)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let _ = std::fs::remove_dir_all(self.blend_dir());
+        self.log("frontier taken", self.active_version(), &format!("{n} chunks, {} ms", started.elapsed().as_millis()));
+        Ok(Some(n))
     }
 
     /// `<world>/worldgen/blend`: the cached blend summaries.

@@ -176,6 +176,8 @@ impl WorldGenSetup {
             let _ = b.flush();
         }
         self.store.publish(cfg).map_err(|e| e.to_string())?;
+        // (PACK-AUTO-FRONTIER: a version that was active already but has no usable frontier file takes it now, before the blend context is read)
+        self.store.ensure_frontier().map_err(|e| e.to_string())?;
         self.config = Arc::new(cfg.gen.clone());
         self.stamp = self.store.active_stamp();
         self.blend = BlendContext::from_store(&self.store);
@@ -205,7 +207,7 @@ impl WorldGenSetup {
             }
             Err(e) => {
                 // (a version file that no longer loads: go back to the one that did)
-                let _ = self.store.activate(previous);
+                let _ = self.store.reactivate_without_frontier(previous);
                 Err(e.to_string())
             }
         }

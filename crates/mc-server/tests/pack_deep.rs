@@ -256,3 +256,94 @@ fn a_pack_first_and_the_upgrade_after_gives_the_pack_s_deep() {
         host.shutdown();
     });
 }
+
+// ------------------------------------------------------------------------------------------------------------------------------ PACK-AUTO-FRONTIER
+
+fn named_pack_bytes(name: &str, cfg: &WorldgenConfig) -> Vec<u8> {
+    let meta = Meta { name: name.into(), ..Meta::default() };
+    ContentPack::build(&meta, "World Studio test", Some(cfg), BTreeMap::new()).unwrap().to_bytes().unwrap()
+}
+
+/// Another pack config: a much hillier surface than `surface_and_deep_config`.
+fn other_config() -> WorldgenConfig {
+    let mut cfg = surface_and_deep_config();
+    cfg.gen.layers.zoom_count += 1;
+    WorldgenConfig::new("hillier", BaseKind::VanillaDefault, cfg.gen)
+}
+
+fn blend_chunks(world: &Path) -> usize {
+    match mc_content::world::blend_status(world).expect("a worldgen folder").state {
+        mc_worldgen_config::BlendState::On { chunks } => chunks,
+        other => panic!("blending should be on: {other:?}"),
+    }
+}
+
+/// Open the world, explore a square of chunks around (ox, 0), close it.
+fn explore(tmp: &Path, ox: i32) {
+    let mut host = Host::open(config(tmp, false), |_, _| {}).expect("the world opens");
+    for cx in ox - 2..=ox + 2 {
+        for cz in -2..=2 {
+            host.server.world.load_chunk(cx, cz);
+        }
+    }
+    host.shutdown();
+}
+
+/// The user's wish (2026-11-14): change packs over time and have it all blend, with no manual "re-take the frontier". Each start with a changed
+/// pack takes the frontier of the new version from the chunks the world has by then: A (first pack) -> B (later pack wins) -> B disabled, A again.
+#[test]
+fn swapping_packs_over_time_takes_a_frontier_at_every_start() {
+    big(|| {
+        let tmp = Temp::new("swap");
+        old_deep_world(&tmp.0);
+        let world = tmp.0.join("world");
+        let (cfg_a, cfg_b) = (surface_and_deep_config(), other_config());
+        assert_ne!(cfg_a.content_hash(), cfg_b.content_hash());
+
+        // pack A at the start: new version, frontier = the old world, new chunks beside it blend
+        let a = mc_content::world::add_pack(&world, &named_pack_bytes("pack a", &cfg_a)).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens with pack A");
+        assert_eq!(host.worldgen.as_ref().unwrap().stamp.config, cfg_a.content_hash());
+        let n_a = blend_chunks(&world);
+        assert!(n_a >= 25, "{n_a}");
+        host.server.world.load_chunk(3, 0);
+        assert!(host.server.world.chunk(3, 0).unwrap().gen_blended, "the chunk next to the old terrain blends");
+        host.shutdown();
+        drop(host);
+
+        // the player explores on: more chunks exist now (all made by A)
+        explore(&tmp.0, 12);
+
+        // pack B joins; the later pack wins. The frontier of B holds everything that exists now, including A's chunks
+        let b = mc_content::world::add_pack(&world, &named_pack_bytes("pack b", &cfg_b)).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens with pack B");
+        assert_eq!(host.worldgen.as_ref().unwrap().stamp.config, cfg_b.content_hash());
+        let n_b = blend_chunks(&world);
+        assert!(n_b > n_a, "B's frontier has A's chunks too: {n_b} > {n_a}");
+        assert!(host.worldgen.as_ref().unwrap().blend.is_some());
+        host.server.world.load_chunk(15, 0);
+        let c = host.server.world.chunk(15, 0).unwrap();
+        assert!(c.gen_blended && c.gen_stamp.as_ref().map(|s| s.config.clone()) == Some(cfg_b.content_hash()), "next to A's chunks B blends");
+        host.shutdown();
+        drop(host);
+        explore(&tmp.0, -12);
+
+        // B is disabled: A is the world gen source again (the same version as before), with a NEW frontier of what exists now
+        mc_content::world::set_enabled(&world, &b.file, false).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens with pack A again");
+        assert_eq!(host.worldgen.as_ref().unwrap().stamp.config, cfg_a.content_hash());
+        let n_a2 = blend_chunks(&world);
+        assert!(n_a2 > n_b, "A's second frontier has everything that exists now: {n_a2} > {n_b}");
+        assert!(host.worldgen.as_ref().unwrap().blend.is_some());
+        host.server.world.load_chunk(-15, 0);
+        assert!(host.server.world.chunk(-15, 0).unwrap().gen_blended, "next to the chunks made while B was active");
+        host.shutdown();
+        drop(host);
+        let _ = a;
+
+        // a restart with nothing changed keeps the frontier of that start (no new snapshot, no change)
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens again");
+        assert_eq!(blend_chunks(&world), n_a2);
+        host.shutdown();
+    });
+}
