@@ -140,6 +140,27 @@ pub fn text_of(file: &HashMap<String, String>, vulkan_build: bool, is_default: &
     out
 }
 
+/// The key that records how many one-time migrations of the values ran in this file (not a setting: a key this build does not list, so it
+/// stays at the end of the file; a file without it has run none).
+pub const MIGRATION_KEY: &str = "settings_migration";
+/// The number of one-time migrations [`migrate`] knows. 1: `vk_solid_split` back to `auto` (user 2026-11-14).
+pub const MIGRATION_LEVEL: u32 = 1;
+
+/// Runs the one-time value migrations this file has not had yet and records that in [`MIGRATION_KEY`]. True when the map changed (the caller
+/// writes the file). After a run the player's own later choices stay: the marker is what keeps a migration from running again.
+/// 1: Early-Z Terrain (`vk_solid_split`) is set to `auto` whatever it was, so everybody gets what the auto test picks; a later `on` / `off` sticks.
+pub fn migrate(map: &mut HashMap<String, String>) -> bool {
+    let level = map.get(MIGRATION_KEY).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+    if level >= MIGRATION_LEVEL {
+        return false;
+    }
+    if level < 1 {
+        map.insert("vk_solid_split".to_string(), "auto".to_string());
+    }
+    map.insert(MIGRATION_KEY.to_string(), MIGRATION_LEVEL.to_string());
+    true
+}
+
 /// The name of the override variable of a key: `MC_OPT_CTRL_SPRINT`.
 pub fn opt_var(key: &str) -> String {
     format!("MC_OPT_{}", key.to_ascii_uppercase())
@@ -221,6 +242,37 @@ mod tests {
         assert!(!text_of(&native, true, &rule).contains("non_native_rendering"));
         let on = parse_file("render_scale=50", &mut Vec::new());
         assert!(text_of(&on, true, &rule).contains("non_native_rendering=on\n"));
+    }
+
+    /// The one-time Early-Z reset: on / off become auto once, the marker is written and survives the file's text, a later choice sticks, a fresh
+    /// file only gets the marker.
+    #[test]
+    fn the_one_time_migration_resets_early_z_to_auto_once_and_a_later_choice_sticks() {
+        for old in ["on", "off", "auto"] {
+            let mut m = map(&[("vk_solid_split", old), ("sky", "off")]);
+            assert!(migrate(&mut m), "{old}");
+            assert_eq!(m.get("vk_solid_split").map(String::as_str), Some("auto"));
+            assert_eq!(m.get(MIGRATION_KEY).map(String::as_str), Some("1"));
+            assert_eq!(m.get("sky").map(String::as_str), Some("off"), "other keys are untouched");
+            // (through the written text: the default is dropped, the marker stays, and the second launch changes nothing)
+            let text = text_of(&m, true, &rule);
+            assert!(text.contains("settings_migration=1\n") && !text.contains("vk_solid_split"), "{text}");
+            let mut again = parse_file(&text, &mut Vec::new());
+            assert!(!migrate(&mut again));
+            // the player picks off afterwards: it sticks
+            again.insert("vk_solid_split".to_string(), "off".to_string());
+            let mut third = parse_file(&text_of(&again, true, &rule), &mut Vec::new());
+            assert!(!migrate(&mut third));
+            assert_eq!(third.get("vk_solid_split").map(String::as_str), Some("off"));
+        }
+        // a fresh install: nothing set, the marker is recorded (so its first choice sticks), the key stays at its default
+        let mut fresh = HashMap::new();
+        assert!(migrate(&mut fresh));
+        assert!(!text_of(&fresh, true, &rule).contains("vk_solid_split"));
+        assert!(!migrate(&mut fresh));
+        // a marker that is not a number counts as none
+        let mut bad = map(&[(MIGRATION_KEY, "x"), ("vk_solid_split", "on")]);
+        assert!(migrate(&mut bad) && bad["vk_solid_split"] == "auto");
     }
 
     #[test]

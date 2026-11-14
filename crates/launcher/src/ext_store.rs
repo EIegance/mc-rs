@@ -102,6 +102,16 @@ impl ExtStore {
         (store, opened)
     }
 
+    /// The one-time value migrations (`mc_settings::file::migrate`: Early-Z Terrain back to `auto`), written at once when they ran. True: ran.
+    pub fn migrate_once(&mut self) -> bool {
+        if !file::migrate(&mut self.map) {
+            return false;
+        }
+        self.normalize();
+        self.save();
+        true
+    }
+
     /// What the client of the build list was built with arrived: the defaults that follow the build are known now, so the file lists no more than it must.
     pub fn set_build(&mut self, build: BuildFeatures) {
         self.build = build;

@@ -140,7 +140,8 @@ impl App {
         let (ext, migrated) = match &layout {
             Ok(l) => {
                 let json = std::fs::read_to_string(l.settings_file()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-                let (ext, opened) = ext_store::ExtStore::open(&l.game_dir(Build::Rust, game::Side::Client), json.as_ref(), build_features::BuildFeatures::default());
+                let (mut ext, opened) = ext_store::ExtStore::open(&l.game_dir(Build::Rust, game::Side::Client), json.as_ref(), build_features::BuildFeatures::default());
+                ext.migrate_once();
                 (Some(ext), matches!(opened, ext_store::Opened::Migrated(_)))
             }
             Err(_) => (None, false),
