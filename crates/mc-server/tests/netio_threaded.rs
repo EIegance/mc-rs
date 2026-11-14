@@ -774,6 +774,13 @@ struct Crowd {
 
 /// `clients` fake clients play against one server in `mode` (the tick every 50 ms, the sockets polled in the wait as `mc_serve` does).
 fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: Duration, chat_every: usize, warm: bool) -> Crowd {
+    run_crowd_hooked(mode, view, clients, iterations, pace, chat_every, warm, &mut |_| {})
+}
+
+/// [`run_crowd`] with a hook called with `true` when the clients are about to connect (after the warm-up) and with `false` when they have all left (the bench
+/// counts instructions in between, not the world generator's).
+#[allow(clippy::too_many_arguments)]
+fn run_crowd_hooked(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: Duration, chat_every: usize, warm: bool, hook: &mut dyn FnMut(bool)) -> Crowd {
     let (mut server, mut l) = new_server_sized(mode, view, clients as i32 + 10);
     if warm {
         // (the chunks around the spawn are generated before the clients come, so a counted run is the network and the tick, not the world generator)
@@ -789,6 +796,7 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: D
     }
     l.trace = Some(Vec::new());
     let port = l.local_port();
+    hook(true);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handles: Vec<_> = (0..clients)
         .map(|n| {
@@ -819,6 +827,7 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: D
     for _ in 0..20 {
         l.poll(&mut server);
     }
+    hook(false);
     let chats = l.trace.as_ref().unwrap().iter().filter(|r| r.kind == "frame" && r.id == 3).count();
     durations.sort();
     let p99 = durations.get(durations.len().saturating_sub(1) * 99 / 100).copied().unwrap_or_default();
@@ -853,17 +862,25 @@ fn bench_tick_thread_instructions_inline_vs_threaded() {
     for clients in counts {
         for round in 0..rounds {
             for (label, mode) in [("inline", IoMode::Inline), ("threaded", IoMode::Threaded)] {
-                let perf = std::process::Command::new("sudo")
-                    .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .expect("perf");
-                std::thread::sleep(Duration::from_millis(500));
-                let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20, true);
-                let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
-                let out = perf.wait_with_output().expect("perf ends");
-                let text = String::from_utf8_lossy(&out.stderr).to_string();
+                // (perf counts the tick thread from the moment the clients connect, after the warm-up that generates the chunks, to the moment they have left)
+                let mut perf = None;
+                let mut text = String::new();
+                let c = run_crowd_hooked(mode, 8, clients, 300, Duration::from_millis(50), 20, true, &mut |start| {
+                    if start {
+                        perf = Some(
+                            std::process::Command::new("sudo")
+                                .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid])
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::piped())
+                                .spawn()
+                                .expect("perf"),
+                        );
+                        std::thread::sleep(Duration::from_millis(500));
+                    } else if let Some(p) = perf.take() {
+                        let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
+                        text = String::from_utf8_lossy(&p.wait_with_output().expect("perf ends").stderr).to_string();
+                    }
+                });
                 let get = |ev: &str| text.lines().find(|l| l.contains(ev)).and_then(|l| l.split(',').next()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
                 let (u, k) = (get("instructions:u"), get("instructions:k"));
                 eprintln!(

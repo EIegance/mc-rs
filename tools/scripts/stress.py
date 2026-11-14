@@ -604,12 +604,14 @@ def netio_half(a):
            "--env", f"MC_NETIO_BENCH_ROUNDS={a.rounds}"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     sys.stdout.write(r.stdout[-2000:])
-    m = re.search(r"full log (\S+\.log)", r.stdout)
-    if not m:
-        raise SystemExit(f"stress: no log path in the output of remote.py test (exit {r.returncode}): {r.stderr[-800:]}")
-    rows = parse_netio(Path(m.group(1)).read_text(encoding="utf-8", errors="replace"))
+    if r.returncode != 0:
+        raise SystemExit(f"stress: remote.py test failed (exit {r.returncode}): {r.stderr[-800:]}")
+    # (a passing test's output is not in the job log: testpar keeps it per test on the VM, the newest copy is this run's)
+    import remote
+    rc, out, err = remote.ssh(a.vm, "f=$(ls -t ~/mcwt/target-s-*/testpar/release/mc-server_netio_threaded__bench_tick_thread_instructions_inline_vs_threaded.log | head -1); grep BENCHROW \"$f\"")
+    rows = parse_netio(out.decode("utf-8", "replace"))
     if not rows:
-        raise SystemExit(f"stress: no BENCHROW lines in {m.group(1)} (exit {r.returncode}; the VM needs `sudo -n perf` with a PMU: oracle)")
+        raise SystemExit(f"stress: no BENCHROW lines on the VM (rc {rc}; the VM needs `sudo -n perf` with a PMU: oracle): {err[-300:]!r}")
     return rows
 
 
