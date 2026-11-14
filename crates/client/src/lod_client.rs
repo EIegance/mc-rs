@@ -640,8 +640,8 @@ impl LodClient {
         let d = self.draw.as_ref()?;
         let (v, r) = (d.stats(), d.renderer_stats());
         Some(format!(
-            "view {:?} | pass {} sections {} quads {} arenas, {} dropped | {} columns meshed",
-            v, r.resident, r.resident_quads, r.arenas, r.dropped_uploads, d.meshed_columns
+            "view {:?} | pass {} sections {} quads {} arenas, {} dropped | AO side data {} sections {:.1} MB | {} columns meshed",
+            v, r.resident, r.resident_quads, r.arenas, r.dropped_uploads, r.side_sections, r.side_words as f64 * 4.0 / 1e6, d.meshed_columns
         ))
     }
 

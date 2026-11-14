@@ -623,6 +623,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_finest_levels_get_occupancy_data_for_the_ambient_occlusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        for level in [0u8, AO_MAX_LEVEL, AO_MAX_LEVEL + 1] {
+            ing.store().put(&ground(SectionKey::new(0, level, 0, 0, 0), 8)).unwrap();
+        }
+        let h = ing.store_handle();
+        for (level, want) in [(0u8, true), (AO_MAX_LEVEL, true), (AO_MAX_LEVEL + 1, false)] {
+            let m = mesh_job(&h, SectionKey::new(0, level, 0, 0, 0)).mesh.expect("a mesh");
+            assert!(!m.solid.is_empty(), "level {level}");
+            assert_eq!(m.occupancy.is_some(), want, "level {level}");
+        }
+        // a section that is not stored: no mesh, no occupancy, no crash
+        assert!(mesh_job(&h, SectionKey::new(0, 0, 40, 0, 40)).mesh.is_none());
+    }
+
     fn params(max: f64, cover: Option<(i64, i64, i64, i64)>) -> ViewParams {
         ViewParams { dim: 0, max_distance: max, quality_px: 2.0, cover }
     }
