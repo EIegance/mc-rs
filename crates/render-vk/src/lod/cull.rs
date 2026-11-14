@@ -61,6 +61,10 @@ pub const CMDS_PER_SECTION: usize = 3;
 pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
 /// The first table word of the face offsets (faces 1..5).
 pub const FACE_WORD: usize = 8;
+/// LK-5: the table word of the section's side-data offset (words into the side buffer, binding 9 of `lod.wgsl`), [`NO_SIDE`] when it has none.
+pub const SIDE_WORD: usize = 13;
+/// LK-5: "no side data" in [`SIDE_WORD`].
+pub const NO_SIDE: u32 = u32::MAX;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
 pub const CULL_UNIFORM_BYTES: usize = 96 + 16 * 4 + 16 * 3 + 16 * MAX_LAYER_ARENAS + 16 + 64 + 16;
 pub const CULL_UNIFORM_STRIDE: u64 = 1024;
@@ -97,6 +101,7 @@ pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u
     let mut e = [0u32; ENTRY_WORDS];
     e[..8].copy_from_slice(&[origin[0] as i32 as u32, origin[1] as i32 as u32, origin[2] as i32 as u32, meta, solid.first, solid.count, water.first, water.count]);
     e[FACE_WORD..FACE_WORD + 5].copy_from_slice(&faces);
+    e[SIDE_WORD] = NO_SIDE;
     e
 }
 
@@ -647,6 +652,7 @@ mod tests {
         assert_eq!(e[3] >> 12, 123);
         assert_eq!(&e[4..8], &[10, 7, 20, 4]);
         assert_eq!(&e[8..13], &[1, 2, 3, 4, 5], "the face offsets");
+        assert_eq!(e[SIDE_WORD], NO_SIDE, "no side data until the section has some");
         // the stamp is cut to its bits
         assert_eq!(pack_entry([0; 3], 0, P(0, 0, 0), P(0, 0, 0), u32::MAX, [0; 5])[3] >> 12, (1 << BORN_BITS) - 1);
     }

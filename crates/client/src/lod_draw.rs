@@ -74,7 +74,7 @@ mod real {
             self.surface(key, mesh.surface.clone());
             let l = self.0.clone();
             in_stream(move || {
-                l.upload(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water);
+                l.upload_with_occupancy(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water, mesh.occupancy.as_deref());
             });
         }
         fn take_failed(&mut self) -> Vec<SectionKey> {
@@ -147,6 +147,8 @@ mod real {
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
+        /// LK-5: the ambient occlusion flag last sent to the renderer (the Smooth Lighting option; sent when it changes).
+        ao_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: TintWorker,
         tint_dim: Option<i8>,
@@ -181,6 +183,8 @@ mod real {
         pub colors: &'a Arc<crate::render_world::Colormaps>,
         /// The game's graphics setting (LK-3: fast graphics has opaque leaves; the tables follow it).
         pub fancy: bool,
+        /// LK-5: Smooth Lighting is on (the option's Minimum or Maximum): the distant terrain gets vanilla's corner ambient occlusion.
+        pub smooth_lighting: bool,
     }
 
     /// The square the real chunks cover, blocks (end exclusive): the window, no farther than the server sends.
@@ -215,6 +219,7 @@ mod real {
                 ring_key: None,
                 sent_mask: None,
                 animator: None,
+                ao_sent: None,
             })
         }
 
@@ -249,6 +254,11 @@ mod real {
             self.age = self.age.wrapping_add(1);
             self.tables(a);
             self.animate();
+            if self.ao_sent != Some(a.smooth_lighting) {
+                self.ao_sent = Some(a.smooth_lighting);
+                let (l, on) = (self.renderer.clone(), a.smooth_lighting);
+                in_stream(move || l.set_ambient_occlusion(on));
+            }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             let cover = match a.ring_chunks {
                 Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),

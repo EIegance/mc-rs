@@ -51,14 +51,23 @@ impl HostBuffer {
         let slice = alloc.mapped_slice_mut().ok_or_else(|| VkError::Alloc("the buffer is not mapped".into()))?;
         let end = offset as usize + data.len();
         slice.get_mut(offset as usize..end).ok_or_else(|| VkError::Alloc("write past the buffer".into()))?.copy_from_slice(data);
-        if !alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
-            let atom = self.device.instance().caps().limits.non_coherent_atom_size.max(1);
-            let start = alloc.offset() + offset;
-            let from = start / atom * atom;
-            let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(from).size(vk::WHOLE_SIZE);
-            unsafe { self.device.raw().flush_mapped_memory_ranges(&[range]) }.ctx("vkFlushMappedMemoryRanges")?;
+        self.flush(offset, data.len() as u64)
+    }
+
+    /// Flushes `len` bytes at `offset` when the memory is not coherent: only the atoms they touch while that stays inside the buffer's own memory (LK-5: a
+    /// host-visible buffer of 64 MiB written section by section must not flush its whole tail each time), else the rest of the memory.
+    fn flush(&self, offset: u64, len: u64) -> Result<(), VkError> {
+        let alloc = self.alloc.as_ref().ok_or_else(|| VkError::Alloc("no buffer memory".into()))?;
+        if alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            return Ok(());
         }
-        Ok(())
+        let atom = self.device.instance().caps().limits.non_coherent_atom_size.max(1);
+        let start = alloc.offset() + offset;
+        let from = start / atom * atom;
+        let end = (start + len).div_ceil(atom) * atom;
+        let size = if end <= alloc.offset() + alloc.size() { end - from } else { vk::WHOLE_SIZE };
+        let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(from).size(size);
+        unsafe { self.device.raw().flush_mapped_memory_ranges(&[range]) }.ctx("vkFlushMappedMemoryRanges")
     }
 
     /// The property flags of the memory the buffer lives in (device-local or system, host visible).
@@ -72,6 +81,7 @@ impl HostBuffer {
         let alloc = self.alloc.as_mut().ok_or_else(|| VkError::Alloc("no buffer memory".into()))?;
         let slice = alloc.mapped_slice_mut().ok_or_else(|| VkError::Alloc("the buffer is not mapped".into()))?;
         let mut first: Option<u64> = None;
+        let mut last_end = 0u64;
         let mut failed = false;
         for (offset, words) in runs {
             let end = offset as usize + words.len() * 4;
@@ -83,14 +93,10 @@ impl HostBuffer {
                 d.copy_from_slice(&w.to_le_bytes());
             }
             first = Some(first.map_or(offset, |f| f.min(offset)));
+            last_end = last_end.max(end as u64);
         }
         if let Some(offset) = first {
-            if !alloc.memory_properties().contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
-                let atom = self.device.instance().caps().limits.non_coherent_atom_size.max(1);
-                let from = (alloc.offset() + offset) / atom * atom;
-                let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(from).size(vk::WHOLE_SIZE);
-                unsafe { self.device.raw().flush_mapped_memory_ranges(&[range]) }.ctx("vkFlushMappedMemoryRanges")?;
-            }
+            self.flush(offset, last_end - offset)?;
         }
         if failed {
             return Err(VkError::Alloc("write past the buffer".into()));
