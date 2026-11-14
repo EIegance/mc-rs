@@ -62,7 +62,7 @@ fn an_unknown_block_is_meshed_as_a_cube_of_the_unknown_sprite() {
         assert!(drew, "block {id} is drawn");
         assert_eq!(v.len(), 24, "six quads");
         for (u, vv) in v {
-            assert!(u >= sp.u_min as f32 - 1e-6 && u <= sp.u_max as f32 + 1e-6 && vv >= sp.v_min as f32 - 1e-6 && vv <= sp.v_max as f32 + 1e-6, "block {id}: ({u}, {vv}) is inside the unknown sprite");
+            assert!(u >= sp.u_min() as f32 - 1e-6 && u <= sp.u_max() as f32 + 1e-6 && vv >= sp.v_min() as f32 - 1e-6 && vv <= sp.v_max() as f32 + 1e-6, "block {id}: ({u}, {vv}) is inside the unknown sprite");
         }
     }
 }
