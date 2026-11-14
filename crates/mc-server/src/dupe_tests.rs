@@ -146,7 +146,7 @@ fn stone_total(server: &mut Server, idx: usize) -> i32 {
 fn a_menu_opened_over_a_stonecutter_gives_its_input_back() {
     let mut server = server();
     let idx = server.login("dupe");
-    server.net().players[idx].fb_level = mc_core::fallback::FLOOR_LEVEL;
+    { let p = &mut server.net().players[idx]; (p.fb_announced, p.fb_level) = (Some(mc_core::fallback::FLOOR_LEVEL), mc_core::fallback::FLOOR_LEVEL); }
     for _ in 0..3 {
         server.tick();
     }

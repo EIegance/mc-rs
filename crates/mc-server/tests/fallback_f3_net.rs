@@ -305,3 +305,33 @@ fn a_full_support_client_is_on_the_fast_path_and_its_bytes_are_the_encoder_s() {
     let (a, b) = (walk(&mut server, vanilla, 0), walk(&mut server, full, 0));
     assert!(!a.blocks.is_empty() && a.blocks == b.blocks, "{:?} against {:?}", a.blocks, b.blocks);
 }
+
+#[test]
+fn a_late_registration_sends_the_stand_in_blocks_again_as_block_changes() {
+    let mut server = server();
+    let idx = server.login("late");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let (px, py, pz) = server.with_net(|net, w| match w.entity_map.get(&net.players[idx].eid) {
+        Some(Entity::Player(p)) => (p.base.x.floor() as i32, p.base.y.floor() as i32, p.base.z.floor() as i32),
+        _ => panic!("the player is in the world"),
+    });
+    let at = (px + 2, py, pz + 2);
+    server.with_net(|_, w| {
+        w.set_block_with_metadata(at.0, at.1, at.2, STONECUTTER, 0, 3);
+        w.set_block_with_metadata(at.0 + 1, at.1, at.2, SONAR, 0, 3);
+    });
+    for _ in 0..2 {
+        server.tick();
+    }
+    let from = server.net().players[idx].sent.len();
+    register(&mut server, idx, fallback::FLOOR_LEVEL);
+    server.tick();
+    let pending = server.net().players[idx].pending_chunks.len();
+    let held = server.net().chunk_map.holders.len();
+    let level = server.net().players[idx].fb_level;
+    let n = walk(&mut server, idx, from);
+    assert!(level == fallback::FLOOR_LEVEL, "level {level}");
+    assert!(n.blocks.contains(&STONECUTTER) && n.blocks.contains(&SONAR), "blocks {:?} (pending {pending}, held {held})", n.blocks);
+}

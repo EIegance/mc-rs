@@ -123,7 +123,7 @@ fn feet(server: &mut Server, idx: usize) -> (i32, i32, i32) {
 fn join(server: &mut Server, name: &str) -> usize {
     let idx = server.login(name);
     // (a Rust client of this build: the windows of this game open for it)
-    server.net().players[idx].fb_level = mc_core::fallback::FLOOR_LEVEL;
+    { let p = &mut server.net().players[idx]; (p.fb_announced, p.fb_level) = (Some(mc_core::fallback::FLOOR_LEVEL), mc_core::fallback::FLOOR_LEVEL); }
     for _ in 0..3 {
         server.tick();
     }
