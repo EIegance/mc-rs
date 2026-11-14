@@ -815,7 +815,7 @@ impl World {
         }
         self.check_block_entity_ticks();
         self.tick_be_list();
-        self.tick_block_entities(true);
+        self.tick_block_entities();
     }
 
     /// The block entities' ticks in `World.tickEntities`, for the kinds that exist so far, with no players: a chest's

@@ -131,7 +131,7 @@ impl World {
         let quiet = std::mem::replace(&mut self.quiet_neighbors, true);
         self.client_tick_list();
         if !(self.moving_list.is_empty() && self.moving_pending.is_empty()) {
-            self.tick_block_entities(false);
+            self.tick_block_entities();
         }
         self.quiet_neighbors = quiet;
     }
@@ -535,7 +535,7 @@ impl World {
                         old.base.dimension = to;
                         old.base.pending_dimension = None;
                         old.base.move_only_tail = true;
-                        self.push_transfer(crate::entity::Entity::PathMob(old), to);
+                        self.pending_transfers.push((crate::entity::Entity::PathMob(old), to));
                         m.base.removed = true;
                     }
                 }
@@ -549,7 +549,7 @@ impl World {
                         old.base.dimension = to;
                         old.base.pending_dimension = None;
                         old.base.move_only_tail = true;
-                        self.push_transfer(crate::entity::Entity::Bat(old), to);
+                        self.pending_transfers.push((crate::entity::Entity::Bat(old), to));
                         b.base.removed = true;
                     }
                 }
@@ -821,7 +821,7 @@ impl World {
             });
             self.moving_pending.push(m);
         } else {
-            self.moving_list_push(m.clone());
+            self.moving_list.push(m.clone());
             self.chunk_set_moving(x, y, z, &m);
         }
     }
@@ -839,7 +839,9 @@ impl World {
                     return;
                 }
                 self.pending_remove(&m);
-                self.moving_list_remove(&m);
+                if let Some(i) = self.moving_list.iter().position(|p| Arc::ptr_eq(p, &m)) {
+                    self.moving_list.remove(i);
+                }
             }
             // (while the block entities tick vanilla only marks the one found removed - `getBlockEntityAt` drops a removed one from the
             // chunk's map the next time it is asked for, the loop drops it from the list - and takes a pending one off the list: no lookup
@@ -884,89 +886,34 @@ impl World {
         chunk.forget_kept_block_entity(x, y, z);
     }
 
-    /// A moving block entity joins `World.blockEntities` (the end of the list). On a server the list is one: its entry in `be_list` is a
-    /// marker (see [`World::moving_mark`]), so it ticks where it stands among the others ([`World::tick_be_list`]).
-    pub(super) fn moving_list_push(&mut self, m: MovingRef) {
-        if !self.is_multiplayer {
-            self.be_list.push(Self::moving_mark(&m));
-        }
-        self.moving_list.push(m);
-    }
-
-    /// A moving block entity leaves `World.blockEntities`.
-    pub(super) fn moving_list_remove(&mut self, m: &MovingRef) {
-        if let Some(i) = self.moving_list.iter().position(|p| Arc::ptr_eq(p, m)) {
-            self.moving_list.remove(i);
-            if !self.is_multiplayer {
-                let mark = Self::moving_mark(m);
-                self.be_list.retain(|&p| p != mark);
+    /// The block-entity phase of `World.tickEntities`: the ticking list in order (a removed entity leaves it and the
+    /// chunk's map), then the pending list joins.
+    pub(super) fn tick_block_entities(&mut self) {
+        self.ticking_block_entities = true;
+        let mut i = 0;
+        while i < self.moving_list.len() {
+            let m = self.moving_list[i].clone();
+            let (removed, has_world, x, y, z) = {
+                let b = m.lock().unwrap();
+                (b.removed, b.has_world, b.x, b.y, b.z)
+            };
+            if !removed && has_world && self.bounds.contains_y(y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                self.moving_tick(&m);
             }
-        }
-    }
-
-    /// What a moving block entity is in `be_list`: a position no block has (x = `i32::MIN`) and the object's address.
-    pub(super) fn moving_mark(m: &MovingRef) -> (i32, i32, i32) {
-        let addr = Arc::as_ptr(m) as usize as u64;
-        (i32::MIN, (addr >> 32) as i32, addr as i32)
-    }
-
-    /// One moving block entity's turn in the block-entity loop of `World.tickEntities`: it ticks when it is not removed, has its world and
-    /// its chunk is loaded; a removed one leaves the list and the chunk's map.
-    pub(super) fn tick_moving_entry(&mut self, m: &MovingRef) {
-        if !self.moving_list.iter().any(|p| Arc::ptr_eq(p, m)) {
-            return;
-        }
-        let was = std::mem::replace(&mut self.ticking_block_entities, true);
-        let (removed, has_world, x, y, z) = {
-            let b = m.lock().unwrap();
-            (b.removed, b.has_world, b.x, b.y, b.z)
-        };
-        if !removed && has_world && self.bounds.contains_y(y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
-            self.moving_tick(m);
-        }
-        let (removed, x, y, z) = {
-            let b = m.lock().unwrap();
-            (b.removed, b.x, b.y, b.z)
-        };
-        if removed {
-            self.moving_list_remove(m);
-            if self.is_chunk_loaded_at(x >> 4, z >> 4) {
-                self.chunk_remove_block_entity(x, y, z);
-            }
-        }
-        self.ticking_block_entities = was;
-    }
-
-    /// The block-entity phase of `World.tickEntities` after the list: on a client (`moving_inline` false) the moving blocks tick here, in
-    /// their own list; on a server they ticked in `be_list`'s order ([`World::tick_be_list`]). Then the pending list joins.
-    pub(super) fn tick_block_entities(&mut self, moving_inline: bool) {
-        if !moving_inline {
-            self.ticking_block_entities = true;
-            let mut i = 0;
-            while i < self.moving_list.len() {
-                let m = self.moving_list[i].clone();
-                let (removed, has_world, x, y, z) = {
-                    let b = m.lock().unwrap();
-                    (b.removed, b.has_world, b.x, b.y, b.z)
-                };
-                if !removed && has_world && self.bounds.contains_y(y) && self.is_chunk_loaded_at(x >> 4, z >> 4) {
-                    self.moving_tick(&m);
+            let (removed, x, y, z) = {
+                let b = m.lock().unwrap();
+                (b.removed, b.x, b.y, b.z)
+            };
+            if removed {
+                self.moving_list.remove(i);
+                if self.is_chunk_loaded_at(x >> 4, z >> 4) {
+                    self.chunk_remove_block_entity(x, y, z);
                 }
-                let (removed, x, y, z) = {
-                    let b = m.lock().unwrap();
-                    (b.removed, b.x, b.y, b.z)
-                };
-                if removed {
-                    self.moving_list_remove(&m);
-                    if self.is_chunk_loaded_at(x >> 4, z >> 4) {
-                        self.chunk_remove_block_entity(x, y, z);
-                    }
-                } else {
-                    i += 1;
-                }
+            } else {
+                i += 1;
             }
-            self.ticking_block_entities = false;
         }
+        self.ticking_block_entities = false;
         // `pendingBlockEntities`: each one that was not removed since joins the list (its chunk's map) and `notifyBlockChanged` is called for
         // it, in the order they were put there (moving ones after, in this port's two lists)
         for (x, y, z) in std::mem::take(&mut self.be_pending_notify) {
@@ -982,7 +929,7 @@ impl World {
             };
             if !removed {
                 if !self.moving_list.iter().any(|p| Arc::ptr_eq(p, &m)) {
-                    self.moving_list_push(m.clone());
+                    self.moving_list.push(m.clone());
                 }
                 if self.is_chunk_loaded_at(x >> 4, z >> 4) {
                     self.chunk_set_moving(x, y, z, &m);
@@ -1015,31 +962,6 @@ mod tests {
         }
         w.moving_move_entities(&m, 0.5, 0.5625);
         (w, id)
-    }
-
-    /// `World.tickEntities` has one block-entity list: a moving block entity ticks where it was added among the others (parity-read-tick-order
-    /// row 3), and leaves the list when it has finished.
-    #[test]
-    fn moving_block_ticks_where_it_is_listed() {
-        let mut w = World::new(false);
-        for cx in -1..=1 {
-            for cz in -1..=1 {
-                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
-            }
-        }
-        w.be_list_add(5, 64, 5);
-        w.set_block_with_metadata(0, 64, 0, MOVING_BLOCK, 0, 0);
-        let m = MovingBlockEntity::create(1, 0, 5, true, false);
-        w.set_moving_block_entity(0, 64, 0, m.clone());
-        w.be_list_add(6, 64, 6);
-        assert_eq!(w.be_list, vec![(5, 64, 5), World::moving_mark(&m), (6, 64, 6)], "listed in insertion order, the moving block between");
-        // (progress 0.5, 1.0, then it removes itself and puts its block down)
-        for _ in 0..3 {
-            w.tick_be_list();
-        }
-        assert!(w.moving_list.is_empty());
-        assert_eq!(w.be_list, vec![(5, 64, 5), (6, 64, 6)], "a finished moving block leaves the list");
-        assert_eq!(w.get_block(0, 64, 0), 1);
     }
 
     fn added(w: &mut World, e: Entity) -> u64 {

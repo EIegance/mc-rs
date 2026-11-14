@@ -147,7 +147,7 @@ impl World {
             // the rest of its tick is run by `resume_after_portal` in the destination
             let mut old = b.clone();
             old.base.dimension = to;
-            self.push_transfer(Entity::Bat(old), to);
+            self.pending_transfers.push((Entity::Bat(old), to));
             b.base.removed = true;
             return;
         }
@@ -205,7 +205,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.push_transfer(Entity::Bat(old), to);
+            self.pending_transfers.push((Entity::Bat(old), to));
             b.base.removed = true;
         }
     }
@@ -2744,7 +2744,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.pending_transfers.push((Entity::PathMob(old), to));
             c.base.removed = true;
         }
     }
@@ -2814,7 +2814,7 @@ impl World {
             // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
             let mut old = c.clone();
             old.base.dimension = to;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.pending_transfers.push((Entity::PathMob(old), to));
             c.base.removed = true;
             return;
         }

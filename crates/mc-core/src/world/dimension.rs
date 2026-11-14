@@ -360,44 +360,6 @@ impl World {
         self.portal_resume = false;
     }
 
-    /// `Entity.changeDimension` queued for `e`: the entity as it is now goes over. Vanilla makes the copy (`Entities.createSilently`: the
-    /// constructor takes the next entity Random seed, the next network id and its `Math.random()` calls) right there, in the middle of
-    /// the entity loop, while the server here carries the entity over after the loop: for the kinds whose tick in the destination makes
-    /// no entity the statics are taken now and the copy is read with them later ([`World::read_portal_copy`]). A client world only shows what the server tells it: nothing is made.
-    pub(super) fn push_transfer(&mut self, e: Entity, to: i32) {
-        // (`changeDimension` ticks the old object once in the destination before it makes the copy: an entity whose tick there can make
-        // another one - falling sand that lands and drops its item - takes its ids first, so those kinds are left to the transfer, which
-        // runs the same steps in that order; items, orbs, mobs and bats make none)
-        let copy_first = matches!(e, Entity::Item(_) | Entity::XpOrb(_) | Entity::PathMob(_) | Entity::Bat(_));
-        if !self.empty_for_missing && copy_first {
-            if let Some(nbt) = crate::entity_nbt::write_entity(&e) {
-                let before = (self.entity_randoms, self.next_network_id, self.math_random.clone());
-                let (log_changes, log_sounds) = (self.log_changes, self.log_sounds);
-                self.log_changes = false;
-                self.log_sounds = false;
-                let made = self.read_entity(&nbt);
-                self.log_changes = log_changes;
-                self.log_sounds = log_sounds;
-                if made.is_some() {
-                    self.portal_copies.insert(e.base().id, before);
-                }
-            }
-        }
-        self.pending_transfers.push((e, to));
-    }
-
-    /// The copy [`World::push_transfer`] reserved for the entity of world id `old_id` (`reserved`: what `portal_copies` held for it), made
-    /// from `nbt`: constructed with the seed, network id and `Math.random()` state taken at the touch; the statics are left as they are
-    /// now (the touch took them already).
-    pub fn read_portal_copy(&mut self, reserved: Option<(i64, i32, JavaRandom)>, nbt: &crate::nbt::NbtCompound) -> Option<Entity> {
-        let Some(at_touch) = reserved else { return self.read_entity(nbt) };
-        let now = (self.entity_randoms, self.next_network_id, self.math_random.clone());
-        (self.entity_randoms, self.next_network_id, self.math_random) = at_touch;
-        let made = self.read_entity(nbt);
-        (self.entity_randoms, self.next_network_id, self.math_random) = now;
-        made
-    }
-
     /// `Entity.baseTick`'s portal step called `changeDimension` for `e` (a throwable, an arrow, ...): the object as it is now
     /// goes over (its dimension is the destination at once), the caller's flags it removed and ends its tick; the
     /// transfer follows ([`World::pending_transfers`]).
@@ -409,7 +371,7 @@ impl World {
         let to = if self.dimension == -1 { 0 } else { -1 };
         let mut e = e;
         e.base_mut().dimension = to;
-        self.push_transfer(e, to);
+        self.pending_transfers.push((e, to));
     }
 
     /// `EndPortalBlock.onEntityCollision` called `Entity.changeDimension(1)` for `e` in the middle of its move: the End from the
@@ -428,7 +390,7 @@ impl World {
         }
         e.base_mut().move_only_tail = self.piston_moving_entity;
         e.base_mut().dimension = to;
-        self.push_transfer(e, to);
+        self.pending_transfers.push((e, to));
     }
 
     /// What is left of the tick of an entity that touched an end portal block, run in THIS world, the destination: `changeDimension(1)`
