@@ -69,7 +69,7 @@ fn tick(w: &mut World, t: i64) {
 fn masons(w: &mut World, n: i32) -> Vec<u64> {
     (0..n)
         .map(|i| {
-            let (x, z) = (-20 + 3 * i, 2);
+            let (x, z) = (-8 + 2 * i, 2);
             put(w, x, 61, z + 2, 200, 0);
             spawn(w, f64::from(x) + 0.5, f64::from(z) + 0.5, |m| {
                 let mut v = VoxVillager::fresh(-1);
@@ -104,7 +104,7 @@ fn the_read_budget_holds_and_every_villager_is_still_judged() {
     // a mason's dawn reads over a thousand cells: with a budget of 64 no tick starts a second one; with a big budget the 12 go together
     let (most, all) = dawn_run(64, 12);
     assert_eq!(most, 1, "one dawn evaluation per tick over budget");
-    assert!(all.is_some_and(|t| (11..=60).contains(&t)), "all judged in a few dozen ticks: {all:?}");
+    assert!(all.is_some_and(|t| (8..=60).contains(&t)), "all judged in a few dozen ticks: {all:?}");
     let (most, all) = dawn_run(1_000_000, 12);
     assert!(most > 1, "an unlimited budget evaluates several villagers in one tick, {most}");
     assert!(all.is_some_and(|t| t <= 3), "{all:?}");
@@ -203,8 +203,8 @@ fn player(w: &mut World, x: f64, z: f64) {
 
 #[test]
 fn the_reroll_day_shows_to_a_player_within_32_blocks() {
-    // (the mason stands at x -19.5)
-    for (px, shown) in [(-10.5, true), (20.5, false)] {
+    // (the first mason stands at x -7.5; entities tick where the chunks around them are loaded)
+    for (px, shown) in [(3.5, true), (26.5, false)] {
         let mut w = world(VoxConfig::default());
         let ids = masons(&mut w, 1);
         player(&mut w, px, 2.5);

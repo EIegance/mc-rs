@@ -11,6 +11,9 @@ use std::sync::Arc;
 #[cfg(test)]
 #[path = "dawn_tests.rs"]
 mod dawn_tests;
+#[cfg(test)]
+#[path = "dawn_bench.rs"]
+mod dawn_bench;
 
 /// A need that does not apply for now (a villager without a bed has no home space, decor or freedom to judge): shown as not applicable, never met.
 fn na(report: &mut Vec<NeedReport>, need: Need) {

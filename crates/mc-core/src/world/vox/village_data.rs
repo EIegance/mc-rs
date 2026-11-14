@@ -269,7 +269,7 @@ impl World {
         let gone: std::collections::HashSet<u64> = self
             .vox
             .as_ref()
-            .map(|v| v.rt.assign.iter().filter(|(m, t)| !self.entity_map.contains_key(m) || !self.entity_map.contains_key(t)).map(|(m, _)| *m).collect())
+            .map(|v| v.rt.assign.iter().filter(|(m, t)| !self.entity_map.contains_key(*m) || !self.entity_map.contains_key(*t)).map(|(m, _)| *m).collect())
             .unwrap_or_default();
         if let Some(vox) = self.vox.as_mut() {
             let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
