@@ -887,6 +887,8 @@ impl Remote {
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
+            // (A3-4: this client draws Title kind 2, the village entered; a server sends it to no client without this)
+            channels.push(mc_net::vox_channel::ENTER_CHANNEL);
             // (EXT-SORT-8: a client with Inventory Sorting off at login does not list the channel, so a server never sends it a byte of it)
             self.sort_listed = crate::inv_sort::enabled();
             if self.sort_listed {

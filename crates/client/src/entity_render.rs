@@ -806,7 +806,7 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 }
                 MobKind::Villager => {
                     let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
-                    (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0), vox }, m.age < 0)
+                    (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(crate::vox_show::is_sleeping), vox }, m.age < 0)
                 }
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
@@ -1420,6 +1420,15 @@ impl Kind {
             Kind::Enderman { .. } => "textures/entity/enderman/enderman.png",
             Kind::Bat { .. } => "textures/entity/bat.png",
             Kind::Player => "textures/entity/steve.png",
+        }
+    }
+
+    /// VOX: a villager (or a guard, drawn as the humanoid) asleep in its bed (`vox_show::is_sleeping`: the sleeping flag or the sleep activity).
+    fn lies_flat(&self) -> bool {
+        match self {
+            Kind::Villager { sleeping, .. } => *sleeping,
+            Kind::ZombieVillager { vox, .. } => vox.activity == mc_core::vox_ext::types::act::SLEEP,
+            _ => false,
         }
     }
 
@@ -2179,10 +2188,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
                 let mut rot_yaw = body_yaw;
                 rot_yaw += zombie_shake(&k, base.ticks);
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
-                // VOX: a sleeping villager lies on its side in its bed (the same roll a dying mob ends on)
-                if let Kind::Villager { sleeping: true, .. } = k {
-                    gl::Translatef(0.0, 0.1, 0.0);
-                    gl::Rotatef(90.0, 0.0, 0.0, 1.0);
+                // VOX (A3-4): a sleeping villager lies flat on its back in its bed (face up; not the dying mob's roll onto its side)
+                if k.lies_flat() {
+                    let lie = crate::vox_show::LIE_FLAT;
+                    gl::Translatef(0.0, lie.lift, lie.along);
+                    gl::Rotatef(lie.pitch, 1.0, 0.0, 0.0);
                 }
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
