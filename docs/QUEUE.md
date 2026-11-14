@@ -20,6 +20,14 @@ State: main dbe0dc50f = build 0.7.10 (villager alpha 1); VERSION 0.7.11 next. Ba
 | LOD-1113 | LK-5..8 (LK-7 fog haze 256-512), LOD-QUICK-WINS 3-11, native-80 look baseline (one-time), LOD-G2 | M-L | builder | todo |
 | VANILLA-PACKET-DROP | Vanilla packet-drop behaviour in the tracker (tracking parity read 0030daa41) | M | porter | deferred (regular play first) |
 
+## PLAYTEST 2026-11-13 (user, v0.7.11)
+| ID | Task | Size | Agent | Status |
+|---|---|---|---|---|
+| WS-RENDER-1113 | Workstation blocks: kiln renders wrong in inventory/hand/item drop and the placed kiln has NO collision; grindstone front face must be on front AND back, side faces only on the sides; composter textures replaced by the user (.gib/Textures/Composter/composter.png: sides, bottom, top); loom top texture must rotate with facing and line up with the front face | M | builder | running |
+| BARREL-PLAIN | Barrel renders a chest inside it: must be a plain full block with storage (no chest model/TESR); right-click with a block in hand must open it (no client ghost placement) | S | builder | running |
+| VOX-TRADE-UI | Villager trading screen looks nothing like the modern (1.14+) trading UI: copy the modern layout (offer list on the left, trade slots + arrow on the right, level/xp bar) | M | builder | running |
+| VOX-JOBLESS | All villagers spawn jobless with the default (unemployed) look, small chance of nitwit; they change clothes when they take a job | S-M | builder | running |
+
 ## PLAYTEST 2026-11-10 (user, v0.7.8, dedicated server; flight recorder "U:\Minecraft 1.6.4 RS\data\client-rust\flight-recorder\Items pushed out.txt", 262 entities, 1 peer)
 
 | ID | Task | Size | Agent | Status |
