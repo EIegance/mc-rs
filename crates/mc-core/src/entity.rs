@@ -954,7 +954,7 @@ impl MinecartEntity {
     pub fn display_block(&self) -> Option<i32> {
         if self.custom_display {
             let id = self.display_data & 65535;
-            return (id > 0 && id < 4096 && crate::block::by_id(id).is_some()).then_some(id);
+            return (id > 0 && id < 4096 && crate::block::registered(id).is_some()).then_some(id);
         }
         match self.variant {
             1 => Some(54),

@@ -31,7 +31,7 @@ fn plateau() -> (World, PlayerEntity) {
 
 /// The ids of this game's own blocks: every registered block above 1.6.4's last one.
 fn extension_ids() -> Vec<i32> {
-    ((block::MAX_VANILLA_BLOCK_ID + 1)..4096).filter(|&id| block::by_id(id).is_some()).collect()
+    ((block::MAX_VANILLA_BLOCK_ID + 1)..4096).filter(|&id| block::registered(id).is_some()).collect()
 }
 
 #[test]
@@ -45,9 +45,20 @@ fn our_blocks_are_registered_and_none_is_vanilla_numbered() {
 
 #[test]
 fn no_block_of_ours_reaches_a_not_ported_panic() {
-    let ids = extension_ids();
+    walk(&extension_ids());
+}
+
+/// F2: a block id this build does not register (a newer build's) is the placeholder; no entry point panics on it either.
+#[test]
+fn no_unknown_block_reaches_a_panic() {
+    let ids: Vec<i32> = [241, 250, 255, 256, 300, 1000, 3000, 4095].into_iter().filter(|&id| block::registered(id).is_none()).collect();
+    assert!(ids.len() >= 6);
+    walk(&ids);
+}
+
+fn walk(ids: &[i32]) {
     let mut failed: Vec<String> = Vec::new();
-    for &id in &ids {
+    for &id in ids {
         let class = block::by_id(id).unwrap().class;
         for meta in 0..16 {
             let r = catch_unwind(AssertUnwindSafe(|| {

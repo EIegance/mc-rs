@@ -61,10 +61,10 @@ fn the_registries_answer_for_the_new_ids_and_not_for_their_neighbours() {
     assert_eq!(crate::item::by_id(CUSTOM_DISC).unwrap().max_stack_size, 1, "a disc stacks to 1 like every record");
     // neighbours stay unregistered (the loader erases them as before)
     for id in [231, 234, 255] {
-        assert!(crate::block::by_id(id).is_none(), "block {id}");
+        assert!(crate::block::registered(id).is_none(), "block {id}");
     }
     for id in [2403, 2419, 2420] {
-        assert!(crate::item::by_id(id).is_none(), "item {id}");
+        assert!(crate::item::registered(id).is_none(), "item {id}");
     }
     // the vanilla tables are untouched
     assert_eq!(crate::block::by_id(58).unwrap().class, "CraftingTableBlock");

@@ -48,7 +48,7 @@ impl RegionIo {
         });
         // (no cap that refuses: a write must always be queued; the pool's cap only limits read-like work)
         let writes = Pool::new("region-zlib", cfg.workers, usize::MAX, cfg.jitter, || (), |_, _, bytes: Vec<u8>| {
-            crate::compression::zlib_compress(&bytes)
+            crate::compression::compress_chunk(&bytes)
         });
         Self { reads, spans: Default::default(), writes, pending: VecDeque::new(), next_seq: 0 }
     }
@@ -106,7 +106,7 @@ impl RegionIo {
     pub fn take_write(&mut self, seq: u64) -> Vec<u8> {
         match self.writes.take_or_withdraw(&seq) {
             Ok(c) => c,
-            Err(Some(nbt)) => crate::compression::zlib_compress(&nbt),
+            Err(Some(nbt)) => crate::compression::compress_chunk(&nbt),
             Err(None) => panic!("write {seq} lost (its compression panicked)"),
         }
     }

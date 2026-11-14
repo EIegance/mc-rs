@@ -26,6 +26,10 @@ impl Net {
 
     /// The Easel's use (`BlockUse::OpenEasel`): `OpenInventoryMenu` (type 13, "Easel", 3 slots), the menu (its slots live in the menu itself), its listener.
     pub fn open_easel(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (FALLBACKS F3: a client that lacks the window is not sent it: the use does nothing for it)
+        if !mc_core::fallback::window_allowed(custom_art::WINDOW_EASEL, self.players[idx].fb_level) {
+            return;
+        }
         self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];

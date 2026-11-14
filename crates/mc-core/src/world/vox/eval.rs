@@ -25,6 +25,9 @@ impl World {
     pub(in crate::world) fn vox_villager_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         if ax.vil.vox.is_none() {
+            if ax.vil.vox_raw.is_some() {
+                return; // a record of a newer format (F2): kept as it is, VOX does nothing for this villager
+            }
             // (review 10: a villager that never traded - spawn egg, /summon, never opened - has no family limit; only one with 1.6.4 offers keeps its family)
             let family = if ax.vil.offers.is_some() { ax.vil.profession } else { -1 };
             ax.vil.vox = Some(crate::world::vox::share(VoxVillager::fresh(family)));

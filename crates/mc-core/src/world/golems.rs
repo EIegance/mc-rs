@@ -58,9 +58,15 @@ impl World {
         let mut best = f64::MAX;
         let mut found = None;
         for &(id, _) in &self.villages.arena[v].attackers {
-            let Some(o) = self.entity_or_ghost(id) else { panic!("an attacker of a village that was never in the world") };
-            let o = o.base();
-            let d = dist_sq(e, o.x, o.y, o.z);
+            // (an attacker whose object is no longer kept keeps its last position; one nothing is known of cannot be measured)
+            let (ox, oy, oz) = match self.entity_or_ghost(id) {
+                Some(o) => (o.base().x, o.base().y, o.base().z),
+                None => match self.removed_positions.get(&id) {
+                    Some(&p) => p,
+                    None => continue,
+                },
+            };
+            let d = dist_sq(e, ox, oy, oz);
             if !(d > best) {
                 found = Some(id);
                 best = d;
@@ -124,8 +130,9 @@ impl World {
                     self.villages.arena[v].update_reputation(&name, -2);
                 } else if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
                     self.villages.arena[v].stop_mating();
-                } else if a.living && !self.entity_map.contains_key(&a.id) {
-                    panic!("a villager killed by an attacker that left the world is not ported");
+                } else if self.entity_or_ghost(a.id).is_none() && self.removed_monster.contains(&a.id) {
+                    // (its object is no longer kept: what was recorded when it left says it was a monster)
+                    self.villages.arena[v].stop_mating();
                 }
             }
             None => {
@@ -426,7 +433,8 @@ impl World {
                 let g = golem.expect("started with a golem");
                 match self.entity_or_ghost(g) {
                     Some(Entity::PathMob(g)) => g.vil.golem_looking_ticks > 0,
-                    _ => panic!("a golem that was never in the world while a villager follows it"),
+                    // (the object is no longer kept: the goal ends)
+                    _ => false,
                 }
             }
             other => unreachable!("{other:?} is not a golem goal"),

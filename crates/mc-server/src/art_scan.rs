@@ -376,7 +376,7 @@ impl RegionReader {
         }
         let root = match head[4] {
             1 => mc_core::nbt::read_compressed(&data),
-            2 => mc_core::nbt::read_zlib(&data),
+            2 | mc_core::region::COMPRESSION_ZSTD => mc_core::nbt::read_zlib(&data),
             _ => return ChunkRead::Bad,
         };
         match root {

@@ -7,7 +7,7 @@
 //! - **No cooldown.** The fuel is the limit (the block burns redstone dust, `mc_core::sonar`). A request for a position whose job still runs is dropped, so a held
 //!   right-click cannot pile jobs up; at most [`MAX_JOBS`] run at once (the oldest request goes first when the table is full).
 //! - A job is made when a player of the world that **registered `MCRS|Sonar`** is within `radius + 32` of the block (the same ones get `Begin` at once, then the result); nobody
-//!   there: no scan. A client that did not list the channel is sent no byte of it (and gets a note block for the Sonar: `sonar_sub`).
+//!   there: no scan. A client that did not list the channel is sent no byte of it (and gets a note block for the Sonar: `fallback_sub`).
 //! - **Budget** (a constant, not a setting: deterministic): the whole job is spread over ticks, nearest columns first. A tick reads at most [`CELLS_PER_TICK`] cells
 //!   across all jobs (a stack of the column costs its height; a column that is not scanned costs [`SKIP_COST`]), bins at most [`BIN_CELLS_PER_TICK`] cells and sends at most
 //!   [`MSGS_PER_TICK`] messages. A column is scanned only when it and its four neighbours are loaded; the others count as `skipped`. The job never loads or generates a chunk.
@@ -180,36 +180,13 @@ fn payload(m: &Msg) -> Option<CustomPayload> {
 }
 
 impl Net {
-    /// `REGISTER` from player `idx`: when it lists `MCRS|Sonar` it knows the Sonar block: from now on it gets the block itself (not a note block) and the ping data. What
-    /// it was sent before the `REGISTER` (the chunks may go out first) had the Sonar as a note block, so the Sonars it holds and in its inventory are sent again.
-    pub(crate) fn sonar_register(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
+    /// `REGISTER` from player `idx`: when it lists `MCRS|Sonar` it knows the Sonar block: from now on it gets the block itself (not a note block) and the ping data. What it
+    /// was sent before the `REGISTER` (the chunks may go out first) had the Sonar as a note block: `ids_net` (the level it makes, 31) sends the chunks again.
+    pub(crate) fn sonar_register(&mut self, _world: &mut World, idx: usize, data: Option<&[u8]>) {
         if self.players[idx].sonar_registered || !data.is_some_and(ch::registers) {
             return;
         }
         self.players[idx].sonar_registered = true;
-        if !sonar::active() || !self.in_world(world, idx) {
-            return;
-        }
-        let (tick, eid) = (self.ticks, self.players[idx].eid);
-        let spots: Vec<(i32, i32, i32)> = world.be_list.clone();
-        for (x, y, z) in spots {
-            let key = (x >> 4, z >> 4);
-            let held = self.chunk_map.holders.get(&key).is_some_and(|h| h.players.contains(&eid)) && !self.players[idx].pending_chunks.contains(&key);
-            if held && world.get_block(x, y, z) == sonar::SONAR {
-                let pkt = crate::data::block_update(world, x, y, z);
-                self.send(idx, tick, &pkt);
-            }
-        }
-        let holds = match world.entity_map.get(&eid) {
-            Some(Entity::Player(p)) => {
-                let m = p.open_menu.as_ref().unwrap_or(&p.menu);
-                (0..m.slots()).any(|s| mc_core::menu::slot_of(&p.inventory, m, s).is_some_and(|i| i.id == sonar::SONAR)) || p.inventory.cursor.as_ref().is_some_and(|i| i.id == sonar::SONAR)
-            }
-            _ => false,
-        };
-        if holds {
-            self.send_menu_contents(world, idx);
-        }
     }
 
     /// After the world's tick: new jobs from the world's requests, then this tick's share of the scans. `world` is the dimension just ticked.

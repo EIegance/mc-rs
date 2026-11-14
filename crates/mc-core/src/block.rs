@@ -103,13 +103,30 @@ pub const fn is_extension_block(id: i32) -> bool {
     id > MAX_VANILLA_BLOCK_ID
 }
 
-/// `Block.BY_ID[id]` (`None` where the original has null, including id 0, air). Panics outside 0..4095 like Java.
-pub fn by_id(id: i32) -> Option<&'static BlockProps> {
+/// `Block.BY_ID[id]` of a block this build registers (`None` where the original has null, including id 0, air, and for every id above vanilla that no
+/// extension of this build registers). Panics outside 0..4095 like Java. The vanilla static arrays (`is_solid_render`, `is_translucent`, `uses_neighbor_light`,
+/// `opacity`, `light`) answer from this one.
+pub fn registered(id: i32) -> Option<&'static BlockProps> {
     check(id);
     // (ids 256..4095 are never registered; the backports' own blocks, 200..=231, are in `bp_ext::blocks`, asked only for an id this table lacks)
     let k = *INDEX.get(id as usize)?;
     // (CUSTOM-ART's blocks, 232..=239, are in `custom_art`: asked after the backports', only for an id this table lacks)
-    if k < 0 { crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)).or_else(|| crate::sonar::block_props(id)) } else { Some(&BLOCKS[k as usize]) }
+    if k < 0 {
+        if crate::fallback::lacks_block(id) {
+            return None;
+        }
+        crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)).or_else(|| crate::sonar::block_props(id))
+    } else {
+        Some(&BLOCKS[k as usize])
+    }
+}
+
+/// The block of `id` for the simulation: [`registered`], else for an id above vanilla that this build lacks (a newer build's block in a world or on a
+/// server) the placeholder [`crate::fallback::UNKNOWN_BLOCK`] (solid, unbreakable, non-ticking, no block entity), so no call site panics on it and the
+/// raw id survives load, play and save. `None` for air and the vanilla gaps, as before.
+#[inline]
+pub fn by_id(id: i32) -> Option<&'static BlockProps> {
+    registered(id).or_else(|| crate::fallback::unknown_block_for(id))
 }
 
 /// All registered blocks in id order.
@@ -279,18 +296,18 @@ pub fn has_block_entity(id: i32) -> bool {
 
 /// `Block.IS_SOLID_RENDER[id]`.
 pub fn is_solid_render(id: i32) -> bool {
-    by_id(id).is_some_and(|b| b.solid_render)
+    registered(id).is_some_and(|b| b.solid_render)
 }
 
 /// `Block.IS_TRANSLUCENT[id]`: `Block.<clinit>` ends with `IS_TRANSLUCENT[0] = true` although air is unregistered.
 pub fn is_translucent(id: i32) -> bool {
     check(id);
-    id == 0 || by_id(id).is_some_and(|b| b.translucent)
+    id == 0 || registered(id).is_some_and(|b| b.translucent)
 }
 
 /// `Block.USES_NEIGHBOR_LIGHT[id]`.
 pub fn uses_neighbor_light(id: i32) -> bool {
-    by_id(id).is_some_and(|b| b.uses_neighbor_light)
+    registered(id).is_some_and(|b| b.uses_neighbor_light)
 }
 
 /// `Block.isSolid(id)`.

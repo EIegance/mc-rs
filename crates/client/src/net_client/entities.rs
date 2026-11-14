@@ -73,6 +73,9 @@ pub fn mob_kind(type_id: i32) -> Option<&'static str> {
 }
 
 /// The scene-line kind of a spawned object (`handleAddEntity`'s `packet.type`).
+/// The `RemoteEntity::kind` of a marker ([`Entities::add_unknown`]): it is never rebuilt from synced data and never ticked on its own.
+pub const UNKNOWN_KIND: &str = "unknown";
+
 fn object_kind(type_id: i32) -> Option<&'static str> {
     Some(match type_id {
         2 => "item",
@@ -600,6 +603,9 @@ impl Entities {
     /// Makes (or remakes, with the animation state it had) the entity from its kind and data.
     pub(super) fn rebuild(&mut self, id: i32) {
         let Some(r) = self.map.get(&id) else { return };
+        if r.kind == UNKNOWN_KIND {
+            return;
+        }
         let kv = kv_of(&r.kind, &r.data);
         let mut extra: Vec<(&str, String)> = Vec::new();
         let (b, old) = (r.entity.base(), &r.entity);
@@ -768,6 +774,9 @@ impl Entities {
     pub(super) fn merge(&mut self, id: i32, entries: &Option<Vec<Option<SyncedEntry>>>) {
         let Some(r) = self.map.get_mut(&id) else { return };
         let Some(list) = entries else { return };
+        if r.kind == UNKNOWN_KIND {
+            return;
+        }
         for e in list.iter().flatten() {
             if let Some(v) = &e.value {
                 r.data.insert(e.id, v.clone());
@@ -915,10 +924,28 @@ impl Entities {
         }
     }
 
+    /// FALLBACKS F4: a mob or an object of a kind this build does not know is drawn as a marker, the unknown icon ([`crate::fallback_look::MARKER_ITEM`]) as a
+    /// dropped item at its place; the packets of its id move it (it is not ticked on its own, see `tick_items`) and the removal packet takes it away.
+    pub fn add_unknown(&mut self, id: i32, pos: (i32, i32, i32), type_id: i32) -> bool {
+        let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
+        let kv: BTreeMap<String, String> = [("id".to_string(), crate::fallback_look::MARKER_ITEM.to_string()), ("count".to_string(), "1".to_string())].into_iter().collect();
+        let extra = [("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string())];
+        let s = spec(id, "item", (x, y, z), &kv, &extra);
+        let Some(mut e) = self.build(&s) else { return false };
+        {
+            let b = e.base_mut();
+            b.id = id.max(0) as u64;
+            b.network_id = id;
+            b.set_position(x, y, z);
+        }
+        self.insert(id, UNKNOWN_KIND, "", e, pos, type_id);
+        true
+    }
+
     /// `handleAddMob`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_mob(&mut self, id: i32, type_id: i32, pos: (i32, i32, i32), yaw: i8, pitch: i8, head: i8, data: &Option<Vec<Option<SyncedEntry>>>) -> bool {
-        let Some(kind) = mob_kind(type_id) else { return false };
+        let Some(kind) = mob_kind(type_id) else { return self.add_unknown(id, pos, type_id) };
         let (x, y, z) = (pos.0 as f64 / 32.0, pos.1 as f64 / 32.0, pos.2 as f64 / 32.0);
         let extra = [
             ("yaw", angle_of(yaw).to_string()),
@@ -1010,7 +1037,7 @@ impl Entities {
                 return true;
             }
             other => {
-                let Some(kind) = object_kind(other) else { return false };
+                let Some(kind) = object_kind(other) else { return self.add_unknown(id, pos, type_id) };
                 let mut extra = vec![("yaw", yawd.to_string()), ("pitch", pitchd.to_string()), ("hover", (self.hover.next_float() * std::f32::consts::PI * 2.0).to_string())];
                 let mut kv = BTreeMap::new();
                 if kind == "potion" {
@@ -1473,6 +1500,9 @@ impl Entities {
     /// interpolation runs from where the item was a tick ago; [`Entities::tick`] (the network phase, after this one) leaves the items' alone.
     pub fn tick_items(&mut self, world: &mut World) {
         for r in self.map.values_mut() {
+            if r.kind == UNKNOWN_KIND {
+                continue;
+            }
             if let Entity::Item(it) = &mut r.entity {
                 // World.tickEntity: lastTickPos = pos, then onUpdate
                 (it.base.prev_x, it.base.prev_y, it.base.prev_z) = (it.base.x, it.base.y, it.base.z);

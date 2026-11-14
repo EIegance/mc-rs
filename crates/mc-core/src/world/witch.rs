@@ -116,7 +116,8 @@ impl World {
         // pitch -= -20.0F
         t.pitch -= -20.0f32;
         let (tx, ty, tz, eye, ..) = self.target_body(target).expect("the target of a witch");
-        let (tvx, tvy_health, tvz, slowed, poisoned, weakened) = match self.entity_map.get(&target) {
+        // (`ProjectileAttackGoal` keeps its own reference: the target may have left the world, the object keeps its last state)
+        let (tvx, tvy_health, tvz, slowed, poisoned, weakened) = match self.entity_or_ghost(target) {
             Some(Entity::Player(p)) => (p.base.velocity_x, p.living.health, p.base.velocity_z, p.living.has_effect(SLOWNESS), p.living.has_effect(POISON), p.living.has_effect(WEAKNESS)),
             Some(Entity::PathMob(m)) => (m.base.velocity_x, m.living.health, m.base.velocity_z, m.living.has_effect(SLOWNESS), m.living.has_effect(POISON), m.living.has_effect(WEAKNESS)),
             // (NP3, D: a witch's targets are players and `LivingEntity` attackers (revenge): a mob or a player; a bat does not attack)

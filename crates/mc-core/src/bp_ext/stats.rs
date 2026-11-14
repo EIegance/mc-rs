@@ -167,10 +167,10 @@ pub fn is_valid(stat: i32) -> bool {
     }
     let (kind, n) = ((stat - BASE) / KIND, (stat - BASE) % KIND);
     match kind {
-        0 | 1 => crate::item::by_id(n).is_some(),
+        0 | 1 => crate::item::registered(n).is_some(),
         2 | 3 => MOBS.iter().any(|m| m.0 == n),
         4 => (n as usize) < CUSTOM.len(),
-        _ => n > 0 && crate::block::by_id(n).is_some(),
+        _ => n > 0 && crate::block::registered(n).is_some(),
     }
 }
 

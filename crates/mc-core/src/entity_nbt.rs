@@ -968,7 +968,12 @@ impl World {
     #[allow(clippy::arc_with_non_send_sync)]
     fn read_vox_compound(&self, n: &NbtCompound, vil: &mut crate::village::VillagerState) {
         if self.vox.is_some() {
-            vil.vox = n.get_compound("Vox").and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share);
+            let raw = n.get_compound("Vox");
+            vil.vox = raw.and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share);
+            // F2: a record of a newer format is kept verbatim and written back untouched (VOX acts as off for that villager)
+            if vil.vox.is_none() {
+                vil.vox_raw = raw.filter(|c| crate::world::vox::nbt::is_newer_version(c)).map(|c| std::sync::Arc::new(c.clone()));
+            }
         } else {
             vil.vox = None;
             vil.vox_raw = n.get_compound("Vox").map(|c| std::sync::Arc::new(c.clone()));
@@ -1486,6 +1491,10 @@ impl World {
                 let mut h = HangingEntity::bare(id == "Painting", seed);
                 let py = read_base(&mut h.base, &mut last, n)?;
                 if let Some(art) = (id == "Painting").then(|| n.get_compound(crate::custom_art::tag::KEY)).flatten() {
+                    // (F6: the simulated older build has no Custom Painting: the entity is kept raw)
+                    if crate::fallback::older_build() {
+                        return None;
+                    }
                     // CUSTOM-ART: a Custom Painting (a tag that does not check out loses the entity, like a motive that cannot be read)
                     h.kind = HangingKind::CustomPainting { art: crate::custom_art::tag::PaintingTag::from_nbt(art)? };
                 } else if id == "Painting" {
