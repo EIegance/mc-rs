@@ -63,6 +63,13 @@ layout (no hat layer). They are listed in `assets.tsv` with the fallback `sprite
 - **Family:** a converted 1.6.4 villager may only take the workstations of its family (so a 1.6.4 smith can become an armorer,
   weaponsmith, toolsmith, mason or guard). Villagers born or spawned under VOX have no family limit.
 - **Nitwits:** 1 in 12 births and generated villagers. They have no job and no levels and use 8 food points a day.
+- **Jobless at spawn (user 2026-11-13, VOX-JOBLESS):** "all villagers need to spawn jobless with default textures, with only a chance of spawning like a
+  nitwit, then when they get their job they change clothes." With the overhaul on, every new villager (village generation, breeding, spawn egg,
+  a cured zombie villager that had no profession) starts unemployed in the generic look (`Profession` int 5, `villager.png`), a nitwit with
+  the chance above (setting `jobs.nitwit-one-in`, default 12, 0 = never; the nitwit has no own texture yet, so it looks generic). When a
+  villager finalises a claim its `Profession` int becomes the profession's family (the 1.6.4 clothes); the server sends it on metadata 16 (the
+  old-client fallback) and 17 (the overhaul's), the client redraws at once. A job lost sends it back to the generic look. Saved villagers keep
+  their profession (a cured zombie that had one keeps it). Overhaul off: vanilla (random profession, no extra Random draw).
 - **Beds** are claimed like 1.14 beds: within 48 blocks, the head block, no other villager's claim. Bells are meeting points; any number
   of villagers can share one.
 

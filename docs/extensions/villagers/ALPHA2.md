@@ -203,6 +203,7 @@ Tip: `/time set 11900` for the muster, `/time set 12900` for dusk, `/time set 23
 | 18 | Cure one bandit (weakness splash + golden apple), then kill every bandit guard (also one that chased you far from the village) | the cured one shows happy particles at the start and turns passive after 60 s; the rest surrender (white puffs), screen title "Village conquered", the vault chest fills; the new iron golems leave you alone |
 | 19 | Watch a villager at work | poses and held item (hoe, rod, shears, book...), 1.6.4 particles and quiet sounds; nitwits sit at the bell during the gather |
 | 20 | Turn Guard Patrols / Cleric Magic / Village Life / Hostile Villages off, reload (new world) | each part back to alpha-1 behaviour; master `villager_overhaul` off = vanilla villagers |
+| 21 | Spawn villagers (spawn egg, breed, a new village); then place a workstation (e.g. composter) near a jobless one | all are jobless in the plain villager look (about 1 in 12 a nitwit: never takes a job, plain look for now); the one that claims the composter walks there and changes into the farmer clothes; break the workstation of an unlocked one and it changes back. Villagers saved before the overhaul keep their clothes. A cured zombie villager that was a cleric is a priest again |
 
 **Stubbed in this alpha (do not report as bugs):** the Centurion hands out no targets and followers have no 12-block leash (they fight with their own
 target goal); no path-length caps for patrols; the "0 morale on a slept night with many dark spots" rule; the 2 bandit guards standing at the vault
