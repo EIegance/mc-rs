@@ -949,8 +949,8 @@ mod tests {
     /// A flat stone floor (y 0..=3) over chunks -2..=2 and a VOX world; no vanilla village is registered, so a hunt step takes the ring radius 32.
     fn flat_town(path_max: i32) -> (World, Arc<VoxConfig>) {
         let mut w = World::new(true);
-        for cx in -2..=2 {
-            for cz in -2..=2 {
+        for cx in -5..=5 {
+            for cz in -5..=5 {
                 w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
             }
         }
@@ -973,7 +973,7 @@ mod tests {
         let mut m = w.new_villager(0, x, 4.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 4.0, z, 0.0, 0.0);
         m.base.on_ground = true;
-        m.living.follow_base = 64.0;
+        m.living.follow_base = 40.0;
         let mut v = VoxVillager::fresh(-1);
         v.prof = Prof::Guard;
         m.vil.vox = Some(super::share(v));
