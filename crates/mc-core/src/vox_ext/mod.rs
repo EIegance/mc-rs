@@ -2,6 +2,7 @@
 //! `docs/extensions/villagers/PLAN.md`. Pure data and rules here (the config, the types; the rules of WP-A follow); `world/vox/` applies them to
 //! a world. With the extension off `World.vox` is `None` and nothing in here is reached.
 
+pub mod beats;
 pub mod books;
 pub mod cleric;
 pub mod config;
@@ -101,6 +102,8 @@ pub struct VoxRuntime {
     pub assign: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
+    pub beats: beats::BeatRt,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
     pub titles: Vec<VoxTitle>,
 }

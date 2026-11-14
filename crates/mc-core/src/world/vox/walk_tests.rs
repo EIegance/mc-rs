@@ -7,7 +7,7 @@ use crate::vox_ext::types::flag;
 use crate::vox_ext::{VoxVillager, VoxWorld};
 use std::sync::Arc;
 
-fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+pub(super) fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
     let s = c.sections[(y >> 4) as usize].get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, true)));
     s.set_block(x & 15, y & 15, z & 15, id);
@@ -17,7 +17,7 @@ fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
 }
 
 /// Stone y 58..=60 over x, z in -64..64 (chunks -6..=6: an entity ticks only where the 65 x 65 columns around it are loaded), the overhaul on.
-fn flat(cfg: VoxConfig) -> World {
+pub(super) fn flat(cfg: VoxConfig) -> World {
     let mut w = World::new(true);
     for cx in -6..=6 {
         for cz in -6..=6 {
@@ -37,12 +37,12 @@ fn flat(cfg: VoxConfig) -> World {
 }
 
 /// A bed whose head is at `(x, 61, z)`, facing 0 (the foot at z - 1).
-fn bed(w: &mut World, x: i32, z: i32) {
+pub(super) fn bed(w: &mut World, x: i32, z: i32) {
     put(w, x, 61, z, 26, 8);
     put(w, x, 61, z - 1, 26, 0);
 }
 
-fn spawn(w: &mut World, x: f64, z: f64, v: VoxVillager) -> u64 {
+pub(super) fn spawn(w: &mut World, x: f64, z: f64, v: VoxVillager) -> u64 {
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     m.vil.vox = Some(share(v));
@@ -50,25 +50,25 @@ fn spawn(w: &mut World, x: f64, z: f64, v: VoxVillager) -> u64 {
     w.next_entity_id
 }
 
-fn with_bed(x: i32, z: i32) -> VoxVillager {
+pub(super) fn with_bed(x: i32, z: i32) -> VoxVillager {
     let mut v = VoxVillager::fresh(0);
     v.bed = Some([x, 61, z]);
     v
 }
 
-fn vox_of(w: &World, id: u64) -> VoxVillager {
+pub(super) fn vox_of(w: &World, id: u64) -> VoxVillager {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => (**m.vil.vox.as_ref().expect("a VOX villager")).clone(),
         _ => panic!("a mob"),
     }
 }
 
-fn at(w: &World, id: u64) -> (f64, f64, f64) {
+pub(super) fn at(w: &World, id: u64) -> (f64, f64, f64) {
     let b = w.entity_map[&id].base();
     (b.x, b.y, b.z)
 }
 
-fn run(w: &mut World, from: i64, ticks: i64) {
+pub(super) fn run(w: &mut World, from: i64, ticks: i64) {
     for t in from..from + ticks {
         w.time = t;
         w.day_time = t;
@@ -77,7 +77,7 @@ fn run(w: &mut World, from: i64, ticks: i64) {
     }
 }
 
-fn dist(a: (f64, f64, f64), x: f64, z: f64) -> f64 {
+pub(super) fn dist(a: (f64, f64, f64), x: f64, z: f64) -> f64 {
     ((a.0 - x).powi(2) + (a.2 - z).powi(2)).sqrt()
 }
 

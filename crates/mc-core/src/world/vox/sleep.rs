@@ -8,7 +8,7 @@ use crate::vox_ext::types::flag;
 use super::schedule::vox_mut;
 
 /// `BedBlock` orientation in degrees by the direction in the bed's metadata (`getBedOrientationInDegrees`).
-const BED_YAW: [f32; 4] = [90.0, 0.0, 270.0, 180.0];
+pub(in crate::world) const BED_YAW: [f32; 4] = [90.0, 0.0, 270.0, 180.0];
 /// Horizontal reach (blocks) of the snap onto the bed.
 pub(in crate::world) const SNAP_REACH: f64 = 1.5;
 /// A walk that ended this close to the bed (it cannot get closer: a nook) snaps too.

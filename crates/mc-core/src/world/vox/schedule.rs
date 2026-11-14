@@ -28,6 +28,8 @@ pub const PHASE_MUSTER: u8 = 8;
 pub const PHASE_EVENT: u8 = 9;
 pub const PHASE_PEN: u8 = 10;
 pub const PHASE_CHEST: u8 = 11;
+/// Alpha 3 (A3-6): a beat of the village day (`beats.rs`): a work visit, the nitwit's loafing, a child's play or bed. The target is the beat's own.
+pub const PHASE_BEAT: u8 = 12;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -56,10 +58,14 @@ impl World {
         let Some(vox) = self.vox.as_ref() else { return none };
         let cfg = vox.cfg.clone();
         let Some(v) = ax.vil.vox.as_deref() else { return none };
-        if ax.vil.customer.is_some() || ax.age < 0 {
+        if ax.vil.customer.is_some() {
             return none;
         }
         let tod = (self.day_time % 24000) as i32;
+        if ax.age < 0 {
+            // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
+            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, tod + rules::offset_of(e.uuid, cfg.schedule_offset), tod) } else { none };
+        }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
             if let Some(b) = v.bell {
@@ -80,7 +86,7 @@ impl World {
         let st = if cfg.parts.village_life { tod + rules::offset_of(e.uuid, cfg.schedule_offset) } else { tod };
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
-        match rules::activity(&cfg, st) {
+        let base = match rules::activity(&cfg, st) {
             Activity::Wander => none,
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
             Activity::Sleep => v.bed.map_or(none, |b| reach(flag::UNREACH_BED, (PHASE_SLEEP, pos(b)))),
@@ -91,7 +97,9 @@ impl World {
                 (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
                 (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
             },
-        }
+        };
+        // alpha 3 (A3-6): the work visits and the nitwit's loafing (`beats.rs`)
+        if cfg.parts.village_life { self.vox_beat_adult(&cfg, e, v, st, base) } else { base }
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
@@ -212,6 +220,10 @@ impl World {
                 self.vox_chest_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
                 return;
             }
+            PHASE_BEAT => {
+                self.vox_beat_tick(e, l, nav, look, ax, (tx, ty, tz), *goto, repath, *task);
+                return;
+            }
             _ => {}
         }
         let reach = match *phase {
@@ -286,7 +298,7 @@ impl World {
                     self.vox_try_breed(&cfg, e, l, ax, day);
                 }
                 // loiter around the bell
-                if nav.is_done() && l.random.next_int_bounded(20) == 0 {
+                if !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
                     if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
                         self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.5, ax.safe_fall);
                     }
