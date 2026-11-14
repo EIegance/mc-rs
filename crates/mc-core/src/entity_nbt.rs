@@ -1490,6 +1490,10 @@ impl World {
                 let mut h = HangingEntity::bare(id == "Painting", seed);
                 let py = read_base(&mut h.base, &mut last, n)?;
                 if let Some(art) = (id == "Painting").then(|| n.get_compound(crate::custom_art::tag::KEY)).flatten() {
+                    // (F6: the simulated older build has no Custom Painting: the entity is kept raw)
+                    if crate::fallback::older_build() {
+                        return None;
+                    }
                     // CUSTOM-ART: a Custom Painting (a tag that does not check out loses the entity, like a motive that cannot be read)
                     h.kind = HangingKind::CustomPainting { art: crate::custom_art::tag::PaintingTag::from_nbt(art)? };
                 } else if id == "Painting" {

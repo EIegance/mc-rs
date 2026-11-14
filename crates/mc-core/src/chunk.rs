@@ -1754,7 +1754,8 @@ fn read_block_entity(t: &NbtCompound) -> Result<Option<(BlockEntity, i32, i32, i
             };
             BlockEntity::Hopper(inventory)
         }
-        "Sonar" => {
+        // (F6: the simulated older build has no Sonar: its tile entity is kept raw)
+        "Sonar" if !crate::fallback::older_build() => {
             let mut inventory = read_inventory(t, 1, false)?;
             let fuel = inventory.pop().flatten().filter(|s| s.id == crate::sonar::REDSTONE && s.size > 0);
             BlockEntity::Sonar(crate::sonar::SonarBlockEntity { fuel, burn: get_short(t, "BurnTime")? as i32, reping: get_short(t, "RepingTime")? as i32 })

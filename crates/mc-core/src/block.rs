@@ -111,7 +111,14 @@ pub fn registered(id: i32) -> Option<&'static BlockProps> {
     // (ids 256..4095 are never registered; the backports' own blocks, 200..=231, are in `bp_ext::blocks`, asked only for an id this table lacks)
     let k = *INDEX.get(id as usize)?;
     // (CUSTOM-ART's blocks, 232..=239, are in `custom_art`: asked after the backports', only for an id this table lacks)
-    if k < 0 { crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)).or_else(|| crate::sonar::block_props(id)) } else { Some(&BLOCKS[k as usize]) }
+    if k < 0 {
+        if crate::fallback::lacks_block(id) {
+            return None;
+        }
+        crate::bp_ext::blocks::by_id(id).or_else(|| crate::custom_art::block_props(id)).or_else(|| crate::sonar::block_props(id))
+    } else {
+        Some(&BLOCKS[k as usize])
+    }
 }
 
 /// The block of `id` for the simulation: [`registered`], else for an id above vanilla that this build lacks (a newer build's block in a world or on a

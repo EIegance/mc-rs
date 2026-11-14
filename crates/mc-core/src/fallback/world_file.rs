@@ -154,8 +154,9 @@ pub fn read(world: &Path) -> Option<WorldFile> {
 
 /// The rows of ids this build lacks (it has no built-in row and registers no such block / item): the only ones that matter, and the only ones kept.
 fn foreign(f: WorldFile) -> (Vec<BlockFallback>, Vec<ItemFallback>) {
-    let blocks = f.blocks.into_iter().filter(|r| super::block_row(r.id).is_none() && crate::block::registered(r.id).is_none()).collect();
-    let items = f.items.into_iter().filter(|r| super::item_row(r.id).is_none() && crate::item::registered(r.id).is_none()).collect();
+    // (the simulated older build of the rollback test lacks the ids of its own table: `lacks_*`)
+    let blocks = f.blocks.into_iter().filter(|r| (super::block_row(r.id).is_none() || super::lacks_block(r.id)) && crate::block::registered(r.id).is_none()).collect();
+    let items = f.items.into_iter().filter(|r| (super::item_row(r.id).is_none() || super::lacks_item(r.id)) && crate::item::registered(r.id).is_none()).collect();
     (blocks, items)
 }
 
@@ -169,10 +170,10 @@ pub fn install(world: &Path) {
 /// The text this build writes for a world now: its own table, plus the rows the world declared for ids it lacks (installed by [`install`]).
 pub fn current_text(compat: u32, build: &str) -> String {
     let (wb, wi) = super::world_rows_now();
-    let mut blocks: Vec<BlockFallback> = super::BLOCKS.to_vec();
-    blocks.extend(wb.into_iter().filter(|r| super::block_row(r.id).is_none()));
-    let mut items: Vec<ItemFallback> = super::ITEMS.to_vec();
-    items.extend(wi.into_iter().filter(|r| super::item_row(r.id).is_none()));
+    let mut blocks: Vec<BlockFallback> = super::BLOCKS.iter().filter(|r| !super::lacks_block(r.id)).copied().collect();
+    blocks.extend(wb.into_iter().filter(|r| super::block_row(r.id).is_none() || super::lacks_block(r.id)));
+    let mut items: Vec<ItemFallback> = super::ITEMS.iter().filter(|r| !super::lacks_item(r.id)).copied().collect();
+    items.extend(wi.into_iter().filter(|r| super::item_row(r.id).is_none() || super::lacks_item(r.id)));
     render(compat, build, &blocks, &items)
 }
 

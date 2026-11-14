@@ -502,6 +502,33 @@ pub fn set_oracle_vanilla(on: bool) {
     ORACLE_VANILLA.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static OLDER_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test hook of the rollback test (F6): with it set, this build behaves as the OLDER build a world is rolled back to: it lacks every block and item id of [`BLOCKS`] / [`ITEMS`]
+/// (the registries answer `None`, so the ids become placeholders), the block entity kind "Sonar" and the Custom Painting (the test also runs the world with VOX off, as the
+/// older build has none). Nothing but that test sets it.
+pub fn set_older_build(on: bool) {
+    OLDER_BUILD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_older_build`] is on.
+#[inline]
+pub fn older_build() -> bool {
+    OLDER_BUILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the simulated older build lacks block `id`.
+#[inline]
+pub fn lacks_block(id: i32) -> bool {
+    older_build() && BLOCKS.iter().any(|r| r.id == id)
+}
+
+/// Whether the simulated older build lacks item `id`.
+#[inline]
+pub fn lacks_item(id: i32) -> bool {
+    older_build() && ITEMS.iter().any(|r| r.id == id)
+}
+
 /// Whether [`set_oracle_vanilla`] is on.
 #[inline]
 pub fn oracle_vanilla() -> bool {
