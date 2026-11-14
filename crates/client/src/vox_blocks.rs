@@ -568,7 +568,7 @@ mod tests {
         crate::backport_blocks::creative_after(on, 1, &mut full);
         let cutter = full.iter().position(|e| e.0 == 200).unwrap();
         assert_eq!(full[cutter + 1], (vox::BUTCHER_BLOCK, 0, None));
-        assert_eq!(full[cutter + ORDER.len()], (vox::GUARD_POST, 0, None));
+        assert_eq!(full[cutter + ORDER.len()], (vox::BELL, 0, None));
     }
 
     #[test]
