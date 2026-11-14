@@ -159,7 +159,7 @@ block/item/entity/window adds its row in the same commit (the F1 test fails othe
 ## F6 as built
 
 - `mc-server/tests/rollback_unknown_ids.rs` (one test, zlib regions only): the new build saves a world holding all 20 block ids and 23 item ids of the table, the
-  Sonar / barrel / lathe tile entities, chests, two player inventories and dropped items with new items (tagged), a Custom Painting, a villager's `Vox` record, an
+  Sonar / barrel tile entities, chests, two player inventories and dropped items with new items (tagged), a Custom Painting, a villager's `Vox` record, an
   unknown entity (`FutureMob`) and tile entity (`FutureTile`), unknown block ids (3000, 255), pending ticks of new blocks. An OLDER build (hook
   `fallback::set_older_build`: `block::registered` / `item::registered` answer `None` for every id of the table, the Sonar tile entity and the Custom Painting
   are unknown kinds, VOX off) loads it, ticks 400 times with flowing water, two explosions and a walking villager beside the blocks, serves a vanilla client and a

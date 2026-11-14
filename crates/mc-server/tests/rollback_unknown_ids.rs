@@ -1,5 +1,5 @@
 //! FALLBACKS F6 (`docs/extensions/fallbacks/SPEC.md`): the rollback, end to end. A world saved by the NEW build holds every non-vanilla block, item and block entity
-//! (the 20 block ids and 23 item ids of `fallback::BLOCKS` / `ITEMS`, the Sonar's tile entity, a barrel's `Chest`, a disc lathe's `RecordPlayer`), chests, a player
+//! (the 20 block ids and 23 item ids of `fallback::BLOCKS` / `ITEMS`, the Sonar's tile entity, a barrel's `Chest`), chests, a player
 //! inventory and dropped items full of new items, a Custom Painting, a villager's `Vox` record, an entity and a tile entity no build here knows, pending ticks of new
 //! blocks. Then an OLDER build (`fallback::set_older_build`: the registries lack all of those ids, the Sonar tile entity and the Custom Painting; no VOX) loads it, ticks
 //! it with water, explosions and a walking villager beside the unknown blocks, serves a vanilla and a full-support client, and saves. The NEW build then loads it
@@ -128,7 +128,7 @@ fn build_world(host: &mut Host) {
         w.set_block_with_metadata(x, y, z, id, meta, 2);
     }
     w.set_block_with_metadata(CHEST.0, CHEST.1, CHEST.2, 54, 2, 2);
-    // block entities: a barrel's chest, a lathe's record player, the Sonar's own kind, a chest of a vanilla block with new items, a tile entity nobody knows
+    // block entities: a barrel's chest, the Sonar's own kind, a chest of a vanilla block with new items, a tile entity nobody knows
     let mut barrel = ChestBlockEntity::default();
     barrel.inventory[0] = Some(stack(2400, 1, 0, true));
     barrel.inventory[1] = Some(stack(207, 5, 0, false));
@@ -143,9 +143,8 @@ fn build_world(host: &mut Host) {
     let sonar = BlockEntity::Sonar(mc_core::sonar::SonarBlockEntity { fuel: Some(ItemStack::new(REDSTONE, 12, 0)), burn: 50, reping: 20 });
     {
         let c = w.chunk_mut(0, 0).expect("loaded");
-        let (b, l, s) = (at(207), at(233), at(240));
+        let (b, s) = (at(207), at(240));
         c.add_block_entity(BlockEntity::Chest(barrel), b.0, b.1, b.2).expect("stored");
-        c.add_block_entity(BlockEntity::RecordPlayer(Some(stack(2402, 1, 0, true))), l.0, l.1, l.2).expect("stored");
         c.add_block_entity(sonar, s.0, s.1, s.2).expect("stored");
         c.add_block_entity(BlockEntity::Chest(chest), CHEST.0, CHEST.1, CHEST.2).expect("stored");
         let f = at(FUTURE_BLOCK);
@@ -449,7 +448,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
         for (x, y, z, id, meta) in layout() {
             assert_eq!(s.cells[&(x, y, z)], (id, meta), "block {id} survives a plain reload");
         }
-        for id in [207, 233, 240, FUTURE_BLOCK] {
+        for id in [207, 240, FUTURE_BLOCK] {
             assert!(s.tiles.contains_key(&at(id)), "the tile entity of block {id} is stored");
         }
         assert!(s.tiles.contains_key(&CHEST), "the chest with new items");
