@@ -10,6 +10,7 @@ use crate::block_entity::BlockEntity;
 use mc_jvm::{JavaHashMap, JavaKey};
 use crate::chunk_bands::{Band, BandState, ExtBands, LiveBand};
 use crate::nbt::{Nbt, NbtCompound, NbtList};
+use crate::nibbles::Nibbles;
 use mc_worldgen_config::WorldBounds;
 
 /// `ChunkNibbleStorage` with the layout every chunk array uses (`zBitOffset` 4): index `y << 8 | z << 4 | x`.
@@ -17,6 +18,11 @@ fn nibble_get(data: &[u8], x: i32, y: i32, z: i32) -> Option<i32> {
     let i = (y << 8 | z << 4 | x) as usize;
     let b = *data.get(i >> 1)? as i32;
     Some(if i & 1 == 0 { b & 15 } else { b >> 4 & 15 })
+}
+
+#[inline(always)]
+fn nibble_index(x: i32, y: i32, z: i32) -> usize {
+    (y << 8 | z << 4 | x) as usize
 }
 
 fn nibble_set(data: &mut [u8], x: i32, y: i32, z: i32, value: i32) {
@@ -98,9 +104,10 @@ pub struct Section {
     pub blocks: Vec<u8>,
     /// `blockIdsUpper` ("Add"): high nibble of ids above 255.
     pub add: Option<Vec<u8>>,
-    pub data: Vec<u8>,
-    pub block_light: Vec<u8>,
-    pub sky_light: Option<Vec<u8>>,
+    /// SECTION-UNIFORM: the three nibble arrays are uniform (no heap) until a write changes one (see `nibbles`).
+    pub data: Nibbles,
+    pub block_light: Nibbles,
+    pub sky_light: Option<Nibbles>,
 }
 
 impl Clone for Section {
@@ -138,9 +145,9 @@ impl Section {
             random_ticking: 0,
             blocks: vec![0; 4096],
             add: None,
-            data: vec![0; 2048],
-            block_light: vec![0; 2048],
-            sky_light: has_sky_light.then(|| vec![0; 2048]),
+            data: Nibbles::Zero,
+            block_light: Nibbles::Zero,
+            sky_light: has_sky_light.then_some(Nibbles::Zero),
         }
     }
 
@@ -194,7 +201,7 @@ impl Section {
     /// missing section of signed index `sy` reads as (the approximation: 0 in the deep band, 15 above the core band). An air section
     /// that carries light (a cave lit by a torch next door) is worth sending to a client; one that does not is not.
     pub fn carries_light(&self, sy: i32) -> bool {
-        if self.block_light.iter().any(|&b| b != 0) {
+        if self.block_light.uniform_byte() != Some(0) && self.block_light.iter().any(|&b| b != 0) {
             return true;
         }
         let default = if sy >= 16 { 0xFF } else { 0 };
@@ -265,7 +272,7 @@ impl Section {
     }
 
     pub fn set_sky_light(&mut self, x: i32, y: i32, z: i32, light: i32) {
-        nibble_set(self.sky_light.as_mut().expect("NullPointerException"), x, y, z, light);
+        self.sky_light.as_mut().expect("NullPointerException").set_at(nibble_index(x, y, z), light);
     }
 
     pub fn get_block_light(&self, x: i32, y: i32, z: i32) -> i32 {
@@ -278,11 +285,11 @@ impl Section {
 
     pub fn set_metadata(&mut self, x: i32, y: i32, z: i32, metadata: i32) {
         self.writes += 1;
-        nibble_set(&mut self.data, x, y, z, metadata);
+        self.data.set_at(nibble_index(x, y, z), metadata);
     }
 
     pub fn set_block_light(&mut self, x: i32, y: i32, z: i32, light: i32) {
-        nibble_set(&mut self.block_light, x, y, z, light);
+        self.block_light.set_at(nibble_index(x, y, z), light);
     }
 
     /// `validateBlockCounters` for a section filled from outside (the client's chunk packets): the block counters are
@@ -1779,10 +1786,10 @@ pub(crate) fn section_to_nbt(s: &Section, has_sky_light: bool) -> NbtCompound {
     if let Some(add) = &s.add {
         c.put_key(crate::nbt_key!("Add"), Nbt::ByteArray(add.clone()));
     }
-    c.put_key(crate::nbt_key!("Data"), Nbt::ByteArray(s.data.clone()));
-    c.put_key(crate::nbt_key!("BlockLight"), Nbt::ByteArray(s.block_light.clone()));
+    c.put_key(crate::nbt_key!("Data"), Nbt::ByteArray(s.data.to_vec()));
+    c.put_key(crate::nbt_key!("BlockLight"), Nbt::ByteArray(s.block_light.to_vec()));
     if has_sky_light {
-        c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+        c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(s.sky_light.as_ref().expect("NullPointerException").to_vec()));
     } else {
         c.put_key(crate::nbt_key!("SkyLight"), Nbt::ByteArray(vec![0; s.block_light.len()]));
     }
@@ -1798,10 +1805,10 @@ pub(crate) fn read_section(s: &mut NbtCompound, has_sky_light: bool) -> Result<(
     if s.contains("Add") {
         sec.add = Some(take_byte_array(s, "Add")?);
     }
-    sec.data = take_byte_array(s, "Data")?;
-    sec.block_light = take_byte_array(s, "BlockLight")?;
+    sec.data = take_byte_array(s, "Data")?.into();
+    sec.block_light = take_byte_array(s, "BlockLight")?.into();
     if has_sky_light {
-        sec.sky_light = Some(take_byte_array(s, "SkyLight")?);
+        sec.sky_light = Some(take_byte_array(s, "SkyLight")?.into());
     }
     sec.validate_block_counters(false)?;
     Ok((y, sec))
@@ -2072,10 +2079,10 @@ mod write_nbt_equivalence {
                 if let Some(add) = &s.add {
                     c.put("Add", Nbt::ByteArray(add.clone()));
                 }
-                c.put("Data", Nbt::ByteArray(s.data.clone()));
-                c.put("BlockLight", Nbt::ByteArray(s.block_light.clone()));
+                c.put("Data", Nbt::ByteArray(s.data.to_vec()));
+                c.put("BlockLight", Nbt::ByteArray(s.block_light.to_vec()));
                 if has_sky_light {
-                    c.put("SkyLight", Nbt::ByteArray(s.sky_light.clone().expect("NullPointerException")));
+                    c.put("SkyLight", Nbt::ByteArray(s.sky_light.as_ref().expect("NullPointerException").to_vec()));
                 } else {
                     c.put("SkyLight", Nbt::ByteArray(vec![0; s.block_light.len()]));
                 }

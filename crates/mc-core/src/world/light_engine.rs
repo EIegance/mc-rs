@@ -22,6 +22,7 @@
 //!   (`World::band_light_load` computes it when it loads, as it always did). Rows outside the bounds do not exist.
 
 use crate::chunk::{Chunk, Section};
+use crate::nibbles::Nibbles;
 use crate::relight;
 use std::sync::OnceLock;
 
@@ -58,12 +59,24 @@ fn tables() -> &'static Tables {
 struct Sec {
     blocks: *const u8,
     add: *const u8,
-    sky: *mut u8,
-    blk: *mut u8,
+    /// Read pointers: the dense array, or the shared static slice of a uniform one (never written through: a write that changes a
+    /// nibble first makes the array dense via `skyn` / `blkn`, SECTION-UNIFORM).
+    sky: *const u8,
+    blk: *const u8,
+    skyn: *mut Nibbles,
+    blkn: *mut Nibbles,
     frozen: bool,
 }
 
-const MISSING: Sec = Sec { blocks: std::ptr::null(), add: std::ptr::null(), sky: std::ptr::null_mut(), blk: std::ptr::null_mut(), frozen: false };
+const MISSING: Sec = Sec {
+    blocks: std::ptr::null(),
+    add: std::ptr::null(),
+    sky: std::ptr::null(),
+    blk: std::ptr::null(),
+    skyn: std::ptr::null_mut(),
+    blkn: std::ptr::null_mut(),
+    frozen: false,
+};
 const FROZEN: Sec = Sec { frozen: true, ..MISSING };
 
 fn sec_of(s: &mut Section) -> Sec {
@@ -71,8 +84,10 @@ fn sec_of(s: &mut Section) -> Sec {
     Sec {
         blocks: s.blocks.as_ptr(),
         add: s.add.as_ref().filter(|a| a.len() >= 2048).map_or(std::ptr::null(), |a| a.as_ptr()),
-        sky: s.sky_light.as_mut().filter(|v| v.len() >= 2048).map_or(std::ptr::null_mut(), |v| v.as_mut_ptr()),
-        blk: s.block_light.as_mut_ptr(),
+        sky: s.sky_light.as_ref().filter(|v| v.len() >= 2048).map_or(std::ptr::null(), |v| v.as_ptr()),
+        blk: s.block_light.as_ptr(),
+        skyn: s.sky_light.as_mut().filter(|v| v.len() >= 2048).map_or(std::ptr::null_mut(), |v| v as *mut Nibbles),
+        blkn: &mut s.block_light as *mut Nibbles,
         frozen: false,
     }
 }
@@ -258,15 +273,26 @@ impl Engine {
             self.secs[si] = s;
             // (every value of the new section is what the missing one read: only the write below changes one)
         }
-        let arr = if k == SKY { s.sky } else { s.blk };
+        let (arr, nib) = if k == SKY { (s.sky, s.skyn) } else { (s.blk, s.blkn) };
         let i = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
         // SAFETY: as in `id`
         unsafe {
-            let p = arr.add(i >> 1);
-            let b = *p as i32;
+            let b = *arr.add(i >> 1) as i32;
             let (old, nb) = if i & 1 == 0 { (b & 15, b & 0xF0 | v & 15) } else { (b >> 4 & 15, b & 15 | (v & 15) << 4) };
             if old != v {
-                *p = nb as u8;
+                // a uniform array reads through a static slice: make it dense first (the section's own `Nibbles`, which outlives the run)
+                let base = if (*nib).is_dense() {
+                    arr as *mut u8
+                } else {
+                    let d = (*nib).make_dense().as_mut_ptr();
+                    if k == SKY {
+                        self.secs[si].sky = d;
+                    } else {
+                        self.secs[si].blk = d;
+                    }
+                    d
+                };
+                *base.add(i >> 1) = nb as u8;
                 let sec_i = si - slot * self.stride;
                 self.changed[slot] |= 1 << sec_i;
                 let w = &mut self.writes[si];
@@ -558,6 +584,19 @@ impl Engine {
 /// A section's sky light set to the implicit values of a missing one: 15 at or above the column's height, 0 below.
 pub(crate) fn init_section_sky(s: &mut Section, height_map: &[i32]) {
     let y0 = s.offset_y();
+    if s.sky_light.is_none() {
+        return;
+    }
+    // SECTION-UNIFORM: a section wholly at or above every column's height is all 15, wholly below all 0 (no dense array made)
+    let (lo, hi) = height_map.iter().take(256).fold((i32::MAX, i32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
+    if hi <= y0 {
+        s.sky_light.as_mut().expect("sky").fill(0xFF);
+        return;
+    }
+    if lo >= y0 + 16 {
+        s.sky_light.as_mut().expect("sky").fill(0);
+        return;
+    }
     let Some(sky) = s.sky_light.as_mut() else { return };
     for lz in 0..16 {
         for lx in 0..16 {

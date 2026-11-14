@@ -12,6 +12,7 @@ pub mod block_entity;
 pub mod block_logic;
 mod block_table;
 pub mod chunk;
+pub mod nibbles;
 pub mod chunk_bands;
 pub mod deep_beacon;
 pub mod hang_note;
