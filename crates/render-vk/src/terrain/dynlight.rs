@@ -343,9 +343,9 @@ mod tests {
         assert_eq!(c[0], [0.0, 0.0, 1.0, 20.0]);
         assert_eq!(c[1], [0.0; 4]);
         assert!(l.has_cones() && !DynLights::new(&[light(0.0, 0.0, 0.0, 3.0)]).has_cones());
-        // behind it the glow remains: 6 - 2 = 4; in front the cone wins: 15 * (1 - 0.01) at 2 blocks
+        // behind it the glow remains: 6 - 2 = 4; in front the cone wins: 15 * (1 - 0.09) at 6 blocks (past the ramp-in)
         assert_eq!(shader_level_cones([0.0, 0.0, -2.0], &p, &c, 0b01), 4.0);
-        assert!((shader_level_cones([0.0, 0.0, 2.0], &p, &c, 0b01) - 15.0 * 0.99).abs() < 1e-4);
+        assert!((shader_level_cones([0.0, 0.0, 6.0], &p, &c, 0b01) - 15.0 * 0.91).abs() < 1e-4);
         // a point light beside it still lights by distance, and the cone's bit decides whether the cone counts
         assert_eq!(shader_level_cones([50.0, 0.0, 0.0], &p, &c, 0b11), 14.0);
         assert_eq!(shader_level_cones([0.0, 0.0, 10.0], &p, &c, 0b10), 0.0);
