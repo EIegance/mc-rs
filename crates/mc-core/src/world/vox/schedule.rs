@@ -66,7 +66,7 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         if ax.age < 0 {
             // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
-            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, tod + rules::offset_of(e.uuid, cfg.schedule_offset), tod) } else { none };
+            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
         }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
@@ -85,7 +85,7 @@ impl World {
             return r;
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
-        let st = if cfg.parts.village_life { tod + rules::offset_of(e.uuid, cfg.schedule_offset) } else { tod };
+        let st = if cfg.parts.village_life { (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000) } else { tod };
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {
@@ -235,7 +235,7 @@ impl World {
             _ => 5.0,
         };
         // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
-        let near = if *phase == PHASE_SLEEP { Self::vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20) } else { dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach };
+        let near = if *phase == PHASE_SLEEP { self.vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20) } else { dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach };
         super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
         if !near {
             *repath -= 1;
@@ -265,7 +265,10 @@ impl World {
                 if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
                     vox_mut(ax).flags |= flag::SLEPT;
                 }
-                self.vox_sleep_tick(e, l, ax, (tx, ty, tz));
+                if !self.vox_sleep_tick(e, l, ax, (tx, ty, tz)) {
+                    // (broken bed, woken: standing, not drawn lying)
+                    super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
+                }
             }
             PHASE_CLAIM => {
                 nav.path = None;

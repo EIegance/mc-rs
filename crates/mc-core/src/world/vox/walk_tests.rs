@@ -180,6 +180,68 @@ fn a_sleeper_is_in_the_bed_and_a_hit_wakes_it_for_the_night() {
     assert_eq!(vox_of(&w, id).flags & flag::SLEEPING_NOW, 0);
 }
 
+/// A room with one block of air above the bed (a ceiling at bed + 2): the lying villager's eyes are in the ceiling, as a sleeping player's are, and
+/// it takes no suffocation damage and is not woken by it.
+#[test]
+fn a_sleeper_under_a_low_ceiling_does_not_suffocate() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 3, 3);
+    for x in -2..9 {
+        for z in -2..9 {
+            put(&mut w, x, 63, z, 1, 0);
+        }
+    }
+    let id = spawn(&mut w, 1.5, 3.5, with_bed(3, 3));
+    let hp = |w: &World| match &w.entity_map[&id] {
+        Entity::PathMob(m) => m.living.health,
+        _ => panic!("a mob"),
+    };
+    let before = hp(&w);
+    run(&mut w, 12000, 600);
+    let v = vox_of(&w, id);
+    assert!(v.flags & flag::SLEEPING_NOW != 0, "{v:?}");
+    assert_eq!(v.flags & flag::WOKEN, 0, "{v:?}");
+    assert_eq!(hp(&w), before, "no suffocation");
+}
+
+/// A broken bed: the villager is up and not drawn lying (activity back to idle, the sleeping flag gone).
+#[test]
+fn a_villager_whose_bed_is_gone_gets_up() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 3, 3);
+    let id = spawn(&mut w, 1.5, 3.5, with_bed(3, 3));
+    run(&mut w, 12000, 300);
+    assert!(vox_of(&w, id).flags & flag::SLEEPING_NOW != 0);
+    put(&mut w, 3, 61, 3, 0, 0);
+    put(&mut w, 3, 61, 2, 0, 0);
+    run(&mut w, 12300, 30);
+    let v = vox_of(&w, id);
+    assert_eq!(v.flags & flag::SLEEPING_NOW, 0, "{v:?}");
+    assert_ne!(v.activity, crate::vox_ext::types::act::SLEEP, "{v:?}");
+}
+
+/// `schedule.offset` shifts the day with a wrap: a villager 400+ ticks ahead wakes before the clock turns, not all at tod 0.
+#[test]
+fn the_offset_wraps_so_an_early_villager_wakes_before_midnight_of_the_clock() {
+    let mut w = flat(VoxConfig { schedule_offset: 500, ..Default::default() });
+    bed(&mut w, 3, 3);
+    let id = spawn(&mut w, 1.5, 3.5, with_bed(3, 3));
+    let uuid = (0..).map(|k| (0i64, k as i64)).find(|&u| rules::offset_of(u, 500) >= 400).expect("an early uuid");
+    w.entity_map.get_mut(&id).unwrap().base_mut().uuid = uuid;
+    run(&mut w, 12000, 300);
+    assert!(vox_of(&w, id).flags & flag::SLEEPING_NOW != 0);
+    // (the clock hops through the night in steps under 1000 ticks: a bigger jump reads as a skipped night)
+    let mut t = 12300;
+    while t + 900 <= 23100 {
+        t += 900;
+        w.time = t;
+        w.day_time = t;
+        w.vox_tick();
+    }
+    run(&mut w, t, 23850 - t);
+    assert_eq!(vox_of(&w, id).flags & flag::SLEEPING_NOW, 0, "awake at 23850 (offset {})", rules::offset_of(uuid, 500));
+}
+
 #[test]
 fn the_end_of_the_sleep_phase_wakes_the_sleeper() {
     let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });

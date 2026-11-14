@@ -3,7 +3,7 @@
 //! recommended option (a), pending the user's answer, `docs/decisions/pending/vox-a3-1-bell.md`):
 //!
 //! - with a hostile in the village (any time of day) the alarm starts, as when the village's own night look finds one ([`World::vox_alarm_look`]);
-//! - else by day it calls a gather: the villagers whose bell is this one walk to it for [`CALL_TICKS`] (a show of kind [`show_kind::CALL`], whose window is the
+//! - else by day it calls a gather: the villagers whose bell is this one walk to it for `bell.call-ticks` (a show of kind [`show_kind::CALL`], whose window is the
 //!   whole day; a director's show that is still running is not replaced);
 //! - else (night, no hostile) it is only the sound.
 //!
@@ -12,9 +12,6 @@
 use super::*;
 use crate::bp_ext::vox_blocks::BELL_RING_SOUND;
 use crate::vox_ext::events::show_kind;
-
-/// How long a gather called by a player lasts, in ticks (`bell.call-ticks` of the alpha-3 plan, whose key A3-0 adds: it replaces this constant).
-pub const CALL_TICKS: i64 = 600;
 
 /// The key (`VoxRuntime::show_step`) of a village's called gather: which bell was rung (a hash of its position, so a villager with another bell stays put).
 const K_CALL: i32 = 5;
@@ -44,7 +41,17 @@ impl World {
         // a hostile in the village: the alarm (the look rings it only while a player is near the bell, which the ringer is)
         let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
         let vid = self.vox.as_ref().map_or(0, |v| v.villages[ri].id);
-        self.vox_alarm_look(&cfg, ri);
+        // (a quick clicker costs one look per 10 ticks per bell, not one per click)
+        let look = self.vox.as_ref().is_none_or(|v| v.rt.bell_look.get(&(x, y, z)).is_none_or(|&t| now.saturating_sub(t) >= 10 || t > now));
+        if look {
+            if let Some(v) = self.vox.as_mut() {
+                if v.rt.bell_look.len() > 64 {
+                    v.rt.bell_look.retain(|_, t| now.saturating_sub(*t) < 10);
+                }
+                v.rt.bell_look.insert((x, y, z), now);
+            }
+            self.vox_alarm_look(&cfg, ri);
+        }
         let alarm = self.vox.as_ref().is_some_and(|v| ev_alarm_active(v.rt.alarm.get(&vid).copied(), now));
         if alarm || (13_000..23_500).contains(&tod) {
             return;
@@ -54,7 +61,7 @@ impl World {
         if vox.rt.show.get(&vid).is_some_and(|&(kind, end)| kind != show_kind::CALL && now < end) {
             return;
         }
-        vox.rt.show.insert(vid, (show_kind::CALL, now + CALL_TICKS));
+        vox.rt.show.insert(vid, (show_kind::CALL, now + i64::from(cfg.bell_call_ticks)));
         vox.rt.show_step.insert(call_key(vid), bell_hash([x, y, z]));
     }
 

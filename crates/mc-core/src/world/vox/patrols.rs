@@ -301,7 +301,7 @@ impl World {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
             let Some(v) = m.vil.vox.as_deref() else { continue };
             let Some(og) = v.guard.as_ref() else { continue };
-            if v.prof != Prof::Guard || v.bandit || m.age < 0 || og.patrol != g.patrol || !eligible(cfg, og) {
+            if v.prof != Prof::Guard || v.bandit || m.age < 0 || og.patrol != g.patrol || m.vil.village != ax.vil.village || !eligible(cfg, og) {
                 continue;
             }
             rows.push(Row { me: false, rank: og.rank, merit: og.merit, uuid: m.base.uuid, pos: (m.base.x, m.base.y, m.base.z), yaw: m.base.yaw, frac: m.living.health / m.living.max_health.max(1.0) });
@@ -518,16 +518,29 @@ impl World {
                 _ => None,
             }
         };
-        // the stale entries
+        // the stale entries: only this leader's (the others are the other patrols'); a gone member or leader's entry is anyone's to drop
         let stale: Vec<u64> = {
             let Some(vox) = self.vox.as_ref() else { return 0 };
-            vox.rt.assign.iter().filter(|&(&k, &t)| k == lid || at(self, k).is_none() || !at(self, t).is_some_and(|p| ranks::within_leash(pos, p, cfg.patrol_leash))).map(|(&k, _)| k).collect()
+            vox.rt
+                .assign
+                .iter()
+                .filter(|&(&k, &t)| {
+                    let owner = vox.rt.assign_owner.get(&k).copied().unwrap_or(lid);
+                    k == lid || at(self, k).is_none() || (owner != lid && at(self, owner).is_none()) || (owner == lid && !at(self, t).is_some_and(|p| ranks::within_leash(pos, p, cfg.patrol_leash)))
+                })
+                .map(|(&k, _)| k)
+                .collect()
         };
         if let Some(vox) = self.vox.as_mut() {
             for k in stale {
                 vox.rt.assign.remove(&k);
+                vox.rt.assign_owner.remove(&k);
             }
         }
+        let my_village = match self.entity_map.get(&lid) {
+            Some(Entity::PathMob(m)) => m.vil.village,
+            _ => None,
+        };
         // the free members of the patrol
         let mut members: Vec<(u64, (f64, f64, f64))> = Vec::new();
         for id in self.vox_villagers_near(pos.0, pos.1, pos.2, 40.0, 24.0) {
@@ -537,7 +550,7 @@ impl World {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
             let Some(v) = m.vil.vox.as_deref() else { continue };
             let Some(g) = v.guard.as_ref() else { continue };
-            if v.prof != Prof::Guard || v.bandit || m.age < 0 || g.patrol != patrol || !eligible(cfg, g) || m.living.health <= 0.0 {
+            if v.prof != Prof::Guard || v.bandit || m.age < 0 || g.patrol != patrol || m.vil.village != my_village || !eligible(cfg, g) || m.living.health <= 0.0 {
                 continue;
             }
             members.push((id, (m.base.x, m.base.y, m.base.z)));
@@ -568,6 +581,7 @@ impl World {
         let Some(vox) = self.vox.as_mut() else { return 0 };
         for &(m, h) in &given {
             vox.rt.assign.insert(m, h);
+            vox.rt.assign_owner.insert(m, lid);
         }
         given.len()
     }
@@ -581,7 +595,17 @@ impl World {
             return;
         }
         let assigned = vox.rt.assign.get(&e.id).copied();
-        if (m.attack_target.is_none() && assigned.is_none()) || (self.time + e.id as i64) % 4 != 0 {
+        if m.attack_target.is_none() && assigned.is_none() {
+            if !vox.rt.leash_ok.is_empty() {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.leash_ok.remove(&e.id);
+                }
+            }
+            return;
+        }
+        // every 4 ticks, and at once for a target the leash check has not passed yet (the selector re-picks a hostile beyond the leash: no drift out of it)
+        let fresh = m.attack_target.is_some_and(|t| vox.rt.leash_ok.get(&e.id) != Some(&t));
+        if !fresh && (self.time + e.id as i64) % 4 != 0 {
             return;
         }
         if !ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.guard.as_ref().is_some_and(|g| g.patrol != 0)) {
@@ -592,6 +616,7 @@ impl World {
         let forget = |w: &mut World| {
             if let Some(v) = w.vox.as_mut() {
                 v.rt.assign.remove(&e.id);
+                v.rt.assign_owner.remove(&e.id);
             }
         };
         if sq.leader_is_me {
@@ -610,6 +635,8 @@ impl World {
                 if assigned == Some(t) {
                     forget(self);
                 }
+            } else if let Some(v) = self.vox.as_mut() {
+                v.rt.leash_ok.insert(e.id, t);
             }
         }
         if let Some(t) = assigned.filter(|_| self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id))) {
@@ -910,6 +937,70 @@ mod tests {
         assert!(!w.vox.as_ref().unwrap().rt.assign.values().any(|&t| t == z1));
         // a guard of no patrol and a village without guards do no harm
         assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, 0, 16.0), 0);
+    }
+
+    #[test]
+    fn a_leaders_scan_keeps_the_other_patrols_assignments_and_recruits_only_its_own_village() {
+        let (mut w, _) = town(3);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let gs = w.vox_guards_of(0);
+        let leader = gs.iter().find(|g| g.g.rank == rank::CENTURION).expect("a Centurion").clone();
+        let followers: Vec<u64> = gs.iter().filter(|g| g.g.rank != rank::CENTURION).map(|g| g.eid).collect();
+        let patrol = leader.g.patrol;
+        // another patrol's member (its leader is some other live mob) is after a hostile 30 blocks from this leader: not this scan's to drop
+        let other_leader = zombie_at(&mut w, 40.5, 40.5);
+        let far = zombie_at(&mut w, leader.pos.0 + 30.0, leader.pos.2);
+        {
+            let vox = w.vox.as_mut().unwrap();
+            vox.rt.assign.insert(followers[0], far);
+            vox.rt.assign_owner.insert(followers[0], other_leader);
+        }
+        w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0);
+        assert_eq!(w.vox.as_ref().unwrap().rt.assign.get(&followers[0]), Some(&far), "the other leader's entry stays");
+        // an own entry beyond the leash is still dropped
+        {
+            let vox = w.vox.as_mut().unwrap();
+            vox.rt.assign_owner.insert(followers[0], leader.eid);
+        }
+        w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0);
+        assert!(!w.vox.as_ref().unwrap().rt.assign.contains_key(&followers[0]));
+        // a guard of another village with the same patrol number is not recruited
+        for &f in &followers[1..] {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&f) {
+                m.vil.village = Some(7);
+            }
+        }
+        let z = zombie_at(&mut w, 6.5, 2.5);
+        w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0);
+        let a = &w.vox.as_ref().unwrap().rt.assign;
+        assert_eq!(a.get(&followers[0]), Some(&z));
+        assert!(followers[1..].iter().all(|f| !a.contains_key(f)), "{a:?}");
+    }
+
+    #[test]
+    fn a_hostile_beyond_the_leash_is_dropped_at_once_off_the_four_tick_beat() {
+        let (mut w, _) = town(3);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let gs = w.vox_guards_of(0);
+        let leader = gs.iter().find(|g| g.g.rank == rank::CENTURION).expect("a Centurion").clone();
+        let follower = gs.iter().find(|g| g.g.rank != rank::CENTURION).expect("a follower").eid;
+        let far = zombie_at(&mut w, leader.pos.0 + 14.0, leader.pos.2);
+        let near = zombie_at(&mut w, leader.pos.0 + 6.0, leader.pos.2);
+        let off_beat = |w: &mut World, t: Option<u64>| {
+            w.time = 401 - (follower % 4) as i64;
+            let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&follower) else { panic!("a guard") };
+            m.mob.attack_target = t;
+            let ax = ctx(&m);
+            w.vox_patrol_target_hook(&m.base, &m.living, &mut m.mob, &ax);
+            let kept = m.mob.attack_target;
+            w.entity_map.insert(follower, Entity::PathMob(m));
+            kept
+        };
+        assert_eq!(off_beat(&mut w, Some(far)), None, "a new target beyond the leash goes on the very tick");
+        assert_eq!(hook(&mut w, follower, Some(near)), Some(near));
+        assert_eq!(off_beat(&mut w, Some(near)), Some(near), "a passed target is checked again on the beat");
     }
 
     fn solo_guard(w: &mut World, x: f64, z: f64) -> PathMob {

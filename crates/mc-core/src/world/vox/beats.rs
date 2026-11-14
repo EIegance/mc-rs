@@ -286,7 +286,7 @@ impl World {
         let kind = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).map_or(K_WORK, |c| c.kind);
         let (tx, ty, tz) = target;
         let near = match kind {
-            K_BED => Self::vox_bed_near(e, target, nav.is_done() && task > 20),
+            K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
             K_PLAY | K_SIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
@@ -332,6 +332,7 @@ impl World {
         }
         let meta = self.get_block_metadata(bed.0, bed.1, bed.2);
         if self.get_block(bed.0, bed.1, bed.2) != 26 || meta & 8 == 0 {
+            self.vox_wake(ax);
             return false;
         }
         if !sleeping {

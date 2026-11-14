@@ -100,8 +100,17 @@ pub struct VoxRuntime {
     pub surrender_pending: std::collections::HashMap<i32, i32>,
     /// A3-0: the patrol assignments, member (entity id) -> target (entity id of the hostile it was sent after). Empty with `vox_patrols` off.
     pub assign: std::collections::HashMap<u64, u64>,
+    /// The leader (entity id) that made each assignment of `assign` (member -> leader): a leader's scan prunes only its own. A member without an entry
+    /// belongs to whoever scans next.
+    pub assign_owner: std::collections::HashMap<u64, u64>,
+    /// The target (entity id) the leash check last passed for a patrol member (member -> hostile): a target that is new to the member is checked at once.
+    /// The tick each bell (position) last ran the alarm look of a ring: a ring runs it at most every 10 ticks per bell.
+    pub bell_look: std::collections::HashMap<(i32, i32, i32), i64>,
+    pub leash_ok: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// The tick `walks` was last pruned.
+    pub walks_pruned: i64,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
     pub beats: beats::BeatRt,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.

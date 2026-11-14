@@ -2806,7 +2806,11 @@ impl World {
         let breath_before = c.living.breath;
         c.living.view_attack_target = c.mob.attack_target;
         c.living.view_walk_target = c.mob.walk_target;
+        // (VOX: a villager lying in its bed does not suffocate, as a sleeping player does not: its eyes are in the ceiling of a 2-high room)
+        let vox_sleeping = c.kind == MobKind::Villager && c.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::SLEEPING_NOW != 0);
+        c.living.sleeping = vox_sleeping;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        c.living.sleeping = false;
         // AnimalEntity.takeDamage in the base tick (fire, lava, void, a wall, drowning, poison) or from outside the tick: the reset
         // is made before the AI sees the love timer
         Self::animal_fall_reset(c.kind, &mut c.living, &mut c.in_love, &mut c.fast_movement_cooldown, &mut c.mob);

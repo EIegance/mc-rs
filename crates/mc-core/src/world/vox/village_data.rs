@@ -282,6 +282,8 @@ impl World {
             // (A3-3, L7) a show that is over, a patrol assignment whose member or target is gone
             vox.rt.show.retain(|_, (_, ends)| *ends > now);
             vox.rt.assign.retain(|m, _| !gone.contains(m));
+            vox.rt.assign_owner.retain(|m, _| vox.rt.assign.contains_key(m));
+            vox.rt.leash_ok.clear();
             if vox.rt.titles.len() > 16 {
                 let drop = vox.rt.titles.len() - 16;
                 vox.rt.titles.drain(..drop);

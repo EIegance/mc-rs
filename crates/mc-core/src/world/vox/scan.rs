@@ -16,7 +16,7 @@ fn wall(id: i32) -> bool {
 }
 
 /// A cell the body passes through (air, plants, torches, carpets, rails; no liquids).
-fn passable(id: i32) -> bool {
+pub(super) fn passable(id: i32) -> bool {
     id == 0 || (!is_door_like(id) && !matches!(id, 8..=11) && crate::block::by_id(id).is_some_and(|b| !b.is_solid))
 }
 

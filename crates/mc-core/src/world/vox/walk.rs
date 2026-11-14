@@ -82,7 +82,9 @@ impl World {
             w.gave_up = true;
         }
         let ok = !w.gave_up;
-        if vox.rt.walks.len() > KEEP {
+        // (at most once per tick: with more than KEEP walkers a prune per call would be quadratic)
+        if vox.rt.walks.len() > KEEP && vox.rt.walks_pruned != now {
+            vox.rt.walks_pruned = now;
             vox.rt.walks.retain(|_, w| now - w.seen <= STALE);
         }
         ok
@@ -91,6 +93,8 @@ impl World {
     /// A cell a villager can stand in: a solid block below, air at the feet and the head.
     pub(in crate::world) fn vox_step_cell_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
         let (below, feet, head) = (self.vox_block(x, y - 1, z), self.vox_block(x, y, z), self.vox_block(x, y + 1, z));
-        below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && feet == 0 && head == 0
+        // (plants, flowers and snow layers are passable: a grassy village's cells are not all "blocked"; a cobweb, fire and a portal are not)
+        let free = |id: i32| id == 0 || (super::scan::passable(id) && !matches!(id, 30 | 51 | 90));
+        below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && free(feet) && free(head)
     }
 }

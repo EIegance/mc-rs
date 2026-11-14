@@ -16,17 +16,25 @@ pub(in crate::world) const SNAP_REACH_STUCK: f64 = 2.5;
 
 impl World {
     /// Whether `e` is close enough to the bed head to lie down: within `SNAP_REACH` horizontally, or within `SNAP_REACH_STUCK` once its path is done.
-    pub(in crate::world) fn vox_bed_near(e: &EntityBase, bed: (i32, i32, i32), path_done: bool) -> bool {
+    pub(in crate::world) fn vox_bed_near(&mut self, e: &EntityBase, bed: (i32, i32, i32), path_done: bool) -> bool {
         let (dx, dz) = (e.x - (bed.0 as f64 + 0.5), e.z - (bed.2 as f64 + 0.5));
         let dy = (e.y - bed.1 as f64).abs();
         let h = dx * dx + dz * dz;
-        dy <= 1.6 && (h <= SNAP_REACH * SNAP_REACH || (path_done && h <= SNAP_REACH_STUCK * SNAP_REACH_STUCK))
+        if dy > 1.6 {
+            return false;
+        }
+        if h <= SNAP_REACH * SNAP_REACH {
+            return true;
+        }
+        // the longer reach of a stuck walk only with a clear line to the bed (no snapping into a bed through a wall)
+        path_done && h <= SNAP_REACH_STUCK * SNAP_REACH_STUCK && self.ray_trace((e.x, e.y + 0.8, e.z), (bed.0 as f64 + 0.5, bed.1 as f64 + 0.8, bed.2 as f64 + 0.5)).is_none()
     }
 
     /// One tick of a villager that is at its bed in the sleep phase. Returns whether it is lying in the bed.
     pub(in crate::world) fn vox_sleep_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, bed: (i32, i32, i32)) -> bool {
         let Some(v) = ax.vil.vox.as_deref() else { return false };
         if v.flags & flag::WOKEN != 0 {
+            self.vox_wake(ax);
             return false;
         }
         let sleeping = v.flags & flag::SLEEPING_NOW != 0;
@@ -40,6 +48,8 @@ impl World {
         }
         let meta = self.get_block_metadata(bed.0, bed.1, bed.2);
         if self.get_block(bed.0, bed.1, bed.2) != 26 || meta & 8 == 0 {
+            // (no bed any more: up, not drawn lying on the floor)
+            self.vox_wake(ax);
             return false;
         }
         if !sleeping {
