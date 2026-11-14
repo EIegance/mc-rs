@@ -224,6 +224,7 @@ impl World {
         v.flags &= !hr::FLAG_CURING;
         v.activity = act::SURRENDER;
         v.claim_time = now + 60;
+        ax.vil.profession = Prof::Unemployed.family();
         l.max_health = 20.0;
         l.max_health_dirty = true;
         l.health = l.health.min(20.0);

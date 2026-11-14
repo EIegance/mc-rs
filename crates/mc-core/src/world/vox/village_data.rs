@@ -315,8 +315,15 @@ impl World {
 
     /// A cured zombie villager gets its record back a level lower (minimum 1), re-rolls its offers next cycle, and its mourning entry is removed.
     pub(in crate::world) fn vox_zombie_cured(&mut self, z: &PathMob, v: &mut PathMob) {
+        if self.vox.is_none() {
+            return;
+        }
+        // VOX-JOBLESS: a zombie villager that had no record (spawned by itself) is cured into a jobless villager (or a nitwit)
+        let Some(arc) = z.vil.vox.clone() else {
+            self.vox_jobless_spawn(v);
+            return;
+        };
         let Some(vox) = self.vox.as_mut() else { return };
-        let Some(arc) = z.vil.vox.clone() else { return };
         let mut rec = (*arc).clone();
         rec.level = (rec.level - 1).max(1);
         rec.progress = 0.0;
@@ -331,7 +338,22 @@ impl World {
             }
             rec.origin_uuid = (0, 0);
         }
+        // (it kept its profession, so it keeps that look)
+        v.vil.profession = rec.prof.family();
         v.vil.vox = Some(Arc::new(rec));
+    }
+
+    /// A newly spawned villager (village generation, spawn egg, a cured zombie without a record): VOX-JOBLESS. It starts unemployed in the
+    /// generic look (the vanilla profession int 5, which an old client shows too), has no family limit and is a nitwit with a chance of
+    /// 1 in `jobs.nitwit-one-in` (one draw of the mob's own Random; none when 0). Does nothing with VOX off.
+    pub(in crate::world) fn vox_jobless_spawn(&self, m: &mut PathMob) {
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
+        let mut v = VoxVillager::fresh(-1);
+        if cfg.jobs_nitwit_one_in > 0 && m.living.random.next_int_bounded(cfg.jobs_nitwit_one_in) == 0 {
+            v.prof = Prof::Nitwit;
+        }
+        m.vil.profession = v.prof.family();
+        m.vil.vox = Some(share(v));
     }
 
     /// `mcrs_villages.dat` of this world; None with VOX off.

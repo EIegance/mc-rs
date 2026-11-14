@@ -284,6 +284,8 @@ impl World {
         }
         v.cycle = -1;
         let _ = day;
+        // VOX-JOBLESS: it changes clothes (the profession's 1.6.4 look; the metadata update goes to the clients)
+        ax.vil.profession = p.family();
         if let Some(pos) = ledger {
             let at = (job.0, job.1, job.2);
             self.vox_set_ledger(at, pos);

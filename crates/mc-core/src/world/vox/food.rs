@@ -324,7 +324,9 @@ impl World {
     pub(in crate::world) fn vox_spawn_baby(&mut self, x: f64, y: f64, z: f64, vox: VoxVillager) -> Option<u64> {
         let mut child = self.new_villager(0, 0.0, 0.0, 0.0);
         Self::mob_initialize(&mut child);
-        child.vil.profession = child.living.random.next_int_bounded(5);
+        // (the vanilla draw stays; VOX-JOBLESS: the look is the record's profession, generic for a newborn)
+        let _ = child.living.random.next_int_bounded(5);
+        child.vil.profession = vox.prof.family();
         {
             let PathMob { base, living, age, kind, .. } = &mut child;
             let k = *kind;

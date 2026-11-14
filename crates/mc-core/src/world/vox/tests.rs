@@ -546,3 +546,165 @@ fn the_alpha_2_hooks_are_quiet_stubs_across_the_muster_and_the_march_out() {
         assert!(vox_of(&w, a).activity <= crate::vox_ext::act::SIT);
     }
 }
+
+// ---- VOX-JOBLESS: every new villager starts jobless in the generic look, with a chance of a nitwit; the clothes change with the job
+
+fn set_nitwit_one_in(w: &mut World, n: i32) {
+    let v = w.vox.as_mut().expect("vox");
+    let mut cfg = (*v.cfg).clone();
+    cfg.jobs_nitwit_one_in = n;
+    v.cfg = Arc::new(cfg);
+}
+
+/// The villagers in the world, as (vanilla profession int, VOX profession).
+fn looks(w: &World) -> Vec<(i32, Option<Prof>)> {
+    let mut ids: Vec<u64> = w.entity_map.keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter()
+        .filter_map(|i| match &w.entity_map[&i] {
+            Entity::PathMob(m) if m.kind == MobKind::Villager => Some((m.vil.profession, m.vil.vox.as_deref().map(|v| v.prof))),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_village_villager_spawns_jobless_in_the_generic_look_with_a_nitwit_chance() {
+    let mut w = flat();
+    w.populate_entities = true;
+    vox(&mut w);
+    // the structure's own profession (here 2, a priest) is ignored
+    for i in 0..240 {
+        w.village_spawn_villager(i % 16, 61, i / 16, 2).expect("spawned");
+    }
+    let l = looks(&w);
+    assert_eq!(l.len(), 240);
+    assert!(l.iter().all(|&(p, v)| p == 5 && matches!(v, Some(Prof::Unemployed | Prof::Nitwit))), "{l:?}");
+    let nitwits = l.iter().filter(|x| x.1 == Some(Prof::Nitwit)).count();
+    // 1 in 12 of 240 is 20 on average
+    assert!((4..=50).contains(&nitwits), "{nitwits} nitwits");
+    // the chance is the setting: 1 in 1 is all, 0 is none
+    for (n, all) in [(1, true), (0, false)] {
+        let mut w = flat();
+        w.populate_entities = true;
+        vox(&mut w);
+        set_nitwit_one_in(&mut w, n);
+        for i in 0..30 {
+            w.village_spawn_villager(i, 61, 0, 1).expect("spawned");
+        }
+        let c = looks(&w).iter().filter(|x| x.1 == Some(Prof::Nitwit)).count();
+        assert_eq!(c, if all { 30 } else { 0 });
+    }
+}
+
+#[test]
+fn spawn_eggs_and_newborns_are_jobless_and_a_cured_zombie_without_a_record_is_too() {
+    let mut w = flat();
+    vox(&mut w);
+    set_nitwit_one_in(&mut w, 0);
+    for i in 0..20 {
+        assert!(w.spawn_egg_entity(120, 1.5 + i as f64, 61.0, 1.5, None));
+    }
+    let l = looks(&w);
+    assert_eq!(l.len(), 20);
+    assert!(l.iter().all(|&(p, v)| p == 5 && v == Some(Prof::Unemployed)), "{l:?}");
+    // a newborn
+    let nb = w.vox_spawn_baby(3.5, 61.0, 3.5, VoxVillager::fresh(-1)).expect("born");
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&nb) else { panic!() };
+    assert_eq!((m.vil.profession, m.vil.vox.as_deref().map(|v| v.prof)), (5, Some(Prof::Unemployed)));
+    // a zombie villager that never had a record is cured jobless (1 in 1: a nitwit)
+    let z = w.new_animal(MobKind::Zombie, 0.0, 61.0, 0.0);
+    let mut v = w.new_villager(3, 0.0, 61.0, 0.0);
+    w.vox_zombie_cured(&z, &mut v);
+    assert_eq!((v.vil.profession, v.vil.vox.as_deref().map(|r| r.prof)), (5, Some(Prof::Unemployed)));
+    set_nitwit_one_in(&mut w, 1);
+    let mut v = w.new_villager(3, 0.0, 61.0, 0.0);
+    w.vox_zombie_cured(&z, &mut v);
+    assert_eq!((v.vil.profession, v.vil.vox.as_deref().map(|r| r.prof)), (5, Some(Prof::Nitwit)));
+}
+
+#[test]
+fn a_cured_zombie_that_had_a_profession_keeps_it_and_its_clothes() {
+    let mut w = flat();
+    vox(&mut w);
+    let mut z = w.new_animal(MobKind::Zombie, 0.0, 61.0, 0.0);
+    let mut rec = VoxVillager::fresh(-1);
+    rec.prof = Prof::Cleric;
+    z.vil.vox = Some(share(rec));
+    let mut v = w.new_villager(0, 0.0, 61.0, 0.0);
+    w.vox_zombie_cured(&z, &mut v);
+    assert_eq!((v.vil.profession, v.vil.vox.as_deref().map(|r| r.prof)), (2, Some(Prof::Cleric)));
+}
+
+fn meta_prof(m: &crate::entity::PathMob) -> u8 {
+    crate::vox_ext::view::unpack_meta_ex(crate::vox_ext::view::villager_meta(m.vil.vox.as_deref().expect("vox"))).prof
+}
+
+#[test]
+fn claiming_a_workstation_changes_the_clothes_and_losing_the_job_changes_them_back() {
+    let mut w = flat();
+    w.populate_entities = true;
+    vox(&mut w);
+    set_nitwit_one_in(&mut w, 0);
+    put(&mut w, 12, 61, 6, 200, 0);
+    let id = w.village_spawn_villager(5, 61, 5, 1).expect("spawned");
+    assert_eq!(looks(&w), vec![(5, Some(Prof::Unemployed))]);
+    run(&mut w, 3000, 700);
+    // a mason: the smith's 1.6.4 look (3), on the metadata an old client reads (index 16) and on the overhaul's (index 17)
+    assert_eq!(looks(&w), vec![(3, Some(Prof::Mason))]);
+    let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
+    assert_eq!(meta_prof(m), Prof::Mason.id());
+    // the workstation breaks: an unlocked villager is unemployed again, in the generic look
+    put(&mut w, 12, 61, 6, 0, 0);
+    run(&mut w, 3700, 300);
+    assert_eq!(looks(&w), vec![(5, Some(Prof::Unemployed))]);
+}
+
+#[test]
+fn a_nitwit_never_takes_a_job() {
+    let mut w = flat();
+    w.populate_entities = true;
+    vox(&mut w);
+    set_nitwit_one_in(&mut w, 1);
+    put(&mut w, 12, 61, 6, 200, 0);
+    w.village_spawn_villager(5, 61, 5, 1).expect("spawned");
+    run(&mut w, 3000, 700);
+    assert_eq!(looks(&w), vec![(5, Some(Prof::Nitwit))]);
+}
+
+#[test]
+fn the_look_and_the_nitwit_survive_a_save_and_a_load() {
+    let mut w = flat();
+    w.populate_entities = true;
+    vox(&mut w);
+    set_nitwit_one_in(&mut w, 1);
+    let nid = w.village_spawn_villager(5, 61, 5, 1).expect("spawned");
+    let saved = crate::entity_nbt::write_entity(&w.entity_map[&nid]).expect("saved");
+    let mut w2 = flat();
+    vox(&mut w2);
+    let Some(Entity::PathMob(m)) = w2.read_entity(&saved) else { panic!("loads") };
+    assert_eq!((m.vil.profession, m.vil.vox.as_deref().map(|v| v.prof)), (5, Some(Prof::Nitwit)));
+    // an existing saved villager keeps its profession (vanilla int 1, a librarian, no record yet): loading changes nothing
+    let mut old = w2.new_villager(1, 5.5, 61.0, 5.5);
+    World::set_position_and_angles(&mut old.base, &mut old.living, 5.5, 61.0, 5.5, 0.0, 0.0);
+    let saved = crate::entity_nbt::write_entity(&Entity::PathMob(old)).expect("saved");
+    let Some(Entity::PathMob(m)) = w2.read_entity(&saved) else { panic!("loads") };
+    assert_eq!(m.vil.profession, 1);
+}
+
+#[test]
+fn with_the_extension_off_a_new_villager_is_vanilla_and_draws_nothing_extra() {
+    let mut w = flat();
+    w.populate_entities = true;
+    let id = w.village_spawn_villager(5, 61, 5, 2).expect("spawned");
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+    assert_eq!((m.vil.profession, m.vil.vox.is_none()), (2, true));
+    assert!(w.spawn_egg_entity(120, 3.5, 61.0, 3.5, None));
+    assert!(looks(&w).iter().all(|&(p, v)| v.is_none() && (0..5).contains(&p)));
+    // the helper is a no-op: the mob's own Random is untouched
+    let mut m = w.new_villager(4, 0.0, 61.0, 0.0);
+    let twin = m.living.random.clone();
+    w.vox_jobless_spawn(&mut m);
+    assert_eq!((m.vil.profession, m.vil.vox.is_none()), (4, true));
+    assert_eq!(m.living.random.next_int_bounded(1000), twin.next_int_bounded(1000));
+}
