@@ -43,7 +43,7 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
         for i in 0..16 {
             if sections & (1 << i) != 0 {
                 if let Some(s) = chunk.sections[i].as_mut() {
-                    let sky = s.sky_light.get_or_insert_with(|| vec![0; 2048]);
+                    let sky = s.sky_light.get_or_insert_with(Default::default);
                     sky.copy_from_slice(take(2048)?);
                 }
             }
@@ -56,7 +56,7 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
                     take(2048)?;
                 }
                 Some(s) => {
-                    let add = s.add.get_or_insert_with(|| vec![0; 2048]);
+                    let add = s.add.get_or_insert_with(Default::default);
                     add.copy_from_slice(take(2048)?);
                 }
             }

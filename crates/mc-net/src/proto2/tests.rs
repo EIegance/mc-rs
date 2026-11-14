@@ -179,7 +179,7 @@ fn band_light_round_trips_and_carries_no_blocks() {
         assert_eq!(got.iter().map(|(sy, _, _)| *sy).collect::<Vec<_>>(), vec![-3, 17]);
         for ((_, block, sky), want) in got.iter().zip([&a, &b]) {
             assert_eq!(block, &want.block_light);
-            assert_eq!(sky, &want.sky_light);
+            assert_eq!(sky.as_deref(), want.sky_light.as_deref());
         }
         // the packet is the light only: much shorter than the same sections whole
         assert!(p.raw_len < BandSections::build(7, -2, &[(-3, &a), (17, &b)], has_sky).raw_len);
