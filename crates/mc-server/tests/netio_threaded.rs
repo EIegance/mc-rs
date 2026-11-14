@@ -135,8 +135,7 @@ impl Bot {
     /// The whole server packets in the read buffer, consumed: (id, the bytes after the id).
     fn frames(&mut self) -> Vec<(u8, Vec<u8>)> {
         let mut out = Vec::new();
-        loop {
-            let Some(&id) = self.inbuf.first() else { break };
+        while let Some(&id) = self.inbuf.first() {
             let Some(mut p) = mc_net::create(id) else { panic!("server sent the unknown id {id}") };
             let mut r = In::new(&self.inbuf[1..]);
             if p.read(&mut r).is_err() {
@@ -203,8 +202,7 @@ fn sync(l: &mut Listener, bots: &[Bot]) {
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
     let started = Instant::now();
-    let mut i = 0;
-    for b in bots.iter().filter(|b| !b.gone) {
+    for (i, b) in bots.iter().filter(|b| !b.gone).enumerate() {
         if l.connection_count() < bots.iter().filter(|b| !b.gone).count() {
             return;
         }
@@ -212,7 +210,6 @@ fn sync(l: &mut Listener, bots: &[Bot]) {
             assert!(started.elapsed() < Duration::from_secs(20), "reader {i} read {} of {} bytes", l.bytes_read(i), b.sent);
             std::thread::sleep(Duration::from_micros(200));
         }
-        i += 1;
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
 }
@@ -303,7 +300,7 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
     log_in(&mut server, &mut l, &mut bots, 1, "bot_b");
     log_in(&mut server, &mut l, &mut bots, 3, "bot_d");
     // A: 300 mixed packets, seven per tick
-    for burst in 0..43 {
+    for burst in 0..43i32 {
         for k in 0..7 {
             let i = burst * 7 + k;
             match i % 4 {
@@ -319,7 +316,7 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
                     body.push(1);
                     bots[0].send(11, &body);
                 }
-                _ => bots[0].send(0, &(i as i32).to_be_bytes()),
+                _ => bots[0].send(0, &i.to_be_bytes()),
             }
         }
         // B: a chat line byte by byte (every fifth burst)
