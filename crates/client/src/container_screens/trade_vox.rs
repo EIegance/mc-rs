@@ -47,7 +47,8 @@ const ARROW_OUT: &str = "textures/gui/bp_villager_trade_arrow_out_of_stock.png";
 const XP_BACKGROUND: &str = "textures/gui/bp_villager_xp_background.png";
 const XP_CURRENT: &str = "textures/gui/bp_villager_xp_current.png";
 /// Every file the screen reads (the manifest test checks each has a row).
-pub const FILES: [&str; 8] = [PANEL, SCROLLER, SCROLLER_DISABLED, OUT_OF_STOCK, ARROW, ARROW_OUT, XP_BACKGROUND, XP_CURRENT];
+#[cfg(test)]
+const FILES: [&str; 8] = [PANEL, SCROLLER, SCROLLER_DISABLED, OUT_OF_STOCK, ARROW, ARROW_OUT, XP_BACKGROUND, XP_CURRENT];
 /// The tabs over the list.
 pub const TAB_Y: i32 = 3;
 pub const TAB_H: i32 = 13;
@@ -599,8 +600,8 @@ mod tests {
         assert_eq!(part_at(ARROW_X + 4), None, "the arrow is no stack");
         assert_eq!(part_at(R_X + 15), Some(Part::Result));
         assert_eq!(part_at(R_X + 16), None);
-        assert!(A_X >= LIST_X && R_X + 16 <= LIST_X + ROW_W, "the stacks stay in the row");
-        assert!(A_X + 16 <= B_X && B_X + 16 <= ARROW_X && ARROW_X + 10 <= R_X);
+        const { assert!(A_X >= LIST_X && R_X + 16 <= LIST_X + ROW_W, "the stacks stay in the row") };
+        const { assert!(A_X + 16 <= B_X && B_X + 16 <= ARROW_X && ARROW_X + 10 <= R_X) };
         // the arrow sits between the two payments and the result of the big layout too
         assert!(slot_pos(1).0 + 16 < SOLD_X && SOLD_X + 28 <= slot_pos(2).0 + 16);
     }
