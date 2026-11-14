@@ -165,7 +165,7 @@ fn build_world(host: &mut Host) {
     }
     // dropped items of new ids, resting on the platform away from the explosion of the older build's session
     for (k, s) in [stack(2400, 2, 0, true), stack(207, 4, 0, false), stack(FUTURE_ITEM, 9, 3, true)].into_iter().enumerate() {
-        w.add_loaded_entity(Entity::Item(ItemEntity::new(11.5 + k as f64 * 0.5, f64::from(Y), 13.5, s)));
+        assert!(w.add_entity(Entity::Item(ItemEntity::new(11.5 + k as f64 * 0.5, f64::from(Y), 13.5, s))));
     }
     // a Custom Painting
     let mut h = HangingEntity::bare(true, 11);
@@ -179,7 +179,7 @@ fn build_world(host: &mut Host) {
     h.base.set_position(8.5, f64::from(Y + 3), 15.9);
     let saved = mc_core::entity_nbt::write_entity(&Entity::Hanging(h)).expect("saved");
     let painting = w.read_entity(&saved).expect("a Custom Painting reads in the new build");
-    w.add_loaded_entity(painting);
+    assert!(w.add_entity(painting));
     // a villager with a VOX record, one with a record of a (made-up) profession
     let mut m = w.new_villager(0, 14.5, f64::from(Y), 14.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 14.5, f64::from(Y), 14.5, 0.0, 0.0);
@@ -190,7 +190,7 @@ fn build_world(host: &mut Host) {
     let mut saved = mc_core::entity_nbt::write_entity(&Entity::PathMob(m)).expect("saved");
     saved.put("Vox", Nbt::Compound(mc_core::world::vox::nbt::vox_to_nbt(&vox)));
     let villager = w.read_entity(&saved).expect("loads");
-    w.add_loaded_entity(villager);
+    assert!(w.add_entity(villager));
     // an entity no build here knows
     let mut future = NbtCompound::new();
     future.put("id", Nbt::String(JString::from("FutureMob")));
@@ -481,7 +481,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
             w.schedule_tick(6, Y, 3, 8, 1, 0);
             let mut m = w.new_villager(0, 5.5, f64::from(Y), 3.5);
             World::set_position_and_angles(&mut m.base, &mut m.living, 5.5, f64::from(Y), 3.5, 0.0, 0.0);
-            w.add_loaded_entity(Entity::PathMob(m));
+            assert!(w.add_entity(Entity::PathMob(m)));
             w.explode(None, 6.5, f64::from(Y) + 1.0, 3.5, 4.0);
             let painting_is_foreign = w.foreign_entities.get(&(0, 0)).is_some_and(|f| f.iter().any(|c| c.get_string("id").is_some_and(|i| i.to_string() == "Painting")));
             assert!(painting_is_foreign, "the Custom Painting is an entity this build cannot make: kept raw");
