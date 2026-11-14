@@ -1212,6 +1212,13 @@ fn civil_date(days: i64) -> (i32, i32) {
     (m as i32, d as i32)
 }
 
+/// F5: the world's fallback rows (`mc_core::fallback::world_file`): this build's table plus the declarations it keeps for ids it lacks. A failure is logged, never fatal.
+fn write_fallbacks_file(dir: &std::path::Path) {
+    if let Err(e) = mc_core::fallback::world_file::write(dir, mc_update::COMPAT, env!("CARGO_PKG_VERSION")) {
+        eprintln!("The fallbacks file of the world could not be written: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,12 +1568,5 @@ mod tests {
         assert_eq!(civil_date(59), (3, 1));
         assert_eq!(civil_date(11_016), (2, 29)); // 2000-02-29
         assert_eq!(civil_date(20_392), (10, 31)); // 2025-10-31
-    }
-}
-
-/// F5: the world's fallback rows (`mc_core::fallback::world_file`): this build's table plus the declarations it keeps for ids it lacks. A failure is logged, never fatal.
-fn write_fallbacks_file(dir: &std::path::Path) {
-    if let Err(e) = mc_core::fallback::world_file::write(dir, mc_update::COMPAT, env!("CARGO_PKG_VERSION")) {
-        eprintln!("The fallbacks file of the world could not be written: {e}");
     }
 }
