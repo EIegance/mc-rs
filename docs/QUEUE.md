@@ -27,6 +27,8 @@ State: main dbe0dc50f = build 0.7.10 (villager alpha 1); VERSION 0.7.11 next. Ba
 | BARREL-PLAIN | Barrel renders a chest inside it: must be a plain full block with storage (no chest model/TESR); right-click with a block in hand must open it (no client ghost placement) | S | builder | running |
 | VOX-TRADE-UI | Villager trading screen looks nothing like the modern (1.14+) trading UI: copy the modern layout (offer list on the left, trade slots + arrow on the right, level/xp bar) | M | builder | running |
 | VOX-JOBLESS | All villagers spawn jobless with the default (unemployed) look, small chance of nitwit; they change clothes when they take a job | S-M | builder | running |
+| PACK-AUTO-FRONTIER | Content pack / worldgen change -> new active version must take the blend frontier automatically (no manual Studio re-take); user 2026-11-14: needed in the next build | M | builder | running |
+| WG-HASH-DRIFT | 0.7.11 server refuses worlds whose worldgen version files were written by older builds (store.rs load_version canonical hash drift); user hit it, workaround applied by rename; fix in the next build | S | builder | running |
 
 ## PLAYTEST 2026-11-10 (user, v0.7.8, dedicated server; flight recorder "U:\Minecraft 1.6.4 RS\data\client-rust\flight-recorder\Items pushed out.txt", 262 entities, 1 peer)
 
