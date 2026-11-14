@@ -2234,6 +2234,7 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod entity_table_bench;
     mod prec_tests;
     mod join_reset_tests;
     mod live_apply_tests;
