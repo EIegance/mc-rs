@@ -130,6 +130,14 @@ fn warn_stored(path: &Path, issues: &[crate::validate::Issue]) {
     }
 }
 
+fn warn_hash_mismatch(path: &Path, computed: &str, named: &str) {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    let first = WARNED.get_or_init(Default::default).lock().map_or(true, |mut s| s.insert(path.to_path_buf()));
+    if first {
+        eprintln!("[worldgen] {}: the file's content hashes to {computed}, not the {named} in its name (a newer build's config format, or an edited file); the stored version is used as it is", path.display());
+    }
+}
+
 impl WorldGenStore {
     /// `<world>/worldgen`.
     pub fn folder(world_dir: &Path) -> PathBuf {
@@ -316,13 +324,23 @@ impl WorldGenStore {
         Context { custom_biomes: self.registry.custom_ids() }
     }
 
-    fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
+    /// The config a stored version file holds, and whether it hashes to the name it carries.
+    fn read_version(&self, v: &VersionInfo) -> Result<(WorldgenConfig, bool)> {
         let path = self.root.join("versions").join(v.file_name());
         let text = io(&path, std::fs::read_to_string(&path))?;
         let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
         warn_stored(&path, &issues);
-        if cfg.content_hash() != v.hash {
-            return Err(StoreError(format!("{}: the file's content hashes to {}, not the {} in its name (edited?)", path.display(), cfg.content_hash(), v.hash)));
+        let ok = cfg.matches_stored_hash(&v.hash);
+        Ok((cfg, ok))
+    }
+
+    /// A version is identified by the hash in its NAME (the chunk stamps say the same), not by what this build computes from the file: a build
+    /// that adds a key to the config (completed from the base on load) must not make older worlds refuse to open. A file that does not hash to its
+    /// name (drift of the canonical form, or a hand edit) is used as it is, with one note in the log.
+    fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
+        let (cfg, ok) = self.read_version(v)?;
+        if !ok {
+            warn_hash_mismatch(&self.root.join("versions").join(v.file_name()), &cfg.content_hash(), &v.hash);
         }
         Ok(cfg)
     }
@@ -357,7 +375,7 @@ impl WorldGenStore {
         if let Some(v) = self.versions.iter().find(|v| v.hash == hash).cloned() {
             // a file a crash or a full disk left damaged is written again (atomically) before its number is handed out: the version is
             // immutable, so the config in hand is exactly what the file should hold
-            if self.load_version(&v).is_err() {
+            if !self.read_version(&v).is_ok_and(|(_, ok)| ok) {
                 write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.pretty_json())?;
                 self.log("repaired", &v, &cfg.name);
             }
@@ -407,16 +425,45 @@ impl WorldGenStore {
 
     fn activate_impl(&mut self, number: u32, frontier: bool) -> Result<()> {
         let info = self.versions.iter().find(|v| v.number == number).cloned().ok_or_else(|| StoreError(format!("version {number} does not exist")))?;
+        let mut taken = String::new();
         if frontier && (self.active != number || self.versions.len() == 1) {
-            // the frontier first: a failure leaves the old version active
-            self.snapshot_frontier(number)?;
+            // the frontier first: a failure leaves the old version active (PACK-AUTO-FRONTIER: every switch to another version takes it by itself,
+            // from the region headers of the chunks on disk, so swapping packs needs no manual re-take)
+            let started = std::time::Instant::now();
+            let n = self.snapshot_frontier(number)?;
+            taken = format!("frontier {n} chunks, {} ms", started.elapsed().as_millis());
         }
         write_atomic(&self.root.join("active.txt"), &format!("{}\n", info.file_name().trim_end_matches(".json")))?;
         if self.active != number || self.versions.len() == 1 {
-            self.log("activated", &info, "");
+            self.log("activated", &info, &taken);
         }
         self.active = number;
         Ok(())
+    }
+
+    /// Go back to `number` without taking a frontier: the undo of a switch that failed after its frontier was taken (taking it again for the
+    /// old version would replace its real frontier with the chunks that exist now).
+    pub fn reactivate_without_frontier(&mut self, number: u32) -> Result<()> {
+        self.activate_impl(number, false)
+    }
+
+    /// PACK-AUTO-FRONTIER: make sure the ACTIVE version has a frontier, at the moment a pack's world gen is (re)applied. A switch to another version
+    /// takes it by itself ([`activate`](Self::activate)); this covers the version that is already active but has no usable file (a pack applied
+    /// again after a lost or damaged file, a world switched by an older build). The chunks on disk now count as old, exactly like
+    /// [`retake_frontier`](Self::retake_frontier). `Ok(Some(chunks))` when one was taken; `Ok(None)` when there is nothing to do (the world's first
+    /// config, a good frontier already, or no chunks yet). The world must be closed or its chunks saved.
+    pub fn ensure_frontier(&self) -> Result<Option<usize>> {
+        if self.versions.len() <= 1 || self.load_frontier(self.active).is_some() {
+            return Ok(None);
+        }
+        let started = std::time::Instant::now();
+        let n = self.snapshot_frontier(self.active)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let _ = std::fs::remove_dir_all(self.blend_dir());
+        self.log("frontier taken", self.active_version(), &format!("{n} chunks, {} ms", started.elapsed().as_millis()));
+        Ok(Some(n))
     }
 
     /// `<world>/worldgen/blend`: the cached blend summaries.
@@ -546,12 +593,16 @@ pub struct ConfigLoader {
 }
 
 impl ConfigLoader {
-    /// The config with this hash; `None` when the world has no such version or its file cannot be read / was edited.
+    /// The config with this hash; `None` when the world has no such version or its file cannot be read.
     pub fn config_for_hash(&self, hash: &str) -> Option<WorldgenConfig> {
         let v = self.versions.iter().find(|v| v.hash == hash)?;
         let text = std::fs::read_to_string(self.root.join("versions").join(v.file_name())).ok()?;
         let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context).ok()?;
-        warn_stored(&self.root.join("versions").join(v.file_name()), &issues);
-        (cfg.content_hash() == v.hash).then_some(cfg)
+        let path = self.root.join("versions").join(v.file_name());
+        warn_stored(&path, &issues);
+        if !cfg.matches_stored_hash(&v.hash) {
+            warn_hash_mismatch(&path, &cfg.content_hash(), &v.hash);
+        }
+        Some(cfg)
     }
 }

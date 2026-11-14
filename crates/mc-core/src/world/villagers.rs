@@ -44,12 +44,10 @@ impl World {
         let mut m = self.new_villager(profession, fx, fy, fz);
         Self::set_position_and_angles(&mut m.base, &mut m.living, fx, fy, fz, 0.0, 0.0);
         if let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) {
-            // VOX: a villager of a new village has no family limit and may be a nitwit (1 in `jobs.nitwit-one-in`)
-            let mut v = crate::vox_ext::VoxVillager::fresh(-1);
-            if cfg.jobs_nitwit_one_in > 0 && m.living.random.next_int_bounded(cfg.jobs_nitwit_one_in) == 0 {
-                v.prof = crate::vox_ext::Prof::Nitwit;
-            }
-            m.vil.vox = Some(crate::world::vox::share(v));
+            // VOX: a villager of a new village is jobless in the default look, has no family limit and may be a nitwit (1 in
+            // `jobs.nitwit-one-in`); the vanilla profession int becomes the generic look (VOX-JOBLESS)
+            let _ = &cfg;
+            self.vox_jobless_spawn(&mut m);
         }
         self.add_entity_id(Entity::PathMob(m))
     }

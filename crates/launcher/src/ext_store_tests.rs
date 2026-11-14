@@ -413,3 +413,26 @@ fn a_new_build_that_knows_the_defaults_trims_the_file() {
     assert_eq!(store.get("occlusion_culling"), None);
     assert!(!std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap().contains("occlusion"));
 }
+
+/// 2026-11-14: the launcher's copy of the file gets the same one-time Early-Z reset; the marker is the key the game uses.
+#[test]
+fn the_early_z_reset_runs_once_in_the_launcher_and_a_later_choice_sticks() {
+    let layout = scratch_layout("early-z-reset");
+    let dir = layout.root.join("early-z-reset-game");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(FILE_NAME), format!("{FORMAT_HEADER}\nvk_solid_split=off\nsky=off\n")).unwrap();
+    let (mut store, _) = ExtStore::open(&dir, None, unknown());
+    assert_eq!(store.get("vk_solid_split"), Some("off"));
+    assert!(store.migrate_once());
+    assert_eq!(store.get("vk_solid_split"), None, "auto is the default and is not listed");
+    let m = read_map(&dir);
+    assert_eq!((m.get("settings_migration").map(String::as_str), m.get("vk_solid_split"), m.get("sky").map(String::as_str)), (Some("1"), None, Some("off")));
+    // a second open changes nothing; a later choice stays
+    let (mut again, _) = ExtStore::open(&dir, None, unknown());
+    assert!(!again.migrate_once());
+    assert!(again.set("vk_solid_split", Some("on")));
+    let (mut third, _) = ExtStore::open(&dir, None, unknown());
+    assert!(!third.migrate_once());
+    assert_eq!(third.get("vk_solid_split"), Some("on"));
+    let _ = std::fs::remove_dir_all(&layout.root);
+}

@@ -72,7 +72,7 @@ fn digest(c: &Chunk) -> Vec<(String, Vec<u8>)> {
                 d.push((format!("section {i} blocks"), s.blocks.to_vec()));
                 d.push((format!("section {i} data"), s.data.to_vec()));
                 d.push((format!("section {i} block light"), s.block_light.to_vec()));
-                d.push((format!("section {i} sky light"), s.sky_light.clone().unwrap_or(vec![7])));
+                d.push((format!("section {i} sky light"), s.sky_light.as_ref().map_or(vec![7], |n| n.to_vec())));
                 d.push((format!("section {i} add"), s.add.clone().unwrap_or(vec![9])));
             }
         }

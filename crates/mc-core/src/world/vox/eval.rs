@@ -103,7 +103,12 @@ impl World {
                 }
             }
         }
+        let before = v.prof;
         self.vox_claim_job(cfg, &mut v, (ex, ey, ez), me, now);
+        if v.prof != before {
+            // (a job lost: back to the generic look)
+            ax.vil.profession = v.prof.family();
+        }
         ax.vil.vox = Some(Arc::new(v));
     }
 

@@ -87,6 +87,9 @@ pub struct VoxConfig {
     pub schedule_child_play1_end: i32,
     pub schedule_child_play2_start: i32,
     pub schedule_child_play2_end: i32,
+    pub schedule_offset: i32,
+    pub walk_giveup: i32,
+    pub bell_call_ticks: i32,
     pub needs_home_min_space: f64,
     pub needs_home_flood_cap: i32,
     pub needs_home_cover_height: i32,
@@ -362,6 +365,7 @@ pub struct VoxConfig {
     pub vault_iron_min: i32,
     pub vault_iron_max: i32,
     pub dawn_reads_per_tick: i32,
+    pub dawn_read_budget: i32,
 }
 
 impl Default for VoxConfig {
@@ -383,6 +387,9 @@ impl Default for VoxConfig {
             schedule_child_play1_end: 6000,
             schedule_child_play2_start: 10000,
             schedule_child_play2_end: 12000,
+            schedule_offset: 600,
+            walk_giveup: 600,
+            bell_call_ticks: 600,
             needs_home_min_space: 12.0,
             needs_home_flood_cap: 256,
             needs_home_cover_height: 8,
@@ -658,6 +665,7 @@ impl Default for VoxConfig {
             vault_iron_min: 8,
             vault_iron_max: 16,
             dawn_reads_per_tick: 4096,
+            dawn_read_budget: 4096,
         }
     }
 }
@@ -742,6 +750,9 @@ impl VoxConfig {
             "schedule.child-play1-end" => self.schedule_child_play1_end = parse_int(v, 0, 24000)?,
             "schedule.child-play2-start" => self.schedule_child_play2_start = parse_int(v, 0, 24000)?,
             "schedule.child-play2-end" => self.schedule_child_play2_end = parse_int(v, 0, 24000)?,
+            "schedule.offset" => self.schedule_offset = parse_int(v, 0, 6000)?,
+            "walk.giveup" => self.walk_giveup = parse_int(v, 60, 24000)?,
+            "bell.call-ticks" => self.bell_call_ticks = parse_int(v, 20, 24000)?,
             "needs.home.min-space" => self.needs_home_min_space = parse_float(v, 1.0, 256.0)?,
             "needs.home.flood-cap" => self.needs_home_flood_cap = parse_int(v, 16, 4096)?,
             "needs.home.cover-height" => self.needs_home_cover_height = parse_int(v, 1, 32)?,
@@ -1017,6 +1028,7 @@ impl VoxConfig {
             "vault.iron-min" => self.vault_iron_min = parse_int(v, 0, 64)?,
             "vault.iron-max" => self.vault_iron_max = parse_int(v, 0, 64)?,
             "dawn.reads-per-tick" => self.dawn_reads_per_tick = parse_int(v, 64, 1000000)?,
+            "dawn.read-budget" => self.dawn_read_budget = parse_int(v, 64, 1000000)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -1040,6 +1052,9 @@ impl VoxConfig {
         ("schedule.child-play1-end", self.schedule_child_play1_end.to_string()),
         ("schedule.child-play2-start", self.schedule_child_play2_start.to_string()),
         ("schedule.child-play2-end", self.schedule_child_play2_end.to_string()),
+        ("schedule.offset", self.schedule_offset.to_string()),
+        ("walk.giveup", self.walk_giveup.to_string()),
+        ("bell.call-ticks", self.bell_call_ticks.to_string()),
         ("needs.home.min-space", fl(self.needs_home_min_space)),
         ("needs.home.flood-cap", self.needs_home_flood_cap.to_string()),
         ("needs.home.cover-height", self.needs_home_cover_height.to_string()),
@@ -1315,6 +1330,7 @@ impl VoxConfig {
         ("vault.iron-min", self.vault_iron_min.to_string()),
         ("vault.iron-max", self.vault_iron_max.to_string()),
         ("dawn.reads-per-tick", self.dawn_reads_per_tick.to_string()),
+        ("dawn.read-budget", self.dawn_read_budget.to_string()),
         ]
     }
 

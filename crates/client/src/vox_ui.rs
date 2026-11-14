@@ -185,7 +185,12 @@ fn queue(m: &ch::Message) {
 
 /// Click-to-fill: the offer `index` of the window.
 pub fn pick(window: i32, index: usize) {
-    queue(&ch::Message::Pick { window: window as i8, offer: index.min(255) as u8 });
+    queue(&pick_message(window, index));
+}
+
+/// The Pick message of offer `index` (an index past a byte is clamped; the server ignores an offer it does not have).
+pub fn pick_message(window: i32, index: usize) -> ch::Message {
+    ch::Message::Pick { window: window as i8, offer: index.min(255) as u8 }
 }
 
 /// A Ledger edit (`ch::EDIT_*`).

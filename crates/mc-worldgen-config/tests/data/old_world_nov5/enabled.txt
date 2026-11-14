@@ -1,0 +1,6 @@
+enabled=1793298875
+from=vanilla
+backup=MinecraftU-before-worldgen-20261029-183435.zip
+min_y=0
+max_y=256
+engine=1

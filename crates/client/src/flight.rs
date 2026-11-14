@@ -341,6 +341,9 @@ pub enum Stage {
     ReleaseHeld,
     IntegScan,
     RtStaging,
+    /// FLIGHT-GPU-COLUMNS: the dynamic lights the frame handed to the terrain (0: the plain, unlit pipeline variants; any number: the lit ones, which
+    /// run the per-pixel light loop), to read the terrain's GPU time against.
+    DynLights,
     /// The frame up to the limiter and the swap (what the recorder called a frame's time before PERF-FLIGHT-1104).
     Body,
     /// The number of client ticks run in the frame.
@@ -352,7 +355,7 @@ pub const STAGES: usize = Stage::TickCount as usize + 1;
 /// The columns of the report, in [`Stage`] order.
 pub const STAGE_NAMES: [&str; STAGES] =
     ["ticks", "net", "net_app", "net_dec", "pump", "chunk_ap", "sort", "world", "cull", "terrain", "entities", "particles", "w_setup", "w_sky", "w_update", "w_clouds", "w_prep", "w_blockent",
-     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "release_held", "integ_scan", "rt_stage_us", "body", "n_ticks"];
+     "w_water", "w_outline", "w_weather", "w_hand", "ent_wet", "ent_dry", "ent_skip", "hang_drawn", "hang_skipped", "be_cand", "be_proofs", "ent_proofs", "ent_other", "gui", "gui_prep", "gui_vig", "gui_keys", "gui_seg", "gui_items", "gui_xp", "gui_tip", "gui_msg", "gui_side", "gui_chat", "gui_list", "gui_f3", "gui_screen", "swap", "limiter", "emu_wait", "emu_syncs", "rt_busy", "rt_fence", "rt_acquire", "rt_submit", "rt_present", "rt_ent", "rt_be", "rt_terrain", "rt_part", "rt_gui", "rt_sky", "rt_frame", "rt_other", "rt_idle", "rt_calls", "rt_breaks", "rt_uploads_kb", "rt_vkcmds", "gpu", "g_terrain", "g_lod", "g_water", "g_ent", "g_part", "g_pose", "release_held", "integ_scan", "rt_stage_us", "dyn_lights", "body", "n_ticks"];
 
 static STAGE_US: [AtomicU32; STAGES] = [const { AtomicU32::new(0) }; STAGES];
 
@@ -995,8 +998,13 @@ fn write_stages(out: &mut String, recs: &[FrameRec]) {
     let _ = writeln!(out, "main thread: ticks (net inside), pump, world (cull, terrain, entities, particles, w_* inside), gui, swap; emu_wait = the part of those spent");
     let _ = writeln!(out, "waiting for the render thread at sync points; rt_* = the render thread / renderer in the frames taken (busy, fence wait = the GPU is behind,");
     let _ = writeln!(out, "acquire, submit, present); gpu = GPU time of the frames that finished (0: no timestamps), g_* = its split by pass (terrain, lod, water, ent, part; read back 8 frames late, compare averages; gpu minus them = sky, clouds, GUI, post, present); body = the frame up to the swap");
+    // FLIGHT-GPU-COLUMNS: the `gpu` and `g_*` columns of a frame in which no GPU readback arrived are 0 (the passes come back 8 frames late, and an integrated
+    // GPU samples one frame in 16): those frames do not count in the figures, or the averages come out low by their share
+    let timed: Vec<&FrameRec> = recs.iter().filter(|r| r.st[Stage::Gpu as usize] > 0).collect();
+    let _ = writeln!(out, "gpu and g_* figures: {} of {} frames had a GPU readback (the others are left out of those columns)", timed.len(), recs.len());
     let col = |name: &str, get: &dyn Fn(&FrameRec) -> u32| {
-        let mut v: Vec<u32> = recs.iter().map(get).collect();
+        let from_gpu = name == "gpu" || name.starts_with("g_");
+        let mut v: Vec<u32> = if from_gpu && !timed.is_empty() { timed.iter().map(|r| get(r)).collect() } else { recs.iter().map(get).collect() };
         v.sort_unstable();
         let avg = v.iter().map(|&x| x as u64).sum::<u64>() / v.len() as u64;
         format!("  {name:<10} avg {avg:>7} median {:>7} p99 {:>7} max {:>7}", quantile(&v, 0.5), quantile(&v, 0.99), v[v.len() - 1])
@@ -1403,6 +1411,31 @@ mod tests {
         assert_eq!(STAGE_NAMES[Stage::GuiScreen as usize], "gui_screen");
         assert_eq!(STAGE_NAMES[Stage::GuiXp as usize], "gui_xp");
         ENABLED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn frames_without_a_gpu_readback_stay_out_of_the_gpu_columns() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(Path::new("flight-test-unused"));
+        for timed in [true, false, true, false] {
+            frame_begin();
+            stage_add(Stage::World, 4000);
+            if timed {
+                stage_add(Stage::Gpu, 1000);
+                stage_add(Stage::GTerrain, 800);
+            }
+            stage_add(Stage::DynLights, 2);
+            frame_end(5000);
+        }
+        let text = render("test", "").unwrap();
+        // (the two frames with no readback would pull a plain average down to 500 and 400)
+        assert!(text.contains("gpu and g_* figures: 2 of 4 frames had a GPU readback"), "{text}");
+        assert!(text.contains("gpu        avg    1000 median    1000"), "{text}");
+        assert!(text.contains("g_terrain  avg     800 median     800"), "{text}");
+        // (the other columns still count every frame; the light count is one)
+        assert!(text.contains("dyn_lights avg       2 median       2"), "{text}");
+        assert!(text.contains("world      avg    4000 median    4000"), "{text}");
+        assert_eq!(STAGE_NAMES[Stage::DynLights as usize], "dyn_lights");
     }
 
     #[test]
