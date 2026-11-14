@@ -395,6 +395,7 @@ The kit is placed after vanilla post-processing, without any extra draw from the
   | 216 | bell | rings (sound) and calls villagers to gather | 3 sticks over 5 gold ingots, cup shape **(tunable)**; also sold by L2 armorer and weaponsmith; 1.14 has no recipe, but old villages need a way |
   | 217 | guard post | claim only | iron sword over an oak log, iron ingots left and right; placeholder texture |
 
+  - **Bell look/name (user 2026-11-14, open):** the bell model "didn't really fit 1.6.4; still deserves brainstorming". The block works as a placeholder (small standing bell, gold-block stand-in for older clients); ringing = gather by day, alarm at night (user confirmed).
   - The stonecutter (200) is craftable while VOX or `bp_stonecutter` is on.
   - Block textures come from the 1.21.7 jar, with fallbacks in `assets.tsv` (`backport_assets.py`).
 
