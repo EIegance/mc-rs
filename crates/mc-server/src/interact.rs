@@ -564,6 +564,15 @@ impl Net {
             _ => unreachable!(),
         };
         let mut updates = false;
+        // `server-hardening`: a block use is answered with the block at its coordinates (and the neighbour), which loads (and may generate) the chunk
+        // there; one far away, or in a chunk that is not loaded, is ignored (the use itself needs the player within 8 blocks)
+        if self.hardening && face != 255 {
+            let (px, py, pz) = Self::player_pos(world, eid);
+            let (dx, dy, dz) = (px - (x as f64 + 0.5), py - (y as f64 + 0.5), pz - (z as f64 + 0.5));
+            if dx * dx + dy * dy + dz * dz > crate::hardening::MAX_USE_DIST_SQ || !world.is_chunk_loaded_at(x >> 4, z >> 4) {
+                return;
+            }
+        }
         if face == 255 {
             let Some(id) = held_id else { return };
             // interactionManager.useItem: a block item's use() changes nothing; food starts being eaten, a bow drawn, a
@@ -834,7 +843,10 @@ impl Net {
                 5 => x += 1,
                 _ => {}
             }
-            self.send_block_update(world, idx, x, y, z);
+            // (`server-hardening`: the neighbour may be in the next chunk, which need not be loaded)
+            if !self.hardening || world.is_chunk_loaded_at(x >> 4, z >> 4) {
+                self.send_block_update(world, idx, x, y, z);
+            }
         }
         // an emptied stack leaves the slot; the slot is re-copied and the menu brought up to date silently
         // (useItemCooldown), then the client is told the slot if what it said it held differs

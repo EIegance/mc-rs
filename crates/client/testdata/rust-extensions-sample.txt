@@ -50,6 +50,7 @@ fix_traveller_position=off
 dry_nether_end=off
 announce_sleep=off
 spectator_mode=off
+server_hardening=off
 modern_commands=off
 world_gen=on
 content_packs=off

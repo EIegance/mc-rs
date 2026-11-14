@@ -308,7 +308,8 @@ impl Net {
                 self.disconnect(world, idx, "Illegal stance");
                 return;
             }
-            if pk.x.abs() > 3.2E7 || pk.z.abs() > 3.2E7 {
+            // (`server-hardening`: a `y` outside the world, or a position that is no number, is as illegal as one past the border)
+            if pk.x.abs() > 3.2E7 || pk.z.abs() > 3.2E7 || (self.hardening && crate::hardening::illegal_position(nx, ny, nz)) {
                 self.disconnect(world, idx, "Illegal position");
                 return;
             }
@@ -336,7 +337,10 @@ impl Net {
         let (mx, my, mz) = (mc_jvm::jmin_d(dx.abs(), vel.0.abs()), mc_jvm::jmin_d(dy.abs(), vel.1.abs()), mc_jvm::jmin_d(dz.abs(), vel.2.abs()));
         let speed2 = mx * mx + my * my + mz * mz;
         // (the owner of an integrated world may move as fast as it likes)
-        if speed2 > 100.0 && !self.is_owner(&self.players[idx].name) {
+        // (`server-hardening`: the later rule too, the whole distance less the whole velocity: the per-axis `min` above passes a far target with a
+        // small velocity, a teleport that also sweeps the player's box over every block on the way)
+        let too_quick = speed2 > 100.0 || (self.hardening && crate::hardening::moved_too_quickly(dx, dy, dz, vel));
+        if too_quick && !self.is_owner(&self.players[idx].name) {
             // "moved too quickly" (this is not the owner's singleplayer game): back to where it was
             let (yaw, pitch) = match &world.entity_map[&eid] {
                 Entity::Player(p) => (p.base.yaw, p.living.pitch),

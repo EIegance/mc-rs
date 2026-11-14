@@ -27,6 +27,8 @@ pub const RESCAN: Duration = Duration::from_secs(30);
 pub const DEFAULT_RATE: u64 = 8 << 20;
 pub const MAX_ACTIVE: u32 = 8;
 pub const MAX_ACTIVE_PER_IP: u32 = 2;
+/// The most request threads alive at once; a request past it is answered `Busy` on the spot, with no thread.
+pub const MAX_THREADS: usize = 16;
 /// Download requests one address may make in [`WINDOW`].
 pub const MAX_REQUESTS_PER_WINDOW: usize = 30;
 pub const WINDOW: Duration = Duration::from_secs(60);
@@ -148,12 +150,15 @@ pub struct UpdateServer {
     limiter: Arc<Limiter>,
     index: Mutex<Index>,
     stats_lock: Mutex<()>,
+    /// The request threads alive now (a request is answered on its own thread: [`MAX_THREADS`] bound the churn a flood of requests makes before
+    /// the limiter, which runs inside the thread, has seen them).
+    threads: std::sync::atomic::AtomicUsize,
 }
 
 impl UpdateServer {
     /// A server for the folder `dir` (it need not exist), announcing `own_compat`. `pubkey` None serves nothing (a dev build cannot check a bundle).
     pub fn new(dir: PathBuf, own_compat: u32, pubkey: Option<[u8; 32]>) -> Arc<Self> {
-        Arc::new(Self { dir, install_dir: None, pubkey, own_compat, rate: DEFAULT_RATE, limiter: Arc::new(Limiter::default()), index: Mutex::new(Index::default()), stats_lock: Mutex::new(()) })
+        Arc::new(Self { dir, install_dir: None, pubkey, own_compat, rate: DEFAULT_RATE, limiter: Arc::new(Limiter::default()), index: Mutex::new(Index::default()), stats_lock: Mutex::new(()), threads: std::sync::atomic::AtomicUsize::new(0) })
     }
 
     /// The same, also reading the `updates/` folder of the install this server runs from. Ignored when it is the server's own folder.
@@ -343,8 +348,27 @@ impl UpdateServer {
 
     /// Hands a connection that sent a download request to its own thread.
     pub fn spawn(self: &Arc<Self>, stream: TcpStream, request: Vec<u8>, peer: IpAddr) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.threads.fetch_add(1, SeqCst) >= MAX_THREADS {
+            self.threads.fetch_sub(1, SeqCst);
+            let mut stream = stream;
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+            let _ = proto::respond(&mut stream, Status::Busy, 0);
+            return;
+        }
         let me = self.clone();
-        let _ = std::thread::Builder::new().name("update-serve".into()).spawn(move || me.serve(stream, &request, peer, Instant::now()));
+        let spawned = std::thread::Builder::new().name("update-serve".into()).spawn(move || {
+            me.serve(stream, &request, peer, Instant::now());
+            me.threads.fetch_sub(1, SeqCst);
+        });
+        if spawned.is_err() {
+            self.threads.fetch_sub(1, SeqCst);
+        }
+    }
+
+    /// The request threads alive now.
+    pub fn threads(&self) -> usize {
+        self.threads.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -424,6 +448,36 @@ mod tests {
         assert_eq!(l.active(), MAX_ACTIVE);
         drop(held);
         assert_eq!(l.active(), 0);
+    }
+
+    #[test]
+    fn a_flood_of_requests_gets_busy_without_a_thread_each() {
+        let d = tempfile::tempdir().unwrap();
+        let s = server(d.path(), 2, &SEED);
+        // the threads are all taken: the next request is answered on the spot and no thread is made
+        s.threads.store(MAX_THREADS, std::sync::atomic::Ordering::SeqCst);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (server_side, peer) = l.accept().unwrap();
+        s.spawn(server_side, vec![0; proto::REQUEST_LEN], peer.ip());
+        assert_eq!(s.threads(), MAX_THREADS, "a refused request leaves the count as it was");
+        let mut h = [0u8; 9];
+        client.read_exact(&mut h).unwrap();
+        assert_eq!(h[0], Status::Busy as u8);
+        // below the cap a thread is made, and it counts itself out when the request is done
+        s.threads.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (server_side, peer) = l.accept().unwrap();
+        s.spawn(server_side, vec![0; proto::REQUEST_LEN], peer.ip());
+        let mut h = [0u8; 9];
+        client.read_exact(&mut h).unwrap();
+        for _ in 0..200 {
+            if s.threads() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(s.threads(), 0);
     }
 
     /// A local game port: accepts one connection, reads the request like the listener does and hands it to `serve`.

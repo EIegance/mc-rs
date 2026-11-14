@@ -1116,6 +1116,11 @@ impl Net {
         let Some(tag) = item.nbt.as_ref().map(|n| &n.compound) else { return };
         // BookAndQuillItem.isValid
         let Some(Nbt::List(pages)) = tag.get("pages") else { return };
+        // `server-hardening`: the vanilla client stops at 50 pages; the server checked only each page's length, so a book of thousands of pages
+        // (about 1.7 MB of tag, compressed again at every send of the stack) was valid
+        if self.hardening && pages.elements.len() > crate::hardening::MAX_BOOK_PAGES {
+            return;
+        }
         for e in &pages.elements {
             match e {
                 Nbt::String(v) if v.len() <= 256 => {}

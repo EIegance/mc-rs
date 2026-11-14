@@ -13,6 +13,7 @@ pub mod data;
 pub mod deferred;
 pub mod dimension;
 pub mod handler;
+pub mod hardening;
 pub mod host;
 pub(crate) mod local_clock;
 pub mod shutdown_signal;
@@ -209,6 +210,9 @@ pub struct ServerPlayer {
     /// Network mode: how much of the outbox was sent before the connection closed (a 255 `handleDisconnect`, or the handler's own
     /// `disconnect`): `LocalConnection.send` drops everything after it. Set on the player when it leaves.
     pub closed_at: Option<usize>,
+    /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
+    /// closes the connection at its next write (`disconnect.overflow`).
+    pub send_overflow: bool,
     /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
     /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
     pub close_requested: bool,
@@ -329,6 +333,7 @@ impl ServerPlayer {
             memory: false,
             disconnected: false,
             closed_at: None,
+            send_overflow: false,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
@@ -371,6 +376,9 @@ impl ServerPlayer {
 
 /// The most data bytes of one plugin message (packet 250) the reader takes (`size < 32767`).
 pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
+/// ROBUST-NET: the most bytes a socket player's outbox may gather inside one tick (a login chunk burst is some MB; 1001 queued big answers are
+/// hundreds). Past it the connection is closed with "disconnect.overflow" and nothing more is kept for it.
+pub const MAX_TICK_OUTBOX: usize = 64 * 1024 * 1024;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -525,6 +533,9 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
+    /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
+    pub hardening: bool,
     /// `modern-commands` (COMMANDS, extension, default on in the servers, off in the core): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
     /// vanilla's command set.
@@ -719,6 +730,7 @@ impl Net {
             entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            hardening: false,
             modern_commands: false,
             content_packs: false,
             spectators: Vec::new(),
@@ -938,6 +950,11 @@ impl Net {
         let tick = self.log_tick.unwrap_or(tick);
         let p = &mut self.players[player];
         if self.net_mode {
+            // ROBUST-NET: the 2 MB limit of the socket layer is measured after a write, so within one tick the outbox of a socket player had no bound
+            if !p.memory && p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX {
+                p.send_overflow = true;
+                return;
+            }
             p.outbox.push(id);
             p.outbox.extend_from_slice(bytes);
             return;

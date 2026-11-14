@@ -180,6 +180,13 @@ pub struct DedicatedSettings {
     pub announce_sleep: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
+    /// The extension `server-hardening` (ROBUST-HARDEN; not a vanilla property): limits on a client's far moves, far block uses and book pages
+    /// (`crate::hardening`). Default on; never added to the file.
+    pub server_hardening: bool,
+    /// `max-connections-per-ip` (ROBUST-NET; not a vanilla property): connections one address may have open at once, 0 = no limit (loopback is exempt).
+    pub max_connections_per_ip: i32,
+    /// `login-timeout` (ROBUST-NET; not a vanilla property): seconds a connection may take to log in, 0 = no limit.
+    pub login_timeout: i32,
     /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
     /// Default on; never added to the file.
     pub modern_commands: bool,
@@ -423,6 +430,9 @@ impl DedicatedSettings {
         let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
         let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
+        let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
+        let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
+        let login_timeout = if p.contains("login-timeout") { p.get_int("login-timeout", crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32).clamp(0, 3600) } else { crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32 };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
@@ -514,6 +524,9 @@ impl DedicatedSettings {
             dry_nether_end,
             announce_sleep,
             spectator_mode,
+            server_hardening,
+            max_connections_per_ip,
+            login_timeout,
             modern_commands,
             enchanting_rework,
             mob_difficulty,
@@ -962,6 +975,27 @@ ca-trash-days=9999
         assert!(s.dry_nether_end && !file.contains("dry-nether-end"), "{file}");
         assert!(!read_text(b"dry-nether-end=false\n").0.dry_nether_end);
         assert!(read_text(b"dry-nether-end=true\n").0.dry_nether_end);
+    }
+
+    #[test]
+    fn the_hardening_and_connection_keys_have_their_defaults_and_are_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.server_hardening && s.max_connections_per_ip == 32 && s.login_timeout == 60, "defaults");
+        assert!(!file.contains("server-hardening") && !file.contains("max-connections-per-ip") && !file.contains("login-timeout"), "{file}");
+        assert!(!read_text(b"server-hardening=false
+").0.server_hardening);
+        let s = read_text(b"max-connections-per-ip=0
+login-timeout=0
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (0, 0), "0 is off");
+        let s = read_text(b"max-connections-per-ip=-4
+login-timeout=999999
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (0, 3600), "limited to the range");
+        let s = read_text(b"max-connections-per-ip=many
+login-timeout=soon
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (32, 60), "a bad number is the default");
     }
 
     #[test]
