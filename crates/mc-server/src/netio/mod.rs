@@ -658,7 +658,12 @@ impl Listener {
                     // (a login-phase gate the connection has outlived: the codec ran ahead of the login the tick did meanwhile; bytes that came
                     // after the login are the play state's, which the codec frames on `Resume`)
                     let stale = matches!(ev, Event::Unparsed { .. }) && c.state == State::Play;
-                    if !stale {
+                    if stale {
+                        // (the login's `SetPhase` already let the reader frame the id again: no answer to this gate)
+                        if let Some(th) = &mut c.th {
+                            th.gate_answered = true;
+                        }
+                    } else {
                         self.apply(c, at, server, next_tick, ev, trace);
                     }
                     if gate && !c.th.as_ref().is_some_and(|t| t.gate_answered) {

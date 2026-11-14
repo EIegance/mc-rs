@@ -714,15 +714,22 @@ fn fake_client(port: u16, n: usize, iterations: usize, pace: Duration, chat_ever
     put(&mut s, &mut enc, &ClientStatus { status: 0 });
     // a reader thread drains the server's packets (chunks, the other fake clients' chat)
     let mut rs = s.try_clone().unwrap();
+    let got = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let g2 = got.clone();
     let drain = std::thread::spawn(move || {
         let mut tmp = [0u8; 65536];
         loop {
             match rs.read(&mut tmp) {
                 Ok(0) | Err(_) => return,
-                Ok(_) => {}
+                Ok(_) => g2.store(true, std::sync::atomic::Ordering::Release),
             }
         }
     });
+    // (a client plays once the server's login packet came: a play packet in the login state is a "Protocol error")
+    let waited = Instant::now();
+    while !got.load(std::sync::atomic::Ordering::Acquire) && waited.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::sleep(Duration::from_millis(300));
     for i in 0..iterations {
         if i % chat_every == 0 {

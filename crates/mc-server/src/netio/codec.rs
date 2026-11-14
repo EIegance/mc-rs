@@ -63,12 +63,14 @@ pub struct ConnCodec {
     last_data: Instant,
     /// Framing waits for a [`Control`].
     gated: bool,
+    /// The gate is an [`Event::Unparsed`] (the id was not framed: it can be framed again in another phase).
+    gate_unparsed: bool,
     stopped: bool,
 }
 
 impl ConnCodec {
     pub fn new(now: Instant) -> Self {
-        Self { rbuf: Vec::new(), dec: None, phase: Phase::Login, saw_handshake: false, last_data: now, gated: false, stopped: false }
+        Self { rbuf: Vec::new(), dec: None, phase: Phase::Login, saw_handshake: false, last_data: now, gated: false, gate_unparsed: false, stopped: false }
     }
 
     /// The decrypted bytes that wait unframed.
@@ -109,9 +111,17 @@ impl ConnCodec {
                     self.dec = Some(d);
                 }
                 self.gated = false;
+                self.gate_unparsed = false;
             }
             Control::Stop => self.stopped = true,
-            Control::SetPhase(phase) => self.phase = phase,
+            Control::SetPhase(phase) => {
+                self.phase = phase;
+                // (an id the login state did not handle is framed again by the play state: the login that moved the phase answers that gate)
+                if phase == Phase::Play && self.gate_unparsed {
+                    self.gated = false;
+                    self.gate_unparsed = false;
+                }
+            }
         }
     }
 
@@ -151,6 +161,7 @@ impl ConnCodec {
         // (a state's unknown id is `handleUnknownPacket`: the login state does not parse what it will not use)
         if self.phase == Phase::Login && !LOGIN_IDS.contains(&id) {
             self.gated = true;
+            self.gate_unparsed = true;
             return Some(Event::Unparsed { id });
         }
         let Some(mut p) = mc_net::create(id) else {
