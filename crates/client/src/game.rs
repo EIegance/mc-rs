@@ -3813,6 +3813,7 @@ impl Game {
             dl::LIGHTS.fetch_add(picked.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
         dl::set_frame(&picked);
+        crate::flight::stage_add(crate::flight::Stage::DynLights, picked.len() as u64);
         self.renderer.set_dyn_lights(&picked);
     }
 
