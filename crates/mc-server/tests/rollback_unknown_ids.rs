@@ -500,10 +500,8 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
         assert_eq!(host.server.net().players.len(), 2, "nobody was kicked");
         // the vanilla client met only what it knows; the full client the real ids (placeholders it draws as the unknown block)
         let v = walk(&mut host.server, vanilla);
-        let spawn = host.server.world.spawn_point;
         let full_blocks = walk(&mut host.server, full).blocks;
-        let kinds: BTreeSet<u8> = host.server.net().players[vanilla].sent.iter().map(|s| s.id).collect();
-        assert!(v.blocks.contains(&3), "spawn {spawn:?}; vanilla blocks {:?}; full blocks {full_blocks:?}; vanilla packet ids {kinds:?}", v.blocks);
+        assert!(v.blocks.contains(&3) && full_blocks.contains(&3), "both clients were sent the platform's chunk: {:?} / {full_blocks:?}", v.blocks);
         assert!(v.blocks.iter().all(|b| *b <= 173), "a vanilla client was sent block ids {:?}", v.blocks);
         assert!(v.items.iter().all(|i| known_item(*i)), "a vanilla client was sent item ids {:?}", v.items);
         assert!(v.windows.iter().all(|w| !(12..=14).contains(w)), "{:?}", v.windows);
@@ -512,7 +510,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
             assert!(v.blocks.contains(&to), "the stand-in of block {id} ({to}) reached the vanilla client: {:?}", v.blocks);
         }
         assert!(v.blocks.contains(&7), "the placeholder of an id nobody knows is bedrock for it");
-        let f = walk(&mut host.server, full);
+        let f = Named { blocks: full_blocks, ..walk(&mut host.server, full) };
         for id in [200, 207, 233, 240, FUTURE_BLOCK] {
             assert!(f.blocks.contains(&id), "the full client is sent block {id} as it is: {:?}", f.blocks);
         }
