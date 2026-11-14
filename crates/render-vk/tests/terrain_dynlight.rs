@@ -189,8 +189,8 @@ fn a_section_the_light_does_not_reach_next_to_a_lit_one_is_unchanged() {
     // (the camera in the middle of the second section's quad, the first one at the left edge of the view)
     let cam = (24.0, 8.0, 30.0);
     let dark = frame(&mut r, &t, 0, cam, &[a[0], b[0]]);
-    // level 5 at the middle of the first section reaches 5 blocks: the second starts 8 blocks away
-    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 5.0)]));
+    // level 7 at the middle of the first section reaches 7 blocks (the quad's corners are 5.7 away: lit per vertex): the second starts 8 blocks away
+    t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 7.0)]));
     let lit = frame(&mut r, &t, 0, cam, &[a[0], b[0]]);
     assert_eq!(lit.pixel(W / 2, H / 2), dark.pixel(W / 2, H / 2), "the second section's quad is as it was");
     // every pixel of the second quad (x 20..28 of the view) matches; the first section's quad did change somewhere
