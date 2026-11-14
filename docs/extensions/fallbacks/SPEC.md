@@ -2,7 +2,7 @@
 
 User request 2026-11-13: "a fallback for every new block or mob addition, so if we need to roll back a world or client it doesn't cause
 immediate crashes; every new block should have a fallback texture and model, same with entities, handed to unsupported clients."
-Status: F1-F6 done (2026-11-13). F1 table + guard, F2 simulation tolerance, F3 network substitution, F4 client unknown visuals, F5 world file, F6 the
+Status: F1-F6 done and integrated with batch 4b + zstd (2026-11-13; this batch ships at COMPAT 33, `FLOOR_LEVEL` stays 32 = the level F1 landed at; the first build of this batch is the floor). F1 table + guard, F2 simulation tolerance, F3 network substitution, F4 client unknown visuals, F5 world file, F6 the
 rollback test (`mc-server/tests/rollback_unknown_ids.rs`). **Rollback floor = the first build that contains F1-F6** (`fallback::FLOOR_LEVEL` 32): rolling
 a world back to that build or any later one is safe; rolling back to an earlier build is not (it panics on new ids and drops new items). Mark that build
 "rollback floor" in `docs/BUILDS.md` when it is built. User-facing note: `docs/extensions/fallbacks/USER-NOTE.md`.
