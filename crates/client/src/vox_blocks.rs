@@ -314,14 +314,14 @@ mod tests {
             assert!(crate::backport::extra_gui(id, 0, None).is_some() && crate::backport::extra_block_gui(id, 0).is_some(), "the backport tables reach {id}");
         }
         assert!(render(213).is_none() && render(216).is_none());
-        // the butcher block: front where it looks, the plain side behind and beside, top and bottom
+        // the butcher block: front where it looks and behind, the side texture beside, top and bottom
         let r = render(209).unwrap();
         for (meta, front) in [(0, 3), (1, 4), (2, 2), (3, 5)] {
             for face in 0..6 {
                 let want = match face {
                     1 => "vox_butcher_top",
                     0 => "vox_butcher_bottom",
-                    f if f == front => "vox_butcher_front",
+                    f if f == front || f == OPPOSITE[front] as i32 => "vox_butcher_front",
                     _ => "vox_butcher_side",
                 };
                 assert_eq!(r.sprite(face, meta), Some(want), "meta {meta} face {face}");
@@ -369,17 +369,17 @@ mod tests {
         // the placed kiln's row and its item agree on the faces that are not the user's top
         let r = render(208).unwrap();
         let g = block_gui(vox::KILN).unwrap();
-        for face in [0, 2, 3, 4, 5] {
-            assert_eq!(r.sprite(face, 0), g.sprites[face]);
+        for face in [0, 1, 2, 3, 4, 5] {
+            assert_eq!(r.sprite(face, 0), g.sprites[face as usize], "face {face}");
         }
-        assert_eq!(r.sprite(1, 0), g.sprites[1]);
     }
 
     /// The faces of a block with metadata 0..=3, every facing: (front, back, the two sides) as sprite names.
     fn round(r: &crate::block_render_table::BlockRender, meta: i32) -> (&'static str, &'static str, [&'static str; 2]) {
         let front = FRONT_FACE[meta as usize];
         let sides: Vec<usize> = (2..6).filter(|&f| f != front && f != OPPOSITE[front]).collect();
-        (r.sprite(front, meta).unwrap(), r.sprite(OPPOSITE[front], meta).unwrap(), [r.sprite(sides[0], meta).unwrap(), r.sprite(sides[1], meta).unwrap()])
+        let at = |f: usize| r.sprite(f as i32, meta).unwrap();
+        (at(front), at(OPPOSITE[front]), [at(sides[0]), at(sides[1])])
     }
 
     #[test]

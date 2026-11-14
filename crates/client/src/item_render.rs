@@ -1393,7 +1393,6 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
             s.bind(ctx, Some("lava_still"));
             s.origin = (0.0, (-1.0f32 + 15.0 / 16.0) as f64, 0.0);
             s.top();
-            s.origin = (0.0, 0.0, 0.0);
             translate(0.5, 0.5, 0.5);
         }
         _ => panic!("renderAsItem for render type {t} is not ported"),
