@@ -746,9 +746,9 @@ impl Listener {
                 }
                 // (SP3-SEND: the outbox is copied to the end of the write buffer and encrypted there, and keeps its capacity for the next
                 // tick: it was taken out whole, encrypted in a `Vec` and copied again, and grown from zero every tick)
-                if !p.outbox.is_empty() && c.th.is_some() {
+                if let (Some(th), false) = (&c.th, p.outbox.is_empty()) {
                     // (NIO-2: the writer thread encrypts and writes; the tick hands the outbox over and keeps an empty buffer)
-                    c.th.as_ref().expect("threaded").hand(&mut p.outbox);
+                    th.hand(&mut p.outbox);
                     if p.outbox.capacity() > OUTBOX_KEEP {
                         p.outbox.shrink_to(OUTBOX_KEEP);
                     }
