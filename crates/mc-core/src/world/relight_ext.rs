@@ -39,7 +39,7 @@ use super::light_engine::{Engine, BLOCK, SKY};
 use super::*;
 
 /// A section's light layers (block, sky) as they were.
-type SectionLight = (Vec<u8>, Option<Vec<u8>>);
+type SectionLight = (crate::nibbles::Nibbles, Option<crate::nibbles::Nibbles>);
 
 /// One chunk's marks: sections out of band, in band, lazy (see the module doc), and the world time of the last change.
 #[derive(Clone, Copy, Default)]
