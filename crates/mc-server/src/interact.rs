@@ -673,6 +673,7 @@ impl Net {
                 // FishingRodItem.startUsing (the cast, or the line reeled in with the rod's wear), then
                 // ServerPlayerInteractionManager.useItem: a changed stack is stored and, with no item in use, the player's menu
                 // is sent again
+                self.reel_in_other_dimension(world, eid);
                 let used = with_player(world, eid, |w, p| w.player_use_fishing_rod(p));
                 self.drain_entity_events(world);
                 if used {
@@ -887,5 +888,48 @@ impl Net {
             let item = cur.map(crate::tracker::net_item);
             self.send(idx, tick, &mc_net::packets_gen::InventoryMenuSlotContent { menuId: menu_id, slot: menu_slot, item });
         }
+    }
+}
+
+impl Net {
+    /// `FishingRodItem.startUsing` with the bobber in another dimension (`player.fishingBobber` survives `transferPlayerToDimension`: the
+    /// player is the same object): `retrieve()` runs on that bobber in its world - the fish appears there - and the experience orb in the
+    /// thrower's world (`thrower.world.addEntity`). The wear goes to `World::player_use_fishing_rod` (`foreign_reel`). Nothing to do when the
+    /// bobber is in the player's world (or in no world: the use drops the hook).
+    pub(crate) fn reel_in_other_dimension(&mut self, world: &mut World, eid: u64) {
+        let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
+        let Some(bid) = p.fish_hook else { return };
+        if world.entity_map.contains_key(&bid) || world.stranded_bobbers.contains_key(&bid) {
+            return;
+        }
+        let Some(dim) = self
+            .others
+            .iter()
+            .find(|o| matches!(o.world.entity_map.get(&bid), Some(Entity::Bobber(_))) || o.world.stranded_bobbers.contains_key(&bid))
+            .map(|o| o.world.dimension)
+        else {
+            return;
+        };
+        // (the thrower's own fields are not changed by the reel in the bobber's world: a copy gives its position)
+        let mut thrower = (**p).clone();
+        let home = world.dimension;
+        self.swap_to(world, dim);
+        let (mut b, in_map) = match world.entity_map.remove(&bid) {
+            Some(Entity::Bobber(b)) => (b, true),
+            _ => (world.stranded_bobbers.remove(&bid).expect("the bobber found above"), false),
+        };
+        let modern = b.modern.is_some();
+        world.foreign_spawns = Some(Vec::new());
+        let wear = world.bobber_retrieve(&mut b, &mut thrower);
+        let orbs = world.foreign_spawns.take().unwrap_or_default();
+        if in_map {
+            world.entity_map.insert(bid, Entity::Bobber(b));
+        }
+        self.drain_entity_events(world);
+        self.swap_to(world, home);
+        for orb in orbs {
+            world.add_entity(orb);
+        }
+        world.foreign_reel = Some((wear, modern));
     }
 }

@@ -1045,6 +1045,13 @@ pub struct World {
     pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
+    /// The fishing bobbers whose chunk unloaded (they leave the entity list, nobody ticks them, `thrower.fishingBobber` still names them),
+    /// by entity id: `retrieve()` runs on them when the thrower reels in.
+    pub stranded_bobbers: std::collections::HashMap<u64, crate::entity::BobberEntity>,
+    /// Set by the server for one `player_use_fishing_rod`: the bobber was reeled in in another dimension; (the rod's wear, whether the bobber was a modern one).
+    pub foreign_reel: Option<(i32, bool)>,
+    /// While `Some`, a reel in `retrieve()` collects the experience orb (`thrower.world.addEntity`) here instead of adding it to this world.
+    pub foreign_spawns: Option<Vec<crate::entity::Entity>>,
     /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
     /// pickup in the same tick is not in it yet).
     pub pickup_snapshots: Vec<Box<crate::entity::PlayerEntity>>,
@@ -1415,6 +1422,9 @@ impl World {
             foreign_throwers: Vec::new(),
             foreign_map_players: Vec::new(),
             foreign_hook_clears: Vec::new(),
+            stranded_bobbers: std::collections::HashMap::new(),
+            foreign_reel: None,
+            foreign_spawns: None,
             pickup_snapshots: Vec::new(),
             last_player_death: None,
             pvp: true,

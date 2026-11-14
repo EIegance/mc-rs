@@ -757,6 +757,10 @@ impl World {
                 continue;
             }
             if let Some(gone) = self.entity_map.remove(&id) {
+                // a fishing bobber of an unloaded chunk is not ticked again, but its thrower still holds it (`fishingBobber`): kept for the reel
+                if let Entity::Bobber(b) = &gone {
+                    self.strand_bobber(id, b);
+                }
                 self.removed_network_ids.insert(id, gone.base().network_id);
                 self.note_removed(id, &gone);
                 self.bury(id, &gone);
