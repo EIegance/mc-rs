@@ -101,6 +101,10 @@ impl World {
         if block::by_id(id).is_none() {
             return; // air or an unregistered id: BY_ID is null
         }
+        // (F6: the simulated older build has no code for the ids of its table; a placeholder does nothing on a neighbour update)
+        if id > block::MAX_VANILLA_BLOCK_ID && crate::fallback::lacks_block(id) {
+            return;
+        }
         // `bp_sponge` (`SpongeBlock.neighborChanged`): water that flows against a sponge is soaked up
         if id == 19 && self.backports.is(mc_backports::Feature::Sponge) {
             self.sponge_try_absorb(x, y, z);
