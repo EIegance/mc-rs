@@ -16,6 +16,11 @@ fn is_store(id: i32) -> bool {
     matches!(id, 54 | 146 | 207)
 }
 
+/// A cheap test before `deposit_split` (which allocates): whether the inventory holds any food, or wheat for a bread.
+fn has_food_to_split(cfg: &VoxConfig, inv: &[ItemStack]) -> bool {
+    inv.iter().any(|s| points_of(cfg, s.id) > 0) || super::schedule::count_item(inv, 296) >= cfg.food_wheat_per_bread.max(1)
+}
+
 impl World {
     /// The village dawn slot (E3; runs when `vox_village_life` is on): finds up to `chest.max` bell chests (a 17x7x17 scan around the bell), stores them in
     /// `bell_chests`, counts `bell_food` / `bell_food_kinds`, and seeds the bell's chest cache for the day.
@@ -74,7 +79,8 @@ impl World {
             && v.flags & flag::ATE == 0
             && v.meal_day != day
             && inventory_points(cfg, &v.inventory) < rules::ration(cfg, v.prof == Prof::Nitwit, ax.age < 0);
-        let deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && !deposit_split(cfg, v.prof, &v.inventory).1.is_empty();
+        let deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && has_food_to_split(cfg, &v.inventory)
+            && !deposit_split(cfg, v.prof, &v.inventory).1.is_empty();
         if !hungry && !deposit {
             return None;
         }

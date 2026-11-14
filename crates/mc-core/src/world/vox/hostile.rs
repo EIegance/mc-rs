@@ -36,15 +36,10 @@ impl World {
 
     /// A villager of a hostile village was just spawned by the generator at this cell (`structure/village/hostile.rs` calls this right after
     /// `village_spawn_villager`): it becomes a bandit, or by the hash of its cell a bandit guard. No-op unless the switch is on.
-    pub(crate) fn vox_hostile_spawned(&mut self, x: i32, y: i32, z: i32) {
+    pub(crate) fn vox_hostile_spawned(&mut self, x: i32, y: i32, z: i32, spawned: Option<u64>) {
         let Some(cfg) = self.vox.as_ref().filter(|v| v.cfg.parts.hostile).map(|v| v.cfg.clone()) else { return };
         let seed = self.vox_hostile_seed();
-        let (fx, fz) = (x as f64 + 0.5, z as f64 + 0.5);
-        let id = self.entity_map.iter().find_map(|(id, e)| match e {
-            Entity::PathMob(m) if m.kind == MobKind::Villager && (m.base.x - fx).abs() < 1e-6 && (m.base.z - fz).abs() < 1e-6 && (m.base.y - y as f64).abs() < 1e-6 && m.vil.vox.as_deref().is_some_and(|v| !v.bandit) => Some(*id),
-            _ => None,
-        });
-        let Some(id) = id else { return };
+        let Some(id) = spawned else { return };
         let guard = hr::role_at(seed, x, y, z, &cfg) == hr::Role::Guard;
         if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&id) {
             Self::vox_make_bandit(&cfg, m, guard, hr::guard_level_at(seed, x, y, z));
@@ -143,6 +138,28 @@ impl World {
         })
     }
 
+    /// The record a bandit guard belongs to when it is far from every centre (a guard hunts a player beyond the bounds, up to `guard-hunt(-night)` further):
+    /// the nearest record within radius + 16 + the hunt range + 16 (with `counting`, only a hostile one that still counts guards).
+    fn vox_hostile_record_of_guard(&self, x: i32, z: i32, counting: bool) -> Option<usize> {
+        if let Some(i) = self.vox_hostile_record_at(x, z) {
+            return Some(i);
+        }
+        let vox = self.vox.as_ref()?;
+        let hunt = i64::from(vox.cfg.hostile_guard_hunt.max(vox.cfg.hostile_guard_hunt_night)) + 16;
+        vox.villages
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.radius > 0 && (!counting || v.bandit_guards > 0))
+            .filter_map(|(i, v)| {
+                let (dx, dz) = ((v.center.0 - x) as i64, (v.center.2 - z) as i64);
+                let d2 = dx * dx + dz * dz;
+                let lim = i64::from(v.radius) + 16 + hunt;
+                (d2 <= lim * lim).then_some((i, d2))
+            })
+            .min_by_key(|&(i, d2)| (d2, i))
+            .map(|(i, _)| i)
+    }
+
     /// A bandit's own tick (`target_selector_tick` calls it for a bandit, and for a villager that just surrendered): the cure that ran out, a conquered
     /// village (every 20 ticks), the first look at its village (every 100 ticks, `vox_hostile_mark`), the end of the surrender animation.
     pub(in crate::world) fn vox_bandit_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, ax: &mut AnimalCtx, ts: &mut TargetSelector) {
@@ -164,14 +181,14 @@ impl World {
             Self::vox_surrender(l, m, ax, ts, now);
             self.vox_hostile_particles(e);
             if guard {
-                if let Some(vi) = self.vox_hostile_record_at(floor_d(e.x), floor_d(e.z)) {
+                if let Some(vi) = self.vox_hostile_record_of_guard(floor_d(e.x), floor_d(e.z), true) {
                     self.vox_bandit_guard_down(vi);
                 }
             }
             return;
         }
         if (now + e.id as i64) % 20 == 0 {
-            if let Some(vi) = self.vox_hostile_record_at(floor_d(e.x), floor_d(e.z)) {
+            if let Some(vi) = if guard { self.vox_hostile_record_of_guard(floor_d(e.x), floor_d(e.z), false) } else { self.vox_hostile_record_at(floor_d(e.x), floor_d(e.z)) } {
                 if self.vox.as_ref().is_some_and(|w| w.villages[vi].bandit_guards < 0) {
                     Self::vox_surrender(l, m, ax, ts, now);
                     self.vox_hostile_particles(e);
@@ -182,7 +199,7 @@ impl World {
         if (now + e.id as i64) % 100 == 50 {
             if let Some(vi) = self.vox_village_at(floor_d(e.x), floor_d(e.y), floor_d(e.z)) {
                 if self.vox.as_ref().is_some_and(|w| !w.villages[vi].hostile && w.villages[vi].bandit_guards >= 0) {
-                    self.vox_hostile_mark(vi);
+                    self.vox_hostile_mark(vi, Some((e.id, guard)));
                 }
             }
         }
@@ -223,7 +240,7 @@ impl World {
         if !guard {
             return;
         }
-        if let Some(vi) = self.vox_hostile_record_at(floor_d(e.x), floor_d(e.z)) {
+        if let Some(vi) = self.vox_hostile_record_of_guard(floor_d(e.x), floor_d(e.z), true) {
             self.vox_bandit_guard_down(vi);
         }
     }
@@ -287,10 +304,12 @@ impl World {
 
     /// The first look at a hostile village (a bandit near a record that is not hostile and not conquered): the record turns hostile, the bandit guards are
     /// counted and brought to `hostile.guards-min..=max` (a bandit becomes a guard or the other way), the golem gate closes, the vault is built.
-    fn vox_hostile_mark(&mut self, vi: usize) {
+    /// (`own`: the bandit whose tick this is, which is out of the entity map: counted in.)
+    fn vox_hostile_mark(&mut self, vi: usize, own: Option<(u64, bool)>) {
         let Some(vox) = self.vox.as_ref() else { return };
         let (cfg, c, r) = (vox.cfg.clone(), vox.villages[vi].center, vox.villages[vi].radius);
-        let bandits = self.vox_hostile_bandits(c, (r + 16).max(16) as f64);
+        let mut bandits = self.vox_hostile_bandits(c, (r + 16).max(16) as f64);
+        bandits.extend(own);
         if bandits.is_empty() {
             return;
         }
@@ -344,7 +363,7 @@ impl World {
             return;
         }
         if !hostile {
-            self.vox_hostile_mark(vi);
+            self.vox_hostile_mark(vi, None);
             return;
         }
         self.vox_hostile_arena_flag(vi, true);
@@ -381,7 +400,7 @@ impl World {
                 v.flags |= hr::FLAG_CURING;
                 v.claim_time = now + cfg.hostile_cure_ticks as i64;
                 let nid = m.base.network_id;
-                self.entity_notify(EntityEvent::Status { entity: nid, status: 16 });
+                self.entity_notify(EntityEvent::Status { entity: nid, status: 14 });
                 return true;
             }
         }
@@ -441,6 +460,12 @@ impl World {
                     return None;
                 }
                 out.push(y);
+            }
+        }
+        // the front row (the door's clearing and the outer button) must be loaded too: a placement would load or generate its chunk inside a bandit's tick
+        for dx in 0..5 {
+            if self.vox_block(x0 + dx, y_hint, z0 - 1) < 0 {
+                return None;
             }
         }
         Some(out)
@@ -508,6 +533,7 @@ mod tests {
     use super::*;
     use crate::chunk::{Chunk, Section};
     use crate::vox_ext::VoxWorld;
+    use crate::world::mobs::Attacker;
 
     fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32) {
         let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
@@ -626,7 +652,7 @@ mod tests {
         for i in 0..4 {
             bandit(&mut w, 2.5 + i as f64, 2.5, false);
         }
-        w.vox_hostile_mark(0);
+        w.vox_hostile_mark(0, None);
         let rec = &w.vox.as_ref().unwrap().villages[0];
         assert!(rec.hostile);
         assert_eq!(rec.bandit_guards, 2);
@@ -637,6 +663,166 @@ mod tests {
         w.vox.as_mut().unwrap().villages[0].hostile = false;
         w.vox.as_mut().unwrap().villages[0].bandit_guards = hr::CONQUERED_FILLED;
         assert!(w.vox.as_ref().unwrap().villages[0].bandit_guards < 0);
+    }
+
+
+    fn player_at(w: &mut World, name: &str, x: f64, z: f64) -> u64 {
+        let mut p = w.new_server_player(name, (0, 60, 0), 0, 0);
+        World::set_position_and_angles(&mut p.base, &mut p.living, x, 61.0, z, 0.0, 0.0);
+        p.base.on_ground = true;
+        p.spawn_protection_ticks = 0;
+        let id = w.add_player_entity(Entity::Player(Box::new(p)));
+        w.player_ids.push(id);
+        w.players.push((x, 61.0, z));
+        id
+    }
+
+    fn ctx_of(m: &PathMob) -> AnimalCtx {
+        AnimalCtx {
+            kind: MobKind::Villager,
+            age: 0,
+            in_love: 0,
+            attack_target: None,
+            safe_fall: 3,
+            tame: Default::default(),
+            vil: m.vil.clone(),
+            witch_aggressive: false,
+            dmd: None,
+            hunter: false,
+            hunt_cd: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_bandit_hits_a_player_and_a_guard_hits_a_zombie_without_a_panic_with_or_without_a_saved_attack_damage() {
+        // the bandit of an old save has no ATTACK_DAMAGE attribute: it gets one (and its hit never panics)
+        let mut w = world();
+        let pid = player_at(&mut w, "bob", 5.5, 3.5);
+        let b = bandit(&mut w, 3.5, 3.5, false);
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&b) {
+            m.living.attack_damage = None;
+        }
+        for _ in 0..200 {
+            w.tick_entities();
+        }
+        let Some(Entity::Player(p)) = w.entity_map.get(&pid) else { panic!("the player") };
+        assert!(p.living.health < 20.0, "the bandit hit the player ({})", p.living.health);
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&b) else { panic!("the bandit") };
+        assert!(m.living.attack_damage.is_some());
+
+        // a guard of the village (no saved damage either) and a zombie beside it trade blows
+        let mut w = world();
+        for cx in -5..=5 {
+            for cz in -5..=5 {
+                if !w.chunks.contains_key(&(cx, cz)) {
+                    w.insert_chunk(Chunk::empty(cx, cz));
+                }
+            }
+        }
+        player_at(&mut w, "alice", 20.5, 20.5);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        let mut m = w.new_villager(0, 3.5, 61.0, 3.5);
+        World::set_position_and_angles(&mut m.base, &mut m.living, 3.5, 61.0, 3.5, 0.0, 0.0);
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        v.guard = Some(super::super::guards::new_guard(&cfg, 0));
+        m.vil.vox = Some(share(v));
+        let guard = w.add_entity_id(Entity::PathMob(m)).expect("added");
+        let mut z = w.new_animal(MobKind::Zombie, 4.5, 61.0, 3.5);
+        World::set_position_and_angles(&mut z.base, &mut z.living, 4.5, 61.0, 3.5, 0.0, 0.0);
+        let zombie = w.add_entity_id(Entity::PathMob(z)).expect("added");
+        w.day_time = 18000;
+        for _ in 0..100 {
+            w.tick_entities();
+        }
+        // (the guard may have died of the fight: then only the zombie's state tells)
+        if let Some(Entity::PathMob(g)) = w.entity_map.get(&guard) {
+            assert!(g.living.attack_damage.is_some());
+        }
+        // (the zombie may have died of it)
+        if let Some(Entity::PathMob(z)) = w.entity_map.get(&zombie) {
+            assert_eq!(z.living.attacker, Some(guard), "the guard hit the zombie");
+        }
+    }
+
+    #[test]
+    fn the_march_of_a_guard_clears_when_its_goal_stops() {
+        let mut w = world();
+        let id = bandit(&mut w, 3.5, 3.5, true);
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+        let mut ax = ctx_of(m);
+        super::super::show::set_activity(&mut ax, act::MARCH);
+        assert_eq!(ax.vil.vox.as_deref().unwrap().activity, act::MARCH);
+        // the schedule's writes keep the march ...
+        super::super::show::set_activity(&mut ax, act::IDLE);
+        assert_eq!(ax.vil.vox.as_deref().unwrap().activity, act::MARCH);
+        // ... the goal that ends it clears it
+        let mut goal = Goal::VoxSchedule { phase: 1, target: (0, 0, 0), goto: (0, 0, 0), repath: 0, crop: None, task: 0 };
+        let mut nav = crate::world::ai::Navigation::default();
+        w.vox_goal_stop(&mut goal, &mut nav, &mut ax);
+        assert_eq!(ax.vil.vox.as_deref().unwrap().activity, act::IDLE);
+    }
+
+    #[test]
+    fn a_bandit_guard_that_dies_beyond_the_village_bounds_still_counts_down() {
+        let mut w = world();
+        let mut e = EntityBase::new();
+        // radius 32 + 16 is the old reach; the guard hunts a player up to 24 blocks (night) past the bounds + 16
+        e.x = 75.0;
+        e.z = 0.5;
+        w.vox_bandit_died(&e, true);
+        assert_eq!(w.vox.as_ref().unwrap().villages[0].bandit_guards, 1);
+        e.x = -80.0;
+        w.vox_bandit_died(&e, true);
+        let rec = &w.vox.as_ref().unwrap().villages[0];
+        assert!(!rec.hostile, "conquered");
+        assert!(rec.bandit_guards < 0);
+        // a death far from every village counts for none
+        let mut w = world();
+        e.x = 400.0;
+        w.vox_bandit_died(&e, true);
+        assert_eq!(w.vox.as_ref().unwrap().villages[0].bandit_guards, 2);
+    }
+
+    #[test]
+    fn the_guard_count_of_the_first_look_includes_the_bandit_whose_tick_made_it() {
+        let mut w = world();
+        {
+            let rec = &mut w.vox.as_mut().unwrap().villages[0];
+            rec.hostile = false;
+            rec.bandit_guards = 0;
+        }
+        // two guards in the map, and a third one (out of the map: it is ticking) makes the look
+        bandit(&mut w, 2.5, 2.5, true);
+        bandit(&mut w, 3.5, 2.5, true);
+        w.vox_hostile_mark(0, Some((999_999, true)));
+        assert_eq!(w.vox.as_ref().unwrap().villages[0].bandit_guards, 3);
+    }
+
+    #[test]
+    fn killing_or_hitting_a_bandit_costs_no_reputation_but_hitting_a_villager_does() {
+        let mut w = world();
+        let pid = player_at(&mut w, "bob", 20.5, 20.5);
+        let v = w.villages.new_village();
+        let a = Attacker { id: pid, x: 20.5, y: 61.0, z: 20.5, player: true, living: true, looting: 0 };
+        for bandit_victim in [true, false] {
+            let mut m = w.new_villager(0, 3.5, 61.0, 3.5);
+            m.living.village = Some(v);
+            let mut rec = VoxVillager::fresh(-1);
+            rec.bandit = bandit_victim;
+            let nid = m.base.network_id;
+            w.vox.as_mut().unwrap().snap.insert(nid, share(rec));
+            let (base, living) = (m.base.clone(), m.living.clone());
+            w.villager_set_attacker(&base, &living, a);
+            w.villager_die_hook(&base, &living, Some(a));
+            let rep = w.villages.arena[v].get_reputation("bob");
+            if bandit_victim {
+                assert_eq!(rep, 0, "a bandit is no villager of the village");
+            } else {
+                assert_eq!(rep, -3, "-1 for the hit, -2 for the death");
+            }
+            w.villages.arena[v].reputations.clear();
+        }
     }
 
     #[test]

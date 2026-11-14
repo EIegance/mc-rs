@@ -7,6 +7,7 @@ use super::super::ai::Navigation;
 use super::DawnV;
 use super::*;
 use crate::vox_ext::home_score::stagger;
+use crate::vox_ext::types::flag;
 
 /// What a keeper of a profession breeds.
 pub fn kept_kinds(p: Prof) -> &'static [MobKind] {
@@ -123,7 +124,8 @@ impl World {
         let day = self.day_time / 24000;
         let Some(prof) = ax.vil.vox.as_deref().map(|v| v.prof) else { return };
         let job = [target.0, target.1, target.2];
-        if *timer == 1 && prof == Prof::Butcher {
+        if *timer == 1 && prof == Prof::Butcher && ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::SLAUGHTERED == 0) {
+            super::schedule::vox_mut(ax).flags |= flag::SLAUGHTERED;
             self.vox_slaughter(cfg, l, ax, job);
         }
         if *timer % 20 == 1 {

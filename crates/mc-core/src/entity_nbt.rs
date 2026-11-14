@@ -1225,7 +1225,8 @@ impl World {
                     MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
                         m.age = get_int(n, "Age").ok()?;
                         m.in_love = get_int(n, "InLove").ok()?;
-                        m.vil.vox_bred = self.vox.is_some() && n.contains("VoxBred") && get_boolean(n, "VoxBred").unwrap_or(false);
+                        // (read with the overhaul off too, so the save keeps our own tag; only its use is gated)
+                        m.vil.vox_bred = n.contains("VoxBred") && get_boolean(n, "VoxBred").unwrap_or(false);
                         if matches!(kind, MobKind::Wolf | MobKind::Ocelot | MobKind::MushroomCow | MobKind::Horse) {
                             // PassiveEntity.setBreedingAge: the baby's size
                             m.living.baby = m.age < 0;

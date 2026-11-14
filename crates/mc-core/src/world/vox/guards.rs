@@ -53,6 +53,21 @@ impl World {
         }
     }
 
+    /// A guard or a bandit loaded from a save has no ATTACK_DAMAGE attribute (the villager NBT keeps one only when it already exists): sets it once.
+    pub(in crate::world) fn vox_ensure_damage(&self, l: &mut LivingBase, ax: &AnimalCtx) {
+        if l.attack_damage.is_some() {
+            return;
+        }
+        let (Some(v), Some(vox)) = (ax.vil.vox.as_deref(), self.vox.as_ref()) else { return };
+        let cfg = &vox.cfg;
+        if v.bandit {
+            let (level, tier) = if v.guard.is_some() { (v.level, 2) } else { (1, 1) };
+            l.attack_damage = Some(damage_of(cfg, level, tier, cfg.morale_start));
+        } else if v.prof == Prof::Guard {
+            super::patrols::apply_rank_stats(cfg, v, l);
+        }
+    }
+
     /// The guard's dawn slot (alpha 1: the morale; E1: the merit of a night patrolled, the Peaceful freeze): a guard that was not allowed out last night (no way
     /// out of the village) loses no morale (review 12). The form rolls over and the ranks overtake in the village's dawn slot (`patrols.rs`), after this.
     pub(in crate::world) fn vox_guard_dawn(&mut self, d: &DawnV, v: &mut VoxVillager) {

@@ -3453,6 +3453,7 @@ impl World {
             if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
                 self.vox_ensure_bandit(g, ts, ax);
             }
+            self.vox_ensure_damage(l, ax);
         }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
@@ -3637,6 +3638,9 @@ impl World {
                             self.wolf_try_damage(e, &tame, t);
                         } else if ax.kind == MobKind::IronGolem {
                             self.iron_golem_try_damage(e, l, ax, t);
+                        } else if ax.kind == MobKind::Villager {
+                            // VOX: a guard or a bandit (a villager is no monster: its own hit)
+                            self.vox_villager_try_damage(e, l, t);
                         } else {
                             self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), ax.kind, t);
                         }

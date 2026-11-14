@@ -73,6 +73,8 @@ pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
 pub struct VoxRuntime {
     /// E1: the chunks (cx, cz) inside the inner band of a covered sector tonight; `World::vox_patrols_spawn_refused` reads it. Filled at dusk, cleared at dawn.
     pub covered_chunks: std::collections::HashSet<(i32, i32)>,
+    /// E1: the chunks each village (record index) flagged tonight; `covered_chunks` is their union (a village removes exactly what it added).
+    pub covered_by: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// E2: the world time each cleric (entity id) may splash again.
     pub cleric_cd: std::collections::HashMap<u64, i64>,
     /// E4: the alarm of a village (village id -> (ends at, may ring again from)); the running show (village id -> (kind, ends at); kind 0 none, 1 funeral,
@@ -84,6 +86,21 @@ pub struct VoxRuntime {
     pub surrender_pending: std::collections::HashMap<i32, i32>,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
     pub titles: Vec<VoxTitle>,
+}
+
+impl VoxRuntime {
+    /// `covered_chunks` as the union of what every village flagged.
+    pub fn rebuild_covered(&mut self) {
+        self.covered_chunks = self.covered_by.values().flatten().copied().collect();
+    }
+
+    /// Tonight's coverage ends everywhere (the clock passed `guard.patrol-end`: a village whose dawn slot did not run leaves nothing behind).
+    pub fn clear_covered(&mut self) {
+        if !self.covered_by.is_empty() || !self.covered_chunks.is_empty() {
+            self.covered_by.clear();
+            self.covered_chunks.clear();
+        }
+    }
 }
 
 impl VoxWorld {

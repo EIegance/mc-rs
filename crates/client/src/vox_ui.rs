@@ -90,6 +90,8 @@ pub struct GuardsInfo {
     pub village: i32,
     pub coverage: u8,
     pub tier: u8,
+    /// The number of ring sectors of the village (counted from east towards south, as the server does).
+    pub sectors: u8,
     pub patrols: Vec<ch::PatrolRow>,
     pub guards: Vec<ch::GuardRow>,
 }
@@ -225,7 +227,7 @@ pub fn on_message(data: &[u8]) {
             s.open_ledger = true;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
-        ch::Message::Guards { village, coverage, tier, patrols, guards } => s.guards = Some(GuardsInfo { village, coverage, tier, patrols, guards }),
+        ch::Message::Guards { village, coverage, tier, sectors, patrols, guards } => s.guards = Some(GuardsInfo { village, coverage, tier, sectors, patrols, guards }),
         ch::Message::Title { kind, tier, name } => {
             if s.titles.len() < 8 {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));

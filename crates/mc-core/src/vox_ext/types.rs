@@ -243,6 +243,8 @@ pub mod flag {
     /// Runtime bits for the clients (metadata index 17): the villager is asleep in its bed now, and is angry (a bad day, a player within 16 blocks).
     pub const SLEEPING_NOW: i32 = 16;
     pub const ANGRY_NOW: i32 = 32;
+    /// The butcher slaughtered today (cleared at the dawn: once a day, however often its pen goal restarts).
+    pub const SLAUGHTERED: i32 = 1 << 21;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.

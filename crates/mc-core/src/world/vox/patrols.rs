@@ -161,12 +161,9 @@ impl World {
             vox.villages[vi].rank_changed = true;
         }
         // tonight's coverage ends
-        let (c, radius) = (vox.villages[vi].center, vox.villages[vi].radius.max(16));
-        let s_n = ranks::sector_count(cfg, radius);
-        for s in 0..s_n {
-            for ch in ranks::band_chunks((c.0, c.2), radius, cfg.patrol_band_width, s, s_n) {
-                vox.rt.covered_chunks.remove(&ch);
-            }
+        // (exactly the chunks the dusk flagged: the vanilla radius may have changed since)
+        if vox.rt.covered_by.remove(&vi).is_some() {
+            vox.rt.rebuild_covered();
         }
     }
 
@@ -231,11 +228,12 @@ impl World {
         covered.dedup();
         rec.coverage = (covered.len() * 100 / s_n).min(100) as u8;
         let c = rec.center;
+        let mut chunks = Vec::new();
         for s in covered {
-            for ch in ranks::band_chunks((c.0, c.2), radius, cfg.patrol_band_width, s as usize, s_n) {
-                vox.rt.covered_chunks.insert(ch);
-            }
+            chunks.extend(ranks::band_chunks((c.0, c.2), radius, cfg.patrol_band_width, s as usize, s_n));
         }
+        vox.rt.covered_by.insert(vi, chunks);
+        vox.rt.rebuild_covered();
     }
 
     /// The spawner asks before a hostile spawn attempt at a position: true refuses it (hash of the position and the world time, never the world `Random`).
@@ -630,6 +628,24 @@ mod tests {
         assert!(w.vox.as_ref().unwrap().rt.covered_chunks.is_empty());
         let g = w.vox_guards_of(0).into_iter().find(|g| g.eid == ids[0]).unwrap();
         assert_eq!(g.g.form, [0, 3, 1]);
+    }
+
+    #[test]
+    fn the_dawn_removes_exactly_the_chunks_the_dusk_flagged_and_the_end_of_the_patrols_clears_the_rest() {
+        let (mut w, _) = town(7);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        w.vox_patrols_dusk(&cfg, 0);
+        assert!(!w.vox.as_ref().unwrap().rt.covered_chunks.is_empty());
+        // the vanilla radius changed in the night (a door was found): the old recomputation would have left chunks flagged
+        w.vox.as_mut().unwrap().villages[0].radius = 90;
+        w.vox_patrols_dawn(&cfg, 0, 1);
+        assert!(w.vox.as_ref().unwrap().rt.covered_chunks.is_empty(), "nothing stays flagged");
+        // a village whose dawn never runs: the clock passing `guard.patrol-end` clears the set
+        w.vox_patrols_dusk(&cfg, 0);
+        assert!(!w.vox.as_ref().unwrap().rt.covered_chunks.is_empty());
+        w.vox.as_mut().unwrap().rt.clear_covered();
+        assert!(w.vox.as_ref().unwrap().rt.covered_chunks.is_empty() && w.vox.as_ref().unwrap().rt.covered_by.is_empty());
     }
 
     #[test]
