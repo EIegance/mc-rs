@@ -321,7 +321,7 @@ mod tests {
                 let want = match face {
                     1 => "vox_butcher_top",
                     0 => "vox_butcher_bottom",
-                    f if f == front || f == OPPOSITE[front] as i32 => "vox_butcher_front",
+                    f if f == front || f == OPPOSITE[front as usize] as i32 => "vox_butcher_front",
                     _ => "vox_butcher_side",
                 };
                 assert_eq!(r.sprite(face, meta), Some(want), "meta {meta} face {face}");
@@ -387,7 +387,7 @@ mod tests {
         for (id, front, side) in [(214, "vox_grindstone_front", "vox_grindstone_side"), (209, "vox_butcher_front", "vox_butcher_side"), (215, "vox_smithing_front", "vox_smithing_side")] {
             let r = render(id).unwrap();
             for meta in 0..4 {
-                assert_eq!(round(&r, meta), (front, front, [side, side]), "block {id} meta {meta}");
+                assert_eq!(round(r, meta), (front, front, [side, side]), "block {id} meta {meta}");
                 assert_eq!(r.sprite(1, meta), Some(match id { 214 => "vox_grindstone_top", 209 => "vox_butcher_top", _ => "vox_smithing_top" }));
                 assert_eq!(r.sprite(0, meta), Some(match id { 214 => "vox_grindstone_bottom", 209 => "vox_butcher_bottom", _ => "vox_smithing_bottom" }));
             }
@@ -402,13 +402,13 @@ mod tests {
         // the loom: its front on the front only, the side texture on the back and the two sides
         let l = render(212).unwrap();
         for meta in 0..4 {
-            assert_eq!(round(&l, meta), ("vox_loom_front", "vox_loom_side", ["vox_loom_side"; 2]), "loom {meta}");
+            assert_eq!(round(l, meta), ("vox_loom_front", "vox_loom_side", ["vox_loom_side"; 2]), "loom {meta}");
             assert_eq!((l.sprite(1, meta), l.sprite(0, meta)), (Some("vox_loom_top"), Some("vox_loom_bottom")));
         }
         // the fletching table: the front on both ends; the cartography table: its own north / south textures where they are, the side texture across
         let f = render(211).unwrap();
         for meta in 0..4 {
-            assert_eq!(round(&f, meta), ("vox_fletching_front", "vox_fletching_front", ["vox_fletching_side"; 2]), "fletching {meta}");
+            assert_eq!(round(f, meta), ("vox_fletching_front", "vox_fletching_front", ["vox_fletching_side"; 2]), "fletching {meta}");
         }
         // the composter has every side alike (no front), the user's top and now its own bottom
         let c = render(206).unwrap();
