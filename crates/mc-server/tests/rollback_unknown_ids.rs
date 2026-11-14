@@ -101,7 +101,7 @@ fn layout() -> Vec<(i32, i32, i32, i32, i32)> {
     let mut v = Vec::new();
     for (i, r) in fallback::BLOCKS.iter().enumerate() {
         let (x, z) = if i < 10 { (2 + i as i32, 2) } else { (2 + (i as i32 - 10), 5) };
-        v.push((x, Y, z, r.id, (i as i32 * 5) % 16));
+        v.push((x, Y, z, r.id, (i as i32 * 3) % 6));
     }
     v.push((13, Y, 2, FUTURE_BLOCK, 2));
     v.push((13, Y, 5, FUTURE_BLOCK_2, 3));
