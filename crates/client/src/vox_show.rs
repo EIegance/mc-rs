@@ -334,7 +334,8 @@ mod tests {
         assert!(is_sleeping(&w));
         // face up (a quarter turn about x), not the side roll of a dying mob (z)
         assert_eq!(LIE_FLAT.pitch, -90.0);
-        assert!(LIE_FLAT.lift > 0.0 && LIE_FLAT.along > 0.0);
+        let lie = std::hint::black_box(LIE_FLAT);
+        assert!(lie.lift > 0.0 && lie.along > 0.0);
     }
 
     #[test]
