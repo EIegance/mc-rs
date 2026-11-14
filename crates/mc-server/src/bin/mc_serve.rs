@@ -513,6 +513,8 @@ fn main() {
                         listener.borrow_mut().poll(&mut host.server);
                         std::thread::sleep(Duration::from_millis(30));
                     }
+                    // (the threaded transport: the writers get a moment to finish the kicks; inline: nothing to wait for)
+                    listener.borrow_mut().shutdown(Duration::from_millis(300));
                 }));
                 if closed.is_err() {
                     mc_server::slog!("(the players could not be told that the server closed)");
