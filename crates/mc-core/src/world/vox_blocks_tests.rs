@@ -323,3 +323,42 @@ fn every_vox_block_collides_as_a_full_cube_the_kiln_included() {
     assert!(w.get_block_collisions(&crate::entity::Aabb::new(10.0, 64.0, 10.0, 11.0, 65.0, 11.0)).is_empty());
     assert!(w.get_block_collisions(&crate::entity::Aabb::new(900.0, 64.0, 900.0, 901.0, 65.0, 901.0)).is_empty());
 }
+
+/// A3-1: the bell places and breaks, collides and is selected as its own small box, rings on a right-click and on a hit, and drops itself without a tool.
+#[test]
+fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
+    let (mut w, mut p) = plateau(on());
+    assert_eq!(place(&mut w, &mut p, vox::BELL, 0.0, 0.0), (vox::BELL, 0));
+    // the box: the bell's, not a cube (the collision and the shape a ray trace reads)
+    let boxes = w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 65.0, 13.0));
+    assert_eq!(boxes.len(), 1);
+    let b = &boxes[0];
+    assert_eq!((b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z), (12.25, 64.0, 12.25, 12.75, 64.5625, 12.75));
+    assert!(w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.6, 12.0, 13.0, 65.0, 13.0)).is_empty(), "above the bell it is open");
+    // a right-click rings it, and so does the start of a dig; nothing else is heard
+    w.log_sounds = true;
+    w.heard.clear();
+    assert_eq!(w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)), BlockUse::Used);
+    assert_eq!(sounds(&mut w), [vox::BELL_RING_SOUND]);
+    w.player_start_mining(&mut p, 12, 64, 12);
+    assert_eq!(sounds(&mut w), [vox::BELL_RING_SOUND]);
+    // no tool is needed to harvest it; it breaks like any block
+    assert!(World::player_can_mine_with(None, vox::BELL));
+    w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+    assert_eq!(w.get_block(12, 64, 12), 0);
+    // ringing a cell that is no bell (it was just broken) does nothing and does not panic
+    w.bell_ring(12, 64, 12);
+    assert!(sounds(&mut w).is_empty());
+}
+
+/// A3-1: item 216 is a valid item (a name, a stack of 64, a recipe) and the switch gates only the recipe and the creative entry.
+#[test]
+fn the_bell_item_is_valid_so_the_smiths_trade_it() {
+    assert!(crate::item::by_id(vox::BELL).is_some_and(|i| i.max_stack_size == 64));
+    assert_eq!(crate::bp_ext::blocks::display_name(vox::BELL), Some("Bell"));
+    assert!(crate::bp_ext::blocks::crafts(Backports::all(), vox::BELL) && !crate::bp_ext::blocks::crafts(Backports::none(), vox::BELL));
+    assert!(crate::bp_ext::blocks::in_creative(Backports::all(), vox::BELL));
+    // the stand-in a client without the block is sent: a vanilla block of gold
+    assert_eq!(vox::BELL_STAND_IN, 41);
+    assert!(!crate::block::is_extension_block(vox::BELL_STAND_IN) && crate::block::by_id(vox::BELL_STAND_IN).is_some());
+}

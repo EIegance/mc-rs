@@ -151,7 +151,7 @@ fn chest_facing(m: i32) -> i32 {
 }
 
 /// Every non-vanilla block id, in id order. The user may change any stand-in (2026-11-13: "the closest vanilla block for each").
-pub static BLOCKS: [BlockFallback; 20] = [
+pub static BLOCKS: [BlockFallback; 21] = [
     bf(200, "stonecutter", LEGACY_LEVEL, 98, Meta::Zero),
     bf(201, "stained_glass", LEGACY_LEVEL, 20, Meta::Zero),
     bf(202, "stained_glass_pane", LEGACY_LEVEL, 102, Meta::Zero),
@@ -167,6 +167,7 @@ pub static BLOCKS: [BlockFallback; 20] = [
     bf(212, "loom", LEGACY_LEVEL, 58, Meta::Zero),
     bf(214, "grindstone", LEGACY_LEVEL, 145, Meta::Zero),
     bf(215, "smithing_table", LEGACY_LEVEL, 58, Meta::Zero),
+    bf(216, "bell", LEGACY_LEVEL, 41, Meta::Zero),
     bf(217, "guard_post", LEGACY_LEVEL, 85, Meta::Zero),
     bf(218, "ledger", LEGACY_LEVEL, 47, Meta::Zero),
     bf(232, "easel", LEGACY_LEVEL, 58, Meta::Zero),
@@ -175,7 +176,7 @@ pub static BLOCKS: [BlockFallback; 20] = [
 ];
 
 /// Every non-vanilla item id, in id order: the block items (damage 0 on the stand-in), the Custom Art items.
-pub static ITEMS: [ItemFallback; 23] = [
+pub static ITEMS: [ItemFallback; 24] = [
     itf(200, "stonecutter", LEGACY_LEVEL, 98, Meta::Zero),
     itf(201, "stained_glass", LEGACY_LEVEL, 20, Meta::Zero),
     itf(202, "stained_glass_pane", LEGACY_LEVEL, 102, Meta::Zero),
@@ -191,6 +192,7 @@ pub static ITEMS: [ItemFallback; 23] = [
     itf(212, "loom", LEGACY_LEVEL, 58, Meta::Zero),
     itf(214, "grindstone", LEGACY_LEVEL, 145, Meta::Zero),
     itf(215, "smithing_table", LEGACY_LEVEL, 58, Meta::Zero),
+    itf(216, "bell", LEGACY_LEVEL, 41, Meta::Zero),
     itf(217, "guard_post", LEGACY_LEVEL, 85, Meta::Zero),
     itf(218, "ledger", LEGACY_LEVEL, 47, Meta::Zero),
     itf(232, "easel", LEGACY_LEVEL, 58, Meta::Zero),

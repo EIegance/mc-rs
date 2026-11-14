@@ -320,6 +320,8 @@ impl World {
         match props(id).class {
             "CakeBlock" => self.cake_use(x, y, z, p),
             "DragonEggBlock" => self.dragon_egg_teleport(x, y, z),
+            // the VOX bell (A3-1): a hit rings it
+            "BellBlock" => self.bell_ring(x, y, z),
             "NoteBlock" => {
                 let note = match self.get_block_entity(x, y, z) {
                     Some(crate::block_entity::BlockEntity::Note { note, .. }) => Some(*note),
@@ -746,6 +748,11 @@ impl World {
             match b.class {
                 "NoteBlock" => {
                     self.note_use(x, y, z);
+                    return BlockUse::Used;
+                }
+                // the VOX bell (A3-1): a right-click rings it
+                "BellBlock" => {
+                    self.bell_ring(x, y, z);
                     return BlockUse::Used;
                 }
                 // SPAWN-SONAR: dust in hand loads the fuel, else a ping

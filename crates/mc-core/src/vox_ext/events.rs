@@ -21,6 +21,8 @@ pub mod show_kind {
     pub const FEAST: u8 = 3;
     pub const FESTIVAL: u8 = 4;
     pub const ALARM: u8 = 5;
+    /// A gather a player called by ringing a bell by day (`world/vox/bell.rs`).
+    pub const CALL: u8 = 6;
 }
 
 impl Major {
@@ -91,6 +93,7 @@ pub fn window(kind: u8, cfg: &VoxConfig) -> (i32, i32) {
         show_kind::FUNERAL | show_kind::PROMOTION => (cfg.schedule_gather_start, cfg.schedule_meal_start),
         show_kind::FEAST => (cfg.schedule_meal_start, 13_500),
         show_kind::FESTIVAL => (5_500, 11_500),
+        show_kind::CALL => (0, 13_000),
         _ => (0, 0),
     }
 }

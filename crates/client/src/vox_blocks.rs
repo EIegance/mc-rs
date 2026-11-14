@@ -161,12 +161,33 @@ fn kiln_row() -> (i32, BlockRender) {
     (vox::KILN, BlockRender { render_type: base.render_type, render_layer: base.render_layer, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites })
 }
 
+/// The bell's two boxes (render type 40, drawn by `BlockRenderer::tesselate_bell` and by `item_render`): the flared lip (8x2x8 pixels) and the body on it (6x7x6),
+/// each as `(uv bounds, offset)`. The bounds are the box the mesher crops the sprite by, chosen to be exactly the pixels of the modern block textures (the
+/// opaque corner of each 16x16 file: the top and the bottom 8x8, the side 8 wide with the lip in rows 7..9 and the body, 6 wide, in rows 0..7); the offset moves the
+/// drawn box from there to its place (the lip's pixels 4..12 across and 0..2 up, the body's 5..11 across and 2..9 up).
+pub const BELL_PARTS: [([f64; 6], (f64, f64, f64)); 2] = [
+    ([0.0, 7.0 / 16.0, 0.0, 0.5, 9.0 / 16.0, 0.5], (0.25, -7.0 / 16.0, 0.25)),
+    ([1.0 / 16.0, 9.0 / 16.0, 1.0 / 16.0, 7.0 / 16.0, 1.0, 7.0 / 16.0], (0.25, -7.0 / 16.0, 0.25)),
+];
+
+/// The bell's row (216): a part-cube drawn by its own routine (render type 0 with the id, see `tesselate_in_world`), not a cube, the three textures.
+fn bell_row() -> (i32, BlockRender) {
+    let base = table::by_id(1).expect("stone's row");
+    let (top, bottom, side) = (sprite_index("vox_bell_top"), sprite_index("vox_bell_bottom"), sprite_index("vox_bell_side"));
+    let mut sprites = base.sprites;
+    for faces in sprites.iter_mut() {
+        *faces = [bottom, top, side, side, side, side];
+    }
+    (vox::BELL, BlockRender { render_type: 0, render_layer: 0, is_cube: false, solid_render: false, shape: vox::BELL_SHAPE, sprites })
+}
+
 /// The render rows of the VOX blocks, in id order.
 pub fn rows() -> Vec<(i32, BlockRender)> {
     let stone = table::by_id(1).expect("stone's row");
     let mut v: Vec<(i32, BlockRender)> = all_looks().map(|l| (l.id, cube_row(stone, |face, meta| cube_sprite(l, face, meta).index()))).collect();
     v.push((vox::BARREL, cube_row(stone, |face, meta| sprite_index(barrel_sprite(face, meta)))));
     v.push(kiln_row());
+    v.push(bell_row());
     v.sort_by_key(|r| r.0);
     v
 }
@@ -210,7 +231,11 @@ fn entries() -> &'static Entries {
             blocks.push(BlockGui {
                 id,
                 meta: 0,
-                render_type: if id == vox::KILN { 24 } else { 0 },
+                render_type: match id {
+                    vox::KILN => 24,
+                    vox::BELL => 40,
+                    _ => 0,
+                },
                 color: 0xffffffu32 as i32,
                 bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
                 sprites_meta: sprites.map(Some),
@@ -226,6 +251,8 @@ fn entries() -> &'static Entries {
         add(vox::BARREL, "barrel", ["vox_barrel_back", "vox_barrel_front", "vox_barrel_side", "vox_barrel_side", "vox_barrel_side", "vox_barrel_side"]);
         // the kiln: the cauldron's model (render type 24 in `item_render`: walls, floor and lava inside) with the user's flat top, as it is placed
         add(vox::KILN, "kiln", ["cauldron_bottom", "vox_kiln_top", "cauldron_side", "cauldron_side", "cauldron_side", "cauldron_side"]);
+        // the bell: its two boxes, 1.5 times as big as in the world so it reads in a slot (`item_render`, render type 40)
+        add(vox::BELL, "bell", ["vox_bell_bottom", "vox_bell_top", "vox_bell_side", "vox_bell_side", "vox_bell_side", "vox_bell_side"]);
         Entries { items, blocks }
     })
 }
@@ -249,6 +276,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
     match rest {
         "barrel" => Some("Barrel"),
         "kiln" => Some("Kiln"),
+        "bell" => Some("Bell"),
         _ => all_looks().find(|l| l.key == rest).map(|l| l.name),
     }
 }
@@ -257,7 +285,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 
 /// Where the creative inventory lists the VOX blocks: Decorations (tab 1) and the search (tab 5), in a row after the stonecutter (which follows the furnace; the
 /// row is appended to the end when the stonecutter is not in the list). Each block follows the one before it.
-const ORDER: [i32; 11] = [
+const ORDER: [i32; 12] = [
     vox::BUTCHER_BLOCK,
     vox::KILN,
     vox::COMPOSTER,
@@ -269,6 +297,7 @@ const ORDER: [i32; 11] = [
     vox::CARTOGRAPHY_TABLE,
     vox::LEDGER,
     vox::GUARD_POST,
+    vox::BELL,
 ];
 
 /// The creative list of `tab` with the VOX blocks while `bp_vox_blocks` is on.
@@ -308,12 +337,19 @@ mod tests {
 
     #[test]
     fn every_vox_block_has_a_row_and_an_item_and_the_front_turns_with_the_metadata() {
-        for id in [206, 207, 208, 209, 210, 211, 212, 214, 215, 217, 218] {
+        for id in [206, 207, 208, 209, 210, 211, 212, 214, 215, 216, 217, 218] {
             assert!(render(id).is_some(), "row {id}");
             assert!(item_gui(id).is_some() && block_gui(id).is_some(), "item {id}");
             assert!(crate::backport::extra_gui(id, 0, None).is_some() && crate::backport::extra_block_gui(id, 0).is_some(), "the backport tables reach {id}");
         }
-        assert!(std::ptr::eq(render(213).unwrap(), crate::fallback_look::block_row()) && std::ptr::eq(render(216).unwrap(), crate::fallback_look::block_row()));
+        assert!(std::ptr::eq(render(213).unwrap(), crate::fallback_look::block_row()));
+        // the bell is not a cube: its row has its own small box and the three bell sprites
+        let bell = render(216).unwrap();
+        assert!(!bell.is_cube && !bell.solid_render && bell.shape == vox::BELL_SHAPE);
+        assert_eq!(bell.sprites[0][1], sprite_index("vox_bell_top"));
+        assert_eq!(bell.sprites[0][0], sprite_index("vox_bell_bottom"));
+        assert_eq!(bell.sprites[0][2], sprite_index("vox_bell_side"));
+        assert_eq!(block_gui(216).unwrap().render_type, 40);
         // the butcher block: front where it looks and behind, the side texture beside, top and bottom
         let r = render(209).unwrap();
         for (meta, front) in [(0, 3), (1, 4), (2, 2), (3, 5)] {
@@ -513,7 +549,7 @@ mod tests {
         creative_after(Backports::none(), 1, &mut tab);
         assert_eq!(tab, crate::item_gui_table::TABS[1].items, "off: 1.6.4's list");
         creative_after(on, 1, &mut tab);
-        assert_eq!(tab.len(), crate::item_gui_table::TABS[1].items.len() + 11);
+        assert_eq!(tab.len(), crate::item_gui_table::TABS[1].items.len() + ORDER.len());
         let first = tab.iter().position(|e| e.0 == vox::BUTCHER_BLOCK).unwrap();
         for (n, id) in ORDER.iter().enumerate() {
             assert_eq!(tab[first + n], (*id, 0, None), "in order");
@@ -532,7 +568,7 @@ mod tests {
         crate::backport_blocks::creative_after(on, 1, &mut full);
         let cutter = full.iter().position(|e| e.0 == 200).unwrap();
         assert_eq!(full[cutter + 1], (vox::BUTCHER_BLOCK, 0, None));
-        assert_eq!(full[cutter + ORDER.len()], (vox::GUARD_POST, 0, None));
+        assert_eq!(full[cutter + ORDER.len()], (vox::BELL, 0, None));
     }
 
     #[test]
