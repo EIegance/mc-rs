@@ -1499,6 +1499,10 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
         .at(U::Server, "Server"),
+    tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
+        .dedicated()
+        .hint("Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file.")
+        .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
         .dedicated()

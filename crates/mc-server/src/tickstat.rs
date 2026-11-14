@@ -33,7 +33,7 @@ impl TickStat {
         let ms = work.as_secs_f32() * 1000.0;
         if ms >= 500.0 {
             // (a tick that long is felt by every player: the tick number says whether it was the 900-tick save)
-            eprintln!("[tickstat] slow tick {tick}: {ms:.0} ms (tick % 900 = {})", tick % 900);
+            crate::slog!("[tickstat] slow tick {tick}: {ms:.0} ms (tick % 900 = {})", tick % 900);
         }
         self.window.push(ms);
         self.all.push(ms);
@@ -54,7 +54,7 @@ impl TickStat {
             }
             None => "no ticks".to_string(),
         };
-        eprintln!("[{label}] {text}; {} players; memory {}", self.players, memory_text());
+        crate::slog!("[{label}] {text}; {} players; memory {}", self.players, memory_text());
         self.window.clear();
         self.since = Instant::now();
     }

@@ -1,6 +1,7 @@
 //! The server process and its console: stdout and stderr collected line by line (with a level for the colours), commands written
 //! to the server's stdin, a clean stop (`stop`, then wait), and the list of players online read from the log.
 
+use mc_settings::logtime::{parse_prefix, LogLevel, LogStamp};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -21,10 +22,19 @@ pub enum Level {
     System,
 }
 
+/// When a line was logged (LOG-TIMES): the server's own stamp, or, for a line without one, the time the manager received it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LineTime {
+    pub stamp: LogStamp,
+    /// The line had no stamp (an older server, a stack trace): `stamp` is the receive time.
+    pub approx: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Line {
     pub text: String,
     pub level: Level,
+    pub time: LineTime,
 }
 
 /// Colour class of a server line: `mc_serve` prints plain text to stderr, a vanilla log line has `[WARNING]` / `[SEVERE]`.
@@ -134,15 +144,33 @@ pub struct Console {
 
 impl Console {
     pub fn push(&mut self, text: &str, level: Option<Level>) {
+        self.push_at(text, level, LogStamp::now());
+    }
+
+    /// [`Self::push`] with the receive time given (the tests). A line that starts with the server's stamp (`mc_settings::logtime`) keeps that
+    /// time (exact) and shows without the prefix; any other line gets `now`, marked approximate. The manager's own lines are exact.
+    pub fn push_at(&mut self, text: &str, level: Option<Level>, now: LogStamp) {
         let text = strip_codes(text);
-        let level = level.unwrap_or_else(|| classify(&text));
+        let own = matches!(level, Some(Level::Echo | Level::System));
+        let (text, time, server_level) = match parse_prefix(&text) {
+            Some((stamp, lvl, rest)) if !own => (rest.to_string(), LineTime { stamp, approx: false }, Some(lvl)),
+            _ => (text, LineTime { stamp: now, approx: !own }, None),
+        };
+        let level = level.unwrap_or_else(|| {
+            let l = classify(&text);
+            match (l, server_level) {
+                (Level::Info, Some(LogLevel::Severe)) => Level::Error,
+                (Level::Info, Some(LogLevel::Warning)) => Level::Warn,
+                (l, _) => l,
+            }
+        });
         if level != Level::Echo && level != Level::System {
             self.roster.feed(&text);
             if text.contains("Done. Listening on") {
                 self.ready = true;
             }
         }
-        self.lines.push_back(Line { text, level });
+        self.lines.push_back(Line { text, level, time });
         self.total += 1;
         while self.lines.len() > MAX_LINES {
             self.lines.pop_front();
@@ -309,7 +337,7 @@ mod tests {
         }
         println!("stub banner");
         eprintln!("Done. Listening on 0.0.0.0:25565 (type op NAME, then use commands in chat; stop to quit)");
-        eprintln!("Alice [/127.0.0.1:50000] logged in");
+        eprintln!("2026-11-13 16:24:05 [INFO] Alice [/127.0.0.1:50000] logged in");
         let mut line = String::new();
         let stdin = std::io::stdin();
         while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
@@ -416,5 +444,68 @@ mod tests {
         }
         assert_eq!(c.lines.len(), MAX_LINES);
         assert_eq!(c.lines.front().unwrap().text, "l5");
+    }
+
+    const NOW: LogStamp = LogStamp { year: 2026, month: 11, day: 13, hour: 9, minute: 0, second: 1 };
+
+    #[test]
+    fn a_stamped_line_keeps_the_servers_time_and_loses_the_prefix() {
+        let mut c = Console::default();
+        c.push_at("2026-11-13 16:24:05 [INFO] Done. Listening on 0.0.0.0:25565", None, NOW);
+        c.push_at("2026-11-13 16:24:06 [INFO] Alice [/1.2.3.4:5] logged in with entity id 7", None, NOW);
+        let l0 = &c.lines[0];
+        assert_eq!(l0.text, "Done. Listening on 0.0.0.0:25565");
+        assert_eq!(l0.time.stamp.full(), "2026-11-13 16:24:05");
+        assert!(!l0.time.approx);
+        assert!(c.ready, "the ready check reads the message, not the prefix");
+        assert!(c.roster.players.contains("Alice"), "{:?}", c.roster.players);
+    }
+
+    #[test]
+    fn a_line_without_a_stamp_gets_the_receive_time_marked_approximate() {
+        let mut c = Console::default();
+        c.push_at("Alice [/1.2.3.4:5] logged in", None, NOW);
+        c.push_at("thread 'main' panicked at x", None, NOW);
+        // a stamp that is not at the start is not a stamp
+        c.push_at("said: 2026-11-13 16:24:05 [INFO] hi", None, NOW);
+        for l in &c.lines {
+            assert_eq!(l.time, LineTime { stamp: NOW, approx: true }, "{}", l.text);
+        }
+        assert_eq!(c.lines[2].text, "said: 2026-11-13 16:24:05 [INFO] hi");
+        assert_eq!(c.lines[1].level, Level::Error);
+    }
+
+    #[test]
+    fn the_managers_own_lines_are_exact_and_never_parsed() {
+        let mut c = Console::default();
+        c.push_at("> say 2026-11-13 16:24:05 [INFO] x", Some(Level::Echo), NOW);
+        c.push_at("--- server stopped (0) ---", Some(Level::System), NOW);
+        assert!(c.lines.iter().all(|l| l.time == LineTime { stamp: NOW, approx: false }));
+        assert_eq!(c.lines[0].text, "> say 2026-11-13 16:24:05 [INFO] x");
+    }
+
+    #[test]
+    fn the_servers_level_colours_a_line_the_text_does_not() {
+        let mut c = Console::default();
+        c.push_at("2026-11-13 16:24:05 [WARNING] disk is slow", None, NOW);
+        c.push_at("2026-11-13 16:24:05 [SEVERE] disk is gone", None, NOW);
+        c.push_at("2026-11-13 16:24:05 [INFO] all fine", None, NOW);
+        assert_eq!(c.lines.iter().map(|l| l.level).collect::<Vec<_>>(), [Level::Warn, Level::Error, Level::Info]);
+    }
+
+    /// Server and manager together: a stub that prints a stamped line, read through the pipe.
+    #[test]
+    fn a_stamped_stub_line_arrives_with_its_time() {
+        let mut p = ServerProcess::spawn(stub_command(), || {}).unwrap();
+        wait_for(&p, |c| has(c, "stub banner") && c.ready && c.roster.players.contains("Alice"));
+        {
+            let c = p.console.lock().unwrap();
+            let stamped = c.lines.iter().find(|l| l.text.starts_with("Alice")).unwrap();
+            assert_eq!(stamped.time.stamp.full(), "2026-11-13 16:24:05");
+            assert!(!stamped.time.approx);
+            let plain = c.lines.iter().find(|l| l.text.ends_with("stub banner")).unwrap();
+            assert!(plain.time.approx);
+        }
+        assert!(p.stop_blocking(Duration::from_secs(20)));
     }
 }

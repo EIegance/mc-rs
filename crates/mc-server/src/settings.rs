@@ -152,6 +152,9 @@ pub struct DedicatedSettings {
     /// The extension `sort-assist` (not a vanilla property): Rust clients may sort a chest or inventory with one message (`sort_net`; EXT-SORT-8).
     /// Default true; read only when the file has it, never written back.
     pub sort_assist: bool,
+    /// The extension `server-log-times` (not a vanilla property): console lines and `server.log` start with `yyyy-MM-dd HH:mm:ss [LEVEL]` (vanilla's
+    /// log format, `crate::serverlog`). Default true; read only when the file has the key, never written back.
+    pub log_times: bool,
     /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
     /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
     pub chunk_send_rate: i32,
@@ -400,6 +403,7 @@ impl DedicatedSettings {
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
+        let log_times = if p.contains("server-log-times") { p.get_bool("server-log-times", true) } else { true };
         // (0, or any number below it, is Auto; 1 to 4 are raised to vanilla's 5)
         let chunk_send_rate = if p.contains("chunk-send-rate") {
             match p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE) {
@@ -514,6 +518,7 @@ impl DedicatedSettings {
             simulation_distance,
             share_skins,
             sort_assist,
+            log_times,
             chunk_send_rate,
             serve_client_updates,
             voice,
@@ -1083,6 +1088,20 @@ login-timeout=soon
         assert!(read_text(b"max-lod-render-distance=40\n").0.notices().iter().any(|n| n.contains("max-lod-render-distance=40")), "a notice: no effect yet");
         assert!(read_text(b"max-lod-render-distance=0\n").0.notices().is_empty());
         assert_eq!((clamp_lod_render_distance(-1), clamp_lod_render_distance(80), clamp_lod_render_distance(81)), (0, 80, 80));
+    }
+
+    #[test]
+    fn the_log_times_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).log_times);
+        assert!(!p.contains("server-log-times") && !p.store_text(0).contains("server-log-times"));
+        for (text, want) in [(&b"server-log-times=false
+"[..], false), (b"server-log-times=true
+", true)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).log_times, want, "{text:?}");
+        }
     }
 
     #[test]

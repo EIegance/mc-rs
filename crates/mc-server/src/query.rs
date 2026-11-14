@@ -62,30 +62,30 @@ pub fn start(props: &mut ServerProperties, ip: &str, server_port: i32, motd: &st
         ip = "0.0.0.0".to_string();
         match local_host_ip() {
             Some(a) => host_ip = a,
-            None => eprintln!("Unable to determine local host IP, please set server-ip in '{file}' : no address for this host"),
+            None => crate::slog!("Unable to determine local host IP, please set server-ip in '{file}' : no address for this host"),
         }
     }
     if query_port == 0 {
         query_port = server_port;
-        eprintln!("Setting default query port to {query_port}");
+        crate::slog!("Setting default query port to {query_port}");
         props.set("query.port", query_port);
         props.set("debug", false);
         props.save();
     }
     if !(query_port > 0 && query_port <= 65535) {
-        eprintln!("Invalid query port {query_port} found in '{file}' (queries disabled)");
+        crate::slog!("Invalid query port {query_port} found in '{file}' (queries disabled)");
         return None;
     }
     let socket = match UdpSocket::bind((ip.as_str(), query_port as u16)) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Unable to initialise query system on {ip}:{query_port} (Socket): {e}");
+            crate::slog!("Unable to initialise query system on {ip}:{query_port} (Socket): {e}");
             return None;
         }
     };
     let _ = socket.set_nonblocking(true);
     let seed = crate::settings::unseeded_random_long(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1));
-    eprintln!("Query running on {ip}:{query_port}");
+    crate::slog!("Query running on {ip}:{query_port}");
     let now = now_ms();
     Some(QueryServer {
         socket,
