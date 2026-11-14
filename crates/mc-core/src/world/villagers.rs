@@ -96,8 +96,11 @@ impl World {
             }
             // an entity that left the world keeps its last position
             None => {
-                let p = self.removed_positions.get(&id).unwrap_or_else(|| panic!("the position of entity {id}, which is gone, is not known"));
-                sq_dist(e, p.0, p.1, p.2)
+                // (a position that is not known any more: out of reach of everything)
+                match self.removed_positions.get(&id) {
+                    Some(p) => sq_dist(e, p.0, p.1, p.2),
+                    None => f64::INFINITY,
+                }
             }
         }
     }
@@ -538,10 +541,18 @@ impl World {
             Goal::VillagerMating { mate, breed_timer, .. } => {
                 *breed_timer -= 1;
                 let m = mate.expect("active with a mate");
-                let Some((mx, my, mz, eye, min_y, _)) = self.target_body(m) else { panic!("a mate that was never in the world") };
-                look.look_at(mx, my + eye as f64, mz, 10.0, 30.0);
+                // (a mate whose object is no longer kept stands where it left, at the eye height it had; its box is not known: `min_y` is its y)
+                let body = self.target_body(m).or_else(|| {
+                    let &(x, y, z) = self.removed_positions.get(&m)?;
+                    Some((x, y, z, self.removed_eyes.get(&m).copied().unwrap_or(0.0f32), y, 0.0f32))
+                });
+                if let Some((mx, my, mz, eye, _, _)) = body {
+                    look.look_at(mx, my + eye as f64, mz, 10.0, 30.0);
+                }
                 if self.sq_dist_to_id(e, m) > 2.25 {
-                    self.nav_move_to_entity(e, l, nav, (mx, min_y, mz), 0.25, ax.safe_fall);
+                    if let Some((mx, _, mz, _, min_y, _)) = body {
+                        self.nav_move_to_entity(e, l, nav, (mx, min_y, mz), 0.25, ax.safe_fall);
+                    }
                 } else if *breed_timer == 0 && matches!(self.entity_or_ghost(m), Some(Entity::PathMob(o)) if o.vil.mating) {
                     self.villager_breed(e, l, ax, m);
                 }
@@ -578,22 +589,24 @@ impl World {
     }
 
     /// `VillagerMatingGoal.breed`.
-    fn villager_breed(&mut self, e: &mut EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
+    pub(super) fn villager_breed(&mut self, e: &mut EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, mate: u64) {
         // makeChild: a new villager, initialize(null): the follow range bonus from its Random, a profession from
         // World.random
         let mut child = self.new_villager(0, 0.0, 0.0, 0.0);
         Self::mob_initialize(&mut child);
         child.vil.profession = self.random.next_int_bounded(5);
         // (the mate is not the entity ticking: its own state changes in the world)
-        let Some(Entity::PathMob(mut o)) = self.entity_or_ghost(mate).cloned() else { panic!("a mate that was never in the world") };
-        {
-            let PathMob { base, living, age, kind, .. } = &mut o;
-            let k = *kind;
-            self.set_breeding_age(base, living, k, age, 6000);
-        }
-        // (a mate that left the world: the object the goal holds changes, nothing else sees it)
-        if let Some(slot) = self.entity_or_ghost_mut(mate) {
-            *slot = Entity::PathMob(o);
+        // (a mate whose object is no longer kept: nothing else sees the change)
+        if let Some(Entity::PathMob(mut o)) = self.entity_or_ghost(mate).cloned() {
+            {
+                let PathMob { base, living, age, kind, .. } = &mut o;
+                let k = *kind;
+                self.set_breeding_age(base, living, k, age, 6000);
+            }
+            // (a mate that left the world: the object the goal holds changes, nothing else sees it)
+            if let Some(slot) = self.entity_or_ghost_mut(mate) {
+                *slot = Entity::PathMob(o);
+            }
         }
         let mut age = ax.age;
         self.set_breeding_age(e, l, MobKind::Villager, &mut age, 6000);

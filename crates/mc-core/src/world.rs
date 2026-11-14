@@ -1076,6 +1076,9 @@ pub struct World {
     pub(super) removed_names: HashMap<u64, &'static str>,
     /// `getEyeHeight()` of the entities that left the world (0 for what is not a living entity).
     pub(super) removed_eyes: HashMap<u64, f32>,
+    /// The removed mobs that were a `MonsterEntity` (kept as long as `removed_positions` keeps them): what a villager killed by an
+    /// attacker whose ghost is gone still needs to know of it.
+    pub(super) removed_monster: std::collections::HashSet<u64>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -1387,6 +1390,7 @@ impl World {
             ghost_order: std::collections::VecDeque::new(),
             removed_names: HashMap::new(),
             removed_eyes: HashMap::new(),
+            removed_monster: std::collections::HashSet::new(),
             decay_center: 0,
             xp_dropped: 0,
             players: Vec::new(),
