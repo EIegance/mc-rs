@@ -336,6 +336,7 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     assert_eq!((b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z), (12.25, 64.0, 12.25, 12.75, 64.5625, 12.75));
     assert!(w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.6, 12.0, 13.0, 65.0, 13.0)).is_empty(), "above the bell it is open");
     // a right-click rings it, and so does the start of a dig; nothing else is heard
+    w.log_sounds = true;
     w.heard.clear();
     assert_eq!(w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)), BlockUse::Used);
     assert_eq!(sounds(&mut w), [vox::BELL_RING_SOUND]);
