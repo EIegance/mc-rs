@@ -19,6 +19,7 @@ use crate::block_table::Material;
 use crate::bp_ext::blocks::{row, SOUND_STONE};
 use crate::entity::{Entity, HangingKind, MobKind};
 use crate::item_table::ItemProps;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 #[cfg(test)]
@@ -216,17 +217,52 @@ pub fn item_row(id: i32) -> Option<&'static ItemFallback> {
     ITEMS.iter().find(|r| r.id == id)
 }
 
+static WORLD_MAX_SINCE: AtomicU32 = AtomicU32::new(0);
 static WORLD_ROWS: RwLock<Vec<BlockFallback>> = RwLock::new(Vec::new());
 
 /// F5: the stand-ins the world file declares for ids this build lacks (replaces the previous set; an empty list clears it). Rows for ids this build has a row of are ignored
 /// by the lookups.
 pub fn set_world_rows(rows: Vec<BlockFallback>) {
+    WORLD_MAX_SINCE.store(rows.iter().map(|r| r.since).max().unwrap_or(0), Ordering::Relaxed);
     *WORLD_ROWS.write().unwrap_or_else(|e| e.into_inner()) = rows;
 }
 
 /// The world-declared row of an id (only ids without a built-in row and without a registered block ever reach it).
 pub fn world_row(id: i32) -> Option<BlockFallback> {
     WORLD_ROWS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.id == id).copied()
+}
+
+/// The level from which the server substitutes nothing for a client (F3): [`FLOOR_LEVEL`] (placeholders), the highest `since` of the built-in rows and of the world's
+/// rows. A client at or above it is sent every byte as it is: the whole rewrite is skipped with one comparison.
+pub fn sub_ceiling() -> u32 {
+    static BUILTIN: OnceLock<u32> = OnceLock::new();
+    let built = *BUILTIN.get_or_init(|| max_since().max(FLOOR_LEVEL));
+    built.max(WORLD_MAX_SINCE.load(Ordering::Relaxed))
+}
+
+/// One non-vanilla mob type of packet 24 (AddMob) and what a client below `since` is sent (none exists yet: a future mob adds its row here, with its `entity_fallback` /
+/// `mob_fallback` arm).
+#[derive(Clone, Copy, Debug)]
+pub struct MobTypeRow {
+    pub mob_type: i32,
+    pub since: u32,
+    pub to: EntityFallback,
+}
+
+/// Every non-vanilla AddMob type (empty today: every mob kind is a vanilla one).
+pub static MOB_TYPES: [MobTypeRow; 0] = [];
+
+/// What a client of `level` is sent for an AddMob of this type.
+pub fn mob_type_for(mob_type: i32, level: u32) -> EntityFallback {
+    match MOB_TYPES.iter().find(|r| r.mob_type == mob_type) {
+        Some(r) if r.since > level => r.to,
+        _ => EntityFallback::Vanilla,
+    }
+}
+
+/// Whether the block entity with this save id is not sent to a client that lacks its block (`be_fallback` is [`BeFallback::Drop`]; a test ties the two).
+pub fn be_id_dropped(save_id: &str) -> bool {
+    matches!(save_id, "Sonar")
 }
 
 /// The vanilla block a block id stands in for, `None` for a vanilla id (the strip routines of Custom Art and the Sonar).

@@ -876,6 +876,8 @@ impl Remote {
             // (SPAWN-SONAR: this client knows the Sonar block; a server sends a client that does not list the channel a note block in its place, so an older client never meets
             // the unknown id. SN-3, the view of a ping, is not built: the ping messages are ignored)
             channels.push(mc_net::sonar_channel::CHANNEL);
+            // (FALLBACKS F3: the ids this client knows are announced right after the REGISTER; a server sends a client below its level the vanilla stand-ins)
+            channels.push(mc_net::ids_channel::CHANNEL);
             // (the extension channels the server sends only to a client that listed them: the spectator list, the dust crosses, the bobber's hook and bite)
             channels.push(mc_net::spec_channel::CHANNEL);
             channels.push(mc_net::dust_channel::CHANNEL);
@@ -909,6 +911,8 @@ impl Remote {
             }
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
+            let ids = mc_net::ids_channel::encode(mc_update::COMPAT);
+            self.conn.send(&CustomPayload { channel: JString::from(mc_net::ids_channel::CHANNEL), size: ids.len() as i32, data: Some(ids) });
         }
         if let Some(Ok(data)) = skin.map(mc_net::skin_channel::encode_upload) {
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::CHANNEL), size: data.len() as i32, data: Some(data) });

@@ -649,6 +649,8 @@ impl Net {
                     self.sort_register(idx, p.data.as_deref());
                     self.sonar_register(world, idx, p.data.as_deref());
                     self.ext_register(idx, p.data.as_deref());
+                    // (after the registrations that set what the level is made of: a level that rose resends what the client was sent as stand-ins)
+                    self.ids_register(world, idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
                     self.content_register(idx, p.data.as_deref());
@@ -663,6 +665,9 @@ impl Net {
                     self.sugg_register(idx, p.data.as_deref());
                     self.prec_register(idx, p.data.as_deref());
                     return self.skin_register(idx, p.data.as_deref());
+                }
+                if ch == mc_net::ids_channel::CHANNEL {
+                    return self.ids_message(world, idx, p.data.as_deref());
                 }
                 if ch == mc_net::ench_channel::CHANNEL {
                     return self.ench_message(idx, p.data.as_deref());

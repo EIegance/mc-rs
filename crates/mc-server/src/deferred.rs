@@ -117,8 +117,8 @@ impl Net {
     /// the layer is off; the caller sends it inline.
     pub(crate) fn send_chunks_deferred(&mut self, world: &World, idx: usize, tick: i32, list: &[(i32, i32)]) -> bool {
         // (HZ-4: nothing to compress for a memory connection: the caller stores the bytes inline)
-        // (SPAWN-SONAR: a client without the Sonar block is sent a rewritten copy inline, see `sonar_sub`)
-        if !self.may_defer() || self.raw_chunks_for(idx) || self.sonar_sub_for(idx) {
+        // (FALLBACKS F3: a client that lacks ids the chunks hold is sent a rewritten copy inline, see `fallback_sub`; chunks of vanilla ids only are deferred as for anyone)
+        if !self.may_defer() || self.raw_chunks_for(idx) || (self.fallback_sub_for(idx) && list.iter().any(|&(cx, cz)| world.chunk(cx, cz).is_none_or(crate::fallback_sub::chunk_has_foreign))) {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);
@@ -152,8 +152,8 @@ impl Net {
         if receivers.is_empty() {
             return true;
         }
-        // (SPAWN-SONAR: one encoding for every receiver cannot serve a client without the Sonar block: all are sent inline)
-        if receivers.iter().any(|&idx| self.sonar_sub_for(idx)) {
+        // (FALLBACKS F3: one encoding for every receiver cannot serve a client that lacks ids the chunk holds: all are sent inline)
+        if receivers.iter().any(|&idx| self.fallback_sub_for(idx)) && world.chunk(key.0, key.1).is_none_or(crate::fallback_sub::chunk_has_foreign) {
             return false;
         }
         let id = packet.id();

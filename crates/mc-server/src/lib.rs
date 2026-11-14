@@ -70,7 +70,8 @@ pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
 pub mod sonar;
-pub mod sonar_sub;
+pub mod fallback_sub;
+pub mod ids_net;
 pub mod easel_net;
 pub mod far_ring;
 pub mod lod_service;
@@ -255,9 +256,15 @@ pub struct ServerPlayer {
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
-    /// `MCRS|Sonar` (SPAWN-SONAR): the client listed the channel in its `REGISTER`, so it knows the Sonar block. Any other client is sent a note block instead
-    /// (`sonar_sub`) and no ping data.
+    /// `MCRS|Sonar` (SPAWN-SONAR): the client listed the channel in its `REGISTER`, so it knows the Sonar block (level 31, `ids_net`) and gets the ping data.
     pub sonar_registered: bool,
+    /// FALLBACKS (`ids_net`): what the client announced on `MCRS|Ids` (its `COMPAT`), whether it listed `MCRS|Ext`, and the level they make (0 before any `REGISTER`: a vanilla
+    /// client). Below `mc_core::fallback::sub_ceiling()` everything sent is rewritten to what the client knows (`fallback_sub`).
+    pub fb_announced: Option<u32>,
+    pub fb_ext: bool,
+    pub fb_level: u32,
+    /// The entities (ids) that are not sent to this client (`EntityFallback::Marker`): none of their later packets is sent either.
+    pub fb_hidden: std::collections::HashSet<i32>,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -350,6 +357,10 @@ impl ServerPlayer {
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,
             sonar_registered: false,
+            fb_announced: None,
+            fb_ext: false,
+            fb_level: mc_core::fallback::VANILLA_LEVEL,
+            fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
             skin: None,
@@ -918,19 +929,39 @@ impl Net {
     /// [`Net::send`] of a packet that is already encoded: `bytes` is its body (after the id byte), `hash` is `fnv(bytes)` (read in log
     /// mode only). The tracker encodes a packet once for all its viewers.
     pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
-        // (SPAWN-SONAR: a client that does not know the Sonar block is sent a note block in its place; the switch off: the bytes are untouched)
-        if self.sonar_sub_for(player) && sonar_sub::may_carry(id) {
-            if let Some(patched) = sonar_sub::substitute(id, bytes) {
-                let hash = if self.net_mode { 0 } else { fnv(&patched) };
-                return self.push_encoded(player, tick, id, &patched, hash);
+        // (FALLBACKS F3: a client that does not know some of the ids is sent their stand-ins; a client at or above the ceiling is sent the bytes as they are, one comparison)
+        if self.fallback_sub_for(player) {
+            let level = self.players[player].fb_level;
+            let hidden = &mut self.players[player].fb_hidden;
+            if !hidden.is_empty() {
+                if id == 29 {
+                    fallback_sub::forget(hidden, bytes);
+                } else if fallback_sub::leading_eid(id, bytes).is_some_and(|e| hidden.contains(&e)) {
+                    return;
+                }
+            }
+            if fallback_sub::may_carry(id) {
+                match fallback_sub::substitute(level, id, bytes) {
+                    fallback_sub::Sub::Same => {}
+                    fallback_sub::Sub::New(patched) => {
+                        let hash = if self.net_mode { 0 } else { fnv(&patched) };
+                        return self.push_encoded(player, tick, id, &patched, hash);
+                    }
+                    fallback_sub::Sub::Drop => return,
+                    fallback_sub::Sub::Hide(eid) => {
+                        self.players[player].fb_hidden.insert(eid);
+                        return;
+                    }
+                }
             }
         }
         self.push_encoded(player, tick, id, bytes, hash);
     }
 
-    /// Whether what is sent to player `idx` is rewritten for a client without the Sonar block.
-    pub(crate) fn sonar_sub_for(&self, idx: usize) -> bool {
-        !self.players[idx].sonar_registered && mc_core::sonar::active()
+    /// Whether what is sent to player `idx` is rewritten (its level is below what the table substitutes: a vanilla or an older client).
+    #[inline]
+    pub(crate) fn fallback_sub_for(&self, idx: usize) -> bool {
+        self.players[idx].fb_level < mc_core::fallback::sub_ceiling()
     }
 
     fn push_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {

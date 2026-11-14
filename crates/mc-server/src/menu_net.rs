@@ -1248,6 +1248,10 @@ impl Net {
     /// `bp_stonecutter` (`ServerPlayer.openMenu(StonecutterMenu)`): `OpenInventoryMenu` (type 12, "Stonecutter", 2 slots, a custom name), the menu (the
     /// input and the result live in the menu itself), `addListener`.
     pub fn open_stonecutter(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (FALLBACKS F3: a client that lacks the window is not sent it: the use does nothing for it)
+        if !mc_core::fallback::window_allowed(mc_backports::ids::WINDOW_STONECUTTER as u8, self.players[idx].fb_level) {
+            return;
+        }
         self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];
