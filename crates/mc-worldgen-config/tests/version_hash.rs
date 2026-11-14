@@ -1,0 +1,148 @@
+//! A stored version is identified by the hash in its NAME (the chunk stamps carry the same one): a key a newer build adds to the config never makes
+//! an older world refuse to open (user report 2026-11-13, build 0.7.11: "the file's content hashes to 272c1bcb39b0a419, not the 206971192855eddd
+//! in its name"; the cause was `deep.ruins`, added to the hash input of every config with a non-default `deep` section).
+//! `tests/data/old_world_nov5/` is the `worldgen/` folder of such a world (versions 0-5, written by builds of Oct 29 - Nov 5).
+
+use mc_worldgen_config::*;
+use std::path::Path;
+
+fn fixture_world() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old_world_nov5"), &dir.path().join("worldgen"));
+    dir
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+/// A config whose `deep` section is not the default (the case that failed).
+fn deep_changed() -> WorldgenConfig {
+    let mut c = WorldgenConfig::vanilla();
+    c.name = "deep changed".into();
+    c.gen.deep.ceiling_depth += 1;
+    c
+}
+
+#[test]
+fn the_users_old_world_opens_and_every_version_loads() {
+    let dir = fixture_world();
+    let store = WorldGenStore::open(dir.path()).expect("opens").expect("has a worldgen folder");
+    assert_eq!(store.active_number(), 5);
+    assert_eq!(store.active_stamp().config, "206971192855eddd", "chunks stay stamped with the name's hash");
+    store.active_config().expect("the active version (0005) loads");
+    let loader = store.config_loader();
+    for v in store.versions() {
+        let cfg = store.config_for_hash(&v.hash).expect("listed").unwrap_or_else(|e| panic!("version {}: {e}", v.number));
+        assert!(cfg.matches_stored_hash(&v.hash), "version {} hashes to its name", v.number);
+        assert!(loader.config_for_hash(&v.hash).is_some(), "the detached reader (chunk blending) loads version {} too", v.number);
+    }
+}
+
+#[test]
+fn the_non_default_deep_versions_hash_to_their_names_again() {
+    let dir = fixture_world();
+    let store = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    for v in store.versions().iter().filter(|v| v.number >= 3) {
+        let cfg = store.config_for_hash(&v.hash).unwrap().unwrap();
+        assert_eq!(cfg.content_hash(), v.hash, "version {}", v.number);
+    }
+}
+
+#[test]
+fn a_version_written_by_this_build_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = WorldGenStore::create(dir.path(), &WorldgenConfig::vanilla()).unwrap();
+    let mut ruins = deep_changed();
+    ruins.gen.deep.ruins = true;
+    for cfg in [deep_changed(), ruins] {
+        let n = store.publish(&cfg).unwrap();
+        let name = store.versions().iter().find(|v| v.number == n).unwrap().hash.clone();
+        assert_eq!(name, cfg.content_hash());
+    }
+    let hash = store.active_version().hash.clone();
+    drop(store);
+    let again = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    assert_eq!(again.active_config().unwrap().content_hash(), hash);
+    assert!(again.active_config().unwrap().gen.deep.ruins);
+}
+
+/// A config with ruins off hashes as it did before the key existed: the file written before it, and the one written now, are the same version.
+#[test]
+fn a_version_written_before_the_ruins_key_is_the_same_version() {
+    let cfg = deep_changed();
+    let mut old: serde_json::Value = serde_json::from_str(&cfg.pretty_json()).unwrap();
+    old["deep"].as_object_mut().unwrap().remove("ruins").expect("the current file has the key");
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = WorldGenStore::create(dir.path(), &WorldgenConfig::vanilla()).unwrap();
+    let n = store.add_version(&cfg).unwrap();
+    let file = dir.path().join("worldgen/versions").join(format!("{n:04}-{}.json", cfg.content_hash()));
+    std::fs::write(&file, serde_json::to_string_pretty(&old).unwrap()).unwrap();
+    assert_eq!(store.add_version(&cfg).unwrap(), n, "no duplicate version for the same config");
+    drop(store);
+    let again = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    assert!(again.config_for_hash(&cfg.content_hash()).unwrap().unwrap().matches_stored_hash(&cfg.content_hash()));
+}
+
+/// Builds Nov 12-13 named such configs by the hash that still held `deep.ruins: false`; worlds made with them keep opening, silently.
+#[test]
+fn a_version_named_by_the_short_lived_ruins_form_still_matches() {
+    let cfg = deep_changed();
+    let Ok(mut input) = serde_json::from_str::<serde_json::Value>(&cfg.hash_input()) else { panic!("hash input is JSON") };
+    input["deep"].as_object_mut().unwrap().insert("ruins".into(), false.into());
+    let legacy = canonical::sha256_hex(canonical::canonical(&input).as_bytes())[..16].to_string();
+    assert_ne!(legacy, cfg.content_hash());
+    assert!(cfg.matches_stored_hash(&legacy));
+    assert!(cfg.matches_stored_hash(&cfg.content_hash()));
+    assert!(!cfg.matches_stored_hash("0123456789abcdef"));
+}
+
+/// A file that hashes to neither form (a hand edit) is used as it is with a note in the log; the server does not stop. It is never "repaired"
+/// away by reading it: only adding the identical config again rewrites it.
+#[test]
+fn a_hand_edited_version_opens_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = deep_changed();
+    let mut store = WorldGenStore::create(dir.path(), &cfg).unwrap();
+    let name = store.active_version().hash.clone();
+    let file = dir.path().join("worldgen/versions").join(format!("0000-{name}.json"));
+    let mut edited = cfg.clone();
+    edited.gen.carvers.caves.rarity += 1.0;
+    std::fs::write(&file, edited.pretty_json()).unwrap();
+    let again = WorldGenStore::open(dir.path()).unwrap().expect("opens");
+    assert_eq!(again.active_stamp().config, name);
+    let loaded = again.active_config().unwrap();
+    assert_eq!(loaded.gen.carvers.caves.rarity, edited.gen.carvers.caves.rarity, "the file is used as it is");
+    assert!(!loaded.matches_stored_hash(&name));
+    // publishing the config the name stands for writes the file again (the version is immutable: the config in hand is what the file should hold)
+    store.add_version(&cfg).unwrap();
+    assert!(WorldGenStore::open(dir.path()).unwrap().unwrap().active_config().unwrap().matches_stored_hash(&name));
+}
+
+/// What a content pack's world gen part does to an old world: its config becomes a new active version next to the old ones.
+#[test]
+fn a_content_pack_config_published_onto_the_old_world_loads_after_a_restart() {
+    let dir = fixture_world();
+    let mut store = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    let mut pack = WorldgenConfig::vanilla();
+    pack.name = "gib".into();
+    pack.gen.layers.zoom_count += 1;
+    let n = store.publish(&pack).unwrap();
+    assert_eq!(n, 6);
+    drop(store);
+    let again = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    assert_eq!(again.active_number(), 6);
+    assert_eq!(again.active_config().unwrap().content_hash(), pack.content_hash());
+    for v in again.versions() {
+        again.config_for_hash(&v.hash).unwrap().unwrap();
+    }
+}

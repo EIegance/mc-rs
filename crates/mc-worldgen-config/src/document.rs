@@ -104,14 +104,30 @@ impl WorldgenConfig {
     /// What the content hash covers: the format and the generation keys. The `name` and the `base` do not change a
     /// single generated block (the document is fully expanded), so renaming a config keeps its hash.
     pub fn hash_input(&self) -> String {
+        self.hash_input_with(true)
+    }
+
+    /// [`hash_input`](Self::hash_input); `strip_ruins` = false is the form builds wrote between the `deep.ruins` key's arrival and its strip
+    /// (`deep.ruins: false` inside a non-default `deep` section was part of the hash then).
+    fn hash_input_with(&self, strip_ruins: bool) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
+        if strip_ruins {
+            strip_default_ruins(&mut map);
+        }
         strip_default_additions(&mut map);
         strip_default_cave_builder(&mut map);
-        strip_default_deep(&mut map);
+        strip_default_deep(&mut map, strip_ruins);
         strip_empty_bands(&mut map);
         strip_graph_ui(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
+    }
+
+    /// Does `name_hash` (16 hex digits, the one in a version file's name) identify this config: today's content hash, or the one of the
+    /// short-lived form that kept `deep.ruins: false` in the hash input?
+    pub fn matches_stored_hash(&self, name_hash: &str) -> bool {
+        let sha = |strip| canonical::sha256_hex(self.hash_input_with(strip).as_bytes());
+        sha(true)[..16] == *name_hash || sha(false)[..16] == *name_hash
     }
 
     /// SHA-256 of [`hash_input`](Self::hash_input), 64 hex digits.
@@ -222,12 +238,26 @@ fn strip_default_additions(map: &mut Map<String, Value>) {
     }
 }
 
+/// `deep.ruins` (STRUCTURES-1) is left out of the hash while it is false (what every older file implies): a config written before the key existed
+/// keeps its hash, so its version file and its chunk stamps keep their names. (Builds that forgot this strip made every world with a changed `deep`
+/// section refuse to open: "the file's content hashes to ... not the ... in its name".)
+fn strip_default_ruins(map: &mut Map<String, Value>) {
+    if let Some(Value::Object(d)) = map.get_mut("deep") {
+        if d.get("ruins") == Some(&Value::Bool(false)) {
+            d.remove("ruins");
+        }
+    }
+}
+
 /// The deep section (WG-D8) is left out of the hash while it is the default one: the version files and chunk stamps of configs made before it
 /// existed keep their names. A config that changes any deep number hashes apart.
-fn strip_default_deep(map: &mut Map<String, Value>) {
+fn strip_default_deep(map: &mut Map<String, Value>, strip_ruins: bool) {
     // (the default, seen through the same strips as the document)
     let mut default = Map::new();
     default.insert("deep".into(), serde_json::to_value(crate::types::DeepConfig::default()).expect("DeepConfig serialises"));
+    if strip_ruins {
+        strip_default_ruins(&mut default);
+    }
     strip_default_cave_builder(&mut default);
     if map.get("deep") == default.get("deep") {
         map.remove("deep");

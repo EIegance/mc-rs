@@ -1,0 +1,1998 @@
+{
+  "band_biomes": [
+    {
+      "colors": {
+        "fog": 1184285,
+        "foliage": 5923396,
+        "grass": 11048542,
+        "sky": 1118495,
+        "water": 1848656
+      },
+      "decorator": {
+        "biome": 51,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "extreme_hills",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 1,
+      "id": 51,
+      "kind": "extreme_hills",
+      "mobs": {
+        "damage": 1.3,
+        "elite": {
+          "damage": 1.8,
+          "follow_range": 1.5,
+          "health": 2.5,
+          "knockback_resistance": 0.2,
+          "speed": 0.8
+        },
+        "elite_chance": 0.05,
+        "follow_range": 1.5,
+        "health": 1.3,
+        "knockback_resistance": 0,
+        "spawn_weight": 1,
+        "speed": 1.1
+      },
+      "name": "sheol",
+      "rainfall": 0.0,
+      "rainy": false,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 14
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 14
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "CaveSpider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 1,
+            "name": "Enderman",
+            "weight": 4
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Silverfish",
+            "weight": 2
+          }
+        ],
+        "water": []
+      },
+      "temperature": 0.8,
+      "title": "Sheol",
+      "top_block": 1
+    },
+    {
+      "colors": {
+        "foliage": 4018736,
+        "grass": 4873530,
+        "sky": 657940,
+        "water": 2771562
+      },
+      "decorator": {
+        "biome": 41,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "extreme_hills",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 1,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 1,
+      "id": 41,
+      "kind": "extreme_hills",
+      "name": "deep_caverns",
+      "rainfall": 0.0,
+      "rainy": false,
+      "snowy": false,
+      "spawns": {
+        "ambient": [
+          {
+            "max": 8,
+            "min": 8,
+            "name": "Bat",
+            "weight": 10
+          }
+        ],
+        "creatures": [],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 8
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 8
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "CaveSpider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 1,
+            "name": "Enderman",
+            "weight": 1
+          }
+        ],
+        "water": []
+      },
+      "temperature": 0.8,
+      "title": "Deep Caverns",
+      "top_block": 1
+    },
+    {
+      "colors": {
+        "foliage": 4502558,
+        "grass": 6931787,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 42,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "forest",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 42,
+      "kind": "forest",
+      "name": "beta_seasonal_forest",
+      "rainfall": 0.7,
+      "rainy": true,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.85,
+      "title": "Seasonal Forest",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 5877296,
+        "grass": 7979098,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 43,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "forest",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 43,
+      "kind": "forest",
+      "name": "beta_forest",
+      "rainfall": 0.8,
+      "rainy": true,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.7,
+      "title": "Forest",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 9676332,
+        "grass": 11123543,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 44,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "stone_beach",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 44,
+      "kind": "stone_beach",
+      "name": "beta_savanna",
+      "rainfall": 0.15,
+      "rainy": true,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.8,
+      "title": "Savanna",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 7842607,
+        "grass": 8961625,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 45,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "stone_beach",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 45,
+      "kind": "stone_beach",
+      "name": "beta_shrubland",
+      "rainfall": 0.3,
+      "rainy": true,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.7,
+      "title": "Shrubland",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 6857828,
+        "grass": 8828803,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 46,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "taiga",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 46,
+      "kind": "taiga",
+      "name": "beta_taiga",
+      "rainfall": 0.8,
+      "rainy": true,
+      "snowy": true,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.05,
+      "title": "Taiga",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 11445290,
+        "grass": 12564309,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 47,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "desert",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 12,
+      "id": 47,
+      "kind": "desert",
+      "name": "beta_desert",
+      "rainfall": 0.0,
+      "rainy": false,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 2.0,
+      "title": "Desert",
+      "top_block": 12
+    },
+    {
+      "colors": {
+        "foliage": 7842607,
+        "grass": 9551193,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 48,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "stone_beach",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 48,
+      "kind": "stone_beach",
+      "name": "beta_plains",
+      "rainfall": 0.4,
+      "rainy": true,
+      "snowy": false,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.9,
+      "title": "Plains",
+      "top_block": 2
+    },
+    {
+      "colors": {
+        "foliage": 6332795,
+        "grass": 8434839,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 49,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "desert",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 12,
+      "id": 49,
+      "kind": "desert",
+      "name": "beta_ice_desert",
+      "rainfall": 0.0,
+      "rainy": false,
+      "snowy": true,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.0,
+      "title": "Ice Desert",
+      "top_block": 12
+    },
+    {
+      "colors": {
+        "foliage": 6332795,
+        "grass": 8434839,
+        "sky": 8103167,
+        "water": 16777215
+      },
+      "decorator": {
+        "biome": 50,
+        "cactus_attempts": 0,
+        "clay_patch_attempts": 0,
+        "dead_bush_attempts": 0,
+        "flower_attempts": 0,
+        "grass_attempts": 0,
+        "gravel_patch_attempts": 0,
+        "huge_mushroom_attempts": 0,
+        "kind": "ice",
+        "lily_pad_attempts": 0,
+        "mushroom_attempts": 0,
+        "place_lakes": false,
+        "sand_patch_attempts": 0,
+        "sugarcane_attempts": 0,
+        "tree_attempts": 0
+      },
+      "filler_block": 3,
+      "id": 50,
+      "kind": "ice",
+      "name": "beta_tundra",
+      "rainfall": 0.3,
+      "rainy": true,
+      "snowy": true,
+      "spawns": {
+        "ambient": [],
+        "creatures": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Sheep",
+            "weight": 12
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Pig",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Chicken",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Cow",
+            "weight": 8
+          }
+        ],
+        "monsters": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Spider",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Zombie",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Skeleton",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Creeper",
+            "weight": 10
+          },
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Slime",
+            "weight": 10
+          }
+        ],
+        "water": [
+          {
+            "max": 4,
+            "min": 4,
+            "name": "Squid",
+            "weight": 10
+          }
+        ]
+      },
+      "temperature": 0.0,
+      "title": "Tundra",
+      "top_block": 2
+    }
+  ],
+  "bands": [
+    {
+      "below": -1,
+      "biome": "sheol"
+    }
+  ],
+  "base": "vanilla-default",
+  "biome_extras": {
+    "desert_well_chance": 1000,
+    "emerald_base": 3,
+    "emerald_extra": 6,
+    "emerald_y_min": 4,
+    "emerald_y_span": 28,
+    "jungle_vines": 50,
+    "silverfish_count": 7,
+    "silverfish_max_y": 64,
+    "silverfish_size": 8
+  },
+  "carvers": {
+    "caves": {
+      "count_max": 40,
+      "enabled": true,
+      "extra_tunnels": 4,
+      "rarity": 15,
+      "room_chance": 4,
+      "size": 1.0,
+      "y_off": 8,
+      "y_span": 120
+    },
+    "extra": [],
+    "lava_level": 10,
+    "liquid": "lava",
+    "max_y": 120,
+    "range": 8,
+    "ravines": {
+      "enabled": true,
+      "height_ratio": 3.0,
+      "rarity": 50,
+      "size": 1.0,
+      "y_min": 20,
+      "y_off": 8,
+      "y_span": 40
+    }
+  },
+  "decoration": {
+    "brown_mushroom_chance": 4,
+    "cactus_y": {
+      "max": 128,
+      "min": 0
+    },
+    "clay_size": 4,
+    "dead_bush_y": {
+      "max": 128,
+      "min": 0
+    },
+    "extra_sugarcane_attempts": 10,
+    "extra_tree_chance": 10,
+    "flower_y": {
+      "max": 128,
+      "min": 0
+    },
+    "grass_y": {
+      "max": 128,
+      "min": 0
+    },
+    "gravel_block": 12,
+    "gravel_size": 7,
+    "lily_pad_y": {
+      "max": 128,
+      "min": 0
+    },
+    "mushroom_y": {
+      "max": 128,
+      "min": 0
+    },
+    "pumpkin_chance": 32,
+    "pumpkin_y": {
+      "max": 128,
+      "min": 0
+    },
+    "red_mushroom_chance": 8,
+    "sand_size": 7,
+    "second_flower_chance": 4,
+    "sugarcane_y": {
+      "max": 128,
+      "min": 0
+    }
+  },
+  "decorators": [
+    {
+      "biome": 0,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "ocean",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 1,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 4,
+      "grass_attempts": 10,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "stone_beach",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": -999
+    },
+    {
+      "biome": 2,
+      "cactus_attempts": 10,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 2,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "desert",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 50,
+      "tree_attempts": -999
+    },
+    {
+      "biome": 3,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "extreme_hills",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 4,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 2,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "forest",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 10
+    },
+    {
+      "biome": 5,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "taiga",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 10
+    },
+    {
+      "biome": 6,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 1,
+      "flower_attempts": -999,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "swamp",
+      "lily_pad_attempts": 4,
+      "mushroom_attempts": 8,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 10,
+      "tree_attempts": 2
+    },
+    {
+      "biome": 7,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "river",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 8,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "hell",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 9,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "the_end",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 10,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "ocean",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 11,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "river",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 12,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "ice",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 13,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "ice",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 14,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": -100,
+      "grass_attempts": -100,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 1,
+      "kind": "mushroom",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 1,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": -100
+    },
+    {
+      "biome": 15,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": -100,
+      "grass_attempts": -100,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 1,
+      "kind": "mushroom",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 1,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": -100
+    },
+    {
+      "biome": 16,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "beach",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": -999
+    },
+    {
+      "biome": 17,
+      "cactus_attempts": 10,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 2,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "desert",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 50,
+      "tree_attempts": -999
+    },
+    {
+      "biome": 18,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 2,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "forest",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 10
+    },
+    {
+      "biome": 19,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "taiga",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 10
+    },
+    {
+      "biome": 20,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 2,
+      "grass_attempts": 1,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "extreme_hills",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 0
+    },
+    {
+      "biome": 21,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 4,
+      "grass_attempts": 25,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "jungle",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 50
+    },
+    {
+      "biome": 22,
+      "cactus_attempts": 0,
+      "clay_patch_attempts": 1,
+      "dead_bush_attempts": 0,
+      "flower_attempts": 4,
+      "grass_attempts": 25,
+      "gravel_patch_attempts": 1,
+      "huge_mushroom_attempts": 0,
+      "kind": "jungle",
+      "lily_pad_attempts": 0,
+      "mushroom_attempts": 0,
+      "place_lakes": true,
+      "sand_patch_attempts": 3,
+      "sugarcane_attempts": 0,
+      "tree_attempts": 50
+    }
+  ],
+  "deep": {
+    "carvers": {
+      "caves": {
+        "count_max": 40,
+        "enabled": false,
+        "extra_tunnels": 4,
+        "rarity": 6,
+        "room_chance": 4,
+        "size": 1.0,
+        "y_off": 8,
+        "y_span": 110
+      },
+      "extra": [
+        {
+          "band_biome": null,
+          "biomes": [],
+          "crystal_block": 0,
+          "crystal_chance": 0.0,
+          "enabled": true,
+          "fill": "lava",
+          "fill_level": 15,
+          "frequency": 0.285,
+          "kind": "cheese",
+          "max_y": 101,
+          "min_y": 4,
+          "pillars": 0.19,
+          "recipe": [],
+          "rules": [
+            {
+              "block": 1,
+              "chance": 0.55,
+              "inside": true,
+              "max_y": 95,
+              "min_y": 0,
+              "scale": 14.7,
+              "surface": "floor",
+              "threshold": 0.74
+            },
+            {
+              "block": 1,
+              "chance": 0.67,
+              "inside": true,
+              "max_y": 95,
+              "min_y": 20,
+              "scale": 11.2,
+              "surface": "ceiling",
+              "threshold": 0.75
+            },
+            {
+              "block": 1,
+              "chance": 0.675,
+              "inside": true,
+              "max_y": 95,
+              "min_y": 20,
+              "scale": 2.0,
+              "surface": "ceiling",
+              "threshold": 0.85
+            }
+          ],
+          "scale": 0.0,
+          "shell_block": 0,
+          "shell_thickness": 0.0,
+          "size": 14.5,
+          "spacing": 0.0,
+          "variant": "narrow"
+        },
+        {
+          "band_biome": null,
+          "biomes": [],
+          "crystal_block": 0,
+          "crystal_chance": 0.0,
+          "enabled": false,
+          "fill": "lava",
+          "fill_level": 18,
+          "frequency": 1.3,
+          "kind": "noodles",
+          "max_y": 110,
+          "min_y": 3,
+          "pillars": 0.0,
+          "placement": {
+            "edge": 32.0,
+            "one_in": 2.0,
+            "region_size": 80.0,
+            "weight": 1.0
+          },
+          "recipe": [],
+          "rules": [],
+          "scale": 0.0,
+          "shell_block": 0,
+          "shell_thickness": 0.0,
+          "size": 1.51,
+          "spacing": 0.0,
+          "variant": "narrow"
+        },
+        {
+          "band_biome": null,
+          "biomes": [],
+          "crystal_block": 0,
+          "crystal_chance": 0.0,
+          "enabled": true,
+          "fill": "lava",
+          "fill_level": 24,
+          "frequency": 0.4,
+          "kind": "tubes",
+          "max_y": 126,
+          "min_y": 43,
+          "pillars": 0.0,
+          "recipe": [],
+          "rules": [],
+          "scale": 0.0,
+          "shell_block": 0,
+          "shell_thickness": 0.0,
+          "size": 3.0,
+          "spacing": 0.0,
+          "variant": "narrow"
+        }
+      ],
+      "lava_level": 14,
+      "liquid": "lava",
+      "max_y": 125,
+      "range": 6,
+      "ravines": {
+        "enabled": true,
+        "height_ratio": 10.0,
+        "rarity": 66.2,
+        "size": 1.65,
+        "y_min": 12,
+        "y_off": 8,
+        "y_span": 40
+      }
+    },
+    "ceiling_depth": 3,
+    "ceiling_scale": 8.5,
+    "enabled": true,
+    "floor_thickness": 5,
+    "lava_lake_chance": 0,
+    "lava_lake_max_y": -104,
+    "lava_lake_radius": 4,
+    "ores": [
+      {
+        "block": 13,
+        "count": 0,
+        "dist": "linear",
+        "max_y": -5,
+        "min_y": -17,
+        "size": 7
+      },
+      {
+        "block": 16,
+        "count": 5,
+        "dist": "linear",
+        "max_y": -5,
+        "min_y": -128,
+        "size": 13
+      },
+      {
+        "block": 15,
+        "count": 9,
+        "dist": "linear",
+        "exposure": {
+          "exposed": 1.3,
+          "hidden": 0.5
+        },
+        "max_y": -35,
+        "min_y": -128,
+        "size": 9
+      },
+      {
+        "block": 14,
+        "count": 1.2,
+        "dist": "linear",
+        "max_y": -32,
+        "min_y": -128,
+        "size": 9
+      },
+      {
+        "block": 73,
+        "count": 5,
+        "dist": "linear",
+        "max_y": -40,
+        "min_y": -120,
+        "size": 8
+      },
+      {
+        "block": 56,
+        "count": 3,
+        "curve": [
+          {
+            "weight": 1,
+            "y": -112
+          },
+          {
+            "weight": 0.05,
+            "y": 1
+          }
+        ],
+        "dist": "linear",
+        "exposure": {
+          "exposed": 0.6,
+          "hidden": 0.1
+        },
+        "max_y": -60,
+        "min_y": -124,
+        "size": 8
+      },
+      {
+        "block": 21,
+        "count": 1,
+        "dist": "triangular",
+        "max_y": 30,
+        "min_y": -90,
+        "size": 4
+      }
+    ],
+    "stone_mix": [
+      {
+        "block": 82,
+        "fraction": 0.008,
+        "max_y": -50,
+        "min_y": -100,
+        "scale": 8.0
+      }
+    ]
+  },
+  "features": {
+    "dungeon_attempts": 8,
+    "dungeon_y": 128,
+    "lava_lake_chance": 8,
+    "lava_lake_off": 8,
+    "lava_lake_span": 120,
+    "lava_lake_surface": 63,
+    "lava_lake_surface_chance": 10,
+    "lava_spring": {
+      "count": 20,
+      "off": 8,
+      "off2": 8,
+      "span": 112
+    },
+    "water_lake_chance": 4,
+    "water_lake_y": 128,
+    "water_spring": {
+      "count": 50,
+      "off": 8,
+      "span": 120
+    }
+  },
+  "format": 1,
+  "layers": {
+    "biome_sizes": [],
+    "biome_table": [
+      [2, 0.5],
+      [4, 1],
+      [3, 0.9],
+      [6, 0.7],
+      [1, 1],
+      [5, 1],
+      [21, 0.09]
+    ],
+    "biome_zooms": 2,
+    "cold_fallback": 12,
+    "cold_keep": 5,
+    "hills_chance": 3,
+    "island_chance": 10,
+    "mushroom_chance": 100,
+    "placements": [],
+    "rare_variants": [],
+    "river_zoom_extra": 2,
+    "snowy_chance": 5,
+    "sub_biomes": [],
+    "zoom_count": 5
+  },
+  "name": "vanilla",
+  "ores": [
+    {
+      "block": 3,
+      "count": 20,
+      "dist": "linear",
+      "max_y": 128,
+      "min_y": 0,
+      "size": 32
+    },
+    {
+      "block": 13,
+      "count": 10,
+      "dist": "linear",
+      "max_y": 128,
+      "min_y": 20,
+      "size": 32
+    },
+    {
+      "block": 16,
+      "count": 20,
+      "dist": "linear",
+      "max_y": 128,
+      "min_y": 0,
+      "size": 16
+    },
+    {
+      "block": 15,
+      "count": 20,
+      "dist": "linear",
+      "max_y": 64,
+      "min_y": 0,
+      "size": 8
+    },
+    {
+      "block": 14,
+      "count": 2,
+      "dist": "linear",
+      "max_y": 32,
+      "min_y": 0,
+      "size": 8
+    },
+    {
+      "block": 73,
+      "count": 8,
+      "dist": "linear",
+      "max_y": 16,
+      "min_y": 0,
+      "size": 7
+    },
+    {
+      "block": 56,
+      "count": 1,
+      "dist": "linear",
+      "max_y": 16,
+      "min_y": 0,
+      "size": 7
+    },
+    {
+      "block": 21,
+      "count": 1,
+      "dist": "triangular",
+      "max_y": 16,
+      "min_y": 16,
+      "size": 6
+    }
+  ],
+  "structures": {
+    "mineshaft": true,
+    "mineshaft_chance": 0.007,
+    "stronghold": true,
+    "stronghold_count": 3,
+    "stronghold_distance": 32.0,
+    "stronghold_spread": 3,
+    "temple": true,
+    "temple_distance": 32,
+    "temple_gap": 8,
+    "village": true,
+    "village_distance": 32,
+    "village_gap": 8,
+    "village_size": 0
+  },
+  "surface": {
+    "bedrock_thickness": 5,
+    "depth_base": 3.0,
+    "depth_div": 3.0,
+    "depth_rand": 0.25,
+    "ice_temperature": 0.15,
+    "noise_scale": 0.03125,
+    "shore_above": 1,
+    "shore_below": 4,
+    "snow_line": 192
+  },
+  "terrain": {
+    "depth_div": 8000.0,
+    "depth_influence": 0.2,
+    "depth_scale": 200.0,
+    "falloff": 12.0,
+    "falloff_below_mult": 4.0,
+    "height_div": 8.0,
+    "height_mul": 4.0,
+    "height_scale": 1.0,
+    "height_sub": 1.0,
+    "height_weight_offset": 2.0,
+    "horizontal_scale": 684.412,
+    "kernel_base": 10.0,
+    "kernel_eps": 0.2,
+    "limit_div": 512.0,
+    "main_div": 10.0,
+    "main_xz_div": 80.0,
+    "main_y_div": 160.0,
+    "max_height": 512,
+    "octaves": [16, 16, 8, 4, 10, 16, 8],
+    "sea_level": 63,
+    "top_blend": 4,
+    "top_value": -10.0,
+    "variation_add": 0.1,
+    "variation_mul": 0.9,
+    "vertical_scale": 684.412
+  }
+}
