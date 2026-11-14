@@ -65,7 +65,7 @@ fn meta_from(v: Option<&Value>) -> Option<Meta> {
             } else {
                 static TABLES: OnceLock<Mutex<BTreeMap<[i32; 16], &'static [i32; 16]>>> = OnceLock::new();
                 let mut pool = TABLES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-                Meta::Table(*pool.entry(t).or_insert_with(|| Box::leak(Box::new(t))))
+                Meta::Table(pool.entry(t).or_insert_with(|| Box::leak(Box::new(t))))
             })
         }
         _ => None,
