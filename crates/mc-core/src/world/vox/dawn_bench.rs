@@ -12,7 +12,6 @@ mod hw {
     use std::cell::Cell;
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
-        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
     }
     thread_local!(static FD: Cell<Option<i32>> = const { Cell::new(None) });
     thread_local!(static TRIED: Cell<u8> = const { Cell::new(0) });
@@ -36,9 +35,12 @@ mod hw {
             }
         }
         let fd = FD.with(|f| f.get())?;
-        let mut v = 0u64;
-        let n = unsafe { read(fd, &mut v as *mut u64 as *mut u8, 8) };
-        (n == 8).then_some(v)
+        // (a perf event fd reads as one u64; the File must not close it)
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+        let mut buf = [0u8; 8];
+        f.read_exact(&mut buf).ok().map(|()| u64::from_le_bytes(buf))
     }
 }
 
