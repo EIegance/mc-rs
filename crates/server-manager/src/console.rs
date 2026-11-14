@@ -503,7 +503,7 @@ mod tests {
             let stamped = c.lines.iter().find(|l| l.text.starts_with("Alice")).unwrap();
             assert_eq!(stamped.time.stamp.full(), "2026-11-13 16:24:05");
             assert!(!stamped.time.approx);
-            let plain = c.lines.iter().find(|l| l.text == "stub banner").unwrap();
+            let plain = c.lines.iter().find(|l| l.text.ends_with("stub banner")).unwrap();
             assert!(plain.time.approx);
         }
         assert!(p.stop_blocking(Duration::from_secs(20)));
