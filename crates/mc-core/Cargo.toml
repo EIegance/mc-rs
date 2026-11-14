@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1.1.29", default-features = false, features = ["static"] }
+# zstd (C, static, cc builds it like libz-sys; ZSTD-WIRE): chunk packets, region chunks (type 5), LOD store blobs
+zstd = { version = "0.13.3", default-features = false }
 mc-backports = { path = "../mc-backports" }
 mc-content = { path = "../mc-content" }
 mc-jvm = { path = "../mc-jvm" }

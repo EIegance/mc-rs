@@ -379,7 +379,7 @@ impl Net {
             has_sky: world.has_sky_light,
             count: secs.len() as u8,
             raw_len: raw.len() as i32,
-            compressed: self.band_compressed(&raw),
+            compressed: self.band_compressed(idx, &raw),
         };
         self.send(idx, tick, &pkt);
         let (x0, z0) = (col.0 * 16, col.1 * 16);

@@ -872,6 +872,8 @@ impl Remote {
             channels.push(mc_net::biome_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
+            // (ZSTD-WIRE: this client inflates zstd chunk data; a server that knows the channel may send it)
+            channels.push(mc_net::zstd_channel::CHANNEL);
             channels.push(mc_net::art_channel::CHANNEL);
             // (SPAWN-SONAR: this client knows the Sonar block; a server sends a client that does not list the channel a note block in its place, so an older client never meets
             // the unknown id. SN-3, the view of a ping, is not built: the ping messages are ignored)

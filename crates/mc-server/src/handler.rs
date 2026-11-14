@@ -668,6 +668,9 @@ impl Net {
                     }
                     self.sugg_register(idx, p.data.as_deref());
                     self.prec_register(idx, p.data.as_deref());
+                    if p.data.as_deref().is_some_and(mc_net::zstd_channel::registers) {
+                        self.players[idx].zstd_wire = true;
+                    }
                     return self.skin_register(idx, p.data.as_deref());
                 }
                 if ch == mc_net::ids_channel::CHANNEL {

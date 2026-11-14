@@ -124,10 +124,119 @@ impl Inflater {
     }
 }
 
+// ---- zstd (ZSTD-WIRE: our own chunk packets, region chunks and LOD blobs; vanilla files and peers stay zlib) -------------------------
+
+/// The first four bytes of every zstd frame. No zlib stream starts with them (`0x28 0xB5` fails zlib's header check: the 16-bit value must be a
+/// multiple of 31), so a reader tells the two codecs apart by looking at the data: nothing is tagged twice.
+pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// Level of the chunk packets: by measurement (crates/mc-server/tests/zstd_bench.rs, real chunks) level 5 is within 3 % of zlib 6's size at a
+/// quarter of its CPU; level 1 is 12x cheaper but 15 % bigger on the wire.
+pub const ZSTD_WIRE_LEVEL: i32 = 5;
+/// Level of region chunks: 5 % smaller than zlib 6 at half its CPU (level 12 and up cost 2-3x zlib for 1 % more).
+pub const ZSTD_DISK_LEVEL: i32 = 9;
+/// Largest chunk we inflate from a zstd frame (a vanilla chunk is below 1 MB; this bounds a frame that lies about its size).
+pub const ZSTD_MAX_OUT: usize = 64 << 20;
+
+/// Whether `data` is a zstd frame (see [`ZSTD_MAGIC`]).
+pub fn is_zstd(data: &[u8]) -> bool {
+    data.len() >= 4 && data[..4] == ZSTD_MAGIC
+}
+
+thread_local! {
+    static ZSTD_ENC: std::cell::RefCell<Option<(i32, zstd::bulk::Compressor<'static>)>> = const { std::cell::RefCell::new(None) };
+    static ZSTD_DEC: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One zstd frame of `data` at `level` (the frame carries the content size). The context is kept per thread: making one costs more than a small
+/// chunk's compression at level 1.
+pub fn zstd_compress(data: &[u8], level: i32) -> Vec<u8> {
+    ZSTD_ENC.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|(l, _)| *l != level) {
+            *slot = Some((level, zstd::bulk::Compressor::new(level).expect("zstd context")));
+        }
+        slot.as_mut().unwrap().1.compress(data).expect("in-memory zstd")
+    })
+}
+
+/// The bytes of a zstd frame; `Err(Zip)` for a corrupt one or one larger than `limit`.
+pub fn zstd_decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, JavaIoError> {
+    let size = zstd::zstd_safe::get_frame_content_size(input).ok().flatten();
+    match size {
+        Some(n) if n as usize <= limit => {
+            let mut out = vec![0u8; n as usize];
+            let got = zstd_decompress_into(input, &mut out)?;
+            out.truncate(got);
+            Ok(out)
+        }
+        Some(_) => Err(JavaIoError::Zip),
+        None => {
+            use std::io::Read;
+            let mut out = Vec::new();
+            let dec = zstd::stream::read::Decoder::new(input).map_err(|_| JavaIoError::Zip)?;
+            dec.take(limit as u64 + 1).read_to_end(&mut out).map_err(|_| JavaIoError::Zip)?;
+            if out.len() > limit {
+                return Err(JavaIoError::Zip);
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// A zstd frame inflated into `out`; the bytes produced. `Err(Zip)` when it is corrupt or does not fit.
+pub fn zstd_decompress_into(input: &[u8], out: &mut [u8]) -> Result<usize, JavaIoError> {
+    ZSTD_DEC.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(zstd::bulk::Decompressor::new().map_err(|_| JavaIoError::Zip)?);
+        }
+        slot.as_mut().unwrap().decompress_to_buffer(input, out).map_err(|_| JavaIoError::Zip)
+    })
+}
+
+static ZSTD_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether region chunks are written as zstd. The library default is off (zlib, the vanilla bytes: the oracle tests and every golden run
+/// with it); the game's binaries call [`init_codec_from_env`] at start-up.
+pub fn zstd_store_enabled() -> bool {
+    ZSTD_STORE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Switch region chunk writing between zstd (type 5) and zlib (type 2). Reading handles both whatever this says.
+pub fn set_zstd_store(on: bool) {
+    ZSTD_STORE.store(on, std::sync::atomic::Ordering::Relaxed);
+    // (the LOD store's sections follow the same switch)
+    mc_lod::codec::set_zstd_write(on);
+}
+
+/// Whether the environment asks for zlib everywhere (`MC_CHUNK_CODEC=zlib`): the escape hatch of the zstd default.
+pub fn env_forces_zlib() -> bool {
+    std::env::var("MC_CHUNK_CODEC").is_ok_and(|v| v.eq_ignore_ascii_case("zlib"))
+}
+
+/// The game's start-up: zstd for region chunks and LOD sections unless `MC_CHUNK_CODEC=zlib` (a server reads the same variable for its chunk packets).
+pub fn init_codec_from_env() {
+    set_zstd_store(!env_forces_zlib());
+}
+
+/// The stored form of one chunk's NBT: zstd (disk level) when [`zstd_store_enabled`], else the vanilla zlib bytes. `RegionFile::write_chunk` tells
+/// the two apart by the data and writes the matching compression type.
+pub fn compress_chunk(raw: &[u8]) -> Vec<u8> {
+    if zstd_store_enabled() {
+        zstd_compress(raw, ZSTD_DISK_LEVEL)
+    } else {
+        zlib_compress(raw)
+    }
+}
+
 /// `Inflater inf = new Inflater(); inf.setInput(input); inf.inflate(out)`: ONE inflate call (a truncated stream just
 /// stops, a missing dictionary yields nothing); a corrupt stream is `Err(Zip)` (`DataFormatException`). Returns the
 /// bytes produced.
 pub fn inflate_once(input: &[u8], out: &mut [u8]) -> Result<usize, JavaIoError> {
+    if is_zstd(input) {
+        return zstd_decompress_into(input, out);
+    }
     let mut inf = Inflater::new(false);
     inf.set_input(input);
     inf.inflate(out)

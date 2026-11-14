@@ -194,6 +194,10 @@ impl SectorFlags {
     }
 }
 
+/// The compression byte of a chunk stored as a zstd frame (ZSTD-WIRE; our own format, 1 and 2 are the vanilla gzip and zlib). Not 3 / 4: the
+/// modern game uses those for uncompressed and LZ4 chunks.
+pub const COMPRESSION_ZSTD: u8 = 5;
+
 /// The compression byte of an oversize chunk's stub (the modern game's "external chunk" flag, `0x80 | 2`).
 pub const OVERSIZE_STUB: u8 = 0x82;
 
@@ -220,6 +224,7 @@ impl ChunkStream {
             }
         }
         match self.compression {
+            COMPRESSION_ZSTD => compression::zstd_decompress(&self.data, compression::ZSTD_MAX_OUT),
             1 => drain(BufferedInputStream::new(GzipInputStream::new(ByteArrayInputStream::new(&self.data))?)),
             _ => drain(BufferedInputStream::new(InflaterInputStream::new(ByteArrayInputStream::new(&self.data)))),
         }
@@ -354,7 +359,7 @@ impl<F: RandomAccess> RegionFile<F> {
             return None;
         }
         let compression = self.file.read_byte().ok()? as u8;
-        if compression != 1 && compression != 2 {
+        if compression != 1 && compression != 2 && compression != COMPRESSION_ZSTD {
             return None;
         }
         let mut data = vec![0u8; (len - 1) as usize];
@@ -372,7 +377,9 @@ impl<F: RandomAccess> RegionFile<F> {
     /// `writeChunkData(x, z, data, size)` with `size = data.len()`. IOExceptions are swallowed (the rest of the
     /// method, including the save time, is skipped); runtime exceptions are returned.
     pub fn write_chunk(&mut self, x: i32, z: i32, data: &[u8]) -> Result<(), RegionError> {
-        match self.write_chunk_body(x, z, data, 2) {
+        // (ZSTD-WIRE: `compression::compress_chunk` hands over a zstd frame or zlib bytes; a frame is stored as type 5, everything else as 2)
+        let kind = if compression::is_zstd(data) { COMPRESSION_ZSTD } else { 2 };
+        match self.write_chunk_body(x, z, data, kind) {
             Err(Fail::Runtime(e)) => Err(e),
             Err(Fail::Io) | Ok(()) => Ok(()),
         }
@@ -483,6 +490,6 @@ impl<F: RandomAccess> RegionFile<F> {
         if Self::outside(x, z) {
             return Err(RegionError::NullPointer);
         }
-        self.write_chunk(x, z, &compression::zlib_compress(uncompressed))
+        self.write_chunk(x, z, &compression::compress_chunk(uncompressed))
     }
 }
