@@ -549,7 +549,7 @@ mod tests {
         creative_after(Backports::none(), 1, &mut tab);
         assert_eq!(tab, crate::item_gui_table::TABS[1].items, "off: 1.6.4's list");
         creative_after(on, 1, &mut tab);
-        assert_eq!(tab.len(), crate::item_gui_table::TABS[1].items.len() + 11);
+        assert_eq!(tab.len(), crate::item_gui_table::TABS[1].items.len() + ORDER.len());
         let first = tab.iter().position(|e| e.0 == vox::BUTCHER_BLOCK).unwrap();
         for (n, id) in ORDER.iter().enumerate() {
             assert_eq!(tab[first + n], (*id, 0, None), "in order");
