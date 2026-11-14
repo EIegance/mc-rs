@@ -107,6 +107,7 @@ textures/blocks/vox_butcher_front.png	user	user	butcher block/butcher_block.bl.p
 textures/blocks/vox_butcher_side.png	user	user	butcher block/butcher_block.br.png	-	sprite:planks_oak	bp_vox_blocks
 textures/blocks/vox_composter_side.png	user	user	Composter/composter.tl.png	-	sprite:planks_oak	bp_vox_blocks
 textures/blocks/vox_composter_top.png	user	user	Composter/composter.tr.png	-	sprite:planks_oak	bp_vox_blocks
+textures/blocks/vox_composter_bottom.png	user	user	Composter/composter.bl.png	-	sprite:planks_oak	bp_vox_blocks
 textures/blocks/vox_easel_side.png	user	user	easel/easel.tl.png	-	sprite:planks_birch	bp_vox_blocks
 textures/blocks/vox_easel_top.png	user	user	easel/easel.tr.png	-	sprite:planks_birch	bp_vox_blocks
 textures/blocks/vox_easel_bottom.png	user	user	easel/easel.bl.png	-	sprite:planks_birch	bp_vox_blocks

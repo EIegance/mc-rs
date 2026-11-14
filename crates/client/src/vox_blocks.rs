@@ -56,13 +56,13 @@ struct Look {
 use Spr::{User as U, Vanilla as V};
 
 const LOOKS: [Look; 8] = [
-    Look { id: vox::COMPOSTER, key: "composter", name: "Composter", top: U("vox_composter_top"), bottom: U("vox_composter_side"), front: U("vox_composter_side"), back: U("vox_composter_side"), side: U("vox_composter_side") },
-    Look { id: vox::BUTCHER_BLOCK, key: "butcherBlock", name: "Butcher Block", top: U("vox_butcher_top"), bottom: U("vox_butcher_bottom"), front: U("vox_butcher_front"), back: U("vox_butcher_side"), side: U("vox_butcher_side") },
+    Look { id: vox::COMPOSTER, key: "composter", name: "Composter", top: U("vox_composter_top"), bottom: U("vox_composter_bottom"), front: U("vox_composter_side"), back: U("vox_composter_side"), side: U("vox_composter_side") },
+    Look { id: vox::BUTCHER_BLOCK, key: "butcherBlock", name: "Butcher Block", top: U("vox_butcher_top"), bottom: U("vox_butcher_bottom"), front: U("vox_butcher_front"), back: U("vox_butcher_front"), side: U("vox_butcher_side") },
     Look { id: vox::CARTOGRAPHY_TABLE, key: "cartographyTable", name: "Cartography Table", top: U("vox_carto_top"), bottom: V("planks_oak"), front: U("vox_carto_north"), back: U("vox_carto_south"), side: U("vox_carto_side") },
     Look { id: vox::FLETCHING_TABLE, key: "fletchingTable", name: "Fletching Table", top: U("vox_fletching_top"), bottom: V("planks_oak"), front: U("vox_fletching_front"), back: U("vox_fletching_front"), side: U("vox_fletching_side") },
     Look { id: vox::LOOM, key: "loom", name: "Loom", top: U("vox_loom_top"), bottom: U("vox_loom_bottom"), front: U("vox_loom_front"), back: U("vox_loom_side"), side: U("vox_loom_side") },
-    Look { id: vox::GRINDSTONE, key: "grindstone", name: "Grindstone", top: U("vox_grindstone_top"), bottom: U("vox_grindstone_bottom"), front: U("vox_grindstone_front"), back: U("vox_grindstone_side"), side: U("vox_grindstone_side") },
-    Look { id: vox::SMITHING_TABLE, key: "smithingTable", name: "Smithing Table", top: U("vox_smithing_top"), bottom: U("vox_smithing_bottom"), front: U("vox_smithing_front"), back: U("vox_smithing_side"), side: U("vox_smithing_side") },
+    Look { id: vox::GRINDSTONE, key: "grindstone", name: "Grindstone", top: U("vox_grindstone_top"), bottom: U("vox_grindstone_bottom"), front: U("vox_grindstone_front"), back: U("vox_grindstone_front"), side: U("vox_grindstone_side") },
+    Look { id: vox::SMITHING_TABLE, key: "smithingTable", name: "Smithing Table", top: U("vox_smithing_top"), bottom: U("vox_smithing_bottom"), front: U("vox_smithing_front"), back: U("vox_smithing_front"), side: U("vox_smithing_side") },
     // (no textures of the user's yet: a desk of crafting-table wood with a bookshelf front; a post of spruce logs)
     Look { id: vox::LEDGER, key: "ledger", name: "Ledger", top: V("crafting_table_top"), bottom: V("planks_spruce"), front: V("bookshelf"), back: V("planks_spruce"), side: V("planks_spruce") },
 ];
@@ -129,6 +129,16 @@ pub fn barrel_face_rotations(facing: i32) -> [i32; 6] {
         4 | 5 => [2, 1, 2, 1, 0, 0],
         _ => [0; 6],
     }
+}
+
+/// The turn of the top face of a block with metadata `meta`, as the mesher's rotation code (0..=3; the codes' "up" of the texture, read off
+/// `tesselate_top_face`: 0 north, 1 east, 2 west, 3 south): the loom's top has its threads running out to the texture's upper edge, which must meet the front
+/// face's upper edge, so the texture's up points at the way the front looks (meta 0 south, 1 west, 2 north, 3 east). 0 (no turn) for every other block.
+pub fn top_rotation(id: i32, meta: i32) -> i32 {
+    if id != vox::LOOM {
+        return 0;
+    }
+    [3, 2, 0, 1][(meta & 3) as usize]
 }
 
 fn cube_row(base: &BlockRender, face_of: impl Fn(usize, i32) -> u16) -> BlockRender {
@@ -200,7 +210,7 @@ fn entries() -> &'static Entries {
             blocks.push(BlockGui {
                 id,
                 meta: 0,
-                render_type: 0,
+                render_type: if id == vox::KILN { 24 } else { 0 },
                 color: 0xffffffu32 as i32,
                 bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
                 sprites_meta: sprites.map(Some),
@@ -214,8 +224,8 @@ fn entries() -> &'static Entries {
         }
         // the barrel in a slot: the opening on top
         add(vox::BARREL, "barrel", ["vox_barrel_back", "vox_barrel_front", "vox_barrel_side", "vox_barrel_side", "vox_barrel_side", "vox_barrel_side"]);
-        // the kiln: a cauldron's sides, lava on top (the cube has no hollow to show it through the user's top)
-        add(vox::KILN, "kiln", ["cauldron_bottom", "lava_still", "cauldron_side", "cauldron_side", "cauldron_side", "cauldron_side"]);
+        // the kiln: the cauldron's model (render type 24 in `item_render`: walls, floor and lava inside) with the user's flat top, as it is placed
+        add(vox::KILN, "kiln", ["cauldron_bottom", "vox_kiln_top", "cauldron_side", "cauldron_side", "cauldron_side", "cauldron_side"]);
         Entries { items, blocks }
     })
 }
@@ -337,6 +347,110 @@ mod tests {
             for face in [0, 2, 3, 4, 5] {
                 assert_eq!(k.sprite(face, meta), c.sprite(face, meta));
             }
+        }
+    }
+
+    #[test]
+    fn the_kiln_item_is_the_cauldron_model_with_the_users_top_in_a_slot_in_the_hand_and_dropped() {
+        // one BlockGui feeds the slot, the hand and the dropped item (`item_render::block_gui`): render type 24 (the cauldron model: walls, floor, lava inside),
+        // the cauldron's sides and bottom and the user's flat top; every other VOX block stays a plain cube (0)
+        for meta in [0, 1, 2, 3] {
+            let g = crate::item_render::block_gui(vox::KILN, meta).expect("the kiln has a 3D item");
+            assert_eq!(g.render_type, 24);
+            assert_eq!(g.sprites_meta, ["cauldron_bottom", "vox_kiln_top", "cauldron_side", "cauldron_side", "cauldron_side", "cauldron_side"].map(Some));
+            assert_eq!(g.sprites, g.sprites_meta);
+            assert_eq!(g.bounds, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        }
+        let gui = crate::item_render::gui(&mc_core::item::ItemStack::new(vox::KILN, 1, 0)).expect("the item entry");
+        assert!(gui.is_3d && gui.atlas == 0, "drawn as a block in the inventory, the hand and when dropped");
+        for id in [206, 207, 209, 210, 211, 212, 214, 215, 217, 218] {
+            assert_eq!(crate::item_render::block_gui(id, 0).map(|g| g.render_type), Some(0), "block {id}");
+        }
+        // the placed kiln's row and its item agree on the faces that are not the user's top
+        let r = render(208).unwrap();
+        let g = block_gui(vox::KILN).unwrap();
+        for face in [0, 2, 3, 4, 5] {
+            assert_eq!(r.sprite(face, 0), g.sprites[face]);
+        }
+        assert_eq!(r.sprite(1, 0), g.sprites[1]);
+    }
+
+    /// The faces of a block with metadata 0..=3, every facing: (front, back, the two sides) as sprite names.
+    fn round(r: &crate::block_render_table::BlockRender, meta: i32) -> (&'static str, &'static str, [&'static str; 2]) {
+        let front = FRONT_FACE[meta as usize];
+        let sides: Vec<usize> = (2..6).filter(|&f| f != front && f != OPPOSITE[front]).collect();
+        (r.sprite(front, meta).unwrap(), r.sprite(OPPOSITE[front], meta).unwrap(), [r.sprite(sides[0], meta).unwrap(), r.sprite(sides[1], meta).unwrap()])
+    }
+
+    #[test]
+    fn the_grindstone_butcher_block_and_smithing_table_show_the_front_texture_front_and_back_and_the_side_texture_on_the_two_sides() {
+        for (id, front, side) in [(214, "vox_grindstone_front", "vox_grindstone_side"), (209, "vox_butcher_front", "vox_butcher_side"), (215, "vox_smithing_front", "vox_smithing_side")] {
+            let r = render(id).unwrap();
+            for meta in 0..4 {
+                assert_eq!(round(&r, meta), (front, front, [side, side]), "block {id} meta {meta}");
+                assert_eq!(r.sprite(1, meta), Some(match id { 214 => "vox_grindstone_top", 209 => "vox_butcher_top", _ => "vox_smithing_top" }));
+                assert_eq!(r.sprite(0, meta), Some(match id { 214 => "vox_grindstone_bottom", 209 => "vox_butcher_bottom", _ => "vox_smithing_bottom" }));
+            }
+            // the item (front looks south, meta 0): the south face is the front, the north one too, the west and east faces the side
+            let g = block_gui(id).unwrap();
+            assert_eq!((g.sprites[3], g.sprites[2], g.sprites[4], g.sprites[5]), (Some(front), Some(front), Some(side), Some(side)), "item {id}");
+        }
+    }
+
+    #[test]
+    fn the_other_blocks_with_a_front_keep_their_faces_in_every_facing() {
+        // the loom: its front on the front only, the side texture on the back and the two sides
+        let l = render(212).unwrap();
+        for meta in 0..4 {
+            assert_eq!(round(&l, meta), ("vox_loom_front", "vox_loom_side", ["vox_loom_side"; 2]), "loom {meta}");
+            assert_eq!((l.sprite(1, meta), l.sprite(0, meta)), (Some("vox_loom_top"), Some("vox_loom_bottom")));
+        }
+        // the fletching table: the front on both ends; the cartography table: its own north / south textures where they are, the side texture across
+        let f = render(211).unwrap();
+        for meta in 0..4 {
+            assert_eq!(round(&f, meta), ("vox_fletching_front", "vox_fletching_front", ["vox_fletching_side"; 2]), "fletching {meta}");
+        }
+        // the composter has every side alike (no front), the user's top and now its own bottom
+        let c = render(206).unwrap();
+        assert_eq!([0, 1, 2, 5].map(|f| c.sprite(f, 0)), [Some("vox_composter_bottom"), Some("vox_composter_top"), Some("vox_composter_side"), Some("vox_composter_side")]);
+        // the composter's manifest rows: sides = top-left, top = top-right, bottom = bottom-left of the user's 32x32 map
+        let rows: Vec<_> = mc_backports::assets::entries_for("bp_vox_blocks").filter(|e| e.dest.contains("vox_composter")).map(|e| (e.dest.clone(), e.path.clone())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("textures/blocks/vox_composter_side.png".to_string(), "Composter/composter.tl.png".to_string()),
+                ("textures/blocks/vox_composter_top.png".to_string(), "Composter/composter.tr.png".to_string()),
+                ("textures/blocks/vox_composter_bottom.png".to_string(), "Composter/composter.bl.png".to_string()),
+            ]
+        );
+    }
+
+    /// Which way the texture's upper edge points on the top face for a rotation code (read off `tesselate_top_face` and the item `Shape::top`: code 0 has v
+    /// running towards +z, so its top edge is at the north; 1 has v towards -x: east; 2 has v towards +x: west; 3 has v towards -z: south).
+    fn top_edge_towards(code: i32) -> usize {
+        match code {
+            0 => 2,
+            1 => 5,
+            2 => 4,
+            3 => 3,
+            _ => panic!("no such code"),
+        }
+    }
+
+    #[test]
+    fn the_looms_top_turns_with_its_facing_so_its_threads_run_on_into_the_front() {
+        // the texture's upper edge (where the threads end) lies at the face the front looks at, for each of the four facings
+        for meta in 0..4 {
+            assert_eq!(top_edge_towards(top_rotation(vox::LOOM, meta)), FRONT_FACE[meta as usize], "loom meta {meta}");
+        }
+        // four facings, four different turns; the high metadata bits do not matter
+        let mut codes: Vec<i32> = (0..4).map(|m| top_rotation(vox::LOOM, m)).collect();
+        codes.sort_unstable();
+        assert_eq!(codes, [0, 1, 2, 3]);
+        assert_eq!(top_rotation(vox::LOOM, 4 + 2), top_rotation(vox::LOOM, 2));
+        // no other block turns its top
+        for id in [206, 207, 208, 209, 210, 211, 214, 215, 217, 218, 1] {
+            assert_eq!((0..16).map(|m| top_rotation(id, m)).max(), Some(0), "block {id}");
         }
     }
 

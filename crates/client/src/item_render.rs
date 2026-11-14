@@ -1232,6 +1232,8 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
     match t {
         0 | 31 | 39 | 16 | 26 => {
             s.prepare(b.bounds);
+            // (the VOX loom's top turns with its facing; the item's front looks south)
+            s.top_rot = crate::vox_blocks::top_rotation(b.id, b.meta);
             mx::rotate(90.0, 0.0, 1.0, 0.0);
             translate(-0.5, -0.5, -0.5);
             s.bind(ctx, b.sprites_meta[0]);
@@ -1364,6 +1366,34 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
         38 => {
             translate(-0.5, -0.5, -0.5);
             render_hopper_item(ctx, &mut s);
+            translate(0.5, 0.5, 0.5);
+        }
+        24 => {
+            // the VOX kiln (`bp_vox_blocks`) as an item: the block as it is placed (`BlockRenderer::tesselate_cauldron`): the cube (the user's flat top), the four inner
+            // walls 1/8 in, the floor and the lava 1/16 under the rim; `origin` is the `x, y, z` the in-world calls pass
+            s.prepare(b.bounds);
+            mx::rotate(90.0, 0.0, 1.0, 0.0);
+            translate(-0.5, -0.5, -0.5);
+            s.six(ctx, b.sprites_meta);
+            let inset = 0.125f32;
+            s.bind(ctx, b.sprites_meta[2]);
+            s.origin = ((-1.0f32 + inset) as f64, 0.0, 0.0);
+            s.east();
+            s.origin = ((1.0f32 - inset) as f64, 0.0, 0.0);
+            s.west();
+            s.origin = (0.0, 0.0, (-1.0f32 + inset) as f64);
+            s.south();
+            s.origin = (0.0, 0.0, (1.0f32 - inset) as f64);
+            s.north();
+            s.bind(ctx, Some("cauldron_inner"));
+            s.origin = (0.0, (-1.0f32 + 0.25) as f64, 0.0);
+            s.top();
+            s.origin = (0.0, (1.0f32 - 0.75) as f64, 0.0);
+            s.bottom();
+            s.bind(ctx, Some("lava_still"));
+            s.origin = (0.0, (-1.0f32 + 15.0 / 16.0) as f64, 0.0);
+            s.top();
+            s.origin = (0.0, 0.0, 0.0);
             translate(0.5, 0.5, 0.5);
         }
         _ => panic!("renderAsItem for render type {t} is not ported"),
