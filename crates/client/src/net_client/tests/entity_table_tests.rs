@@ -44,7 +44,7 @@ fn a_removed_id_can_be_added_again_and_keeps_its_place_in_the_order() {
     e.remove(4);
     e.remove(3);
     e.remove(2);
-    assert!(e.map.is_empty() && e.map.len() == 0 && ids(&e).is_empty());
+    assert!(e.map.is_empty() && ids(&e).is_empty());
     mob(&mut e, 8);
     assert_eq!(ids(&e), vec![8]);
 }
