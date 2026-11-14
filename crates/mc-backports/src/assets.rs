@@ -278,10 +278,10 @@ mod tests {
         }
         assert_eq!(entries_for("bp_stained_glass").count(), 32, "16 colours of glass and of pane tops");
         assert!(entries_for("bp_stained_glass").chain(entries_for("bp_sponge")).filter(|e| e.dest.ends_with(".png")).all(|e| e.source == Source::User), "the glass and the sponge are the user's own textures");
-        // VOX WP-B: the workstation blocks' textures (34 faces; the user's own, cut from their 32x32 maps) and the barrel's two chest sounds
+        // VOX WP-B: the workstation blocks' textures (35 faces; the user's own, cut from their 32x32 maps) and the barrel's two chest sounds
         let vox: Vec<&Entry> = entries_for("bp_vox_blocks").collect();
         let (pngs, oggs): (Vec<&&Entry>, Vec<&&Entry>) = vox.iter().partition(|e| e.dest.ends_with(".png"));
-        assert_eq!((pngs.len(), oggs.len()), (34, 2));
+        assert_eq!((pngs.len(), oggs.len()), (35, 2));
         assert!(vox.iter().all(|e| e.source == Source::User && e.version == "user" && e.sha1.is_none()));
         assert!(pngs.iter().all(|e| e.dest.starts_with("textures/blocks/vox_") && matches!(&e.fallback, Fallback::Sprite(_))));
         // a face of a map is `x.tl.png` (top left, top right, bottom left, bottom right) of the user's `x.png`
