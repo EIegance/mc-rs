@@ -123,7 +123,7 @@ pub struct Shared {
     pub pending: AtomicUsize,
     /// The reader waits for bytes or for the tick (see [`super::Listener::settle`]).
     pub idle: AtomicBool,
-    /// Raw bytes the reader has read (counted before they are framed; wait for  after it).
+    /// Raw bytes the reader has read (counted before they are framed; the reader is `idle` again once they are framed).
     pub read_total: AtomicU64,
     wake: Arc<Wake>,
     threads: Arc<AtomicUsize>,
