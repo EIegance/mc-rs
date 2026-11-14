@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(dawn_morale(&c, 5, false), 0);
     }
 
-    fn dawn_of(cfg: &VoxConfig, w: &mut World, v: &mut VoxVillager) {
+    fn dawn_of(cfg: &std::sync::Arc<VoxConfig>, w: &mut World, v: &mut VoxVillager) {
         let d = DawnV { cfg, id: 1, at: (0, 61, 0), village: None, day: 1, report: &[], role: None, free_night: false };
         w.vox_guard_dawn(&d, v);
     }
@@ -180,7 +180,7 @@ mod tests {
     fn the_morale_rule_of_the_dawn_follows_the_recommendation_and_the_old_plan_on_request() {
         let mut w = World::new(true);
         w.difficulty = 2;
-        let cfg = VoxConfig::default();
+        let cfg = std::sync::Arc::new(VoxConfig::default());
         // a night patrolled costs nothing: 5 kill-less nights keep the guard on the patrol (at 50, with the old rule it fell below 30 in two)
         let mut v = guard(&cfg, 1, false);
         for _ in 0..5 {
@@ -201,6 +201,7 @@ mod tests {
         // `morale.dawn-rule` 1: the plan's -15 at every dawn, patrolled or not
         let mut old = VoxConfig::default();
         old.morale_dawn_rule = 1;
+        let old = std::sync::Arc::new(old);
         let mut v = guard(&old, 1, true);
         for _ in 0..2 {
             dawn_of(&old, &mut w, &mut v);

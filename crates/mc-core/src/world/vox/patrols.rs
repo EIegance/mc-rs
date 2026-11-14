@@ -6,6 +6,7 @@ use super::super::ai::Navigation;
 use super::guards::{damage_of, health_of, new_guard};
 use super::schedule::vox_mut;
 use super::*;
+use crate::entity::MobBase;
 use crate::vox_ext::ranks::{self, Form, Member};
 use crate::vox_ext::types::{act, flag, rank, Patrol, VoxGuardState};
 use std::sync::Arc;
@@ -698,6 +699,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::PathMob;
 
     #[test]
     fn eligibility_needs_morale_and_no_garrison() {
