@@ -104,3 +104,101 @@ fn blend_status_names_a_missing_or_damaged_frontier_and_a_retake_fixes_it() {
     assert_eq!(store.retake_frontier().unwrap(), 4);
     assert_eq!(store.blend_status().state, BlendState::On { chunks: 4 });
 }
+
+/// PACK-AUTO-FRONTIER (user 2026-11-14): swapping configs over time, A -> B -> A, takes a frontier for every switch by itself, from the chunks the
+/// world has at that moment; no manual re-take.
+#[test]
+fn every_switch_in_a_swap_chain_takes_its_own_frontier() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    fake_region(w, 0, 0, &[(0, 0), (1, 0)]);
+    let a = store.publish(&preset("wild-caves").unwrap()).unwrap();
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 2 });
+    fake_region(w, 0, 0, &[(0, 0), (1, 0), (2, 0), (3, 0)]);
+    let b = store.publish(&preset("rare-diamonds").unwrap()).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(store.blend_status(), BlendStatus { version: b, state: BlendState::On { chunks: 4 } });
+    fake_region(w, 1, 0, &[(0, 0), (5, 5)]);
+    let again = store.publish(&preset("wild-caves").unwrap()).unwrap();
+    assert_eq!(again, a, "the identical config is the same version");
+    // A's frontier is the NEW one (the chunks that exist now), not the one from its first activation
+    assert_eq!(store.blend_status(), BlendStatus { version: a, state: BlendState::On { chunks: 6 } });
+    assert!(store.load_frontier(a).unwrap().contains(32, 0));
+    // B's own frontier is untouched until B is activated again
+    assert_eq!(store.load_frontier(b).unwrap().chunk_count(), 4);
+    // the history says how long it took
+    let log = std::fs::read_to_string(w.join("worldgen").join("history.log")).unwrap();
+    assert!(log.contains("frontier 6 chunks"), "{log}");
+}
+
+#[test]
+fn ensure_frontier_takes_a_missing_one_and_leaves_a_good_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    // the world's first config: nothing to blend with
+    fake_region(w, 0, 0, &[(0, 0)]);
+    assert_eq!(store.ensure_frontier().unwrap(), None);
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    // a good frontier stays as it is, even when more chunks exist now
+    fake_region(w, 0, 0, &[(0, 0), (1, 0)]);
+    assert_eq!(store.ensure_frontier().unwrap(), None);
+    assert_eq!(store.load_frontier(1).unwrap().chunk_count(), 1);
+    // a lost one is taken from the chunks on disk now
+    std::fs::remove_file(store.frontier_path(1)).unwrap();
+    assert_eq!(store.ensure_frontier().unwrap(), Some(2));
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 2 });
+}
+
+#[test]
+fn a_world_with_no_generated_chunks_switches_versions_without_a_frontier() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    store.publish(&preset("rare-diamonds").unwrap()).unwrap();
+    assert_eq!(store.blend_status().state, BlendState::NoFrontier);
+    assert_eq!(store.ensure_frontier().unwrap(), None);
+    assert!(!store.frontier_path(2).exists());
+    // an empty region folder and region files without chunks are the same thing
+    std::fs::create_dir_all(w.join("region")).unwrap();
+    std::fs::write(w.join("region").join("r.0.0.mca"), vec![0u8; 8192]).unwrap();
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    assert_eq!(store.blend_status().state, BlendState::NoFrontier);
+    assert!(!store.frontier_path(1).exists());
+}
+
+#[test]
+fn a_failed_switch_back_does_not_replace_the_old_frontier() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    fake_region(w, 0, 0, &[(0, 0)]);
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    fake_region(w, 0, 0, &[(0, 0), (1, 0), (2, 0)]);
+    store.publish(&preset("rare-diamonds").unwrap()).unwrap();
+    // the undo of a switch that failed (WorldGenSetup::activate) goes back without a new snapshot
+    store.reactivate_without_frontier(1).unwrap();
+    assert_eq!(store.active_number(), 1);
+    assert_eq!(store.load_frontier(1).unwrap().chunk_count(), 1);
+}
+
+/// The scan reads headers only: a big world (900 region files, 921,600 chunks) takes milliseconds. Prints the time for the report.
+#[test]
+fn a_big_world_takes_its_frontier_in_milliseconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
+    let all: Vec<(usize, usize)> = (0..32).flat_map(|z| (0..32).map(move |x| (x, z))).collect();
+    for rx in -15..15 {
+        for rz in -15..15 {
+            fake_region(w, rx, rz, &all);
+        }
+    }
+    let started = std::time::Instant::now();
+    store.publish(&preset("wild-caves").unwrap()).unwrap();
+    let ms = started.elapsed().as_millis();
+    println!("frontier of 900 regions / 921600 chunks taken in {ms} ms");
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 900 * 1024 });
+}

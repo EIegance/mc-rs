@@ -223,10 +223,12 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
     let (Some(w), Some(c)) = (worldgen, content) else { return };
     let Some(src) = c.worldgen_pending() else { return };
     let (file, sha, pack) = (src.file.clone(), src.sha256.clone(), src.pack.clone());
+    let started = std::time::Instant::now();
     match mc_content::world::plan_worldgen(&pack, w.store.registry()) {
         Ok(Some(plan)) => match w.publish(&plan.config) {
             Ok(()) => {
                 crate::slog!("(content) {file}: its world gen is now the active config (hash {})", plan.config.content_hash());
+                take_frontier_after_pack(w, started);
                 c.mark_worldgen_applied(Some(&sha));
                 let _ = c.save();
             }
@@ -234,6 +236,15 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
         },
         Ok(None) => {}
         Err(e) => crate::slog!("(content) {file}: its world gen does not fit this world and was not applied: {e}"),
+    }
+}
+
+/// PACK-AUTO-FRONTIER: a pack's world gen just became the active config. `WorldGenSetup::publish` has taken the frontier from the chunks on
+/// disk (region headers only: a big world takes milliseconds, before the world opens). The log says what blending does now and how long it took (`started` = before the switch).
+fn take_frontier_after_pack(w: &mc_core::worldgen_ext::WorldGenSetup, started: std::time::Instant) {
+    let s = w.store.blend_status();
+    if let mc_worldgen_config::BlendState::On { chunks } = s.state {
+        crate::slog!("(worldgen) took the blend frontier of version {} from the {chunks} chunks the world already has ({} ms): new chunks blend into the old terrain", s.version, started.elapsed().as_millis());
     }
 }
 
@@ -292,7 +303,7 @@ impl Host {
     pub fn publish_worldgen(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<(), String> {
         let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
         // a new active version takes the frontier from the region files: the loaded chunks go to disk first (chunk blending, WG-C1)
-        if cfg.content_hash() != setup.stamp.config {
+        if cfg.content_hash() != setup.stamp.config || !setup.store.blend_status().is_fine() {
             self.server.world.save_all_chunks().map_err(|e| format!("saving the chunks before the switch failed: {e}"))?;
         }
         setup.publish(cfg)?;

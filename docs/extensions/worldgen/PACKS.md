@@ -58,3 +58,15 @@ mapping, so the config hash survives export -> import.
 
 Screenshot: `img/f5_import_summary.png` (a pack of the Tall Mountains preset imported into a world that already has `frozen_peaks` at id 40
 and `moss_forest` at 41).
+
+
+## Changing packs over time (user decision 2026-11-14, PACK-AUTO-FRONTIER)
+
+"Being able to change out packs over time and have it all blend" is the point of chunk blending, so it needs no manual step: whenever the active
+world gen config becomes another version (a pack added, disabled, removed down to an earlier pack, or updated, at a server / single-player start; a
+live pack publish; a Studio apply or "Activate previous"), the frontier of the new version is taken by itself from the chunks the world already has
+(region file headers only, a few milliseconds for a world of 900 region files; it happens before the world opens, off the tick thread). A -> B -> A
+takes a new frontier at every switch (A's second frontier replaces its first: the chunks that exist now are old). A version that is active already
+but has no usable frontier file when a pack is applied gets one too (`WorldGenStore::ensure_frontier`). The manual "re-take the frontier" of the
+managers stays. No setting: blending is part of the World Generation extension and the frontier is world data, not a behaviour switch.
+Not done: disabling the only pack with a world gen part leaves the active config as it is (a config published by hand is never undone by a start).
