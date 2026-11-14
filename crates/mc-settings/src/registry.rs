@@ -1270,11 +1270,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
-    tog("server_relight", WorldRules, "Server Relight", "off", NextWorld)
+    tog("server_relight", MobRules, "Server Relight", "off", NextWorld)
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
-    tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
+    tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
         .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
