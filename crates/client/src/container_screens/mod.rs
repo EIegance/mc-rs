@@ -242,12 +242,21 @@ pub struct ContainerScreen {
     lapis: bool,
 }
 
+/// A trader's menu shows the modern layout when the server said Hello to this client (the Villager Overhaul is on), else the vanilla 1.6.4 merchant screen.
+pub fn trade_kind(kind: Kind, overhaul: bool) -> Kind {
+    if kind == Kind::Trade && overhaul {
+        Kind::TradeVox
+    } else {
+        kind
+    }
+}
+
 impl ContainerScreen {
     /// The screen of the player's open container menu.
     pub fn new(player: SharedPlayer) -> Self {
         let kind = Kind::of(&player.borrow().open.as_ref().expect("an open container menu").menu.kind);
         // VOX: a server that said Hello has the 1.14 style trading screen
-        let kind = if kind == Kind::Trade && crate::vox_ui::active() { Kind::TradeVox } else { kind };
+        let kind = trade_kind(kind, crate::vox_ui::active());
         let mut st = ContainerState::new();
         st.background_width = kind.background_width();
         st.background_height = kind.background_height();
@@ -743,6 +752,14 @@ impl Screen for ContainerScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overhaul_has_the_modern_trading_screen_and_off_the_vanilla_one() {
+        assert!(trade_kind(Kind::Trade, true) == Kind::TradeVox);
+        assert!(trade_kind(Kind::Trade, false) == Kind::Trade, "overhaul off: vanilla's merchant screen");
+        assert!(trade_kind(Kind::Furnace, true) == Kind::Furnace, "other menus are never changed");
+        assert!(trade_kind(Kind::TradeVox, false) == Kind::TradeVox);
+    }
 
     /// The slot tooltip is drawn after the screen's overlay (the stonecutter's cut icons) only where the overlay draws icons; every vanilla screen
     /// keeps the original's order.
