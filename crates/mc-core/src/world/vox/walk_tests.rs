@@ -147,7 +147,7 @@ fn a_walled_off_bed_is_given_up_with_the_hint_and_the_villager_stops_trying() {
     // (continuously: a clock that jumps over the night reads as a skipped night, which counts as slept)
     run(&mut w, 12600, 11600);
     let v = vox_of(&w, id);
-    let row = v.report.iter().find(|r| r.need == Need::HomeBed).expect("a bed report");
+    let row = v.report.iter().find(|r| r.need == Need::HomeBed).unwrap_or_else(|| panic!("a bed report: {v:?} at {:?}", at(&w, id)));
     assert_eq!((row.state, row.hint), (NeedState::Unmet, rules::hint::COULD_NOT_REACH_BED));
     assert_eq!(v.flags & flag::UNREACH_BED, 0);
 }
