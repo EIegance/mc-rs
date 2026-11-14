@@ -756,8 +756,20 @@ struct Crowd {
 }
 
 /// `clients` fake clients play against one server in `mode` (the tick every 50 ms, the sockets polled in the wait as `mc_serve` does).
-fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: Duration, chat_every: usize) -> Crowd {
+fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: Duration, chat_every: usize, warm: bool) -> Crowd {
     let (mut server, mut l) = new_server_sized(mode, view, clients as i32 + 10);
+    if warm {
+        // (the chunks around the spawn are generated before the clients come, so a counted run is the network and the tick, not the world generator)
+        let idx = server.login("warm");
+        for _ in 0..80 {
+            server.tick();
+        }
+        let conn = server.net().players[idx].conn;
+        server.disconnect_conn(conn, "warm");
+        for _ in 0..3 {
+            server.tick();
+        }
+    }
     l.trace = Some(Vec::new());
     let port = l.local_port();
     let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -798,7 +810,7 @@ fn many_fake_clients_all_get_through() {
     const CLIENTS: usize = 48;
     const ITERATIONS: usize = 200;
     const CHAT_EVERY: usize = 60;
-    let c = run_crowd(IoMode::Threaded, 3, CLIENTS, ITERATIONS, Duration::from_millis(15), CHAT_EVERY);
+    let c = run_crowd(IoMode::Threaded, 3, CLIENTS, ITERATIONS, Duration::from_millis(15), CHAT_EVERY, false);
     assert_eq!(c.logged_in, CLIENTS, "every fake client logged in");
     assert_eq!(c.chats, CLIENTS * ITERATIONS.div_ceil(CHAT_EVERY), "every chat line was applied once");
     assert!(c.left, "everybody left");
@@ -825,7 +837,7 @@ fn bench_tick_thread_instructions_inline_vs_threaded() {
                 .spawn()
                 .expect("perf");
             std::thread::sleep(Duration::from_millis(500));
-            let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20);
+            let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20, true);
             let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
             let out = perf.wait_with_output().expect("perf ends");
             let text = String::from_utf8_lossy(&out.stderr).to_string();
