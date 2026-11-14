@@ -1,8 +1,8 @@
 //! The server's side of `MCRS|Ids` (FALLBACKS F3, `mc_net::ids_channel`): a Rust client tells which ids it knows (its `COMPAT`); one that does not is inferred from its `REGISTER`
 //! (`MCRS|Ext` 30, `MCRS|Sonar` 31) and a client that sends nothing is vanilla (0). The level decides what `fallback_sub` rewrites in everything the client is sent. Never a kick.
 //!
-//! The chunks go out before the client's `REGISTER` arrives (it is sent after the login), so when the level rises the chunks the player holds are sent again (as the client now
-//! knows the ids, or with fewer stand-ins) and its windows are refreshed. Nothing is resent for a client that was at or above the ceiling already, and a client that never
+//! The chunks go out before the client's `REGISTER` arrives (it is sent after the login), so when the level rises the blocks of the chunks the player holds that were stand-ins are
+//! sent again as block changes (a chunk full of them whole) and its windows are refreshed. Nothing is resent for a client that was at or above the ceiling already, and a client that never
 //! registers never pays for it.
 
 use crate::Net;
@@ -32,12 +32,15 @@ impl Net {
         let (old, new) = (p.fb_level, fallback::client_level(p.fb_announced, p.fb_ext, p.sonar_registered));
         p.fb_level = new;
         if new > old && old < fallback::sub_ceiling() && self.in_world(world, idx) {
-            self.ids_resend(world, idx);
+            self.ids_resend(world, idx, old, new);
         }
     }
 
-    /// The chunks the player holds and has been sent, whole, and the windows it has open (the inventory, the cursor): at its new level.
-    fn ids_resend(&mut self, world: &mut World, idx: usize) {
+    /// What the client was sent as a stand-in and now knows: every block of the chunks it holds (and was sent) whose stand-in at the old level is not its stand-in at the new one,
+    /// as a block change (a chunk with more than [`MANY`] of them is sent whole), and the windows it has open (the inventory, the cursor).
+    fn ids_resend(&mut self, world: &mut World, idx: usize, old: u32, new: u32) {
+        /// Block changes for one chunk up to this many; above it the chunk goes whole.
+        const MANY: usize = 256;
         let (tick, eid) = (self.ticks, self.players[idx].eid);
         let mut keys: Vec<(i32, i32)> = self
             .chunk_map
@@ -48,8 +51,31 @@ impl Net {
             .collect();
         keys.sort_unstable();
         for (cx, cz) in keys {
-            let pkt = crate::data::chunk_packet(world, cx, cz, true, 65535);
-            self.send(idx, tick, &pkt);
+            let mut spots: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+            if let Some(chunk) = world.chunk(cx, cz) {
+                for (s, sec) in chunk.sections.iter().enumerate() {
+                    let Some(sec) = sec else { continue };
+                    for (i, lo) in sec.blocks.iter().enumerate().take(4096) {
+                        let hi = sec.add.as_deref().map_or(0, |a| i32::from(a[i >> 1] >> ((i & 1) * 4) & 15));
+                        let id = i32::from(*lo) | hi << 8;
+                        if id <= mc_core::block::MAX_VANILLA_BLOCK_ID {
+                            continue;
+                        }
+                        let meta = sec.data.get(i >> 1).map_or(0, |m| i32::from(m >> ((i & 1) * 4) & 15));
+                        if fallback::block_for(id, meta, old) != fallback::block_for(id, meta, new) {
+                            spots.push((cx * 16 + (i & 15) as i32, s as i32 * 16 + (i >> 8) as i32, cz * 16 + (i >> 4 & 15) as i32, id, meta));
+                        }
+                    }
+                }
+            }
+            if spots.len() > MANY {
+                let pkt = crate::data::chunk_packet(world, cx, cz, true, 65535);
+                self.send(idx, tick, &pkt);
+            } else {
+                for (x, y, z, block, metadata) in spots {
+                    self.send(idx, tick, &mc_net::packets_gen::BlockUpdate { x, y, z, block, metadata });
+                }
+            }
         }
         self.send_menu_contents(world, idx);
     }
