@@ -169,6 +169,14 @@ fn bench(n: i32, per: i32) {
         tod(peak.0),
         peak_ns as f64 / 1e6,
     );
+    // the five dearest ticks of the window (tod: instructions, ms), and the dearest from tod 40 on (where the dawn evaluations start)
+    let mut top: Vec<&(i64, u64, u128)> = rows.iter().filter(|r| dawn(r)).collect();
+    top.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", tod(r.0), r.1, r.2 as f64 / 1e6)).collect();
+    let evals = rows.iter().filter(|r| dawn(r) && tod(r.0) >= 40);
+    let (peak_i, peak_t) = evals.fold((0u64, 0u128), |(a, b), r| (a.max(r.1), b.max(r.2)));
+    let line = format!("{line}
+  top5 {} | from tod 40: peak {peak_i} instr, {:.3} ms", top5.join(" "), peak_t as f64 / 1e6);
     panic!("{line}");
 }
 
