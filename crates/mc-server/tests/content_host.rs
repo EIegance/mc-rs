@@ -172,6 +172,9 @@ fn a_summoned_variant_is_saved_and_comes_back_as_the_base_mob_without_its_pack()
         let (sx, sy, sz) = host.server.world.spawn_point;
         host.server.world.summon_variant("deep_mobs:cave_zombie", sx as f64 + 0.5, sy as f64 + 1.0, sz as f64 + 0.5).expect("summoned");
         assert_eq!(variants_in(&host), vec![(Some("Cave Zombie"), true, 40.0)]);
+        // (`WorldChunk.shouldSave`: a chunk with a new entity is written once the world time moved on since it was loaded; saved in the very tick it
+        // was loaded in, it is not - vanilla's rule, a tick never goes by unnoticed in a running server)
+        host.server.world.time += 1;
         host.save(true);
     }
     // a restart with the pack: the same variant, with its numbers

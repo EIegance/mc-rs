@@ -146,7 +146,8 @@ impl World {
                 }
             }
         }
-        // markDirty: the neighbouring comparators
+        // markDirty: the chunk, the neighbouring comparators
+        self.notify_block_entity_changed(x, z);
         self.update_neighbor_comparators(x, y, z, 138);
     }
 

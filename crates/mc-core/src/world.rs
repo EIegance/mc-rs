@@ -1752,6 +1752,11 @@ impl World {
             .collect();
         self.be_list.extend(others);
         self.chunk_list.push((chunk.x, chunk.z));
+        // (an entity listed for this chunk before it was in the map - made while its neighbour was populated - was added to it by
+        // `WorldChunk.addEntity`, which flags the chunk)
+        if self.entity_sections.get(&(cx, cz)).is_some_and(|s| s.iter().any(|l| !l.is_empty())) {
+            chunk.last_save_had_entities = true;
+        }
         // `bp_observer`: a loaded chunk with observers joins the index
         if !self.is_multiplayer && Self::chunk_has_observer(&chunk) {
             self.bp_observer_chunks.insert((cx, cz));
@@ -1999,6 +2004,11 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        // (`ServerChunkCache.loadChunkFromStorage`: `lastSaveTime = world.getTime()`)
+        let now = self.time;
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.last_save_time = now;
+        }
         if !self.bounds.is_vanilla() {
             // WG-D9 (found by the fuzzer): an empty high band has no blob (it is "loaded" at once, no parse will light it), but the light the core
             // band's sources throw up into it is not stored (empty sections are not), so after a reload its lowest rows read dark. Pull it in now.
@@ -2090,6 +2100,10 @@ impl World {
             }
             if let Some(s) = self.source.as_mut() {
                 s.populating -= 1;
+            }
+            // (`ServerChunkCache.populateChunk`: `markDirty()` after the generator's populate)
+            if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+                c.mark_dirty();
             }
             if self.server_relight {
                 // the extension: the chunks this population may have made final are lit (at the end of the outermost one)
@@ -2397,6 +2411,8 @@ impl World {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
             c.populate_height_map(has_sky);
         }
+        // (`WorldChunk.setLightAt`: `dirty = true` whether the value changes or not)
+        c.dirty = true;
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
         let mut changed = false;
         match t {
@@ -2759,6 +2775,8 @@ impl World {
         }
         s.set_metadata(lx, y & 15, lz, metadata);
         let id = s.get_block(lx, y & 15, lz);
+        // (`WorldChunk.setBlockMetadataAt`: `dirty = true` once the metadata differs)
+        c.dirty = true;
         if self.track_dirty {
             self.dirty.push((x, y, z));
         }
@@ -2824,6 +2842,8 @@ impl World {
             return false;
         }
         s.set_metadata(lx, y & 15, lz, metadata);
+        // (`WorldChunk.setBlockWithMetadataAt` ends with `dirty = true`; nothing saves in between)
+        c.dirty = true;
         if created && lit {
             // the extension: vanilla's heights, and the engine relights the columns whose height changed
             let before = c.height_map.clone();
@@ -2890,6 +2910,8 @@ impl World {
         }
         let wx = lx.wrapping_add(cx.wrapping_mul(16));
         let wz = lz.wrapping_add(cz.wrapping_mul(16));
+        // (`WorldChunk.updateHeightMap` ends with `dirty = true` once the height changed)
+        self.loaded_mut(cx, cz).dirty = true;
         if self.server_relight {
             // the extension: vanilla's heights; the sky light of the column is the engine's (with the block's `checkLight`)
             let c = self.loaded_mut(cx, cz);
