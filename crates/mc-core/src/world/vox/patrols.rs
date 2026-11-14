@@ -929,7 +929,7 @@ mod tests {
         let mut ax = ctx(&m);
         let mut nav = Navigation::new();
         let (mut spot, mut timer) = (None, 0);
-        let mut want = m.living.random.clone();
+        let want = m.living.random.clone();
         for _ in 0..16 {
             want.next_float();
         }
@@ -963,11 +963,7 @@ mod tests {
             }
         }
         // (the floor is y 0..=3: the guards stand on y 4 here)
-        let mut cfg = VoxConfig::default();
-        cfg.guard_ring_margin = 1;
-        cfg.patrol_sectors = sectors;
-        cfg.guard_path_max = path_max;
-        let cfg = Arc::new(cfg);
+        let cfg = Arc::new(VoxConfig { guard_ring_margin: 1, patrol_sectors: sectors, guard_path_max: path_max, ..Default::default() });
         let mut vw = crate::vox_ext::VoxWorld::new(cfg.clone());
         vw.villages.push(VoxVillage { id: 1, radius: 16, center: (0, 4, 0), patrols: vec![Patrol { id: 1, name: "I Century".into(), pin: -1, sector: 0, cleric: None }], ..Default::default() });
         w.vox = Some(Box::new(vw));

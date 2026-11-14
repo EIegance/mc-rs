@@ -199,9 +199,7 @@ mod tests {
         assert_eq!(v.guard.as_ref().unwrap().morale, 50 - cfg.morale_dawn_loss);
         // kills still add (the credit is not the dawn's)
         // `morale.dawn-rule` 1: the plan's -15 at every dawn, patrolled or not
-        let mut old = VoxConfig::default();
-        old.morale_dawn_rule = 1;
-        let old = std::sync::Arc::new(old);
+        let old = std::sync::Arc::new(VoxConfig { morale_dawn_rule: 1, ..Default::default() });
         let mut v = guard(&old, 1, true);
         for _ in 0..2 {
             dawn_of(&old, &mut w, &mut v);
