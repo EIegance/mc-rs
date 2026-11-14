@@ -430,6 +430,30 @@ pub struct SelectWorldScreen {
     selected: i32,
     list: ListWidget,
     deleting: bool,
+    /// WORLD-STAMP: the confirm screen on top asks whether to open a world a newer build saved.
+    asking_newer: bool,
+}
+
+/// WORLD-STAMP: the question before opening a world that a newer build saved (the extension `world-newer-warning`): the title names that build, the
+/// second line is the risk and the way out. Open starts the world as before, Back returns to the list. No backup is made.
+pub fn newer_world_screen(version: &str, index: i32) -> ConfirmScreen {
+    let (head, tail) = newer_world_text(version);
+    ConfirmScreen::new(head, tail, "Open".into(), "Back".into(), index)
+}
+
+/// The two lines of [`newer_world_screen`].
+fn newer_world_text(version: &str) -> (String, String) {
+    let text = mc_update::build_stamp::warning_text(version);
+    let (head, tail) = text.split_once(". ").map(|(a, b)| (format!("{a}."), b.to_string())).unwrap_or((text.clone(), String::new()));
+    (head, format!("{tail} Back it up first."))
+}
+
+/// The version of the build that saved the world in `dir` when it is newer than this one and the question is on (the setting `world-newer-warning`).
+fn newer_world_version(dir: &Path, enabled: bool) -> Option<String> {
+    match mc_server::world_stamp::newer_world_check(dir, enabled) {
+        mc_update::build_stamp::WorldCheck::Newer { version, .. } => Some(version),
+        mc_update::build_stamp::WorldCheck::Fine => None,
+    }
 }
 
 impl SelectWorldScreen {
@@ -441,6 +465,7 @@ impl SelectWorldScreen {
             selected: -1,
             list: ListWidget::new(0, 0, 0, 0, 36),
             deleting: false,
+            asking_newer: false,
         }
     }
 
@@ -453,9 +478,21 @@ impl SelectWorldScreen {
         }
     }
 
-    fn select(&mut self, i: usize) -> Action {
+    fn start(&self, i: usize) -> Action {
         let s = &self.saves[i];
         Action::StartWorld(WorldStart::Load { folder: s.folder.clone(), name: s.name.clone() })
+    }
+
+    /// Opens the world, or asks first when a newer build saved it (WORLD-STAMP; the setting off never asks).
+    fn select(&mut self, ctx: &Ctx, i: usize) -> Action {
+        let dir = saves_dir(ctx).join(&self.saves[i].folder);
+        match newer_world_version(&dir, crate::ext_options::current().world_newer_warning) {
+            Some(version) => {
+                self.asking_newer = true;
+                Action::Open(Box::new(newer_world_screen(&version, i as i32)))
+            }
+            None => self.start(i),
+        }
     }
 
     fn set_selected(&mut self, i: i32) {
@@ -502,7 +539,7 @@ impl Screen for SelectWorldScreen {
         if let Some((i, double)) = self.list.input(ctx, mouse_x, mouse_y, n, n as i32 * 36) {
             self.set_selected(i as i32);
             if double {
-                ctx.pending = Some(self.select(i));
+                ctx.pending = Some(self.select(ctx, i));
             }
         }
         let t = |k: &str| ctx.lang.translate(k);
@@ -547,7 +584,7 @@ impl Screen for SelectWorldScreen {
                     self.deleting = true;
                     return Action::Open(Box::new(delete_confirm_screen(ctx, &name, sel)));
                 }
-                1 => return self.select(sel as usize),
+                1 => return self.select(ctx, sel as usize),
                 3 => return Action::Open(Box::new(CreateWorldScreen::new(ctx))),
                 6 => return Action::Open(Box::new(EditWorldScreen::new(self.saves[sel as usize].folder.clone()))),
                 0 => return Action::Back,
@@ -565,6 +602,10 @@ impl Screen for SelectWorldScreen {
     }
 
     fn confirm_result(&mut self, ctx: &mut Ctx, result: bool, id: i32) -> Action {
+        if self.asking_newer {
+            self.asking_newer = false;
+            return if result && id >= 0 && (id as usize) < self.saves.len() { self.start(id as usize) } else { Action::None };
+        }
         if self.deleting {
             self.deleting = false;
             if result {
@@ -1102,5 +1143,44 @@ mod tests {
         assert_eq!(world_save_name(&dir, "con"), "_con_");
         assert_eq!(java_hash("hello"), 99162322);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A world folder whose level.dat carries the stamp `version`.
+    fn stamped_world(tag: &str, version: &str) -> PathBuf {
+        use mc_core::nbt::{self, Nbt, NamedCompound, NbtCompound};
+        let dir = std::env::temp_dir().join(format!("mcr-newer-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut data = NbtCompound::new();
+        mc_core::level::put_build_stamp(&mut data, version, "abcd1234");
+        let mut root = NbtCompound::new();
+        root.put("Data", Nbt::Compound(data));
+        let raw = nbt::write(&NamedCompound { name: mc_jvm::JString::new(), compound: root }).unwrap();
+        std::fs::write(dir.join("level.dat"), mc_core::compression::gzip_compress(&raw)).unwrap();
+        dir
+    }
+
+    /// WORLD-STAMP: the world list asks only for a world a newer build saved, and only with the setting on.
+    #[test]
+    fn a_newer_world_is_asked_about_and_other_worlds_open_silently() {
+        let newer = stamped_world("newer", "999.0.0");
+        let same = stamped_world("same", mc_update::build_stamp::VERSION);
+        let old = stamped_world("old", "0.0.1");
+        assert_eq!(newer_world_version(&newer, true).as_deref(), Some("999.0.0"));
+        assert_eq!(newer_world_version(&newer, false), None, "the setting off");
+        assert_eq!(newer_world_version(&same, true), None);
+        assert_eq!(newer_world_version(&old, true), None);
+        let missing = std::env::temp_dir().join(format!("mcr-newer-missing-{}", std::process::id()));
+        assert_eq!(newer_world_version(&missing, true), None, "a folder without level.dat");
+        for d in [newer, same, old] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn the_question_names_the_build_the_risk_and_the_backup() {
+        let (head, tail) = newer_world_text("0.7.12");
+        assert_eq!(head, "This world was last played in a newer version (0.7.12).");
+        assert_eq!(tail, "Opening it in this version may damage it. Back it up first.");
     }
 }

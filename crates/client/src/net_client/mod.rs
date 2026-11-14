@@ -2640,6 +2640,7 @@ mod tests {
             surface_ruins: false,
             deep_ruins: false,
             announce_achievements: false,
+            world_stamp: false,
             stats_survival_only: false,
             entity_net_smooth: false,
             fix_traveller_position: false,

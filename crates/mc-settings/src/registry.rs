@@ -1177,6 +1177,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("deep-ruins")
         .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
         .at(U::World, "World Generation"),
+    tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
+        .integrated("world-newer-warning")
+        .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")
+        .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
@@ -1502,6 +1506,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
         .dedicated()
         .hint("Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file.")
+        .at(U::Server, "Server"),
+    tog("refuse-newer-world", Server, "Refuse Newer World", "false", Restart)
+        .dedicated()
+        .hint("The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)

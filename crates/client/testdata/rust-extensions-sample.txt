@@ -54,6 +54,7 @@ server_hardening=off
 modern_commands=off
 world_gen=on
 content_packs=off
+world_newer_warning=off
 ca_enabled=off
 sonar_block=on
 snow_golem_damage=5

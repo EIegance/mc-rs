@@ -155,6 +155,12 @@ pub struct DedicatedSettings {
     /// The extension `server-log-times` (not a vanilla property): console lines and `server.log` start with `yyyy-MM-dd HH:mm:ss [LEVEL]` (vanilla's
     /// log format, `crate::serverlog`). Default true; read only when the file has the key, never written back.
     pub log_times: bool,
+    /// The extension `world-newer-warning` (WORLD-STAMP; not a vanilla property): every save stamps level.dat with the build, and a world saved by a
+    /// newer build is warned about at the start. Default true; read only when the file has the key, never written back.
+    pub world_newer_warning: bool,
+    /// The extension `refuse-newer-world` (WORLD-STAMP): the server stops at the start instead of only warning when the world was saved by a newer
+    /// build. Default false; needs `world-newer-warning`.
+    pub refuse_newer_world: bool,
     /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
     /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
     pub chunk_send_rate: i32,
@@ -404,6 +410,8 @@ impl DedicatedSettings {
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
         let log_times = if p.contains("server-log-times") { p.get_bool("server-log-times", true) } else { true };
+        let world_newer_warning = !p.contains("world-newer-warning") || p.get_bool("world-newer-warning", true);
+        let refuse_newer_world = p.contains("refuse-newer-world") && p.get_bool("refuse-newer-world", false);
         // (0, or any number below it, is Auto; 1 to 4 are raised to vanilla's 5)
         let chunk_send_rate = if p.contains("chunk-send-rate") {
             match p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE) {
@@ -519,6 +527,8 @@ impl DedicatedSettings {
             share_skins,
             sort_assist,
             log_times,
+            world_newer_warning,
+            refuse_newer_world,
             chunk_send_rate,
             serve_client_updates,
             voice,

@@ -238,6 +238,15 @@ fn main() {
     if let Some(e) = preset_error {
         mc_server::slog!("(worldgen) {e}");
     }
+    // WORLD-STAMP: a world saved by a newer build is warned about (and refused only with `refuse-newer-world`); never a backup
+    match mc_server::world_stamp::server_start_gate(&dir, s.world_newer_warning, s.refuse_newer_world) {
+        Ok(Some(line)) => eprintln!("[WARNING] {line}"),
+        Ok(None) => {}
+        Err(line) => {
+            eprintln!("[SEVERE] {line}");
+            std::process::exit(1);
+        }
+    }
     let cfg = HostConfig {
         clock_seed: None,
         dir: dir.clone(),
@@ -267,6 +276,7 @@ fn main() {
         surface_ruins: s.surface_ruins,
         deep_ruins: s.deep_ruins,
         announce_achievements: s.announce_achievements,
+        world_stamp: s.world_newer_warning,
         stats_survival_only: s.stats_survival_only,
         entity_net_smooth: s.entity_net_smooth,
         fix_traveller_position: s.fix_traveller_position,

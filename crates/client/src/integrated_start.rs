@@ -128,6 +128,7 @@ fn host_config(
         view_distance: view,
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
+        world_stamp: ext.world_newer_warning,
         stats_survival_only: ext.stats_survival_only,
         entity_net_smooth: ext.entity_net_smooth,
         fix_traveller_position: ext.fix_traveller_position,

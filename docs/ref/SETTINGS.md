@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 335 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 337 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -326,6 +326,7 @@ Every key of the settings registry: 335 rows on 9 pages, in registry order, one 
 | `modern_commands` | Modern Commands | `on` | on / off | - | Next world | - | Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
+| `world_newer_warning` | Newer World Warning | `on` | on / off | - | Next world | - | Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | `sonar_block` | Sonar Block | `off` | on / off | - | Next world | - | Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe. |
 | `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
@@ -412,6 +413,7 @@ Every key of the settings registry: 335 rows on 9 pages, in registry order, one 
 | `max-connections-per-ip` | Connections per IP | `32` | 0..100 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
 | `login-timeout` | Login Timeout | `60` | 0..600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
 | `server-log-times` | Log Time Stamps | `true` | on / off | - | Restart | - | Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file. |
+| `refuse-newer-world` | Refuse Newer World | `false` | on / off | - | Restart | - | The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on. |
 | **World Generation** | | | | | | | |
 | `worldgen-preset` | Preset | `vanilla` | `vanilla` / `vanilla-large-biomes` / `more-mountains` / `rare-diamonds` / `wild-caves` / `tall-mountains` / `beta-1.7.3` / `chalk-coasts` / `grand-range` / `grand-range-tall` / `volcanoes` / `volcanoes-tall` / `frontier` / `beta-lands` / `wonders` / `wonders-tall` / `more-biomes` / `fjordland` / `lush-grottos` / `lava-tubes` / `echoing-chasms` / `wonders-plus` / `wonders-plus-tall` / `jagged-peaks` / `jagged-peaks-tall` / `stony-peaks` / `stony-peaks-tall` / `peaks-and-valleys` / `peaks-and-valleys-tall` / `new-lands` / `winding-caverns` / `cheese-hollows` / `underground-rivers` / `cathedral-halls` | - | Next world | - | The world generation preset of a new world; used when World Generation is on. |
 | `worldgen-height` | World Height | `vanilla` | `vanilla` / `tall` | - | Next world | - | A new world's height: Tall adds a deep layer below bedrock and a high one above y 256; needs World Generation. |
