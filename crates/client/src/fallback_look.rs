@@ -135,7 +135,7 @@ mod tests {
         let (name, side, px) = generated_sprite();
         assert_eq!((name.as_str(), side, px.len()), ("mcrs_unknown", 16, 256));
         let rgba = mc_core::fallback::unknown_sprite();
-        assert!(px.iter().zip(rgba.chunks_exact(4)).all(|(p, c)| *p == u32::from_be_bytes([c[3], c[0], c[1], c[2]])));
+        assert!(px.iter().zip(rgba.as_chunks::<4>().0).all(|(p, c)| *p == u32::from_be_bytes([c[3], c[0], c[1], c[2]])));
         assert!(px.iter().all(|p| p >> 24 == 255), "opaque");
     }
 }
