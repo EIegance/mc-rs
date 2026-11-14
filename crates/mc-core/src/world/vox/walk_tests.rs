@@ -144,7 +144,8 @@ fn a_walled_off_bed_is_given_up_with_the_hint_and_the_villager_stops_trying() {
     let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
     assert!(m.goals.goals.iter().all(|(_, g)| !matches!(g, crate::entity::Goal::VoxSchedule { phase, .. } if *phase != schedule::PHASE_NONE)), "{:?}", m.goals.goals);
     // the dawn evaluation says why, and the day's flag is gone
-    run(&mut w, 24000 + 40, 160);
+    // (continuously: a clock that jumps over the night reads as a skipped night, which counts as slept)
+    run(&mut w, 12600, 11600);
     let v = vox_of(&w, id);
     let row = v.report.iter().find(|r| r.need == Need::HomeBed).expect("a bed report");
     assert_eq!((row.state, row.hint), (NeedState::Unmet, rules::hint::COULD_NOT_REACH_BED));
