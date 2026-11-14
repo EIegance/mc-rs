@@ -238,3 +238,69 @@ fn a_barrel_metadata_round_trips_through_the_helpers() {
         }
     }
 }
+
+/// The barrel's 27 slots are a plain block entity of its own on disk (`Chest`, which is what the first barrels of the playtest worlds saved too): what was
+/// in a barrel comes back after a chunk save and load, with its facing, and an old save's barrel (a chest tile entity under block 207) is the same thing.
+#[test]
+fn the_27_slots_of_a_barrel_survive_a_chunk_save_and_load_and_an_old_barrel_loads() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    let meta = w.get_block_metadata(12, 64, 12);
+    if let Some(BlockEntity::Chest(c)) = w.get_block_entity(12, 64, 12) {
+        c.inventory[0] = Some(ItemStack::new(264, 3, 0));
+        c.inventory[13] = Some(ItemStack::new(5, 64, 2));
+        c.inventory[26] = Some(ItemStack::new(1, 10, 0));
+    }
+    let chunk = w.chunk(0, 0).expect("the chunk of (12, 64, 12)");
+    let level = chunk.write_nbt(0, true, &[]);
+    let mut root = crate::nbt::NbtCompound::new();
+    root.put("Level", crate::nbt::Nbt::Compound(level));
+    let back = Chunk::load_nbt(&root, 0, 0, true, &mut Vec::new()).expect("loads").expect("a chunk");
+    assert_eq!((back.get_block(12, 64, 12), back.get_metadata(12, 64, 12)), (vox::BARREL, meta));
+    let Some(BlockEntity::Chest(c)) = back.block_entities.get(&crate::chunk::BlockPos { x: 12, y: 64, z: 12 }) else { panic!("the barrel's storage came back") };
+    assert_eq!(c.inventory.len(), 27);
+    let kinds: Vec<(usize, i32, i32, i32)> = c.inventory.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, s.id, s.size, s.metadata))).collect();
+    assert_eq!(kinds, [(0, 264, 3, 0), (13, 5, 64, 2), (26, 1, 10, 0)]);
+
+    // an old world's barrel: a `Chest` tile entity written by the chest-based barrel (slots 0..=26, the old tag layout) loads as the barrel's storage
+    let mut old = BlockEntity::Chest(Default::default());
+    if let BlockEntity::Chest(c) = &mut old {
+        c.inventory[5] = Some(ItemStack::new(266, 7, 0));
+    }
+    let nbt = old.write_nbt(3, 70, 4);
+    let (be, x, y, z) = crate::chunk::block_entity_from_nbt(&nbt).expect("a chest entity reads back");
+    assert_eq!((x, y, z), (3, 70, 4));
+    let BlockEntity::Chest(c) = be else { panic!("a chest entity") };
+    assert_eq!(c.inventory[5].as_ref().map(|s| (s.id, s.size)), Some((266, 7)));
+    w.set_block_with_metadata(3, 70, 4, vox::BARREL, 2, 3);
+    match w.block_use(3, 70, 4, 1, 0.0, Some(&mut p)) {
+        BlockUse::OpenChest(inv) => assert_eq!((inv.parts.clone(), inv.size), (vec![(3, 70, 4)], 27)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_hopper_fills_a_barrel_below_it_and_one_below_the_barrel_empties_it() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    // a hopper above the barrel, facing down (0) and holding two stones
+    w.set_block_with_metadata(12, 65, 12, 154, 0, 3);
+    w.get_block_entity(12, 65, 12);
+    w.simple_container_store(12, 65, 12, &[Some(ItemStack::new(1, 2, 0)), None, None, None, None]);
+    for _ in 0..30 {
+        w.hopper_tick(12, 65, 12);
+    }
+    let stones = |w: &mut World| match w.get_block_entity(12, 64, 12) {
+        Some(BlockEntity::Chest(c)) => c.inventory.iter().flatten().filter(|s| s.id == 1).map(|s| s.size).sum::<i32>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(stones(&mut w), 2, "the hopper pushed both stones into the barrel");
+    // a hopper under the barrel (facing down) pulls them out
+    w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
+    w.set_block_with_metadata(12, 63, 12, 154, 0, 3);
+    w.get_block_entity(12, 63, 12);
+    for _ in 0..30 {
+        w.hopper_tick(12, 63, 12);
+    }
+    assert_eq!(stones(&mut w), 0, "the hopper below pulled the stones out");
+}
