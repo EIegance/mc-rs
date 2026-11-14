@@ -8,6 +8,13 @@ use super::*;
 use crate::vox_ext::types::flag;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "dawn_tests.rs"]
+mod dawn_tests;
+#[cfg(test)]
+#[path = "dawn_bench.rs"]
+mod dawn_bench;
+
 /// A need that does not apply for now (a villager without a bed has no home space, decor or freedom to judge): shown as not applicable, never met.
 fn na(report: &mut Vec<NeedReport>, need: Need) {
     report.push(NeedReport { need, state: NeedState::NotApplicable, hint: hint::NONE, have: 0, want: 0 });
@@ -62,8 +69,11 @@ impl World {
         // (`!=`, not `<`: `/time set` moves `day_time` back, and the villager must not wait for the clock to catch up)
         if eval_day != day {
             if tod < 3000 {
-                if tod >= 40 + (e.id % 100) as i64 {
+                // (A3-3: the dawn queue, not `id % 100`: the villager goes when the tick's read budget has room)
+                if tod >= 40 && self.vox_dawn_turn(&cfg, e, ax, day, tod) {
+                    let r0 = self.vox_reads();
                     self.vox_dawn_eval(&cfg, e, l, ax, day);
+                    self.vox_dawn_charge(r0);
                 }
             } else {
                 vox_mut(ax).eval_day = day;
@@ -78,6 +88,32 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Whether the dawn of this villager runs now (A3-3): the village slots of the day have run (L4: billets, forge caps and happiness come before the
+    /// villagers' own dawn; a pass that is still missing at tod 1000 does not hold it back), the tick has dawn reads left (`dawn.read-budget`), and the walk of
+    /// its village is done (built a slice of the budget at a time).
+    fn vox_dawn_turn(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, ax: &AnimalCtx, day: i64, tod: i64) -> bool {
+        if tod < 1000 && self.vox.as_ref().is_some_and(|w| w.last_pass_day != day) {
+            return false;
+        }
+        let left = self.vox_dawn_left(cfg);
+        if left == 0 {
+            return false;
+        }
+        let r0 = self.vox_reads();
+        let ready = self.vox_dawn_walk_ready(cfg, e, ax, day, left);
+        self.vox_dawn_charge(r0);
+        ready
+    }
+
+    /// Re-roll day (A3-3): a villager with new offers shows it (happy villager particles, `mob.villager.yes`) to a player within 32 blocks.
+    fn vox_reroll_show(&mut self, e: &EntityBase, l: &LivingBase) {
+        if self.nearest_player(e.x, e.y, e.z, 32.0).is_none() {
+            return;
+        }
+        self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 14 });
+        self.living_sound(e, "mob.villager.yes", l.sound_volume, 1.0);
     }
 
     /// Beds, the bell, the job (plan 1.1).
@@ -234,7 +270,7 @@ impl World {
                 if let Some(bl) = v.bell {
                     targets.push(bl);
                 }
-                let w = self.vox_walk(b, &targets, (vill_center, vill_radius + cfg.graph_margin), 3072);
+                let w = self.vox_walk_dawn(vidx, b, &targets, (vill_center, vill_radius + cfg.graph_margin), 3072, false);
                 let all = targets.iter().enumerate().all(|(i, _)| w.reached[i]);
                 Some((w.unknown || w.capped || (all && w.cells as i32 >= cfg.needs_freedom_min_cells), hint::NO_WAY_OUT))
             }
@@ -254,7 +290,7 @@ impl World {
                 (Prof::Guard, Some(j)) => {
                     role_pos = Some((Prof::Guard, j));
                     let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
-                    let walk = self.vox_walk(j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072);
+                    let walk = self.vox_walk_dawn(vidx, j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072, true);
                     let exit = walk.unknown || walk.capped || walk.far > vill_radius + 2;
                     let billeted = v.guard.as_ref().is_some_and(|g| g.billet.is_some());
                     let worked = flags & flag::WORKED != 0;
@@ -322,6 +358,7 @@ impl World {
                 // WP-A's roll call: new offers for the cycle, seeded by world seed, UUID and cycle; stock by happiness and mourning
                 if crate::vox_ext::prof::trades(v.prof) {
                     self.vox_reroll_offers(me, e.uuid, ax.vil.village, &mut v);
+                    self.vox_reroll_show(e, l);
                 }
             }
         }
