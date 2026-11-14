@@ -146,3 +146,9 @@ block/item/entity/window adds its row in the same commit (the F1 test fails othe
 - The Sonar and Custom Art strip routines already read the table (`stand_in_block` / `stand_in_item`); `sonar_sub.rs` still has its own packet walk (F3 replaces it with
   `block_for` / `item_for`).
 - Not rows: the vanilla sub-ids (19:1, 99/100:14-15: harmless meta values), enchantments, statistics.
+
+## F5 as built
+
+- `mc-core/src/fallback/world_file.rs`: `<world>/mcrs/fallbacks.json`, format 1 (`format`, `compat`, `build`, `blocks`, `items`; `meta` / `damage` = `"zero"`, `"keep"` or 16 values). `install(dir)` on world open (feeds `set_world_rows` / `set_world_item_rows` with the rows of ids this build lacks; clears them for a world without a usable file), `write(dir, COMPAT, build)` on every save and at world creation (own table + kept foreign declarations, skipped when identical, atomic rename). Corrupt / newer-format file: own table only, a message on stderr.
+- `Meta::Table` (16 values) carries a newer build's `Meta::Map`. Item rows too (`world_item_row`, used by `item_for`). The `entities` map of section 5 is not written: a rolled-back server never simulates foreign entities and `entity_fallback` is exhaustive over the kinds it knows.
+- The simulation of a placeholder block stays `UNKNOWN_BLOCK` (the file's stand-in feeds the packets, F3, not the collision shape).

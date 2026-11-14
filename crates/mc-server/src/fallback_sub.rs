@@ -842,6 +842,45 @@ mod tests {
         assert_eq!(one(0, 2256, 0), None);
     }
 
+    /// F5, an older build: the world's file declares the stand-ins of ids this build lacks (it reads the text a newer build wrote), and the substitution uses them.
+    #[test]
+    fn an_older_build_substitutes_with_the_rows_of_the_world_file() {
+        let file = br#"{"format":1,"compat":50,"build":"9.9","blocks":[{"id":3950,"key":"future_glass","since":50,"to":20,"meta":"zero"}],
+            "items":[{"id":2950,"key":"future_gem","since":50,"to":264,"damage":"zero"}]}"#;
+        let f = fallback::world_file::parse(file).unwrap();
+        fallback::set_world_rows(f.blocks);
+        fallback::set_world_item_rows(f.items);
+        let one = |level, id, meta| {
+            let b = body(&BlockUpdate { x: 1, y: 64, z: -2, block: id, metadata: meta });
+            sub(level, 53, &b).map(|o| read::<BlockUpdate>(&o)).map(|p| (p.block, p.metadata))
+        };
+        let slot = |level, id| {
+            let mut it = net_item(id, 2, 5);
+            item(&mut it, level).then(|| it.map(|i| (i.id, i.metadata)))
+        };
+        // a client of this build's floor gets the file's glass and gem, not bedrock; a client that knows the ids (50) gets them raw
+        assert_eq!(one(fallback::FLOOR_LEVEL, 3950, 3), Some((20, 0)));
+        assert_eq!(one(0, 3950, 3), Some((20, 0)));
+        assert_eq!(one(50, 3950, 3), None);
+        assert_eq!(slot(fallback::FLOOR_LEVEL, 2950), Some(Some((264, 0))));
+        assert_eq!(slot(50, 2950), None);
+        // a chunk: id 3950 = 0xF6E (low byte 110, upper nibble 15) at index 7 of the one section (Nether layout: no sky light)
+        let b = chunk_with(0b1, 0b1, false, |d, _, add_base| {
+            d[7] = 110;
+            d[add_base + 3] = 0xF0;
+        });
+        let d = unpacked(&sub(fallback::FLOOR_LEVEL, 51, &b).expect("rewritten"), 10240 + 2048 + 256);
+        assert_eq!(d[7], 20);
+        assert_eq!(d[10240 + 3] >> 4, 0);
+        assert!(sub(50, 51, &b).is_none());
+        assert!(fallback::sub_ceiling() >= 50);
+        // without the file the ids are placeholders again: bedrock below the floor, as they are from it
+        fallback::set_world_rows(Vec::new());
+        fallback::set_world_item_rows(Vec::new());
+        assert_eq!(one(fallback::FLOOR_LEVEL, 3950, 3), None);
+        assert_eq!(one(0, 3950, 3), Some((7, 0)));
+    }
+
     #[test]
     fn the_window_opening_is_refused_for_a_window_the_client_lacks() {
         let open = |kind: i32| body(&OpenInventoryMenu { menuId: 3, type_: kind, displayName: mc_net::JString::from("x"), size: 2, hasCustomName: true, ownerId: 0 });

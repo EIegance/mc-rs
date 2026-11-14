@@ -24,6 +24,10 @@ use std::sync::{OnceLock, RwLock};
 
 #[cfg(test)]
 mod tests;
+/// Serialises the tests that set the process-wide world rows.
+#[cfg(test)]
+pub(crate) static ROWS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub mod world_file;
 
 // ---------------------------------------------------------------------------------------------------------------- levels
 
@@ -67,6 +71,8 @@ pub enum Meta {
     Keep,
     /// A function of the value (a mask, a range the stand-in accepts).
     Map(fn(i32) -> i32),
+    /// A function of the value as a table over 0..16 (what a world file stores for a [`Meta::Map`] of a newer build).
+    Table(&'static [i32; 16]),
 }
 
 impl Meta {
@@ -75,6 +81,7 @@ impl Meta {
             Meta::Zero => 0,
             Meta::Keep => m,
             Meta::Map(f) => f(m),
+            Meta::Table(t) => t[(m & 15) as usize],
         }
     }
 }
@@ -218,7 +225,9 @@ pub fn item_row(id: i32) -> Option<&'static ItemFallback> {
 }
 
 static WORLD_MAX_SINCE: AtomicU32 = AtomicU32::new(0);
+static WORLD_ITEMS_MAX_SINCE: AtomicU32 = AtomicU32::new(0);
 static WORLD_ROWS: RwLock<Vec<BlockFallback>> = RwLock::new(Vec::new());
+static WORLD_ITEMS: RwLock<Vec<ItemFallback>> = RwLock::new(Vec::new());
 
 /// F5: the stand-ins the world file declares for ids this build lacks (replaces the previous set; an empty list clears it). Rows for ids this build has a row of are ignored
 /// by the lookups.
@@ -227,9 +236,25 @@ pub fn set_world_rows(rows: Vec<BlockFallback>) {
     *WORLD_ROWS.write().unwrap_or_else(|e| e.into_inner()) = rows;
 }
 
+/// F5: the same for items.
+pub fn set_world_item_rows(rows: Vec<ItemFallback>) {
+    WORLD_ITEMS_MAX_SINCE.store(rows.iter().map(|r| r.since).max().unwrap_or(0), Ordering::Relaxed);
+    *WORLD_ITEMS.write().unwrap_or_else(|e| e.into_inner()) = rows;
+}
+
 /// The world-declared row of an id (only ids without a built-in row and without a registered block ever reach it).
 pub fn world_row(id: i32) -> Option<BlockFallback> {
     WORLD_ROWS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.id == id).copied()
+}
+
+/// The world-declared row of an item id.
+pub fn world_item_row(id: i32) -> Option<ItemFallback> {
+    WORLD_ITEMS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.id == id).copied()
+}
+
+/// The world rows (blocks, items) as they are set now (the world file keeps those of ids this build lacks when it writes).
+pub fn world_rows_now() -> (Vec<BlockFallback>, Vec<ItemFallback>) {
+    (WORLD_ROWS.read().unwrap_or_else(|e| e.into_inner()).clone(), WORLD_ITEMS.read().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 /// The level from which the server substitutes nothing for a client (F3): [`FLOOR_LEVEL`] (placeholders), the highest `since` of the built-in rows and of the world's
@@ -237,7 +262,7 @@ pub fn world_row(id: i32) -> Option<BlockFallback> {
 pub fn sub_ceiling() -> u32 {
     static BUILTIN: OnceLock<u32> = OnceLock::new();
     let built = *BUILTIN.get_or_init(|| max_since().max(FLOOR_LEVEL));
-    built.max(WORLD_MAX_SINCE.load(Ordering::Relaxed))
+    built.max(WORLD_MAX_SINCE.load(Ordering::Relaxed)).max(WORLD_ITEMS_MAX_SINCE.load(Ordering::Relaxed))
 }
 
 /// One non-vanilla mob type of packet 24 (AddMob) and what a client below `since` is sent (none exists yet: a future mob adds its row here, with its `entity_fallback` /
@@ -329,8 +354,14 @@ pub fn item_for(id: i32, damage: i32, level: u32) -> ItemFor {
         }
         return if r.to < 0 { ItemFor::Hidden } else { ItemFor::As { id: r.to, damage: r.damage.apply(damage), keep_tag: r.keep_tag } };
     }
-    if level < FLOOR_LEVEL && is_placeholder_item(id) {
-        return ItemFor::As { id: PLACEHOLDER_STAND_IN, damage: 0, keep_tag: false };
+    if is_placeholder_item(id) {
+        if let Some(r) = world_item_row(id) {
+            if r.since > level {
+                return if r.to < 0 { ItemFor::Hidden } else { ItemFor::As { id: r.to, damage: r.damage.apply(damage), keep_tag: false } };
+            }
+        } else if level < FLOOR_LEVEL {
+            return ItemFor::As { id: PLACEHOLDER_STAND_IN, damage: 0, keep_tag: false };
+        }
     }
     ItemFor::Same
 }

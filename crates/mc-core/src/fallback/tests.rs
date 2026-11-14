@@ -128,6 +128,7 @@ fn item_for_substitutes_and_drops_the_damage() {
 
 #[test]
 fn world_rows_declare_stand_ins_for_unknown_ids() {
+    let _g = super::ROWS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // ids no build registers; the rows are process-wide, so this is the only test that sets them (and it clears them at the end)
     assert_eq!(block_for(3990, 1, LEGACY_LEVEL), (PLACEHOLDER_STAND_IN, 0));
     set_world_rows(vec![BlockFallback { id: 3990, key: "x", since: FLOOR_LEVEL + 5, to: 98, meta: Meta::Zero }]);

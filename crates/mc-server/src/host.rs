@@ -415,6 +415,8 @@ impl Host {
         // (the backport blocks this world stored keep their ids on load with the switches off too: the world's stamp names them)
         let stamped = mc_backports::stamp::Stamp::load(&dir).ok().flatten().map(|s| s.blocks.values().map(|&id| i32::from(id)).collect::<Vec<_>>());
         mc_core::bp_ext::blocks::set_stamped_on_load(stamped.unwrap_or_default());
+        // (F5: the stand-ins this world's file declares for ids this build lacks; every save writes the rows back)
+        mc_core::fallback::world_file::install(&dir);
         let dat = std::fs::read(dir.join("level.dat")).ok();
         let old = std::fs::read(dir.join("level.dat_old")).ok();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
@@ -702,6 +704,7 @@ impl Host {
         }
         if !integrated || dat.is_none() && old.is_none() {
             write_world(&mut server, &dir, &level, true);
+            write_fallbacks_file(&dir);
         }
         Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, surface_ruins: cfg.surface_ruins, level, dir, files: cfg.files, session_token })
     }
@@ -813,6 +816,7 @@ impl Host {
         }
         write_world(&mut self.server, &self.dir, &self.level, wait);
         self.write_backport_stamp();
+        write_fallbacks_file(&self.dir);
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
     }
 
@@ -1557,5 +1561,12 @@ mod tests {
         assert_eq!(civil_date(59), (3, 1));
         assert_eq!(civil_date(11_016), (2, 29)); // 2000-02-29
         assert_eq!(civil_date(20_392), (10, 31)); // 2025-10-31
+    }
+}
+
+/// F5: the world's fallback rows (`mc_core::fallback::world_file`): this build's table plus the declarations it keeps for ids it lacks. A failure is logged, never fatal.
+fn write_fallbacks_file(dir: &std::path::Path) {
+    if let Err(e) = mc_core::fallback::world_file::write(dir, mc_update::COMPAT, env!("CARGO_PKG_VERSION")) {
+        eprintln!("The fallbacks file of the world could not be written: {e}");
     }
 }
