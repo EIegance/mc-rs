@@ -20,3 +20,12 @@ Decisions the audit text left open:
 - **Re-roll show.** After `vox_reroll_offers` a trading villager sends status 14 and `mob.villager.yes` (volume of the villager, pitch 1.0, no Random draw)
   when a player is within 32 blocks.
 - The dawn walks are dropped at tod 3000 (`vox_tick`).
+
+Bench (`dawn_bench.rs`, env `DAWN_BENCH=1`; VM oracle, tick-thread user instructions; A = base 098da09c3, B = this branch; huts around the village centre, no bell
+block yet, every second villager a mason; ticks 22000-27600; 200 villagers = 4 villages of 50):
+- steady night, instr/tick: 3x30 A 1 660 705, B 1 657 132 (-0.2 %); 200 A 4 086 080, B 4 078 137 (-0.2 %).
+- steady day, instr/tick: 3x30 A 1 794 638, B 1 788 258 (-0.4 %); 200 A 4 236 032, B 4 228 430 (-0.2 %).
+- dearest dawn-evaluation tick (tod >= 40): 3x30 A 24.6 M instr / 1.82 ms, B 8.4 M / 0.75 ms; 200 A 48.8 M / 3.84 ms, B 24.3 M / 2.26 ms.
+- dawn window (3000 ticks) total: 3x30 A 7.10 G, B 5.81 G (-18 %); 200 A 16.6 G, B 13.7 G (-17 %).
+Not this package: the tick at tod 1 (and 4, 7, 10) costs 60 M instr / 4.8 ms (90 villagers) and 138 M / 11 ms (200) on both sides: the whole village changes its
+schedule phase at 24000 and starts its path searches at once (audit F6, lockstep; A3-2a's `schedule.offset` is the fix).
