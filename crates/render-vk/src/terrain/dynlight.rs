@@ -1,18 +1,21 @@
 //! Dynamic lights of the native terrain (GFXFIX-3, **not vanilla**; `docs/research/LOWEND_GFXFIX_SPEC.md`). The client hands over up to [`MAX_LIGHTS`] point
 //! lights (a world position and a level in the lightmap's 0..15 units) per frame; the terrain vertex shader raises a vertex's block light to
-//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the fragment's section. No remeshing: the sections' vertices
-//! and the meshes are untouched. ILLUM-EDGES: the level is worked out **per pixel** in the fragment shader (the vertex shader hands over the camera-relative
-//! position and the section's mask word); per vertex, the nonlinear level (the cone's soft edge, the max with the vertices' own light) was interpolated over the
-//! two triangles of a face and its edges looked triangular in motion.
+//! `max(block light, (level - distance) * 16)` for the lights whose sphere (radius = level) touches the vertex's section. No remeshing: the sections' vertices
+//! and the meshes are untouched. The level is worked out **per vertex** (the 0.7.8 cost: a frame time flat in the number of lights; a per-pixel version cost
+//! 0.06 to 0.3 ms of terrain GPU time for 1 to 4 lights and was dropped, user 2026-11-14). ILLUM-EDGES, the artefact of the per-vertex cone and its fix: the
+//! cone's angular edge (11 to 32 degrees) was narrower than two blocks within a few blocks of the wearer, so the two triangles of a 1 x 1 face, which interpolate
+//! the four corner levels along one diagonal, showed as triangles in motion. [`cone_level`] is now a function of the distance across the axis against a width
+//! that never falls below [`CONE_SOFT`] blocks, so no edge is narrower than about two blocks (what a vertex grid can show).
 //!
 //! - The uniform block of every pass holds the lights camera-relative (`pack`) and their count; a count of 0 leaves the shader's output as it was.
 //! - A per-table-slot mask word (`terrain.wgsl` binding 7, one bit per light) says which lights touch the section in that slot ([`DynLights::touched_sections`]
 //!   walks the at most 27 sections each light's sphere touches), so a section without a light pays one load and one branch.
 //! - [`shader_level`] is the shader's formula in Rust, for the tests.
 //! - **Cones** (LIGHT-HELMET, `illumination_enchant`): a light may carry a [`Cone`], a unit axis and a reach. Its level is then the glow of a point light
-//!   (`level - distance`) raised to [`cone_level`] inside the cone: `PEAK * (1 - (d / reach)^2)` times a smooth angular falloff
-//!   (`smoothstep(COS_OUTER, COS_INNER, cos angle)`, a soft edge from 11 to 32 degrees off the axis), 0 behind the light. A cone is one entry of the
-//!   at most [`MAX_LIGHTS`]; the shader pays one dot product and one smoothstep per vertex for it. No occlusion, as for the points.
+//!   (`level - distance`) raised to [`cone_level`] inside the cone: `PEAK * (1 - (d / reach)^2)` times a smooth lateral falloff across the axis (full
+//!   within 25 % of the cone's width there, 0 at its edge, the width being `axial * tan 32 deg + CONE_SOFT`) and an axial ramp-in over the first `CONE_RAMP` blocks,
+//!   0 behind the light. A cone is one entry of the at most [`MAX_LIGHTS`]; the shader pays a dot product, two roots and a smoothstep per vertex for it. No
+//!   occlusion, as for the points.
 
 /// The most lights a frame has (one bit each in a section's mask word).
 pub const MAX_LIGHTS: usize = 32;
@@ -21,10 +24,15 @@ pub const MAX_LEVEL: f32 = 15.0;
 
 /// The brightest level of a cone (on its axis at the light).
 pub const CONE_PEAK: f32 = 15.0;
-/// The cosine of the angle off the axis where a cone's light ends (32 degrees).
-pub const COS_OUTER: f32 = 0.848_048_1;
-/// The cosine of the angle off the axis up to which a cone is at full strength (11 degrees).
-pub const COS_INNER: f32 = 0.981_627_2;
+/// The tangent of the angle off the axis where a cone's light ends far from the light (32 degrees).
+pub const CONE_TAN: f32 = 0.624_869_35;
+/// The margin in blocks added to a cone's width at every distance, and the length over which it ramps in along the axis: the cone has no edge sharper than
+/// about this (a vertex grid of 1 block cannot show a narrower one without the triangles of a face showing).
+pub const CONE_SOFT: f32 = 3.0;
+/// The length in blocks over which a cone ramps in along its axis (no step across the plane through the light).
+pub const CONE_RAMP: f32 = 1.5;
+/// The share of the cone's width (across the axis) that is at full strength; the level falls smoothly to 0 from there to the edge.
+pub const CONE_CORE: f32 = 0.25;
 /// The longest reach of a cone.
 pub const MAX_REACH: f32 = 64.0;
 
@@ -64,15 +72,23 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// The level of a cone at `v`, the vector from the light to the point: 0 past the reach or behind the light, else
-/// `CONE_PEAK * (1 - (d / reach)^2) * smoothstep(COS_OUTER, COS_INNER, cos)`. This is the shader's cone branch.
+/// `CONE_PEAK * (1 - (d / reach)^2) * (1 - smoothstep(CONE_CORE, 1, u)) * smoothstep(0, CONE_RAMP, a)` with `a` the distance along the axis and
+/// `u = (distance across the axis) / (a * CONE_TAN + CONE_SOFT)`. This is the shader's cone branch.
 pub fn cone_level(v: [f32; 3], axis: [f32; 3], reach: f32) -> f32 {
-    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if reach <= 0.0 || d >= reach {
+    let d2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if reach <= 0.0 || d2 >= reach * reach {
         return 0.0;
     }
-    let cos = if d > 1.0e-4 { (v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / d } else { 1.0 };
-    let t = d / reach;
-    CONE_PEAK * (1.0 - t * t) * smoothstep(COS_OUTER, COS_INNER, cos)
+    let a = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
+    if a <= 0.0 {
+        return 0.0;
+    }
+    let u = (d2 - a * a).max(0.0).sqrt() / (a * CONE_TAN + CONE_SOFT);
+    if u >= 1.0 {
+        return 0.0;
+    }
+    let t = d2.sqrt() / reach;
+    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_RAMP, a)
 }
 
 /// The lights of a frame.
@@ -190,22 +206,29 @@ pub fn light_touches_box(l: &DynLight, origin: [i32; 3]) -> bool {
     sphere_touches_box(l.pos, f64::from(l.level), origin) || l.cone.is_some_and(|c| cone_meets_box(l.pos, c, origin))
 }
 
-/// Whether the cone (apex `apex`, the axis and reach of `c`, lit up to [`COS_OUTER`] off the axis) may light the box at `origin`. Conservative: it tests the
-/// sphere round the box (radius 8 * sqrt 3) against the cone: the sphere's centre is within the reach plus the radius, and the angle of the centre off the
-/// axis is within the cone's half angle plus the angle the sphere covers as seen from the apex (or the apex is inside the sphere).
+/// Whether the cone (apex `apex`, the axis and reach of `c`) may light the box at `origin`. Conservative: it tests the sphere round the box (radius
+/// 8 * sqrt 3) against the cone: the sphere's centre is within the reach plus the radius, and the angle of the centre off the axis is within the cone's half
+/// angle plus the angle the sphere covers as seen from the apex (or the apex is inside the sphere). The lit region is the cone of half angle
+/// `atan(CONE_TAN)` whose apex is moved back along the axis by `CONE_SOFT / CONE_TAN` (the width is `a * CONE_TAN + CONE_SOFT`): the angle is measured from there.
 pub fn cone_meets_box(apex: [f64; 3], c: Cone, origin: [i32; 3]) -> bool {
     const RADIUS: f64 = 13.856_406_460_551_018; // 8 * sqrt(3)
     let centre = [f64::from(origin[0]) + 8.0, f64::from(origin[1]) + 8.0, f64::from(origin[2]) + 8.0];
-    let v = [centre[0] - apex[0], centre[1] - apex[1], centre[2] - apex[2]];
+    let v0 = [centre[0] - apex[0], centre[1] - apex[1], centre[2] - apex[2]];
+    let d0 = (v0[0] * v0[0] + v0[1] * v0[1] + v0[2] * v0[2]).sqrt();
+    if d0 <= RADIUS {
+        return true;
+    }
+    if d0 - RADIUS >= f64::from(c.reach) {
+        return false;
+    }
+    let back = f64::from(CONE_SOFT) / f64::from(CONE_TAN);
+    let v = [v0[0] + f64::from(c.dir[0]) * back, v0[1] + f64::from(c.dir[1]) * back, v0[2] + f64::from(c.dir[2]) * back];
     let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if d <= RADIUS {
         return true;
     }
-    if d - RADIUS >= f64::from(c.reach) {
-        return false;
-    }
     let cos = ((v[0] * f64::from(c.dir[0]) + v[1] * f64::from(c.dir[1]) + v[2] * f64::from(c.dir[2])) / d).clamp(-1.0, 1.0);
-    let half = f64::from(COS_OUTER).acos();
+    let half = f64::from(CONE_TAN).atan();
     let covered = (RADIUS / d).asin();
     cos.acos() < half + covered
 }
@@ -257,8 +280,10 @@ mod tests {
     #[test]
     fn a_cone_is_bright_on_the_axis_soft_at_the_edge_and_dark_behind_and_past_its_reach() {
         let axis = [0.0, 0.0, 1.0];
-        // at the light and on the axis: the peak; the falloff is 1 - (d / reach)^2
-        assert_eq!(cone_level([0.0, 0.0, 0.0], axis, 20.0), CONE_PEAK);
+        // on the axis past the ramp-in the falloff is 1 - (d / reach)^2; at the light itself the ramp-in makes it 0 (no kink at the apex)
+        assert_eq!(cone_level([0.0, 0.0, 0.0], axis, 20.0), 0.0);
+        assert!(cone_level([0.0, 0.0, 0.1], axis, 20.0) < 0.25);
+        assert!((cone_level([0.0, 0.0, CONE_RAMP], axis, 20.0) - CONE_PEAK * (1.0 - (CONE_RAMP / 20.0).powi(2))).abs() < 1e-3);
         assert!((cone_level([0.0, 0.0, 10.0], axis, 20.0) - 15.0 * 0.75).abs() < 1e-4);
         assert!((cone_level([0.0, 0.0, 19.0], axis, 20.0) - 15.0 * (1.0 - 0.9025)).abs() < 1e-4);
         assert_eq!(cone_level([0.0, 0.0, 20.0], axis, 20.0), 0.0, "the reach is where it ends");
@@ -266,18 +291,36 @@ mod tests {
         // behind the light and at right angles: nothing
         assert_eq!(cone_level([0.0, 0.0, -3.0], axis, 20.0), 0.0);
         assert_eq!(cone_level([5.0, 0.0, 0.0], axis, 20.0), 0.0);
-        // the soft edge: full strength inside 11 degrees, nothing from 32, in between monotonically falling
+        assert_eq!(cone_level([5.0, 0.0, 0.01], axis, 20.0), 0.0, "a point beside the light, level with it, is dark");
+        // the soft edge, 10 blocks out: full strength in the core, nothing at the edge (the width there is 10 * cos * tan + CONE_SOFT), falling monotonically
         let at = |deg: f32| cone_level([deg.to_radians().sin() * 10.0, 0.0, deg.to_radians().cos() * 10.0], axis, 20.0);
         let full = 15.0 * 0.75;
-        assert!((at(5.0) - full).abs() < 1e-3 && (at(11.0) - full).abs() < 1e-2, "{} {}", at(5.0), at(11.0));
-        assert!(at(32.5) < 1e-3, "{}", at(32.5));
-        let mut last = at(11.0);
-        for deg in 12..=32 {
+        assert!((at(0.0) - full).abs() < 1e-3 && (at(5.0) - full).abs() < 0.3, "{} {}", at(0.0), at(5.0));
+        assert_eq!(at(60.0), 0.0);
+        let mut last = at(5.0);
+        let mut first_dark = None;
+        for deg in 6..=60 {
             let l = at(deg as f32);
             assert!(l <= last + 1e-4, "{deg}: {l} > {last}");
+            if l == 0.0 && first_dark.is_none() {
+                first_dark = Some(deg);
+            }
             last = l;
         }
-        assert!(at(21.0) > 0.2 * full && at(21.0) < 0.8 * full, "about half at the middle of the edge: {}", at(21.0));
+        assert!(first_dark.is_some_and(|d| (40..=55).contains(&d)), "the edge is a bit wider than 32 degrees near the light: {first_dark:?}");
+        assert!(at(30.0) > 0.0 && at(35.0) > 0.2 * full && at(35.0) < 0.9 * full, "mid-edge: {}", at(35.0));
+        // ILLUM-EDGES: sampled at the corners of 1 x 1 faces (a vertex grid), a neighbour never differs by more than 40 % of the peak, at any distance (the old
+        // 11-to-32 degree edge was a step of most of the peak across one block 3 blocks from the light)
+        for dist in [3.0f32, 4.0, 5.0, 8.0, 12.0] {
+            let mut worst = 0.0f32;
+            for iz in 0..24 {
+                for ix in -14..14 {
+                    let p = |x: i32, z: i32| cone_level([x as f32, 0.0, dist + z as f32], axis, 28.0);
+                    worst = worst.max((p(ix, iz) - p(ix + 1, iz)).abs()).max((p(ix, iz) - p(ix, iz + 1)).abs());
+                }
+            }
+            assert!(worst < CONE_PEAK * 0.4, "a step of {worst} between two vertices {dist} blocks out");
+        }
         // a degenerate reach shines nowhere
         assert_eq!(cone_level([0.0, 0.0, 1.0], axis, 0.0), 0.0);
     }
@@ -302,9 +345,9 @@ mod tests {
         assert_eq!(c[0], [0.0, 0.0, 1.0, 20.0]);
         assert_eq!(c[1], [0.0; 4]);
         assert!(l.has_cones() && !DynLights::new(&[light(0.0, 0.0, 0.0, 3.0)]).has_cones());
-        // behind it the glow remains: 6 - 2 = 4; in front the cone wins: 15 * (1 - 0.01) at 2 blocks
+        // behind it the glow remains: 6 - 2 = 4; in front the cone wins: 15 * (1 - 0.09) at 6 blocks (past the ramp-in)
         assert_eq!(shader_level_cones([0.0, 0.0, -2.0], &p, &c, 0b01), 4.0);
-        assert!((shader_level_cones([0.0, 0.0, 2.0], &p, &c, 0b01) - 15.0 * 0.99).abs() < 1e-4);
+        assert!((shader_level_cones([0.0, 0.0, 6.0], &p, &c, 0b01) - 15.0 * 0.91).abs() < 1e-4);
         // a point light beside it still lights by distance, and the cone's bit decides whether the cone counts
         assert_eq!(shader_level_cones([50.0, 0.0, 0.0], &p, &c, 0b11), 14.0);
         assert_eq!(shader_level_cones([0.0, 0.0, 10.0], &p, &c, 0b10), 0.0);

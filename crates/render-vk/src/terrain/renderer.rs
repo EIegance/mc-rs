@@ -2521,29 +2521,17 @@ impl Inner {
         let palette = self.palette;
         // (the solid quads' pass has its own fragment entry point while a section fades: the dither's `discard` would cost the other its early-Z)
         let fade_solid = variant == VARIANT_SOLID && self.fade_seconds > 0.0;
-        // (ILLUM-EDGES: a frame with dynamic lights draws with the lit entry points, which carry the position and the light mask to the fragment shader; a frame
-        // without lights keeps the plain ones and pays nothing for them)
-        let lit = self.dyn_lights.is_some();
-        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 } | if lit { 0x20 } else { 0 }, format, target.samples.as_raw(), a2c);
+        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(match (palette, lit) {
-                (true, true) => c"vs_pal_l",
-                (true, false) => c"vs_pal",
-                (false, true) => c"vs_main_l",
-                (false, false) => c"vs_main",
-            }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(match (fade_solid, variant == VARIANT_SOLID, a2c, lit) {
-                (true, _, _, false) => c"fs_solid_fade",
-                (true, _, _, true) => c"fs_solid_fade_l",
-                (false, true, _, false) => c"fs_solid",
-                (false, true, _, true) => c"fs_solid_l",
-                (false, false, true, false) => c"fs_ms",
-                (false, false, true, true) => c"fs_ms_l",
-                (false, false, false, false) => c"fs_main",
-                (false, false, false, true) => c"fs_main_l",
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(match (fade_solid, variant == VARIANT_SOLID, a2c) {
+                (true, _, _) => c"fs_solid_fade",
+                (false, true, _) => c"fs_solid",
+                (false, false, true) => c"fs_ms",
+                (false, false, false) => c"fs_main",
             }),
         ];
         let bindings = gpu::vertex_bindings(palette);
