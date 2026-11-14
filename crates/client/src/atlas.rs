@@ -633,6 +633,12 @@ impl Atlas {
 
     fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[crate::disc_texture::GeneratedSprite]) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
+        // FALLBACKS F4: the block atlas holds the unknown sprite, stitched with the generated ones (after every other, so no known sprite moves)
+        let mut generated: Vec<crate::disc_texture::GeneratedSprite> = generated.to_vec();
+        if dir == "blocks" {
+            generated.push(crate::fallback_look::generated_sprite());
+        }
+        let generated = &generated[..];
         for name in names {
             let Some(l) = load_sprite(res, dir, name) else { continue };
             let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();

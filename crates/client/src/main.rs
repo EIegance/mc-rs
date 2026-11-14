@@ -179,6 +179,7 @@ mod orbit_cam;
 mod ragdoll;
 mod backport;
 mod backport_blocks;
+mod fallback_look;
 mod vox_blocks;
 mod beam_tint;
 mod custom_art_blocks;
