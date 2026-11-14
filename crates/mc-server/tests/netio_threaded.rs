@@ -307,7 +307,9 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
         for k in 0..7 {
             let i = burst * 7 + k;
             match i % 4 {
-                0 => bots[0].send_packet(&ChatMessage { message: JString::from(format!("a says {i}").as_str()), system: false }),
+                // (vanilla kicks a client that chats more than about once a second for spam: a line now and then)
+                0 if i % 28 == 0 => bots[0].send_packet(&ChatMessage { message: JString::from(format!("a says {i}").as_str()), system: false }),
+                0 => bots[0].send(10, &[1]),
                 1 => bots[0].send(10, &[1]),
                 2 => {
                     let mut body = Vec::new();
@@ -320,13 +322,15 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
                 _ => bots[0].send(0, &(i as i32).to_be_bytes()),
             }
         }
-        // B: a chat line byte by byte
+        // B: a chat line byte by byte (every fifth burst)
         let mut o = Out::new();
         ChatMessage { message: JString::from(format!("b line {burst}").as_str()), system: false }.write(&mut o).unwrap();
         let mut line = vec![3u8];
         line.extend_from_slice(&o.buf);
-        for byte in line {
-            bots[1].send_raw(vec![byte]);
+        if burst % 5 == 0 {
+            for byte in line {
+                bots[1].send_raw(vec![byte]);
+            }
         }
         pump(&mut server, &mut l, &mut bots);
     }
