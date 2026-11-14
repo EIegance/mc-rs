@@ -71,6 +71,48 @@ pub fn behind_chance(cov: f32, layers: f32) -> f32 {
     }
 }
 
+/// LK-5: what one opaque neighbour takes off a corner's ambient occlusion (vanilla: `ao_light` 0.2 for a solid block against 1.0, averaged with the open voxel
+/// in front of the face and three neighbours: `1 - 0.2 k`).
+pub const AO_STEP: f32 = 0.2;
+
+/// The shader's `ao_corner`: the two side voxels and the diagonal one in the layer in front of a face corner (true = opaque); both sides solid count as three.
+pub fn ao_corner(s1: bool, s2: bool, c: bool) -> f32 {
+    let k = s1 as u32 + s2 as u32 + if s1 && s2 { 1 } else { c as u32 };
+    1.0 - AO_STEP * k as f32
+}
+
+/// The shader's `ao_ramp`: the interpolation parameter of one axis at fraction `f` (0..1) of a voxel of `s` blocks: vanilla's gradient over the first and last
+/// half block, flat (the mean of the two corners) in between.
+pub fn ao_ramp(f: f32, s: f32) -> f32 {
+    if f < 0.5 {
+        (f * s).min(0.5)
+    } else {
+        1.0 - ((1.0 - f) * s).min(0.5)
+    }
+}
+
+/// The shader's `ao_raw` for the face `face` of the voxel `owner` (section-local) at fraction `f` (along the face's first and second axis) of the voxel, `scale`
+/// blocks a voxel; `opaque` answers the occupancy of a voxel.
+pub fn ao_face(opaque: &dyn Fn([i32; 3]) -> bool, owner: [i32; 3], face: u8, f: [f32; 2], scale: f32) -> f32 {
+    let (au, av, an) = mc_lod::mesh::face_axes(face);
+    let mut front = owner;
+    front[an] += if mc_lod::mesh::face_positive(face) { 1 } else { -1 };
+    let at = |du: i32, dv: i32| {
+        let mut p = front;
+        p[au] += du;
+        p[av] += dv;
+        opaque(p)
+    };
+    let c00 = ao_corner(at(-1, 0), at(0, -1), at(-1, -1));
+    let c10 = ao_corner(at(1, 0), at(0, -1), at(1, -1));
+    let c01 = ao_corner(at(-1, 0), at(0, 1), at(-1, 1));
+    let c11 = ao_corner(at(1, 0), at(0, 1), at(1, 1));
+    let (u, v) = (ao_ramp(f[0], scale), ao_ramp(f[1], scale));
+    let lo = c00 + (c10 - c00) * u;
+    let hi = c01 + (c11 - c01) * u;
+    lo + (hi - lo) * v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +221,96 @@ mod tests {
             .count() as f32
             / n as f32;
         assert!((drawn - alpha).abs() < 0.03, "{drawn} drawn, {alpha} wanted");
+    }
+
+    #[test]
+    fn the_ao_constants_and_axes_are_the_shaders() {
+        let s = shader();
+        assert!(s.contains(&format!("const AO_STEP: f32 = {AO_STEP:?};")));
+        assert!(s.contains(&format!("const OCC_EDGE: i32 = {};", mc_lod::mesh::OCC_DIM)));
+        // the face axes of the shader are mesh.rs's `face_axes`
+        assert!(s.contains("var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);") && s.contains("var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);") && s.contains("var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);"));
+        for f in 0..6u8 {
+            let (au, av, an) = mc_lod::mesh::face_axes(f);
+            assert_eq!([au, av, an], [[0, 0, 0, 0, 2, 2][f as usize], [2, 2, 1, 1, 1, 1][f as usize], [1, 1, 2, 2, 0, 0][f as usize]]);
+        }
+        // the corner rule and the ramp are written the same way
+        assert!(s.contains("return 1.0 - AO_STEP * (s1 + s2 + select(c, 1.0, s1 + s2 > 1.5));"));
+        assert!(s.contains("return select(1.0 - min((1.0 - f) * s, 0.5), min(f * s, 0.5), f < 0.5);"));
+        // the occupancy's bit index is mesh.rs's `occ_index`
+        assert!(s.contains("let i = u32((c.x + 1) + OCC_EDGE * ((c.z + 1) + OCC_EDGE * (c.y + 1)));"));
+        assert_eq!(mc_lod::mesh::occ_index(0, 0, 0), 1 + 34 + 34 * 34);
+        assert_eq!(mc_lod::mesh::occ_index(32, 32, 32), 34 * 34 * 34 - 1);
+    }
+
+    #[test]
+    fn a_corner_takes_vanillas_four_values() {
+        assert_eq!(ao_corner(false, false, false), 1.0);
+        assert!((ao_corner(true, false, false) - 0.8).abs() < 1e-6 && (ao_corner(false, true, false) - 0.8).abs() < 1e-6);
+        assert!((ao_corner(false, false, true) - 0.8).abs() < 1e-6);
+        assert!((ao_corner(true, false, true) - 0.6).abs() < 1e-6);
+        // both sides solid: darkest whatever the diagonal says
+        assert!((ao_corner(true, true, false) - 0.4).abs() < 1e-6 && (ao_corner(true, true, true) - 0.4).abs() < 1e-6);
+        // vanilla's own arithmetic: the mean of the open voxel in front (1.0) and the three samples (0.2 solid / 1.0 open)
+        for m in 0..8u32 {
+            let (s1, s2, c) = (m & 1 != 0, m & 2 != 0, m & 4 != 0);
+            let v = |solid: bool| if solid { 0.2f32 } else { 1.0 };
+            let vanilla = (1.0 + v(s1) + v(s2) + v(s1 && s2 || c)) / 4.0;
+            assert!((ao_corner(s1, s2, c) - vanilla).abs() < 1e-6, "{s1} {s2} {c}");
+        }
+    }
+
+    #[test]
+    fn the_ramp_is_one_block_wide_at_every_scale() {
+        // a one-block voxel: the plain bilinear parameter
+        for f in [0.0f32, 0.2, 0.5, 0.8, 1.0] {
+            assert!((ao_ramp(f, 1.0) - f).abs() < 1e-6, "{f}");
+        }
+        // an 8-block voxel: from the edge the ramp covers half a block (f up to 1/16), then holds the middle
+        assert_eq!(ao_ramp(0.0, 8.0), 0.0);
+        assert!((ao_ramp(1.0 / 16.0, 8.0) - 0.5).abs() < 1e-6);
+        assert_eq!(ao_ramp(0.3, 8.0), 0.5);
+        assert!((ao_ramp(1.0 - 1.0 / 16.0, 8.0) - 0.5).abs() < 1e-6);
+        assert_eq!(ao_ramp(1.0, 8.0), 1.0);
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let r = ao_ramp(i as f32 / 100.0, 4.0);
+            assert!(r >= last - 1e-6);
+            last = r;
+        }
+    }
+
+    #[test]
+    fn the_inner_corner_of_an_l_wall_darkens_to_the_darkest_value_and_a_flat_floor_has_none() {
+        // a floor (y <= 0 solid) with a wall (x >= 5 solid): the +Y face of the floor voxel (4, 0, 2) touches the wall on its +x side
+        let solid = |p: [i32; 3]| p[1] <= 0 || p[0] >= 5;
+        // (u along x, v along z) at the wall edge: the side and the diagonal voxels in front of that corner are wall: k = 2
+        let at_wall = ao_face(&solid, [4, 0, 2], 1, [1.0, 0.5], 1.0);
+        assert!((at_wall - 0.6).abs() < 1e-6, "{at_wall}");
+        // the far side of the voxel is open
+        assert_eq!(ao_face(&solid, [4, 0, 2], 1, [0.0, 0.5], 1.0), 1.0);
+        // a floor away from the wall
+        assert_eq!(ao_face(&solid, [0, 0, 0], 1, [0.5, 0.5], 1.0), 1.0);
+        // the floor corner of a pit: both sides of the corner at (u = 1, v = 0) solid: the darkest, 0.4
+        let pit = |p: [i32; 3]| p[1] <= 0 || (p[1] == 1 && (p[0] >= 5 || p[2] <= -1));
+        assert!((ao_face(&pit, [4, 0, 0], 1, [1.0, 0.0], 1.0) - 0.4).abs() < 1e-6);
+        // a coarse voxel keeps the gradient one block wide: at its middle, the mean of the four corners
+        let mid = ao_face(&pit, [4, 0, 0], 1, [0.5, 0.5], 8.0);
+        let corners: f32 = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().map(|&(u, v)| ao_face(&pit, [4, 0, 0], 1, [u, v], 1.0)).sum::<f32>() / 4.0;
+        assert!((mid - corners).abs() < 1e-6, "{mid} vs {corners}");
+        // ... and next to its edge the full gradient is there
+        assert!((ao_face(&pit, [4, 0, 0], 1, [1.0, 0.0], 8.0) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_face_direction_reads_its_own_front_layer() {
+        // one solid voxel beside a bottom face: the -Y face of (0, 0, 0) with the solid one in front (below) and to the side
+        let solid = |p: [i32; 3]| p == [1, -1, 0];
+        // face 0 (-Y): axes x, z; the voxel at x + 1 in the front layer darkens the u = 1 corners
+        let a = ao_face(&solid, [0, 0, 0], 0, [1.0, 0.5], 1.0);
+        assert!((a - 0.8).abs() < 1e-6, "{a}");
+        // the +X face of (0, 0, 0) with a solid voxel in front (+x) and above: axes z, y
+        let side = |p: [i32; 3]| p == [1, 1, 0];
+        assert!((ao_face(&side, [0, 0, 0], 5, [0.5, 1.0], 1.0) - 0.8).abs() < 1e-6);
     }
 }

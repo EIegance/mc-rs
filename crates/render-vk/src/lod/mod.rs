@@ -71,10 +71,16 @@ pub const TINT_ENTRIES: usize = 256 * 8;
 /// LK-4: words of the tint clipmap buffer: 16 header words (the origins of the six windows, `lod.wgsl` `clip_org`), then 18 layers (level * 3 + kind - 1) of 256 x 256
 /// `0xFFRRGGBB` texels, row `z & 255`, column `x & 255`.
 pub const TINT_CLIP_WORDS: usize = 16 + 18 * 65536;
+/// LK-5: words of the side-data buffer (64 MiB, binding 9 of `lod.wgsl`): per section with occupancy [`SIDE_SECTION_WORDS`].
+pub const SIDE_WORDS: u32 = 16 << 20;
+/// LK-5: the words one section takes in the side buffer: a flags word (bit 0: the occupancy follows) and the occupancy bits (`mc_lod::mesh::OCC_WORDS`).
+pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
+/// LK-5: bit 0 of a section's first side word.
+const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 8 + 1024 + MASK_WORDS * 4;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
-const UNIFORM_STRIDE: u64 = 9472;
+const UNIFORM_STRIDE: u64 = 9728;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Frame slots the uniform buffer serves (two layers each).
 const SLOTS: usize = 4;
@@ -127,6 +133,9 @@ pub struct LodStats {
     pub culled: u32,
     pub resident: u32,
     pub resident_quads: u64,
+    /// LK-5: words of the side buffer in use (sections' occupancy), and how many sections have some.
+    pub side_words: u64,
+    pub side_sections: u32,
     pub arenas: u32,
     pub dropped_uploads: u64,
     /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
@@ -267,6 +276,8 @@ struct Sec {
     parts: [Part; 2],
     /// Where the faces 1..5 start in the solid quads (they are stored sorted by face).
     faces: [u32; 5],
+    /// LK-5: the words of the section's side data in the side buffer (first word, count), if it has some.
+    side: Option<(u32, u32)>,
 }
 
 impl Sec {
@@ -300,6 +311,11 @@ struct Inner {
     tints: HostBuffer,
     /// LK-4: the biome tint clipmap (written by [`LodRenderer::set_tint_clip`]).
     clip: HostBuffer,
+    /// LK-5: the side data of the sections (occupancy for the ambient occlusion), sub-allocated like the arenas (frees held back `FRAMES_IN_FLIGHT`).
+    side: HostBuffer,
+    side_alloc: RangeAlloc,
+    /// LK-5: the ambient occlusion strength of the frame lane (`set_ambient_occlusion`).
+    ao: bool,
     tables_ready: bool,
     /// LK-2: the block textures and what they are sampled with (made by `set_tables`; None until then), the staging of the animated layers' rewrites per frame
     /// slot, and the rewrites waiting for the next `prepare`.
@@ -407,6 +423,11 @@ pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<
 
 /// [`uniform_bytes`] with the ring flag (the window block's last word).
 pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool) -> Vec<u8> {
+    uniform_bytes_look(p, window, mask, ring, false)
+}
+
+/// [`uniform_bytes_ring`] with the ambient occlusion flag (LK-5, the `ao` lane after `look`: x strength 0 / 1).
+pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool) -> Vec<u8> {
     let mut b = Vec::with_capacity(UNIFORM_SIZE);
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
     for v in p.proj.iter().chain(p.model_view.iter()) {
@@ -440,6 +461,10 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the ambient occlusion lane (LK-5): x strength (0 off, 1 on: vanilla's corner rule), y the finest level it is drawn at is unused (the mesh decides), zw spare
+    for v in [if ao && !ao_disabled() { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
     for px in p.lightmap.iter() {
         b.extend_from_slice(&px.to_le_bytes());
     }
@@ -448,6 +473,12 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// `MC_LOD_AO=0` switches the distant terrain's ambient occlusion off whatever the option says (development: the A/B of the look rig on one build).
+fn ao_disabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_AO").is_ok_and(|v| v == "0"))
 }
 
 /// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
@@ -524,6 +555,9 @@ impl LodRenderer {
             tiles: HostBuffer::new(device, (MAX_TILES * 16) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tile table")?,
             tints: HostBuffer::new(device, (TINT_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint table")?,
             clip: HostBuffer::new(device, (TINT_CLIP_WORDS * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint clipmap")?,
+            side: HostBuffer::new(device, SIDE_WORDS as u64 * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod side data")?,
+            side_alloc: RangeAlloc::new(SIDE_WORDS),
+            ao: false,
             tables_ready: false,
             tile_array: None,
             samplers: [vk::Sampler::null(); 2],
@@ -620,7 +654,18 @@ impl LodRenderer {
     /// Makes (or replaces) the mesh of a section. `key` is the section's `SectionKey::raw`, `origin` its minimum corner in blocks. An empty mesh
     /// removes the section. False when the arenas (or the table) are full (the section is not resident).
     pub fn upload(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]]) -> bool {
-        self.lock().upload(key, origin, level, solid, water)
+        self.lock().upload(key, origin, level, solid, water, None)
+    }
+
+    /// [`LodRenderer::upload`] with the section's occupancy (LK-5: `mc_lod::mesh::OCC_WORDS` words, the ambient occlusion's input). A section that does not
+    /// fit the side buffer is uploaded without it (no occlusion on its faces): never a failure.
+    pub fn upload_with_occupancy(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>) -> bool {
+        self.lock().upload(key, origin, level, solid, water, occupancy)
+    }
+
+    /// LK-5: the distant terrain's ambient occlusion (vanilla's corner rule) is on or off (the Smooth Lighting option); live.
+    pub fn set_ambient_occlusion(&self, on: bool) {
+        self.lock().ao = on;
     }
 
     pub fn remove(&self, key: u64) {
@@ -803,6 +848,8 @@ impl Inner {
             vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default().binding(7).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             storage(8),
+            // (LK-5: the side data, read by the fragment shader)
+            storage(9),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -810,7 +857,7 @@ impl Inner {
         self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&ranges), None) }.ctx("vkCreatePipelineLayout")?;
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(1),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(5),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(6),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(2),
         ];
@@ -825,6 +872,7 @@ impl Inner {
             Some(g) => g.table.buffer,
             None => self.tints.buffer,
         };
+        let sd = [vk::DescriptorBufferInfo::default().buffer(self.side.buffer).offset(0).range(SIDE_WORDS as u64 * 4)];
         let tc = [vk::DescriptorBufferInfo::default().buffer(self.clip.buffer).offset(0).range((TINT_CLIP_WORDS * 4) as u64)];
         let ts = [vk::DescriptorBufferInfo::default().buffer(table_buffer).offset(0).range(if self.gpu.is_some() { (MAX_SECTIONS * cull::ENTRY_BYTES) as u64 } else { (TINT_ENTRIES * 4) as u64 })];
         let (point, tri) = tiles::make_samplers(&self.device)?;
@@ -840,6 +888,7 @@ impl Inner {
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ft),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ts),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(8).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&tc),
+            vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(9).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&sd),
         ];
         unsafe { d.update_descriptor_sets(&writes, &[]) };
         // (white texels and origins 0 until the client's first rows arrive)
@@ -1025,6 +1074,9 @@ impl Inner {
                     self.resident_quads -= part.count as u64;
                 }
             }
+            if let Some((first, len)) = s.side {
+                self.side_alloc.free_after(first, len, self.serial);
+            }
             self.set_entry(s.slot, [0; ENTRY_WORDS]);
             self.free_slots.push(s.slot);
         }
@@ -1087,7 +1139,7 @@ impl Inner {
         }
     }
 
-    fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]]) -> bool {
+    fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>) -> bool {
         self.remove(key);
         if solid.is_empty() && water.is_empty() {
             return true;
@@ -1153,20 +1205,39 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let entry = cull::pack_entry(origin, level, sp, wp, born, faces);
+        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(o)) };
+        let mut entry = cull::pack_entry(origin, level, sp, wp, born, faces);
+        if let Some((first, _)) = side {
+            entry[cull::SIDE_WORD] = first;
+        }
         if copies.is_empty() {
             self.set_entry(slot, entry);
         } else {
             self.pending_quads.push(PendingSec { key, slot, entry, copies });
         }
-        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces });
+        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, side });
         true
+    }
+
+    /// LK-5: room for a section's side data in the side buffer, written (the flags word and the occupancy). None when the buffer is full or the write fails.
+    fn alloc_side(&mut self, occupancy: &[u32; mc_lod::mesh::OCC_WORDS]) -> Option<(u32, u32)> {
+        let first = self.side_alloc.alloc(SIDE_SECTION_WORDS)?;
+        let head = [SIDE_FLAG_OCC];
+        let runs = [(first as u64 * 4, &head[..]), ((first as u64 + 1) * 4, &occupancy[..])];
+        if let Err(e) = self.side.write_words(runs) {
+            eprintln!("[render-vk] lod: the side data of a section could not be written: {e}");
+            self.side_alloc.free_now(first, SIDE_SECTION_WORDS);
+            return None;
+        }
+        Some((first, SIDE_SECTION_WORDS))
     }
 
     fn stats(&self) -> LodStats {
         LodStats {
             resident: self.sections.len() as u32,
             resident_quads: self.resident_quads,
+            side_words: self.side_alloc.live() as u64,
+            side_sections: self.sections.values().filter(|s| s.side.is_some()).count() as u32,
             arenas: (self.layers[0].arenas.len() + self.layers[1].arenas.len()) as u32,
             dropped_uploads: self.dropped,
             ..LodStats::default()
@@ -1239,6 +1310,7 @@ impl Inner {
         // (monotonic: a deferred free's tag never falls)
         self.serial = self.serial.max(serial);
         let release = self.serial.saturating_sub(FRAMES_IN_FLIGHT);
+        self.side_alloc.release_upto(release);
         for l in &mut self.layers {
             for a in &mut l.arenas {
                 a.alloc.release_upto(release);
@@ -1387,7 +1459,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_ring(p, self.window, &self.mask, self.ring);
+        let block = uniform_bytes_look(p, self.window, &self.mask, self.ring, self.ao);
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1502,7 +1574,7 @@ impl Inner {
                 stats.culled += 1;
                 continue;
             }
-            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, 0, 0];
+            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, s.side.map_or(cull::NO_SIDE, |(f, _)| f), 0];
             order.push(DrawItem { d2, key, arena: part.arena, first: part.first, count: part.count, runs, n: n as u32, pc });
         }
         if layer == 0 {
@@ -1598,7 +1670,14 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9472);
+        assert_eq!(UNIFORM_SIZE, 9488);
+        // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
+        let ao_at = 128 + 16 * 8;
+        assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);
+        let on = uniform_bytes_look(&p, [-5, 7], &new_mask(), false, true);
+        assert_eq!(f32::from_le_bytes(on[ao_at..ao_at + 4].try_into().unwrap()), 1.0);
+        assert_eq!(b[..ao_at], on[..ao_at]);
+        assert_eq!(b[ao_at + 4..], on[ao_at + 4..]);
         // the cull block (LOD-G1: the occlusion fields follow the arena segments)
         assert_eq!(cull::CULL_UNIFORM_BYTES, 560);
         assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default() }.to_bytes().len(), 560);

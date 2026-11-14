@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
-use mc_lod::mesh::{mesh_section, Neighbors, SectionMesh};
+use mc_lod::mesh::{mesh_section, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
 use mc_lod::{JobPool, SectionKey};
 
@@ -537,7 +537,12 @@ fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
     for (i, o) in owned.iter().enumerate() {
         sides[i] = o.as_ref();
     }
-    let mesh = mesh_section(&section, &Neighbors { sides }, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
+    let nb = Neighbors { sides };
+    let mut mesh = mesh_section(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
+    // (LK-5: the occupancy of the section and its apron for the renderer's ambient occlusion: the finest levels only, and only a section with solid faces)
+    if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
+        mesh.occupancy = occupancy(&section, &nb, mc_core::lod_vox::class_table());
+    }
     // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
     let mut version = section.version();
     for o in &owned {
