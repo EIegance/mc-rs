@@ -121,13 +121,14 @@ fn build_world(host: &mut Host) {
     w.load_chunk(0, 0);
     for x in 0..16 {
         for z in 0..16 {
-            w.set_block_with_metadata(x, PLATFORM_Y, z, 1, 0, 2);
+            w.set_block_with_metadata(x, PLATFORM_Y, z, 3, 0, 2);
         }
     }
     for (x, y, z, id, meta) in layout() {
         w.set_block_with_metadata(x, y, z, id, meta, 2);
     }
     w.set_block_with_metadata(CHEST.0, CHEST.1, CHEST.2, 54, 2, 2);
+    // (the platform is dirt: the wither rose of the new build must find its soil; a real older build has no code that pops it)
     // block entities: a barrel's chest, the Sonar's own kind, a chest of a vanilla block with new items, a tile entity nobody knows
     let mut barrel = ChestBlockEntity::default();
     barrel.inventory[0] = Some(stack(2400, 1, 0, true));
@@ -502,7 +503,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
         let spawn = host.server.world.spawn_point;
         let full_blocks = walk(&mut host.server, full).blocks;
         let kinds: BTreeSet<u8> = host.server.net().players[vanilla].sent.iter().map(|s| s.id).collect();
-        assert!(v.blocks.contains(&1), "spawn {spawn:?}; vanilla blocks {:?}; full blocks {full_blocks:?}; vanilla packet ids {kinds:?}", v.blocks);
+        assert!(v.blocks.contains(&3), "spawn {spawn:?}; vanilla blocks {:?}; full blocks {full_blocks:?}; vanilla packet ids {kinds:?}", v.blocks);
         assert!(v.blocks.iter().all(|b| *b <= 173), "a vanilla client was sent block ids {:?}", v.blocks);
         assert!(v.items.iter().all(|i| known_item(*i)), "a vanilla client was sent item ids {:?}", v.items);
         assert!(v.windows.iter().all(|w| !(12..=14).contains(w)), "{:?}", v.windows);
