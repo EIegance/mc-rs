@@ -14,3 +14,4 @@
 - The three new windows are refused where they are opened (`open_stonecutter`, `open_easel`, `open_disc_lathe`: nothing happens for a client below the row), packet 100 also dropped as a net.
 - Deferred (worker) chunk compression stays on for a substituted client when the chunks hold only vanilla ids (`chunk_has_foreign`); otherwise inline with the rewrite.
 - No COMPAT bump (F1 bumped to 32 for `MCRS|Ids`; F3 adds no packet).
+- Cost per full 16-section chunk packet (release, oracle VM): full-support client 0.0 us (one comparison); vanilla-level client, vanilla ids only (inflate + scan, sent as it was) 286 us; with new blocks (rewrite + deflate) 8.9 ms. Test `fallback_sub_cost`.

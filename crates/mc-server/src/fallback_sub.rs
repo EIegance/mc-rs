@@ -1018,6 +1018,6 @@ mod tests {
     }
 
     /// Set while measuring: the numbers come back in the failure message (the test runner hides the output of a passing test).
-    const REPORT_AS_FAILURE: bool = true;
+    const REPORT_AS_FAILURE: bool = false;
 }
 
