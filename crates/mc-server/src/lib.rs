@@ -50,6 +50,8 @@ pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
 pub mod vox_net;
+pub mod sort_net;
+pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
 pub mod chan_gate;
@@ -67,6 +69,8 @@ pub mod art_scan;
 pub mod art_store;
 pub mod art_validate;
 pub mod disc_net;
+pub mod sonar;
+pub mod sonar_sub;
 pub mod easel_net;
 pub mod far_ring;
 pub mod lod_service;
@@ -248,6 +252,12 @@ pub struct ServerPlayer {
     pub ench_capable: bool,
     /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
     pub vox_registered: bool,
+    /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
+    pub sort_registered: bool,
+    pub sort_last_tick: i32,
+    /// `MCRS|Sonar` (SPAWN-SONAR): the client listed the channel in its `REGISTER`, so it knows the Sonar block. Any other client is sent a note block instead
+    /// (`sonar_sub`) and no ping data.
+    pub sonar_registered: bool,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
@@ -337,6 +347,9 @@ impl ServerPlayer {
             ench_registered: false,
             vox_registered: false,
             ench_capable: false,
+            sort_registered: false,
+            sort_last_tick: i32::MIN / 2,
+            sonar_registered: false,
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
             skin: None,
@@ -459,6 +472,8 @@ pub struct Net {
     pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
+    /// `sort-assist` (extension, EXT-SORT-8): a Rust client that registered `MCRS|Sort` is sent `Hello` and may sort a window in one step (`sort_net`).
+    pub sort_assist: bool,
     /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
     /// a bare `Net` has; the hosts set [`chunk_send_rate_for`] of the setting.
     pub chunk_send_rate: usize,
@@ -472,6 +487,8 @@ pub struct Net {
     pub art_scan: Option<(art_scan::LiveScan, commands::Source)>,
     /// CUSTOM-ART discs: the Custom Discs playing in jukebox, for the players who arrive mid-song (`disc_net`).
     pub discs: disc_net::Discs,
+    /// SPAWN-SONAR: the running scans of Sonar pings (`sonar`).
+    pub sonar: sonar::SonarState,
     /// `chunk-send-rate` Auto (HZ-2): a client that registered `MCRS|Chunks` is sent chunks by its acks ([`chunk_send_auto_for`]); `chunk_send_rate` is
     /// the fixed rate for the others. A bare `Net` is not paced.
     pub chunk_send_auto: bool,
@@ -677,12 +694,14 @@ impl Net {
             command_blocks: false,
             block_source: None,
             share_skins: true,
+            sort_assist: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             voice: None,
             voice_cfg: voice_net::VoiceConfig::default(),
             art: art_net::ArtState::disabled(),
             art_scan: None,
             discs: Default::default(),
+            sonar: Default::default(),
             chunk_send_auto: false,
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
@@ -899,6 +918,22 @@ impl Net {
     /// [`Net::send`] of a packet that is already encoded: `bytes` is its body (after the id byte), `hash` is `fnv(bytes)` (read in log
     /// mode only). The tracker encodes a packet once for all its viewers.
     pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
+        // (SPAWN-SONAR: a client that does not know the Sonar block is sent a note block in its place; the switch off: the bytes are untouched)
+        if self.sonar_sub_for(player) && sonar_sub::may_carry(id) {
+            if let Some(patched) = sonar_sub::substitute(id, bytes) {
+                let hash = if self.net_mode { 0 } else { fnv(&patched) };
+                return self.push_encoded(player, tick, id, &patched, hash);
+            }
+        }
+        self.push_encoded(player, tick, id, bytes, hash);
+    }
+
+    /// Whether what is sent to player `idx` is rewritten for a client without the Sonar block.
+    pub(crate) fn sonar_sub_for(&self, idx: usize) -> bool {
+        !self.players[idx].sonar_registered && mc_core::sonar::active()
+    }
+
+    fn push_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         let tick = self.log_tick.unwrap_or(tick);
         let p = &mut self.players[player];
         if self.net_mode {
@@ -2183,6 +2218,9 @@ impl Server {
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
         self.with_net(|net, world| net.entity_map_tick(world));
+        // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
+        self.with_net(|net, world| net.sonar_tick(world));
+        self.with_net(|net, world| net.vox_flush_titles(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)
@@ -2205,6 +2243,8 @@ impl Server {
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
             self.with_net(|net, world| net.entity_map_tick(world));
+            // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
+            self.with_net(|net, world| net.sonar_tick(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
         connection(self);

@@ -57,15 +57,15 @@ pub fn world_type_key(prop: &str) -> &'static str {
 pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
 /// The extension `chunk-send-rate`'s default (the registry's `chunk_send_rate`): 0 is Auto (HZ-2, the rate follows the client's acks).
 pub const DEFAULT_CHUNK_SEND_RATE: i32 = 0;
-/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice).
-pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 32;
+/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice: 32, since 2026-11-13 80 for stress tests and freedom).
+pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 80;
 /// `lod-server-cache` when the file lacks the key (the registry row's default is the same).
 pub const LOD_SERVER_CACHE_DEFAULT: bool = false;
 
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
 pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
 
-/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 32 with the extension. Below the range nothing
+/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 80 with the extension. Below the range nothing
 /// changes: `ChunkMap` refuses a view distance under 3 as vanilla does ("Too small view radius!").
 pub fn clamp_view_distance(requested: i32, extended: bool) -> i32 {
     requested.min(if extended { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE })
@@ -98,7 +98,7 @@ pub struct DedicatedSettings {
     pub view_distance: i32,
     /// `view-distance` as the file says (differs from [`Self::view_distance`] when it was limited: [`Self::notices`] says so).
     pub view_distance_requested: i32,
-    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 32 (the owner's choice). Default false
+    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 80 (the owner's choice; 32 before 2026-11-13). Default false
     /// (vanilla); read only when the file has it, and never written to a file that lacks it.
     pub extended_view_distance: bool,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
@@ -131,6 +131,10 @@ pub struct DedicatedSettings {
     /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS; not vanilla properties): hostile mobs below y 0 hunt the players in the
     /// Deep; no Nether portal below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
     pub deep_rules: mc_core::world::DeepRules,
+    /// STRUCTURES-1 (`surface-ruins`, `deep-ruins`; not vanilla properties): the game's built-in ruins on the surface, and (at a NEW deep world's
+    /// creation) below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
+    pub surface_ruins: bool,
+    pub deep_ruins: bool,
     /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
@@ -145,6 +149,9 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `sort-assist` (not a vanilla property): Rust clients may sort a chest or inventory with one message (`sort_net`; EXT-SORT-8).
+    /// Default true; read only when the file has it, never written back.
+    pub sort_assist: bool,
     /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
     /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
     pub chunk_send_rate: i32,
@@ -190,7 +197,7 @@ pub struct DedicatedSettings {
     /// The extension `villager-overhaul` (VOX; not a vanilla property): the Balanced Villager Overhaul, parameters in `villagers.properties` next to
     /// `server.properties`. Default TRUE (the user's; the core keeps `World.vox = None`); read (and never written back) only when the file has it.
     pub villager_overhaul: bool,
-    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`; default true, read only when the file has them).
+    /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`, and alpha 2's `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default true, read only when the file has them).
     pub vox_parts: mc_core::vox_ext::VoxParts,
     /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
     /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
@@ -209,6 +216,9 @@ pub struct DedicatedSettings {
     /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Lathe blocks (recipes, creative entries). Default TRUE (the
     /// registry's); read (and never written back) only when the file has it.
     pub ca_enabled: bool,
+    /// The extension `sonar-block` (SPAWN-SONAR; not a vanilla property): the craftable Sonar block (recipe, creative entry, the ping). Default TRUE (the registry's); read
+    /// (and never written back) only when the file has it.
+    pub sonar: bool,
     /// The extensions `ca-uploads` (everyone / ops / nobody), `ca-quota-mb` (8..=1024) and `ca-rate-kbps` (64..=4096) (CUSTOM-ART A2; not vanilla properties):
     /// who may upload art, the space per player and the download speed per client; `ca-max-disc-secs` (60..=900, A5) the longest disc. Read (and never written
     /// back) only when the file has them.
@@ -375,11 +385,14 @@ impl DedicatedSettings {
             hunt: !p.contains("deep-hunt") || p.get_bool("deep-hunt", true),
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
+        let surface_ruins = !p.contains("surface-ruins") || p.get_bool("surface-ruins", true);
+        let deep_ruins = !p.contains("deep-ruins") || p.get_bool("deep-ruins", true);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
         // (0, or any number below it, is Auto; 1 to 4 are raised to vanilla's 5)
         let chunk_send_rate = if p.contains("chunk-send-rate") {
             match p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE) {
@@ -422,6 +435,10 @@ impl DedicatedSettings {
             economy: vox_part("vox-economy"),
             happiness: vox_part("vox-happiness"),
             guards: vox_part("vox-guards"),
+            patrols: vox_part("vox-patrols"),
+            cleric_magic: vox_part("vox-cleric-magic"),
+            village_life: vox_part("vox-village-life"),
+            hostile: vox_part("vox-hostile-villages"),
         };
         let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);
@@ -429,6 +446,7 @@ impl DedicatedSettings {
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
+        let sonar = if p.contains("sonar-block") { p.get_bool("sonar-block", true) } else { true };
         let art = art_config(p);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
@@ -479,10 +497,13 @@ impl DedicatedSettings {
             snow_golem_damage,
             mob_perf,
             deep_rules,
+            surface_ruins,
+            deep_ruins,
             max_lod_render_distance,
             lod_server_cache,
             simulation_distance,
             share_skins,
+            sort_assist,
             chunk_send_rate,
             serve_client_updates,
             voice,
@@ -505,6 +526,7 @@ impl DedicatedSettings {
             worldgen_height,
             content_packs,
             ca_enabled,
+            sonar,
             art,
             max_players,
             white_list,
@@ -547,7 +569,7 @@ impl DedicatedSettings {
         let mut v = Vec::new();
         if self.view_distance != self.view_distance_requested {
             v.push(format!(
-                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 32)",
+                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 80)",
                 self.view_distance_requested,
                 if self.extended_view_distance { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE },
                 self.view_distance
@@ -591,7 +613,7 @@ impl DedicatedSettings {
             v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
         }
         if self.extended_view_distance {
-            v.push("extended-view-distance=true is an extension: view-distance may go up to 32 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
+            v.push("extended-view-distance=true is an extension: view-distance may go up to 80 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
         if self.max_lod_render_distance > 0 && self.lod_server_cache {
             v.push("lod-server-cache=true: an extension: the server keeps a LOD store of the world under lod/ and sends distant terrain to Rust clients that ask".to_string());
@@ -885,6 +907,14 @@ ca-trash-days=9999
     }
 
     #[test]
+    fn sonar_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.sonar && !file.contains("sonar-block"), "{file}");
+        assert!(!read_text(b"sonar-block=false\n").0.sonar);
+        assert!(read_text(b"sonar-block=true\n").0.sonar);
+    }
+
+    #[test]
     fn illumination_enchant_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
         let (s, file) = read_text(b"");
         assert!(s.illumination_enchant && !file.contains("illumination-enchant"), "{file}");
@@ -983,14 +1013,15 @@ ca-trash-days=9999
         assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (15, 24, false));
         assert!(s.notices().iter().any(|n| n.contains("view-distance=24") && n.contains("using 15")), "{:?}", s.notices());
         assert_eq!(read_text(b"view-distance=99999\n").0.view_distance, 15);
-        // the extension: honoured up to 32, more is limited to 32
+        // the extension: honoured up to 80, more is limited to 80
         let s = read_text(b"view-distance=24\nextended-view-distance=true\n").0;
         assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (24, 24, true));
         assert!(s.notices().iter().all(|n| !n.contains("using")), "{:?}", s.notices());
         assert_eq!(read_text(b"view-distance=32\nextended-view-distance=true\n").0.view_distance, 32);
-        let s = read_text(b"view-distance=33\nextended-view-distance=true\n").0;
-        assert_eq!(s.view_distance, 32);
-        assert!(s.notices().iter().any(|n| n.contains("view-distance=33") && n.contains("using 32")), "{:?}", s.notices());
+        assert_eq!(read_text(b"view-distance=80\nextended-view-distance=true\n").0.view_distance, 80);
+        let s = read_text(b"view-distance=81\nextended-view-distance=true\n").0;
+        assert_eq!(s.view_distance, 80);
+        assert!(s.notices().iter().any(|n| n.contains("view-distance=81") && n.contains("using 80")), "{:?}", s.notices());
         // a false or bad value of the extension is vanilla
         assert_eq!(read_text(b"view-distance=24\nextended-view-distance=false\n").0.view_distance, 15);
         assert_eq!(read_text(b"view-distance=24\nextended-view-distance=perhaps\n").0.view_distance, 15);
@@ -998,7 +1029,8 @@ ca-trash-days=9999
         let file = read_text(b"view-distance=8\n").1;
         assert!(!file.contains("extended-view-distance") && !file.contains("max-lod"), "{file}");
         // the limit as a function; below the range nothing changes (ChunkMap refuses it, as vanilla does)
-        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 32));
+        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 40));
+        assert_eq!((clamp_view_distance(80, true), clamp_view_distance(99, true), clamp_view_distance(99, false)), (80, 80, 15));
         assert_eq!(clamp_view_distance(1, true), 1);
     }
 
@@ -1031,6 +1063,21 @@ ca-trash-days=9999
 ", false)] {
             let mut p = ServerProperties::from_text(text).unwrap();
             assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).share_skins, want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_sort_assist_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).sort_assist);
+        assert!(!p.contains("sort-assist") && !p.store_text(0).contains("sort-assist"));
+        for (text, want) in [(&b"sort-assist=false
+"[..], false), (b"sort-assist=true
+", true), (b"sort-assist=maybe
+", false)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).sort_assist, want, "{text:?}");
         }
     }
 

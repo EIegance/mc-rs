@@ -315,6 +315,7 @@ pub static SPECS: &[Spec] = &[
     int("surface.snow_line", "Snow line", 0, YT - 1, "Ground at or above this layer is covered with snow. 0 = no snow line (vanilla)."),
     // -- below the bedrock (the deep band of a world with a deeper bottom, WG-D8)
     boolean("deep.enabled", "Make the deep layer", "Off = the deep band stays empty air (the world still reaches down). Only worlds whose bottom is below 0 have it."),
+    boolean("deep.ruins", "Deep ruins", "The game's built-in ruins below y 0 (a miner's camp, a crypt, a flooded shrine, a library), rarely. Off = none."),
     int("deep.ceiling_depth", "Underside of the bedrock: reaches down", 0, 3, "The bedrock layer at y 0 to 4 keeps its shape; under it, bedrock hangs down irregularly up to this many blocks. 0 = a flat ceiling."),
     flt("deep.ceiling_scale", "Underside: bump size", 1.0, 64.0, "How wide the bumps of the underside are, in blocks."),
     int("deep.floor_thickness", "Floor at the bottom: thickness", 1, 16, "The second bedrock floor at the bottom of the world is up to this thick (vanilla's rule, upside down: bedrock where the layer is at most a random number below this)."),
@@ -487,7 +488,7 @@ impl Page {
             ],
             Page::SeaLevel => &[Section::Fields("Sea level", &["terrain.sea_level", "surface.shore_*"])],
             Page::Deep => &[
-                Section::Fields("Deep layer", &["deep.enabled"]),
+                Section::Fields("Deep layer", &["deep.enabled", "deep.ruins"]),
                 Section::Fields("Bedrock", &["deep.ceiling_*", "deep.floor_*"]),
                 Section::CavePreset(true),
                 Section::Fields("Caves and ravines", &["deep.carvers.range", "deep.carvers.lava_level", "deep.carvers.max_y", "deep.carvers.liquid"]),

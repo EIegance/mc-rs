@@ -16,10 +16,10 @@ pub fn add(g: &mut GenConfig, ids: &mut Ids, not_within: u32) -> i32 {
     b.base_height = Some(0.75);
     b.height_variation = Some(0.6);
     blend(&mut b, 64);
-    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 320.0, octaves: 3, amplitude: 34.0 }, "Mountain ridges");
+    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 320.0, octaves: 3, amplitude: 34.0, warp: 0.0 }, "Mountain ridges");
     crags.salt = Some(71);
     // the inlets: thin winding cuts, 40 to 50 blocks deep, only near the sea
-    let mut inlets = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 220.0, octaves: 2, amplitude: -52.0 }, "Inlets");
+    let mut inlets = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 220.0, octaves: 2, amplitude: -52.0, warp: 0.0 }, "Inlets");
     inlets.masks = vec![LayerMask::OceanDistance { min: 0.0, max: 360.0, fade: 140.0 }];
     inlets.salt = Some(72);
     b.layers = vec![crags, inlets];

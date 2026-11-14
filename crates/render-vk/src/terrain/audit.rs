@@ -58,6 +58,44 @@ pub const STEP_SLOTS: u32 = 16;
 /// The scan takes a step in a frame whose number is a multiple of this (in [`Mode::Light`]).
 pub const STEP_FRAMES: u64 = 4;
 
+/// CLIENT-PLAN-3 AUDIT-SAMPLE (user decision D1, 2026-11-10): in [`Mode::Light`] a pass judges one listed id of [`SAMPLE_PERIOD`], the ones whose
+/// number plus the frame's is a multiple of it, so every id is judged once in [`SAMPLE_PERIOD`] frames (a lost section is found within that many
+/// frames instead of in the frame it is first listed). At 1080p / RD 32 the judge of every listed id (about 3300 ids in each of two passes a
+/// frame, a section-table read each) cost the render thread 0.15 to 0.28 ms a frame (`chunk_audit=off` A/B, 2026-11-12). [`Mode::Full`] still
+/// judges every id every pass. `MC_AUDIT_SAMPLE=off` (a diagnostic switch for A/B runs) puts Light back on every id.
+pub const SAMPLE_PERIOD: u64 = 16;
+
+/// Whether the listed id `id` is judged in a pass of the frame numbered `frame` in `mode`.
+pub fn sampled(mode: Mode, id: u32, frame: u64) -> bool {
+    Sample::new(mode, frame).hits(id)
+}
+
+/// [`sampled`] for the ids of one pass: the mode and the switch are read once, an id costs an add and a mask.
+#[derive(Clone, Copy)]
+pub struct Sample {
+    all: bool,
+    none: bool,
+    phase: u64,
+}
+
+impl Sample {
+    pub fn new(mode: Mode, frame: u64) -> Sample {
+        Sample { all: mode == Mode::Full || (mode == Mode::Light && !sampling()), none: mode == Mode::Off, phase: frame }
+    }
+
+    #[inline]
+    pub fn hits(&self, id: u32) -> bool {
+        const _: () = assert!(SAMPLE_PERIOD.is_power_of_two());
+        !self.none && (self.all || (u64::from(id).wrapping_add(self.phase)) & (SAMPLE_PERIOD - 1) == 0)
+    }
+}
+
+/// Whether Light samples (the default; `MC_AUDIT_SAMPLE=off` judges every listed id as before the sample was made).
+fn sampling() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_AUDIT_SAMPLE").map_or(true, |v| !matches!(v.trim(), "off" | "0")))
+}
+
 /// Whether the frame numbered `frame` takes a step of the book scan in `mode`.
 pub fn step_due(mode: Mode, frame: u64) -> bool {
     match mode {
@@ -303,6 +341,23 @@ mod tests {
             }
         }
         (slices, frames)
+    }
+
+    #[test]
+    fn the_light_sample_judges_every_listed_id_once_in_sixteen_frames() {
+        assert_eq!(SAMPLE_PERIOD, 16);
+        for id in [1u32, 2, 15, 16, 17, 255, 4097, 1 << 20, u32::MAX - 1] {
+            for start in [0u64, 1, 7, 1000, u64::MAX - 20] {
+                let n = (start..start + SAMPLE_PERIOD).filter(|&f| sampled(Mode::Light, id, f)).count();
+                assert_eq!(n, 1, "id {id} from frame {start}: judged once in {SAMPLE_PERIOD} frames");
+            }
+        }
+        // a frame judges about one id of sixteen (ids 1..=3200: exactly 200 whatever the frame)
+        for f in [0u64, 3, 99] {
+            assert_eq!((1u32..=3200).filter(|&id| sampled(Mode::Light, id, f)).count(), 200);
+        }
+        assert!((1u32..=3200).all(|id| sampled(Mode::Full, id, 5)), "full: every id");
+        assert!((1u32..=3200).all(|id| !sampled(Mode::Off, id, 5)), "off: none");
     }
 
     #[test]

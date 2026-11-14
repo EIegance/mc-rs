@@ -1,0 +1,21 @@
+# CMD-SUGGEST: the usage of the rest of a valid command, arguments coloured.
+golden=gui_chat_typed
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=chat
+vignette=1
+chatlines=<Oracle> hi
+text=/give Oracle stone 
+suggest_start=19
+suggest_marks=1,1
+suggest_usage=[amount] [data] [dataTag]

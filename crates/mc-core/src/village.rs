@@ -84,6 +84,8 @@ pub struct Village {
     /// `Village.Attacker`s: the attacker's entity id and `lastUpdateTick`.
     pub attackers: Vec<(u64, i32)>,
     pub golems: i32,
+    /// VOX hostile villages (alpha 2, E5; runtime, never saved): a bandit village spawns no iron golems (`World::village_tick`); set by `vox_hostile_*`.
+    pub vox_hostile: bool,
 }
 
 impl Village {
@@ -100,6 +102,7 @@ impl Village {
             reputations: BTreeMap::new(),
             attackers: Vec::new(),
             golems: 0,
+            vox_hostile: false,
         }
     }
 
@@ -550,6 +553,11 @@ pub struct VillagerState {
     /// VOX (the villager overhaul): the `Vox` compound; `None` is a villager VOX has not seen (or a golem). Shared (`Arc`) because the AI context
     /// copies the state every tick; a change clones it (`Arc::make_mut`).
     pub vox: Option<std::sync::Arc<crate::vox_ext::VoxVillager>>,
+    /// With the overhaul off: the `Vox` compound of the save, kept raw so it is written back untouched (loading it with the overhaul on reads it then).
+    pub vox_raw: Option<std::sync::Arc<crate::nbt::NbtCompound>>,
+    /// An animal (alpha 2, E3): a villager set its love / it was born of a pair a villager set in love (`VoxBred` in the save; read only with the overhaul on).
+    pub vox_love: bool,
+    pub vox_bred: bool,
 }
 
 impl Default for VillagerState {
@@ -574,6 +582,9 @@ impl Default for VillagerState {
             golem_attack_ticks: 0,
             golem_looking_ticks: 0,
             vox: None,
+            vox_raw: None,
+            vox_love: false,
+            vox_bred: false,
         }
     }
 }

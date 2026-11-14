@@ -155,6 +155,26 @@ struct Renderers {
     armor_zombie_villager: [Humanoid; 2],
     /// `HumanoidModel.cape`: the 10x16x1 box at (0,0) of the cape sheet.
     cape: Part,
+    /// The rank badge of a guard (VOX alpha 2): the tunic band and the two crests, plain boxes drawn tinted on the white texel.
+    badge: BadgeParts,
+}
+
+/// The boxes of [`crate::vox_show::badge`].
+struct BadgeParts {
+    band: Part,
+    crest_small: Part,
+    crest_large: Part,
+}
+
+impl BadgeParts {
+    fn new() -> Self {
+        let boxed = |b: (f32, f32, f32, i32, i32, i32, f32)| {
+            let mut p = Part::new((16, 16), 0, 0);
+            p.add_box(b.0, b.1, b.2, b.3, b.4, b.5, b.6);
+            p
+        };
+        BadgeParts { band: boxed(crate::vox_show::BAND_BOX), crest_small: boxed(crate::vox_show::CREST_SMALL_BOX), crest_large: boxed(crate::vox_show::CREST_LARGE_BOX) }
+    }
 }
 
 impl Renderers {
@@ -197,6 +217,7 @@ impl Renderers {
             armor_zombie: [Humanoid::zombie_armor(1.0), Humanoid::zombie_armor(0.5)],
             armor_zombie_villager: [mob_models::zombie_villager(1.0, 0.0, true), mob_models::zombie_villager(0.5, 0.0, true)],
             cape: cape_part(),
+            badge: BadgeParts::new(),
         }
     }
 }
@@ -774,12 +795,19 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                     let fs = lerp_f(m.last_flap_speed, m.flap_speed, v.partial);
                     (Kind::Chicken { bob: (sin(fp) + 1.0) * fs }, m.age < 0)
                 }
-                MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
+                MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0, vox: crate::vox_show::VoxLook::default() }, m.zombie_baby),
                 MobKind::Zombie => (Kind::Zombie { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::ZombiePigman => (Kind::ZombiePigman { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
-                MobKind::Villager if m.vil.vox.as_deref().is_some_and(|v| v.prof == mc_core::vox_ext::types::Prof::Guard) => (Kind::ZombieVillager { converting: false }, m.age < 0),
-                MobKind::Villager => (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0) }, m.age < 0),
+                // (alpha 2: a bandit is drawn as the guard's humanoid too, tinted dark red; a guard carries its rank's badge)
+                MobKind::Villager if m.vil.vox.as_deref().is_some_and(crate::vox_show::is_humanoid) => {
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    (Kind::ZombieVillager { converting: false, vox }, m.age < 0)
+                }
+                MobKind::Villager => {
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(|v| v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0), vox }, m.age < 0)
+                }
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
                 MobKind::MagmaCube => (Kind::MagmaCube { size: m.slime.size, stretch: lerp_f(m.slime.last_stretch, m.slime.stretch, v.partial) }, false),
@@ -788,7 +816,7 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 MobKind::EnderDragon => {
                     if let Some(state) = m.living.dragon.as_deref() {
                         // `EnderDragonRenderer.render`: `BossBar.update(dragon, false)`
-                        boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", false);
+                        boss_bar_update(m.living.health / m.living.max_health, "entity.EnderDragon.name", &m.living.custom_name, false);
                         let crystal = state.connected_crystal.and_then(|c| (v.crystal)(c));
                         crate::vehicle_render::render_dragon(ctx.full(), &crate::vehicle_render::DragonView { base: &m.base, living: &m.living, state, crystal }, d, v);
                     }
@@ -796,7 +824,7 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 }
                 MobKind::Wither => {
                     // WitherRenderer.render: BossBar.update(entity, true)
-                    boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", true);
+                    boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", &m.living.custom_name, true);
                     let w = m.living.wither.as_deref().cloned().unwrap_or_default();
                     // WitherEntity.isAtHalfHealth: health <= maxHealth / 2
                     let half = m.living.health <= m.living.max_health / 2.0;
@@ -1072,16 +1100,34 @@ fn post_render(ctx: &mut Ec, e: &Entity, d: (f64, f64, f64), v: &View) {
 thread_local! {
     /// `BossBar.health` and `BossBar.timer` (the static fields a boss' renderer sets, `GameGui.renderBossBars` reads).
     static BOSS_BAR: std::cell::Cell<(f32, i32)> = const { std::cell::Cell::new((0.0, 0)) };
-    /// `BossBar.name`: the language key of the boss' name.
-    static BOSS_NAME: std::cell::Cell<&'static str> = const { std::cell::Cell::new("entity.EnderDragon.name") };
+    /// `BossBar.name`: `getDisplayName()` of the boss: its custom name when it has one, else the language key of its kind's name.
+    static BOSS_NAME: std::cell::RefCell<BossName> = const { std::cell::RefCell::new(BossName::Key("entity.EnderDragon.name")) };
     /// `BossBar.modifiesSkyColor`.
     static BOSS_SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction and a timer of 100 (the name is the dragon's).
-pub fn boss_bar_update(health: f32, name: &'static str, modifies_sky_color: bool) {
+/// The text over the boss bar: a language key (translated when drawn) or a custom name (drawn as it is).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BossName {
+    Key(&'static str),
+    Custom(String),
+}
+
+/// `BossBar.update(boss, modifiesSkyColor)`: the health fraction, a timer of 100 and the boss' display name (`custom` when not
+/// empty, else the language key `key`).
+pub fn boss_bar_update(health: f32, key: &'static str, custom: &mc_jvm::JString, modifies_sky_color: bool) {
     BOSS_BAR.with(|b| b.set((health, 100)));
-    BOSS_NAME.with(|n| n.set(name));
+    BOSS_NAME.with(|n| {
+        let mut n = n.borrow_mut();
+        if custom.is_empty() {
+            *n = BossName::Key(key);
+        } else {
+            let text = custom.to_string_lossy();
+            if !matches!(&*n, BossName::Custom(old) if *old == text) {
+                *n = BossName::Custom(text.to_string());
+            }
+        }
+    });
     BOSS_SKY.with(|s| s.set(modifies_sky_color));
 }
 
@@ -1090,9 +1136,17 @@ pub fn take_boss_sky() -> bool {
     BOSS_SKY.with(|s| s.replace(false))
 }
 
-/// `BossBar.name` (a language key).
-pub fn boss_bar_name() -> &'static str {
-    BOSS_NAME.with(|n| n.get())
+/// `BossBar.name`.
+pub fn boss_bar_name() -> BossName {
+    BOSS_NAME.with(|n| n.borrow().clone())
+}
+
+/// `BossBar.name` as drawn: a custom name as it is, a key through `translate`.
+pub fn boss_bar_text(translate: impl FnOnce(&str) -> String) -> String {
+    match boss_bar_name() {
+        BossName::Key(k) => translate(k),
+        BossName::Custom(c) => c,
+    }
 }
 
 /// `GameGui.renderBossBars`' `BossBar.timer--`: the bar to draw (the health fraction), while the timer is above 0.
@@ -1253,7 +1307,7 @@ enum Kind {
     Chicken { bob: f32 },
     Zombie { converting: bool },
     /// `ZombieEntity.isVillager()`; `converting`: `isConverting()` (the body shakes).
-    ZombieVillager { converting: bool },
+    ZombieVillager { converting: bool, vox: crate::vox_show::VoxLook },
     /// `ZombiePigmanEntity`: a `ZombieEntity` drawn by `ZombieRenderer` with its own texture.
     ZombiePigman { converting: bool },
     Skeleton { wither: bool },
@@ -1269,7 +1323,8 @@ enum Kind {
     Wolf(WolfKind),
     Horse(HorseKind),
     /// `sleeping`: VOX, the villager lies in its bed (metadata index 17).
-    Villager { profession: i32, sleeping: bool },
+    /// `vox`: the activity pose of the folded arms (alpha 2).
+    Villager { profession: i32, sleeping: bool, vox: crate::vox_show::VoxLook },
     /// `getAttackTicksLeft`, `getLookingAtVillagerTicks`.
     IronGolem { attack_ticks: i32, looking_ticks: i32 },
     SnowGolem,
@@ -1381,6 +1436,59 @@ impl Kind {
     fn is_zombie(&self) -> bool {
         matches!(self, Kind::Zombie { .. } | Kind::ZombieVillager { .. } | Kind::ZombiePigman { .. })
     }
+}
+
+/// VOX alpha 2: the rank badge of a guard, two tinted boxes: the crest on the head (over the helmet) and the band on the tunic (over the chestplate).
+fn render_badge(ctx: &mut crate::entity_par::Ec, r: &Renderers, b: &crate::vox_show::Badge, bright: f32) {
+    ctx.bind("vox:solid");
+    let tint = |c: [f32; 3]| unsafe { gl::Color4f(bright * c[0], bright * c[1], bright * c[2], 1.0) };
+    unsafe { gl::PushMatrix() };
+    r.zombie_villager.body.transform(0.0625);
+    tint(b.band);
+    r.badge.band.render(0.0625);
+    unsafe { gl::PopMatrix() };
+    if let Some(crest) = b.crest {
+        unsafe { gl::PushMatrix() };
+        r.zombie_villager.head.transform(0.0625);
+        tint(b.crest_colour);
+        match crest {
+            crate::vox_show::Crest::Small => r.badge.crest_small.render(0.0625),
+            crate::vox_show::Crest::Large => r.badge.crest_large.render(0.0625),
+        }
+        unsafe { gl::PopMatrix() };
+    }
+    unsafe { gl::Color4f(bright, bright, bright, 1.0) };
+}
+
+/// VOX alpha 2: the item a villager holds (its main hand) in front of the folded arms.
+fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, item: &mc_core::item::ItemStack, baby: bool, bright: f32) {
+    unsafe {
+        gl::Color4f(bright, bright, bright, 1.0);
+        gl::PushMatrix();
+    }
+    if baby {
+        let s = 0.5f32;
+        unsafe {
+            gl::Translatef(0.0, 0.625, 0.0);
+            gl::Rotatef(-20.0, -1.0, 0.0, 0.0);
+            gl::Scalef(s, s, s);
+        }
+    }
+    villager.arms.transform(0.0625);
+    unsafe {
+        if item.id < 256 && crate::equipment_render::is_3d_block(item) {
+            let s = 0.3f32;
+            gl::Translatef(0.0, 0.25, -0.22);
+            gl::Rotatef(45.0, 0.0, 1.0, 0.0);
+            gl::Scalef(s, -s, s);
+        } else {
+            let s = 0.4f32;
+            gl::Translatef(0.0, 0.2, -0.26);
+            gl::Scalef(s, -s, s);
+        }
+    }
+    ctx.mob_item_in_hand(item);
+    unsafe { gl::PopMatrix() };
 }
 
 /// `WitchRenderer.renderMore`: the item in hand hangs from the nose (the potion she drinks).
@@ -1616,6 +1724,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
+        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose(vox.activity, vox.time)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
         Kind::SnowGolem => r.snow_golem.render(a, SCALE),
@@ -1978,7 +2087,7 @@ fn living_brightness(k: &Kind, world: impl FnOnce() -> f32) -> f32 {
 /// `ZombieRenderer.applyRotation`: a converting zombie (`isConverting()`, whatever the kind of zombie) turns its body by
 /// `(float)(Math.cos(entity.ticks * 3.25) * Math.PI * 0.25)`; any other entity by nothing.
 fn zombie_shake(k: &Kind, ticks: i32) -> f32 {
-    if let Kind::Zombie { converting: true } | Kind::ZombiePigman { converting: true } | Kind::ZombieVillager { converting: true } = k {
+    if let Kind::Zombie { converting: true } | Kind::ZombiePigman { converting: true } | Kind::ZombieVillager { converting: true, .. } = k {
         (mc_jvm::strict_trig::cos(ticks as f64 * 3.25) * std::f64::consts::PI * 0.25) as f32
     } else {
         0.0
@@ -2282,6 +2391,13 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             _ => ctx.bind(k.texture()),
         }
     }
+    // VOX alpha 2: a bandit's guard skin is multiplied dark red (the armour and the held item keep their colours)
+    if let Kind::ZombieVillager { vox, .. } = k {
+        if vox.bandit {
+            let c = crate::vox_show::BANDIT_TINT;
+            unsafe { gl::Color4f(bright * c[0], bright * c[1], bright * c[2], 1.0) };
+        }
+    }
     let skin = skin_pass(&k);
     if skin == SkinPass::Blended {
         // (EXT-SKINA, the batch's last act: the blended texels of this player and nothing else; the end of the renderer's state)
@@ -2332,6 +2448,10 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             render_mooshroom_mushrooms(ctx.full(), &r.cow.head, bright);
         }
     }
+    // VOX alpha 2: a villager's item in front of its folded arms (the food of a meal, what it carries to a show)
+    if let (Kind::Villager { .. }, Some(item)) = (k, &eq.held) {
+        render_villager_item(ctx, &r.villager, item, baby, bright);
+    }
     if let (Kind::Witch { .. }, Some(item)) = (k, &eq.held) {
         render_witch_item(ctx.full(), &r.witch, item, baby);
     }
@@ -2343,6 +2463,12 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
         // item in the right hand
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
+        // (VOX alpha 2: the rank badge of a guard)
+        if let (Kind::ZombieVillager { vox, .. }, false, false) = (k, baby, base.invisible) {
+            if let Some(b) = crate::vox_show::badge(vox.rank) {
+                render_badge(ctx, r, &b, bright);
+            }
+        }
         let model = match k {
             Kind::Zombie { .. } | Kind::ZombiePigman { .. } => &r.zombie,
             Kind::ZombieVillager { .. } => &r.zombie_villager,
@@ -4119,10 +4245,10 @@ mod tests {
     fn any_converting_zombie_turns_its_body_by_the_cosine_of_its_ticks() {
         let want = (mc_jvm::strict_trig::cos(100.0 * 3.25) * std::f64::consts::PI * 0.25) as f32;
         assert!(want != 0.0);
-        for k in [Kind::Zombie { converting: true }, Kind::ZombiePigman { converting: true }, Kind::ZombieVillager { converting: true }] {
+        for k in [Kind::Zombie { converting: true }, Kind::ZombiePigman { converting: true }, Kind::ZombieVillager { converting: true, vox: Default::default() }] {
             assert_eq!(zombie_shake(&k, 100), want);
         }
-        for k in [Kind::Zombie { converting: false }, Kind::ZombiePigman { converting: false }, Kind::ZombieVillager { converting: false }, Kind::Spider] {
+        for k in [Kind::Zombie { converting: false }, Kind::ZombiePigman { converting: false }, Kind::ZombieVillager { converting: false, vox: Default::default() }, Kind::Spider] {
             assert_eq!(zombie_shake(&k, 100), 0.0);
         }
     }
@@ -4290,6 +4416,28 @@ mod tests {
         assert_eq!(rotated_angle(350.0, 10.0, 0.5), 360.0);
         assert_eq!(rotated_angle(10.0, 350.0, 0.5), 0.0);
         assert_eq!(rotated_angle(0.0, 90.0, 1.0), 90.0);
+    }
+
+    #[test]
+    fn the_boss_bar_shows_the_custom_name_else_the_translated_kind() {
+        let none = mc_jvm::JString::from("");
+        boss_bar_update(1.0, "entity.WitherBoss.name", &none, true);
+        assert_eq!(boss_bar_name(), BossName::Key("entity.WitherBoss.name"));
+        assert_eq!(boss_bar_text(|k| format!("<{k}>")), "<entity.WitherBoss.name>");
+        // a name-tagged wither: the name, untranslated
+        boss_bar_update(0.5, "entity.WitherBoss.name", &mc_jvm::JString::from("Withy"), true);
+        assert_eq!(boss_bar_name(), BossName::Custom("Withy".to_string()));
+        assert_eq!(boss_bar_text(|_| panic!("a custom name is not a key")), "Withy");
+        // the next boss without one: the key again
+        boss_bar_update(1.0, "entity.EnderDragon.name", &none, false);
+        assert_eq!(boss_bar_name(), BossName::Key("entity.EnderDragon.name"));
+        // and a scene wither carries its name into the bar
+        let mut e = crate::scene_entities::build(&["wither 0 4 0".to_string()]).remove(0);
+        if let mc_core::entity::Entity::PathMob(m) = &mut e {
+            m.living.custom_name = mc_jvm::JString::from("Boss Bob");
+            boss_bar_update(m.living.health / m.living.max_health, "entity.WitherBoss.name", &m.living.custom_name, true);
+        }
+        assert_eq!(boss_bar_text(|k| k.to_string()), "Boss Bob");
     }
 }
 

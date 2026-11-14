@@ -5,7 +5,7 @@
 //! tiles it once per block over the merged rectangle.
 //!
 //! ```text
-//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..32 (bit 28: [`FLAG_WATER_TOP`], else 0)
+//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], 29 reserved) | leaf depth - 1 30..32 (LK-3)
 //! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (0 for an untinted face)
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
@@ -36,6 +36,10 @@ pub type Quad = [u32; 2];
 /// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`); at level >= 1 to the
 /// voxel's fill height ([`water_fill`], in 16ths of the voxel, kept in the water's meta nibble by the mip), so a sea is at 62.89 at every level.
 pub const FLAG_WATER_TOP: u32 = 1 << 28;
+/// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
+/// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
+pub const LEAF_DEPTH_SHIFT: u32 = 30;
+pub const LEAF_DEPTH_MAX: u32 = 4;
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
 
@@ -150,14 +154,44 @@ fn beside(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8) -> Option<Vox
     n.sides[face as usize].map(|o| o.get(q[0], q[1], q[2]))
 }
 
+/// LK-3: the leaf voxels from the owner `p` of a leaf face inward (against the normal), 1..=[`LEAF_DEPTH_MAX`]; the run goes on into the neighbour section
+/// behind the face and ends at one that is not there.
+fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &ClassTable) -> u32 {
+    let (.., an) = face_axes(face);
+    let step = if face_positive(face) { -1i32 } else { 1 };
+    let mut cur = Some(s);
+    let mut c = p[an] as i32;
+    let mut depth = 1;
+    while depth < LEAF_DEPTH_MAX {
+        c += step;
+        if !(0..SECTION_DIM as i32).contains(&c) {
+            cur = n.sides[(face ^ 1) as usize];
+            c = c.rem_euclid(SECTION_DIM as i32);
+        }
+        let Some(sec) = cur else { break };
+        let mut q = p;
+        q[an] = c as usize;
+        if !table.is_leaves(sec.get(q[0], q[1], q[2])) {
+            break;
+        }
+        depth += 1;
+    }
+    depth
+}
+
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    mesh_impl(s, n, table, tinted, true)
+}
+
+/// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count).
+fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool) -> SectionMesh {
     let mut out = SectionMesh::default();
     if s.is_all_air() {
         return out;
     }
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face)
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -189,7 +223,8 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
                     let water = table.is_water(a);
                     // (the voxel above, if it is in a section that is not there, counts as open)
                     let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
-                    *cell = 1 << 32 | (water as u64) << 33 | (top as u64) << 34 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
+                    let depth = if leaf_depths && table.is_leaves(a) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
+                    *cell = 1 << 32 | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
             }
@@ -237,6 +272,7 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
             if c >> 34 & 1 == 1 {
                 q[0] |= FLAG_WATER_TOP;
             }
+            q[0] |= ((c >> 35) as u32 & 3) << LEAF_DEPTH_SHIFT;
             if c >> 33 & 1 == 1 {
                 out.water.push(q);
             } else {
@@ -441,6 +477,69 @@ mod tests {
         assert!(decoded(&m.water).iter().any(|q| q.5 == FACE_EAST), "air beside the water is a real drop");
         // solids stay open towards an absent neighbour
         assert!(decoded(&mesh(&s).solid).iter().any(|q| q.5 == FACE_EAST));
+    }
+
+    fn depth_of(q: Quad) -> u32 {
+        (q[0] >> LEAF_DEPTH_SHIFT) + 1
+    }
+
+    #[test]
+    fn a_leaf_face_stores_the_leaves_behind_it_up_to_four_and_other_faces_none() {
+        // a 3-deep canopy slab over stone: the top sees 3, a side sees the width (capped at 4), the underside 3 as well
+        let s = section(|x, y, z| match (x, y, z) {
+            (_, 0, _) => v(STONE),
+            (4..=9, 1..=3, 4..=5) => v(LEAVES),
+            _ => 0,
+        });
+        let m = mesh(&s);
+        let leaf_quads: Vec<_> = m.solid.iter().filter(|q| (q[1] as u16 >> 4) == LEAVES).copied().collect();
+        let top: Vec<_> = leaf_quads.iter().filter(|&&q| unpack_quad(q).5 == FACE_UP).collect();
+        assert_eq!(top.len(), 1);
+        assert_eq!(depth_of(*top[0]), 3, "the top of a 3-deep canopy");
+        let east: Vec<_> = leaf_quads.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).collect();
+        assert_eq!(east.len(), 1);
+        assert_eq!(depth_of(*east[0]), 4, "the side is six blocks deep: capped at 4");
+        let south: Vec<_> = leaf_quads.iter().filter(|&&q| unpack_quad(q).5 == FACE_SOUTH).collect();
+        assert_eq!(depth_of(*south[0]), 2, "two blocks across");
+        // stone and every other face carry no depth, the other flag bits stay clear
+        assert!(m.solid.iter().filter(|q| (q[1] as u16 >> 4) == STONE).all(|q| q[0] >> 28 == 0));
+        // a single leaf: depth 1
+        let one = mesh(&section(|x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        assert!(one.solid.iter().all(|&q| depth_of(q) == 1));
+    }
+
+    #[test]
+    fn the_leaf_depth_runs_on_into_the_neighbour_section_and_stops_at_an_absent_one() {
+        // leaves in the two west-most columns of a section: the east face of x = 1 sees x = 1 and 0 inside, and then the neighbour behind the section
+        let a = section(|x, _, _| if x <= 1 { v(LEAVES) } else { 0 });
+        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).map(|&q| depth_of(q)).collect::<Vec<_>>();
+        assert_eq!(east(&mesh(&a)), vec![2], "no section behind: the run ends at the edge");
+        let c = section(|x, _, _| if x >= 28 { v(LEAVES) } else { 0 });
+        let mut sides = [None; 6];
+        sides[FACE_WEST as usize] = Some(&c);
+        let m = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
+        assert_eq!(east(&m), vec![4], "x = 1, 0, then 31 and 30 of the west neighbour (capped at 4)");
+        assert!(m.solid.iter().all(|&q| unpack_quad(q).5 != FACE_WEST), "the leaves beside the west face hide it");
+        // air behind: the run ends there
+        let air = section(|_, _, _| 0);
+        sides[FACE_WEST as usize] = Some(&air);
+        assert_eq!(east(&mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false)), vec![2]);
+    }
+
+    #[test]
+    fn leaf_depth_adds_few_quads_to_a_canopy() {
+        // blobs of leaves of radius 3..5 on trunks (a stand of trees): the depth in the merge key may add at most 10 % quads
+        let blob = |x: usize, y: usize, z: usize| {
+            let centres: [(i32, i32, i32, i32); 5] = [(8, 14, 8, 5), (22, 16, 9, 4), (10, 15, 23, 4), (24, 14, 24, 5), (16, 19, 16, 4)];
+            centres.iter().any(|&(cx, cy, cz, r)| {
+                let (dx, dy, dz) = (x as i32 - cx, y as i32 - cy, z as i32 - cz);
+                dx * dx + dy * dy + dz * dz <= r * r
+            })
+        };
+        let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
+        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false));
+        assert!(with.solid.len() >= without.solid.len());
+        assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
     }
 
     #[test]

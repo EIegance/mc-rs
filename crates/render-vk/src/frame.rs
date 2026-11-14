@@ -717,6 +717,8 @@ impl Renderer {
         if self.lost {
             return Err(VkError::Vk("the graphics device was lost earlier", vk::Result::ERROR_DEVICE_LOST));
         }
+        // PIPELINE-CACHE: one minute in, the cache file is written once (a kill or crash later keeps the pipelines of the first minute)
+        self.device.save_pipeline_cache_when_warm();
         self.begin_frame_inner(tell).map_err(|e| self.note_error(e))
     }
 

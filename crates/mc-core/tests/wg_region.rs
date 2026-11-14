@@ -370,7 +370,7 @@ fn the_ocean_distance_mask_lifts_the_ground_only_near_the_sea() {
         c.layers.biome_table = vec![(1, 1.0)];
         let mut b = variant_biome(40);
         if layered {
-            let mut l = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 40.0 });
+            let mut l = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 40.0, warp: 0.0 });
             l.masks = vec![LayerMask::OceanDistance { min: 0.0, max: 48.0, fade: 12.0 }];
             l.salt = Some(7);
             b.layers = vec![l];
@@ -473,7 +473,7 @@ fn region_masks_shape_the_ground_inside_a_region_only() {
 fn terrain_with_regions_ocean_masks_and_rivers_is_the_same_in_any_order() {
     let mut c = hills_only();
     let mut b = variant_biome(40);
-    let mut l = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 30.0 });
+    let mut l = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 30.0, warp: 0.0 });
     l.masks = vec![LayerMask::OceanDistance { min: 0.0, max: 80.0, fade: 20.0 }, LayerMask::Region { field: "inside".into(), min: 0.3, max: 1.0, fade: 0.2 }];
     l.salt = Some(9);
     b.layers = vec![l];

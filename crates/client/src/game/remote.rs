@@ -302,7 +302,7 @@ pub(super) fn right_click_block(
     let bounds0 = if std::env::var_os("MC_TRACE_P86_BOUNDS").is_some() {
         [67, 44, 85, 53, 126]
             .map(|id| {
-                let s = world.block_bounds.get(&id).unwrap_or_else(|| mc_core::block::by_id(id).expect("registered").shape);
+                let s = world.block_bounds.get(&id).unwrap_or_else(|| mc_core::block::by_id(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |b| b.shape));
                 format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
             })
             .join(";")
@@ -1043,7 +1043,7 @@ impl Game {
         }
         let Some(w) = self.world.as_ref() else { return };
         let one = |id: i32| {
-            let s = w.block_bounds.get(&id).unwrap_or_else(|| block::by_id(id).expect("registered").shape);
+            let s = w.block_bounds.get(&id).unwrap_or_else(|| block::by_id(id).map_or([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], |b| b.shape));
             format!("{id}[{:?},{:?},{:?},{:?},{:?},{:?}]", s[0], s[1], s[2], s[3], s[4], s[5])
         };
         let line = [67, 44, 85, 53, 126].map(one).join(";");
@@ -1423,6 +1423,7 @@ impl Game {
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
+                        l.apply_seed(p.seed, p.seed_threads);
                         // (the distance changed: the server is told, it may serve less)
                         if l.is_server_fed() && self.lod_hello.map(|h| h.1) != Some(p.distance_chunks) {
                             net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
@@ -1436,6 +1437,9 @@ impl Game {
                             if let Some(w) = self.world.as_deref() {
                                 l.adopt_world(w, std::time::Instant::now());
                             }
+                            // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
+                            l.set_seed_save(site.save_dir.clone());
+                            l.apply_seed(p.seed, p.seed_threads);
                             self.lod = Some(l);
                         }
                     }
@@ -1520,15 +1524,21 @@ impl Game {
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
                     atlas: &self.atlas,
                     colors: &self.colors,
+                    fancy: self.fancy,
                 });
             }
             for msg in l.remote_tick(now) {
                 net.send_lod(msg);
             }
+            #[cfg(feature = "vulkan")]
+            l.seed_tick();
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
                     eprintln!("[lod] server: {rs:?}");
+                }
+                if let Some(ss) = l.seed_stats() {
+                    eprintln!("[lod] seed: {ss:?}");
                 }
                 #[cfg(feature = "vulkan")]
                 if let Some(line) = l.draw_line() {
@@ -1909,37 +1919,25 @@ impl Game {
         self.atmos = at;
     }
 
-    /// `GameRenderer.updateTargetedEntity` over the server's entities: the nearest with a collision box that the view ray meets
-    /// within the entity reach (3 blocks, 6 in creative; the box grown by 0.1) and before the targeted block.
+    /// `GameRenderer.pick` over the server's entities: the nearest with a collision box (or, for an ender dragon, one of its seven
+    /// parts: the id is the dragon's + 1 + the part's index) that the view ray meets within the entity reach (3 blocks, 6 in
+    /// creative; each box grown by its `getPickRadius`: 0.1, a fireball's 1.0) and before the targeted block.
     pub(super) fn pick_remote_entity(&self) -> Option<i32> {
         let r = self.remote.as_ref()?;
-        let creative = self.player.borrow().creative;
         let o = self.pos;
-        let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
-        let d = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
-        let reach = if creative { 6.0 } else { 3.0 };
-        let block = self.target.map(|h| {
-            let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
-            ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
-        });
-        let limit = block.map_or(reach, |b| b.min(reach));
-        let end = (o.0 + d.0 * reach, o.1 + d.1 * reach, o.2 + d.2 * reach);
-        let mut best: Option<(f64, i32)> = None;
-        for (id, e) in r.net.entities.map.iter() {
-            // the vehicle that carries the camera is looked through
-            if r.vehicle == Some(*id) || e.hidden || e.entity.base().removed || !e.entity.has_collision() {
-                continue;
-            }
-            let bb = e.entity.base().shape.grown(0.1, 0.1, 0.1);
-            let inside = o.0 > bb.min_x && o.0 < bb.max_x && o.1 > bb.min_y && o.1 < bb.max_y && o.2 > bb.min_z && o.2 < bb.max_z;
-            let dist = if inside { Some(0.0) } else { bb.clip(o, end).map(|p| ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()) };
-            if let Some(dist) = dist {
-                if dist < limit && best.is_none_or(|(b, _)| dist < b) {
-                    best = Some((dist, *id));
-                }
-            }
-        }
-        best.map(|(_, id)| id)
+        let pick = crate::name_target::Pick {
+            origin: o,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            extended_reach: self.player.borrow().creative,
+            block_distance: self.target.map(|h| {
+                let p = (h.x as f64 + h.fx as f64, h.y as f64 + h.fy as f64, h.z as f64 + h.fz as f64);
+                ((p.0 - o.0).powi(2) + (p.1 - o.1).powi(2) + (p.2 - o.2).powi(2)).sqrt()
+            }),
+            vehicle: r.vehicle.map(|v| v as u64),
+        };
+        let all = r.net.entities.map.iter().filter(|(_, e)| !e.hidden).map(|(id, e)| (*id as u64, &e.entity));
+        crate::name_target::targeted_any(all, &pick).map(|(id, _)| id as i32)
     }
 
     /// `f` with the connection, the world and the body, the body holding the inventory the player sees.
@@ -2308,6 +2306,20 @@ impl Game {
                 if let Ok(cfg) = mc_core::ench_ext::EnchConfig::parse(&text) {
                     self.player.borrow_mut().ench_cfg = Some(std::sync::Arc::new(cfg));
                     crate::item_render::set_rework_tooltips(true);
+                }
+            }
+            // the sorting one-step path (EXT-SORT-8): the server's Hello turns it on for this connection, Done / Refused answer an Apply
+            Event::Sort(m) => {
+                use mc_net::sort_channel::ToClient;
+                let mut p = self.player.borrow_mut();
+                match m {
+                    ToClient::Hello { version, flags } => {
+                        if version == mc_net::sort_channel::VERSION {
+                            p.sort.set_assist(flags);
+                        }
+                    }
+                    ToClient::Done { txn } => p.sort.observe(crate::inv_sort::Obs::SortDone { txn }),
+                    ToClient::Refused { txn, reason } => p.sort.observe(crate::inv_sort::Obs::SortRefused { txn, reason }),
                 }
             }
             Event::Skin { name, rgba } => {
@@ -4593,7 +4605,7 @@ mod tests {
             let (mut net, mut peer) = remote();
             let (mut w, mut body) = setup(true);
             // (an id with no block: not in the placeable set, never asked)
-            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 240, (12, 63, 12, 1));
+            let (rc, got) = right(&mut net, &mut peer, &mut w, body.as_mut(), 245, (12, 63, 12, 1));
             assert_eq!(flags(&rc), (true, true, false), "{got:?}");
             assert!(rc.used.is_none());
         }

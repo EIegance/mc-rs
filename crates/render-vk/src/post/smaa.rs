@@ -185,7 +185,7 @@ impl Smaa {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        Ok(unsafe { self.device.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
+        Ok(unsafe { self.device.raw().create_graphics_pipelines(self.device.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0])
     }
 
     fn blend_pipeline(&mut self, format: vk::Format) -> Result<vk::Pipeline, VkError> {

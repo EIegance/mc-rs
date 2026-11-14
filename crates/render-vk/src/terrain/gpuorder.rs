@@ -162,7 +162,7 @@ impl GpuOrder {
         for (i, name) in [c"cs_flag", c"cs_scan", c"cs_scatter"].into_iter().enumerate() {
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.shader).name(name);
             let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
-            self.pipelines[i] = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
+            self.pipelines[i] = unsafe { d.create_compute_pipelines(dev.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
         }
         let max_sets = (MAX_PASSES * 4) as u32;
         let sizes = [

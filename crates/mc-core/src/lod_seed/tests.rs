@@ -1,0 +1,286 @@
+//! SEEDGEN-LOD S1: the sampler makes what the voxelizer makes of the generator's chunks (tolerance 0), the level-2-and-up heights are `corner_tops`' numbers,
+//! and the same node is always the same sections.
+
+use super::*;
+use crate::biome_layer::WorldGeneratorType;
+use crate::lod_vox::{commit_columns, voxelize_chunk};
+use crate::overworld::RawChunk;
+use crate::world::World;
+use mc_lod::LodStore;
+use mc_worldgen_config::{biome, BaseKind};
+
+fn info(seed: i64, config: GenConfig, bounds: WorldBounds) -> SeedInfo {
+    SeedInfo::new(seed, Arc::new(config), bounds)
+}
+
+fn vanilla(seed: i64) -> SeedInfo {
+    info(seed, GenConfig::vanilla(WorldGeneratorType::Default), WorldBounds::VANILLA)
+}
+
+/// Rough terrain everywhere, 3x the peaks, a 384 high grid in a world that is 384 high.
+fn amplified(seed: i64) -> SeedInfo {
+    let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
+    g.terrain.max_height = 384;
+    g.terrain.height_scale = 3.0;
+    info(seed, g, WorldBounds { min_y: 0, max_y: 384 })
+}
+
+/// The tall world: 512 high, a Deep below 0, hills only so the columns are tall.
+fn tall(seed: i64) -> SeedInfo {
+    let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
+    g.layers.biome_table = vec![(biome::EXTREME_HILLS, 1.0)];
+    g.terrain.max_height = 512;
+    g.terrain.height_scale = 4.0;
+    info(seed, g, WorldBounds::TALL)
+}
+
+/// What the voxelizer makes of the chunk the generator's stages 0 and 1 make (no caves, no population), with `populateHeightMap`'s light.
+fn reference(i: &SeedInfo, cx: i32, cz: i32) -> ChunkColumn {
+    let mut g = OverworldGenerator::with_config(i.seed, i.config.clone());
+    g.set_top(i.bounds.max_y);
+    let mut blocks = vec![0u8; 256 * g.column_height()];
+    let biomes = g.generate_base(cx, cz, &mut blocks, &mut |_, _| {});
+    let meta = g.take_meta();
+    let _ = g.take_band_cells();
+    let mut ids = [0u8; 256];
+    for (o, b) in ids.iter_mut().zip(biomes.iter()) {
+        *o = *b as u8;
+    }
+    let raw = RawChunk { blocks, biomes: ids, random_after: None, bands: None, meta };
+    let mut chunk = World::chunk_from_raw(&raw, cx, cz, true, false);
+    voxelize_chunk(&mut chunk, 0, true, i.stamp())
+}
+
+/// The slab of row `sy` of a column (rows outside what the column holds are absent).
+fn row(c: &ChunkColumn, sy: i32) -> Option<&[Voxel]> {
+    let i = sy.checked_sub(c.min_sy)?;
+    c.slabs.get(usize::try_from(i).ok()?)?.as_deref()
+}
+
+#[test]
+fn level_zero_equals_the_voxelized_generated_chunk() {
+    let mut rows_checked = 0;
+    for (name, make) in [("vanilla", vanilla as fn(i64) -> SeedInfo), ("amplified", amplified), ("tall", tall)] {
+        for seed in 1..=8i64 {
+            let i = make(seed * 7919);
+            let mut s = Sampler::new(&i).expect("supported");
+            for (cx, cz) in [(0, 0), (-5, 3), (20, -17)] {
+                let mine = s.column_with(cx, cz, false);
+                let want = reference(&i, cx, cz);
+                for sy in mine.min_sy..=(i.bounds.max_y - 1).div_euclid(32) {
+                    if sy < 0 {
+                        // the Deep is not made (slice S7)
+                        assert!(row(&mine, sy).is_none(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: the Deep is absent");
+                        continue;
+                    }
+                    let (a, b) = (row(&mine, sy), row(&want, sy));
+                    assert_eq!(a.is_some(), b.is_some(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: present");
+                    if let (Some(a), Some(b)) = (a, b) {
+                        let bad = a.iter().zip(b).position(|(x, y)| x != y);
+                        assert!(bad.is_none(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: voxel {:?} is {:x?}, the chunk's is {:x?}", bad, bad.map(|i| a[i]), bad.map(|i| b[i]));
+                        rows_checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(rows_checked > 150, "{rows_checked} rows compared");
+}
+
+#[test]
+fn the_tall_world_has_tall_columns_and_no_deep_rows() {
+    let mut highest = 0;
+    for seed in 5..9 {
+        let i = tall(seed);
+        let mut s = Sampler::new(&i).unwrap();
+        for cx in (-8..8).step_by(2) {
+            for cz in (-8..8).step_by(3) {
+                let c = s.column(cx, cz);
+                assert_eq!(c.min_sy, -4, "the column starts at the bottom of the world");
+                assert!(c.slabs[..4].iter().all(Option::is_none), "no Deep row");
+                highest = highest.max(c.slabs.iter().rposition(Option::is_some).map_or(0, |p| p as i32 + c.min_sy));
+            }
+        }
+    }
+    assert!(highest >= 3, "hills reach row {highest} (y {}) in a 512 high world", highest * 32);
+    let i = tall(5);
+    let mut s = Sampler::new(&i).unwrap();
+    // a node holds the same rows, none below 0
+    let n = s.node(0, 0, 1);
+    assert!(n.keys().all(|&sy| sy >= 0) && !n.is_empty());
+}
+
+/// The level-1 node equals the mips of the level-0 sections that real chunks (the generated chunks, voxelized) make: the chain a Real cache goes through.
+#[test]
+fn level_one_equals_the_mips_of_the_real_chain() {
+    for i in [vanilla(31), amplified(32), tall(33)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LodStore::open(dir.path(), 0).unwrap();
+        let (x1, z1) = (-1, 2);
+        let cols: Vec<ChunkColumn> = (0..16).map(|k| reference(&i, x1 * 4 + (k & 3), z1 * 4 + (k >> 2))).collect();
+        commit_columns(&store, &cols, 1).unwrap();
+        let mut s = Sampler::new(&i).unwrap();
+        s.freeze = false;
+        let mine = s.node(1, x1, z1);
+        let mut compared = 0;
+        for sy in 0..8 {
+            let key = SectionKey::new(0, 1, x1, sy, z1);
+            let real = store.get(key).unwrap();
+            match (mine.get(&sy), real) {
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.to_dense(), b.to_dense(), "row {sy}");
+                    assert_eq!((a.source, b.source), (Source::Seed, Source::Real));
+                    compared += 1;
+                }
+                (None, None) => {}
+                (a, b) => panic!("row {sy}: seed {:?}, real {:?}", a.is_some(), b.is_some()),
+            }
+        }
+        assert!(compared >= 1);
+    }
+}
+
+#[test]
+fn level_two_heights_are_corner_tops() {
+    for i in [vanilla(41), amplified(42), tall(43)] {
+        let mut s = Sampler::new(&i).unwrap();
+        let mut g = OverworldGenerator::with_config(i.seed, i.config.clone());
+        g.set_top(i.bounds.max_y);
+        for level in [2u8, 3, 5] {
+            let (x, z) = (3, -2);
+            let hs = s.heights(level, x, z);
+            for (vx, vz) in [(0, 0), (1, 0), (5, 9), (31, 31), (17, 3)] {
+                let (wx, wz) = sample_block(level, x, vx, z, vz);
+                assert_eq!(wx % 4, 0);
+                let (ground, surface) = g.corner_tops(wx >> 4, wz >> 4);
+                let n = (((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize;
+                assert_eq!(hs[vz as usize * 32 + vx as usize], (ground[n], surface[n]), "L{level} voxel ({vx},{vz})");
+            }
+        }
+    }
+}
+
+/// A far node shows the surface: in every column the highest voxel is the one holding the surface height.
+#[test]
+fn far_nodes_stand_on_their_heights() {
+    let i = tall(51);
+    let mut s = Sampler::new(&i).unwrap();
+    for level in [2u8, 4] {
+        let hs = s.heights(level, 1, 1);
+        let node = s.node(level, 1, 1);
+        assert!(!node.is_empty());
+        let mut checked = 0;
+        for vz in (0..32).step_by(5) {
+            for vx in (0..32).step_by(3) {
+                let (_, surface) = hs[vz * 32 + vx];
+                let want = (surface as i64) >> level;
+                let top = node.iter().flat_map(|(&sy, sec)| (0..32usize).filter(move |&vy| !voxel::is_air(sec.get(vx, vy, vz))).map(move |vy| sy as i64 * 32 + vy as i64)).max();
+                assert_eq!(top, Some(want), "L{level} column ({vx},{vz}) surface {surface}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 40);
+        // (stone is under the surface, all the way down to y 0)
+        assert!(node.contains_key(&0));
+        assert!(node.keys().all(|&sy| sy >= 0));
+    }
+}
+
+#[test]
+fn the_same_node_is_the_same_sections_in_any_order() {
+    let i = vanilla(61);
+    let nodes = [(0u8, 2, 3), (1, -2, 0), (2, 0, 0), (3, 1, -1), (5, 0, 0)];
+    let mut a = Sampler::new(&i).unwrap();
+    let first: Vec<_> = nodes.iter().map(|&(l, x, z)| a.node(l, x, z)).collect();
+    let mut b = Sampler::new(&i).unwrap();
+    for (k, &(l, x, z)) in nodes.iter().enumerate().rev() {
+        let again = b.node(l, x, z);
+        assert_eq!(again.len(), first[k].len());
+        for (sy, s) in &again {
+            let w = &first[k][sy];
+            assert_eq!((s.version(), s.source, s.stamp, s.edges()), (w.version(), w.source, w.stamp, w.edges()), "{l},{x},{z} row {sy}");
+        }
+    }
+}
+
+#[test]
+fn a_cold_biome_freezes_and_a_warm_one_does_not() {
+    let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
+    g.layers.biome_table = vec![(biome::ICE_PLAINS, 1.0)];
+    let cold = info(71, g.clone(), WorldBounds::VANILLA);
+    let mut warm_cfg = g;
+    warm_cfg.layers.biome_table = vec![(biome::PLAINS, 1.0)];
+    let warm = info(71, warm_cfg, WorldBounds::VANILLA);
+    let (mut snow, mut ice) = (0, 0);
+    for (name, i) in [("cold", &cold), ("warm", &warm)] {
+        let mut s = Sampler::new(i).unwrap();
+        for (cx, cz) in [(0, 0), (4, 4), (-3, 9), (10, -6)] {
+            let frozen = s.column(cx, cz);
+            let plain = s.column_with(cx, cz, false);
+            let (mut n_snow, mut n_ice) = (0, 0);
+            for (si, (a, b)) in frozen.slabs.iter().zip(&plain.slabs).enumerate() {
+                let (Some(a), Some(b)) = (a, b) else {
+                    assert_eq!(a.is_some(), b.is_some(), "{name}: the freeze adds or removes no row");
+                    continue;
+                };
+                for (i, (&fa, &fb)) in a.iter().zip(b.iter()).enumerate() {
+                    if fa == fb {
+                        continue;
+                    }
+                    let (id_a, id_b) = (voxel::block_id(fa), voxel::block_id(fb));
+                    match (id_a, id_b) {
+                        (78, 0) => {
+                            n_snow += 1;
+                            // a snow layer lies on a block that is there (never on ice, never in the air)
+                            let (y, z, x) = (i >> 8, (i >> 4) & 15, i & 15);
+                            if y > 0 {
+                                let below = voxel::block_id(a[(y - 1) << 8 | z << 4 | x]);
+                                assert!(below != 0 && below != 79, "snow on {below}");
+                            }
+                        }
+                        (79, 8) | (79, 9) => n_ice += 1,
+                        _ => panic!("{name}: row {si} voxel {i}: {id_b} became {id_a}"),
+                    }
+                }
+            }
+            if name == "warm" {
+                assert_eq!((n_snow, n_ice), (0, 0), "a warm biome keeps its water and bare ground");
+            }
+            snow += n_snow;
+            ice += n_ice;
+        }
+    }
+    assert!(snow > 500, "snow layers: {snow}");
+    let _ = ice;
+}
+
+#[test]
+fn the_stamp_follows_the_config_the_bounds_and_the_seed() {
+    let a = vanilla(1);
+    assert_eq!(a.stamp(), vanilla(1).stamp());
+    assert_ne!(a.stamp(), vanilla(2).stamp());
+    assert_ne!(a.stamp(), amplified(1).stamp());
+    let mut b = a.clone();
+    b.bounds = WorldBounds::TALL;
+    assert_ne!(a.stamp(), b.stamp());
+}
+
+#[test]
+fn a_beta_world_is_not_supported_yet() {
+    let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
+    g.beta = Some(mc_worldgen_config::BetaTerrain {});
+    assert!(Sampler::new(&info(1, g, WorldBounds::VANILLA)).is_none());
+    assert!(vanilla(1).supported());
+}
+
+/// A node far from anything the generator reads, at the edge of the world's x range: no panic, plausible rows.
+#[test]
+fn nodes_far_from_the_origin_and_at_every_level_work() {
+    let i = vanilla(81);
+    let mut s = Sampler::new(&i).unwrap();
+    for level in 0..=MAX_LEVEL.min(7) {
+        let n = s.node(level, -3, 100 >> level);
+        assert!(n.keys().all(|&sy| sy >= 0));
+        assert!(n.contains_key(&0), "level {level}: the lowest row (bedrock) is there");
+    }
+}

@@ -31,7 +31,7 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
 pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
 /// The single-player server's view distance in chunks, and vanilla's.
-pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 15);
+pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 80);
 pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
 /// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
 pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 83] = [
+pub const KEYS: [&str; 92] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -88,6 +88,10 @@ pub const KEYS: [&str; 83] = [
     "vox_economy",
     "vox_happiness",
     "vox_guards",
+    "vox_patrols",
+    "vox_cleric_magic",
+    "vox_village_life",
+    "vox_hostile",
     "fix_traveller_position",
     "dry_nether_end",
     "announce_sleep",
@@ -96,11 +100,14 @@ pub const KEYS: [&str; 83] = [
     "world_gen",
     "content_packs",
     "ca_enabled",
+    "sonar_block",
     "snow_golem_damage",
     "enderman_griefing",
     "monster_spawn_max_light",
     "deep_hunt",
     "deep_no_portals",
+    "surface_ruins",
+    "deep_ruins",
     "dormant_mobs",
     "crowd_push_cap",
     "mob_cap_monsters",
@@ -116,6 +123,8 @@ pub const KEYS: [&str; 83] = [
     "mob_cap_deep_ambient",
     "mob_cap_deep_water",
     "server_relight",
+    "extended_view_distance",
+    "sort_assist",
     "flight_recorder",
     "flight_seconds",
     "flight_key",
@@ -252,6 +261,11 @@ pub struct ExtOptions {
     pub vox_economy: bool,
     pub vox_happiness: bool,
     pub vox_guards: bool,
+    /// Alpha 2 (`vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default on).
+    pub vox_patrols: bool,
+    pub vox_cleric_magic: bool,
+    pub vox_village_life: bool,
+    pub vox_hostile: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -261,6 +275,8 @@ pub struct ExtOptions {
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
+    /// SPAWN-SONAR (`sonar_block`; default off until the client view SN-3 is built): the single-player server offers the Sonar block (recipe, creative entry); placed ones go inert when off.
+    pub sonar: bool,
     /// The single-player server's snow golem snowball damage to a mob, 0 to 20 in half hearts (`snow-golem-damage`, SNOWGOLEM-SP; 1 is the
     /// registry's default, 0 is vanilla). Applies to the next world.
     pub snow_golem_damage: u32,
@@ -272,6 +288,10 @@ pub struct ExtOptions {
     pub deep_hunt: bool,
     /// The single-player server's: No Nether portal below y 0 (`deep-no-portals`, DEEP-NO-PORTALS; default on, off is vanilla).
     pub deep_no_portals: bool,
+    /// The single-player server's: STRUCTURES-1, the built-in surface ruins (`surface-ruins`; default on, off is vanilla).
+    pub surface_ruins: bool,
+    /// The single-player server's: STRUCTURES-1, a new Deep and Tall world gets the built-in deep ruins (`deep-ruins`; default on).
+    pub deep_ruins: bool,
     /// The single-player server's: Crammed mobs that cannot reach their target skip their goal work (`dormant-mobs`, DORMANT-MOBS; default on, off is vanilla).
     pub dormant_mobs: bool,
     /// The single-player server's: A crammed crowd pushes every second or fourth tick (`crowd-push-cap`, DORMANT-MOBS; default on, off is vanilla).
@@ -302,6 +322,10 @@ pub struct ExtOptions {
     pub mob_cap_deep_water: u32,
     /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default off, off is vanilla).
     pub server_relight: bool,
+    /// The single-player server's: Server View may go above vanilla's 15, up to 32 (`extended-view-distance`; default off, off is vanilla).
+    pub extended_view_distance: bool,
+    /// The single-player server's: a Rust client that lists `MCRS|Sort` can sort a window in one message (`sort-assist`, EXT-SORT-8; default on).
+    pub sort_assist: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
     /// items) are shown; off, the screens show only what vanilla shows (`enchanting_hints`, user 2026-10-23; default off). Applies live.
     pub enchanting_hints: bool,
@@ -345,7 +369,7 @@ impl Default for ExtOptions {
             command_suggestions: true,
             craft_shift_into_grid: true,
             craft_shift_into_inv_grid: false,
-            stats_per_world: false,
+            stats_per_world: true,
             modern_stats_screen: true,
             share_skin: true,
             entity_distance: 100,
@@ -384,14 +408,21 @@ impl Default for ExtOptions {
             vox_economy: true,
             vox_happiness: true,
             vox_guards: true,
+            vox_patrols: true,
+            vox_cleric_magic: true,
+            vox_village_life: true,
+            vox_hostile: true,
             world_gen: false,
             content_packs: true,
             ca_enabled: true,
+            sonar: false,
             snow_golem_damage: 1,
             enderman_griefing: true,
             monster_spawn_max_light: 7,
             deep_hunt: true,
             deep_no_portals: true,
+            surface_ruins: true,
+            deep_ruins: true,
             dormant_mobs: true,
             crowd_push_cap: true,
             mob_cap_monsters: 70,
@@ -407,6 +438,8 @@ impl Default for ExtOptions {
             mob_cap_deep_ambient: 15,
             mob_cap_deep_water: 5,
             server_relight: false,
+            extended_view_distance: false,
+            sort_assist: true,
             enchanting_hints: false,
             flight_recorder: true,
             flight_seconds: 30,
@@ -491,14 +524,21 @@ impl ExtOptions {
             "vox_economy" => on_off(self.vox_economy),
             "vox_happiness" => on_off(self.vox_happiness),
             "vox_guards" => on_off(self.vox_guards),
+            "vox_patrols" => on_off(self.vox_patrols),
+            "vox_cleric_magic" => on_off(self.vox_cleric_magic),
+            "vox_village_life" => on_off(self.vox_village_life),
+            "vox_hostile" => on_off(self.vox_hostile),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "ca_enabled" => on_off(self.ca_enabled),
+            "sonar_block" => on_off(self.sonar),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
             "enderman_griefing" => on_off(self.enderman_griefing),
             "monster_spawn_max_light" => self.monster_spawn_max_light.to_string(),
             "deep_hunt" => on_off(self.deep_hunt),
             "deep_no_portals" => on_off(self.deep_no_portals),
+            "surface_ruins" => on_off(self.surface_ruins),
+            "deep_ruins" => on_off(self.deep_ruins),
             "dormant_mobs" => on_off(self.dormant_mobs),
             "crowd_push_cap" => on_off(self.crowd_push_cap),
             "mob_cap_monsters" => self.mob_cap_monsters.to_string(),
@@ -514,6 +554,8 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => self.mob_cap_deep_ambient.to_string(),
             "mob_cap_deep_water" => self.mob_cap_deep_water.to_string(),
             "server_relight" => on_off(self.server_relight),
+            "extended_view_distance" => on_off(self.extended_view_distance),
+            "sort_assist" => on_off(self.sort_assist),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
             "flight_seconds" => self.flight_seconds.to_string(),
@@ -592,14 +634,21 @@ impl ExtOptions {
             "vox_economy" => parse_bool(value).map(|v| self.vox_economy = v).is_some(),
             "vox_happiness" => parse_bool(value).map(|v| self.vox_happiness = v).is_some(),
             "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
+            "vox_patrols" => parse_bool(value).map(|v| self.vox_patrols = v).is_some(),
+            "vox_cleric_magic" => parse_bool(value).map(|v| self.vox_cleric_magic = v).is_some(),
+            "vox_village_life" => parse_bool(value).map(|v| self.vox_village_life = v).is_some(),
+            "vox_hostile" => parse_bool(value).map(|v| self.vox_hostile = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
+            "sonar_block" => parse_bool(value).map(|v| self.sonar = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
             "enderman_griefing" => parse_bool(value).map(|v| self.enderman_griefing = v).is_some(),
             "monster_spawn_max_light" => parse_number(value, MONSTER_SPAWN_LIGHT_RANGE).map(|v| self.monster_spawn_max_light = v).is_some(),
             "deep_hunt" => parse_bool(value).map(|v| self.deep_hunt = v).is_some(),
             "deep_no_portals" => parse_bool(value).map(|v| self.deep_no_portals = v).is_some(),
+            "surface_ruins" => parse_bool(value).map(|v| self.surface_ruins = v).is_some(),
+            "deep_ruins" => parse_bool(value).map(|v| self.deep_ruins = v).is_some(),
             "dormant_mobs" => parse_bool(value).map(|v| self.dormant_mobs = v).is_some(),
             "crowd_push_cap" => parse_bool(value).map(|v| self.crowd_push_cap = v).is_some(),
             "mob_cap_monsters" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_monsters = v).is_some(),
@@ -615,6 +664,8 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_ambient = v).is_some(),
             "mob_cap_deep_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_water = v).is_some(),
             "server_relight" => parse_bool(value).map(|v| self.server_relight = v).is_some(),
+            "extended_view_distance" => parse_bool(value).map(|v| self.extended_view_distance = v).is_some(),
+            "sort_assist" => parse_bool(value).map(|v| self.sort_assist = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
             "cull_leaves" => leaf_cull::parse_depth(value).map(|v| self.cull_leaves = v).is_some(),
@@ -846,6 +897,12 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
     let start = resolve_store(&store, args, &env_lookup);
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { start, cur: start });
     start
+}
+
+/// Whether Extended View Distance is on now (the render distance slider goes up to 80, the single-player server sends that far): read by the
+/// render distance's range on every call, so no copy of the options.
+pub fn extended_view_distance() -> bool {
+    with_state(|s| s.cur.extended_view_distance)
 }
 
 /// The options now.
@@ -1135,14 +1192,21 @@ mod tests {
             vox_economy: false,
             vox_happiness: false,
             vox_guards: false,
+            vox_patrols: false,
+            vox_cleric_magic: false,
+            vox_village_life: false,
+            vox_hostile: false,
             world_gen: true,
             content_packs: false,
             ca_enabled: false,
+            sonar: true,
             snow_golem_damage: 5,
             enderman_griefing: false,
             monster_spawn_max_light: 9,
             deep_hunt: false,
             deep_no_portals: false,
+            surface_ruins: false,
+            deep_ruins: false,
             dormant_mobs: false,
             crowd_push_cap: false,
             mob_cap_monsters: 80,
@@ -1158,6 +1222,8 @@ mod tests {
             mob_cap_deep_ambient: 18,
             mob_cap_deep_water: 7,
             server_relight: true,
+            extended_view_distance: true,
+            sort_assist: false,
             enchanting_hints: true,
             flight_recorder: false,
             flight_seconds: 60,
@@ -1304,7 +1370,7 @@ taau_sharpness=30");
         let store = crate::settings_store::Store::new(parse_file(SAMPLE), None);
         let text = store.text();
         assert!(text.starts_with(crate::settings_store::FORMAT_HEADER), "{text}");
-        // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, and occlusion_culling=off
+        // (the keys of the sample that are at the game's default are not written: the sample says stats_per_world=off, which is not the default now, but occlusion_culling=off
         // is the default of a build without the performance layer)
         let d = ExtOptions::default();
         let mut want: Vec<String> = body(SAMPLE).into_iter().filter(|l| l.split_once('=').is_some_and(|(k, v)| d.get(k).as_deref() != Some(v))).map(str::to_string).collect();
@@ -1365,7 +1431,7 @@ taau_sharpness=30");
     fn a_start_with_nothing_gets_the_defaults_a_client_always_had() {
         let o = resolve(&[], &no_env, &HashMap::new());
         assert_eq!(o, ExtOptions::default());
-        assert!(!o.ctrl_sprint && o.instant_travel && !o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
+        assert!(!o.ctrl_sprint && o.instant_travel && o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
         assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (100, 0, 7, 10));
         assert_eq!((o.flight_recorder, o.flight_seconds, o.flight_key), (true, 30, 'R'));
     }
@@ -1480,6 +1546,8 @@ taau_sharpness=30");
             want.monster_spawn_max_light = d.monster_spawn_max_light;
             want.deep_hunt = d.deep_hunt;
             want.deep_no_portals = d.deep_no_portals;
+            want.surface_ruins = d.surface_ruins;
+            want.deep_ruins = d.deep_ruins;
             want.dormant_mobs = d.dormant_mobs;
             want.crowd_push_cap = d.crowd_push_cap;
             want.mob_cap_monsters = d.mob_cap_monsters;
@@ -1495,6 +1563,10 @@ taau_sharpness=30");
             want.mob_cap_deep_ambient = d.mob_cap_deep_ambient;
             want.mob_cap_deep_water = d.mob_cap_deep_water;
             want.server_relight = d.server_relight;
+            want.extended_view_distance = d.extended_view_distance;
+            want.sort_assist = d.sort_assist;
+            // (nor `sonar_block`: no launcher flag, the game default, off until the Sonar view is built)
+            want.sonar = d.sonar;
             // (nor does `breakable_bedrock`: the file above does not list it)
             want.breakable_bedrock = true;
             // (nor do the VOX switches: the file above does not list them, the game default is on)
@@ -1503,6 +1575,10 @@ taau_sharpness=30");
             want.vox_economy = true;
             want.vox_happiness = true;
             want.vox_guards = true;
+            want.vox_patrols = true;
+            want.vox_cleric_magic = true;
+            want.vox_village_life = true;
+            want.vox_hostile = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
             want.far_chunks = true;
             want
@@ -1569,7 +1645,7 @@ ctrl_sprint=off"), None);
         assert_eq!(live_changes(Some(&o), &n), [Live::CtrlSprint(true), Live::EntityDistance(175)]);
         // the options that are read later change nothing now
         let mut later = o;
-        later.stats_per_world = true;
+        later.stats_per_world = !o.stats_per_world;
         later.share_skin = false;
         later.fast_fill = true;
         later.simulation_distance = 3;

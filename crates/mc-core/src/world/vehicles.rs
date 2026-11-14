@@ -983,7 +983,8 @@ impl World {
         }
         let power = (4.0 + m.random.next_double() * 1.5 * v) as f32;
         let before = self.cart_blast.replace(m.fuse_ticks > -1);
-        let mut away = attacker.filter(|p| !self.entity_map.contains_key(&p.base.id));
+        // (an attacker that left the world - a ghost - is not put back in it for the blast)
+        let mut away = attacker.filter(|p| !self.entity_map.contains_key(&p.base.id) && !self.ghosts.contains_key(&p.base.id));
         if let Some(p) = &away {
             self.entity_map.insert(p.base.id, Entity::Player(Box::new((**p).clone())));
         }

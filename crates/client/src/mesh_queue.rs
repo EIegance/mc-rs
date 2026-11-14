@@ -194,6 +194,86 @@ struct VisTable {
     overflow: bool,
 }
 
+/// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`): what [`MeshQueue::cull_classified_part`] decides per column, made without writing,
+/// so that two threads can each plan half of the columns; [`MeshQueue::apply_cull_plans`] then makes the writes (one thread).
+pub struct CullView<'a> {
+    vis: &'a VisTable,
+    state: &'a HashMap<(i32, i32), ColStates>,
+    min: i32,
+    rows: i32,
+    count: i32,
+    step: i32,
+    pending: bool,
+}
+
+/// What a cull does to one column: the sections it tests (`need`, a bit per section from the queue's lowest) and the flag each gets (`show`).
+pub struct CullPlan {
+    x: i32,
+    z: i32,
+    need: u64,
+    show: u64,
+}
+
+impl CullView<'_> {
+    /// The plan of each of `columns` that the cull does something for, in `out`: exactly the tests and flags of `cull_classified_part` (a column it leaves
+    /// alone has no plan; a column that has no mirror entry gets one even when no section is tested, for the mirror's store).
+    pub fn plan(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, visible_in: &(impl Fn(Key) -> bool + ?Sized), out: &mut Vec<CullPlan>) {
+        let (min, rows) = (self.min, self.rows);
+        let all = (1u64 << rows) - 1;
+        let default = ColStates::default();
+        for &(x, z) in columns {
+            let mut mirrored = false;
+            let mut whole = None;
+            if let Some(e) = self.vis.get(x, z) {
+                mirrored = true;
+                let (live, dead) = (e.ne & !e.hidden & all, e.ne & e.hidden & all);
+                if live == 0 || dead == 0 {
+                    let c = class_of(x, z, min, min + rows);
+                    if (c == Class::Outside && live == 0) || (c == Class::Inside && dead == 0) {
+                        continue;
+                    }
+                    whole = Some(c);
+                }
+            }
+            let states = self.state.get(&(x, z)).unwrap_or(&default);
+            let (sx, sz) = (x.rem_euclid(self.count), z.rem_euclid(self.count));
+            let mut need = 0u64;
+            for (sy, st) in states.iter().take(rows as usize).enumerate() {
+                let idx = (sz * rows + sy as i32) * self.count + sx;
+                if !st.is_empty() && (!st.visible || (self.pending && !st.compiled) || (idx.wrapping_add(self.step) & 15) == 0) {
+                    need |= 1 << sy;
+                }
+            }
+            if need == 0 {
+                if !mirrored {
+                    out.push(CullPlan { x, z, need: 0, show: 0 });
+                }
+                continue;
+            }
+            let whole = whole.unwrap_or_else(|| class_of(x, z, min, min + rows));
+            let mut show = 0u64;
+            for q in 0..(rows + 3) / 4 {
+                if (need >> (q * 4)) & 15 == 0 {
+                    continue;
+                }
+                let end = (q * 4 + 4).min(rows);
+                let group = if whole == Class::Straddle { class_of(x, z, min + q * 4, min + end) } else { whole };
+                for sy in q * 4..end {
+                    if need & (1 << sy) != 0 {
+                        let seen = match group {
+                            Class::Inside => true,
+                            Class::Outside => false,
+                            Class::Straddle => visible_in((x, sy + min, z)),
+                        };
+                        show |= u64::from(seen) << sy;
+                    }
+                }
+            }
+            out.push(CullPlan { x, z, need, show });
+        }
+    }
+}
+
 /// The most columns the change log of the visible mirror keeps.
 const LOG_MAX: usize = 1024;
 
@@ -316,6 +396,9 @@ pub struct MeshQueue {
     vis: VisTable,
     /// `cullStep`.
     cull_step: i32,
+    /// CLIENT-PERF-6 A: moves with every write of `state` that is not the cull's own (a section compiled, recycled, emptied, a column dropped, the window
+    /// made again): what `cull_memo` reads to know the flags may have another input than at the last cull.
+    state_rev: u64,
     /// PT10-FOV-FIRST: a section that was never compiled is tested against the frustum every frame (not only every 16th while its flag says
     /// visible), so a column that just arrived is not "visible" for up to 16 frames and a turn re-sorts the waiting sections at once. Off: vanilla's
     /// culling. Only the flag the queue sorts by changes (a never-compiled section draws nothing), never which sections are compiled.
@@ -429,6 +512,7 @@ impl MeshQueue {
             state: HashMap::default(),
             vis: VisTable::new(chunk_count),
             cull_step: 0,
+            state_rev: 0,
             pending_cull: false,
             touched: None,
             gate: None,
@@ -456,6 +540,26 @@ impl MeshQueue {
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn set_pending_cull(&mut self, on: bool) {
         self.pending_cull = on;
+    }
+
+    /// CLIENT-PERF-6 A: see the field.
+    pub fn state_rev(&self) -> u64 {
+        self.state_rev
+    }
+
+    /// Whether never-compiled sections are culled every frame (an input of the cull).
+    pub fn pending_cull(&self) -> bool {
+        self.pending_cull
+    }
+
+    /// CLIENT-PERF-6 A: a cull that `cull_memo` proved cannot change a flag is not made; `cullStep` advances as it would have.
+    pub fn skip_cull(&mut self) {
+        self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub fn cull_step_for_test(&self) -> i32 {
+        self.cull_step
     }
 
     /// Turns the fill gate on (the performance layer's vanilla-like fill order; `fill_gate.rs`) or off.
@@ -643,6 +747,7 @@ impl MeshQueue {
         self.col_index.clear();
         self.dirty_count = 0;
         self.state.clear();
+        self.state_rev += 1;
         self.vis.resize(chunk_count);
         if let Some(g) = self.gate.as_mut() {
             g.held.clear();
@@ -731,6 +836,7 @@ impl MeshQueue {
 
     /// Mirrors the flags of column `(x, z)` into the dense table (after a write of `state`).
     fn sync_col(&mut self, x: i32, z: i32) {
+        self.state_rev += 1;
         match self.state.get(&(x, z)) {
             Some(c) => self.vis.store(x, z, c, self.sy_count as usize),
             None => self.vis.release(x, z),
@@ -1289,6 +1395,7 @@ impl MeshQueue {
             }
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
+        self.state_rev += 1;
         self.ringed.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
             let before = g.held.len();
@@ -1603,6 +1710,25 @@ impl MeshQueue {
                 }
             }
             vis.store(x, z, states, rows as usize);
+        }
+    }
+
+    /// CLIENT-PERF-6 A: the read-only part of a cull, which two threads can share.
+    pub fn cull_view(&self) -> CullView<'_> {
+        CullView { vis: &self.vis, state: &self.state, min: self.sy_min, rows: self.sy_count, count: self.count, step: self.cull_step, pending: self.pending_cull }
+    }
+
+    /// CLIENT-PERF-6 A: the writes of the plans [`CullView::plan`] made (from this queue, unchanged since): what `cull_classified_part` writes for those columns.
+    pub fn apply_cull_plans(&mut self, plans: impl Iterator<Item = CullPlan>) {
+        let rows = self.sy_count;
+        for p in plans {
+            let states = self.state.entry((p.x, p.z)).or_default();
+            for sy in 0..rows {
+                if p.need >> sy & 1 != 0 {
+                    states[sy as usize].visible = p.show >> sy & 1 != 0;
+                }
+            }
+            self.vis.store(p.x, p.z, states, rows as usize);
         }
     }
 

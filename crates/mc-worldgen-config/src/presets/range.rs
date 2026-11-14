@@ -47,9 +47,9 @@ pub fn add(g: &mut GenConfig, ids: &mut Ids, tall: bool, not_within: u32) {
         "Coast fade",
     );
     coast.blend = LayerBlend::Multiply;
-    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 192.0, octaves: 4, amplitude: if tall { 85.0 } else { 58.0 } }, "Crags");
+    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 192.0, octaves: 4, amplitude: if tall { 85.0 } else { 58.0 }, warp: 0.0 }, "Crags");
     crags.masks = vec![height_mask(sea + 80.0 * k.min(1.4), 1000.0, 30.0)];
-    let mut cirques = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 150.0, octaves: 2, amplitude: -24.0 * k.min(1.4) }, "Cirque bowls");
+    let mut cirques = layer(LayerKind::Noise { shape: NoiseShape::Billow, scale: 150.0, octaves: 2, amplitude: -24.0 * k.min(1.4), warp: 0.0 }, "Cirque bowls");
     cirques.masks = vec![region_mask("axis", -200.0 * w, -20.0 * w, 40.0), height_mask(sea + 60.0 * k.min(1.4), 1000.0, 30.0)];
     let mut benches = layer(LayerKind::Terraces(Terraces { step: 6.0, smoothness: 0.6 }), "Benches and moraines");
     benches.masks = vec![height_mask(0.0, sea + 70.0 * k.min(1.4), 20.0)];

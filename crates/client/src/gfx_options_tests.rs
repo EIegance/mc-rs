@@ -27,7 +27,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert!(!o.lazy_animation);
     assert_eq!(o.vk_gpu_translucent, !VK_GPU_TRANSLUCENT_DEFAULT);
     assert_eq!(o.vk_opaque_front_to_back, !VK_OPAQUE_FRONT_TO_BACK_DEFAULT);
-    assert_eq!(o.vk_solid_split, !VK_SOLID_SPLIT_DEFAULT);
+    assert_eq!(o.vk_solid_split, SolidSplit::On);
     assert_eq!(o.vk_gpu_occlusion, !VK_GPU_OCCLUSION_DEFAULT);
     assert_eq!(o.emu_thread, !EMU_THREAD_DEFAULT);
     assert_eq!((o.section_graph, o.section_graph_gl, o.vk_watertight_seams), (!SECTION_GRAPH_DEFAULT, true, !VK_WATERTIGHT_DEFAULT));
@@ -46,6 +46,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.vk_early_alpha, !VK_EARLY_ALPHA_DEFAULT);
     assert_eq!(o.be_cheap_culling, !BE_CHEAP_CULLING_DEFAULT);
     assert_eq!(o.chunk_audit, ChunkAudit::Off);
+    assert_eq!(o.vk_pipeline_cache, !VK_PIPELINE_CACHE_DEFAULT);
     assert_eq!(o.fps_limit, Some(FpsLimit::Fps(140)));
     assert_eq!((o.frame_limiter, o.limiter_point), (LimiterKind::Vanilla, LimiterPoint::AfterPresent));
     assert_eq!((o.vk_tier, o.terrain_path, o.particle_path, o.entity_path), (VkTier::Baseline, DrawPath::Emulated, DrawPath::Emulated, DrawPath::Emulated));
@@ -263,7 +264,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.gpu_culling = !start.gpu_culling;
     live.vk_gpu_translucent = !start.vk_gpu_translucent;
     live.vk_opaque_front_to_back = !start.vk_opaque_front_to_back;
-    live.vk_solid_split = !start.vk_solid_split;
+    live.vk_solid_split = if start.vk_solid_split == SolidSplit::On { SolidSplit::Off } else { SolidSplit::On };
     live.vk_gpu_occlusion = !start.vk_gpu_occlusion;
     live.region_cull = !start.region_cull;
     live.cull_faces = !start.cull_faces;
@@ -279,6 +280,7 @@ fn a_restart_is_asked_for_exactly_the_keys_read_at_the_start() {
     live.vk_early_alpha = !start.vk_early_alpha;
     live.be_cheap_culling = !start.be_cheap_culling;
     live.chunk_audit = ChunkAudit::Full;
+    live.vk_pipeline_cache = !start.vk_pipeline_cache;
     live.client_relight = true;
     live.slab_shading_fix = true;
     live.frame_limiter = LimiterKind::Vanilla;
@@ -344,19 +346,28 @@ fn the_slider_at_a_preset_distance_is_that_preset_and_in_between_the_nearest() {
 #[test]
 fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_opengl() {
     // Vulkan: 2 to 32, every value kept (also a preset's number)
-    assert_eq!(render_distance_edit(20, true), (20, "render_distance", Some("20".to_string())));
-    assert_eq!(render_distance_edit(16, true), (16, "render_distance", Some("16".to_string())));
-    assert_eq!(render_distance_edit(99, true), (32, "render_distance", Some("32".to_string())));
-    assert_eq!(render_distance_edit(0, true), (2, "render_distance", Some("2".to_string())));
+    assert_eq!(render_distance_edit(20, true, false), (20, "render_distance", Some("20".to_string())));
+    assert_eq!(render_distance_edit(16, true, false), (16, "render_distance", Some("16".to_string())));
+    assert_eq!(render_distance_edit(99, true, false), (32, "render_distance", Some("32".to_string())));
+    assert_eq!(render_distance_edit(0, true, false), (2, "render_distance", Some("2".to_string())));
+    // Extended View Distance on: the same slider goes to 80
+    assert_eq!(render_distance_edit(64, true, true), (64, "render_distance", Some("64".to_string())));
+    assert_eq!(render_distance_edit(99, true, true), (80, "render_distance", Some("80".to_string())));
+    assert_eq!(render_distance_edit(64, true, false).0, 32, "off: the 32 the game always had");
     // OpenGL: 2 to 16; a preset's distance removes the key (options.txt has the preset), the others keep it
-    assert_eq!(render_distance_edit(12, false), (12, "render_distance_gl", Some("12".to_string())));
-    assert_eq!(render_distance_edit(3, false), (3, "render_distance_gl", Some("3".to_string())));
+    assert_eq!(render_distance_edit(12, false, false), (12, "render_distance_gl", Some("12".to_string())));
+    assert_eq!(render_distance_edit(3, false, false), (3, "render_distance_gl", Some("3".to_string())));
     for c in [16, 8, 4, 2] {
-        assert_eq!(render_distance_edit(c, false), (c, "render_distance_gl", None), "{c}");
+        assert_eq!(render_distance_edit(c, false, false), (c, "render_distance_gl", None), "{c}");
     }
-    assert_eq!(render_distance_edit(30, false), (16, "render_distance_gl", None), "limited to Far");
-    assert_eq!(range_for(true), (2, 32));
-    assert_eq!(range_for(false), (2, 16));
+    assert_eq!(render_distance_edit(30, false, false), (16, "render_distance_gl", None), "limited to Far");
+    assert_eq!(render_distance_edit(60, false, true).0, 16, "OpenGL never goes past Far");
+    assert_eq!(range_for(true, false), (2, 32));
+    assert_eq!(range_for(true, true), (2, 80));
+    assert_eq!(range_for(false, false), (2, 16));
+    assert_eq!(range_for(false, true), (2, 16));
+    // a value above 32 in the file stands only with the option on
+    assert_eq!((limit_render_distance(64, false), limit_render_distance(64, true), limit_render_distance(80, true), limit_render_distance(12, false)), (32, 64, 80, 12));
 }
 
 #[test]

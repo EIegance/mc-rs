@@ -152,6 +152,7 @@ def main(argv):
     ap.add_argument("--fast", action="store_true", help="release profile instead of dist (no thin LTO): a much shorter build")
     ap.add_argument("--local-build", action="store_true",
                     help="cargo on THIS machine (MSVC, target/<profile>) instead of the cross build on the VM: never on the user's PC")
+    ap.add_argument("--no-pgo", action="store_true", help="cross build without the PGO profile (also what happens, with a warning, when the profile is missing or the VM's rustc differs from the one that merged it)")
     ap.add_argument("--no-smoke", action="store_true", help="skip the smoke test of the programs (package_smoke.py)")
     ap.add_argument("--smoke-validation", action="store_true", help="the smoke test runs the Vulkan validation layer too (needs the Vulkan SDK) and fails on errors")
     ap.add_argument("--vm", default=cross_build.remote.DEFAULT_VM, choices=sorted(cross_build.remote.VMS), help="the VM of the cross build")
@@ -165,7 +166,7 @@ def main(argv):
     rel = cross_build.out_dir(profile) if cross else bin_dir(profile)
     if cross:
         if not a.no_build:
-            rc, _ = cross_build.run(a.vm, fast=a.fast)
+            rc, _ = cross_build.run(a.vm, fast=a.fast, pgo=None if a.no_pgo else "auto")
             if rc != 0:
                 print("[personal] the cross build failed", file=sys.stderr)
                 return rc

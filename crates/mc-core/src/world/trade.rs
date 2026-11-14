@@ -362,7 +362,7 @@ impl World {
             Some(Entity::Player(p)) => Some(p.name.clone()),
             _ => None,
         });
-        // VOX: the stock of its own offer counts, a smith's iron and diamonds join the village supply, the profession locks; trading never
+        // VOX: the stock of its own offer counts, the profession locks (a smith's iron and diamonds no longer join a village supply: gear is free, alpha 2); trading never
         // levels the villager up (levels come from needs), so the 1.6.4 level-up below is skipped
         let vox_trade = self.vox_economy_on() && v.vil.vox.is_some();
         if vox_trade {
@@ -424,12 +424,12 @@ impl World {
         self.vox.as_ref()?.villages.iter().find(|r| d2(r.center) <= lim)
     }
 
-    /// The village happiness (50 for a village with no record yet) and the mourning production loss, for the stock of a re-roll.
-    fn vox_village_state(&self, village: Option<usize>) -> (i32, f64) {
-        let Some(vw) = self.vox.as_ref() else { return (50, 0.0) };
+    /// The village happiness (50 for a village with no record yet), the mourning production loss and the festival's extra rare roll, for a re-roll.
+    fn vox_village_state(&self, village: Option<usize>) -> (i32, f64, bool) {
+        let Some(vw) = self.vox.as_ref() else { return (50, 0.0, false) };
         match self.vox_village_record(village) {
-            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time, &vw.cfg)),
-            None => (50, 0.0),
+            Some(r) => (r.happiness, vox_happiness::mourning_factor(&r.mourning, self.time, &vw.cfg), r.extra_rare),
+            None => (50, 0.0, false),
         }
     }
 
@@ -454,7 +454,7 @@ impl World {
     /// dawn of a new cycle and at a level change; `villager_get_offers` calls it for a villager that has none yet.
     pub fn vox_reroll_offers(&self, vid: u64, uuid: (i64, i64), village: Option<usize>, state: &mut VoxVillager) {
         let Some(vw) = self.vox.as_ref() else { return };
-        let (h, mourning) = self.vox_village_state(village);
+        let (h, mourning, extra_rare) = self.vox_village_state(village);
         let cycle = vox_trades::cycle_of(self.time / 24000, &vw.cfg);
         let ctx = vox_trades::RollCtx {
             world_seed: self.source.as_ref().map_or(0, |s| s.seed),
@@ -463,6 +463,7 @@ impl World {
             cycle,
             happiness: h,
             mourning,
+            extra_rare,
             fishing: crate::bp_ext::fishing::enchants_active(),
             cfg: &vw.cfg,
         };
@@ -490,25 +491,18 @@ impl World {
         vox_trades::priced_offers(&state.offers, mm, &vw.cfg)
     }
 
-    /// What a trade does to a VOX villager: the offer's stock is used, the profession locks (plan 1.1), and iron and diamonds a smith bought go
-    /// into the village supply.
-    fn vox_trade_bookkeeping(&mut self, v: &mut crate::entity::PathMob, offer: usize, customer: Option<&str>) {
-        let Some(vw) = self.vox.as_ref() else { return };
-        let cfg = vw.cfg.clone();
-        let village = v.vil.village;
-        let mm = self.vox_player_mult(village, customer);
+    /// What a trade does to a VOX villager: the offer's stock is used and the profession locks (plan 1.1). Alpha 2 (user round 17): iron and diamonds a
+    /// smith buys are a plain buy; they no longer go into a village supply (`Supply` stays in the save, unused).
+    fn vox_trade_bookkeeping(&mut self, v: &mut crate::entity::PathMob, offer: usize, _customer: Option<&str>) {
+        if self.vox.is_none() {
+            return;
+        }
         let Some(state) = v.vil.vox.as_mut().map(std::sync::Arc::make_mut) else { return };
-        let Some(o) = state.offers.get(offer) else { return };
-        let (iron, diamonds) = vox_trades::supply_gain(state.prof, &vox_trades::priced_offer(o, mm, &cfg));
+        if state.offers.get(offer).is_none() {
+            return;
+        }
         state.offers[offer].uses += 1;
         state.locked = true;
-        if iron != 0 || diamonds != 0 {
-            let rec = village.and_then(|i| self.vox.as_mut().and_then(|w| w.villages.iter_mut().find(|r| r.id == i as i32)));
-            if let Some(r) = rec {
-                r.supply_iron += iron;
-                r.supply_diamond += diamonds;
-            }
-        }
     }
 }
 
@@ -652,7 +646,7 @@ mod vox_tests {
     }
 
     #[test]
-    fn a_smiths_iron_goes_to_the_village_supply() {
+    fn a_smiths_iron_buy_is_a_plain_buy_and_leaves_no_supply() {
         let mut w = world(true);
         villager(&mut w, Prof::Armorer, 2);
         let vi = w.villages.new_village();
@@ -669,7 +663,8 @@ mod vox_tests {
             if let Some(i) = offers.iter().position(|o| o.primary.id == 265 && o.result.id == 388) {
                 let paid = offers[i].primary.size;
                 w.villager_trade(VID, i);
-                assert_eq!(w.vox.as_ref().expect("vox").villages[0].supply_iron, paid);
+                assert!(paid > 0);
+                assert_eq!(w.vox.as_ref().expect("vox").villages[0].supply_iron, 0, "no ingots reach a village supply any more");
                 found = true;
                 break;
             }

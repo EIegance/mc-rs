@@ -85,7 +85,7 @@
 //!   (`block_renderer.rs`, both renderers). A stair (PT9-STAIRS) also takes the light of a slab or stair beside it on its open sides (the side its half
 //!   slab leaves free, its front and flanks, not its back), which vanilla reads as a wall. Read at start-up.
 //!
-//! - `render_distance=2..32` (VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
+//! - `render_distance=2..32` (2..80 with the Extended View Distance option on; VK-RD, `renderer=vulkan` only): the render distance in chunks, instead of the game's Far / Normal / Short / Tiny presets
 //!   (which are 16 / 8 / 4 / 2 chunks); a value outside 2..32 is limited with a warning. Also the single-player server's view distance (it sends
 //!   what is drawn). On a server the client draws what the server sends and never asks for more: the picture ends where the chunks end.
 //!   Absent: the presets. The `gl` renderer ignores it.
@@ -203,8 +203,8 @@ pub struct GfxOptions {
     pub entity_graph_cull: bool,
     /// `vk_opaque_front_to_back` (SOD-15; only the Vulkan renderer's native terrain reads it).
     pub vk_opaque_front_to_back: bool,
-    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it).
-    pub vk_solid_split: bool,
+    /// `vk_solid_split` (SOD-10; only the Vulkan renderer's native terrain reads it): `Auto` is on for integrated GPUs ([`SolidSplit::resolve`]).
+    pub vk_solid_split: SolidSplit,
     /// `vk_gpu_occlusion` (two-phase GPU occlusion culling of the opaque terrain; only the Vulkan renderer's native terrain reads it).
     pub vk_gpu_occlusion: bool,
     /// `vk_watertight_seams` (SOD-6b; only the Vulkan renderer's native terrain reads it).
@@ -232,6 +232,8 @@ pub struct GfxOptions {
     pub be_cheap_culling: bool,
     /// `chunk_audit` (RENDER-AUDIT self-check; the Vulkan renderer's terrain audit and the client's graph audit read it; GL keeps the light check).
     pub chunk_audit: ChunkAudit,
+    /// `vk_pipeline_cache` (PIPELINE-CACHE; the Vulkan renderer only): the driver's compiled pipelines are kept in a file between runs.
+    pub vk_pipeline_cache: bool,
     /// `vk_tier` (M0; only the Vulkan renderer reads it).
     pub vk_tier: VkTier,
     /// `rod_fix` (the default follows `renderer`).
@@ -351,6 +353,7 @@ impl Default for GfxOptions {
             vk_early_alpha: VK_EARLY_ALPHA_DEFAULT,
             be_cheap_culling: BE_CHEAP_CULLING_DEFAULT,
             chunk_audit: CHUNK_AUDIT_DEFAULT,
+            vk_pipeline_cache: VK_PIPELINE_CACHE_DEFAULT,
             vk_tier: VkTier::Auto,
             rod_fix: default_rod_fix(default_renderer()),
             lazy_animation: default_lazy_animation(default_renderer()),
@@ -521,7 +524,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.draw_lists = resolve_switch(&value, "draw_lists", DRAW_LISTS_DEFAULT, warnings);
     o.entity_graph_cull = resolve_switch(&value, "entity_graph_cull", ENTITY_GRAPH_CULL_DEFAULT, warnings);
     o.vk_opaque_front_to_back = resolve_switch(&value, "vk_opaque_front_to_back", VK_OPAQUE_FRONT_TO_BACK_DEFAULT, warnings);
-    o.vk_solid_split = resolve_switch(&value, "vk_solid_split", VK_SOLID_SPLIT_DEFAULT, warnings);
+    o.vk_solid_split = resolve_solid_split(&value, warnings);
     o.vk_gpu_occlusion = resolve_switch(&value, "vk_gpu_occlusion", VK_GPU_OCCLUSION_DEFAULT, warnings);
     o.vk_watertight_seams = resolve_switch(&value, "vk_watertight_seams", VK_WATERTIGHT_DEFAULT, warnings);
     o.vk_vertex_palette = resolve_switch(&value, "vk_vertex_palette", VK_VERTEX_PALETTE_DEFAULT, warnings);
@@ -535,6 +538,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.vk_early_alpha = resolve_switch(&value, "vk_early_alpha", VK_EARLY_ALPHA_DEFAULT, warnings);
     o.be_cheap_culling = resolve_switch(&value, "be_cheap_culling", BE_CHEAP_CULLING_DEFAULT, warnings);
     o.chunk_audit = resolve_chunk_audit(&value, warnings);
+    o.vk_pipeline_cache = resolve_switch(&value, "vk_pipeline_cache", VK_PIPELINE_CACHE_DEFAULT, warnings);
     o.entity_path = resolve_entity_path(&value, warnings);
     o.vk_tier = resolve_vk_tier(&value, warnings);
     resolve_frame_limiter(&value, &mut o, warnings);
@@ -769,6 +773,7 @@ fn apply_live(o: &GfxOptions) {
     RD_GL_LIVE.store(o.render_distance_gl.unwrap_or(0), Ordering::Relaxed);
     CHUNK_AUDIT_LIVE.store(o.chunk_audit as u8, Ordering::Relaxed);
     crate::vk_backend::set_chunk_audit(o.chunk_audit);
+    crate::vk_backend::set_pipeline_cache(o.vk_pipeline_cache);
 }
 
 fn install() -> &'static GfxOptions {
@@ -1000,10 +1005,56 @@ pub const VK_GPU_TRANSLUCENT_DEFAULT: bool = true;
 /// the picture is the same (`MC_GFX_DIFF=vk_opaque_front_to_back`, the CPU lists as the deterministic gate).
 pub const VK_OPAQUE_FRONT_TO_BACK_DEFAULT: bool = true;
 
-/// The default of `vk_solid_split` (SOD-10): off. The opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
-/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate), but on the dev PC's RTX 4060 Ti the second pass costs more than early-Z saves
-/// (`docs/decisions/pending/sod10-solid-split.md`). It is there for the weak and integrated cards it is meant for.
-pub const VK_SOLID_SPLIT_DEFAULT: bool = false;
+/// `vk_solid_split` (SOD-10, IGPU-1): the opaque terrain's solid quads are drawn without the alpha test (early-Z); the picture is the same
+/// (`MC_GFX_DIFF=vk_solid_split`, the CPU lists as the deterministic gate). On an NVIDIA card the second pass costs more than early-Z saves
+/// (`docs/decisions/pending/sod10-solid-split.md`), but the discard shader loses early-Z on AMD integrated GPUs, so the default is `auto`: the
+/// graphics card test's tier rule decides (`gpu_tiers.rs`: off on a discrete card that fills at 10 Gpix/s or more, on otherwise; user 2026-11-12;
+/// `docs/decisions/pending/igpu-vulkan-wins.md`, `docs/extensions/perf/IGPU-VULKAN-AUDIT.md` I-1). An explicit `on` / `off` wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolidSplit {
+    Auto,
+    On,
+    Off,
+}
+
+impl SolidSplit {
+    /// Whether the split is on; `auto_pick` is what the graphics card test picked for `auto` (`gpu_bench::word`).
+    #[cfg(any(feature = "vulkan", test))]
+    pub fn resolve(self, auto_pick: bool) -> bool {
+        match self {
+            SolidSplit::Auto => auto_pick,
+            SolidSplit::On => true,
+            SolidSplit::Off => false,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SolidSplit::Auto => "auto",
+            SolidSplit::On => "on",
+            SolidSplit::Off => "off",
+        }
+    }
+}
+
+/// Auto (user 2026-11-12): on measured RTX 4060 Ti the split is slower (+5..14 % frame GPU ms), the tier rule turns it off there; the iGPU gain is unmeasured.
+pub const VK_SOLID_SPLIT_DEFAULT: SolidSplit = SolidSplit::Auto;
+
+/// `vk_solid_split` from the file / environment value (`auto`, `on` / `off` and their spellings): a bad value warns and keeps the default.
+fn resolve_solid_split(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String>) -> SolidSplit {
+    match value("vk_solid_split") {
+        None => VK_SOLID_SPLIT_DEFAULT,
+        Some(v) if v.trim().eq_ignore_ascii_case("auto") => SolidSplit::Auto,
+        Some(v) => match parse_bool(&v) {
+            Some(true) => SolidSplit::On,
+            Some(false) => SolidSplit::Off,
+            None => {
+                warnings.push(format!("vk_solid_split '{v}' is not auto, on or off, using the default"));
+                VK_SOLID_SPLIT_DEFAULT
+            }
+        },
+    }
+}
 
 /// The default of `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`render-vk` `terrain/occlude.rs`). The picture is the same
 /// (`MC_GFX_DIFF=vk_gpu_occlusion`); see `docs/decisions/pending/gpu-occlusion.md` for the measurements behind the default.
@@ -1112,6 +1163,10 @@ pub const VK_SKY_AFTER_OPAQUE_DEFAULT: bool = true;
 /// The default of `vk_early_alpha` (PERF-RAIN): on. The fragment stage of a draw with the alpha test GREATER / GEQUAL tests colour x texture 0 alpha before it
 /// samples the lightmap and discards when the lightmap (alpha in [0, 1]) cannot lift it over the reference; the picture is the same (`MC_GFX_DIFF=vk_early_alpha`).
 pub const VK_EARLY_ALPHA_DEFAULT: bool = true;
+/// The default of `vk_pipeline_cache` (PIPELINE-CACHE): on. The renderer keeps one `VkPipelineCache` and saves it in `cache/vk-pipeline-<vendor>-<device>-<driver>.bin` (after the first
+/// minute and at exit); the next run starts from it, so the pipelines the emulator makes when a state first shows up are found, not compiled. A file of another card, driver or build
+/// is not read. The pictures are the same. Only the Vulkan renderer reads it.
+pub const VK_PIPELINE_CACHE_DEFAULT: bool = true;
 /// The default of `be_cheap_culling` (GP-2): on. A chest, sign or skull's line-of-sight proof is capped at 150 probes (the full proof is 3000; a failing one cost 10 us a block
 /// entity in a farm scene, its draw 0.3 us, so a block entity drawn although hidden is the cheaper side), and its verdict is kept while the eye bits and the renderer's
 /// `Source::mask_epoch` are those it was made for (`MC_BE_MEMO_CHECK=1` proves every kept verdict again, `MC_GFX_DIFF=be_cheap_culling` compares the frames).
@@ -1168,8 +1223,20 @@ pub fn chunk_audit() -> ChunkAudit {
 pub fn graph_audit_due(mode: ChunkAudit, frame: u64) -> bool {
     match mode {
         ChunkAudit::Off => false,
-        ChunkAudit::Light => frame.is_multiple_of(3),
+        ChunkAudit::Light => frame.is_multiple_of(graph_audit_period()),
         ChunkAudit::Full => true,
+    }
+}
+
+/// CLIENT-PLAN-3 AUDIT-SAMPLE (user decision D1): the frames between two graph audits in Light, 16 (it was 3; `MC_AUDIT_SAMPLE=off` brings 3 back).
+/// The render thread's judge of the listed ids samples the same way (`render_vk::terrain::audit::SAMPLE_PERIOD`, 16 too; the client builds without
+/// the Vulkan crate, so the number is spelled here).
+pub fn graph_audit_period() -> u64 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("MC_AUDIT_SAMPLE").map_or(true, |v| !matches!(v.trim(), "off" | "0"))) {
+        16
+    } else {
+        3
     }
 }
 
@@ -1431,8 +1498,11 @@ pub fn deep_view() -> bool {
 
 // ---- VK-RD: the render distance in chunks (a separate block; docs/decisions/pending/vk-rd-render-distance.md) ----
 
-/// The smallest and largest `render_distance`, in chunks. 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
-pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 32);
+/// The smallest and largest `render_distance`, in chunks, with the Extended View Distance option on (the slider goes to 80; native chunks, not LOD).
+/// 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
+pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 80);
+/// The largest `render_distance` with the option off (VK-RD's 32): what the game has always allowed.
+pub const RENDER_DISTANCE_PLAIN_MAX: i32 = 32;
 /// The same for the OpenGL renderer (`render_distance_gl`): vanilla's Far, 16 chunks, is the most.
 pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 16);
 
@@ -1494,28 +1564,36 @@ static RD_GL_LIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 /// distance that is not a preset (the in-game slider moved). None means the game's Far / Normal / Short / Tiny preset decides.
 pub fn render_distance() -> Option<i32> {
     get();
-    let live = if RD_VULKAN.load(Ordering::Relaxed) { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
-    (live != 0).then_some(live)
+    let vulkan = RD_VULKAN.load(Ordering::Relaxed);
+    let live = if vulkan { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
+    // (a value above 32 in the file stands only with Extended View Distance on, else it is the 32 the game always limited it to)
+    (live != 0).then(|| if vulkan { limit_render_distance(live, crate::ext_options::extended_view_distance()) } else { live })
 }
 
-/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer, 2 to 16 (vanilla's Far) with OpenGL.
+/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer (to 80 with Extended View Distance on), 2 to 16
+/// (vanilla's Far) with OpenGL.
 pub fn render_distance_range() -> (i32, i32) {
     get();
-    range_for(RD_VULKAN.load(Ordering::Relaxed))
+    range_for(RD_VULKAN.load(Ordering::Relaxed), crate::ext_options::extended_view_distance())
 }
 
-fn range_for(vulkan: bool) -> (i32, i32) {
+fn range_for(vulkan: bool, extended: bool) -> (i32, i32) {
     if vulkan {
-        RENDER_DISTANCE_RANGE
+        (RENDER_DISTANCE_RANGE.0, if extended { RENDER_DISTANCE_RANGE.1 } else { RENDER_DISTANCE_PLAIN_MAX })
     } else {
         GL_RENDER_DISTANCE_RANGE
     }
 }
 
+/// The Vulkan render distance `chunks` as the game runs it: at most 32, or 80 with Extended View Distance on.
+pub fn limit_render_distance(chunks: i32, extended: bool) -> i32 {
+    chunks.min(range_for(true, extended).1)
+}
+
 /// What the render distance slider at `chunks` writes: the distance limited to the renderer's range, the key and its value (none: the key is removed).
 /// With OpenGL a preset's distance (16 / 8 / 4 / 2 chunks) removes `render_distance_gl`; the game then runs the preset `viewDistance` of options.txt says.
-pub fn render_distance_edit(chunks: i32, vulkan: bool) -> (i32, &'static str, Option<String>) {
-    let (lo, hi) = range_for(vulkan);
+pub fn render_distance_edit(chunks: i32, vulkan: bool, extended: bool) -> (i32, &'static str, Option<String>) {
+    let (lo, hi) = range_for(vulkan, extended);
     let c = chunks.clamp(lo, hi);
     if vulkan {
         (c, "render_distance", Some(c.to_string()))
@@ -1530,7 +1608,7 @@ pub fn render_distance_edit(chunks: i32, vulkan: bool) -> (i32, &'static str, Op
 /// ([`save_if_dirty`]; the launcher takes the value over, VK-UI): `render_distance` with Vulkan; with OpenGL `render_distance_gl`, removed for a preset's
 /// distance (16 / 8 / 4 / 2 chunks), which the caller stores in `viewDistance` of options.txt ([`nearest_preset`]) and the game then runs as vanilla does.
 pub fn set_render_distance(chunks: i32) -> i32 {
-    let (c, key, value) = render_distance_edit(chunks, vulkan_running());
+    let (c, key, value) = render_distance_edit(chunks, vulkan_running(), crate::ext_options::extended_view_distance());
     edit(key, value.as_deref());
     c
 }
@@ -1541,7 +1619,7 @@ pub fn set_render_distance(chunks: i32) -> i32 {
 #[cfg(test)]
 pub fn file_order() -> Vec<String> {
     let mut v: Vec<String> =
-        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_gpu_pose", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
+        ["renderer", "gl_no_error_context", "particle_culling", "client_relight", "rod_fix", "lazy_animation", "slab_shading_fix", "fps_limit", "frame_limiter", "limiter_point", "gpu_culling", "vk_gpu_translucent", "vk_opaque_front_to_back", "vk_solid_split", "vk_gpu_occlusion", "section_graph", "section_graph_gl", "region_cull", "cull_faces", "draw_lists", "entity_graph_cull", "vk_watertight_seams", "vk_vertex_palette", "emu_thread", "entity_indirect", "vk_dry_entities_sink", "vk_native_model_walk", "vk_gpu_pose", "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "be_cheap_culling", "chunk_audit", "vk_pipeline_cache", "render_distance", "render_distance_gl", "vk_tier", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path"]
             .iter()
             .map(|k| k.to_string())
             .collect();
@@ -1629,7 +1707,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.push(("gpu_culling".into(), onoff(o.gpu_culling)));
     v.push(("vk_gpu_translucent".into(), onoff(o.vk_gpu_translucent)));
     v.push(("vk_opaque_front_to_back".into(), onoff(o.vk_opaque_front_to_back)));
-    v.push(("vk_solid_split".into(), onoff(o.vk_solid_split)));
+    v.push(("vk_solid_split".into(), o.vk_solid_split.key().into()));
     v.push(("vk_gpu_occlusion".into(), onoff(o.vk_gpu_occlusion)));
     v.push(("section_graph".into(), onoff(o.section_graph)));
     v.push(("section_graph_gl".into(), onoff(o.section_graph_gl)));
@@ -1654,6 +1732,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
         ChunkAudit::Full => "full",
     }
     .into()));
+    v.push(("vk_pipeline_cache".into(), onoff(o.vk_pipeline_cache)));
     if let Some(rd) = o.render_distance {
         v.push(("render_distance".into(), rd.to_string()));
     }
@@ -2422,17 +2501,26 @@ lazy_animation=on", &none).lazy_animation);
 
     #[test]
     fn vk_solid_split_takes_its_default_the_file_and_the_environment() {
-        assert_eq!(GfxOptions::default().vk_solid_split, VK_SOLID_SPLIT_DEFAULT);
+        assert_eq!(GfxOptions::default().vk_solid_split, SolidSplit::Auto);
         let (o, w) = options("vk_solid_split=off", &[]);
-        assert_eq!((o.vk_solid_split, w.len()), (false, 0));
-        assert!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split);
+        assert_eq!((o.vk_solid_split, w.len()), (SolidSplit::Off, 0));
+        assert_eq!(options("vk_solid_split=off", &[("MC_GFX_VK_SOLID_SPLIT", "on")]).0.vk_solid_split, SolidSplit::On);
+        assert_eq!(options("vk_solid_split=Auto", &[]).0.vk_solid_split, SolidSplit::Auto);
         let (o, w) = options("vk_solid_split=maybe", &[]);
         assert_eq!((o.vk_solid_split, w.len()), (VK_SOLID_SPLIT_DEFAULT, 1));
-        let e = entries(&GfxOptions { vk_solid_split: false, ..GfxOptions::default() });
+        let e = entries(&GfxOptions { vk_solid_split: SolidSplit::Off, ..GfxOptions::default() });
         assert!(e.contains(&("vk_solid_split".to_string(), "off".to_string())));
+        let e = entries(&GfxOptions::default());
+        assert!(e.contains(&("vk_solid_split".to_string(), "auto".to_string())));
         let order = file_order();
         let at = |k: &str| order.iter().position(|o| o == k).unwrap();
         assert_eq!(at("vk_solid_split"), at("vk_opaque_front_to_back") + 1);
+    }
+
+    #[test]
+    fn solid_split_auto_follows_the_tier_pick_and_an_explicit_word_wins() {
+        assert!(SolidSplit::Auto.resolve(true) && !SolidSplit::Auto.resolve(false));
+        assert!(SolidSplit::On.resolve(false) && !SolidSplit::Off.resolve(true));
     }
 
     #[test]
@@ -2574,6 +2662,22 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
+    fn vk_pipeline_cache_takes_its_default_the_file_and_the_environment() {
+        assert_eq!(GfxOptions::default().vk_pipeline_cache, VK_PIPELINE_CACHE_DEFAULT);
+        const { assert!(VK_PIPELINE_CACHE_DEFAULT, "lossless perf: on") };
+        let (o, w) = options("vk_pipeline_cache=off", &[]);
+        assert_eq!((o.vk_pipeline_cache, w.len()), (false, 0));
+        assert!(options("vk_pipeline_cache=off", &[("MC_GFX_VK_PIPELINE_CACHE", "on")]).0.vk_pipeline_cache);
+        let (o, w) = options("vk_pipeline_cache=maybe", &[]);
+        assert_eq!((o.vk_pipeline_cache, w.len()), (VK_PIPELINE_CACHE_DEFAULT, 1));
+        let e = entries(&GfxOptions { vk_pipeline_cache: false, ..GfxOptions::default() });
+        assert!(e.contains(&("vk_pipeline_cache".to_string(), "off".to_string())));
+        let order = file_order();
+        let at = |k: &str| order.iter().position(|o| o == k).unwrap();
+        assert_eq!(at("vk_pipeline_cache"), at("chunk_audit") + 1);
+    }
+
+    #[test]
     fn be_cheap_culling_takes_its_default_the_file_and_the_environment() {
         assert_eq!(GfxOptions::default().be_cheap_culling, BE_CHEAP_CULLING_DEFAULT);
         let (o, w) = options("be_cheap_culling=off", &[]);
@@ -2589,10 +2693,10 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn the_graph_audit_looks_every_third_frame_in_light_every_frame_in_full_and_never_in_off() {
+    fn the_graph_audit_looks_every_sixteenth_frame_in_light_every_frame_in_full_and_never_in_off() {
         assert!((1..=30).all(|f| !graph_audit_due(ChunkAudit::Off, f)), "off: no graph audit");
-        let light: Vec<u64> = (1..=10).filter(|&f| graph_audit_due(ChunkAudit::Light, f)).collect();
-        assert_eq!(light, vec![3, 6, 9], "light: every third frame, as before");
+        let light: Vec<u64> = (1..=40).filter(|&f| graph_audit_due(ChunkAudit::Light, f)).collect();
+        assert_eq!(light, vec![16, 32], "light: every sixteenth frame (AUDIT-SAMPLE)");
         assert!((1..=30).all(|f| graph_audit_due(ChunkAudit::Full, f)), "full: every frame");
     }
 
@@ -2617,18 +2721,18 @@ lazy_animation=on", &none).lazy_animation);
     }
 
     #[test]
-    fn render_distance_is_a_number_of_chunks_from_2_to_32() {
+    fn render_distance_is_a_number_of_chunks_from_2_to_80() {
         // absent: none (the presets decide); the key is known; nothing else changes
         let (o, w) = options("", &[]);
         assert_eq!((o.render_distance, w.len()), (None, 0));
-        for (text, want) in [("12", 12), ("2", 2), ("32", 32), (" 24 ", 24), ("16", 16)] {
+        for (text, want) in [("12", 12), ("2", 2), ("32", 32), (" 24 ", 24), ("16", 16), ("33", 33), ("80", 80)] {
             let (o, w) = options(&format!("render_distance={text}"), &[]);
             assert_eq!((o.render_distance, w.len()), (Some(want), 0), "{text}");
         }
         let (o, _) = options("render_distance=20", &[]);
         assert_eq!(GfxOptions { render_distance: None, ..o }, GfxOptions::default());
         // outside the range: limited, with one warning
-        for (text, want) in [("33", 32), ("1000000", 32), ("1", 2), ("0", 2), ("-4", 2), ("99999999999", 32)] {
+        for (text, want) in [("81", 80), ("1000000", 80), ("1", 2), ("0", 2), ("-4", 2), ("99999999999", 80)] {
             let (o, w) = options(&format!("render_distance={text}"), &[]);
             assert_eq!((o.render_distance, w.len()), (Some(want), 1), "{text}");
             assert!(w[0].contains("render_distance") && w[0].contains(&format!("using {want}")), "{w:?}");

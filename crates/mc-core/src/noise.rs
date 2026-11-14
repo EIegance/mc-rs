@@ -281,4 +281,27 @@ impl PerlinNoise {
     ) -> Vec<f64> {
         self.get_region(values, x, 10, z, size_x, 1, size_z, scale_x, 1.0, scale_z)
     }
+
+    /// One sample of the 2D noise at a fractional lattice position: what `get_region_2d(None, x, z, 1, 1, scale, scale, _)` would give at the
+    /// non-integer `(x, z)` (the same per-level wrap of the integer part; WG-PRESETS-C's domain warp reads the noise off the lattice).
+    pub fn sample_2d(&self, x: f64, z: f64, scale: f64) -> f64 {
+        let mut values = [0.0f64];
+        let mut frequency = 1.0f64;
+        for level in &self.levels {
+            let mut dx = x * frequency * scale;
+            let dy = 10.0 * frequency;
+            let mut dz = z * frequency * scale;
+            let mut ix = math_helper::lfloor(dx);
+            let mut iz = math_helper::lfloor(dz);
+            dx -= ix as f64;
+            dz -= iz as f64;
+            ix = ix.wrapping_rem(16_777_216);
+            iz = iz.wrapping_rem(16_777_216);
+            dx += ix as f64;
+            dz += iz as f64;
+            level.add(&mut values, dx, dy, dz, 1, 1, 1, scale * frequency, frequency, scale * frequency, frequency);
+            frequency /= 2.0;
+        }
+        values[0]
+    }
 }

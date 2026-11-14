@@ -66,7 +66,7 @@ pub const KEYS: &[KeyDef] = &[
     k("spawn-monsters", Kind::Bool, "true", "Monsters spawn."),
     k("spawn-npcs", Kind::Bool, "true", "Villagers spawn."),
     k("spawn-protection", Kind::Int(0, 1000), "16", "Radius around the world spawn in which only operators build."),
-    k("view-distance", Kind::Int(3, 32), "10", "Chunks sent around a player. Vanilla stops at 15; above that needs extended-view-distance=true."),
+    k("view-distance", Kind::Int(3, 80), "10", "Chunks sent around a player. Vanilla stops at 15; above that (up to 80) needs extended-view-distance=true."),
     k("max-build-height", Kind::Int(64, 256), "256", "Build height."),
     k("op-permission-level", Kind::Int(1, 4), "4", "Permission level of operators."),
     k("player-idle-timeout", Kind::Int(0, 100000), "0", "Minutes of idling before a player is kicked (0 = never)."),
@@ -466,7 +466,7 @@ mod tests {
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
         // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; `bp_baby_zombies` (its server row, BP-BABY) makes 51; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 53; `serve-client-updates` (SRV-UPDATE) makes 54; `stats-survival-only` (STATS-SURVIVAL) makes 55; `breakable-bedrock` (BEDROCK-TNT) makes 56; `chunk-send-rate` (chunk-load-speed) makes 57; `bp-dust-dots` (BP-DUST) makes 58; `bp-air-refill` (BP-AIR) makes 59; `spectator-mode` (SPECTATOR) makes 60; `illumination-enchant` (LIGHT-HELMET) makes 61; the five `voice-*` rows (VOICE V2) make 67 with the one before them; `ca-enabled` (CUSTOM-ART A1) makes one more; `ca-uploads`, `ca-quota-mb` and `ca-rate-kbps` (CUSTOM-ART A2) make 71; `voice-groups` and `voice-group-cross-dimension` (VOICE V4) make 73; `bp-dispenser-jukebox` makes 74; `ca-max-disc-secs` (CUSTOM-ART A5) makes 75; the Deep cap (`deep-mob-cap` and its four caps, DEEP-CAP) makes 80; `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS) make 82; ART-MANAGE M1 replaces `ca-quota-mb` with seven rows (+6); ART-MANAGE M2 adds `ca-fetch-timeout`, `ca-fallback-painting` and `ca-fallback-disc` (+3) (83 and 85 with the rows of other slices); `lod-server-cache` (LOD-SERVER-CACHE) makes one more
-        assert_eq!(rows.len(), 111); // (+ `bp-dupe-guards`, `announce-sleep`, `dry-nether-end`; VOX: + 5 villager rows and `bp-vox-blocks`; origin: + `craft-shift-into-grid`, `bp-hopper-bowl`, `entity-net-smooth`)
+        assert_eq!(rows.len(), 119); // (`surface-ruins`, `deep-ruins`; `sonar`; `sort-assist`; VOX alpha 2: + `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; + `bp-dupe-guards`, `announce-sleep`, `dry-nether-end`; VOX: + 5 villager rows and `bp-vox-blocks`; origin: + `craft-shift-into-grid`, `bp-hopper-bowl`, `entity-net-smooth`)
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);

@@ -40,19 +40,55 @@ pub(super) struct Octaves {
     /// Frequency of the finest octave per block.
     freq0: f64,
     inv_norm: f64,
+    /// WG-PRESETS-C: the domain warp, when the noise has one.
+    warp: Option<Box<Warp>>,
+}
+
+/// A domain warp (WG-PRESETS-C): the sampling position of a noise is pushed by `amount` blocks times two noises of their own (the same
+/// wavelength as the warped noise, two octaves), so ridges bend and valleys meander instead of running in the straight lanes of plain fractal noise.
+/// A pure function of the world position: a column warps the same whichever chunk makes it.
+struct Warp {
+    amount: f64,
+    a: Octaves,
+    b: Octaves,
 }
 
 impl Octaves {
     pub(super) fn new(seed: i64, salt: i64, wavelength: f32, octaves: i32) -> Self {
         let random = JavaRandom::new(seed ^ salt.wrapping_mul(0x1F3D_5B79_A7C3_E1D5));
         let o = octaves.clamp(1, 6) as usize;
-        Self { noise: PerlinNoise::new(&random, o), freq0: 2f64.powi(o as i32 - 1) / wavelength.max(1.0) as f64, inv_norm: NOISE_GAIN / ((1u32 << o) - 1) as f64 }
+        Self { noise: PerlinNoise::new(&random, o), freq0: 2f64.powi(o as i32 - 1) / wavelength.max(1.0) as f64, inv_norm: NOISE_GAIN / ((1u32 << o) - 1) as f64, warp: None }
+    }
+
+    /// The same noise with its sampling position warped by `amount` blocks (0 = none); the two warp noises are seeded from `salt` with offsets of
+    /// their own, so they are neither this noise nor each other.
+    pub(super) fn warped(mut self, seed: i64, salt: i64, wavelength: f32, amount: f64) -> Self {
+        self.warp = (amount > 0.0).then(|| {
+            let a = Octaves::new(seed, salt ^ 0x5bd1_e995_7f4a_7c15, wavelength, 2);
+            let b = Octaves::new(seed, salt ^ 0x27d4_eb2f_1656_67c5, wavelength, 2);
+            Box::new(Warp { amount, a, b })
+        });
+        self
     }
 
     /// `sx * sz` samples at `(x + i) * spacing` blocks, `(z + j) * spacing` blocks (index `i * sz + j`), about -1..1.
     pub(super) fn grid(&self, x: i32, z: i32, sx: i32, sz: i32, spacing: f64) -> Vec<f64> {
         let s = self.freq0 * spacing;
-        let mut v = self.noise.get_region_2d(None, x, z, sx, sz, s, s, 0.5);
+        let mut v = match &self.warp {
+            None => self.noise.get_region_2d(None, x, z, sx, sz, s, s, 0.5),
+            Some(w) => {
+                let (wa, wb) = (w.a.grid(x, z, sx, sz, spacing), w.b.grid(x, z, sx, sz, spacing));
+                let mut v = vec![0.0; (sx * sz) as usize];
+                for (k, e) in v.iter_mut().enumerate() {
+                    let (i, j) = ((k / sz as usize) as f64, (k % sz as usize) as f64);
+                    let px = (x as f64 + i) * spacing + w.amount * wa[k];
+                    let pz = (z as f64 + j) * spacing + w.amount * wb[k];
+                    // (the lattice sample is at index * freq0 * spacing: a block position is index * spacing, so the per-block scale is freq0)
+                    *e = self.noise.sample_2d(px, pz, self.freq0);
+                }
+                v
+            }
+        };
         for e in &mut v {
             *e = (*e * self.inv_norm).clamp(-1.0, 1.0);
         }

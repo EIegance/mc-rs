@@ -20,6 +20,14 @@ pub const PHASE_SLEEP: u8 = 4;
 pub const PHASE_CLAIM: u8 = 5;
 /// A guard's night patrol.
 pub const PHASE_PATROL: u8 = 6;
+/// Alpha 2 phases: each one's goal tick is a hook of its package (the picks are in `vox_override_pick`; the target must stay stable, the goal restarts when it changes).
+/// 7 a night cleric with its patrol (E2 `vox_cleric_support_tick`), 8 the muster at the bell (E1 `vox_muster_tick`), 9 an event (alarm, funeral; E4
+/// `vox_event_tick`), 10 a breeding walk to the animals (E3 `vox_pen_goal_tick`), 11 a walk to the bell chest (E3 `vox_chest_tick`).
+pub const PHASE_SUPPORT: u8 = 7;
+pub const PHASE_MUSTER: u8 = 8;
+pub const PHASE_EVENT: u8 = 9;
+pub const PHASE_PEN: u8 = 10;
+pub const PHASE_CHEST: u8 = 11;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -61,14 +69,13 @@ impl World {
         };
         let _ = e;
         if v.prof == Prof::Guard {
-            // by day at the post; at night a guard with morale and a way out patrols the ring (plan 1.8)
-            let morale = v.guard.as_ref().map_or(cfg.morale_start, |g| g.morale);
-            let out = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
-            let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
-            if let (true, Some(c)) = (tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
-                return (PHASE_PATROL, c);
-            }
-            return v.job.map_or(none, |j| (PHASE_WORK, pos(j)));
+            return self.vox_guard_pick(&cfg, v, ax, tod);
+        }
+        if v.prof == Prof::Bandit {
+            return none;
+        }
+        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod) {
+            return r;
         }
         match rules::activity(&cfg, tod) {
             Activity::Wander => none,
@@ -81,6 +88,30 @@ impl World {
                 (_, Some(j)) => (PHASE_WORK, pos(j)),
             },
         }
+    }
+
+    /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
+    /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
+    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        if v.prof == Prof::Cleric && cfg.parts.cleric_magic && cfg.parts.patrols_on() {
+            if let Some(r) = self.vox_cleric_support_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+            if let Some(r) = self.vox_pens_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        None
     }
 
     /// A standable cell beside a solid block (the villager walks there, not into the block).
@@ -105,7 +136,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL) { t } else { self.vox_approach(t) };
+        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST) { t } else { self.vox_approach(t) };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -121,12 +152,13 @@ impl World {
         p == *phase && t == *target
     }
 
-    pub(in crate::world) fn vox_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation) {
+    pub(in crate::world) fn vox_goal_stop(&mut self, goal: &mut Goal, nav: &mut Navigation, ax: &mut AnimalCtx) {
         if let Goal::VoxSchedule { phase, crop, .. } = goal {
             *phase = PHASE_NONE;
             *crop = None;
         }
         nav.path = None;
+        super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
     }
 
     pub(in crate::world) fn vox_goal_tick(&mut self, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, goal: &mut Goal, ax: &mut AnimalCtx) {
@@ -134,9 +166,32 @@ impl World {
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
         let (tx, ty, tz) = *target;
-        if *phase == PHASE_PATROL {
-            self.vox_patrol_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
-            return;
+        match *phase {
+            PHASE_PATROL => {
+                self.vox_patrol_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_SUPPORT => {
+                self.vox_cleric_support_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_MUSTER => {
+                self.vox_muster_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_EVENT => {
+                self.vox_event_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_PEN => {
+                self.vox_pen_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_CHEST => {
+                self.vox_chest_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            _ => {}
         }
         let reach = match *phase {
             PHASE_SLEEP => 3.0,
@@ -145,6 +200,7 @@ impl World {
             _ => 5.0,
         };
         let near = dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach;
+        super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
         if !near {
             *repath -= 1;
             if *repath <= 0 || nav.is_done() {
@@ -220,7 +276,7 @@ impl World {
         }
         v.prof = p;
         if p == Prof::Guard && v.guard.is_none() {
-            v.guard = cfg.map(|c| super::guards::new_guard(&c));
+            v.guard = cfg.map(|c| super::guards::new_guard(&c, day));
         }
         v.cycle = -1;
         let _ = day;
@@ -289,7 +345,9 @@ impl World {
         }
         let v = vox_mut(ax);
         v.work_day = day;
-        add_item(cfg, &mut v.inventory, ItemStack::new(350, 3, 0));
+        // alpha 2 (`vox_village_life`): `1 + level` cooked fish; alpha 1: 3
+        let n = if cfg.parts.village_life { 1 + v.level.max(1) } else { 3 };
+        add_item(cfg, &mut v.inventory, ItemStack::new(350, n, 0));
     }
 
     /// Villagers within a box (not the one that asks: it is out of the map while it ticks).

@@ -282,6 +282,8 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
     let mut tint_glass = false;
     // the translucent sort: its back faces are culled, so water is meshed facing both ways (`translucent_sort`)
     let sort_on = crate::gfx_options::translucent_sort();
+    // MESH-BITMASK: the cells of the section that are plain cubes with six solid neighbours, found with bit tests (their `tesselate_in_world` draws nothing)
+    let buried = if crate::block_renderer::buried_mask_on() { view.slice.as_ref().map(|s| s.buried_rows(&view, ox, oy, oz, fancy)) } else { None };
     for layer in 0..2 {
         let (mut other, mut drew, mut begun) = (false, false, false);
         // (translucent layer: the blocks of stained glass come after the others, so that water and ice behind them are in the buffer before them: the
@@ -307,7 +309,10 @@ fn compile_view(mut view: ChunkMapView<'_>, atlas: &Atlas, colors: &Colormaps, f
                                 r.tess.begin();
                                 r.tess.offset(-ox as f64, -oy as f64, -oz as f64);
                             }
-                            if let Some(b) = crate::backport_blocks::render(id) {
+                            if layer == 0 && buried.as_ref().is_some_and(|m| m[((y - oy) * 16 + (z - oz)) as usize] >> (x - ox) & 1 != 0) {
+                                // (a plain cube of layer 0 inside solid cubes: what `tesselate_in_world` leaves, `drew` and `tint_glass` unchanged)
+                                r.skip_buried(id);
+                            } else if let Some(b) = crate::backport_blocks::render(id) {
                                 if b.render_layer != layer {
                                     other = true;
                                 } else if layer == 1 && is_tint_glass(id) != (sweep == 1) {
@@ -462,6 +467,30 @@ struct Slot {
     anim: [u64; 2],
     /// SOD-6: the section's graph data (`WorldRenderer::graph`), a copy kept in step by `refresh_slot`.
     graph: crate::section_graph::Entry,
+}
+
+/// The last colour pass' translucent sort: the list it sorted (`pre`), the camera, the order it made (`post`), and the sort keys' buffer.
+#[derive(Default)]
+struct WSortCache {
+    cam: (f64, f64, f64),
+    pre: Vec<SectionDraw>,
+    post: Vec<SectionDraw>,
+    keyed: Vec<(f64, SectionDraw)>,
+}
+
+/// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
+/// the sort is stable). The keys are made once per section into `keyed` (a buffer kept from call to call); the result is the order that
+/// `draws.sort_by(|a, b| dist(b).total_cmp(&dist(a)))` gives.
+fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionDraw)>, cam: (f64, f64, f64)) {
+    let dist = |o: (i32, i32, i32)| {
+        let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    keyed.clear();
+    keyed.extend(draws.iter().map(|d| (dist(d.origin), *d)));
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    draws.clear();
+    draws.extend(keyed.iter().map(|&(_, d)| d));
 }
 
 /// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
@@ -720,6 +749,8 @@ pub struct WorldRenderer {
     sink: Box<dyn TerrainSink>,
     /// The visible sections of the pass being made (kept between frames to spare the allocation).
     pass_scratch: Vec<SectionDraw>,
+    /// The translucent pass' sort keys (`render_pass`): the squared distance of each section, made once per section instead of twice per comparison.
+    wsort_cache: WSortCache,
     /// Tests: the full detail ring the passes follow instead of the process-wide one (`lod_ring::current`).
     #[cfg(test)]
     ring_test: Option<std::sync::Arc<crate::lod_ring::Ring>>,
@@ -832,6 +863,7 @@ impl WorldRenderer {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,
@@ -1772,6 +1804,12 @@ impl WorldRenderer {
             crate::frame_log::span("tsort", || self.update_translucent_sort(cam));
         }
         let use_graph = self.walk.used && crate::section_graph::active();
+        // CLIENT-PERF-5: a sink whose pass does not read the ghosts gets the list without them (`dropped` counts them, so the figures below stay the list's)
+        let keep_ghosts = self.sink.wants_ghosts(pass, self.depth_only);
+        let mut dropped = 0usize;
+        // (the glass test below looks at the ghosts too: it decides whether the depth-only pass is left out)
+        let watch_glass = !sorted && pass == 1 && !self.tint_glass.is_empty();
+        let mut ghost_glass = false;
         let mut graph_culled = 0u64;
         let mut fog_culled = 0u64;
         // the chunks of this layer in sorted order (the sink groups them by render origin: the four ChunkRenderers)
@@ -1832,10 +1870,15 @@ impl WorldRenderer {
             let fogged = !ghost && self.fog_cull.is_some_and(|p| p.culls(cam, o));
             fog_culled += u64::from(fogged);
             let ghost = ghost || fogged;
+            if ghost && !keep_ghosts {
+                dropped += 1;
+                ghost_glass |= watch_glass && self.tint_glass.contains(&(o.0 >> 4, o.1 >> 4, o.2 >> 4));
+                continue;
+            }
             draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
         }
         if use_graph {
-            crate::section_graph::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::TESTED.fetch_add((draws.len() + dropped) as u64, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
             if pass == 0 {
                 crate::frame_log::count("#graph_culled", graph_culled);
@@ -1849,34 +1892,52 @@ impl WorldRenderer {
         // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
         // the depth-only pass after it).
         if sorted {
-            let dist = |o: (i32, i32, i32)| {
-                let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-            };
-            draws.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+            // (CLIENT-PERF-4: the colour pass sorts on keys made once, the same order as `sort_by` with the distance in the comparator; its depth-only
+            // twin, which follows in the same frame with the same list and camera, takes the order the colour pass made instead of sorting again)
+            crate::frame_log::span("t_wsort", || {
+                let cache = &mut self.wsort_cache;
+                if self.depth_only && cache.cam == cam && cache.pre == draws {
+                    draws.clear();
+                    draws.extend_from_slice(&cache.post);
+                } else {
+                    if !self.depth_only {
+                        cache.cam = cam;
+                        cache.pre.clear();
+                        cache.pre.extend_from_slice(&draws);
+                    }
+                    sort_far_to_near(&mut draws, &mut cache.keyed, cam);
+                    if !self.depth_only {
+                        cache.post.clear();
+                        cache.post.extend_from_slice(&draws);
+                    }
+                }
+            });
         }
-        let glass = !sorted && pass == 1 && !self.tint_glass.is_empty() && draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4)));
+        let glass = watch_glass && (ghost_glass || draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4))));
         let leave_out = glass && self.depth_only;
         if !leave_out {
-            self.sink.draw_pass(&PassDraw {
-                layer: pass,
-                depth_only: self.depth_only,
-                view: self.view.as_ref(),
-                cam,
-                atlas: self.atlas,
-                sections: &draws,
-                no_depth_write: glass && !self.depth_only,
-                sorted,
+            crate::frame_log::span("t_sink", || {
+                self.sink.draw_pass(&PassDraw {
+                    layer: pass,
+                    depth_only: self.depth_only,
+                    view: self.view.as_ref(),
+                    cam,
+                    atlas: self.atlas,
+                    sections: &draws,
+                    no_depth_write: glass && !self.depth_only,
+                    sorted,
+                })
             });
         }
         // (the ghosts count: the caller's choices, e.g. fancy water's colour pass after its depth pass, stay the game's)
-        let count = draws.len() as i32;
+        let listed = draws.len() + dropped;
+        let count = listed as i32;
         if pass == 0 {
-            self.walk.audit.last = [draws.len() as u64, graph_culled, fog_culled];
+            self.walk.audit.last = [listed as u64, graph_culled, fog_culled];
             // (the sections the opaque pass drew: SOD-6's benches compare it with the graph on and off)
-            crate::frame_log::count("#terrain_drawn", draws.len() as u64 - graph_culled - fog_culled);
+            crate::frame_log::count("#terrain_drawn", listed as u64 - graph_culled - fog_culled);
             if self.fog_cull.is_some() {
-                crate::fog_cull::TESTED.fetch_add(draws.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                crate::fog_cull::TESTED.fetch_add(listed as u64, std::sync::atomic::Ordering::Relaxed);
                 crate::fog_cull::CULLED.fetch_add(fog_culled, std::sync::atomic::Ordering::Relaxed);
             }
             crate::frame_log::count("#fog_culled", fog_culled);
@@ -2055,7 +2116,7 @@ impl WorldRenderer {
         good
     }
 
-    /// RENDER-AUDIT: every third frame (every frame under `chunk_audit=full`, none under `off`) with a walk that holds, up to two sections the walk left out
+    /// RENDER-AUDIT: every sixteenth frame under `chunk_audit=light` (AUDIT-SAMPLE; every frame under `full`, none under `off`) with a walk that holds, up to two sections the walk left out
     /// (visible by the game's flag, with a drawn list, among the nearest) are tried with random segments from the eye to points of them that the frame
     /// can see, against the quads the walk's data was made from (`section_graph::audit_section`). A segment that reaches one unblocked means the graph
     /// hides what the screen shows: the graph is left out for [`AUDIT_OFF`] (this frame too), the finding goes to the flight recorder with the section,
@@ -2072,7 +2133,7 @@ impl WorldRenderer {
         let frames = self.walk.audit.frames;
         let mut rng = if self.walk.audit.rng == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.walk.audit.rng };
         // the candidates: the sections the walk left out, one of five of those among the nearest (rotating), two at most
-        let rotate = (frames / 3) as usize % 5;
+        let rotate = (frames / if mode == crate::gfx_options::ChunkAudit::Light { crate::gfx_options::graph_audit_period() } else { 3 }) as usize % 5;
         let mut picked: Vec<(usize, (i32, i32, i32))> = Vec::new();
         let mut ghosts = 0usize;
         for &s in self.sorted.iter().take(1500) {
@@ -2694,6 +2755,38 @@ mod tests {
         assert_eq!(sort_jobs_for(5000.0), 8 * SORT_JOBS_PER_FRAME);
     }
 
+    /// CLIENT-PERF-4: the keyed sort of the translucent pass gives the order of `sort_by` with the distance in the comparator, ties included (stable).
+    #[test]
+    fn the_keyed_far_to_near_sort_is_the_comparator_sort() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % m
+        };
+        let mut keyed = Vec::new();
+        for n in [0usize, 1, 2, 7, 100, 1500] {
+            for case in 0..4 {
+                // (few distinct origins: many ties; the handle tells equal origins apart, so a wrong tie order shows)
+                let spread = if case == 0 { 3 } else { 40 };
+                let draws: Vec<SectionDraw> = (0..n)
+                    .map(|i| SectionDraw { handle: i as u32 + 1, origin: (next(spread) as i32 * 16 - 100, next(8) as i32 * 16, next(spread) as i32 * 16), lod: 0, ghost: next(2) == 0 })
+                    .collect();
+                let cam = (next(400) as f64 / 4.0 - 20.0, 70.5, next(400) as f64 / 4.0 - 20.0);
+                let dist = |o: (i32, i32, i32)| {
+                    let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+                };
+                let mut want = draws.clone();
+                want.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
+                let mut got = draws;
+                sort_far_to_near(&mut got, &mut keyed, cam);
+                assert_eq!(got, want, "n {n} case {case}");
+            }
+        }
+    }
+
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
     /// has the same shape without the cap: `2 N + 1` columns.
     #[test]
@@ -2742,6 +2835,53 @@ mod tests {
         }
     }
 
+    /// A sink that records every entry with its ghost flag and says whether it wants the ghosts (CLIENT-PERF-5).
+    #[derive(Clone)]
+    struct GhostRec(std::rc::Rc<std::cell::RefCell<Vec<GhostPass>>>, bool);
+    /// One pass: (handle, ghost) of each entry.
+    type GhostPass = Vec<(u32, bool)>;
+
+    impl TerrainSink for GhostRec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            self.0.borrow_mut().push(pass.sections.iter().map(|s| (s.handle, s.ghost)).collect());
+        }
+        fn wants_ghosts(&self, _: usize, _: bool) -> bool {
+            self.1
+        }
+    }
+
+    /// CLIENT-PERF-5: a sink that does not read ghosts gets the list without them; the count the pass returns (and so the caller's choices) is the same.
+    #[test]
+    fn a_sink_that_ignores_ghosts_gets_the_list_without_them_and_the_count_is_unchanged() {
+        let run = |keep: bool| {
+            let rec = GhostRec(Default::default(), keep);
+            let mut r = headless_with(0, Box::new(rec.clone()));
+            // (10, 4, 0) is 160 blocks from the camera: past the fog end below, so its section is a ghost
+            for (key, h) in [((0, 4, 0), 7), ((10, 4, 0), 8), ((1, 4, 0), 9)] {
+                r.sections.insert(key, SectionHandle([h, 0]));
+            }
+            r.sort_chunks(8, 70, 8);
+            for i in 0..r.slots.len() {
+                r.refresh_slot(i);
+            }
+            r.set_fog_cull(crate::fog_cull::Plan::new(crate::fog_cull::Mode::On, crate::fog_cull::FogFacts { linear: true, radial: true, start: 5.0, end: 20.0 }, crate::fog_cull::Sky::None));
+            let n = r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| true);
+            let seen = rec.0.borrow()[0].clone();
+            (n, seen)
+        };
+        let (n_keep, kept) = run(true);
+        let (n_drop, dropped) = run(false);
+        assert_eq!(n_keep, 3);
+        assert_eq!(n_drop, 3, "the ghosts still count");
+        assert_eq!(kept.iter().filter(|e| e.1).count(), 1, "one ghost with the sink that reads them: {kept:?}");
+        let live: Vec<_> = kept.iter().copied().filter(|e| !e.1).collect();
+        assert_eq!(dropped, live, "without the ghosts the same live entries in the same order");
+    }
+
     /// A sink that takes uploads (PERF-STREAM's test of `replace`): every section gets a handle, nothing is drawn.
     #[derive(Default)]
     struct Takes(u32);
@@ -2784,6 +2924,7 @@ mod tests {
             anim_slots: AnimSlots::default(),
             sink,
             pass_scratch: Vec::new(),
+            wsort_cache: WSortCache::default(),
             #[cfg(test)]
             ring_test: None,
             view: None,

@@ -6,7 +6,6 @@ mod common;
 mod stage;
 
 #[test]
-#[ignore = "known difference found by the probe, not ported: JDK 8 Double.toString prints 2.82879384806159008E17 where the port prints the shortest digits (see docs/decisions/pending/integration-b3.md)"]
 fn cmds8_matches_oracle() {
     stage::run_stage("worldcmds8.golden", 70, "cmds8", |run, t| {
         stage::compare_pstate(run, t);

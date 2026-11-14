@@ -25,8 +25,8 @@ fn with(b: BandBiome) -> WorldgenConfig {
 
 fn stack() -> Vec<TerrainLayer> {
     vec![
-        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 192.0, octaves: 4, amplitude: 40.0 }).named("Crags").with_salt(11),
-        TerrainLayer { masks: vec![LayerMask::Height { min: 70.0, max: 140.0, fade: 12.0 }], strength: 0.5, ..TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 10.0 }) }.with_salt(12),
+        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 192.0, octaves: 4, amplitude: 40.0, warp: 0.0 }).named("Crags").with_salt(11),
+        TerrainLayer { masks: vec![LayerMask::Height { min: 70.0, max: 140.0, fade: 12.0 }], strength: 0.5, ..TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Billow, scale: 96.0, octaves: 2, amplitude: 10.0, warp: 0.0 }) }.with_salt(12),
         TerrainLayer::new(LayerKind::Terraces(Terraces { step: 6.0, smoothness: 0.4 })),
     ]
 }
@@ -92,7 +92,7 @@ fn layers_survive_the_file_and_a_pack_and_a_hidden_layer_is_an_edit() {
 fn bad_layers_are_refused_with_the_path_of_the_layer() {
     let mut b = biome();
     b.layers = stack();
-    b.layers[1].kind = LayerKind::Noise { shape: NoiseShape::Plain, scale: 3.0, octaves: 2, amplitude: 1.0 };
+    b.layers[1].kind = LayerKind::Noise { shape: NoiseShape::Plain, scale: 3.0, octaves: 2, amplitude: 1.0, warp: 0.0 };
     let issues = with(b.clone()).validate();
     assert!(issues.iter().any(|i| i.path == "band_biomes[0].layers[1].kind.scale"), "{issues:?}");
     // layers and a graph / terms together

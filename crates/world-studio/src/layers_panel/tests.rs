@@ -19,7 +19,7 @@ fn base_cfg(shaping: Option<BiomeShaping>, graph: Option<Graph>, layers: Vec<Ter
 }
 
 fn noise(amp: f32, scale: f32) -> TerrainLayer {
-    TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale, octaves: 2, amplitude: amp })
+    TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale, octaves: 2, amplitude: amp, warp: 0.0 })
 }
 
 fn apply(e: &mut Editor, op: Option<Op>, now: f64) {

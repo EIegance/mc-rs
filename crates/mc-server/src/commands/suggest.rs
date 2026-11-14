@@ -9,7 +9,7 @@
 
 use super::{jv, names, CmdDef, Net, Source, EXTENSION_COMMANDS};
 use mc_core::world::World;
-use mc_net::suggest_channel::{Answer, Item, Kind, MAX_ITEMS};
+use mc_net::suggest_channel::{Answer, Item, Kind, Marks, MAX_ITEMS, MAX_WORDS, WORD_ARGUMENT, WORD_LITERAL};
 
 /// Which names an argument takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -324,7 +324,111 @@ impl Net {
     }
 
     /// The suggestions for the chat line `line` (up to the cursor; it starts with `/`) of `src`; `target` is the block the player looks at.
+    /// The answer also carries how the line reads (`marks`: the colour class of each word, the first invalid word and what is wrong).
     pub fn suggest(&mut self, world: &World, src: &Source, line: &str, target: Option<(i32, i32, i32)>) -> Answer {
+        let mut ans = self.suggest_items(world, src, line, target);
+        if let Some(rest) = line.strip_prefix('/') {
+            let words: Vec<&str> = rest.split(' ').collect();
+            ans.marks = Some(self.line_marks(src, &words, !ans.items.is_empty()));
+        }
+        ans
+    }
+
+    /// Whether the word `w` can be the argument `a`: `Err` is what modern Minecraft would complain about. The names are checked only
+    /// with `modern_commands` (without it the commands take ids).
+    fn check_word(&self, a: &Arg, w: &str) -> Result<(), &'static str> {
+        const INCORRECT: &str = "Incorrect argument for command";
+        if !fits(a, w) {
+            return Err(match a {
+                Arg::Num(_) => "Expected integer",
+                Arg::Pos(..) => "Expected a coordinate",
+                _ => INCORRECT,
+            });
+        }
+        let modern = self.modern_commands;
+        match a {
+            Arg::Player(_) | Arg::Target(_) if w.starts_with('@') && !super::selector::is_valid(w) => Err("Unknown selector type"),
+            Arg::Name(_, set) if modern => {
+                let num = w.parse::<i32>().is_ok();
+                let (known, msg) = match set {
+                    Set::Item => (num || names::item(w).is_some(), "Unknown item"),
+                    Set::Entity => (num || mc_core::world::summon::entity_save_id(w).is_some(), "Unknown entity"),
+                    Set::Effect => (num || names::effect(w).is_some(), "Unknown effect"),
+                    Set::EffectOrClear => (num || w.eq_ignore_ascii_case("clear") || names::effect(w).is_some(), "Unknown effect"),
+                    Set::Ench => (num || names::enchantment(w).is_some(), "Unknown enchantment"),
+                    Set::Biome => (num || names::biome(w).is_some(), "Unknown biome"),
+                    Set::Structure => (names::structure(w).is_some(), "Unknown structure"),
+                    _ => (true, ""),
+                };
+                if known {
+                    Ok(())
+                } else {
+                    Err(msg)
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// How the line (its words, the first is the command name) reads: the class of each argument word, and the first word no form of the
+    /// command accepts. The word being typed (the last) counts as valid while it still has candidates or may become a number.
+    fn line_marks(&mut self, src: &Source, words: &[&str], has_items: bool) -> Marks {
+        let mut m = Marks::default();
+        let unknown = |m: &mut Marks| {
+            m.bad = Some(0);
+            m.error = "Unknown command".to_string();
+        };
+        if words.len() == 1 {
+            if !words[0].is_empty() && !has_items {
+                unknown(&mut m);
+            }
+            return m;
+        }
+        let Some(def) = self.suggest_available(src, &words[0].to_lowercase()) else {
+            unknown(&mut m);
+            return m;
+        };
+        // (a command without a form table, `/scoreboard`, is not coloured)
+        let Some(forms) = self.forms(def.name) else { return m };
+        let args = &words[1..];
+        let mut cur: Vec<&Form> = forms.iter().collect();
+        for (i, w) in args.iter().enumerate() {
+            let last = i + 1 == args.len();
+            if last && w.is_empty() {
+                break;
+            }
+            let partial = last && (has_items || matches!(*w, "-" | "." | "-."));
+            let mut next: Vec<&Form> = Vec::new();
+            let mut err: Option<&'static str> = None;
+            for fm in &cur {
+                match fm.arg_at(i) {
+                    None => {}
+                    Some(a) => match self.check_word(a, w) {
+                        Ok(()) => next.push(*fm),
+                        Err(e) => {
+                            err.get_or_insert(e);
+                        }
+                    },
+                }
+            }
+            if next.is_empty() && partial {
+                // still being typed: keep the forms that took the words before
+                next = cur.iter().filter(|fm| fm.arg_at(i).is_some()).copied().collect();
+            }
+            if next.is_empty() {
+                m.bad = Some(i + 1);
+                m.error = err.unwrap_or("Incorrect argument for command").to_string();
+                break;
+            }
+            if m.words.len() < MAX_WORDS {
+                m.words.push(if next.iter().all(|fm| matches!(fm.arg_at(i), Some(Arg::Lit(_)))) { WORD_LITERAL } else { WORD_ARGUMENT });
+            }
+            cur = next;
+        }
+        m
+    }
+
+    fn suggest_items(&mut self, world: &World, src: &Source, line: &str, target: Option<(i32, i32, i32)>) -> Answer {
         let mut ans = Answer::default();
         let Some(rest) = line.strip_prefix('/') else { return ans };
         let words: Vec<&str> = rest.split(' ').collect();

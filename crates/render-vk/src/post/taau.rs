@@ -288,7 +288,7 @@ impl Taau {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(layout)];
-        let p = unsafe { self.device.raw().create_graphics_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        let p = unsafe { self.device.raw().create_graphics_pipelines(self.device.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         Ok(p)
     }
 

@@ -40,6 +40,8 @@ pub struct Totals {
     pub uploads: u64,
     pub uploaded_bytes: u64,
     pub pass_breaks: u64,
+    /// Barrier commands recorded for texture uploads (IGPU-5: two for all the frame's queued uploads, two for each upload that breaks the scope).
+    pub upload_barriers: u64,
     pub unsupported_calls: u64,
     /// Display lists made static device meshes.
     pub mesh_uploads: u64,
@@ -277,6 +279,9 @@ impl Profile {
             t.mesh_uploads,
             t.list_ops as f64 / n,
         );
+        if t.upload_barriers > 0 {
+            s.push_str(&format!("[emu-profile]   texture upload barriers: {:.1}/frame for {:.1} uploads/frame\n", t.upload_barriers as f64 / n, t.uploads as f64 / n));
+        }
         if t.entity_batches > 0 {
             s.push_str(&format!(
                 "[emu-profile]   native entities: {:.1} batches/frame, {:.0} model parts, {:.0} instanced draws, {:.1} indirect calls/frame, {:.1} Vulkan draw commands/frame

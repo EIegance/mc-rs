@@ -61,7 +61,7 @@ fn bad_regions_are_named_through_the_document_validator() {
 
 #[test]
 fn ocean_distance_and_region_masks_compile_to_graph_nodes_and_report_their_needs() {
-    let mut layer = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: 20.0 });
+    let mut layer = TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: 20.0, warp: 0.0 });
     layer.masks = vec![LayerMask::OceanDistance { min: 0.0, max: 64.0, fade: 16.0 }, LayerMask::Region { field: "2:inside".into(), min: 0.2, max: 1.0, fade: 0.1 }];
     assert_eq!(layers::problems(&[layer.clone()], 63, 256), vec![]);
     let g = compile_terrain(&[layer.clone()]).unwrap().graph;
@@ -79,7 +79,7 @@ fn ocean_distance_and_region_masks_compile_to_graph_nodes_and_report_their_needs
     assert_eq!(g.ocean_cap(), Some(96.0));
     assert!(!g.reads_regions());
     // a plain stack reads neither
-    let g = compile_terrain(&[TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: 20.0 })]).unwrap().graph;
+    let g = compile_terrain(&[TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: 20.0, warp: 0.0 })]).unwrap().graph;
     assert_eq!((g.ocean_cap(), g.reads_regions()), (None, false));
 }
 

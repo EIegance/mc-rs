@@ -274,6 +274,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
             // VOX: metadata index 17 (profession, level, sleeping, angry; `vox_ext::view::pack_meta`), only from a server with the overhaul on
             if let Some(v) = int(d, mc_core::vox_ext::view::META_INDEX as i32) {
                 put("vox", v.to_string());
+                // (alpha 2: metadata index 18, the activity byte)
+                put("voxact", byte(d, mc_core::vox_ext::view::META_ACTIVITY as i32).unwrap_or(0).to_string());
             }
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
@@ -1695,6 +1697,20 @@ impl Entities {
             }
         }
         let mut sounds: Vec<mc_core::world::client_mobs::ClientSound> = Vec::new();
+        // VOX alpha 2: the work particles and the sounds of a villager at work or celebrating (`vox_show::work_effect`)
+        if let Entity::PathMob(m) = &r.entity {
+            if m.kind == mc_core::entity::MobKind::Villager {
+                if let Some(v) = m.vil.vox.as_deref().filter(|v| v.activity != 0) {
+                    let fx = crate::vox_show::work_effect(v.prof, v.activity, m.base.ticks, m.base.id as i32);
+                    if let Some((name, dy, vx)) = fx.particle {
+                        particles.push(ClientParticle { name: name.into(), pos: (m.base.x, m.base.y + dy, m.base.z), vel: (vx, 0.0, 0.0) });
+                    }
+                    if let Some((name, volume, pitch)) = fx.sound {
+                        sounds.push(mc_core::world::client_mobs::ClientSound { name, pos: (m.base.x, m.base.y, m.base.z), volume, pitch });
+                    }
+                }
+            }
+        }
         let swinging = &mut r.swinging;
         let swing_ticks = &mut r.swing_ticks;
         let target = r.target;

@@ -297,6 +297,10 @@ impl World {
         let sheep_shearable = !matches!(m.living.loot, Loot::Sheep { sheared: true, .. }) && !m.living.baby;
         // VillagerEntity.interactMob: a living, adult villager with no customer opens its trades (not for a spawn egg)
         if kind == MobKind::Villager && held != Some(383) {
+            // VOX (alpha 2, E5): a bandit takes the click itself
+            if self.vox.is_some() && self.vox_hostile_on_interact(p, target, held) {
+                return;
+            }
             let Some(Entity::PathMob(v)) = self.entity_map.get_mut(&target) else { unreachable!("the target") };
             if !v.base.removed && v.living.health > 0.0 && v.vil.customer.is_none() && !v.living.baby {
                 v.vil.customer = Some(p.base.id);

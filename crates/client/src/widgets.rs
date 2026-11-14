@@ -36,6 +36,8 @@ pub struct TextField {
     pub focus_unlocked: bool,
     /// The text is drawn as stars (a password field); the text itself is kept and returned as typed.
     pub masked: bool,
+    /// The colour of each character of the text (the chat's command line colours its arguments); `None`: all of `editable_color`.
+    pub char_colors: Option<Vec<i32>>,
 }
 
 impl TextField {
@@ -58,6 +60,7 @@ impl TextField {
             uneditable_color: 7368816,
             editable: true,
             focus_unlocked: true,
+            char_colors: None,
             masked: false,
         }
     }
@@ -364,6 +367,27 @@ impl TextField {
         }
     }
 
+    /// Draws `text`, the visible characters from `skip` on, in `color` or (with `char_colors`) in the colour of each character: one run per colour.
+    fn draw_text(&self, ctx: &mut Ctx, skip: usize, text: &str, mut x: i32, y: i32, color: i32) -> i32 {
+        let Some(cols) = self.char_colors.as_deref().filter(|_| !self.masked) else {
+            return ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, text, x, y, color);
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let at = |i: usize| cols.get(self.first_char + skip + i).copied().unwrap_or(color);
+        let mut i = 0;
+        while i < chars.len() {
+            let c = at(i);
+            let mut j = i + 1;
+            while j < chars.len() && at(j) == c {
+                j += 1;
+            }
+            let run: String = chars[i..j].iter().collect();
+            x = ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &run, x, y, c);
+            i = j;
+        }
+        x
+    }
+
     pub fn render(&mut self, ctx: &mut Ctx) {
         if !self.visible {
             return;
@@ -386,7 +410,7 @@ impl TextField {
         }
         if !visible.is_empty() {
             let part: String = if cursor_in { visible[..cur as usize].iter().collect() } else { visible.iter().collect() };
-            x = ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &part, x, ty, color);
+            x = self.draw_text(ctx, 0, &part, x, ty, color);
         }
         let insert_mode = self.selection_start < self.text.len() || self.text.len() >= self.max_length;
         let mut caret = x;
@@ -398,7 +422,7 @@ impl TextField {
         }
         if !visible.is_empty() && cursor_in && (cur as usize) < visible.len() {
             let rest: String = visible[cur as usize..].iter().collect();
-            ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, &rest, x, ty, color);
+            self.draw_text(ctx, cur as usize, &rest, x, ty, color);
         }
         if blink {
             if insert_mode {

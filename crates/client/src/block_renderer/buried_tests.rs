@@ -83,3 +83,33 @@ fn a_buried_cube_leaves_the_state_the_full_path_leaves() {
     assert!(skipped > total / 8 && skipped < total, "{skipped} of {total}");
     assert!(by_result[&true] > 0 && by_result[&false] > 0);
 }
+
+/// MESH-BITMASK (`skip_buried`) takes the full box for every plain cube of layer 0 without asking `update_shape`: it must give the full box for every
+/// such id and metadata, whatever the neighbours are.
+#[test]
+fn a_plain_cube_of_layer_0_is_the_full_box_for_every_metadata() {
+    let atlas = Atlas::test_atlas(8, 8, vec![Sprite::test_sprite("missingno", 0, 0, 4)]);
+    let colors = Colormaps { grass: vec![0xFFFFFF; 65536], foliage: vec![0xFFFFFF; 65536] };
+    let mut n = 0;
+    for id in 0..4096 {
+        let (_, plain) = burial_class(id, true);
+        if !plain {
+            continue;
+        }
+        n += 1;
+        assert_eq!(burial_class(id, false), (solid_render_table()[id as usize], true));
+        for meta in 0..16 {
+            for around in [1, 0, 54] {
+                let w = Cells { centre: (id, meta), around };
+                let mut r = BlockRenderer::new(&w, &atlas, &colors, true, 2);
+                r.update_shape(id, 0, 0, 0);
+                assert_eq!([r.min_x, r.min_y, r.min_z, r.max_x, r.max_y, r.max_z], [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "block {id}:{meta}");
+                assert!(r.block_shape(id) == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] && info(id).unwrap().shape == r.block_shape(id));
+            }
+        }
+    }
+    assert!(n > 20, "{n} plain cubes");
+    // leaves follow the graphics setting, and are never plain
+    assert_eq!(burial_class(18, true), (false, false));
+    assert_eq!(burial_class(18, false), (true, false));
+}

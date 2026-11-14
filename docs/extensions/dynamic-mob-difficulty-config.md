@@ -186,6 +186,22 @@ speed the arrow really gets. At the defaults: +0 % up to level 10, +10 % at 20, 
 | `burst.divergence-scale` | `1.5` | 0 to 10 | Spread of the follow-up arrows as a multiple of a normal shot's (1.0 = as accurate). |
 | `burst.damage-scale` | `1.0` | 0 to 10 | Damage of the follow-up arrows as a multiple of a normal shot's. |
 
+### Pathing (`ai.*`)
+
+A mob that cannot reach its target (a player in a space too low for it, on a pillar, behind a wall) walks to the closest spot beside the
+player that has a clear line to them (the approach point) and waits there facing them, instead of wandering off. It searches again every
+few ticks only when it or the player moved, and keeps a target it lost sight of for `ai.memory-ticks`, walking to where it last saw it.
+Applies to every scaled mob but the blaze, for players of `ai.unlock-level` and up (0 = every player). Plan: `dmd-ai-refresh/PLAN.md`.
+
+| Key | Default | Range | What it does |
+|---|---|---|---|
+| `ai.enabled` | `true` | `true` / `false` | The smarter pursuit. Off = vanilla pursuit. |
+| `ai.unlock-level` | `0` | 0 to 10000 | The level from which it applies. |
+| `ai.node-budget-factor` | `16` | 0 to 1000 | Path nodes searched per block of follow range (0 = unlimited, vanilla). |
+| `ai.approach-sight-checks` | `8` | 0 to 64 | Candidate spots checked for a clear line to the player before the nearest is taken. |
+| `ai.hold-repath-ticks` | `20` | 1 to 1000000 ticks | How often a waiting mob looks for a way again (only when it or the player moved). |
+| `ai.memory-ticks` | `100` | 60 to 1000000 ticks | How long a mob keeps a player it lost sight of; vanilla gives up after 60. |
+
 ## Commands
 
 `/mobdifficulty` is for operators (level 3, like `/whitelist`). With the extension off it answers that it is off.

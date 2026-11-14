@@ -79,7 +79,7 @@ pub(crate) fn precipitation_height(c: &Chunk, lx: i32, lz: i32) -> i32 {
     };
     while y > lo {
         let id = c.get_block(lx, y, lz);
-        let m = if id == 0 { Material::Air } else { block::by_id(id).expect("registered").material };
+        let m = if id == 0 { Material::Air } else { block::by_id(id).map_or(Material::Stone, |b| b.material) };
         if m.props().blocks_movement || m.props().liquid {
             return y + 1;
         }
@@ -262,6 +262,16 @@ pub fn render_snow_and_rain(ctx: &mut Ctx, lightmap: &LightMapTexture, w: &Weath
 #[cfg(test)]
 mod tests {
     use super::{column_radius, rain_alpha};
+    use mc_core::chunk::Chunk;
+
+    /// A block id this build lacks (a newer server's) stops the rain like a solid block, never a panic.
+    #[test]
+    fn an_unknown_block_id_catches_the_rain() {
+        let mut c = Chunk::from_blocks(&vec![0u8; 16 * 16 * 256], 0, 0, true);
+        assert!(mc_core::block::by_id(3000).is_none());
+        c.set_block(3, 70, 3, 3000, 0, true);
+        assert_eq!(super::precipitation_height(&c, 3, 3), 71);
+    }
 
     #[test]
     fn the_column_radius_is_vanillas_unless_the_fast_rain_option_is_on() {

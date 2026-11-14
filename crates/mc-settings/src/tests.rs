@@ -249,7 +249,9 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
     // the rows of the two pages: the sub-page holds the world rules, Gameplay keeps the rest with its sub-page button under the cap
-    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "modern_commands", "modern_trapdoors", "world_gen", "content_packs", "ca_enabled", "server_relight"]);
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "modern_commands", "modern_trapdoors", "ca_enabled", "sonar_block", "server_relight", "extended_view_distance"]);
+    assert_eq!(page_settings(PageId::Structures).map(|s| s.key).collect::<Vec<_>>(), ["world_gen", "content_packs", "surface_ruins", "deep_ruins"]);
+    assert_eq!(page(PageId::Structures).parent, Some(PageId::WorldRules));
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
     assert_eq!(gameplay, 12, "Gameplay has {gameplay} controls and navs (the update row, the World Rules button and the Voice Chat screen's button among them)");
     assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);
@@ -412,7 +414,7 @@ const SAME_PICTURE: &[&str] = &[
     "lazy_animation", "draw_lists", "entity_parallel", "frame_limiter", "limiter_point", "occlusion_culling", "particle_culling", "region_cull", "cull_faces",
     "entity_graph_cull", "section_graph", "section_graph_gl", "gpu_culling", "vk_gpu_occlusion", "be_cheap_culling", "vk_gpu_translucent",
     "vk_opaque_front_to_back", "vk_solid_split", "vk_vertex_palette", "entity_indirect", "emu_thread", "vk_native_model_walk", "vk_gpu_pose", "vk_dry_entities_sink",
-    "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
+    "vk_cached_clouds", "vk_sky_after_opaque", "vk_early_alpha", "vk_pipeline_cache", "terrain_path", "particle_path", "entity_path", "gui_path", "sky_path", "item_path",
 ];
 
 /// What stays on the Performance page: the rows that trade quality or looks for speed (and the renderer and the diagnostics).

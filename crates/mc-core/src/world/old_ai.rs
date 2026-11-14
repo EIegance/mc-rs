@@ -267,7 +267,13 @@ impl World {
                 self.dmd_reconcile(l, st, m.walk_target);
             }
             if let Some(t) = m.walk_target {
-                *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
+                let range = 16.0 + dmd.map_or(0.0, |s| s.detection) as f32;
+                // DMD-AI: the first search of a pursuit is made in the approach mode (a hunting spider keeps its own)
+                let ai = if hunting { None } else { self.dmd_ai_cfg(dmd.as_ref()) };
+                *path = match (ai, dmd.as_mut()) {
+                    (Some(cfg), Some(st)) => self.dmd_old_search(e, l, st, cfg, t, range),
+                    _ => self.old_path_to_entity_range(e, l, t, range),
+                };
                 if hunting {
                     m.hunt_cd = super::deep_hunt::HUNT_REPLAN + (e.id & 7) as i32;
                 }
@@ -286,11 +292,20 @@ impl World {
                 self.dmd_reconcile(l, st, None);
             }
         }
-        let walk_target = match m.walk_target {
-            Some(t) if !stopped_moving && !(path.is_some() && l.random.next_int_bounded(20) != 0) => Some(t),
-            _ => None,
+        // DMD-AI (plan 2.1, 2.3): a mob with a target pursues on the cadence of its own stream and waits at the approach point (no 1 in 20 re-path,
+        // no 1 in 100 drop, no random turns); `pursue` is the setting then
+        let pursue = if hunting || stopped_moving || m.walk_target.is_none() { None } else { self.dmd_ai_cfg(dmd.as_ref()) };
+        let walk_target = if pursue.is_some() {
+            None
+        } else {
+            match m.walk_target {
+                Some(t) if !stopped_moving && !(path.is_some() && l.random.next_int_bounded(20) != 0) => Some(t),
+                _ => None,
+            }
         };
-        if let Some(t) = walk_target {
+        if let (Some(cfg), Some(t), Some(st)) = (pursue, m.walk_target, dmd.as_mut()) {
+            self.dmd_old_pursue(e, l, st, cfg, t, 16.0 + st.detection as f32, path);
+        } else if let Some(t) = walk_target {
             let mut cd = m.hunt_cd;
             if !hunting || self.hunt_gate_cd(e, l, &mut cd, t) != super::deep_hunt::HuntGate::Hold {
                 *path = self.old_path_to_entity_range(e, l, t, 16.0 + dmd.map_or(0.0, |s| s.detection) as f32);
@@ -307,7 +322,7 @@ impl World {
         let in_water = l.in_water;
         let in_lava = self.is_in_lava(e);
         l.pitch = 0.0;
-        if path.is_some() && l.random.next_int_bounded(100) != 0 {
+        if path.is_some() && (pursue.is_some() || l.random.next_int_bounded(100) != 0) {
             let width2 = (e.width * 2.0f32) as f64;
             let p = path.as_mut().expect("some");
             // (`path.getCurrentPos(this)`, again after each `advance()`: a vector from the pool each)
@@ -365,6 +380,9 @@ impl World {
             if l.random.next_float() < 0.8f32 && (in_water || in_lava) {
                 l.jumping = true;
             }
+        } else if let (Some(_), Some(t)) = (pursue, m.walk_target) {
+            self.dmd_old_hold(e, l, t);
+            *path = None;
         } else {
             self.mob_ai_tick(e, l, m, if kind == MobKind::Slime { 0.0 } else { 40.0 });
             *path = None;

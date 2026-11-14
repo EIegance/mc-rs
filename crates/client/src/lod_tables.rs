@@ -22,7 +22,7 @@ pub const TINT_BIRCH: u32 = 5;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LodTables {
     pub faces: Vec<u32>,
-    /// Per tile `[layer, edge in texels (0: only the mean), mean RGBA8, flags]`; flags bit 0 holes (cut-out), bit 1 animated.
+    /// Per tile `[layer, edge in texels (0: only the mean), mean RGBA8, flags]`; flags bit 0 holes (cut-out), bit 1 animated, bit 2 leaves (LK-3).
     pub tiles: Vec<[u32; 4]>,
     pub tints: Vec<u32>,
     /// LK-2: per tile (= layer) the mip chain of its texture, level 0 first, RGBA8 at `edge >> level` squared; empty for tile 0 and for a mean-only tile.
@@ -41,6 +41,8 @@ const HOLE_BELOW: u32 = crate::atlas_mip::ALPHA_PASS_MIN;
 /// Tile flags (word 3 of a tile entry).
 pub const FLAG_HOLES: u32 = 1;
 pub const FLAG_ANIMATED: u32 = 2;
+/// LK-3: a sprite of a leaves block (the foliage path of the shader: hashed alpha by the layers behind a face, the leaves behind a hole).
+pub const FLAG_LEAVES: u32 = 4;
 
 /// The edge of a sprite frame (None when it is not square).
 fn frame_edge(frame: &[u32]) -> Option<usize> {
@@ -232,7 +234,8 @@ impl TableAnim {
 }
 
 /// The tables for an atlas and the colour maps. The most tiles are `render_vk::lod::MAX_TILES`; more sprites than that fall back to tile 0.
-pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
+/// `fancy` is the game's graphics setting: with fast graphics the real leaves are the opaque sprites (no holes, and the LOD's are the same).
+pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -> LodTables {
     let mut faces = vec![0u32; 65536 * 6];
     // tile 0: nothing (an unknown face draws nothing)
     let mut tiles: Vec<[u32; 4]> = vec![[0, 0, 0, 0]];
@@ -248,7 +251,11 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
                 if idx == 0 {
                     continue;
                 }
-                let spr = atlas.table_sprite(idx);
+                let spr = match (id, fancy) {
+                    // (LeavesBlock.getSprite: the opaque set when culling is off, as `BlockRenderer::sprite` does)
+                    (18, false) => atlas.try_sprite(["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"][(meta & 3) as usize]).unwrap_or_else(|| atlas.table_sprite(idx)),
+                    _ => atlas.table_sprite(idx),
+                };
                 let slot = *slot_of.entry((spr.x, spr.y)).or_insert_with(|| {
                     if tiles.len() >= max_tiles {
                         return 0;
@@ -263,6 +270,9 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize) -> LodTables {
                 });
                 if slot == 0 {
                     continue;
+                }
+                if id == 18 {
+                    tiles[slot as usize][3] |= FLAG_LEAVES;
                 }
                 let kind = tint_kind(id as u16, meta as u8, face as u8);
                 faces[((id as usize) << 4 | meta as usize) * 6 + face as usize] = slot | kind << 16;
@@ -368,7 +378,7 @@ mod tests {
         let mut sprites = vec![Sprite::test_sprite("stone", 32, 16, 16)];
         sprites.push(Sprite::test_sprite("missingno", 0, 0, 16));
         let atlas = Atlas::test_atlas(64, 64, sprites);
-        let t = build(&atlas, &colors(), 4096);
+        let t = build(&atlas, &colors(), 4096, true);
         let e = t.faces[(1 << 4) * 6 + 1];
         let tile = t.tiles[(e & 0xFFFF) as usize];
         assert_eq!(e >> 16, TINT_NONE);
@@ -384,6 +394,27 @@ mod tests {
         // grass's top is tinted
         assert_eq!(t.faces[(2 << 4) * 6 + 1] >> 16, TINT_GRASS);
         assert_eq!(t.tints.len(), 2048);
+    }
+
+    #[test]
+    fn leaves_get_the_foliage_flag_and_fast_graphics_the_opaque_sprites() {
+        // the fancy sprite has holes (all texels clear), the opaque one none
+        let mut opaque = Sprite::test_sprite("leaves_oak_opaque", 16, 0, 16);
+        opaque.frames[0] = vec![0xFF3C_8C28; 256];
+        let sprites = vec![Sprite::test_sprite("leaves_oak", 0, 0, 16), opaque, Sprite::test_sprite("stone", 32, 0, 16), Sprite::test_sprite("missingno", 48, 0, 16)];
+        let atlas = Atlas::test_atlas(64, 64, sprites);
+        let leaf_tile = |t: &LodTables| t.tiles[(t.faces[(18 << 4) * 6 + 1] & 0xFFFF) as usize];
+        let fancy = build(&atlas, &colors(), 4096, true);
+        assert_eq!(leaf_tile(&fancy)[3], FLAG_HOLES | FLAG_LEAVES, "fancy leaves: holes, and the foliage flag");
+        let fast = build(&atlas, &colors(), 4096, false);
+        assert_eq!(leaf_tile(&fast)[3], FLAG_LEAVES, "fast leaves are the opaque sprite: no holes");
+        // other blocks do not carry the flag
+        let stone = fast.tiles[(fast.faces[(1 << 4) * 6 + 1] & 0xFFFF) as usize];
+        assert_eq!(stone[3] & FLAG_LEAVES, 0);
+        // every leaf state has its tile (the fill code lives in the meta bits 2..3 of the coarse levels)
+        for meta in 0..16usize {
+            assert_ne!(fancy.faces[((18 << 4) | meta) * 6 + 1] & 0xFFFF, 0, "leaf meta {meta}");
+        }
     }
 
     fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
@@ -477,7 +508,7 @@ mod tests {
             16,
             vec![anim("water_still", 0), anim("water_flow", 16), Sprite::test_sprite("stone", 32, 0, 16), Sprite::test_sprite("missingno", 48, 0, 16)],
         );
-        let t = build(&atlas, &colors(), 4096);
+        let t = build(&atlas, &colors(), 4096, true);
         assert!(!t.animated.is_empty(), "water is animated");
         for &(layer, si) in &t.animated {
             assert_eq!(t.tiles[layer as usize][3] & FLAG_ANIMATED, FLAG_ANIMATED);
@@ -501,7 +532,7 @@ mod tests {
             16,
             vec![anim("water_still", 0), anim("water_flow", 16), Sprite::test_sprite("stone", 32, 0, 16), Sprite::test_sprite("missingno", 48, 0, 16)],
         ));
-        let tables = build(&a, &colors(), 4096);
+        let tables = build(&a, &colors(), 4096, true);
         let mut an = TableAnim::new(a.clone(), &tables).expect("water is animated");
         // the game's own atlas becomes a smaller one with no animation (a texture pack reload) while the tables of the first are still the pass's:
         // the animation goes on without a panic and keeps naming the layers of the first tables
@@ -523,7 +554,7 @@ mod tests {
     fn a_full_tile_table_falls_back_to_nothing() {
         let sprites = vec![Sprite::test_sprite("stone", 16, 0, 16), Sprite::test_sprite("dirt", 32, 0, 16), Sprite::test_sprite("missingno", 0, 0, 16)];
         let atlas = Atlas::test_atlas(64, 64, sprites);
-        let t = build(&atlas, &colors(), 2);
+        let t = build(&atlas, &colors(), 2, true);
         assert!(t.tiles.len() <= 2);
         assert!(t.faces.iter().all(|&e| (e & 0xFFFF) < 2));
     }

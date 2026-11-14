@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "title": "Fallen pillar ring",
+  "kind": "standalone",
+  "entrance": "north",
+  "air": "keep",
+  "fit": { "foundation": true, "foundation_block": 4, "clear_above": false, "sink": 1 },
+  "standalone": {
+    "rarity": "grid", "spacing": 48, "separation": 16, "chance": 0.5,
+    "biomes": [1, 3, 4, 5, 6, 18, 19, 20],
+    "y_mode": "surface", "rotation": "random", "mirror": false
+  },
+  "loot_table": "minecraft:chests/simple_dungeon",
+  "void_block": 36,
+  "decay": { "mossy": 0.3, "cracked": 0.2, "crumble": 0.4, "crumble_max": 2, "vines": 0.1 }
+}

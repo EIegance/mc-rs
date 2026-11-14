@@ -55,6 +55,7 @@ pub(crate) mod testutil {
         t.set(8, Class::Translucent, true);
         t.set(WATER, Class::Translucent, true);
         t.set(LEAVES, Class::Translucent, false);
+        t.set_leaves(LEAVES, true);
         t.set(GLASS, Class::Translucent, false);
         t.set(TALLGRASS, Class::Plant, false);
         t

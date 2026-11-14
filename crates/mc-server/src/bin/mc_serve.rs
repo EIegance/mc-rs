@@ -127,10 +127,10 @@ fn main() {
             std::process::exit(1);
         })
     });
-    // (`--view` obeys the same limit as `view-distance`: 15, or 32 with `extended-view-distance=true`)
+    // (`--view` obeys the same limit as `view-distance`: 15, or 80 with `extended-view-distance=true`)
     let view = view_arg.map_or(s.view_distance, |v| mc_server::settings::clamp_view_distance(v, s.extended_view_distance));
     if let Some(v) = view_arg.filter(|v| *v != view) {
-        eprintln!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 32 } else { 15 });
+        eprintln!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 80 } else { 15 });
     }
     // the extension (D1): the flag, else `simulation-distance` of server.properties, else vanilla's 7
     let simulation = simulation_arg.or(s.simulation_distance).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
@@ -173,6 +173,8 @@ fn main() {
     mc_core::illum::set_active(s.illumination_enchant);
     // the extension `ca-enabled` (CUSTOM-ART): the Easel and the Disc Lathe (recipes) are offered in this process
     mc_core::custom_art::set_active(s.ca_enabled);
+    // the extension `sonar-block` (SPAWN-SONAR): the Sonar block and its ping
+    mc_core::sonar::set_active(s.sonar);
     mc_server::art_net::set_config(s.art.clone());
     // the extension `breakable-bedrock` (BEDROCK-TNT): its parameter file sits next to server.properties, read only when the switch is on
     let breakable_bedrock = s.breakable_bedrock.then(|| {
@@ -254,11 +256,14 @@ fn main() {
         server_relight: s.server_relight,
         modern_trapdoors: s.modern_trapdoors,
         craft_shift_grid: s.craft_shift_grid,
+        sort_assist: s.sort_assist,
         backports: s.backports,
         enderman_griefing: s.enderman_griefing,
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,
+        surface_ruins: s.surface_ruins,
+        deep_ruins: s.deep_ruins,
         announce_achievements: s.announce_achievements,
         stats_survival_only: s.stats_survival_only,
         entity_net_smooth: s.entity_net_smooth,
@@ -303,6 +308,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.sort_assist = s.sort_assist;
         net.chunk_send_rate = mc_server::chunk_send_rate_for(s.chunk_send_rate);
         // (HZ-2: Auto paces by the client's acks; a dedicated server's links are capped in raw bytes a tick)
         net.chunk_send_auto = mc_server::chunk_send_auto_for(s.chunk_send_rate);

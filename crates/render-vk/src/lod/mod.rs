@@ -29,6 +29,7 @@
 
 pub mod cull;
 pub mod gpu;
+pub mod look;
 pub mod replay;
 pub mod tiles;
 
@@ -36,6 +37,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ash::vk;
+use gpu_allocator::vulkan::Allocation;
 use gpu_allocator::MemoryLocation;
 
 use crate::device::Device;
@@ -46,7 +48,7 @@ use crate::terrain::octree::{Class, Frustum};
 use crate::terrain::pass::{self, Fog};
 use cull::{CullPass, NodeSet, Part, Selection, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
 
-/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `fs_main`).
+/// The SPIR-V of `shaders/lod.wgsl` (entry points `vs_main`, `vs_indirect`, `fs_main`, `fs_a2c`).
 pub fn lod_spirv() -> Vec<u32> {
     include_bytes!(concat!(env!("OUT_DIR"), "/lod.spv")).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
@@ -141,10 +143,108 @@ pub struct Scope<'a> {
     pub resume: &'a dyn Fn(),
 }
 
+/// LG-3: where the quad arenas live (what the vertex stage reads every frame; `MC_LOD_ARENA=host|device|sysmem` overrides the automatic choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArenaMode {
+    /// Host-visible memory the CPU writes into directly (`CpuToGpu`): an integrated GPU (its device-local memory is host visible: a copy would only cost a second
+    /// pass over the bytes) and the software device of the tests.
+    Host,
+    /// Device-local memory (`GpuOnly`), filled by a copy from a per-frame staging buffer recorded in the frame's upload command buffer. A discrete GPU without
+    /// resizable BAR can only map 256 MB of its memory to the host: the rest of a host-written buffer is system memory, which the vertex stage reads over PCIe.
+    Device,
+    /// Debug (`MC_LOD_ARENA=sysmem`): host memory that is not device-local (system RAM, read over the bus): the old path of a card whose BAR is full.
+    Sysmem,
+}
+
+impl ArenaMode {
+    /// `MC_LOD_ARENA`, else the device-local copy path on a discrete GPU without resizable BAR (its host-visible window is 256 MB: the rest of a host-written
+    /// buffer is system memory) and direct writes everywhere else.
+    pub fn auto(device: &Device) -> ArenaMode {
+        match std::env::var("MC_LOD_ARENA").as_deref() {
+            Ok("host") => ArenaMode::Host,
+            Ok("device") => ArenaMode::Device,
+            Ok("sysmem") => ArenaMode::Sysmem,
+            // (a discrete GPU with resizable BAR: a host-written buffer already lives in VRAM, a copy would gain nothing: measured equal on an RTX 4060 Ti)
+            _ if device.instance().caps().device_type == "DISCRETE_GPU" && !device.instance().caps().memory.rebar => ArenaMode::Device,
+            _ => ArenaMode::Host,
+        }
+    }
+}
+
+/// A buffer in device-local memory (not mapped); filled by `vkCmdCopyBuffer`.
+struct DeviceBuffer {
+    device: Arc<Device>,
+    buffer: vk::Buffer,
+    alloc: Option<Allocation>,
+}
+
+impl DeviceBuffer {
+    fn new(device: &Arc<Device>, size: u64, usage: vk::BufferUsageFlags, name: &str) -> Result<DeviceBuffer, VkError> {
+        let buffer = unsafe { device.raw().create_buffer(&vk::BufferCreateInfo::default().size(size.max(16)).usage(usage), None) }.ctx("vkCreateBuffer")?;
+        let req = unsafe { device.raw().get_buffer_memory_requirements(buffer) };
+        let alloc = match device.allocate(name, req, MemoryLocation::GpuOnly, true) {
+            Ok(a) => a,
+            Err(e) => {
+                unsafe { device.raw().destroy_buffer(buffer, None) };
+                return Err(e);
+            }
+        };
+        if let Err(e) = unsafe { device.raw().bind_buffer_memory(buffer, alloc.memory(), alloc.offset()) } {
+            unsafe { device.raw().destroy_buffer(buffer, None) };
+            device.free(alloc);
+            return Err(VkError::Vk("vkBindBufferMemory", e));
+        }
+        Ok(DeviceBuffer { device: device.clone(), buffer, alloc: Some(alloc) })
+    }
+}
+
+impl Drop for DeviceBuffer {
+    fn drop(&mut self) {
+        unsafe { self.device.raw().destroy_buffer(self.buffer, None) };
+        if let Some(a) = self.alloc.take() {
+            self.device.free(a);
+        }
+    }
+}
+
+/// The memory of one arena: written by the CPU (`Host`), or filled by copies (`Device`).
+enum ArenaBuf {
+    Host(HostBuffer),
+    Device(DeviceBuffer),
+}
+
+impl ArenaBuf {
+    fn buffer(&self) -> vk::Buffer {
+        match self {
+            ArenaBuf::Host(b) => b.buffer,
+            ArenaBuf::Device(b) => b.buffer,
+        }
+    }
+
+    fn flags(&self) -> vk::MemoryPropertyFlags {
+        match self {
+            ArenaBuf::Host(b) => b.memory_flags(),
+            ArenaBuf::Device(b) => b.alloc.as_ref().map_or(vk::MemoryPropertyFlags::empty(), |a| a.memory_properties()),
+        }
+    }
+}
+
 struct Arena {
-    buf: HostBuffer,
+    buf: ArenaBuf,
     alloc: RangeAlloc,
 }
+
+/// LG-3: a section whose quads wait for their copy into device-local arenas. Its table entry is set when the copy is recorded, so the section appears whole.
+struct PendingSec {
+    key: u64,
+    slot: u32,
+    entry: [u32; ENTRY_WORDS],
+    /// (layer, arena, byte offset in the arena, the quads)
+    copies: Vec<(usize, u32, u64, Vec<u8>)>,
+}
+
+/// The first size of the quad staging buffer of a frame slot (grown for a bigger section).
+const QUAD_STAGE_BYTES: u64 = 4 << 20;
 
 /// The arenas of one layer (0 solid, 1 water) and the sections that have quads in each.
 #[derive(Default)]
@@ -202,6 +302,13 @@ struct Inner {
     samplers: [vk::Sampler; 2],
     layer_stage: Vec<HostBuffer>,
     pending_layers: Vec<(u32, Vec<Vec<u8>>)>,
+    /// LG-3: the memory of new arenas, the staging of the quad copies per frame slot with the (serial, bytes used) of its last frame, the sections waiting for
+    /// their copy, and the memory flags of the arena logged first.
+    arena_mode: ArenaMode,
+    quad_stage: Vec<HostBuffer>,
+    quad_used: Vec<(u64, u64)>,
+    pending_quads: Vec<PendingSec>,
+    arena_logged: Option<vk::MemoryPropertyFlags>,
     layers: [Layer; 2],
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
@@ -310,21 +417,21 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     // (the camera's block position: the shader adds it to the camera-relative position to find the chunk column)
     let (floor, frac) = pass::split_camera(p.cam);
-    for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, 0.0] {
+    let k = look_knobs();
+    for v in [p.cam.0.floor() as f32, p.cam.1.floor() as f32, p.cam.2.floor() as f32, k[4]] {
         f(v);
     }
     for v in [floor[0], floor[1], floor[2], debug_view() as i32] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
-    for v in [frac[0], frac[1], frac[2], 0.0] {
+    for v in [frac[0], frac[1], frac[2], k[3]] {
         f(v);
     }
     for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     // the look lane (LK-2): x the terrain's mip levels, y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
-    let k = look_knobs();
     for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
         b.extend_from_slice(&v.to_le_bytes());
     }
@@ -339,11 +446,11 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
 }
 
 /// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
-fn look_knobs() -> [f32; 3] {
-    static K: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+fn look_knobs() -> [f32; 5] {
+    static K: std::sync::OnceLock<[f32; 5]> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
         let get = |n: &str, d: f32| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS)]
+        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS), get("MC_LOD_LEAF_K", tiles::LEAF_K), get("MC_LOD_LEAF_DARK", tiles::LEAF_DARK)]
     })
 }
 
@@ -379,6 +486,11 @@ fn arena_quads(index: usize) -> u32 {
 
 impl LodRenderer {
     pub fn new(device: &Arc<Device>) -> Result<LodRenderer, VkError> {
+        Self::with_arena_mode(device, ArenaMode::auto(device))
+    }
+
+    /// [`LodRenderer::new`] with the memory of the quad arenas chosen (the tests make both).
+    pub fn with_arena_mode(device: &Arc<Device>, arena_mode: ArenaMode) -> Result<LodRenderer, VkError> {
         let d = device.raw();
         let spirv = lod_spirv();
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spirv), None) }.ctx("vkCreateShaderModule")?;
@@ -411,6 +523,11 @@ impl LodRenderer {
             samplers: [vk::Sampler::null(); 2],
             layer_stage: Vec::new(),
             pending_layers: Vec::new(),
+            arena_mode,
+            quad_stage: Vec::new(),
+            quad_used: vec![(0, 0); FRAME_SLOTS],
+            pending_quads: Vec::new(),
+            arena_logged: None,
             layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
             mask: new_mask(),
@@ -777,6 +894,82 @@ impl Inner {
         array.record_layers(cmd, stage.buffer, &copies);
     }
 
+    /// LG-3: records the copies of the sections waiting for device-local arenas into the frame's upload command buffer (outside a rendering scope) and sets their
+    /// table entries. The bytes go through this frame slot's staging buffer; what does not fit waits for the next call (the staging grows only for a section
+    /// bigger than all of it).
+    fn apply_pending_quads(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64) {
+        if self.pending_quads.is_empty() {
+            return;
+        }
+        let fs = slot % FRAME_SLOTS;
+        while self.quad_stage.len() < FRAME_SLOTS {
+            match HostBuffer::new(&self.device, QUAD_STAGE_BYTES, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod quad staging") {
+                Ok(b) => self.quad_stage.push(b),
+                Err(e) => {
+                    eprintln!("[render-vk] lod: no staging memory for the quads: {e}");
+                    return;
+                }
+            }
+        }
+        if self.quad_used[fs].0 != serial {
+            self.quad_used[fs] = (serial, 0);
+        }
+        let mut off = self.quad_used[fs].1;
+        let mut regions: Vec<(vk::Buffer, vk::BufferCopy)> = Vec::new();
+        let mut taken = 0;
+        for p in &self.pending_quads {
+            let total: u64 = p.copies.iter().map(|c| c.3.len() as u64).sum();
+            if off + total > self.quad_stage[fs].size {
+                if off != 0 || total <= self.quad_stage[fs].size {
+                    break;
+                }
+                match HostBuffer::new(&self.device, total.next_power_of_two(), vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod quad staging") {
+                    Ok(b) => self.quad_stage[fs] = b,
+                    Err(e) => {
+                        eprintln!("[render-vk] lod: no staging memory for the quads: {e}");
+                        break;
+                    }
+                }
+            }
+            let mut ok = true;
+            for (l, arena, dst, bytes) in &p.copies {
+                if self.quad_stage[fs].write(off, bytes).is_err() {
+                    ok = false;
+                    break;
+                }
+                if let Some(a) = self.layers[*l].arenas.get(*arena as usize) {
+                    regions.push((a.buf.buffer(), vk::BufferCopy { src_offset: off, dst_offset: *dst, size: bytes.len() as u64 }));
+                }
+                off += bytes.len() as u64;
+            }
+            if !ok {
+                break;
+            }
+            taken += 1;
+        }
+        self.quad_used[fs] = (serial, off);
+        let done: Vec<PendingSec> = self.pending_quads.drain(..taken).collect();
+        for p in done {
+            self.set_entry(p.slot, p.entry);
+        }
+        if regions.is_empty() {
+            return;
+        }
+        regions.sort_by_key(|(b, r)| (vk::Handle::as_raw(*b), r.dst_offset));
+        let d = self.device.raw();
+        let src = self.quad_stage[fs].buffer;
+        let mut i = 0;
+        while i < regions.len() {
+            let buf = regions[i].0;
+            let n = regions[i..].iter().take_while(|(b, _)| *b == buf).count();
+            let list: Vec<vk::BufferCopy> = regions[i..i + n].iter().map(|(_, r)| *r).collect();
+            unsafe { d.cmd_copy_buffer(cmd, src, buf, &list) };
+            i += n;
+        }
+        let visible = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ);
+        unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[visible], &[], &[]) };
+    }
+
     /// Marks a table slot changed (the next [`Inner::prepare`] copies it to the GPU).
     fn set_entry(&mut self, slot: u32, e: [u32; ENTRY_WORDS]) {
         let i = slot as usize;
@@ -792,6 +985,7 @@ impl Inner {
     }
 
     fn remove(&mut self, key: u64) {
+        self.pending_quads.retain(|p| p.key != key);
         if let Some(s) = self.sections.remove(&key) {
             for (l, part) in s.parts.iter().enumerate() {
                 if part.count > 0 {
@@ -820,8 +1014,34 @@ impl Inner {
         if l.arenas.len() >= MAX_LAYER_ARENAS || l.capacity + quads as u64 > LAYER_QUADS[layer].max(len as u64) {
             return None;
         }
-        match HostBuffer::new(&self.device, quads as u64 * QUAD_BYTES as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "lod quads") {
+        let bytes = quads as u64 * QUAD_BYTES as u64;
+        let made = match self.arena_mode {
+            // (no device-local memory left: the arena is host memory, written directly)
+            ArenaMode::Device => DeviceBuffer::new(&self.device, bytes, vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, "lod quads").map(ArenaBuf::Device).or_else(|e| {
+                eprintln!("[render-vk] lod: no device-local memory for a quad arena ({e}), using host memory");
+                HostBuffer::new(&self.device, bytes, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "lod quads").map(ArenaBuf::Host)
+            }),
+            ArenaMode::Host => HostBuffer::new(&self.device, bytes, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "lod quads").map(ArenaBuf::Host),
+            ArenaMode::Sysmem => HostBuffer::new(&self.device, bytes, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::GpuToCpu, "lod quads").map(ArenaBuf::Host),
+        };
+        match made {
             Ok(buf) => {
+                let flags = buf.flags();
+                if self.arena_logged != Some(flags) {
+                    // (one line for the first arena, another when a later one lands in a different kind of memory)
+                    let caps = self.device.instance().caps();
+                    eprintln!(
+                        "[render-vk] lod: quad arena of {} MiB in {} memory ({}host visible), mode {:?}; device {} {}, rebar {}",
+                        bytes >> 20,
+                        if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) { "device-local" } else { "system" },
+                        if flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) { "" } else { "not " },
+                        self.arena_mode,
+                        caps.device_name,
+                        caps.device_type,
+                        caps.memory.rebar
+                    );
+                    self.arena_logged = Some(flags);
+                }
                 let mut alloc = RangeAlloc::new(quads);
                 let first = alloc.alloc(len).expect("a new arena fits the section");
                 l.capacity += quads as u64;
@@ -870,12 +1090,19 @@ impl Inner {
             self.failed.push(key);
             return false;
         };
+        let mut copies = Vec::new();
         for (l, (part, quads)) in [(sp, &solid[..]), (wp, water)].into_iter().enumerate() {
             if part.count == 0 {
                 continue;
             }
             let bytes = bytes_of(quads);
-            if let Err(e) = self.layers[l].arenas[part.arena as usize].buf.write(part.first as u64 * QUAD_BYTES as u64, &bytes) {
+            let dst = part.first as u64 * QUAD_BYTES as u64;
+            let arena = &mut self.layers[l].arenas[part.arena as usize];
+            let ArenaBuf::Host(host) = &mut arena.buf else {
+                copies.push((l, part.arena, dst, bytes));
+                continue;
+            };
+            if let Err(e) = host.write(dst, &bytes) {
                 eprintln!("[render-vk] lod: a section could not be written: {e}");
                 for (k, p) in [sp, wp].into_iter().enumerate() {
                     if p.count > 0 {
@@ -895,7 +1122,12 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        self.set_entry(slot, cull::pack_entry(origin, level, sp, wp, born, faces));
+        let entry = cull::pack_entry(origin, level, sp, wp, born, faces);
+        if copies.is_empty() {
+            self.set_entry(slot, entry);
+        } else {
+            self.pending_quads.push(PendingSec { key, slot, entry, copies });
+        }
         self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces });
         true
     }
@@ -916,9 +1148,12 @@ impl Inner {
             return Ok(*p);
         }
         let d = self.device.raw().clone();
+        // LK-3: into a multisampled target the opaque layer's foliage leaves as alpha-to-coverage (the terrain's F2 rule: no alpha test per pixel, the leaves' coverage
+        // per sample); the other pixels of the layer write alpha 1, which covers every sample
+        let a2c = layer == 0 && samples != vk::SampleCountFlags::TYPE_1;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if indirect { c"vs_indirect" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(c"fs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(if a2c { c"fs_a2c" } else { c"fs_main" }),
         ];
         let bindings = [vk::VertexInputBindingDescription::default().binding(0).stride(QUAD_BYTES as u32).input_rate(vk::VertexInputRate::INSTANCE)];
         let attributes = [vk::VertexInputAttributeDescription::default().location(0).binding(0).format(vk::Format::R32G32_UINT).offset(0)];
@@ -931,7 +1166,7 @@ impl Inner {
             .cull_mode(vk::CullModeFlags::BACK) // (LK-1: the water too: a wall or the underside seen through a surface blended a second time)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples).alpha_to_coverage_enable(a2c);
         // reverse-Z: GL's LEQUAL is GREATER_OR_EQUAL; the water does not write depth
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(layer == 0).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
         let att = vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA);
@@ -963,7 +1198,7 @@ impl Inner {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        let p = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        let p = unsafe { d.create_graphics_pipelines(self.device.pipeline_cache(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         self.pipelines.insert(key, p);
         Ok(p)
     }
@@ -1034,6 +1269,7 @@ impl Inner {
 
     fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
         self.apply_pending_layers(cmd, slot);
+        self.apply_pending_quads(cmd, slot, serial);
         if !self.gpu_active() {
             return Ok(());
         }
@@ -1152,7 +1388,7 @@ impl Inner {
             bind_common(d, self.layout, self.set);
             unsafe {
                 for &(arena, base, n) in &plan.parts {
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer], &[0]);
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer()], &[0]);
                     d.cmd_draw_indirect_count(cmd, cmds, base as u64 * cull::CMD_BYTES, ctl, (cull::CTL_TOTALS + arena as usize) as u64 * 4, n, cull::CMD_BYTES as u32);
                 }
             }
@@ -1172,7 +1408,7 @@ impl Inner {
                 let (cmds2, ctl2) = g.draw_buffers(frame_slot, layer, true);
                 unsafe {
                     for &(arena, base, n) in &plan.parts {
-                        d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer], &[0]);
+                        d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[arena as usize].buf.buffer()], &[0]);
                         d.cmd_draw_indirect_count(cmd, cmds2, base as u64 * cull::CMD_BYTES, ctl2, (cull::CTL_TOTALS + arena as usize) as u64 * 4, n, cull::CMD_BYTES as u32);
                     }
                 }
@@ -1203,7 +1439,7 @@ impl Inner {
         order.clear();
         for (&key, s) in &self.sections {
             let part = s.parts[layer];
-            if part.count == 0 {
+            if part.count == 0 || (!self.pending_quads.is_empty() && self.pending_quads.iter().any(|p| p.key == key)) {
                 continue;
             }
             stats.sections += 1;
@@ -1249,7 +1485,7 @@ impl Inner {
             let mut bound = u32::MAX;
             for it in &order {
                 if bound != it.arena {
-                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[it.arena as usize].buf.buffer], &[0]);
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[self.layers[layer].arenas[it.arena as usize].buf.buffer()], &[0]);
                     bound = it.arena;
                 }
                 let mut pc = [0u8; 32];

@@ -156,12 +156,17 @@ impl World {
 
     /// `ChestBlockEntity.tick()`.
     pub(super) fn chest_tick(&mut self, x: i32, y: i32, z: i32) {
-        if self.get_block(x, y, z) == crate::bp_ext::vox_blocks::BARREL {
+        // (a chest that has looked at its shape knows its block: `chest_type` is set; only a barrel, which never does, reads the block here)
+        let Some(c) = self.chest_entity(x, y, z) else { return };
+        let (known, checked) = (c.chest_type >= 0, c.shape_checked);
+        if !known && self.get_block(x, y, z) == crate::bp_ext::vox_blocks::BARREL {
             // the VOX barrel: no lid, no neighbours to join
             self.barrel_tick(x, y, z);
             return;
         }
-        self.chest_update_shape(x, y, z);
+        if !checked {
+            self.chest_update_shape(x, y, z);
+        }
         let multiplayer = self.is_multiplayer;
         let Some(c) = self.chest_entity(x, y, z) else { return };
         c.ticks += 1;
@@ -320,6 +325,12 @@ impl World {
 }
 
 impl World {
+    /// The (cook, fuel, total fuel) times of the furnace block entity that left the world at (x, y, z) last: an open menu of it still reads
+    /// them (the removed object keeps its fields and is not ticked again).
+    pub fn gone_furnace(&self, x: i32, y: i32, z: i32) -> Option<(i32, i32, i32)> {
+        self.gone_furnaces.iter().find(|g| g.0 == (x, y, z)).map(|g| g.1)
+    }
+
     /// A furnace's three slots and its (cook, fuel, total fuel) times.
     pub fn furnace_state(&mut self, x: i32, y: i32, z: i32) -> Option<(Vec<Option<crate::item::ItemStack>>, i32, i32, i32)> {
         match self.get_block_entity(x, y, z) {

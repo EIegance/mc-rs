@@ -123,6 +123,11 @@ impl Rig {
                 ToClient::Slot { window, slot, item } => self.p.slot_content(window, slot, item),
                 ToClient::Items { window, items } => self.p.net_items(window, items),
                 ToClient::Close => self.p.net_window_closed(),
+                ToClient::Sort(m) => match m {
+                    mc_net::sort_channel::ToClient::Done { txn } => self.p.sort.observe(super::Obs::SortDone { txn }),
+                    mc_net::sort_channel::ToClient::Refused { txn, reason } => self.p.sort.observe(super::Obs::SortRefused { txn, reason }),
+                    mc_net::sort_channel::ToClient::Hello { .. } => {}
+                },
             }
         }
     }
@@ -861,3 +866,8 @@ fn the_kept_and_locked_slots_come_from_the_players_layout_in_the_file() {
 
 #[path = "tests_modifiers.rs"]
 mod modifiers;
+
+// ---- the one-step path, `MCRS|Sort` (EXT-SORT-8) ----
+
+#[path = "tests_assist.rs"]
+mod assist;

@@ -1,0 +1,23 @@
+# CMD-SUGGEST: a command line the server calls invalid (the argument is red, the error above the input).
+golden=gui_chat_typed
+rustonly=1
+world=packs
+seed=1
+x=19.5
+y=8.0
+z=3.5
+yaw=0
+pitch=40
+time=6000
+weather=clear
+wait=200
+anim=0
+ingui=chat
+vignette=1
+chatlines=<Oracle> hi
+text=/give Oracle stone abc 5
+suggest_start=24
+suggest_marks=1,1,1,1
+suggest_bad=3
+suggest_error=Expected integer
+suggest_usage=<amount> [data] [dataTag]

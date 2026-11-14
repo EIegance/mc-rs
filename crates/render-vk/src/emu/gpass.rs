@@ -6,6 +6,10 @@
 //! picture change. A pair is `(begin, end)` written at the bottom of the pipe on the frame's command buffer; the pass's time is `end - begin`, summed over
 //! the frame's passes of that kind. The numbers of a frame come back a few frames later ([`take`]: microseconds per [`Pass`] since the last call).
 //!
+//! IGPU-3: on integrated GPUs every stamp is a command-streamer stall (Intel's PIPE_CONTROL), and a crowd writes hundreds a frame; there the client asks for
+//! one frame in [`set_sample_every`] (16): the other frames write no stamp at all, and [`take`] keeps returning the last sampled frame's times, so the
+//! flight recorder's `g_*` columns stay a smooth estimate. Gate runs (`MC_GPU_TIMER`) and every other device keep all frames.
+//!
 //! Off unless [`set_enabled`] was called (the client does it when it keeps GPU timestamps: the flight recorder or `MC_GPU_TIMER`).
 
 use ash::vk;
@@ -45,6 +49,12 @@ const MAX: usize = 512;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static DONE: [AtomicU64; PASSES] = [const { AtomicU64::new(0) }; PASSES];
+/// 1 = every frame; n = frames whose serial is a multiple of n.
+static EVERY: AtomicU64 = AtomicU64::new(1);
+/// Timestamps written since the last [`take_written`] (the frame log's `#gp_stamps`).
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+/// The last sampled frame's times (what [`take`] returns while sampling).
+static HELD: [AtomicU64; PASSES] = [const { AtomicU64::new(0) }; PASSES];
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 struct State {
@@ -61,13 +71,31 @@ pub fn set_enabled(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+/// Stamps one frame in `n` (0 and 1: every frame).
+pub fn set_sample_every(n: u64) {
+    EVERY.store(n.max(1), Ordering::Relaxed);
+}
+
+/// Whether the frame `serial` writes stamps when one frame in `every` does.
+pub fn sampled(serial: u64, every: u64) -> bool {
+    every <= 1 || serial.is_multiple_of(every)
+}
+
 #[inline]
 pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// How many pass timestamps were written since the last call.
+pub fn take_written() -> u64 {
+    WRITTEN.swap(0, Ordering::Relaxed)
+}
+
 /// What the frames that finished since the last call spent in each pass, microseconds.
 pub fn take() -> [u64; PASSES] {
+    if EVERY.load(Ordering::Relaxed) > 1 {
+        return std::array::from_fn(|i| HELD[i].load(Ordering::Relaxed));
+    }
     let mut out = [0; PASSES];
     for (o, d) in out.iter_mut().zip(&DONE) {
         *o = d.swap(0, Ordering::Relaxed);
@@ -112,6 +140,12 @@ impl State {
             return;
         }
         let us = fold(&ts, &self.tags[slot][..n], self.period_ns, self.valid_mask);
+        if EVERY.load(Ordering::Relaxed) > 1 {
+            for (h, u) in HELD.iter().zip(us) {
+                h.store(u, Ordering::Relaxed);
+            }
+            return;
+        }
         for (d, u) in DONE.iter().zip(us) {
             d.fetch_add(u, Ordering::Relaxed);
         }
@@ -121,7 +155,7 @@ impl State {
 /// Writes the begin (`begin`) or the end stamp of `pass` on `cmd` (inside the frame `serial`; `upload_cmd` runs before `cmd` and resets the slot's
 /// queries when a frame starts using it). Nothing when off or when the device has no timestamps.
 pub fn stamp(device: &Device, cmd: vk::CommandBuffer, upload_cmd: vk::CommandBuffer, serial: u64, pass: Pass, begin: bool) {
-    if !enabled() || device.timestamp_valid_bits() == 0 {
+    if !enabled() || device.timestamp_valid_bits() == 0 || !sampled(serial, EVERY.load(Ordering::Relaxed)) {
         return;
     }
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,6 +180,7 @@ pub fn stamp(device: &Device, cmd: vk::CommandBuffer, upload_cmd: vk::CommandBuf
         unsafe { raw.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, s.pool, (slot * MAX + k) as u32) };
         s.tags[slot][k] = ((pass as u8) << 1) | u8::from(begin);
         s.n[slot] = k + 1;
+        WRITTEN.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -164,6 +199,13 @@ mod tests {
         assert_eq!(us[Pass::Lod as usize], 50);
         assert_eq!(us[Pass::Water as usize], 0, "an end without a begin counts nothing");
         assert_eq!(us[Pass::Entities as usize], 0);
+    }
+
+    #[test]
+    fn sampling_keeps_one_frame_in_n() {
+        assert!((0..40).all(|s| sampled(s, 1)) && (0..40).all(|s| sampled(s, 0)));
+        let kept: Vec<u64> = (0..64).filter(|&s| sampled(s, 16)).collect();
+        assert_eq!(kept, [0, 16, 32, 48]);
     }
 
     #[test]

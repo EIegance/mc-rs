@@ -146,8 +146,8 @@ impl World {
         }
         let held = p.inventory.items[sel].as_ref().map(|s| (s.id, s.size));
         let Some((LEAD, size_before)) = held else { return false };
-        // isTameable(): not led, not a monster; a villager and a bat (an AmbientMobEntity) never, a horse not while angry
-        let angry_horse = matches!(self.entity_map.get(&target), Some(Entity::PathMob(m)) if m.living.horse.as_ref().is_some_and(|h| h.flags & 64 != 0));
+        // isTameable(): not led, not a monster; a villager and a bat (an AmbientMobEntity) never, a horse not while undead (isAngryHorse: type 3 or 4, not the rearing flag)
+        let angry_horse = matches!(self.entity_map.get(&target), Some(Entity::PathMob(m)) if m.living.horse.as_ref().is_some_and(|h| matches!(h.htype, 3 | 4)));
         if leashed || kind.is_none_or(|k| is_monster(k) || k == MobKind::Villager) || angry_horse {
             return false;
         }

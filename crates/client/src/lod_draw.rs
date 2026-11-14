@@ -164,6 +164,8 @@ mod real {
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
         pub colors: &'a Arc<crate::render_world::Colormaps>,
+        /// The game's graphics setting (LK-3: fast graphics has opaque leaves; the tables follow it).
+        pub fancy: bool,
     }
 
     /// The square the real chunks cover, blocks (end exclusive): the window, no farther than the server sends.
@@ -269,14 +271,14 @@ mod real {
                     });
                 }
             }
-            let id = Arc::as_ptr(a.atlas) as usize ^ (Arc::as_ptr(a.colors) as usize).rotate_left(7);
+            let id = Arc::as_ptr(a.atlas) as usize ^ (Arc::as_ptr(a.colors) as usize).rotate_left(7) ^ usize::from(a.fancy);
             if self.tables_for != id && self.tables_rx.is_none() {
                 self.tables_for = id;
-                let (atlas, colors) = (a.atlas.clone(), a.colors.clone());
+                let (atlas, colors, fancy) = (a.atlas.clone(), a.colors.clone(), a.fancy);
                 let (tx, rx) = channel();
                 self.tables_rx = Some(rx);
                 let _ = std::thread::Builder::new().name("lod-tables".into()).spawn(move || {
-                    let t = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES);
+                    let t = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES, fancy);
                     let _ = tx.send((t, atlas));
                 });
             }

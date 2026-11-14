@@ -95,7 +95,7 @@ fn frozen_hash(preset: &'static str, seed: i64) -> String {
 /// The place rows (WG-PRESETS-A): the chunk area at the origin holds none of a region preset's places for most seeds (a region is rare), so each place
 /// preset has a row `<preset>+region` (`+coast` for Chalk Coasts) that hashes the 6 x 6 chunks, fully populated, round the first region of the preset
 /// nearest the origin for one pinned seed (round the first chalk coast cell for the coast). Tall presets are made in a tall world.
-const PLACE_ROWS: [(&str, &str, i64); 20] = [
+const PLACE_ROWS: [(&str, &str, i64); 29] = [
     ("chalk-coasts+coast", "chalk-coasts", 11),
     ("grand-range+region", "grand-range", 0),
     ("grand-range-tall+region", "grand-range-tall", 0),
@@ -118,17 +118,23 @@ const PLACE_ROWS: [(&str, &str, i64); 20] = [
     ("fjordland+region", "fjordland", 0),
     ("wonders-plus+fjord", "wonders-plus", 0),
     ("wonders-plus-tall+range", "wonders-plus-tall", 0),
+    // WG-PRESETS-C: the first massif of each mountain preset (the Jagged Peaks of the combined one), and the first cell of each New Land
+    ("jagged-peaks+region", "jagged-peaks", 0),
+    ("jagged-peaks-tall+region", "jagged-peaks-tall", 0),
+    ("stony-peaks+region", "stony-peaks", 0),
+    ("stony-peaks-tall+region", "stony-peaks-tall", 0),
+    ("peaks-and-valleys+stony", "peaks-and-valleys", 0),
+    ("peaks-and-valleys-tall+stony", "peaks-and-valleys-tall", 0),
+    ("new-lands+sandstone_canyons", "new-lands", 101),
+    ("new-lands+atoll", "new-lands", 101),
+    ("new-lands+highland_lochs", "new-lands", 101),
 ];
 
 /// The block position of the place a row looks at.
 fn place_centre(row: &str, preset: &str, seed: i64, cfg: &mc_worldgen_config::GenConfig) -> (i64, i64) {
-    // the first cell of a biome (the chalk coast, or a `more-biomes+<name>` row's biome) of the biome stack, scanning every second cell of 1000 x 1000
+    // the first cell of a biome (the chalk coast, or a `<preset>+<biome name>` row's biome) of the biome stack, scanning every second cell of 1000 x 1000
     // round the origin
-    let target = if preset == "chalk-coasts" {
-        Some(40)
-    } else {
-        row.strip_prefix("more-biomes+").map(|name| cfg.band_biome_named(name).unwrap_or_else(|| panic!("biome {name}")).id)
-    };
+    let target = if preset == "chalk-coasts" { Some(40) } else { row.split_once('+').and_then(|(_, name)| cfg.band_biome_named(name)).map(|b| b.id) };
     if let Some(id) = target {
         let (mut mixer, _) = mc_core::biome_layer::Layer::init_config(seed, &cfg.layers);
         let ids = mixer.get_area(-500, -500, 1000, 1000);
@@ -142,9 +148,17 @@ fn place_centre(row: &str, preset: &str, seed: i64, cfg: &mc_worldgen_config::Ge
         panic!("no cell of biome {id} for seed {seed} ({row})");
     }
     // a region row: the first definition's region nearest the origin (the Grand Range of the Wonders; a `+fjord` row: the fifth definition of Wonders+, the Fjordland)
-    let def = if row.ends_with("+fjord") { 4 } else { 0 };
-    let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -8192.0, -8192.0, 16384.0);
-    sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within 8 km for seed {seed}"))
+    let def = if row.ends_with("+fjord") {
+        4
+    } else if row.ends_with("+stony") {
+        1
+    } else {
+        0
+    };
+    // (the second massif of Peaks and Valleys keeps clear of the first and needs temperate land: it is looked for in a 32 km square)
+    let half = if def == 1 { 16384.0 } else { 8192.0 };
+    let sv = mc_core::overworld::survey_regions(&cfg.layers, seed, -half, -half, 2.0 * half);
+    sv[def].nearest_to_origin.unwrap_or_else(|| panic!("no region of {preset} within {} km for seed {seed}", half / 1000.0))
 }
 
 fn place_hash(row: &str, preset: &str, seed: i64) -> String {
@@ -334,20 +348,26 @@ fn frozen_output_of_the_current_engine_is_unchanged() {
         return;
     }
 
+    // (every missing or changed row in one message, so a new preset's rows can be added from one run)
+    let (mut missing, mut changed) = (Vec::new(), Vec::new());
     for (preset, seed, hash) in &got {
         match rows.iter().find(|r| r.engine == ENGINE_VERSION && r.preset == *preset && r.seed == *seed) {
-            None => panic!(
-                "no frozen hash for engine v{ENGINE_VERSION}, preset {preset}, seed {seed}: a new engine version (or preset) is recorded \
-                 with WORLDGEN_BLESS=1 (remote.py test --env WORLDGEN_BLESS=1 -k worldgen_frozen)"
-            ),
-            Some(r) if r.hash != *hash => panic!(
-                "engine v{ENGINE_VERSION} output for preset {preset} changed (seed {seed}: frozen {}, now {hash}) - bump the engine \
-                 version (old worlds keep v{ENGINE_VERSION}) or revert",
-                r.hash
-            ),
+            None => missing.push(format!("{ENGINE_VERSION} {preset} {seed} {hash}")),
+            Some(r) if r.hash != *hash => changed.push(format!("{preset} seed {seed}: frozen {}, now {hash}", r.hash)),
             Some(_) => {}
         }
     }
+    assert!(
+        changed.is_empty(),
+        "engine v{ENGINE_VERSION} output changed - bump the engine version (old worlds keep v{ENGINE_VERSION}) or revert:\n{}",
+        changed.join("\n")
+    );
+    assert!(
+        missing.is_empty(),
+        "no frozen hash for engine v{ENGINE_VERSION} for these (preset, seed) rows: a new engine version (or preset) is recorded with \
+         WORLDGEN_BLESS=1 (remote.py test --env WORLDGEN_BLESS=1 -k worldgen_frozen), or add these rows to worldgen_frozen.txt (three per line here):\n{}",
+        missing.chunks(3).map(|c| c.join(" | ")).collect::<Vec<_>>().join("\n")
+    );
 }
 
 /// The golden file's rows parse, and the presets it names are the registry's (a preset without rows fails the test above).

@@ -2262,3 +2262,199 @@ fn the_sky_with_a_cloud_layer_drawn_before_the_terrain_is_the_original_order() {
     rig.end();
     rig.finish();
 }
+
+/// `setup_2d` without its clear: the viewport and the matrices only.
+fn setup_2d_no_clear(rig: &Rig) {
+    let e = &rig.emu;
+    unsafe {
+        e.Viewport(0, 0, rig.w as i32, rig.h as i32);
+        e.MatrixMode(gl::PROJECTION);
+        e.LoadIdentity();
+        e.Ortho(0.0, rig.w as f64, 0.0, rig.h as f64, -10.0, 10.0);
+        e.MatrixMode(gl::MODELVIEW);
+        e.LoadIdentity();
+    }
+}
+
+#[test]
+fn the_frames_first_whole_clear_is_the_scopes_clear_and_every_other_start_is_black() {
+    // (IGPU-2: the scope opens lazily; a whole-target clear of colour and depth first becomes its load ops)
+    let Some(rig) = Rig::new(16, 16) else { return };
+    let e = &rig.emu;
+    let fog = [51, 102, 153, 255];
+    // a whole clear first: the fog colour everywhere, and a depth-tested quad on the cleared depth
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    unsafe {
+        e.ClearColor(0.2, 0.4, 0.6, 1.0);
+        e.ClearDepth(1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.Enable(gl::DEPTH_TEST);
+    }
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 16.0, -1.0);
+    let p = rig.read();
+    expect_px(&p, 12, 8, fog);
+    expect_px(&p, 0, 0, RED);
+    expect_px(&p, 15, 15, fog);
+    // the clear in the middle of the frame is still a clear of its own
+    unsafe {
+        e.ClearColor(0.0, 1.0, 0.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+    }
+    expect_px(&rig.read(), 2, 2, GREEN);
+    rig.end();
+    // a frame that draws first, with no clear at all: it starts black
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 16.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 12, 8, BLACK);
+    expect_px(&p, 3, 8, RED);
+    rig.end();
+    // a frame that draws nothing is read black
+    rig.begin();
+    expect_px(&rig.read(), 5, 5, BLACK);
+    rig.end();
+    // and one that ends with nothing recorded at all
+    rig.begin();
+    rig.end();
+    // a depth-only clear first leaves the colour black; a colour-only clear first keeps the cleared depth (far) for the draws after it
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    unsafe { e.Clear(gl::DEPTH_BUFFER_BIT) };
+    expect_px(&rig.read(), 5, 5, BLACK);
+    unsafe {
+        e.ClearColor(0.0, 0.0, 1.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT);
+        e.Enable(gl::DEPTH_TEST);
+    }
+    rig.color([1.0, 0.0, 0.0, 1.0]);
+    rig.quad(0.0, 0.0, 8.0, 16.0, -1.0);
+    let p = rig.read();
+    expect_px(&p, 12, 8, BLUE);
+    expect_px(&p, 3, 8, RED);
+    rig.end();
+    // a clear with the depth mask off does not fold (it clears the colour only): the rest of the frame is as GL left it
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    unsafe {
+        e.DepthMask(0);
+        e.ClearColor(1.0, 1.0, 0.0, 1.0);
+        e.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        e.DepthMask(1);
+    }
+    expect_px(&rig.read(), 9, 9, [255, 255, 0, 255]);
+    rig.end();
+    rig.finish();
+}
+
+#[test]
+fn the_uploads_of_a_frame_share_one_barrier_pair_and_overlapping_writes_keep_their_order() {
+    // (IGPU-5: the copies for the frame's `upload_cmd` are recorded together, one barrier before them and one after)
+    let Some(rig) = Rig::new(16, 8) else { return };
+    let e = &rig.emu;
+    unsafe { e.PixelStorei(gl::UNPACK_ALIGNMENT, 1) };
+    // between frames: three textures (queued until the next frame begins)
+    let a = texture(e, 2, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255, 255, 255, 255, 255]);
+    let b = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let c = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let barriers = |rig: &Rig| rig.emu.run(|| 0, |i| i.prof.totals_mut().upload_barriers);
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    let sub = |name: u32, x: i32, px: [u8; 4]| unsafe {
+        e.BindTexture(gl::TEXTURE_2D, name);
+        e.TexSubImage2D(gl::TEXTURE_2D, 0, x, 0, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, px.as_ptr() as *const _);
+    };
+    // the same texel of `a` three times (the last wins), its other texel once, and the others
+    sub(a, 0, RED);
+    sub(a, 0, BLUE);
+    sub(a, 0, GREEN);
+    sub(a, 1, RED);
+    sub(b, 0, BLUE);
+    sub(c, 0, GREEN);
+    unsafe { e.Enable(gl::TEXTURE_2D) };
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, a) };
+    textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, b) };
+    textured_quad(e, 8.0, 0.0, 12.0, 8.0, 0.0);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, c) };
+    textured_quad(e, 12.0, 0.0, 16.0, 8.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 1, 4, GREEN);
+    expect_px(&p, 6, 4, RED);
+    expect_px(&p, 10, 4, BLUE);
+    expect_px(&p, 14, 4, GREEN);
+    rig.end();
+    assert_eq!(barriers(&rig), 2, "six uploads of three textures, one pair of barriers");
+    // the next frame writes a used texture again after drawing with it: that one breaks the scope (its own pair), the one before it is batched
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    sub(b, 0, RED);
+    unsafe { e.Enable(gl::TEXTURE_2D) };
+    unsafe { e.BindTexture(gl::TEXTURE_2D, b) };
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+    sub(b, 0, BLUE);
+    textured_quad(e, 8.0, 0.0, 16.0, 8.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 4, 4, RED);
+    expect_px(&p, 12, 4, BLUE);
+    rig.end();
+    assert_eq!(barriers(&rig), 2 + 2 + 2, "one batch, one scope-breaking upload");
+    rig.finish();
+}
+
+#[test]
+fn a_queued_upload_does_not_outlive_a_texture_deleted_or_respecified_in_the_same_frame() {
+    // (IGPU-5: the frame's uploads are recorded at its end; the texture they were queued for may be gone by then)
+    let Some(rig) = Rig::new(16, 8) else { return };
+    let e = &rig.emu;
+    unsafe { e.PixelStorei(gl::UNPACK_ALIGNMENT, 1) };
+    let kept = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let respec = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    let gone = texture(e, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &[255, 255, 255, 255]);
+    rig.begin();
+    setup_2d_no_clear(&rig);
+    let sub = |name: u32, px: [u8; 4]| unsafe {
+        e.BindTexture(gl::TEXTURE_2D, name);
+        e.TexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, px.as_ptr() as *const _);
+    };
+    // three queued writes (none of the textures was sampled yet in this frame) ...
+    sub(kept, GREEN);
+    sub(respec, RED);
+    sub(gone, RED);
+    // ... one texture is re-specified (a new image of another size: its own data), another deleted, in the same frame
+    unsafe {
+        e.BindTexture(gl::TEXTURE_2D, respec);
+        e.TexImage2D(gl::TEXTURE_2D, 0, gl::RGBA as i32, 2, 1, 0, gl::RGBA, gl::UNSIGNED_BYTE, [0u8, 0, 255, 255, 0, 0, 255, 255].as_ptr() as *const _);
+        e.DeleteTextures(1, &gone);
+        e.Enable(gl::TEXTURE_2D);
+    }
+    rig.color([1.0, 1.0, 1.0, 1.0]);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, kept) };
+    textured_quad(e, 0.0, 0.0, 8.0, 8.0, 0.0);
+    unsafe { e.BindTexture(gl::TEXTURE_2D, respec) };
+    textured_quad(e, 8.0, 0.0, 16.0, 8.0, 0.0);
+    let p = rig.read();
+    expect_px(&p, 4, 4, GREEN);
+    expect_px(&p, 12, 4, BLUE);
+    // the frame ends with the queue free of the dead images' copies
+    rig.end();
+    // the next frames go on (the dead images are destroyed once the frames that may use them are done)
+    for _ in 0..4 {
+        rig.begin();
+        setup_2d_no_clear(&rig);
+        unsafe {
+            e.Enable(gl::TEXTURE_2D);
+            e.BindTexture(gl::TEXTURE_2D, respec);
+        }
+        rig.color([1.0, 1.0, 1.0, 1.0]);
+        textured_quad(e, 0.0, 0.0, 16.0, 8.0, 0.0);
+        expect_px(&rig.read(), 8, 4, BLUE);
+        rig.end();
+    }
+    rig.finish();
+}

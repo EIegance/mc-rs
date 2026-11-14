@@ -207,7 +207,7 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // a stonecutter drops itself (a pickaxe, as any stone block)
         200 => Drop::Item(200, 0),
         // CUSTOM-ART's Easel and Disc Lathe drop themselves
-        crate::custom_art::EASEL | crate::custom_art::DISC_LATHE => Drop::Item(id, 0),
+        crate::custom_art::EASEL | crate::custom_art::DISC_LATHE | crate::sonar::SONAR => Drop::Item(id, 0),
         // a wither rose (`bp_ext::blocks`) drops itself
         204 => Drop::Item(204, 0),
         // stained glass and its panes (`bp_ext::blocks`): nothing by themselves (glass and panes; silk touch keeps them)
@@ -282,7 +282,7 @@ impl World {
     }
 
     /// `dropItems(world, x, y, z, getBlockMetadata(x, y, z), 0)` then `removeBlock(x, y, z)` (flags 3).
-    pub(super) fn break_block(&mut self, x: i32, y: i32, z: i32) {
+    pub(crate) fn break_block(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         let meta = self.get_block_metadata(x, y, z);
         self.drop_items(x, y, z, id, meta);

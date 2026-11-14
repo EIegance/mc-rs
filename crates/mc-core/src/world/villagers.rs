@@ -473,7 +473,7 @@ impl World {
         let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
-            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav),
+            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav, ax),
             Goal::StopFollowingCustomer => ax.vil.customer = None,
             Goal::StayIndoors { door, x, y } => {
                 let d = &self.villages.doors[door.expect("started with a door")];
@@ -805,7 +805,8 @@ impl World {
         }
         let village = &self.villages.arena[v];
         let want = village.population_size / 10;
-        if village.golems < want && village.doors.len() > 20 && self.random.next_int_bounded(7000) == 0 {
+        // (VOX hostile village: no golem; the draw above stays, so the world Random runs as before)
+        if village.golems < want && village.doors.len() > 20 && self.random.next_int_bounded(7000) == 0 && !village.vox_hostile {
             let c = self.villages.arena[v].center;
             if let Some((x, y, z)) = self.iron_golem_spawn_pos(v, floor_d(c.0 as f64), floor_d(c.1 as f64), floor_d(c.2 as f64), 2, 4, 2) {
                 // new IronGolemEntity(world), setPosition, addEntity

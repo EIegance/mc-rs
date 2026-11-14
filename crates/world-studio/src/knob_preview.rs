@@ -138,7 +138,7 @@ pub fn mask_probe(mask: &LayerMask, j: usize, k: usize, feather: f32) -> Terrain
             *salt = Some(mc_worldgen_config::layers::AUTO_SALT_BASE + 8 * j as u32 + 1 + k as u32);
         }
     }
-    let kind = LayerKind::Curve { input: CurveSource::Noise { scale: 64.0, octaves: 1 }, points: vec![CurvePoint { at: -1.0, offset: 1.0 }, CurvePoint { at: 1.0, offset: 1.0 }], smooth: false };
+    let kind = LayerKind::Curve { input: CurveSource::Noise { scale: 64.0, octaves: 1, warp: 0.0 }, points: vec![CurvePoint { at: -1.0, offset: 1.0 }, CurvePoint { at: 1.0, offset: 1.0 }], smooth: false };
     let mut l = TerrainLayer::new(kind);
     l.masks = vec![m];
     l.feather = feather;
@@ -330,7 +330,7 @@ mod tests {
     }
 
     fn noise(amp: f32) -> TerrainLayer {
-        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: amp })
+        TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 128.0, octaves: 2, amplitude: amp, warp: 0.0 })
     }
 
     #[test]

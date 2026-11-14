@@ -225,6 +225,7 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                     if c.vil.vox.is_some() {
                         // VOX: the profession, level, sleeping and angry flags (`vox_ext::view::pack_meta`)
                         v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(0)));
+                        v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(0)));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(0))),
@@ -365,6 +366,7 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
                     v.extend([(12, Int(c.age)), (16, Int(c.vil.profession))]);
                     if let Some(x) = c.vil.vox.as_deref() {
                         v.push((mc_core::vox_ext::view::META_INDEX as i32, Int(mc_core::vox_ext::view::villager_meta(x))));
+                        v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(mc_core::vox_ext::view::villager_activity(x))));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
@@ -736,10 +738,15 @@ impl Net {
         packet.write(&mut o).expect("a server packet encodes");
         let id = packet.id();
         let hash = if self.net_mode { 0 } else { crate::fnv(&o.buf) };
+        // (a plugin message goes only to the viewers that registered its channel, as in `Net::send`)
+        let channel = if id == 250 { Some(crate::chan_gate::channel_of(&o.buf).unwrap_or_default()) } else { None };
         for p in players {
             // (a viewer that left is still in the set until its body is removed: the packet goes to its closed handler, which
             // still logs it - the departed connection's list)
             if let Some(idx) = self.player_index_of(p) {
+                if channel.as_deref().is_some_and(|c| !self.channel_allowed(idx, c)) {
+                    continue;
+                }
                 self.send_encoded(idx, tick, id, &o.buf, hash);
             } else {
                 self.send_departed(p, tick, id, &o.buf, hash);
@@ -1480,6 +1487,20 @@ impl Net {
                         self.send(pidx, tick, &EntityAttributes { id: nid, entries });
                     }
                 }
+                let (vx, vy, vz) = {
+                    let b = e.base();
+                    (b.velocity_x, b.velocity_y, b.velocity_z)
+                };
+                let sync_velocity = {
+                    let t = self.tracked_mut(nid);
+                    t.vx = vx;
+                    t.vy = vy;
+                    t.vz = vz;
+                    t.sync_velocity
+                };
+                if sync_velocity && !is_living(e) {
+                    self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
+                }
                 // a rider is attached to its vehicle for the new viewer
                 if let Some(v) = world.entity_map[&eid].base().vehicle {
                     let vn = Self::vehicle_network_id(world, v);
@@ -1504,20 +1525,6 @@ impl Net {
                 };
                 for (i, item) in eq {
                     self.send(pidx, tick, &EntityEquipment { id: nid, slot: i as i32, item: Some(item) });
-                }
-                let (vx, vy, vz) = {
-                    let b = e.base();
-                    (b.velocity_x, b.velocity_y, b.velocity_z)
-                };
-                let sync_velocity = {
-                    let t = self.tracked_mut(nid);
-                    t.vx = vx;
-                    t.vy = vy;
-                    t.vz = vz;
-                    t.sync_velocity
-                };
-                if sync_velocity && !is_living(e) {
-                    self.send(pidx, tick, &velocity_packet(nid, vx, vy, vz));
                 }
                 // a bobber that hooks something (bp_rod_pull): the new tracker is told what it hooks
                 if let Entity::Bobber(_) = e {
@@ -1841,6 +1848,9 @@ impl Net {
                     // VOX: a villager that got its overhaul state after it was registered (a freshly converted one)
                     t.synced.add(id, 2);
                 }
+                if id == mc_core::vox_ext::view::META_ACTIVITY as i32 && !t.synced.has(id) {
+                    t.synced.add(id, 0);
+                }
                 t.synced.update(id, v, false);
             }
             if sneak_changed {
@@ -1976,7 +1986,8 @@ impl Net {
         let frame_tick = ticks % 10 == 0 && v.is_frame;
         if frame_tick {
             // ItemFrameEntity holding a map: every player of the world is a holder and gets the map's update packet
-            let eids: Vec<u64> = self.players.iter().map(|p| p.eid).collect();
+            // (`TrackedEntity.tick`: `this.world.players`, the frame's own world; players of other dimensions are no holders)
+            let eids: Vec<u64> = world.player_ids.iter().copied().filter(|e| matches!(world.entity_map.get(e), Some(Entity::Player(_)))).collect();
             for (pid, id, data) in world.map_frame_tick(eid, &eids) {
                 let i = self.player_index(pid);
                 let tick = self.ticks;
@@ -2315,6 +2326,23 @@ mod send_once_tests {
                 assert_eq!((x.tick, x.id, x.len, x.hash, &x.bytes), (y.tick, y.id, y.len, y.hash, &y.bytes));
             }
         }
+    }
+
+    /// The encode-once path honours the channel registration like `send`: Hook and Bite reach only the viewers that listed them.
+    #[test]
+    fn a_plugin_message_to_the_viewers_goes_only_to_those_that_registered_its_channel() {
+        let (mut server, idx) = server_with(&["alice", "bob"]);
+        let net = server.net();
+        let nids: Vec<i32> = idx.iter().map(|&i| net.players[i].network_id).collect();
+        assert_eq!(net.channels_register(idx[0], Some(b"MCRS|Hook")), crate::chan_gate::CH_HOOK);
+        let before: Vec<usize> = idx.iter().map(|&i| net.players[i].sent.len()).collect();
+        let msg = |ch: &str, data: Vec<u8>| mc_net::packets::CustomPayload { channel: mc_net::JString::from(ch), size: data.len() as i32, data: Some(data) };
+        net.send_to_viewers(nids.clone(), &msg(mc_net::hook_channel::CHANNEL, mc_net::hook_channel::encode(5, 6)));
+        net.send_to_viewers(nids.clone(), &msg(mc_net::hook_channel::BITE_CHANNEL, mc_net::hook_channel::encode_bite(5, true)));
+        net.send_to_viewers(nids.clone(), &msg("MC|Brand", b"vanilla".to_vec()));
+        let count = |net: &Net, k: usize| net.players[idx[k]].sent[before[k]..].iter().filter(|s| s.id == 250).count();
+        assert_eq!(count(net, 0), 2, "alice listed Hook only: Hook and the ungated message");
+        assert_eq!(count(net, 1), 1, "bob listed nothing: only the ungated message");
     }
 
     #[test]

@@ -82,6 +82,8 @@ impl Default for ClassTable {
 }
 
 const WATER_BIT: u8 = 4;
+/// LK-3: the block is leaves (the mip keeps a fill quartile for them, the mesher a depth).
+const LEAVES_BIT: u8 = 8;
 
 impl ClassTable {
     /// Every id is air until set.
@@ -98,6 +100,11 @@ impl ClassTable {
     }
     pub fn set(&mut self, id: u16, class: Class, water: bool) {
         self.cells[(id & 4095) as usize] = class as u8 | if water { WATER_BIT } else { 0 };
+    }
+    /// LK-3: marks (or unmarks) a block id as leaves; call after [`ClassTable::set`] (which clears it).
+    pub fn set_leaves(&mut self, id: u16, leaves: bool) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !LEAVES_BIT) | if leaves { LEAVES_BIT } else { 0 };
     }
     #[inline]
     fn cell(&self, v: Voxel) -> u8 {
@@ -119,6 +126,11 @@ impl ClassTable {
     #[inline]
     pub fn is_water(&self, v: Voxel) -> bool {
         self.cell(v) & WATER_BIT != 0
+    }
+    /// LK-3: whether the voxel is a leaf block.
+    #[inline]
+    pub fn is_leaves(&self, v: Voxel) -> bool {
+        self.cell(v) & LEAVES_BIT != 0
     }
     #[inline]
     pub fn is_opaque(&self, v: Voxel) -> bool {

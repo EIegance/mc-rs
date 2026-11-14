@@ -433,7 +433,7 @@ pub fn create_pipeline(
         .color_blend_state(&blend)
         .dynamic_state(&dynamic)
         .layout(layout)];
-    let made = unsafe { device.raw().create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) };
+    let made = unsafe { device.raw().create_graphics_pipelines(device.pipeline_cache(), &pci, None) };
     made.map(|v| v[0]).map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))
 }
 

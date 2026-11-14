@@ -10,7 +10,7 @@ use mc_core::entity::{Entity, MobKind};
 #[test]
 fn dmd_on_zombieattack_matches_oracle() {
     let mut run = start("worldzombieattack.golden");
-    run.server.set_mob_difficulty(Some(std::sync::Arc::new(mc_core::dmd_ext::DmdConfig::default())));
+    run.server.set_mob_difficulty(Some(std::sync::Arc::new(mc_core::dmd_ext::DmdConfig { ai_enabled: false, ..mc_core::dmd_ext::DmdConfig::default() })));
     run.server.world.spawn_animals = true;
     // the probe turns the gamerule doMobSpawning off before the first tick
     run.server.world.do_mob_spawning = false;

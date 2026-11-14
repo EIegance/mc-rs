@@ -666,7 +666,10 @@ impl GameOptions {
                 Opt::ChatOpacity => format!("{prefix}{}%", (v * 90.0 + 10.0) as i32),
                 Opt::ChatHeightUnfocused | Opt::ChatHeightFocused => format!("{prefix}{}px", chat_height(v)),
                 Opt::ChatWidth => format!("{prefix}{}px", chat_width(v)),
-                Opt::RenderDistance => format!("{prefix}{} chunks", self.render_distance_value()),
+                Opt::RenderDistance => match crate::rd_state::memory_label(self.render_distance_value()) {
+                    Some(m) => format!("{prefix}{} chunks ({m})", self.render_distance_value()),
+                    None => format!("{prefix}{} chunks", self.render_distance_value()),
+                },
                 _ => {
                     if v == 0.0 {
                         prefix + &t("options.off")

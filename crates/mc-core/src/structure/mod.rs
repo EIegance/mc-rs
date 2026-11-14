@@ -7,7 +7,9 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod custom;
+pub mod decay;
 pub mod fortress;
+pub mod ruins;
 pub mod mineshaft;
 pub mod stronghold;
 pub mod temple;
@@ -860,9 +862,6 @@ pub struct StructureFeature {
     custom_structs: Option<std::sync::Arc<custom::CustomStructures>>,
     /// ST-4: the standalone structure the start being made is for.
     pending_custom: Option<std::sync::Arc<custom::PreparedStructure>>,
-    /// The starts (indices into `starts`) whose `postProcess` is running right now: their pieces are taken out for it (a chunk
-    /// generated in the middle - the vanilla cascade - scans this feature again meanwhile, as in Java it iterates the same map).
-    placing: Vec<usize>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -965,7 +964,6 @@ impl StructureFeature {
             blend: None,
             custom_structs: None,
             pending_custom: None,
-            placing: Vec::new(),
         }
     }
 
@@ -1356,23 +1354,54 @@ impl StructureFeature {
             }
             let s = &f.starts[i];
             if s.is_valid() && s.bounds.intersects_xz(x, z, x + 15, z + 15) {
-                if f.placing.contains(&i) {
-                    // (java re-enters `postProcess` of the same start from the nested chunk's population)
-                    panic!("post-processing a structure start again while it is being post-processed (nested population) is not ported");
+                // `StructureStart.postProcess`: the pieces stay in the start while they place (the iterator over `components`), so a nested
+                // population that reaches this start again finds them and places them too. A piece is cloned for its own placing (the
+                // world is borrowed mutably meanwhile) and put back; a nested placing of that very piece is lost (the original shares one object).
+                let clip = StructureBox::columns(x, z, x + 15, z + 15);
+                let mut j = 0;
+                let mut size = this(world, feature).starts[i].pieces.len();
+                while j < this(world, feature).starts[i].pieces.len() {
+                    if this(world, feature).starts[i].pieces.len() != size {
+                        panic!("ConcurrentModificationException: a structure piece was removed while its start placed them (the original crashes here too)");
+                    }
+                    let st = &this(world, feature).starts[i];
+                    if !st.pieces[j].base().bounds.intersects(&clip) {
+                        j += 1;
+                        continue;
+                    }
+                    let mut piece = st.pieces[j].clone();
+                    #[cfg(test)]
+                    nested_tests::PLACING.with(|c| c.set(c.get() + 1));
+                    #[cfg(test)]
+                    if nested_tests::PLACING.with(|c| c.get()) > 1 {
+                        nested_tests::REENTERED.with(|c| c.set(c.get() + 1));
+                    }
+                    #[cfg(test)]
+                    if let Some((nx, nz)) = nested_tests::NESTED.with(|c| c.take()) {
+                        let span = nested_tests::SPAN.with(|c| c.get());
+                        for dx in 0..span {
+                            for dz in 0..span {
+                                world.load_chunk(nx + dx, nz + dz);
+                            }
+                        }
+                    }
+                    let keep = piece.post_process(world, random, &clip);
+                    #[cfg(test)]
+                    nested_tests::PLACING.with(|c| c.set(c.get() - 1));
+                    let st = &mut this(world, feature).starts[i];
+                    if st.pieces.len() != size {
+                        panic!("ConcurrentModificationException: a structure piece was removed while its start placed them (the original crashes here too)");
+                    }
+                    if keep {
+                        st.pieces[j] = piece;
+                        j += 1;
+                    } else {
+                        st.pieces.remove(j);
+                        size -= 1;
+                    }
                 }
-                let hollow = StructureStart { kind: s.kind, chunk_x: s.chunk_x, chunk_z: s.chunk_z, pieces: Vec::new(), bounds: s.bounds, valid: s.valid };
-                let mut start = std::mem::replace(&mut f.starts[i], hollow);
-                f.placing.push(i);
-                #[cfg(test)]
-                if let Some((nx, nz)) = nested_tests::NESTED.with(|c| c.take()) {
-                    world.load_chunk(nx, nz);
-                }
-                start.post_process(world, random, &StructureBox::columns(x, z, x + 15, z + 15));
                 any = true;
-                let f = this(world, feature);
-                f.placing.retain(|&p| p != i);
-                f.starts[i] = start;
-                f.save_structure(i);
+                this(world, feature).save_structure(i);
             }
         }
         any

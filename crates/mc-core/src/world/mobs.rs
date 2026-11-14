@@ -506,6 +506,12 @@ impl World {
     /// damage (`bypasses_armor`, else not ported), `markDamaged` (`nextDouble`), the swing direction from
     /// `Math.random()`, the hurt or death sound's pitch (2 floats), `die`. False if nothing was taken.
     pub(super) fn living_take_damage(w: &mut World, e: &mut EntityBase, l: &mut LivingBase, amount: f32, bypasses_armor: bool, drown: bool, roosting: Option<&mut bool>) -> bool {
+        // AnimalEntity.takeDamage (any damage, an attacker-less one included: fire, lava, the void, a wall, drowning, a cactus,
+        // poison, a fall): the invulnerable return first, then the flee cooldown, no walk target and out of love, even when the
+        // damage is refused afterwards. The mob tick applies the flag (`animal_fall_reset`) for an animal.
+        if !e.invulnerable {
+            l.animal_fall_hit = true;
+        }
         let hit = Self::living_take_damage_from(w, e, l, amount, bypasses_armor, drown, roosting, None);
         // ZombieEntity.takeDamage (B2): the end of it runs for every damage, a fall or a fire included - a hurt zombie with a target
         // draws its reinforcement roll (hard difficulty)
@@ -757,7 +763,7 @@ impl World {
                 // Entity.onKill of a mob attacker: ZombieEntity.onKill
                 self.zombie_on_kill(a, e, l);
                 if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
-                    self.vox_guard_kill(a.id);
+                    self.vox_guard_kill_by(a.id, matches!(l.loot, Loot::Witch));
                 }
             }
         }
@@ -2799,6 +2805,9 @@ impl World {
         c.living.view_attack_target = c.mob.attack_target;
         c.living.view_walk_target = c.mob.walk_target;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        // AnimalEntity.takeDamage in the base tick (fire, lava, void, a wall, drowning, poison) or from outside the tick: the reset
+        // is made before the AI sees the love timer
+        Self::animal_fall_reset(c.kind, &mut c.living, &mut c.in_love, &mut c.fast_movement_cooldown, &mut c.mob);
         self.portal_resume = false;
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(to): `dimension` is the destination at once; the entity leaves this world (removed). The
@@ -3441,6 +3450,9 @@ impl World {
             // VOX: the schedule goal joins the villager's goals
             self.vox_ensure_goal(g);
             self.vox_ensure_guard(g, ts, ax);
+            if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
+                self.vox_ensure_bandit(g, ts, ax);
+            }
         }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
@@ -3583,11 +3595,19 @@ impl World {
                     look.look_at(tx, ty + eye as f64, tz, 30.0, 30.0);
                     let (pause, s) = (*pause_when_idle, *speed);
                     let hunt_gate = if ax.hunter { self.hunt_gate(e, l, &ax.hunt_cd, t) } else { super::deep_hunt::HuntGate::Vanilla };
+                    let dmd_ai = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) };
                     if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
                         // DEEP-HUNT: the target is far or out of sight: re-plan on the cadence, no Random draw
                         if hunt_gate == super::deep_hunt::HuntGate::Replan {
                             self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
                         }
+                    } else if let Some(cfg) = dmd_ai {
+                        // DMD-AI: pursue on the cadence to the approach point (or where the target was last seen), then wait there facing it
+                        let sees = self.mob_can_see_cached(e, l, t);
+                        let safe_fall = ax.safe_fall;
+                        let st = ax.dmd.as_mut().expect("the setting came from the state");
+                        let aim = Self::dmd_aim_point(st, sees, (tx, min_y, tz));
+                        self.dmd_pursue_nav(e, l, nav, st, cfg, aim, s, safe_fall);
                     } else if pause || self.mob_can_see_cached(e, l, t) {
                         *update_countdown -= 1;
                         if *update_countdown <= 0 {
@@ -3650,6 +3670,13 @@ impl World {
                     }
                     if !(d > range_sq) && *seen_target_ticks >= 20 {
                         nav.path = None;
+                    } else if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
+                        // DMD-AI: on the cadence, to the approach point (or where the target was last seen), not a search every tick
+                        let s = *speed;
+                        let safe_fall = ax.safe_fall;
+                        let st = ax.dmd.as_mut().expect("the setting came from the state");
+                        let aim = Self::dmd_aim_point(st, sees, (tx, min_y, tz));
+                        self.dmd_pursue_nav(e, l, nav, st, cfg, aim, s, safe_fall);
                     } else {
                         let s = *speed;
                         // Dynamic Mob Difficulty: past vanilla's window a tracked target is approached at its last ping
@@ -3966,6 +3993,10 @@ impl World {
         let k = *kind;
         self.set_breeding_age(base, living, k, age, -24000);
         Self::set_position_and_angles(&mut child.base, &mut child.living, e.x, e.y, e.z, 0.0, 0.0);
+        if self.vox.is_some() {
+            // VOX (alpha 2, E3): a baby of a pair a villager set in love is a kept animal
+            self.vox_pens_on_baby(&mut ax.vil, mate, &mut child);
+        }
         self.add_entity(Entity::PathMob(child));
         for _ in 0..7 {
             l.random.next_gaussian();
@@ -4029,7 +4060,8 @@ impl World {
                 let mut found = None;
                 for id in self.entities_in_box_of(Some(e.id), &b, section_class::MOB) {
                     let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
-                    if o.kind != ax.kind || o.age < 0 {
+                    // getEntitiesOfType(childAnimal.getClass()): isAssignableFrom - a calf also finds the adult mooshrooms (a subclass)
+                    if !(o.kind == ax.kind || (ax.kind == MobKind::Cow && o.kind == MobKind::MushroomCow)) || o.age < 0 {
                         continue;
                     }
                     let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
@@ -4101,6 +4133,18 @@ impl World {
                 // DEEP-HUNT: a hunter searches for a far or unseen target on its re-plan cadence only
                 if ax.hunter && self.hunt_gate(e, l, &ax.hunt_cd, t) == super::deep_hunt::HuntGate::Hold {
                     return false;
+                }
+                // DMD-AI: the search ends at the approach point; no way at all is no reason not to go (the goal then waits facing the target)
+                if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
+                    let aim = match ax.dmd.as_ref() {
+                        Some(st) if !self.mob_can_see_cached(e, l, t) => Self::dmd_aim_unseen(st, (tx, min_y, tz)),
+                        _ => (tx, min_y, tz),
+                    };
+                    let range = l.follow_range() as f32;
+                    self.dmd_search_on(cfg, range);
+                    *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
+                    self.dmd_search_off();
+                    return true;
                 }
                 *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
                 path.is_some()
@@ -4178,7 +4222,8 @@ impl World {
                     let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
                     ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz))
                 } else {
-                    !nav.is_done()
+                    // (DMD-AI: a mob waiting at the approach point goes on while it has the target)
+                    !nav.is_done() || (!ax.hunter && self.dmd_ai_cfg(ax.dmd.as_ref()).is_some())
                 }
             }
             // ProjectileAttackGoal.shouldContinue: canStart() (taking a new attack target) or the navigation runs on
@@ -4336,9 +4381,11 @@ impl World {
                 *break_progress = 0;
             }
             Goal::MeleeAttack { speed, update_countdown, path, .. } => {
-                let p = path.clone().expect("started with a path");
-                let s = *speed;
-                self.nav_move_along(e, l, nav, p, s);
+                // (no path: DMD-AI starts the goal to wait at the approach point)
+                if let Some(p) = path.clone() {
+                    let s = *speed;
+                    self.nav_move_along(e, l, nav, p, s);
+                }
                 *update_countdown = 0;
             }
             Goal::ProjectileAttack { .. } => {}

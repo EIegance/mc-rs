@@ -437,22 +437,15 @@ impl World {
         }
     }
 
-    /// `TripwireBlock.updateOutputState`: pressed while any entity meets the string's shape (`updateShape`: 3/32 high
-    /// on the ground, half a block when suspended, a thin band when attached); the hooks are told (metadata, flags 3);
+    /// `TripwireBlock.updateOutputState`: pressed while any entity meets the block's shared shape (see below); the hooks are told (metadata, flags 3);
     /// a pressed string re-schedules its tick (10).
     fn tripwire_update_output_state(&mut self, x: i32, y: i32, z: i32) {
         let mut m = self.get_block_metadata(x, y, z);
         let was = m & 1 == 1;
-        let attached = m & 4 == 4;
-        let suspended = m & 2 == 2;
-        let (y0, y1) = if !suspended {
-            (0.0f32, 0.09375f32)
-        } else if !attached {
-            (0.0f32, 0.5f32)
-        } else {
-            (0.0625f32, 0.15625f32)
-        };
-        let b = Aabb::new(x as f64, y as f64 + y0 as f64, z as f64, (x + 1) as f64, y as f64 + y1 as f64, (z + 1) as f64);
+        // the block's shared bounds (`this.minX..maxZ`: the constructor's 0..0.15625 until a ray trace's `updateShape` stored
+        // another string's shape; `updateOutputState` itself does not call `updateShape`)
+        let s = self.block_bounds.get(&132).unwrap_or(block::by_id(132).expect("tripwire").shape);
+        let b = Aabb::new(x as f64 + s[0], y as f64 + s[1], z as f64 + s[2], x as f64 + s[3], y as f64 + s[4], z as f64 + s[5]);
         // (`TripwireBlock.updateOutputState`: any entity that cannot avoid traps - a bat passes through)
         let now = self.entities_in_box(None, &b).iter().any(|&i| !self.avoids_traps(i));
         if now && !was {
@@ -501,7 +494,7 @@ impl World {
     }
 
     /// `BlockEntity.markDirty` (the world's part): `updateNeighborComparators` with the block there.
-    pub(super) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
+    pub(crate) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
         let id = self.get_block(x, y, z);
         if id > 0 && block::by_id(id).is_some() {
             self.update_neighbor_comparators(x, y, z, id);

@@ -213,6 +213,11 @@ mod real {
         });
     }
 
+    /// PIPELINE-CACHE (`vk_pipeline_cache`): whether the cache file is read (at the next device) and written (at the next save: after the first minute and at exit).
+    pub fn set_pipeline_cache(on: bool) {
+        render_vk::pipeline_cache::set_enabled(on);
+    }
+
     /// Draws that carried the early alpha test since the start.
     pub fn early_alpha_count() -> u64 {
         render_vk::emu::state::early_alpha_draws()
@@ -350,6 +355,20 @@ mod real {
     /// Counts the changes of `vk_solid_split` while the game runs (SOD-10): the meshing workers sort the solid quads into their own buckets from the change on, so
     /// the game meshes every section again (`Game::reload_renderers`) to have all of them in the form the option names.
     static SOLID_SPLIT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The device is an integrated GPU (`MC_VK_IGPU=0|1` overrides it, for stand-in measurements on a discrete card): the sampled
+    /// per-pass GPU timestamps follow it (IGPU-VULKAN-AUDIT I-1, I-3).
+    static INTEGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Whether the device counts as an integrated GPU.
+    pub fn integrated_gpu() -> bool {
+        INTEGRATED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `vk_solid_split` as the game resolves it: an explicit `on` / `off` wins, `auto` is the graphics card test's pick (the tier rule in `gpu_tiers.rs`).
+    fn solid_split_on(o: crate::gfx_options::SolidSplit) -> bool {
+        o.resolve(crate::gpu_bench::word("vk_solid_split", "auto") == "on")
+    }
 
     /// How often `vk_solid_split` changed since the start.
     pub fn solid_split_generation() -> u64 {
@@ -583,6 +602,10 @@ mod real {
         uncapped: bool,
     ) -> Result<VkState, String> {
         let window = event_loop.create_window(attrs).map_err(|e| format!("could not create the window: {e}"))?;
+        // PIPELINE-CACHE: the file lives in the game directory's `cache` (`vk_pipeline_cache`; `MC_VK_PIPELINE_CACHE_DIR` names another directory: a bench keeps
+        // the cache across runs that each get a fresh game directory); read when the device is made
+        let cache_dir = std::env::var_os("MC_VK_PIPELINE_CACHE_DIR").map_or_else(|| std::path::PathBuf::from("cache"), std::path::PathBuf::from);
+        render_vk::pipeline_cache::configure(Some(cache_dir), crate::gfx_options::get().vk_pipeline_cache);
         let options = RendererOptions {
             validation: std::env::var("MC_VK_VALIDATION").is_ok_and(|v| v.trim() == "1"),
             // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
@@ -602,6 +625,22 @@ mod real {
         .map_err(|e| e.to_string())?;
         let counters = renderer.device().instance().counters();
         let info = renderer.info();
+        INTEGRATED.store(
+            std::env::var("MC_VK_IGPU").ok().and_then(|v| match v.trim() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            }).unwrap_or(renderer.device().instance().caps().integrated),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        // IGPU-VULKAN-AUDIT I-3: every timestamp stalls an integrated GPU's command streamer; there the per-pass marks are written one frame in 16
+        // (the frame pair stays; `MC_GPU_TIMER`, the gate's variable, keeps every mark)
+        // (`MC_GPU_SAMPLE=<n>` picks the period whatever the device is: bench A/Bs on a discrete card; 0 and 1 write every frame)
+        if let Some(n) = std::env::var("MC_GPU_SAMPLE").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            render_vk::emu::gpass::set_sample_every(n);
+        } else if integrated_gpu() && std::env::var_os("MC_GPU_TIMER").is_none() {
+            render_vk::emu::gpass::set_sample_every(16);
+        }
         // the device's name, for the modern F3 (`bp_modern_f3`)
         crate::debug_info::set_gpu("", &info.device_name, "Vulkan");
         // (ATM-2: the biome atmosphere's `auto` quality follows the device type until the micro-bench exists)
@@ -668,7 +707,7 @@ mod real {
             }
             // `vk_solid_split` (SOD-10): the solid quads without the alpha test (the environment variable of the bench tools wins)
             if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                terrain.set_solid_split(paths.vk_solid_split);
+                terrain.set_solid_split(solid_split_on(paths.vk_solid_split));
             }
             // `vk_gpu_occlusion`: the two-phase occlusion culling of the opaque terrain (`MC_VK_TERRAIN_OCCLUSION=0|1|always` wins)
             apply_occlusion(&terrain, paths.vk_gpu_occlusion);
@@ -819,10 +858,10 @@ mod real {
                     apply_occlusion(&t, now.vk_gpu_occlusion);
                 }
             }
-            if now.vk_solid_split != was.vk_solid_split {
+            if solid_split_on(now.vk_solid_split) != solid_split_on(was.vk_solid_split) {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                        set_solid_split_of(&t, now.vk_solid_split);
+                        set_solid_split_of(&t, solid_split_on(now.vk_solid_split));
                     }
                 }
             }
@@ -953,7 +992,7 @@ mod real {
                         terrain.set_front_to_back(now.vk_opaque_front_to_back);
                     }
                     if std::env::var_os("MC_VK_TERRAIN_SOLID_SPLIT").is_none() {
-                        terrain.set_solid_split(now.vk_solid_split);
+                        terrain.set_solid_split(solid_split_on(now.vk_solid_split));
                     }
                     apply_occlusion(&terrain, now.vk_gpu_occlusion);
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
@@ -1089,7 +1128,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1269,6 +1308,9 @@ mod none {
     /// No Vulkan in this build: nothing to switch.
     pub fn set_chunk_audit(_mode: crate::gfx_options::ChunkAudit) {}
 
+    /// No Vulkan in this build: nothing to switch.
+    pub fn set_pipeline_cache(_on: bool) {}
+
     /// No Vulkan in this build.
     pub fn early_alpha_count() -> u64 {
         0
@@ -1386,7 +1428,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

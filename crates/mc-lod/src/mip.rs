@@ -11,6 +11,10 @@
 //! 6. (LK-1) A water group stores its fill height in its meta nibble ([`crate::mesh::water_fill`]: n/16 of the voxel, 0 = full), from the highest water
 //!    child (a level-0 child stands at 8/9 of its block, a coarser one at its own fill), so the mesher's surface voxels reach vanilla's 62.89 at every level.
 //!
+//! 7. (LK-3) A leaves group stores how full of leaves it is in meta bits 2..3 (see [`leaf_fill_code`]): the sum of the leaf children's fill over eight, in
+//!    quartiles (`00` full, `01` 3/4, `10` 1/2, `11` 1/4 and less). A level-0 child counts 1 (its meta bits are the decay flags, ignored). The shader thins
+//!    the foliage with it; "one leaf beats air" still decides the shape.
+//!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
 use std::collections::BTreeSet;
@@ -39,11 +43,34 @@ fn child_water_height(v: Voxel, child_level: u8) -> f32 {
     }
 }
 
+/// LK-3: the fill (0..1) a leaves voxel of `level` stands for: 1 at level 0 (the meta bits there are vanilla's decay flags), else its quartile code.
+pub fn leaf_fill(v: Voxel, level: u8) -> f32 {
+    if level == 0 {
+        1.0
+    } else {
+        1.0 - ((voxel::meta(v) >> 2) & 3) as f32 / 4.0
+    }
+}
+
+/// LK-3: the quartile code (0..=3) of a leaves voxel's fill: `round((1 - fill) * 4)` clamped to 3, with a fill of 7/8 and more full (0).
+pub fn leaf_fill_code(fill: f32) -> u8 {
+    if fill >= 0.875 {
+        0
+    } else {
+        (((1.0 - fill) * 4.0).round() as i32).clamp(0, 3) as u8
+    }
+}
+
 /// [`reduce_group`] for children of `child_level` (the water's meta means a fill above level 0).
 pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -> Voxel {
     let first = g[0];
     if g.iter().all(|&x| x == first) && !table.is_water(first) {
-        return if table.class(first) == Class::Plant { first & 0xFFFF_0000 } else { first };
+        return match table.class(first) {
+            Class::Plant => first & 0xFFFF_0000,
+            // (LK-3: eight level-0 leaves are a full group: the decay flags are not a fill code)
+            _ if child_level == 0 && table.is_leaves(first) => first & !0xC,
+            _ => first,
+        };
     }
     let mut cls = [Class::Air; 8];
     let mut water = [false; 8];
@@ -71,13 +98,22 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
             }
             let s = voxel::state(g[i]);
             // (water children of different fill or flow level are one candidate: the fill is made below)
-            let same = |j: usize| voxel::state(g[j]) == s || (water[i] && water[j] && voxel::block_id(g[j]) == voxel::block_id(g[i]));
+            // (LK-3: leaves of one block and type are one candidate whatever their decay flags or fill code)
+            let same = |j: usize| {
+                voxel::state(g[j]) == s
+                    || (water[i] && water[j] && voxel::block_id(g[j]) == voxel::block_id(g[i]))
+                    || (table.is_leaves(g[i]) && table.is_leaves(g[j]) && voxel::block_id(g[j]) == voxel::block_id(g[i]) && voxel::meta(g[j]) & 3 == voxel::meta(g[i]) & 3)
+            };
             let count = (0..8).filter(|&j| eligible(j) && same(j)).count();
             if count > best_count {
                 best_count = count;
                 st = s;
                 winner = i;
             }
+        }
+        if !use_water && best == Class::Translucent && table.is_leaves(g[winner]) {
+            let sum: f32 = (0..8).filter(|&i| cls[i] == Class::Translucent && table.is_leaves(g[i])).map(|i| leaf_fill(g[i], child_level)).sum();
+            st = (st & !0xC) | (leaf_fill_code(sum / 8.0) as u16) << 2;
         }
         if water[winner] && eligible(winner) {
             let mut top = 0.0f32;
@@ -106,10 +142,22 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
 /// The mip of eight child sections (index = [`SectionKey::child_index`]; `None` = absent = all air) as the section `parent`.
 /// Source: all children Real -> Real, all Seed -> Seed, otherwise Mixed; stamp = the largest child stamp.
 pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &ClassTable) -> Section {
+    downsample_over(parent, kids, table, None)
+}
+
+/// [`downsample`] over what the parent held before (SEEDGEN-LOD, `base`): a voxel the children leave as open air with no biome ([`voxel::OPEN_AIR`]: a child that
+/// is not stored, or the part of one that was never filled) keeps the base's voxel when the base is not `Real` and holds a block there (distant terrain
+/// made from the seed at this level stays where the children have no data yet). A parent that took anything from the base is `Mixed`.
+pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: &ClassTable, base: Option<&Section>) -> Section {
     let source = kids.iter().flatten().map(|s| Some(s.source)).fold(None, Source::combine).unwrap_or(Source::Real);
     let stamp = kids.iter().flatten().map(|s| s.stamp).max().unwrap_or(0);
+    let base = base.filter(|b| b.source != Source::Real && !b.is_all_air());
     if kids.iter().all(|k| k.is_none()) {
-        return Section::empty(parent, source, stamp);
+        return match base {
+            // (no child at all: the base stays as it is)
+            Some(b) => Section::from_parts_copy(parent, b),
+            None => Section::empty(parent, source, stamp),
+        };
     }
     let child_level = parent.level().saturating_sub(1);
     // (an octant whose child is not stored is air under the open sky, not light 0: see `voxel::OPEN_AIR`)
@@ -127,6 +175,22 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
                     out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
                 }
             }
+        }
+    }
+    let mut source = source;
+    if let Some(b) = base {
+        let mut took = false;
+        for (i, o) in out.iter_mut().enumerate() {
+            if *o == voxel::OPEN_AIR {
+                let bv = b.get_index(i);
+                if voxel::block_id(bv) != 0 {
+                    *o = bv;
+                    took = true;
+                }
+            }
+        }
+        if took {
+            source = Source::combine(Some(source), Some(b.source)).unwrap_or(Source::Mixed);
         }
     }
     Section::from_voxels(parent, source, stamp, out, table)
@@ -154,7 +218,8 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
                 kids.push(store.get(p.child(i))?);
             }
             let refs: [Option<&Section>; 8] = std::array::from_fn(|i| kids[i].as_ref());
-            let m = downsample(p, &refs, table);
+            let base = store.get(p)?;
+            let m = downsample_over(p, &refs, table, base.as_ref());
             let old = store.meta(p);
             // (L2: a changed stamp alone is not a change: re-ingesting identical blocks must stop here, not rewrite every level above)
             let write_needed = if m.is_all_air() {
@@ -200,7 +265,8 @@ mod tests {
         let g = grp([v(STONE), AIR, AIR, AIR], [v(GLASS), v(GLASS), v(GLASS), v(GLASS)]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)), "one opaque beats four glass");
         let g = grp([AIR; 4], [v(LEAVES), AIR, AIR, AIR]);
-        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(LEAVES)), "one leaf beats air");
+        // (LK-3: the voxel keeps the leaves and says how thin it is: a quarter or less, code 3)
+        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(LEAVES)) | 3 << 2, "one leaf beats air");
         let g = grp([AIR; 4], [AIR; 4]);
         assert_eq!(reduce_group(&g, &t), 0);
     }
@@ -229,6 +295,51 @@ mod tests {
         let g = grp([AIR; 4], [v(TALLGRASS), AIR, AIR, AIR]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), 0, "a group of only a plant is air");
         assert_eq!(voxel::state(reduce_group(&[v(TALLGRASS); 8], &t)), 0);
+    }
+
+    fn leaf(meta: u16) -> Voxel {
+        pack(LEAVES << 4 | meta, 1, 0)
+    }
+
+    fn code_of(v: Voxel) -> u16 {
+        (voxel::meta(v) as u16 >> 2) & 3
+    }
+
+    #[test]
+    fn leaf_groups_store_their_fill_in_quartiles() {
+        let t = table();
+        // 8 leaves: full (also when the level-0 decay flags differ); 4: half; 1: a quarter or less; the shape rule keeps one leaf over air
+        let full = [leaf(0), leaf(4), leaf(8), leaf(12), leaf(0), leaf(0), leaf(4), leaf(0)];
+        let r = reduce_group(&full, &t);
+        assert_eq!((voxel::block_id(r), code_of(r), voxel::meta(r) & 3), (LEAVES, 0, 0), "the decay flags are not a fill code");
+        assert_eq!(code_of(reduce_group(&grp([leaf(0), leaf(0), leaf(0), leaf(0)], [AIR; 4]), &t)), 2);
+        assert_eq!(code_of(reduce_group(&grp([leaf(0), AIR, AIR, AIR], [AIR; 4]), &t)), 3);
+        assert_eq!(code_of(reduce_group(&grp([leaf(0), leaf(0), leaf(0), AIR], [leaf(0), leaf(0), leaf(0), leaf(0)]), &t)), 0, "7 of 8 is full");
+        assert_eq!(code_of(reduce_group(&grp([leaf(0), leaf(0), leaf(0), leaf(0)], [leaf(0), leaf(0), AIR, AIR]), &t)), 1, "6 of 8");
+        // a uniform group of eight level-0 leaves with decay flags is full too
+        assert_eq!(code_of(reduce_group(&[leaf(12); 8], &t)), 0);
+        // the leaf type survives, the flags do not split the vote
+        let r = reduce_group(&grp([leaf(1), leaf(5), leaf(9), leaf(0)], [AIR; 4]), &t);
+        assert_eq!(voxel::meta(r) & 3, 1);
+    }
+
+    #[test]
+    fn the_fill_of_coarser_levels_averages_the_codes_of_their_children() {
+        let t = table();
+        // level-1 children: two full (code 0), two at 3/4 (code 1), the rest air: (2 + 1.5) / 8 = 0.4375 -> code 2
+        let g = grp([leaf(0), leaf(0), leaf(4), leaf(4)], [AIR; 4]);
+        assert_eq!(code_of(reduce_group_level(&g, &t, 1)), 2);
+        // the same children read as level 0 are all full: 4 / 8
+        assert_eq!(code_of(reduce_group_level(&g, &t, 0)), 2);
+        // eight children of 3/4 give 3/4, and 1/4s stay at 1/4
+        assert_eq!(code_of(reduce_group_level(&[leaf(4); 8], &t, 1)), 1);
+        assert_eq!(code_of(reduce_group_level(&[leaf(12); 8], &t, 1)), 3);
+        // children with a fill of 1/2 and 1/4 over air (8 leaves of mixed codes): (4 * .5 + 4 * .25) / 8 = 0.375 -> 2.5 -> round = 3
+        let g = grp([leaf(8), leaf(8), leaf(8), leaf(8)], [leaf(12), leaf(12), leaf(12), leaf(12)]);
+        assert_eq!(code_of(reduce_group_level(&g, &t, 1)), 3);
+        // fill code thresholds
+        assert_eq!([leaf_fill_code(1.0), leaf_fill_code(0.875), leaf_fill_code(0.86), leaf_fill_code(0.5), leaf_fill_code(0.125), leaf_fill_code(0.0)], [0, 0, 1, 2, 3, 3]);
+        assert_eq!([leaf_fill(leaf(12), 0), leaf_fill(leaf(12), 1), leaf_fill(leaf(8), 2)], [1.0, 0.25, 0.5]);
     }
 
     #[test]

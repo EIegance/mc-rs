@@ -175,7 +175,7 @@ impl Gpu {
         for (i, name) in [c"cs_cull", c"cs_scan", c"cs_scatter"].into_iter().enumerate() {
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.shader).name(name);
             let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
-            self.pipelines[i] = unsafe { d.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
+            self.pipelines[i] = unsafe { d.create_compute_pipelines(self.device.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
         }
         let n = (SLOTS * 2) as u32;
         // (a second set for each opaque pass: LOD-G1's second phase)
@@ -534,7 +534,7 @@ impl Gpu {
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(self.layout)];
-        let pipe = unsafe { d.create_graphics_pipelines(vk::PipelineCache::null(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
+        let pipe = unsafe { d.create_graphics_pipelines(self.device.pipeline_cache(), &pci, None) }.map_err(|(_, e)| VkError::Vk("vkCreateGraphicsPipelines", e))?[0];
         self.box_pipes.insert(key, pipe);
         Ok(pipe)
     }

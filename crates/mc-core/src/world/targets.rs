@@ -130,6 +130,10 @@ impl World {
             return false;
         }
         let (tx, ty, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
+        // VOX hostile villages (alpha 2, E5): a villager that targets a player is a bandit, in range and inside the village bounds
+        if ax.kind == MobKind::Villager && self.vox.is_some() && matches!(self.entity_map.get(&t), Some(Entity::Player(_))) && !self.vox_bandit_may_target(e, ax, tx, tz) {
+            return false;
+        }
         // isValidGoalTarget: the village restriction
         if !ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz)) {
             return false;
@@ -188,12 +192,14 @@ impl World {
         // Dynamic Mob Difficulty (design 4.2): a target of a tracking level is kept `tracking.memory-ticks` instead of 60 unseen ticks,
         // but not beyond `tracking.max-distance`; a heard player is not asked for sight
         let tracking = dmd.filter(|s| s.tracking).and(self.dmd.as_deref()).map(|d| (d.config.tracking_memory_ticks, d.config.tracking_max_distance));
+        // DMD-AI (plan 2.5): the smarter pursuit keeps an unseen target `ai.memory-ticks` (it walks to where it last saw it)
+        let ai_memory = dmd.filter(|s| s.ai).and(self.dmd.as_deref()).map_or(0, |d| d.config.ai_memory_ticks);
         if check_visibility && !(tracking.is_some() && self.dmd_hears(e, dmd.as_ref(), t)) {
             if self.mob_can_see_cached(e, l, t) {
                 *time_without_visibility = 0;
             } else {
                 *time_without_visibility += 1;
-                if *time_without_visibility > tracking.map_or(60, |t| t.0) {
+                if *time_without_visibility > tracking.map_or(60, |t| t.0).max(ai_memory) {
                     return false;
                 }
                 if let Some((_, max_distance)) = tracking {
@@ -470,6 +476,10 @@ impl World {
 
     /// `MobEntity.targetSelector.tick()`: `GoalSelector.tick` over the target goals (they have no `tick` of their own).
     pub(super) fn target_selector_tick(&mut self, e: &EntityBase, l: &mut LivingBase, m: &mut MobBase, nav: &Navigation, ax: &mut AnimalCtx, ts: &mut TargetSelector) {
+        // VOX hostile villages (alpha 2, E5): a bandit's cure, surrender and first look at its village
+        if ax.kind == MobKind::Villager && self.vox.is_some() && ax.vil.vox.as_deref().is_some_and(|v| v.bandit || v.activity == crate::vox_ext::act::SURRENDER) {
+            self.vox_bandit_tick(e, l, m, ax, ts);
+        }
         if ts.goals.is_empty() {
             return;
         }

@@ -473,6 +473,10 @@ impl World {
             if stack.id == FILLED_MAP {
                 let key = self.map_saved_data(stack);
                 for &pid in players {
+                    // (only the players of this world are holders: an id of another world's player is none here)
+                    if !matches!(self.entity_map.get(&pid), Some(Entity::Player(_))) {
+                        continue;
+                    }
                     self.map_tick_holder(None, key, pid, stack, Some(info));
                     let nid = match self.entity_map.get(&pid) {
                         Some(Entity::Player(p)) => p.base.network_id,

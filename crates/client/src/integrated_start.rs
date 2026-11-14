@@ -78,6 +78,18 @@ pub(crate) fn hung_stop_message(why: &str) -> String {
     format!("Save and Quit could not finish: {why}. The game ends now; the world keeps its last save (see crash-reports for the server's state).")
 }
 
+/// The view distance the integrated server runs with: the Vulkan Render Distance's chunks when it is set (VK-RD, up to 32, or 80 with the
+/// `extended_view_distance` switch), else the Server View option, at most vanilla's 15 unless the switch is on (then 80, like a dedicated server with
+/// `extended-view-distance`). Always 3..=80, which is what `ChunkMap::new` asserts.
+pub(crate) fn sp_view_distance(server_view: i32, extended: bool, render_distance: Option<i32>) -> i32 {
+    let (view, max) = match render_distance {
+        Some(rd) => (rd, if extended { mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE } else { crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX }),
+        None if extended => (server_view, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
+        None => (server_view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
+    };
+    view.clamp(3, max)
+}
+
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
 /// monsters unless peaceful, PvP and flight on, view distance 10 (`IntegratedPlayerManager`), the level's own game mode, the base spawn
 /// radius 16 that spreads where a new player appears (`MinecraftServer.isSpawnProtected` is false: only the dedicated server protects
@@ -101,20 +113,19 @@ fn host_config(
     mc_core::illum::set_active(ext.illumination_enchant);
     // (CUSTOM-ART: the Easel and the Disc Lathe, recipes and creative entries)
     mc_core::custom_art::set_active(ext.ca_enabled);
+    // (SPAWN-SONAR: the Sonar block, recipe, creative entry and the ping)
+    mc_core::sonar::set_active(ext.sonar);
     let view = ext.server_view_distance as i32;
     let simulation = ext.simulation_distance as i32;
     // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated
     // server stays at 10, and `MC_INTEGRATED_VIEW` at 15 at most)
-    let (view, max_view) = match ctx.options.render_distance_chunks() {
-        Some(rd) => (rd, mc_server::settings::EXTENDED_MAX_VIEW_DISTANCE),
-        None => (view, mc_server::settings::VANILLA_MAX_VIEW_DISTANCE),
-    };
+    let view = sp_view_distance(view, ext.extended_view_distance, ctx.options.render_distance_chunks());
     let cfg = HostConfig {
         clock_seed: None,
         seed: level.seed,
         generate_structures: level.map_features,
         // (`ChunkMap::new` asserts 3..=32, 15 at most without the extension; the host clamps the simulation distance itself)
-        view_distance: view.clamp(3, max_view),
+        view_distance: view,
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
         stats_survival_only: ext.stats_survival_only,
@@ -126,6 +137,7 @@ fn host_config(
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         craft_shift_grid: ext.craft_shift_into_grid,
+        sort_assist: ext.sort_assist,
         backports: crate::backport::current(),
         snow_golem_damage: ext.snow_golem_damage as i32,
         enchanting_rework,
@@ -150,6 +162,8 @@ pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::E
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
     cfg.deep_rules = mc_core::world::DeepRules { hunt: ext.deep_hunt, no_portals: ext.deep_no_portals };
+    cfg.surface_ruins = ext.surface_ruins;
+    cfg.deep_ruins = ext.deep_ruins;
     cfg.mob_caps = mc_core::world::MobCaps {
         monster: ext.mob_cap_monsters as i32,
         creature: ext.mob_cap_animals as i32,
@@ -267,7 +281,7 @@ impl App {
                     }
                     let o = crate::ext_options::current();
                     let mut config = loaded.config;
-                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards };
+                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards, patrols: o.vox_patrols, cleric_magic: o.vox_cleric_magic, village_life: o.vox_village_life, hostile: o.vox_hostile };
                     Some(std::sync::Arc::new(config))
                 }
                 Err(errs) => {
@@ -297,7 +311,7 @@ impl App {
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
         // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
-        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::RENDER_DISTANCE_RANGE.1 } else { 0 };
+        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::render_distance_range().1.max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
         // (VOICE: a LAN world runs the voice relay when Open to LAN happens, only if both `voice_enabled` and `voice_lan` are on; the dedicated defaults apply)
         let voice_lan = {
             let s = crate::voice::Settings::current();
@@ -623,6 +637,32 @@ mod server_rules_tests {
         let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() };
         let r = opened(&vanilla);
         assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
+    }
+
+    #[test]
+    fn the_server_view_goes_past_15_only_with_the_extended_switch() {
+        // vanilla range: the slider's 16..32 is limited to 15 while the switch is off
+        assert_eq!((sp_view_distance(10, false, None), sp_view_distance(15, false, None), sp_view_distance(32, false, None), sp_view_distance(1, false, None)), (10, 15, 15, 3));
+        assert_eq!((sp_view_distance(10, true, None), sp_view_distance(24, true, None), sp_view_distance(32, true, None), sp_view_distance(99, true, None)), (10, 24, 32, 80));
+        assert_eq!((sp_view_distance(10, true, Some(64)), sp_view_distance(10, true, Some(99)), sp_view_distance(10, true, Some(1))), (64, 80, 3), "the slider goes to 80 with the switch");
+        // the Vulkan Render Distance decides when it is set, as before
+        assert_eq!((sp_view_distance(10, false, Some(28)), sp_view_distance(10, false, Some(40))), (28, 32));
+    }
+
+    /// The registry's slider and the options agree on 3..=80, and the switch is a single-player row of the dedicated server's `extended-view-distance`.
+    #[test]
+    fn the_extended_switch_is_a_single_player_row_off_by_default() {
+        let row = mc_settings::setting("extended_view_distance").expect("row");
+        assert_eq!(row.side, mc_settings::Side::Integrated { server_key: "extended-view-distance" });
+        assert_eq!(row.default_value(false, true), Some("off"));
+        assert_eq!(ExtOptions::default().get("extended_view_distance").as_deref(), Some("off"));
+        assert_eq!(crate::ext_options::SERVER_VIEW_DISTANCE_RANGE, (3, 80));
+        // a Host opens with 80 chunks (no assert in `ChunkMap::new`)
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path(), &ExtOptions::default());
+        cfg.view_distance = sp_view_distance(80, true, None);
+        let mut host = Host::open_integrated(cfg, |_, _| {}).expect("the world opens");
+        assert_eq!(host.server.with_net(|net, _| net.chunk_map.view_distance), 80);
     }
 
     /// The rows are the registry's: the client key, the server key of the dedicated server's file, the default the dedicated server has.

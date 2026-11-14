@@ -10,10 +10,9 @@ use super::UiPage as U;
 use super::{Apply, Control, End, Page, PageId, Setting, Shown};
 
 /// Where the launcher's own default differs from the game's. SET-5 migrates with these in mind: the launcher wrote every key at each launch,
-/// so a launcher value equal to the game's default cannot be told from a chosen one, and these three cannot be dropped as defaults.
+/// so a launcher value equal to the game's default cannot be told from a chosen one, and these two cannot be dropped as defaults.
 /// `(key, the launcher's default, why)`.
 pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
-    ("stats_per_world", "on", "the game starts with it off, the launcher passes on at every launch"),
     ("occlusion_culling", "on", "the game follows the build (on only with the performance layer), the launcher always says on"),
     ("render_distance", "12", "the game has no key (Video Settings' preset decides), the launcher writes 12"),
 ];
@@ -57,6 +56,8 @@ pub static PAGES: &[Page] = &[
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
+    // (INTEG 2026-11-12: World Rules was full at 12 with the ruins rows; the world content switches moved to a sub-page)
+    page(Structures, "Structures", Some(WorldRules), "Structures..."),
     // (VOX: the Villager Overhaul's switches; the game lists them under Gameplay > Villagers, `UiPage::Gameplay`)
     page(Villagers, "Villagers", None, "Villagers..."),
     // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
@@ -138,6 +139,7 @@ const CA_FALLBACK_DISC: &[(&str, &str)] = &[
 const RAIN_RADII: &[(&str, &str)] = &[("fancy", "Fancy"), ("fast", "Fast")];
 const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", "On")];
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
+const SOLID_SPLITS: &[(&str, &str)] = &[("auto", "Auto"), ("on", "On"), ("off", "Off")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
 const CHUNK_AUDITS: &[(&str, &str)] = &[("off", "Off"), ("light", "Light"), ("full", "Full")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
@@ -175,6 +177,18 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("echoing-chasms", "Echoing Chasms"),
     ("wonders-plus", "Wonders+"),
     ("wonders-plus-tall", "Wonders+ (tall)"),
+    // WG-PRESETS-C (PRESETS-3)
+    ("jagged-peaks", "Jagged Peaks"),
+    ("jagged-peaks-tall", "Jagged Peaks (tall)"),
+    ("stony-peaks", "Stony Peaks"),
+    ("stony-peaks-tall", "Stony Peaks (tall)"),
+    ("peaks-and-valleys", "Peaks+Valleys"),
+    ("peaks-and-valleys-tall", "Peaks+Valleys (tall)"),
+    ("new-lands", "New Lands"),
+    ("winding-caverns", "Winding Caverns"),
+    ("cheese-hollows", "Cheese Hollows"),
+    ("underground-rivers", "Underground Rivers"),
+    ("cathedral-halls", "Cathedral Halls"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
@@ -216,11 +230,11 @@ const FLIGHT_KEYS: &[(&str, &str)] = &[
 /// Every key, in the order of the file.
 pub static SETTINGS: &[Setting] = &[
     // ---- Video ----
-    ends(slider("render_distance", Video, "Render Dist.", 2, 32, 1, "", "", Live), Some(End::GameSetting), None)
+    ends(slider("render_distance", Video, "Render Dist.", 2, 80, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("How many chunks the Vulkan renderer draws; the leftmost notch follows Video Settings.")
+        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -301,7 +315,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
         .env(&["MC_GFX_FOG_MODE"])
-        .hint("Vanilla keeps the original's fog; Preset uses Fog Start; Custom Curve is drawn by the Vulkan renderer only.")
+        .hint("Vanilla keeps the original fog, Preset uses Fog Start, and Custom Curve (Vulkan only) draws its own curve.")
         .at(U::Graphics, "Fog").cost(C::NoCost),
     choice("fog_start", FogSkyClouds, "Fog Start", FOG_STARTS, "0.8", Live)
         .env(&["MC_GFX_FOG_START"])
@@ -524,7 +538,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("chunk_audit", Vulkan, "Chunk Self-Check", CHUNK_AUDITS, "light", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_AUDIT"])
-        .hint("Light checks the drawn sections and heals losses; Off checks nothing; Full checks the whole table, at more cost.")
+        .hint("Light checks the drawn sections and heals losses, Off checks nothing, and Full checks the whole table at more cost.")
         .at(U::Performance, "Renderer").cost(C::LowCost),
     // GPU-MICROBENCH (MB-2, docs/extensions/perf/GPU-MICROBENCH-PLAN.md): the one-time measurement of the card; this screen shows it and measures again
     Setting::new("gpu_bench_screen", Vulkan, "Graphics Card Test...", Control::Editor("gpu_bench"), Fixed(""), Live)
@@ -548,15 +562,15 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_OPAQUE_FRONT_TO_BACK"])
         .hint("The opaque terrain's regions are drawn nearest first, so hidden fragments fail the depth test early; the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
-    tog("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", "off", Live)
+    choice("vk_solid_split", VulkanOptimisations, "Early-Z Terrain", SOLID_SPLITS, "auto", Live)
         .vk()
         .env(&["MC_GFX_VK_SOLID_SPLIT"])
-        .hint("Quads no alpha test can discard are drawn first, for weak and integrated cards; the picture is the same.")
+        .hint("Solid quads skip the alpha test for early depth rejection, auto lets the graphics card test choose; same picture.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
     tog("vk_gpu_occlusion", PerfCulling, "GPU Occlusion Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_VK_GPU_OCCLUSION"])
-        .hint("Terrain hidden behind other terrain is not drawn; its section boxes are tested on the GPU; the picture is the same.")
+        .hint("Terrain hidden behind other terrain is not drawn, and its section boxes are tested on the GPU with the same picture.")
         .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     tog("vk_vertex_palette", VulkanOptimisations, "Compact Vertices", "on", Live)
         .vk()
@@ -605,6 +619,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_VK_EARLY_ALPHA"])
         .hint("Rain, snow and other cut-out draws skip the lightmap lookup of the pixels they discard; the picture is the same.")
         .at(U::PerfAdvanced, "Vulkan Optimisations").cost(C::SavesTime),
+    tog("vk_pipeline_cache", Optimisations, "Pipeline Cache", "on", Live)
+        .vk()
+        .env(&["MC_GFX_VK_PIPELINE_CACHE"])
+        .hint("The card's compiled pipelines are kept in a file, so rain, water and menus stall less after the first run; same picture.")
+        .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("be_cheap_culling", PerfCulling, "Cheap Culling", "on", Live)
         .vk()
         .env(&["MC_GFX_BE_CHEAP_CULLING"])
@@ -728,11 +747,11 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_denoise", VoiceChat, "Noise Suppression", "off", Live)
         .needs("voice_enabled")
-        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk; off by default.")
+        .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
         .needs("voice_enabled")
-        .hint("Evens out how loud you are, quiet voices up and shouts down; off by default.")
+        .hint("Evens out how loud you are, quiet voices up and shouts down.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
         .needs("voice_enabled")
@@ -803,6 +822,17 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
         .at(U::Performance, "Chunk Loading").cost(C::NoCost),
+    // SEEDGEN-LOD (docs/extensions/lod/SEEDGEN-LOD-PLAN.md): the client makes the distant terrain it has no real data for from the world's seed
+    tog("lod_seed", DistantTerrain, "Terrain From Seed", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
+    ends(slider("lod_seed_threads", DistantTerrain, "Seed Terrain Threads", 1, 16, 1, "", "0", Live), Some(End::Auto), None)
+        .vk()
+        .needs("lod_seed")
+        .hint("Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // ---- Shine (docs/extensions/shine/PLAN.md): emissive glow, coloured light and masked bloom; slice 1 is the glow ----
     tog("shine_emissive", Shine, "Emissive Glow", "off", Live)
         .env(&["MC_GFX_SHINE_EMISSIVE"])
@@ -849,7 +879,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_MODERN_STATS_SCREEN"])
         .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's.")
         .at(U::Interface, "Screens"),
-    tog("stats_per_world", QualityOfLife, "Stats per World", "off", NextWorld)
+    tog("stats_per_world", QualityOfLife, "Stats per World", "on", NextWorld)
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user.")
         .at(U::Gameplay, "Statistics"),
@@ -1023,10 +1053,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 15, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: how many chunks around you the integrated server sends; vanilla is 10.")
+        .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
@@ -1042,7 +1072,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Statistics"),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
         .integrated("enchanting-rework")
-        .hint("Reworks the enchanting table, the anvil and repair costs; the numbers are in enchanting-rework.properties.")
+        .hint("Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file.")
         .at(U::Gameplay, "Enchanting"),
     tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
         .integrated("illumination-enchant")
@@ -1050,7 +1080,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
-        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase; see mob-difficulty.properties.")
+        .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase.")
         .at(U::Gameplay, "Mobs"),
     // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
     tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
@@ -1077,10 +1107,30 @@ pub static SETTINGS: &[Setting] = &[
         .needs("villager_overhaul")
         .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
         .at(U::Gameplay, "Villagers"),
+    tog("vox_patrols", Villagers, "Guard Patrols", "on", NextWorld)
+        .integrated("vox-patrols")
+        .needs("vox_guards")
+        .hint("Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_cleric_magic", Villagers, "Cleric Magic", "on", NextWorld)
+        .integrated("vox-cleric-magic")
+        .needs("villager_overhaul")
+        .hint("Clerics splash potions to defend the village by day; high-level clerics support a patrol at night.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
+        .integrated("vox-village-life")
+        .needs("villager_overhaul")
+        .hint("Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing.")
+        .at(U::Gameplay, "Villagers"),
+    tog("vox_hostile", Villagers, "Hostile Villages", "on", NextWorld)
+        .integrated("vox-hostile-villages")
+        .needs("villager_overhaul")
+        .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
+        .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")
-        .hint("TNT and TNT minecarts break bedrock: ten blasts next to a block, fewer at once; see bedrock-tnt.properties.")
+        .hint("TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once.")
         .at(U::World, "Rules"),
     tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
         .integrated("fix-traveller-position")
@@ -1107,17 +1157,29 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")
         .at(U::World, "Rules"),
-    tog("world_gen", WorldRules, "World Generation", "off", NextWorld)
+    tog("world_gen", Structures, "World Generation", "off", NextWorld)
         .integrated("worldgen")
         .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets.")
         .at(U::World, "World Generation"),
-    tog("content_packs", WorldRules, "Content Packs", "on", NextWorld)
+    tog("content_packs", Structures, "Content Packs", "on", NextWorld)
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
+    tog("surface_ruins", Structures, "Surface Ruins", "on", NextWorld)
+        .integrated("surface-ruins")
+        .hint("Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla.")
+        .at(U::World, "World Generation"),
+    tog("deep_ruins", Structures, "Deep Ruins", "on", NextWorld)
+        .integrated("deep-ruins")
+        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
+        .at(U::World, "World Generation"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
+        .at(U::World, "Rules"),
+    tog("sonar_block", WorldRules, "Sonar Block", "off", NextWorld)
+        .integrated("sonar-block")
+        .hint("Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
         .integrated("snow-golem-damage")
@@ -1126,11 +1188,11 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Gameplay > Mobs, Mob Caps (SP-SERVER-ROWS: the single-player server reads these; the dedicated server has the same keys in server.properties) ----
     tog("enderman_griefing", MobRules, "Enderman Griefing", "on", NextWorld)
         .integrated("enderman-griefing")
-        .hint("Endermen pick up and put down blocks; off stops it, as the mobGriefing rule does; on is vanilla.")
+        .hint("Endermen pick up and put down blocks, and off stops it as the mobGriefing rule does (on is vanilla).")
         .at(U::Gameplay, "Mobs"),
     slider("monster_spawn_max_light", MobRules, "Monster Spawn Light", 0, 15, 1, "", "7", NextWorld)
         .integrated("monster-spawn-max-light")
-        .hint("Hostile mobs spawn only where torch and lava light is at most this; the night sky does not count; 7 is vanilla.")
+        .hint("Hostile mobs spawn only where torch and lava light is at most this (the night sky does not count), and 7 is vanilla.")
         .at(U::Gameplay, "Mobs"),
     tog("deep_hunt", MobRules, "Deep Hunt", "on", NextWorld)
         .integrated("deep-hunt")
@@ -1200,6 +1262,15 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
+    tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
+        .integrated("extended-view-distance")
+        .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
+        .at(U::World, "Simulation"),
+    // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
+    tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
+        .integrated("sort-assist")
+        .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
+        .at(U::Interface, "Inventory Sorting"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")
@@ -1404,10 +1475,6 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")
         .at(U::Performance, "Diagnostics"),
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
-    tog("extended-view-distance", Server, "Extended View Distance", "false", Restart)
-        .dedicated()
-        .hint("Lets view-distance go up to 32 where vanilla stops at 15; it costs memory, chunk generation and bandwidth.")
-        .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")

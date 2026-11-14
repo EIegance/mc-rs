@@ -71,6 +71,7 @@ import random
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1669,6 +1670,15 @@ def cmd_perf(a):
     ticks = REPORTS / f"perf-{name}-{a.vm}-ticks"  # the per-tick logs (phase, tick, cpu us, instructions, cycles) of every run
     ticks.mkdir(parents=True, exist_ok=True)
     scp_from(a.vm, f"mcwt/perfbench/{name}/ticks-*.csv", ticks)
+    if getattr(a, "world_out", None):  # stress.py: the world the (last) probe run left in its work dir (`save` phase), for the client scenarios
+        side = "B" if len(a.rev) == 2 else "R"
+        dest = Path(a.world_out)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not scp_from(a.vm, f"mcwt/perfbench/{name}/work-{side}/world", dest.parent / (dest.name + ".tmp"), recursive=True):
+            raise SystemExit(f"[remote] could not fetch the probe's world to {dest}")
+        shutil.rmtree(dest, ignore_errors=True)
+        (dest.parent / (dest.name + ".tmp")).rename(dest)
+        scp_from(a.vm, f"mcwt/perfbench/{name}/run-{side}-1.txt", dest.parent / (dest.name + ".log"))  # the probe's log: spawn, notes
     if a.callgraph:  # the collapsed stacks (tools/scripts/perf_stacks.py reads them)
         dest = REPORTS / f"perf-{name}-{a.vm}-stacks"
         dest.mkdir(parents=True, exist_ok=True)
@@ -1862,6 +1872,7 @@ def main(argv):
     p.add_argument("--no-profile", action="store_true", help="timings only, no perf record")
     p.add_argument("--callgraph", action="store_true", help="profile with frame pointers and perf record -g: inclusive shares + stacks files (perf_stacks.py)")
     p.add_argument("--probe-args", help="extra flags for perf_probe (quoted), e.g. \"--seed 7 --dmd 60\"")
+    p.add_argument("--world-out", help="fetch the probe's saved world (phases ... save) to this directory (stress.py builds the client scenarios' worlds with it)")
     p.add_argument("--probe-args-b", help="the same for side B (default: --probe-args); with --rev X --rev X an on/off A/B of one revision")
     p.set_defaults(f=cmd_perf)
     p = sub.add_parser("capture"); vm_arg(p); force_arg(p); p.add_argument("suites", nargs="+")

@@ -2,7 +2,8 @@
 //! that keeps its `Vox` and gets it back (a level lower) when cured, the Ledger, and the save of `mcrs_villages.dat`.
 
 use super::nbt as vnbt;
-use super::rules::{self, HappyIn};
+use super::rules;
+use crate::vox_ext::happiness::{self as happy, HappyInput};
 use super::*;
 use crate::chunk::BlockPos;
 use crate::entity::PathMob;
@@ -41,7 +42,7 @@ impl World {
         }
     }
 
-    /// The per-tick VOX work of the world: the time-jump watch, and every 100 ticks the village pass.
+    /// The per-tick VOX work of the world: the time-jump watch, the dusk hooks (muster, march-out) of the patrol groups, and every 100 ticks the village pass.
     pub(in crate::world) fn vox_tick(&mut self) {
         let dt = self.day_time;
         let now = self.time;
@@ -52,11 +53,51 @@ impl World {
         if dt - prev > 1000 && dt % 24000 < 3000 && prev % 24000 >= 12000 || (dt / 24000 > prev / 24000 && dt - prev > 1000 && dt % 24000 < 3000) {
             vox.skipped_night_day = dt / 24000;
         }
-        if now < vox.next_pass {
+        let (cfg, villages, next_pass) = (vox.cfg.clone(), vox.villages.len(), vox.next_pass);
+        // alpha 2 (E1): the muster and the march-out, once per village each time the clock passes the time of day (a time jump passes none)
+        if cfg.parts.patrols_on() && villages > 0 && dt > prev && dt - prev <= 1000 {
+            let (a, b) = (prev % 24000, dt % 24000);
+            let crossed = |t: i32| b >= a && a < t as i64 && b >= t as i64;
+            if crossed(cfg.patrol_muster_start) {
+                for vi in 0..villages {
+                    self.vox_patrols_muster(&cfg, vi);
+                }
+            }
+            if crossed(cfg.guard_patrol_start) {
+                for vi in 0..villages {
+                    self.vox_patrols_dusk(&cfg, vi);
+                }
+            }
+        }
+        if now < next_pass {
             return;
         }
-        vox.next_pass = now + 100;
+        if let Some(vox) = self.vox.as_mut() {
+            vox.next_pass = now + 100;
+        }
         self.vox_village_pass();
+    }
+
+    /// The per-village dawn slots of the packages (alpha 2), after the happiness of the village was computed: barracks (guards), the bell chest and the tier
+    /// (village life), the patrol groups, the events, the hostile village. Each runs only with its switch.
+    fn vox_village_dawn_slots(&mut self, cfg: &Arc<VoxConfig>, vi: usize, day: i64) {
+        let p = cfg.parts;
+        if p.guards {
+            self.vox_barracks_dawn(cfg, vi, day);
+        }
+        if p.village_life {
+            self.vox_larder_dawn(cfg, vi, day);
+            self.vox_tiers_dawn(cfg, vi, day);
+        }
+        if p.patrols_on() {
+            self.vox_patrols_dawn(cfg, vi, day);
+        }
+        if p.village_life {
+            self.vox_events_dawn(cfg, vi, day);
+        }
+        if p.hostile {
+            self.vox_hostile_dawn(cfg, vi, day);
+        }
     }
 
     /// Once a day, after dawn: happiness of every village from its villagers' last reports (plan 1.6), and the daily clean-up of the runtime caches.
@@ -112,6 +153,8 @@ impl World {
             armour: i32,
             weapon: i32,
             morale_sum: i32,
+            leather: i32,
+            profs: u32,
         }
         let mut accs: Vec<(usize, Acc)> = Vec::new();
         for r in &rows {
@@ -135,6 +178,12 @@ impl World {
             if r.prof == Prof::Weaponsmith {
                 a.weapon = a.weapon.max(r.level);
             }
+            if r.prof == Prof::Leatherworker {
+                a.leather = a.leather.max(r.level);
+            }
+            if !matches!(r.prof, Prof::Unemployed | Prof::Nitwit | Prof::Bandit) {
+                a.profs |= 1 << r.prof.id();
+            }
             match r.prof {
                 Prof::Guard => {
                     a.guards += 1;
@@ -156,31 +205,37 @@ impl World {
             }
         }
         let now = self.time;
+        let mut touched = Vec::new();
         for (i, a) in accs {
-            let (c, golems, attacks) = {
+            let (golems, attacks) = {
                 let rec = &self.vox.as_ref().expect("VOX").villages[i];
                 let arena = self.villages.nearest_village(rec.center.0, rec.center.1, rec.center.2, 0);
-                (rec.center, arena.map_or(0, |v| self.villages.arena[v].golems), arena.map_or(0, |v| self.villages.arena[v].attackers.len() as i32))
+                (arena.map_or(0, |v| self.villages.arena[v].golems), arena.map_or(0, |v| self.villages.arena[v].attackers.len() as i32))
             };
-            let _ = c;
             let rec = &mut self.vox.as_mut().expect("VOX").villages[i];
-            let open = rec.mourning.iter().filter(|m| m.until > now).count() as i32;
-            let h = HappyIn {
-                needs_ratio: if a.ratio_n > 0 { a.ratio_sum / a.ratio_n as f64 } else { 0.5 },
+            // the one happiness formula (`vox_ext::happiness`, alpha 2 unified WP-A's and WP-C's)
+            let input = HappyInput {
+                needs_avg: if a.ratio_n > 0 { a.ratio_sum / a.ratio_n as f64 } else { 0.5 },
                 adults: a.adults,
                 guards: a.guards,
                 guard_morale_avg: if a.guards > 0 { a.morale_sum / a.guards } else { 50 },
-                golems,
-                mourning_entries: open,
+                has_golem: golems > 0,
                 attacks,
+                mournings: happy::mourning_count(&rec.mourning, now),
                 bell_reachable: a.bell,
-                decorated_share: if a.adults > 0 { a.decor as f64 / a.adults as f64 } else { 0.0 },
+                well_decorated_share: if a.adults > 0 { a.decor as f64 / a.adults as f64 } else { 0.0 },
+                jukebox_played: false,
+                garden_flowers: 0,
                 families: a.families,
                 nitwits_at_bell: a.nitwits,
-                jukebox: false,
-                garden: false,
+                patrol_coverage: f64::from(rec.coverage) / 100.0,
+                clothing_level: a.leather,
+                feast: rec.feast_until > now,
             };
-            rec.happiness = rules::happiness(&cfg, &h);
+            rec.happiness = happy::happiness(&input, &cfg).total_u8();
+            rec.professions = a.profs.count_ones() as i32;
+            rec.clothing_level = a.leather;
+            touched.push(i);
             rec.adults = a.adults;
             rec.guards = a.guards;
             rec.smith_armour = a.armour;
@@ -191,6 +246,9 @@ impl World {
                 let drop = rec.mourning.len() - 8;
                 rec.mourning.drain(..drop);
             }
+        }
+        for vi in touched {
+            self.vox_village_dawn_slots(&cfg, vi, day);
         }
         if let Some(vox) = self.vox.as_mut() {
             let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
@@ -207,8 +265,14 @@ impl World {
             None => return,
         };
         let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
+        let bandit = snap.as_ref().filter(|a| a.bandit).map(|a| a.guard.is_some());
         if let Some(v) = self.vox.as_mut() {
             v.dead = snap.map(|a| (e.network_id, a));
+        }
+        // alpha 2 (E5): a bandit is not mourned; a bandit guard's death counts down to the conquest
+        if let Some(guard) = bandit {
+            self.vox_bandit_died(e, guard);
+            return;
         }
         let at = l.village.map_or((floor_d(e.x), floor_d(e.y), floor_d(e.z)), |a| self.villages.arena[a].center);
         if !cfg.parts.happiness {

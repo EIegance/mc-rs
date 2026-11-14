@@ -15,6 +15,9 @@ pub const VANILLA_MEMORY: i32 = 60;
 /// The weight of the newest per-tick displacement in the aim's velocity estimate.
 pub const AIM_SMOOTHING: f64 = 0.35;
 
+/// Mixed into the world seed for [`DmdWorld::ai_random`] (the pursuit refresh's own stream, so the draws of the other abilities never shift).
+pub const AI_SEED_MIX: i64 = 0x444D_445F_4149_5F52;
+
 /// The key of the modifiers now on a mob: the target's entity id, its (capped) level and the reload epoch (design 2.1).
 pub type AppliedKey = (u64, i32, u32);
 
@@ -96,12 +99,23 @@ pub struct DmdMobState {
     pub leap: LeapState,
     /// Ticks until the next jump search (0: search now).
     pub parkour_check: i32,
+    /// The smarter pursuit (approach point, hold, cadence, memory) is unlocked for the applied target (every kind but the blaze).
+    pub ai: bool,
+    /// Ticks until the next re-path decision.
+    pub repath_cd: i32,
+    /// The cell of the target the last search aimed at, and the mob's own cell then.
+    pub tgt_cell: (i32, i32, i32),
+    pub own_cell: (i32, i32, i32),
+    /// Decisions taken while waiting with nothing moved (every fourth one searches anyway: the world may have changed).
+    pub idle_checks: u8,
+    /// Where the applied target was last in sight (a cell), for the memory.
+    pub last_seen: Option<(i32, i32, i32)>,
 }
 
 impl DmdMobState {
     /// The state of a fresh mob of the kind at `mob` in [`super::MOBS`]: nothing applied.
     pub fn new(mob: u8) -> DmdMobState {
-        DmdMobState { mob, applied: None, arrow_bonus: 0.0, arrow_speed: 1.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, aim: false, aim_scale: 1.0, aim_prev: None, aim_vel: (0.0, 0.0), parkour: false, leap: LeapState::None, parkour_check: 0 }
+        DmdMobState { mob, applied: None, arrow_bonus: 0.0, arrow_speed: 1.0, detection: 0.0, tracking: false, unseen: 0, ping_timer: 0, ping_pos: None, ping_due: false, lunge: false, lunge_cooldown: 0, burst: false, burst_left: 0, burst_timer: 0, blast_bonus: 0.0, aim: false, aim_scale: 1.0, aim_prev: None, aim_vel: (0.0, 0.0), parkour: false, leap: LeapState::None, parkour_check: 0, ai: false, repath_cd: 0, tgt_cell: (i32::MIN, 0, 0), own_cell: (i32::MIN, 0, 0), idle_checks: 0, last_seen: None }
     }
 
     /// One AI tick (world tick `now`) of the improved aim: the target stands at (`x`, `z`). The velocity is an exponential average of the
@@ -136,6 +150,15 @@ impl DmdMobState {
     pub fn reset_leap(&mut self) {
         self.leap = LeapState::None;
         self.parkour_check = 0;
+    }
+
+    /// Forgets the pursuit's cadence and memory (the target changed, or the ability was lost).
+    pub fn reset_pursuit(&mut self) {
+        self.repath_cd = 0;
+        self.tgt_cell = (i32::MIN, 0, 0);
+        self.own_cell = (i32::MIN, 0, 0);
+        self.idle_checks = 0;
+        self.last_seen = None;
     }
 
     /// Drops a running burst (the goal stopped, or the target changed).
@@ -184,18 +207,22 @@ pub struct DmdWorld {
     pub exempt: HashSet<String>,
     /// The extension's own Random (tracking pings, leap noise, lunge chance); seeded `world seed ^ RANDOM_SEED_MIX`.
     pub random: JavaRandom,
+    /// The pursuit refresh's own Random (re-path countdowns); seeded `world seed ^ AI_SEED_MIX`.
+    pub ai_random: JavaRandom,
     /// The largest detection bonus (blocks) among the online non-exempt players this tick; 0 = the vanilla query.
     pub max_detect_bonus: f64,
     /// Parkour statistics: jump searches run, leaps started (tests and the tick-cost bench read them).
     pub parkour_searches: u64,
     pub parkour_leaps: u64,
+    /// Path searches made in the pursuit's approach mode (tests and the tick-cost bench read it).
+    pub ai_searches: u64,
 }
 
 impl DmdWorld {
     /// The runtime of a world with `seed`, starting from `config` (its `exempt.players` become the exempt set).
     pub fn new(config: Arc<DmdConfig>, seed: i64) -> DmdWorld {
         let exempt = config.exempt_players.iter().map(|n| n.to_lowercase()).collect();
-        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), max_detect_bonus: 0.0, parkour_searches: 0, parkour_leaps: 0 }
+        DmdWorld { config, epoch: 0, exempt, random: JavaRandom::new(seed ^ RANDOM_SEED_MIX), ai_random: JavaRandom::new(seed ^ AI_SEED_MIX), max_detect_bonus: 0.0, parkour_searches: 0, parkour_leaps: 0, ai_searches: 0 }
     }
 
     /// Replaces the config (a `/mobdifficulty reload`): the exempt set follows it and every mob re-applies.

@@ -110,6 +110,7 @@ mod enchanting;
 mod old_ai;
 pub mod dmd;
 mod dmd_parkour;
+mod dmd_pursuit;
 mod combat;
 mod protection;
 mod targets;
@@ -523,6 +524,8 @@ impl std::fmt::Debug for BlockBounds {
 
 /// A server player's body that went this tick: its entity id, place and size ([`World::player_finish_removal`]).
 pub type PendingPuffs = (u64, (f64, f64, f64), f32, f32);
+/// A block position, and the (cook, fuel, total fuel) times of a furnace that left the world there ([`World::gone_furnaces`]).
+pub(crate) type GoneFurnace = ((i32, i32, i32), (i32, i32, i32));
 
 pub struct World {
     chunks: chunk_lookup::ChunkLookup,
@@ -623,6 +626,8 @@ pub struct World {
     pub block_bounds: BlockBounds,
     /// The player menus [`EntityEvent::PlayerMenuContents`] sends: the slots 0.. and the cursor.
     pub menu_snapshots: std::collections::VecDeque<(Vec<Option<crate::item::ItemStack>>, Option<crate::item::ItemStack>)>,
+    /// SPAWN-SONAR: the Sonars that were asked for a ping (their position); the server drains it after the world's tick and runs the scan. Empty while `sonar` is off.
+    pub sonar_requests: Vec<(i32, i32, i32)>,
     /// `SavedMapData` of `map_<id>` (`world.savedDataStorage`) and the `idcounts.dat` entry "map" (the last id handed out).
     pub maps: std::collections::BTreeMap<i32, MapData>,
     pub map_count: Option<i16>,
@@ -811,6 +816,11 @@ pub struct World {
     pub do_mob_spawning: bool,
     /// `ServerWorld.savingDisabled` (`save-off`): `ServerChunkCache.tick` unloads nothing while it is set (the server copies its flag in before each tick).
     pub saving_disabled: bool,
+    /// The cook / fuel / total fuel times a furnace block entity had when it left the world (the last 16, newest last): an open furnace menu
+    /// holds the removed object, whose fields it keeps comparing with its own copies at the viewer's next tick ([`World::gone_furnace`]).
+    pub(crate) gone_furnaces: Vec<GoneFurnace>,
+    /// The same for a brewing stand block entity: its brew time ([`World::gone_brewing`]).
+    pub(crate) gone_stands: Vec<((i32, i32, i32), i32)>,
     /// The gamerule `mobGriefing` (default true): creeper explosions destroy blocks.
     pub mob_griefing: bool,
     /// The exploder of the explosion being made is a charged wither skull (`WitherSkullEntity.getBlastResistance`).
@@ -835,6 +845,8 @@ pub struct World {
     pub path_memo: ai::PathMemo,
     /// DEEP-HUNT: the node budget of the path searches a hunter makes (0 = unlimited, vanilla); set around them by `nav_find_path_entity`.
     pub(crate) path_budget: u32,
+    /// DMD-AI: the path searches made now use the approach-point mode (`dmd_approach` in `ai.rs`); `None` = vanilla. Set around them by `dmd_pursuit.rs`.
+    pub(crate) path_dmd: Option<ai::DmdSearch>,
     /// DEEP-HUNT: the mob whose AI tick is running hunts (its path searches reach further, see `deep_hunt.rs`).
     pub(crate) hunting: bool,
     /// DEEP-HUNT, DEEP-NO-PORTALS (server rows `deep-hunt`, `deep-no-portals`): [`DeepRules::OFF`] is vanilla; set through [`World::set_deep_rules`].
@@ -1205,6 +1217,7 @@ impl World {
             item_spawns: Vec::new(),
             block_bounds: BlockBounds::default(),
             menu_snapshots: std::collections::VecDeque::new(),
+            sonar_requests: Vec::new(),
             maps: std::collections::BTreeMap::new(),
             map_count: None,
             id_counts_file: None,
@@ -1284,6 +1297,8 @@ impl World {
             spawn_monsters: false,
             do_mob_spawning: true,
             saving_disabled: false,
+            gone_furnaces: Vec::new(),
+            gone_stands: Vec::new(),
             mob_griefing: true,
             explosion_charged_skull: false,
             explosion_drop_all_next: false,
@@ -1291,6 +1306,7 @@ impl World {
             path_search: None,
             path_memo: Default::default(),
             path_budget: 0,
+            path_dmd: None,
             hunting: false,
             deep_rules: deep_hunt::DeepRules::OFF,
             push_fused: true,
@@ -2482,8 +2498,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
@@ -2778,8 +2794,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -3540,6 +3556,9 @@ mod deep_hunt_tests;
 #[path = "world/enderman_reach_tests.rs"]
 mod enderman_reach_tests;
 #[cfg(test)]
+#[path = "world/dmd_ai_tests.rs"]
+mod dmd_ai_tests;
+#[cfg(test)]
 #[path = "world/deep_entities_tests.rs"]
 mod deep_entities_tests;
 #[cfg(test)]
@@ -3569,6 +3588,9 @@ mod bp_baby_tests;
 #[cfg(test)]
 #[path = "world/parity_gone_tests.rs"]
 mod parity_gone_tests;
+#[cfg(test)]
+#[path = "world/parity_blast_credit_tests.rs"]
+mod parity_blast_credit_tests;
 #[cfg(test)]
 #[path = "world/bp2_tests.rs"]
 mod bp2_tests;

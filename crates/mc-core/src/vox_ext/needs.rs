@@ -113,15 +113,15 @@ pub struct AreaCounts {
     pub nether_wart: i32,
     pub anvils: i32,
     pub furnaces: i32,
-    /// Any chest in S (the supply chest of a smith, a mixed-use chest).
+    /// Any chest in S (a mixed-use chest; alpha 2: no longer a smith's supply chest).
     pub chest: bool,
     pub animals: i32,
     pub animal_kinds: i32,
     pub cows_horses: i32,
-    /// Guards: the village has an exit, the post is in the main walkable component, an armoury chest in S.
+    /// Guards: the village has an exit, the post is in the main walkable component, the guard is billeted in a barracks (alpha 2, replaces the armoury chest).
     pub village_exit: bool,
     pub post_in_main: bool,
-    pub armoury_chest: bool,
+    pub billeted: bool,
     /// The guard's morale (0..=100).
     pub guard_morale: i32,
 }
@@ -199,7 +199,8 @@ pub fn role_check(prof: Prof, tier: RoleTier, a: &AreaCounts, claimants: i32, cf
             reqs.push((a.anvils / div, 1));
             reqs.push((a.furnaces / div, if adv { cfg.role_smith_furnaces_adv } else { 1 }));
             if adv {
-                reqs.push(flag(a.chest));
+                // alpha 2 (round 17): a water source for the quench (Q2 forge) replaces the supply chest
+                reqs.push((a.water.min(1), 1));
             }
         }
         Prof::Butcher => {
@@ -225,10 +226,10 @@ pub fn role_check(prof: Prof, tier: RoleTier, a: &AreaCounts, claimants: i32, cf
             reqs.push(flag(a.post_in_main));
             reqs.push((a.guard_morale, if adv { cfg.role_guard_morale_adv } else { cfg.role_guard_morale }));
             if adv {
-                reqs.push(flag(a.armoury_chest));
+                reqs.push(flag(a.billeted));
             }
         }
-        Prof::Unemployed | Prof::Nitwit | Prof::Consul => {}
+        Prof::Unemployed | Prof::Nitwit | Prof::Consul | Prof::Bandit => {}
     }
     match reqs.iter().find(|(have, want)| have < want) {
         Some(&(have, want)) => RoleCheck { ok: false, have, want },
@@ -477,16 +478,17 @@ mod tests {
         let smith = AreaCounts { anvils: 1, furnaces: 1, ..Default::default() };
         assert!(role_check(Prof::Armorer, RoleTier::Basic, &smith, 1, &c).ok);
         assert!(!role_check(Prof::Armorer, RoleTier::Basic, &smith, 2, &c).ok, "one anvil does not serve two smiths");
-        let smith_adv = AreaCounts { anvils: 1, furnaces: 3, chest: true, ..Default::default() };
+        let smith_adv = AreaCounts { anvils: 1, furnaces: 3, water: 2, ..Default::default() };
         assert!(role_check(Prof::Toolsmith, RoleTier::Advanced, &smith_adv, 1, &c).ok);
+        assert!(!role_check(Prof::Toolsmith, RoleTier::Advanced, &AreaCounts { water: 0, chest: true, ..smith_adv }, 1, &c).ok, "a chest no longer serves; the quench water does");
         let herd = AreaCounts { sheep: 8, sheep_colours: 3, ..Default::default() };
         assert!(role_check(Prof::Shepherd, RoleTier::Advanced, &herd, 1, &c).ok);
         assert!(!role_check(Prof::Shepherd, RoleTier::Advanced, &AreaCounts { sheep_colours: 2, ..herd }, 1, &c).ok);
         let guard = AreaCounts { village_exit: true, post_in_main: true, guard_morale: 30, ..Default::default() };
         assert!(role_check(Prof::Guard, RoleTier::Basic, &guard, 1, &c).ok);
         assert!(!role_check(Prof::Guard, RoleTier::Basic, &AreaCounts { guard_morale: 29, ..guard }, 1, &c).ok);
-        assert!(!role_check(Prof::Guard, RoleTier::Advanced, &AreaCounts { guard_morale: 60, ..guard }, 1, &c).ok, "needs the armoury chest");
-        assert!(role_check(Prof::Guard, RoleTier::Advanced, &AreaCounts { guard_morale: 60, armoury_chest: true, ..guard }, 1, &c).ok);
+        assert!(!role_check(Prof::Guard, RoleTier::Advanced, &AreaCounts { guard_morale: 60, ..guard }, 1, &c).ok, "needs a billet");
+        assert!(role_check(Prof::Guard, RoleTier::Advanced, &AreaCounts { guard_morale: 60, billeted: true, ..guard }, 1, &c).ok);
         assert!(role_check(Prof::Nitwit, RoleTier::Advanced, &AreaCounts::default(), 1, &c).ok);
         assert!(role_check(Prof::Mason, RoleTier::Basic, &smith, 1, &c).ok);
     }

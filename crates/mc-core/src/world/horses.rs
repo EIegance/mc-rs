@@ -375,7 +375,13 @@ impl World {
                 }
             }
             if !tame && !done {
-                // the item's interact(player, horse): nothing does anything with a horse; the horse is angered
+                // the item's interact(player, horse) (a name tag names it); otherwise the horse is angered
+                self.entity_map.insert(target, Entity::PathMob(m));
+                if self.mob_item_interact(p, target, sel) {
+                    return true;
+                }
+                let Some(Entity::PathMob(mm)) = self.entity_map.remove(&target) else { unreachable!("the horse") };
+                m = mm;
                 let PathMob { base, living, .. } = &mut m;
                 self.horse_angry_sound(base, living);
                 self.entity_map.insert(target, Entity::PathMob(m));
@@ -409,7 +415,10 @@ impl World {
         if !adult || has_rider {
             return false;
         }
-        // (an item's interact(player, horse) does nothing); the player is put on its back
+        // the held item's interact(player, horse) (a name tag names it); otherwise the player is put on its back
+        if held.is_some() && self.mob_item_interact(p, target, sel) {
+            return true;
+        }
         self.horse_put_player_on_back(p, target);
         true
     }

@@ -77,10 +77,18 @@ impl VillagePiece {
         // away from the front wall)
         let foot = local_z_meta(&base);
         if let Some((block, x, z)) = plan.station {
+            // the VOX workstation blocks exist only with `bp_vox_blocks` (and the Backports master) on; the vanilla stations (brewing stand, enchanting table) always
+            if vox::is_vox(block) && !world.backports.is(mc_backports::Feature::VoxBlocks) {
+                return self.vox_kit_beds(world, &d, plan.beds, foot);
+            }
             let meta = if vox::has_front(block) { foot } else { 0 };
             d.set(world, block, meta, x, 1, z);
         }
-        for &(x, z) in plan.beds {
+        self.vox_kit_beds(world, &d, plan.beds, foot);
+    }
+
+    fn vox_kit_beds(&self, world: &mut World, d: &Draw, beds: &[BedAt], foot: i32) {
+        for &(x, z) in beds {
             d.set(world, BED, foot, x, 1, z);
             d.set(world, BED, foot | 8, x, 1, z + 1);
         }
@@ -93,8 +101,14 @@ mod tests {
 
     /// A flat stone world with a piece of `kind` built on it by the vanilla code and then the kit; returns the world and the piece.
     fn built(kind: Kind, facing: i32, overhaul: bool) -> (World, VillagePiece, StructureBox) {
+        built_bp(kind, facing, overhaul, true)
+    }
+
+    /// The same, with `bp_vox_blocks` (the workstation blocks) on or off.
+    fn built_bp(kind: Kind, facing: i32, overhaul: bool, vox_blocks: bool) -> (World, VillagePiece, StructureBox) {
         let flat = crate::server::start_flat(1, "", true);
         let mut world = flat.world;
+        world.backports = mc_backports::Backports::none().with(mc_backports::Feature::VoxBlocks, vox_blocks);
         if overhaul {
             world.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
         }
@@ -130,6 +144,20 @@ mod tests {
                 assert_eq!(count(&mut w, id), 0, "{kind:?} {id}");
             }
         }
+    }
+
+    #[test]
+    fn without_bp_vox_blocks_the_workstation_blocks_are_not_placed_but_the_beds_are() {
+        for (kind, beds) in [(Kind::ButcherHouse, 2), (Kind::Farm, 0), (Kind::DoubleFarm, 0), (Kind::SmallHouse, 1)] {
+            let (mut w, _, _) = built_bp(kind, 0, true, false);
+            assert_eq!(count(&mut w, BED), beds * 2, "{kind:?}");
+            for id in [vox::COMPOSTER, vox::BUTCHER_BLOCK, vox::KILN, vox::GRINDSTONE, vox::SMITHING_TABLE] {
+                assert_eq!(count(&mut w, id), 0, "{kind:?} {id}");
+            }
+        }
+        // a vanilla station (the library's enchanting table) does not depend on the switch
+        let (mut w, _, _) = built_bp(Kind::LibrarianHouse, 0, true, false);
+        assert_eq!(count(&mut w, ENCHANTING_TABLE), 1);
     }
 
     #[test]
@@ -217,6 +245,7 @@ mod tests {
             let flat = crate::server::start_flat(1, "", true);
             flat.world
         };
+        halves.backports = mc_backports::Backports::none().with(mc_backports::Feature::VoxBlocks, true);
         halves.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
         let b = StructureBox { min_x: 8, min_y: 63, min_z: 8, max_x: 8 + 12, max_y: 63, max_z: 8 + 12 };
         let mut piece = VillagePiece::new(Kind::ButcherHouse, 0, false, b, 0);
