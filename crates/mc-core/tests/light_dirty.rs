@@ -18,7 +18,7 @@ use mc_core::chunk::Chunk;
 use mc_core::server;
 use std::collections::{HashMap, HashSet};
 
-type Snap = HashMap<(i32, i32), Vec<Option<(Option<Vec<u8>>, Vec<u8>)>>>;
+type Snap = HashMap<(i32, i32), Vec<Option<(Option<mc_core::nibbles::Nibbles>, mc_core::nibbles::Nibbles)>>>;
 
 fn snap(w: &mc_core::world::World) -> Snap {
     w.chunk_map()
