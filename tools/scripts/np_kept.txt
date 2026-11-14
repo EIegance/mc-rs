@@ -124,10 +124,6 @@ crates/mc-core/src/scoreboard.rs:an unknown criterion in scoreboard.dat | NP0 ru
 crates/mc-core/src/scoreboard.rs:a score of an unknown objective | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/scoreboard.rs:a team member that is no string | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/block_entities.rs:a command that removes its own command block | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/explosion.rs:an explosion credited to an igniter that was never a player | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/explosion.rs:a vehicle blown up by an igniter that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/fishing.rs:a bobber hooked to an ender dragon part whose dragon is gone | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
-crates/mc-core/src/world/fishing.rs:a fishing bobber that is gone but still held | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/fishing.rs:a fishing bobber that could not be added | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
 crates/mc-core/src/world/golems.rs:a villager killed by an attacker that left the world | NP0 rule D2: the object the site names is gone (defensive) | np0-rule
 crates/mc-core/src/world/hoppers.rs:a dropper facing | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule
