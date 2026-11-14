@@ -33,6 +33,7 @@ pub mod properties;
 pub mod query;
 pub mod rcon;
 pub mod settings;
+pub mod serverlog;
 pub mod console;
 pub mod interact;
 pub mod achievement_ext;
@@ -881,7 +882,7 @@ impl Net {
             return;
         }
         if packet.id() == 250 && !Self::plugin_payload_fits(&o.buf) {
-            eprintln!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
+            crate::slog!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
             return;
         }
         let hash = if self.net_mode { 0 } else { fnv(&o.buf) };
@@ -1207,7 +1208,7 @@ impl Net {
         // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
         // or a crash in between lost the player's inventory); a failure is reported, the old file stays
         if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
-            eprintln!("Failed to save player data for {name}: {e}");
+            crate::slog!("Failed to save player data for {name}: {e}");
         }
     }
 
@@ -1406,7 +1407,7 @@ impl Net {
         }
         if memory && handled_count >= MEMORY_PACKETS_PER_TICK - 1 {
             // (`readQueue.size() > n` after the loop: a log line only)
-            eprintln!("Memory connection overburdened; after processing 2500 packets, we still have {} to go!", leftover.len());
+            crate::slog!("Memory connection overburdened; after processing 2500 packets, we still have {} to go!", leftover.len());
         }
         let queue_empty = leftover.is_empty();
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
@@ -1953,7 +1954,7 @@ impl Server {
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
                 }
-                eprintln!("loading single player");
+                crate::slog!("loading single player");
             } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
@@ -1970,12 +1971,12 @@ impl Server {
                             }
                         }
                         Err(e) => {
-                            eprintln!("Failed to load player data for {name}: {e:?}");
+                            crate::slog!("Failed to load player data for {name}: {e:?}");
                             // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
                             let bad = dir.join(format!("{name}.dat.corrupt"));
                             match std::fs::write(&bad, &bytes) {
-                                Ok(()) => eprintln!("(the unreadable file is kept as {})", bad.display()),
-                                Err(e2) => eprintln!("(the unreadable file could not be kept: {e2})"),
+                                Ok(()) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
+                                Err(e2) => crate::slog!("(the unreadable file could not be kept: {e2})"),
                             }
                         }
                     }

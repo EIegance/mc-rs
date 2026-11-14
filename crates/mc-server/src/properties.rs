@@ -351,8 +351,8 @@ impl ServerProperties {
                 p.table.put(&k, &v);
             }
         } else {
-            eprintln!("{} does not exist", file.display());
-            eprintln!("Generating new properties file");
+            crate::slog!("{} does not exist", file.display());
+            crate::slog!("Generating new properties file");
             p.save();
         }
         Ok(p)
@@ -389,7 +389,7 @@ impl ServerProperties {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         // (store() writes every character as ISO-8859-1 or a \u escape: the text is ASCII)
         if let Err(e) = mc_core::atomic_io::write_atomic(file.as_ref(), self.store_text(now).as_bytes()) {
-            eprintln!("Failed to save {}: {e}", file.display());
+            crate::slog!("Failed to save {}: {e}", file.display());
         }
     }
 

@@ -399,13 +399,13 @@ impl RunLoop {
         let mut elapsed = now - self.last;
         // (the cap applies only when its warning is due: within 15 s of the last one a long gap is ticked in full)
         if elapsed > 2000 && self.last - self.last_warn >= 15000 {
-            eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
+            crate::slog!("Can't keep up! Did the system time change, or is the server overloaded?");
             self.cant_keep_up += 1;
             elapsed = 2000;
             self.last_warn = self.last;
         }
         if elapsed < 0 {
-            eprintln!("Time ran backwards! Did the system time change?");
+            crate::slog!("Time ran backwards! Did the system time change?");
             self.time_backwards += 1;
             elapsed = 0;
         }
@@ -738,10 +738,10 @@ impl IntegratedServer {
         }
         match crate::worldgen_admin::AdminServer::start(&self.host.dir) {
             Ok(a) => {
-                eprintln!("World Studio admin socket on 127.0.0.1:{}", a.port());
+                crate::slog!("World Studio admin socket on 127.0.0.1:{}", a.port());
                 self.admin = Some(a);
             }
-            Err(e) => eprintln!("(the World Studio admin socket could not start: {e})"),
+            Err(e) => crate::slog!("(the World Studio admin socket could not start: {e})"),
         }
     }
 
@@ -776,7 +776,7 @@ impl IntegratedServer {
         let was = self.paused;
         self.paused = self.is_paused();
         if !was && self.paused {
-            eprintln!("Saving and pausing game...");
+            crate::slog!("Saving and pausing game...");
             self.host.save(false);
             self.pause_saves += 1;
         }
@@ -791,7 +791,7 @@ impl IntegratedServer {
         }
         // `deleteWorldAndStop` (the owner died in a hardcore world): the world's folder is deleted, nothing is saved from then on
         if host.server.net().delete_world_requested && host.dir.exists() {
-            eprintln!("Deleting the world {}", host.dir.display());
+            crate::slog!("Deleting the world {}", host.dir.display());
             // (the File IO Threads finish first, or a late flush would make the folder again)
             host.wait_chunk_io();
             let _ = std::fs::remove_dir_all(&host.dir);
@@ -799,7 +799,7 @@ impl IntegratedServer {
         let losses = std::mem::take(&mut host.server.net().connection_losses);
         // `ServerPlayNetworkHandler.onDisconnect`: the owner's connection ended -> "Stopping singleplayer server as player logged out"
         if losses.contains(&link.owner) {
-            eprintln!("Stopping singleplayer server as player logged out");
+            crate::slog!("Stopping singleplayer server as player logged out");
             link.pipe.request_stop();
         }
         if stop {
@@ -835,11 +835,11 @@ impl IntegratedServer {
     /// players are saved as they leave), then the players and the worlds are saved. The client reads the kick, then the pipe
     /// reads as closed.
     pub fn shutdown(&mut self) {
-        eprintln!("Stopping server");
+        crate::slog!("Stopping server");
         self.host.server.close_connections("Server closed");
         let Self { host, link, .. } = self;
         link.flush(&mut host.server);
-        eprintln!("Saving worlds");
+        crate::slog!("Saving worlds");
         host.shutdown();
         // (`shutdown`: the connection listener closes, then the pinger is interrupted)
         if let Some(lan) = host.server.net().lan.clone() {
@@ -1065,13 +1065,13 @@ fn trace_server_state(server: &mut Server, conn: u32) {
         let seen = if near { NEAR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { 0 };
         if near && (seen == 0 || seen == 8) {
             let list: Vec<String> = server.world.entity_map.iter().filter(|(_, e)| at.len() == 2 && (e.base().x - at[0]).powi(2) + (e.base().z - at[1]).powi(2) <= 400.0).map(|(id, e)| format!("{id}@{:.2},{:.2},{:.2}", e.base().x, e.base().y, e.base().z)).collect();
-            eprintln!("[psrv-ents] early {seen}: {list:?}");
+            crate::slog!("[psrv-ents] early {seen}: {list:?}");
         }
         if near && seen >= 35 {
             *known = Some(server.world.entity_map.keys().copied().collect());
             // (the mobs round the spot, to see why a click found none)
             let list: Vec<String> = server.world.entity_map.iter().filter(|(_, e)| at.len() == 2 && (e.base().x - at[0]).powi(2) + (e.base().z - at[1]).powi(2) <= 64.0).map(|(id, e)| format!("{id}@{:.2},{:.2},{:.2}", e.base().x, e.base().y, e.base().z)).collect();
-            eprintln!("[psrv-ents] {list:?}");
+            crate::slog!("[psrv-ents] {list:?}");
         }
         0
     };
@@ -1079,7 +1079,7 @@ fn trace_server_state(server: &mut Server, conn: u32) {
     s.push_str(&format!(" ents={n}"));
     let mut last = LAST.lock().unwrap();
     if *last != s {
-        eprintln!("[psrv]{s}");
+        crate::slog!("[psrv]{s}");
         *last = s;
     }
 }

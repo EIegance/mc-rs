@@ -20,6 +20,7 @@ mod launch;
 mod live_tests;
 mod layout;
 mod lists;
+mod log_view;
 mod profiles;
 mod prop_tree;
 mod props;
@@ -136,6 +137,8 @@ struct App {
     /// INST-2: the Builds page (published suite builds and the HTTP host that serves them); `show_builds` swaps it for the server pages.
     builds: ui_builds::BuildsState,
     show_builds: bool,
+    /// LOG-TIMES: the console's time column (hidden by default), remembered in `console-view.json`.
+    log_view: log_view::LogView,
     /// MC_MANAGER_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
 }
@@ -148,9 +151,11 @@ impl App {
         let mut firewall = firewall::Firewall::new(layout.mc_serve.clone(), &layout.app_dir);
         firewall.begin_check();
         let builds = ui_builds::BuildsState::new(&layout.app_dir);
+        let log_view = log_view::LogView::load(&layout.app_dir);
         let mut app = Self {
             firewall,
             builds,
+            log_view,
             show_builds: std::env::var("MC_MANAGER_TAB").is_ok_and(|t| t.eq_ignore_ascii_case("builds")),
             layout,
             profiles,
@@ -765,6 +770,10 @@ impl App {
                     }
                 }
                 ui.separator();
+                if log_view::clock_button(ui, self.log_view.show_times) {
+                    self.log_view.toggle();
+                    self.log_view.save(&self.layout.app_dir);
+                }
                 if let Some(c) = &console {
                     if ui.small_button("Copy all").clicked() {
                         let text: Vec<String> = c.lock().unwrap().lines.iter().map(|l| l.text.clone()).collect();
@@ -807,7 +816,7 @@ impl App {
                         Level::Echo => Color32::from_rgb(120, 200, 230),
                         Level::System => Color32::GRAY,
                     };
-                    ui.add(egui::Label::new(RichText::new(l.text).monospace().color(color)).wrap_mode(egui::TextWrapMode::Extend));
+                    log_view::row(ui, &self.log_view, &l, color);
                 }
             });
         });

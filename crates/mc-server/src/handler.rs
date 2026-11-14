@@ -56,7 +56,7 @@ impl Net {
         let eid = self.players[idx].eid;
         if std::env::var_os("MC_TRACE_MOVE").is_some() {
             // (diagnostics only, like the vanilla server's warnings: every setback the handler sends, packet 13)
-            eprintln!("[move] tick {tick}: {} teleported back to {x:.4} {y:.4} {z:.4}", self.players[idx].name);
+            crate::slog!("[move] tick {tick}: {} teleported back to {x:.4} {y:.4} {z:.4}", self.players[idx].name);
         }
         {
             let p = &mut self.players[idx];
@@ -378,7 +378,7 @@ impl Net {
         // (the vertical error is zeroed: `var41 > -0.5 || var41 < 0.5` is always true)
         let moved_wrongly = ex * ex + 0.0 * 0.0 + ez * ez > 0.0625 && !creative;
         if moved_wrongly && std::env::var_os("MC_TRACE_MOVE").is_some() {
-            eprintln!("[move] tick {}: {} moved wrongly!", self.ticks, self.players[idx].name);
+            crate::slog!("[move] tick {}: {} moved wrongly!", self.ticks, self.players[idx].name);
         }
         let boxed = with_player(world, eid, |_w, p| {
             World::update_position_and_angles(&mut p.base, &mut p.living, nx, ny, nz, nyaw, npitch);

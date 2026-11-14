@@ -147,7 +147,7 @@ impl Listener {
     }
 
     fn disconnect(c: &mut Conn, reason: &str) {
-        eprintln!("Disconnecting {}: {reason}", who(c));
+        crate::slog!("Disconnecting {}: {reason}", who(c));
         Self::send(c, &Disconnect { reason: JString::from(reason) });
         c.close_after_flush = true;
     }
@@ -250,7 +250,7 @@ impl Listener {
     /// The reader of `RemoteConnection` met an exception (a bad packet id, a string too long, a read timeout ...): the connection is closed
     /// at once, with no packet to the client.
     fn fail(c: &mut Conn, why: &str) {
-        eprintln!("{} lost connection: Internal exception: {why}", who(c));
+        crate::slog!("{} lost connection: Internal exception: {why}", who(c));
         c.state = State::Closed;
     }
 
@@ -260,7 +260,7 @@ impl Listener {
             match c.stream.read(&mut buf) {
                 Ok(0) => {
                     c.state = State::Closed;
-                    eprintln!("{} lost connection", who(c));
+                    crate::slog!("{} lost connection", who(c));
                     return;
                 }
                 Ok(n) => {
@@ -274,7 +274,7 @@ impl Listener {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     c.state = State::Closed;
-                    eprintln!("{} lost connection: {e}", who(c));
+                    crate::slog!("{} lost connection: {e}", who(c));
                     return;
                 }
             }
@@ -349,7 +349,7 @@ impl Listener {
                 let ip = c.addr.rsplit_once(':').map_or(c.addr.clone(), |(h, _)| h.to_string());
                 let Some(name) = c.name.clone() else {
                     // a client status before any handshake: `canLogin(address, null)` throws, `ListenThread.tick` disconnects
-                    eprintln!("Failed to handle packet for {}: java.lang.NullPointerException", c.addr);
+                    crate::slog!("Failed to handle packet for {}: java.lang.NullPointerException", c.addr);
                     Self::disconnect(c, "Internal server error");
                     Self::write_out(c, server);
                     return;
@@ -359,7 +359,7 @@ impl Listener {
                 } else {
                     // PlayerManager.createForLogin: a player of that name (ignoring case) already in the game is let go of first
                     server.kick_same_name(&name, "You logged in from another location");
-                    eprintln!("{name} [{}] logged in", c.addr);
+                    crate::slog!("{name} [{}] logged in", c.addr);
                     let idx = server.login(&name);
                     // (ServerPlayerEntity.getIp: the address of the connection)
                     server.net().players[idx].ip = Some(ip);
@@ -432,7 +432,7 @@ impl Listener {
         c.wbuf.drain(..written);
         if c.wbuf.len() > MAX_PENDING_SEND && !c.close_after_flush {
             // `RemoteConnection.send`: a queue past 2 MB is "disconnect.overflow"; the client does not read, so nothing more is sent to it
-            eprintln!("{} lost connection: disconnect.overflow", who(c));
+            crate::slog!("{} lost connection: disconnect.overflow", who(c));
             c.wbuf.clear();
             c.state = State::Closed;
             return;
@@ -472,7 +472,7 @@ impl Listener {
                     }
                 }
                 255 => {
-                    eprintln!("{} left the game", who(c));
+                    crate::slog!("{} left the game", who(c));
                     c.state = State::Closed;
                 }
                 // (`handlePlayerRespawn` does nothing)
@@ -522,7 +522,7 @@ impl Listener {
                     };
                     // (the handler then reads the nonce: an exception there is the listener's "Internal server error")
                     let Ok(n) = self.key.decrypt(Pkcs1v15Encrypt, &r.nonce) else {
-                        eprintln!("Failed to handle packet for {}: javax.crypto.BadPaddingException", who(c));
+                        crate::slog!("Failed to handle packet for {}: javax.crypto.BadPaddingException", who(c));
                         return Self::disconnect(c, "Internal server error");
                     };
                     if n != c.nonce {
@@ -552,7 +552,7 @@ impl Listener {
                     if ph.address.is_none() {
                         // an old-protocol ping with no host: `RemoteConnection.read` calls `getSize()` on it (`address.length()`), the
                         // NullPointerException ends the connection with no answer
-                        eprintln!("{} lost connection: Internal exception: java.lang.NullPointerException", who(c));
+                        crate::slog!("{} lost connection: Internal exception: java.lang.NullPointerException", who(c));
                         c.state = State::Closed;
                         return;
                     }

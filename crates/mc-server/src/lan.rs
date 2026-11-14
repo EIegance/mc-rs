@@ -117,7 +117,7 @@ impl LanServerPinger {
         let handle = std::thread::Builder::new().name("LanServerPinger".into()).spawn(move || {
             while flag.load(Ordering::SeqCst) {
                 if let Err(e) = socket.send_to(&bytes, &SockAddr::from(to)) {
-                    eprintln!("LanServerPinger: {e}");
+                    crate::slog!("LanServerPinger: {e}");
                     break;
                 }
                 std::thread::park_timeout(Duration::from_millis(1500));
@@ -216,7 +216,7 @@ impl LanServerDetector {
                     }
                     Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
                     Err(e) => {
-                        eprintln!("{e}");
+                        crate::slog!("{e}");
                         break;
                     }
                 }
@@ -302,7 +302,7 @@ impl LanHost {
     /// players who join. `None` is vanilla's null ("commands.publish.failed").
     pub fn publish(&mut self, net: &mut Net, game_mode: i32, allow_commands: bool) -> Option<String> {
         let port = self.get_port().ok()?;
-        eprintln!("Started on {port}");
+        crate::slog!("Started on {port}");
         self.published = true;
         if self.stub_port.is_none() {
             match LanServerPinger::start(&self.motd, &port, &self.net) {
@@ -316,8 +316,8 @@ impl LanHost {
         if self.stub_port.is_none() && net.voice_cfg.enabled && net.voice.is_none() {
             let cfg = net.voice_cfg;
             match net.start_voice(&self.net.bind_address().to_string(), port.parse().unwrap_or(0), &cfg) {
-                Ok(udp) => eprintln!("[voice] proximity voice chat on UDP {udp}"),
-                Err(e) => eprintln!("[voice] proximity voice chat is off: {e}"),
+                Ok(udp) => crate::slog!("[voice] proximity voice chat on UDP {udp}"),
+                Err(e) => crate::slog!("[voice] proximity voice chat is off: {e}"),
             }
         }
         Some(port)
@@ -326,7 +326,7 @@ impl LanHost {
     /// `IntegratedServer.shutdown()` / `stop()`: the listener closes ("Stopping server connection"), the last pinger is interrupted.
     pub fn close(&mut self) {
         if self.listener.take().is_some() {
-            eprintln!("Stopping server connection");
+            crate::slog!("Stopping server connection");
         }
         if let Some(p) = self.pinger.take() {
             p.interrupt();
@@ -409,7 +409,7 @@ mod tests {
         let mut det = match LanServerDetector::start_on(list.clone(), &net, group) {
             Ok(d) => d,
             Err(e) if may_skip => {
-                eprintln!("skipped: no multicast detector here ({e})");
+                crate::slog!("skipped: no multicast detector here ({e})");
                 return;
             }
             Err(e) => panic!("the detector: {e}"),
@@ -418,7 +418,7 @@ mod tests {
             Ok(p) => p,
             Err(e) if may_skip => {
                 det.stop();
-                eprintln!("skipped: no multicast pinger here ({e})");
+                crate::slog!("skipped: no multicast pinger here ({e})");
                 return;
             }
             Err(e) => panic!("the pinger: {e}"),
@@ -431,7 +431,7 @@ mod tests {
         det.stop();
         let l = lock(&list);
         if l.servers().is_empty() && may_skip {
-            eprintln!("skipped: the datagram did not come back on this machine");
+            crate::slog!("skipped: the datagram did not come back on this machine");
             return;
         }
         assert!(!l.servers().is_empty(), "the detector heard nothing");

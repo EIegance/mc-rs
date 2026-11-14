@@ -45,7 +45,7 @@ pub fn start(props: &mut ServerProperties, ip: &str, server_port: i32) -> Option
     let password = props.get_string("rcon.password", "");
     if port == 0 {
         port = server_port.wrapping_add(10);
-        eprintln!("Setting default rcon port to {port}");
+        crate::slog!("Setting default rcon port to {port}");
         props.set("rcon.port", port);
         if password.is_empty() {
             props.set("rcon.password", "");
@@ -55,22 +55,22 @@ pub fn start(props: &mut ServerProperties, ip: &str, server_port: i32) -> Option
     let ip = if ip.is_empty() { "0.0.0.0" } else { ip };
     let file = props.path().map_or("No settings file".to_string(), |p| p.display().to_string());
     if password.is_empty() {
-        eprintln!("No rcon password set in '{file}', rcon disabled!");
+        crate::slog!("No rcon password set in '{file}', rcon disabled!");
         return None;
     }
     if port <= 0 || port > 65535 {
-        eprintln!("Invalid rcon port {port} found in '{file}', rcon disabled!");
+        crate::slog!("Invalid rcon port {port} found in '{file}', rcon disabled!");
         return None;
     }
     let listener = match TcpListener::bind((ip, port as u16)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("Unable to initialise rcon on {ip}:{port} : {e}");
+            crate::slog!("Unable to initialise rcon on {ip}:{port} : {e}");
             return None;
         }
     };
     let _ = listener.set_nonblocking(true);
-    eprintln!("RCON running on {ip}:{port}");
+    crate::slog!("RCON running on {ip}:{port}");
     Some(RconServer { listener, password, clients: Vec::new() })
 }
 
@@ -81,7 +81,7 @@ impl RconServer {
             if stream.set_nonblocking(true).is_err() {
                 continue;
             }
-            eprintln!("Rcon connection from: /{}", addr.ip());
+            crate::slog!("Rcon connection from: /{}", addr.ip());
             self.clients.push(RconClient {
                 stream,
                 password: self.password.clone(),

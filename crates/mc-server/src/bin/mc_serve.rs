@@ -92,7 +92,7 @@ fn main() {
     // server.properties in the --files dir (`ServerProperties`): read as `DedicatedServer.init()` reads it, a missing key written
     // back with its default. What the command line names is not read (vanilla: `-port`, `--world`).
     let mut props = ServerProperties::load(&files.join("server.properties")).unwrap_or_else(|e| {
-        eprintln!("{e}");
+        mc_server::slog!("{e}");
         std::process::exit(1);
     });
     let has_level = |d: &std::path::Path| d.join("level.dat").exists() || d.join("level.dat_old").exists();
@@ -103,54 +103,56 @@ fn main() {
         false,
         |name| has_level(&world_arg.clone().unwrap_or_else(|| PathBuf::from(name.unwrap_or(DEFAULT_LEVEL_NAME)))),
     );
+    // LOG-TIMES: from here on every line is stamped (and copied to server.log) when `server-log-times` is on
+    mc_server::serverlog::install(s.log_times, &files.join("server.log"));
     let unsupported = s.unsupported();
     if !unsupported.is_empty() {
-        eprintln!("server.properties asks for things this server does not have:");
+        mc_server::slog!("server.properties asks for things this server does not have:");
         for u in &unsupported {
-            eprintln!("  {u}");
+            mc_server::slog!("  {u}");
         }
-        eprintln!("Change those lines (or remove them) and start again.");
+        mc_server::slog!("Change those lines (or remove them) and start again.");
         std::process::exit(1);
     }
     if s.online_mode {
-        eprintln!("**** online-mode=true is not supported: mc_serve has offline accounts only (it never contacts the Mojang or Microsoft session servers).");
-        eprintln!("Set online-mode=false in server.properties and start again.");
+        mc_server::slog!("**** online-mode=true is not supported: mc_serve has offline accounts only (it never contacts the Mojang or Microsoft session servers).");
+        mc_server::slog!("Set online-mode=false in server.properties and start again.");
         std::process::exit(1);
     }
     for n in s.notices() {
-        eprintln!("(note) {n}");
+        mc_server::slog!("(note) {n}");
     }
     let port: u16 = port_arg.unwrap_or_else(|| {
         let p = s.server_port.unwrap_or(25565);
         u16::try_from(p).unwrap_or_else(|_| {
-            eprintln!("server-port={p} is not a port");
+            mc_server::slog!("server-port={p} is not a port");
             std::process::exit(1);
         })
     });
     // (`--view` obeys the same limit as `view-distance`: 15, or 32 with `extended-view-distance=true`)
     let view = view_arg.map_or(s.view_distance, |v| mc_server::settings::clamp_view_distance(v, s.extended_view_distance));
     if let Some(v) = view_arg.filter(|v| *v != view) {
-        eprintln!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 32 } else { 15 });
+        mc_server::slog!("(note) --view {v} is above the {} this server allows: using {view}", if s.extended_view_distance { 32 } else { 15 });
     }
     // the extension (D1): the flag, else `simulation-distance` of server.properties, else vanilla's 7
     let simulation = simulation_arg.or(s.simulation_distance).unwrap_or(mc_core::world::VANILLA_SIMULATION_DISTANCE);
     if !mc_core::world::SIMULATION_DISTANCE_RANGE.contains(&simulation) {
-        eprintln!("simulation-distance={simulation} is outside {:?}: using the nearest value", mc_core::world::SIMULATION_DISTANCE_RANGE);
+        mc_server::slog!("simulation-distance={simulation} is outside {:?}: using the nearest value", mc_core::world::SIMULATION_DISTANCE_RANGE);
     }
     if simulation != mc_core::world::VANILLA_SIMULATION_DISTANCE {
-        eprintln!("**** simulation-distance={simulation} is an extension (vanilla 1.6.4 ticks and spawns within 7 / 8 chunks of a player).");
+        mc_server::slog!("**** simulation-distance={simulation} is an extension (vanilla 1.6.4 ticks and spawns within 7 / 8 chunks of a player).");
     }
     // the extension `enchanting-rework` (ENCH-1): its parameter file sits next to server.properties, read only when the switch is on
     let enchanting_rework = s.enchanting_rework.then(|| {
         let loaded = mc_server::ench_config_file::load_or_create(&files.join(mc_server::ench_config_file::FILE_NAME)).unwrap_or_else(|errs| {
             for e in errs {
-                eprintln!("{e}");
+                mc_server::slog!("{e}");
             }
-            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            mc_server::slog!("Fix those lines (or remove the file to get the defaults) and start again.");
             std::process::exit(1);
         });
         for n in &loaded.notes {
-            eprintln!("(note) {n}");
+            mc_server::slog!("(note) {n}");
         }
         std::sync::Arc::new(loaded.config)
     });
@@ -159,13 +161,13 @@ fn main() {
     let mob_difficulty = s.mob_difficulty.then(|| {
         let loaded = mc_server::dmd_config_file::load_or_create(&files.join(mc_server::dmd_config_file::FILE_NAME)).unwrap_or_else(|errs| {
             for e in errs {
-                eprintln!("{e}");
+                mc_server::slog!("{e}");
             }
-            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            mc_server::slog!("Fix those lines (or remove the file to get the defaults) and start again.");
             std::process::exit(1);
         });
         for n in &loaded.notes {
-            eprintln!("(note) {n}");
+            mc_server::slog!("(note) {n}");
         }
         std::sync::Arc::new(loaded.config)
     });
@@ -178,13 +180,13 @@ fn main() {
     let breakable_bedrock = s.breakable_bedrock.then(|| {
         let loaded = mc_server::bedrock_config_file::load_or_create(&files.join(mc_server::bedrock_config_file::FILE_NAME)).unwrap_or_else(|errs| {
             for e in errs {
-                eprintln!("{e}");
+                mc_server::slog!("{e}");
             }
-            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            mc_server::slog!("Fix those lines (or remove the file to get the defaults) and start again.");
             std::process::exit(1);
         });
         for n in &loaded.notes {
-            eprintln!("(note) {n}");
+            mc_server::slog!("(note) {n}");
         }
         std::sync::Arc::new(loaded.config)
     });
@@ -192,13 +194,13 @@ fn main() {
     let villagers = s.villager_overhaul.then(|| {
         let loaded = mc_server::vox_config_file::load_or_create(&files.join(mc_server::vox_config_file::FILE_NAME)).unwrap_or_else(|errs| {
             for e in errs {
-                eprintln!("{e}");
+                mc_server::slog!("{e}");
             }
-            eprintln!("Fix those lines (or remove the file to get the defaults) and start again.");
+            mc_server::slog!("Fix those lines (or remove the file to get the defaults) and start again.");
             std::process::exit(1);
         });
         for n in &loaded.notes {
-            eprintln!("(note) {n}");
+            mc_server::slog!("(note) {n}");
         }
         let mut config = loaded.config;
         config.parts = s.vox_parts;
@@ -232,7 +234,7 @@ fn main() {
         (s.worldgen_preset.clone(), None)
     };
     if let Some(e) = preset_error {
-        eprintln!("(worldgen) {e}");
+        mc_server::slog!("(worldgen) {e}");
     }
     let cfg = HostConfig {
         clock_seed: None,
@@ -323,19 +325,19 @@ fn main() {
         if let Some(lang) = load_lang(jar.as_deref()) {
             net.lang = lang;
         } else {
-            eprintln!("(no 1.6.4 jar found: the console shows message keys; --jar FILE gives it English text)");
+            mc_server::slog!("(no 1.6.4 jar found: the console shows message keys; --jar FILE gives it English text)");
         }
     })
     .unwrap_or_else(|e| {
-        eprintln!("{e}");
+        mc_server::slog!("{e}");
         std::process::exit(1);
     });
     let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
     // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)
     match host.server.net().start_voice(&bind_ip, port, &s.voice) {
         Ok(0) => {}
-        Ok(udp) => eprintln!("[voice] proximity voice chat on UDP {udp} (the game connection is the fallback)"),
-        Err(e) => eprintln!("[voice] proximity voice chat is off: cannot open UDP {}: {e}", if s.voice.port == 0 { port } else { s.voice.port }),
+        Ok(udp) => mc_server::slog!("[voice] proximity voice chat on UDP {udp} (the game connection is the fallback)"),
+        Err(e) => mc_server::slog!("[voice] proximity voice chat is off: cannot open UDP {}: {e}", if s.voice.port == 0 { port } else { s.voice.port }),
     }
     // the extension `serve-client-updates` (SRV-UPDATE): the signed client update in `<files>/updates/` is announced in the server-list answer and
     // downloaded on the game port. Off, or with no bundle there, the wire is vanilla.
@@ -346,20 +348,20 @@ fn main() {
             updates = updates.with_install_dir(exe_dir.join(mc_update::server::FOLDER));
         }
         if mc_update::embedded_pubkey().is_none() {
-            eprintln!("[update] this build has no update key (a dev build): no client update is served");
+            mc_server::slog!("[update] this build has no update key (a dev build): no client update is served");
         } else {
             for n in updates.refresh() {
-                eprintln!("[update] {n}");
+                mc_server::slog!("[update] {n}");
             }
             match updates.offer() {
-                Some(o) => eprintln!(
+                Some(o) => mc_server::slog!(
                     "[update] serving the client update v{} (compat {}, {} MB) from {}",
                     o.version,
                     o.compat,
                     o.size.div_ceil(1 << 20).max(1),
                     if o.from_install { "this install" } else { "the server's updates folder" }
                 ),
-                None => eprintln!("[update] no client update found (none in this install's updates folder or in {})", updates.dir().display()),
+                None => mc_server::slog!("[update] no client update found (none in this install's updates folder or in {})", updates.dir().display()),
             }
             listener.borrow_mut().updates = Some(updates);
         }
@@ -372,13 +374,13 @@ fn main() {
         let net = host.server.net();
         let mut props = net.properties.take().expect("the server's properties");
         query = if s.enable_query {
-            eprintln!("Starting GS4 status listener");
+            mc_server::slog!("Starting GS4 status listener");
             mc_server::query::start(&mut props, &bind_ip, port as i32, &motd, &save_name, max)
         } else {
             None
         };
         rcon = if s.enable_rcon {
-            eprintln!("Starting remote control listener");
+            mc_server::slog!("Starting remote control listener");
             mc_server::rcon::start(&mut props, &bind_ip, port as i32)
         } else {
             None
@@ -400,18 +402,18 @@ fn main() {
     let mut admin = if host.worldgen.is_some() {
         match mc_server::worldgen_admin::AdminServer::start(&files) {
             Ok(a) => {
-                eprintln!("World Studio admin socket on 127.0.0.1:{} ({})", a.port(), a.info_file().display());
+                mc_server::slog!("World Studio admin socket on 127.0.0.1:{} ({})", a.port(), a.info_file().display());
                 Some(a)
             }
             Err(e) => {
-                eprintln!("(the World Studio admin socket could not start: {e})");
+                mc_server::slog!("(the World Studio admin socket could not start: {e})");
                 None
             }
         }
     } else {
         None
     };
-    eprintln!("Done. Listening on {bind_ip}:{port} (type op NAME, then use commands in chat; stop to quit)");
+    mc_server::slog!("Done. Listening on {bind_ip}:{port} (type op NAME, then use commands in chat; stop to quit)");
     // the console
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -435,7 +437,7 @@ fn main() {
         // `MinecraftServer.run`: whatever the tick loop throws is caught here (a panic: a feature that is not ported)
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if mc_server::shutdown_signal::requested() && !host.server.net().stop_requested {
-                eprintln!("Stop signal received: saving and stopping");
+                mc_server::slog!("Stop signal received: saving and stopping");
                 host.server.net().stop_requested = true;
             }
             while let Ok(cmd) = rx.try_recv() {
@@ -469,7 +471,7 @@ fn main() {
             // (LOD-SERVER-CACHE: what the LOD service did, with the tick stats)
             if n.ticks % 200 == 0 {
                 if let Some(line) = n.lod_report() {
-                    eprintln!("[lod-server] {line}");
+                    mc_server::slog!("[lod-server] {line}");
                 }
             }
         }
@@ -488,7 +490,7 @@ fn main() {
                     }
                 }));
                 if closed.is_err() {
-                    eprintln!("(the players could not be told that the server closed)");
+                    mc_server::slog!("(the players could not be told that the server closed)");
                 }
                 mc_server::shutdown_signal::mark_done();
                 return;
@@ -507,7 +509,7 @@ fn main() {
             listener.borrow_mut().poll_until(&mut host.server, next, || {});
         } else if now - next > Duration::from_secs(2) && last_warn.is_none_or(|w| now - w >= Duration::from_secs(15)) {
             // (vanilla caps the gap only when its warning is due: within 15 s of the last one a long gap is ticked in full)
-            eprintln!("Can't keep up! Did the system time change, or is the server overloaded?");
+            mc_server::slog!("Can't keep up! Did the system time change, or is the server overloaded?");
             last_warn = Some(now);
             next = now;
         }
@@ -533,7 +535,7 @@ fn art_scan_command(world: &std::path::Path) -> i32 {
         }
         Err(e) => {
             println!("[art] scan failed {e}");
-            eprintln!("The scan failed: {e}");
+            mc_server::slog!("The scan failed: {e}");
             1
         }
     }
@@ -554,7 +556,7 @@ fn upgrade_world_command(dir: &std::path::Path, preset: &str, range: Option<&str
     let bounds = match bounds {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("{e}");
+            mc_server::slog!("{e}");
             return 1;
         }
     };
@@ -568,7 +570,7 @@ fn upgrade_world_command(dir: &std::path::Path, preset: &str, range: Option<&str
             0
         }
         Err(e) => {
-            eprintln!("The world was not upgraded: {e}");
+            mc_server::slog!("The world was not upgraded: {e}");
             1
         }
     }

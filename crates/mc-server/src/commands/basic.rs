@@ -319,7 +319,7 @@ impl Net {
         );
         let _ = std::fs::create_dir_all(&dir);
         if let Err(e) = std::fs::write(dir.join(name), report) {
-            eprintln!("Could not save profiler results: {e}");
+            crate::slog!("Could not save profiler results: {e}");
         }
     }
 
