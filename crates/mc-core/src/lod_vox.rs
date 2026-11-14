@@ -139,15 +139,17 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
         // (the half section without blocks, that is not in the snapshot, is air under the open sky: `voxel::OPEN_AIR`, with the column's biome)
         let slab = out.get_or_insert_with(|| (0..SLAB_VOLUME).map(|i| voxel::pack(0, snap.biomes[i & 255], 0xF0)).collect());
         let base = half * 4096;
+        let (data, blk_light): (&[u8], &[u8]) = (&sec.data, &sec.block_light);
+        let sky_arr = sec.sky_light.as_deref();
         for i in 0..4096usize {
             let id = sec.blocks.get(i).copied().unwrap_or(0) as u16 | (sec.add.as_deref().map_or(0, |a| nib(a, i)) as u16) << 8;
-            let state = if id == 0 { 0 } else { id << 4 | nib(&sec.data, i) as u16 };
-            let sky = match sec.sky_light.as_deref() {
+            let state = if id == 0 { 0 } else { id << 4 | nib(data, i) as u16 };
+            let sky = match sky_arr {
                 Some(s) => nib(s, i),
                 None if has_sky => 15,
                 None => 0,
             };
-            let light = sky << 4 | nib(&sec.block_light, i);
+            let light = sky << 4 | nib(blk_light, i);
             slab[base + i] = voxel::pack(state, snap.biomes[i & 255], light);
         }
     }

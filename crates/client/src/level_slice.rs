@@ -198,6 +198,8 @@ impl LevelSlice {
         (za, zb): (i32, i32),
     ) {
         let sky = if light && has_sky { sec.sky_light.as_deref() } else { None };
+        // (SECTION-UNIFORM: the nibble arrays resolved to slices once, not per cell)
+        let (data, blk_light): (&[u8], &[u8]) = (&sec.data, &sec.block_light);
         for y in ya..yb {
             for z in za..zb {
                 let base = ((y & 15) << 8 | (z & 15) << 4) as usize;
@@ -211,10 +213,10 @@ impl LevelSlice {
                     let at = row + (x - x0) as usize;
                     ids[at] = id;
                     let cell = &mut cells[at];
-                    cell.meta = nib(&sec.data, i);
+                    cell.meta = nib(data, i);
                     if light {
                         let s = sky.map_or(0, |l| nib(l, i));
-                        let b = nib(&sec.block_light, i);
+                        let b = nib(blk_light, i);
                         cell.sky = s;
                         cell.blk = b;
                         cell.raw = s.max(b);

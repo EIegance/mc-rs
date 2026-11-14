@@ -179,7 +179,7 @@ fn band_light_round_trips_and_carries_no_blocks() {
         assert_eq!(got.iter().map(|(sy, _, _)| *sy).collect::<Vec<_>>(), vec![-3, 17]);
         for ((_, block, sky), want) in got.iter().zip([&a, &b]) {
             assert_eq!(block, &want.block_light);
-            assert_eq!(sky, &want.sky_light);
+            assert_eq!(sky.as_deref(), want.sky_light.as_deref());
         }
         // the packet is the light only: much shorter than the same sections whole
         assert!(p.raw_len < BandSections::build(7, -2, &[(-3, &a), (17, &b)], has_sky).raw_len);
@@ -246,4 +246,36 @@ fn the_position_packets_already_carry_the_whole_range() {
     let (_, back) = round_trip(&EntityTeleport { id: 4, x: 0, y: 300 * 32, z: 0, yaw: 0, pitch: 0 });
     assert!(back.dump().contains(&format!("y={};", 300 * 32)), "{}", back.dump());
     assert_same(&EntityMovePosition { id: 4, dx: 1, dy: -128, dz: 127, yaw: 0, pitch: 0, hasAngles: false });
+}
+
+#[test]
+fn uniform_light_sections_send_the_same_bytes_as_dense_ones() {
+    // SECTION-UNIFORM: a section whose nibble arrays are uniform packs to the bytes of the same section with dense arrays, and decodes uniform
+    use mc_core::nibbles::Nibbles;
+    for has_sky in [true, false] {
+        let mut uni = Section::new(-16, has_sky);
+        uni.blocks[5] = 3;
+        uni.set_block_light(1, 2, 3, 4);
+        uni.set_block_light(1, 2, 3, 0); // dense again, all 0
+        if has_sky {
+            uni.sky_light = Some(Nibbles::FULL);
+        }
+        let mut dense = Section::new(-16, has_sky);
+        dense.blocks[5] = 3;
+        dense.data = Nibbles::Dense(vec![0; 2048]);
+        dense.block_light = Nibbles::Dense(vec![0; 2048]);
+        if has_sky {
+            dense.sky_light = Some(Nibbles::Dense(vec![0xFF; 2048]));
+        }
+        assert!(!uni.data.is_dense() && !uni.sky_light.as_ref().is_some_and(|s| s.is_dense()));
+        let (a, b) = (BandSections::build(1, 2, &[(-1, &uni)], has_sky), BandSections::build(1, 2, &[(-1, &dense)], has_sky));
+        assert_eq!((a.raw_len, &a.compressed), (b.raw_len, &b.compressed));
+        let (l, m) = (BandLight::build(1, 2, &[(-1, &uni)], has_sky), BandLight::build(1, 2, &[(-1, &dense)], has_sky));
+        assert_eq!((l.raw_len, &l.compressed), (m.raw_len, &m.compressed));
+        let got = a.sections().unwrap();
+        assert_eq!(got.len(), 1);
+        let g = &got[0].1;
+        assert!(!g.data.is_dense() && !g.block_light.is_dense(), "decoded uniform arrays hold no heap");
+        assert_eq!((&g.data, &g.block_light, &g.sky_light), (&uni.data, &uni.block_light, &uni.sky_light));
+    }
 }

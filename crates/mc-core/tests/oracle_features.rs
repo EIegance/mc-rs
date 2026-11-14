@@ -33,7 +33,7 @@ fn hash(world: &World, sx: i32, sz: i32) -> i32 {
                 match s {
                     None => add(-1),
                     Some(s) => {
-                        for arr in [&s.blocks, &s.data, &s.block_light, s.sky_light.as_ref().unwrap()] {
+                        for arr in [&s.blocks[..], &s.data[..], &s.block_light[..], &s.sky_light.as_ref().unwrap()[..]] {
                             for &b in arr.iter() {
                                 add(b as i8 as i32);
                             }
