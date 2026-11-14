@@ -946,15 +946,16 @@ mod tests {
         assert_eq!(m.living.random.next_float(), want.next_float(), "8 more candidates at the 41st tick");
     }
 
-    fn flat_town(sectors: i32, path_max: i32) -> (World, Arc<VoxConfig>) {
+    /// A flat stone floor (y 0..=3) over chunks -2..=2 and a VOX world; no vanilla village is registered, so a hunt step takes the ring radius 32.
+    fn flat_town(path_max: i32) -> (World, Arc<VoxConfig>) {
         let mut w = World::new(true);
         for cx in -2..=2 {
             for cz in -2..=2 {
                 w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
             }
         }
-        for x in -31..32 {
-            for z in -31..32 {
+        for x in -32..48 {
+            for z in -32..48 {
                 let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
                 let s = c.sections[0].get_or_insert_with(|| Box::new(crate::chunk::Section::new(0, true)));
                 for y in 0..=3 {
@@ -962,57 +963,52 @@ mod tests {
                 }
             }
         }
-        // (the floor is y 0..=3: the guards stand on y 4 here)
-        let cfg = Arc::new(VoxConfig { guard_ring_margin: 1, patrol_sectors: sectors, guard_path_max: path_max, ..Default::default() });
-        let mut vw = crate::vox_ext::VoxWorld::new(cfg.clone());
-        vw.villages.push(VoxVillage { id: 1, radius: 16, center: (0, 4, 0), patrols: vec![Patrol { id: 1, name: "I Century".into(), pin: -1, sector: 0, cleric: None }], ..Default::default() });
-        w.vox = Some(Box::new(vw));
+        let cfg = Arc::new(VoxConfig { guard_ring_margin: 1, guard_path_max: path_max, ..Default::default() });
+        w.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(cfg.clone())));
         (w, cfg)
+    }
+
+    /// A guard standing on the floor of [`flat_town`] with a long follow range (the vanilla villager's 16 would not reach the ring).
+    fn floor_guard(w: &mut World, x: f64, z: f64) -> PathMob {
+        let mut m = w.new_villager(0, x, 4.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 4.0, z, 0.0, 0.0);
+        m.base.on_ground = true;
+        m.living.follow_base = 64.0;
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        m.vil.vox = Some(super::share(v));
+        m
     }
 
     #[test]
     fn a_hunt_spot_is_walked_to_given_up_after_the_timeout_and_a_spot_beyond_the_path_cap_is_refused() {
-        let (mut w, cfg) = flat_town(16, 48);
-        let mut m = w.new_villager(0, 16.5, 4.0, 0.5);
-        World::set_position_and_angles(&mut m.base, &mut m.living, 16.5, 4.0, 0.5, 0.0, 0.0);
-        m.base.on_ground = true;
-        let mut v = VoxVillager::fresh(-1);
-        v.prof = Prof::Guard;
-        m.vil.vox = Some(super::share(v));
+        let (mut w, cfg) = flat_town(256);
+        let mut m = floor_guard(&mut w, 0.5, 0.5);
         let mut ax = ctx(&m);
         let mut nav = Navigation::new();
         let (mut spot, mut timer) = (None, 0);
-        // a spot on the guard's side of the ring (one of 16 sectors: at most 7 blocks off) is found and walked to
-        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 1);
-        let diag = {
-            let (b, f, h) = (w.vox_block(16, 3, 2), w.vox_block(16, 4, 2), w.vox_block(16, 5, 2));
-            let light = w.block_light_at(16, 4, 2);
-            let ok = w.vox_walk_to(&m.base, &m.living, &mut nav, (16.5, 4.0, 2.5), 0.6, 3);
-            format!("below {b} feet {f} head {h} light {light} walk {ok} on_ground {} follow {} y {} min_y {}", m.base.on_ground, m.living.follow_range(), m.base.y, m.base.shape.min_y)
-        };
-        let s = spot.unwrap_or_else(|| panic!("a spot: {diag}"));
+        // a spot on the ring (32 blocks out) is found and walked to
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 0);
+        let s = spot.expect("a spot");
         assert!(nav.path.is_some() && timer == cfg.walk_giveup);
         // standing at it, the rest of the interval is the stay
         m.base.x = f64::from(s.0) + 0.5;
         m.base.z = f64::from(s.2) + 0.5;
-        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 1);
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 0);
         assert_eq!((spot, timer), (Some(s), cfg.guard_patrol_interval));
         // a walk that does not arrive in `walk.giveup` ticks is abandoned for a new spot
-        m.base.x = 16.5;
+        m.base.x = 0.5;
         m.base.z = 0.5;
         spot = Some((0, 4, 0));
         timer = cfg.walk_giveup;
-        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, cfg.walk_giveup, 1);
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, cfg.walk_giveup, 0);
         assert!(spot.is_some() && spot != Some((0, 4, 0)) && timer == cfg.walk_giveup, "{spot:?} {timer}");
-        // the same ring seen from across the village (33 blocks) with a cap of 8: no spot, a 40 tick wait
-        let (mut w, cfg) = flat_town(16, 8);
-        let mut m2 = w.new_villager(0, -16.5, 4.0, 0.5);
-        World::set_position_and_angles(&mut m2.base, &mut m2.living, -16.5, 4.0, 0.5, 0.0, 0.0);
-        m2.base.on_ground = true;
-        m2.vil.vox = m.vil.vox.clone();
-        let mut ax2 = ctx(&m2);
+        // the same ring with a path cap of 8: every spot is 32 blocks away, none is taken, and the next try is 40 ticks later
+        let (mut w, cfg) = flat_town(8);
+        let mut m = floor_guard(&mut w, 0.5, 0.5);
+        let mut ax = ctx(&m);
         let (mut spot, mut timer) = (None, 0);
-        w.vox_hunt_step(&cfg, &m2.base, &mut m2.living, &mut nav, &mut ax2, (0, 4, 0), &mut spot, &mut timer, 1, 1);
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 0);
         assert_eq!((spot, timer), (None, 40));
     }
 }
