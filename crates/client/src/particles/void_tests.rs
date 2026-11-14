@@ -117,7 +117,7 @@ fn an_explosion_draws_its_sound_pitch_floats_before_the_particles() {
     pm.settings.particles = 0;
     let rec = mc_core::world::ExplosionRecord { x: 8.5, y: 40.5, z: 8.5, power: 4.0, blocks: vec![(10, 40, 9), (7, 41, 8)], velocities: Vec::new() };
     pm.explosion(&mut w, &rec);
-    let mut reference = JavaRandom::new(21 ^ 0x7777_7777);
+    let reference = JavaRandom::new(21 ^ 0x7777_7777);
     // the sound (2), then two blocks of five draws each
     for _ in 0..2 + 2 * 5 {
         reference.next_float();
