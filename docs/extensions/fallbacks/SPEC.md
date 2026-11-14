@@ -2,7 +2,10 @@
 
 User request 2026-11-13: "a fallback for every new block or mob addition, so if we need to roll back a world or client it doesn't cause
 immediate crashes; every new block should have a fallback texture and model, same with entities, handed to unsupported clients."
-Status: spec only (Opus survey 2026-11-13, main d6265b1e6 + the unlanded batch 3b review branch a41f6b808). Nothing built.
+Status: F1-F6 done (2026-11-13). F1 table + guard, F2 simulation tolerance, F3 network substitution, F4 client unknown visuals, F5 world file, F6 the
+rollback test (`mc-server/tests/rollback_unknown_ids.rs`). **Rollback floor = the first build that contains F1-F6** (`fallback::FLOOR_LEVEL` 32): rolling
+a world back to that build or any later one is safe; rolling back to an earlier build is not (it panics on new ids and drops new items). Mark that build
+"rollback floor" in `docs/BUILDS.md` when it is built. User-facing note: `docs/extensions/fallbacks/USER-NOTE.md`.
 
 ## 1. Survey: what is not vanilla today
 
@@ -152,3 +155,15 @@ block/item/entity/window adds its row in the same commit (the F1 test fails othe
 - `mc-core/src/fallback/world_file.rs`: `<world>/mcrs/fallbacks.json`, format 1 (`format`, `compat`, `build`, `blocks`, `items`; `meta` / `damage` = `"zero"`, `"keep"` or 16 values). `install(dir)` on world open (feeds `set_world_rows` / `set_world_item_rows` with the rows of ids this build lacks; clears them for a world without a usable file), `write(dir, COMPAT, build)` on every save and at world creation (own table + kept foreign declarations, skipped when identical, atomic rename). Corrupt / newer-format file: own table only, a message on stderr.
 - `Meta::Table` (16 values) carries a newer build's `Meta::Map`. Item rows too (`world_item_row`, used by `item_for`). The `entities` map of section 5 is not written: a rolled-back server never simulates foreign entities and `entity_fallback` is exhaustive over the kinds it knows.
 - The simulation of a placeholder block stays `UNKNOWN_BLOCK` (the file's stand-in feeds the packets, F3, not the collision shape).
+
+## F6 as built
+
+- `mc-server/tests/rollback_unknown_ids.rs` (one test, zlib regions only): the new build saves a world holding all 20 block ids and 23 item ids of the table, the
+  Sonar / barrel / lathe tile entities, chests, two player inventories and dropped items with new items (tagged), a Custom Painting, a villager's `Vox` record, an
+  unknown entity (`FutureMob`) and tile entity (`FutureTile`), unknown block ids (3000, 255), pending ticks of new blocks. An OLDER build (hook
+  `fallback::set_older_build`: `block::registered` / `item::registered` answer `None` for every id of the table, the Sonar tile entity and the Custom Painting
+  are unknown kinds, VOX off) loads it, ticks 400 times with flowing water, two explosions and a walking villager beside the blocks, serves a vanilla client and a
+  full client (the vanilla one meets only vanilla ids, no window 12-14, no Sonar tile; the full one gets the real ids), saves; the new build loads it again and
+  every block, tile entity, pending tick, item, painting, Vox record, unknown entity, inventory and `fallbacks.json` is byte-equal to the first save.
+- The mask lives in `mc-core` (`fallback::older_build`, `lacks_block`, `lacks_item`; consulted only for ids above vanilla). The client's mesh of a placeholder id is
+  F4's own unit tests (`block_renderer::unknown_tests`): the client crate is a binary, so a process-wide mask would race its unit tests.
