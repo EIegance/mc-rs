@@ -1422,7 +1422,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
         .dedicated()
-        .hint("Every console line and every line of server.log starts with the date and time, like vanilla's server.log; off prints the plain text and writes no log file.")
+        .hint("Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)
