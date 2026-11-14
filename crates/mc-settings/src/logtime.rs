@@ -113,10 +113,8 @@ pub fn parse_prefix(line: &str) -> Option<(LogStamp, LogLevel, &str)> {
         (LogLevel::Info, r)
     } else if let Some(r) = rest.strip_prefix("WARNING] ") {
         (LogLevel::Warning, r)
-    } else if let Some(r) = rest.strip_prefix("SEVERE] ") {
-        (LogLevel::Severe, r)
     } else {
-        return None;
+        (LogLevel::Severe, rest.strip_prefix("SEVERE] ")?)
     };
     Some((LogStamp { year: year as u16, month: month as u8, day: day as u8, hour: hour as u8, minute: minute as u8, second: second.min(59) as u8 }, level, after))
 }
