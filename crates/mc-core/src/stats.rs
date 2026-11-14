@@ -201,7 +201,7 @@ fn mined_tables() -> &'static ([Option<i32>; 256], Vec<i32>) {
         let mut list = Vec::new();
         for (i, e) in t.iter_mut().enumerate() {
             let b = i as i32;
-            if crate::block::by_id(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b) && !crate::custom_art::is_reserved(b) && !crate::sonar::is_block(b) {
+            if crate::block::registered(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b) && !crate::custom_art::is_reserved(b) && !crate::sonar::is_block(b) {
                 *e = Some(BLOCKS_MINED_BASE + b);
                 list.push(BLOCKS_MINED_BASE + b);
             }
@@ -225,7 +225,7 @@ pub fn mined_list() -> &'static [i32] {
 pub fn used_stat(id: i32) -> Option<i32> {
     static TABLE: OnceLock<Vec<Option<i32>>> = OnceLock::new();
     let t = TABLE.get_or_init(|| {
-        let mut t: Vec<Option<i32>> = (0..32000).map(|i| crate::item::by_id(i).filter(|_| !crate::bp_ext::blocks::in_range(i) && !crate::custom_art::is_reserved(i) && !crate::sonar::is_block(i)).map(|_| ITEMS_USED_BASE + i)).collect();
+        let mut t: Vec<Option<i32>> = (0..32000).map(|i| crate::item::registered(i).filter(|_| !crate::bp_ext::blocks::in_range(i) && !crate::custom_art::is_reserved(i) && !crate::sonar::is_block(i)).map(|_| ITEMS_USED_BASE + i)).collect();
         apply_merges(&mut t, |_| {});
         t
     });
@@ -235,12 +235,12 @@ pub fn used_stat(id: i32) -> Option<i32> {
 /// `Stats.USED`: the item ids (256 and up: the items that are not blocks) of the used statistics, in registration order.
 pub fn used_list() -> &'static [i32] {
     static LIST: OnceLock<Vec<i32>> = OnceLock::new();
-    LIST.get_or_init(|| (256..32000).filter(|i| crate::item::by_id(*i).is_some()).collect())
+    LIST.get_or_init(|| (256..32000).filter(|i| crate::item::registered(*i).is_some()).collect())
 }
 
 /// `Stats.ITEMS_BROKEN[id].id`: the damageable items (16973824 + id), after `mergeBlockStats`.
 pub fn broken_stat(id: i32) -> Option<i32> {
-    crate::item::by_id(id).filter(|p| p.max_damage > 0 && !p.has_custom_data).map(|_| ITEMS_BROKEN_BASE + id)
+    crate::item::registered(id).filter(|p| p.max_damage > 0 && !p.has_custom_data).map(|_| ITEMS_BROKEN_BASE + id)
 }
 
 /// `Stats.ITEMS_CRAFTED[id].id`: the items that are a recipe's or a smelting result (16842752 + id), after `mergeBlockStats`
@@ -252,7 +252,7 @@ pub fn crafted_stat(id: i32) -> Option<i32> {
         let results = crate::recipe_table::RECIPES.iter().filter(|r| r.result.1 > 0).map(|r| r.result.0);
         let smelted = (0..4096).filter_map(|i| crate::world::World::smelting_result_of(i).map(|s| s.id));
         for id in results.chain(smelted) {
-            if crate::item::by_id(id).is_some() {
+            if crate::item::registered(id).is_some() {
                 t[id as usize] = Some(ITEMS_CRAFTED_BASE + id);
             }
         }
@@ -267,17 +267,17 @@ pub fn crafted_stat(id: i32) -> Option<i32> {
 fn created(id: i32) -> bool {
     let item_of = |base: i32| id.checked_sub(base).filter(|i| (0..32000).contains(i));
     if let Some(b) = id.checked_sub(BLOCKS_MINED_BASE).filter(|b| (0..256).contains(b)) {
-        return crate::block::by_id(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b) && !crate::custom_art::is_reserved(b) && !crate::sonar::is_block(b);
+        return crate::block::registered(b).is_some() && !NO_STATS.contains(&b) && !crate::bp_ext::blocks::in_range(b) && !crate::custom_art::is_reserved(b) && !crate::sonar::is_block(b);
     }
     if let Some(i) = item_of(ITEMS_CRAFTED_BASE) {
         // (the crafted statistics exist for the results of recipes and smeltings: before the merge they are all in the table)
         return crafted_created(i);
     }
     if let Some(i) = item_of(ITEMS_USED_BASE) {
-        return crate::item::by_id(i).is_some() && !crate::bp_ext::blocks::in_range(i) && !crate::custom_art::is_reserved(i) && !crate::sonar::is_block(i);
+        return crate::item::registered(i).is_some() && !crate::bp_ext::blocks::in_range(i) && !crate::custom_art::is_reserved(i) && !crate::sonar::is_block(i);
     }
     if let Some(i) = item_of(ITEMS_BROKEN_BASE) {
-        return crate::item::by_id(i).is_some_and(|p| p.max_damage > 0 && !p.has_custom_data);
+        return crate::item::registered(i).is_some_and(|p| p.max_damage > 0 && !p.has_custom_data);
     }
     false
 }
@@ -287,7 +287,7 @@ fn crafted_created(item: i32) -> bool {
     SET.get_or_init(|| {
         let results = crate::recipe_table::RECIPES.iter().filter(|r| r.result.1 > 0).map(|r| r.result.0);
         let smelted = (0..4096).filter_map(|i| crate::world::World::smelting_result_of(i).map(|s| s.id));
-        results.chain(smelted).filter(|id| crate::item::by_id(*id).is_some()).collect()
+        results.chain(smelted).filter(|id| crate::item::registered(*id).is_some()).collect()
     })
     .contains(&item)
 }
@@ -693,7 +693,7 @@ mod tests {
         assert!(is_local(ACHIEVEMENT_BASE) && !is_local(ACHIEVEMENT_BASE + 1));
         // every icon is a registered block or item
         for a in &ACHIEVEMENTS {
-            assert!(crate::item::by_id(a.icon).is_some(), "{}: icon {}", a.name, a.icon);
+            assert!(crate::item::registered(a.icon).is_some(), "{}: icon {}", a.name, a.icon);
         }
     }
 

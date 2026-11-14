@@ -63,14 +63,17 @@ impl DeferredPacket {
     }
 }
 
-/// A compression job's input: the chunk bytes, and whether the memo of shared compressions is asked (SHARED-CHUNK-PACKETS).
-pub(crate) type ZlibJob = (Vec<u8>, bool);
+/// A compression job's input: the chunk bytes, whether the memo of shared compressions is asked (SHARED-CHUNK-PACKETS), and whether the
+/// receivers read zstd (ZSTD-WIRE: such a job skips the memo, level 1 costs less than hashing and sharing the bytes).
+pub(crate) type ZlibJob = (Vec<u8>, bool, bool);
 
 pub(crate) type ZlibPool = mc_core::perf::pool::Pool<u64, ZlibJob, Vec<u8>>;
 
 /// The compression of one job: `data::deflate_into_input_sized`, through the memo when another player may have the same bytes.
-fn zlib_job(memo: &Shared, (all, share): &ZlibJob) -> Vec<u8> {
-    if *share {
+fn zlib_job(memo: &Shared, (all, share, zstd): &ZlibJob) -> Vec<u8> {
+    if *zstd {
+        data::compress_wire(all, true)
+    } else if *share {
         (*memo.compress(all, data::deflate_into_input_sized)).clone()
     } else {
         data::deflate_into_input_sized(all)
@@ -79,7 +82,7 @@ fn zlib_job(memo: &Shared, (all, share): &ZlibJob) -> Vec<u8> {
 
 impl Net {
     /// Queues the compression of `all` and returns the job's key (the pool is made on first use).
-    fn submit_zlib(&mut self, all: Vec<u8>, share: bool, packet: DeferredPacket) -> u64 {
+    fn submit_zlib(&mut self, all: Vec<u8>, share: bool, zstd: bool, packet: DeferredPacket) -> u64 {
         let cfg = mc_core::perf::config();
         if self.chunk_zlib.is_none() {
             let memo = self.chunk_memo.clone();
@@ -87,7 +90,7 @@ impl Net {
         }
         let key = self.next_deferred;
         self.next_deferred += 1;
-        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, (all, share));
+        let queued = self.chunk_zlib.as_mut().unwrap().submit(key, (all, share, zstd));
         assert!(queued, "a chunk packet's compression is always queued");
         self.deferred_packets.insert(key, packet);
         key
@@ -117,8 +120,8 @@ impl Net {
     /// the layer is off; the caller sends it inline.
     pub(crate) fn send_chunks_deferred(&mut self, world: &World, idx: usize, tick: i32, list: &[(i32, i32)]) -> bool {
         // (HZ-4: nothing to compress for a memory connection: the caller stores the bytes inline)
-        // (SPAWN-SONAR: a client without the Sonar block is sent a rewritten copy inline, see `sonar_sub`)
-        if !self.may_defer() || self.raw_chunks_for(idx) || self.sonar_sub_for(idx) {
+        // (FALLBACKS F3: a client that lacks ids the chunks hold is sent a rewritten copy inline, see `fallback_sub`; chunks of vanilla ids only are deferred as for anyone)
+        if !self.may_defer() || self.raw_chunks_for(idx) || (self.fallback_sub_for(idx) && list.iter().any(|&(cx, cz)| world.chunk(cx, cz).is_none_or(crate::fallback_sub::chunk_has_foreign))) {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);
@@ -129,7 +132,8 @@ impl Net {
         if share {
             self.chunk_memo.set_tick(tick);
         }
-        let key = self.submit_zlib(all, share, DeferredPacket::Chunks(packet));
+        let zstd = self.wire_zstd(idx);
+        let key = self.submit_zlib(all, share, zstd, DeferredPacket::Chunks(packet));
         self.reserve(idx, tick, key, id);
         true
     }
@@ -152,14 +156,24 @@ impl Net {
         if receivers.is_empty() {
             return true;
         }
-        // (SPAWN-SONAR: one encoding for every receiver cannot serve a client without the Sonar block: all are sent inline)
-        if receivers.iter().any(|&idx| self.sonar_sub_for(idx)) {
+        // (FALLBACKS F3: one encoding for every receiver cannot serve a client that lacks ids the chunk holds: all are sent inline)
+        if receivers.iter().any(|&idx| self.fallback_sub_for(idx)) && world.chunk(key.0, key.1).is_none_or(crate::fallback_sub::chunk_has_foreign) {
             return false;
         }
         let id = packet.id();
-        let job =self.submit_zlib(bytes, false, DeferredPacket::Chunk(packet));
-        for idx in receivers {
-            self.reserve(idx, tick, job, id);
+        // (ZSTD-WIRE: the receivers that read zstd get their own job; with none of them the one zlib job is what it always was)
+        let (zstd_rx, zlib_rx): (Vec<usize>, Vec<usize>) = receivers.into_iter().partition(|&idx| self.wire_zstd(idx));
+        if !zstd_rx.is_empty() {
+            let job = self.submit_zlib(bytes.clone(), false, true, DeferredPacket::Chunk(packet.clone()));
+            for idx in zstd_rx {
+                self.reserve(idx, tick, job, id);
+            }
+        }
+        if !zlib_rx.is_empty() {
+            let job = self.submit_zlib(bytes, false, false, DeferredPacket::Chunk(packet));
+            for idx in zlib_rx {
+                self.reserve(idx, tick, job, id);
+            }
         }
         true
     }

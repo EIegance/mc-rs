@@ -127,7 +127,7 @@ fn compress_all(raws: &[((i32, i32), Vec<u8>)]) -> Vec<Vec<u8>> {
                         if i >= raws.len() {
                             return done;
                         }
-                        done.push((i, mc_core::compression::zlib_compress(&raws[i].1)));
+                        done.push((i, mc_core::compression::compress_chunk(&raws[i].1)));
                     }
                 })
             })

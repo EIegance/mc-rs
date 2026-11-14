@@ -57,7 +57,7 @@ pub fn block_of(name: &str) -> R<(i32, i32)> {
         Err(_) => names::item(name).ok_or_else(|| err(format!("There is no block called '{name}'")))?,
     };
     let id = ITEM_TO_BLOCK.iter().find(|(i, _)| *i == id).map_or(id, |(_, b)| *b);
-    if id != 0 && !((1..256).contains(&id) && mc_core::block::by_id(id).is_some()) {
+    if id != 0 && !((1..256).contains(&id) && mc_core::block::registered(id).is_some()) {
         return Err(err(format!("'{name}' is not a block")));
     }
     Ok((id, meta.clamp(0, 15)))

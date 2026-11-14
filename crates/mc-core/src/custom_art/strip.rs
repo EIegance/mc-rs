@@ -11,16 +11,13 @@
 //!
 //! The functions are pure and total: any id, any stack, empty slots; nothing here touches a world. Wiring them into an export is the exporter's job.
 
-use super::{BLANK_DISC, CRAFTING_TABLE, CUSTOM_DISC, CUSTOM_PAINTING, DISC_LATHE, EASEL, JUKEBOX, PAINTING_ITEM, RECORD_13};
+use super::{BLANK_DISC, CUSTOM_DISC, CUSTOM_PAINTING, DISC_LATHE, EASEL, PAINTING_ITEM};
 use crate::item::ItemStack;
 
 /// The vanilla block an art block id becomes, or `None` for any other id. The metadata (a facing) is dropped by the caller: 0 in both targets.
 pub fn strip_block(id: i32) -> Option<i32> {
-    match id {
-        EASEL => Some(CRAFTING_TABLE),
-        DISC_LATHE => Some(JUKEBOX),
-        _ => None,
-    }
+    // (the stand-ins are the fallback table's rows: one list for the strip routine and for a client that lacks the art blocks)
+    matches!(id, EASEL | DISC_LATHE).then(|| crate::fallback::stand_in_block(id)).flatten()
 }
 
 /// What happens to one stack.
@@ -39,8 +36,7 @@ pub fn strip_stack(s: &ItemStack) -> Stripped {
     let to = |id: i32| Stripped::Replace(ItemStack::new(id, s.size, 0));
     match s.id {
         EASEL | DISC_LATHE => to(strip_block(s.id).expect("an art block")),
-        CUSTOM_PAINTING => to(PAINTING_ITEM),
-        CUSTOM_DISC => to(RECORD_13),
+        CUSTOM_PAINTING | CUSTOM_DISC => to(crate::fallback::stand_in_item(s.id).expect("an art item has a fallback row")),
         BLANK_DISC => Stripped::Remove,
         _ => Stripped::Keep,
     }

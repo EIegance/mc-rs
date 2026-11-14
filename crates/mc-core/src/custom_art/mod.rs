@@ -46,7 +46,6 @@ pub const WINDOW_DISC_LATHE: u8 = 14;
 pub const PAINTING_ITEM: i32 = 321;
 /// The dye item (`Items.DYE`, any damage is a dye of some colour) the Easel charges.
 pub const DYE_ITEM: i32 = 351;
-const CRAFTING_TABLE: i32 = 58;
 const JUKEBOX: i32 = 84;
 const RECORD_13: i32 = 2256;
 

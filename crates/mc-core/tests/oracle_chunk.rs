@@ -67,6 +67,7 @@ fn word(r: &Record, n: usize) -> &str {
 
 #[test]
 fn chunks_match_oracle() {
+    mc_core::fallback::set_oracle_vanilla(true); // the original erases / drops ids it lacks (F2 keeps them in play)
     let records = load("chunknbt.golden");
     let mut gen: Option<((i64, i32), OverworldGenerator)> = None;
     let (mut states, mut writes, mut loads) = (0, 0, 0);

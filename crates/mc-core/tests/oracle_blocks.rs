@@ -58,7 +58,7 @@ fn blocks_match_oracle() {
             }
             "block" => {
                 let id = r.v(0).i();
-                let b = block::by_id(id).unwrap_or_else(|| panic!("{ctx}: block {id} missing"));
+                let b = block::registered(id).unwrap_or_else(|| panic!("{ctx}: block {id} missing"));
                 registered[id as usize] = true;
                 assert_eq!(b.id, id);
                 assert_eq!(b.key.map(String::from), opt_text(r, 1), "{ctx}: key");
@@ -103,7 +103,7 @@ fn blocks_match_oracle() {
             }
             "unregistered" => {
                 let id = r.v(0).i();
-                assert!(block::by_id(id).is_none(), "{ctx}");
+                assert!(block::registered(id).is_none(), "{ctx}");
                 assert_eq!(block::is_solid_render(id), r.v(1).z(), "{ctx}");
                 assert_eq!(block::opacity(id), r.v(2).i(), "{ctx}");
                 assert_eq!(block::is_translucent(id), r.v(3).z(), "{ctx}");
@@ -119,7 +119,7 @@ fn blocks_match_oracle() {
     for id in 0..4096 {
         // (the backports' own blocks, `bp_ext::blocks`, are not the original's: ids 200..=231 are theirs)
         if !registered[id as usize] && !unregistered_translucent.contains(&id) && !mc_core::bp_ext::blocks::in_range(id) && !mc_core::custom_art::is_block(id) && !mc_core::sonar::is_block(id) {
-            assert!(block::by_id(id).is_none());
+            assert!(block::registered(id).is_none());
             assert!(!block::is_solid_render(id) && block::opacity(id) == 0 && !block::is_translucent(id));
             assert!(block::light(id) == 0 && !block::uses_neighbor_light(id));
         }

@@ -253,6 +253,11 @@ impl Net {
         (self.chunk_memo.stats(), self.band_memo.stats())
     }
 
+    /// ZSTD-WIRE: whether player `idx` is sent zstd chunk data (it registered `MCRS|Zstd`, and the server has zstd on: `MC_CHUNK_CODEC=zlib` switches it off).
+    pub(crate) fn wire_zstd(&self, idx: usize) -> bool {
+        self.zstd_wire_on && self.players[idx].zstd_wire
+    }
+
     /// Whether compressed chunk data is shared: two players or more (with one nothing is, and the memo stays empty and untouched).
     pub(crate) fn memo_on(&self) -> bool {
         self.shared_chunk_packets && self.players.len() >= 2
@@ -273,7 +278,11 @@ impl Net {
     }
 
     /// `data::deflate_into_input_sized(&all)` for the bulk chunk packet of a player, from the memo when another player had the same bytes.
-    pub(crate) fn bulk_compressed_inline(&mut self, all: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn bulk_compressed_inline(&mut self, idx: usize, all: Vec<u8>) -> Vec<u8> {
+        // (ZSTD-WIRE: a player that registered `MCRS|Zstd` gets a zstd frame, never through the memo)
+        if self.wire_zstd(idx) {
+            return crate::data::compress_wire(&all, true);
+        }
         if !self.memo_on() {
             return crate::data::deflate_into_input_sized(&all);
         }
@@ -282,7 +291,10 @@ impl Net {
     }
 
     /// `zlib_compress(raw)` for protocol v2 band sections, from the memo when another player was sent the same sections.
-    pub(crate) fn band_compressed(&mut self, raw: &[u8]) -> Vec<u8> {
+    pub(crate) fn band_compressed(&mut self, idx: usize, raw: &[u8]) -> Vec<u8> {
+        if self.wire_zstd(idx) {
+            return mc_core::compression::zstd_compress(raw, mc_core::compression::ZSTD_WIRE_LEVEL);
+        }
         if !self.memo_on() {
             return mc_core::compression::zlib_compress(raw);
         }

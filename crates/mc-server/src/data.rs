@@ -70,6 +70,19 @@ pub fn deflate_into_input_sized(bytes: &[u8]) -> Vec<u8> {
     c
 }
 
+/// ZSTD-WIRE: the compressed data of a chunk packet: a zstd frame (wire level) for a peer that registered `MCRS|Zstd`, else
+/// [`deflate_into_input_sized`]. A frame is never cut to the input's length.
+pub fn compress_wire(bytes: &[u8], zstd: bool) -> Vec<u8> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    if zstd {
+        mc_core::compression::zstd_compress(bytes, mc_core::compression::ZSTD_WIRE_LEVEL)
+    } else {
+        deflate_into_input_sized(bytes)
+    }
+}
+
 /// HZ-4: the chunk data of a memory connection, uncompressed: a 0 byte (no zlib stream starts with it) and the bytes.
 /// `mc_net::packets` reads this form as well as zlib.
 pub fn store_uncompressed(bytes: &[u8]) -> Vec<u8> {
@@ -108,10 +121,10 @@ pub fn chunk_packet_parts(world: &World, cx: i32, cz: i32, full: bool, sections:
 
 /// One chunk of the far ring (SRV-RD) as a bulk packet with its data compressed, and the raw bytes before compression. The chunk is a viewer's
 /// copy read from the save: nothing about it is in a `World`.
-pub fn far_chunk_packet(chunk: &Chunk, cx: i32, cz: i32, has_sky: bool) -> (WorldChunks, usize) {
+pub fn far_chunk_packet(chunk: &Chunk, cx: i32, cz: i32, has_sky: bool, zstd: bool) -> (WorldChunks, usize) {
     let (bytes, secs, upper) = write_chunk_data(chunk, true, 65535, has_sky);
     let raw = bytes.len();
-    let compressed = deflate_into_input_sized(&bytes);
+    let compressed = compress_wire(&bytes, zstd);
     let p = WorldChunks {
         chunkX: Some(vec![cx]),
         chunkZ: Some(vec![cz]),

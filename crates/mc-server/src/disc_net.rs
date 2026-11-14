@@ -202,6 +202,10 @@ impl Net {
     /// The Disc Lathe's use (`BlockUse::OpenDiscLathe`): `OpenInventoryMenu` (type 14, "Disc Lathe", 2 slots), the menu (its slots live in the menu itself), its
     /// listener.
     pub fn open_disc_lathe(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (FALLBACKS F3: a client that lacks the window is not sent it: the use does nothing for it)
+        if !mc_core::fallback::window_allowed(custom_art::WINDOW_DISC_LATHE, self.players[idx].fb_level) {
+            return;
+        }
         self.rescue_replaced_menu(world, idx);
         let tick = self.ticks;
         let sp = &mut self.players[idx];

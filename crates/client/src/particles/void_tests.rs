@@ -107,3 +107,20 @@ fn a_big_explosion_next_to_the_camera_makes_its_particles_without_a_stall() {
     #[cfg(not(debug_assertions))]
     assert!(ms < 600.0, "{ms:.1} ms for {n_blocks} blocks");
 }
+
+/// `Explosion.damageBlocks` on the client: the sound's pitch takes two `nextFloat` before the big puff, then each block draws its three
+/// position floats and the two of the speed (`nextFloat() * nextFloat() + 0.3`), in this order.
+#[test]
+fn an_explosion_draws_its_sound_pitch_floats_before_the_particles() {
+    let mut w = empty();
+    let mut pm = ParticleManager::new(21);
+    pm.settings.particles = 0;
+    let rec = mc_core::world::ExplosionRecord { x: 8.5, y: 40.5, z: 8.5, power: 4.0, blocks: vec![(10, 40, 9), (7, 41, 8)], velocities: Vec::new() };
+    pm.explosion(&mut w, &rec);
+    let reference = JavaRandom::new(21 ^ 0x7777_7777);
+    // the sound (2), then two blocks of five draws each
+    for _ in 0..2 + 2 * 5 {
+        reference.next_float();
+    }
+    assert_eq!(pm.wrnd.next_float(), reference.next_float());
+}

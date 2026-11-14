@@ -147,6 +147,9 @@ pub fn pane_top_sprite(meta: i32) -> &'static str {
 
 /// The name of the backport sprite behind a [`BlockRender`] sprite index (`SPRITE_BASE + n`).
 pub fn sprite_name(i: u16) -> Option<&'static str> {
+    if i == crate::fallback_look::UNKNOWN_SPRITE_INDEX {
+        return Some(mc_core::fallback::UNKNOWN_SPRITE);
+    }
     SPRITES.get(usize::from(i.checked_sub(SPRITE_BASE)?)).copied()
 }
 
@@ -230,6 +233,8 @@ pub fn render(id: i32) -> Option<&'static BlockRender> {
         .or_else(|| if mc_core::bp_ext::blocks::in_range(id) { rows().iter().find(|r| r.0 == id).map(|r| &r.1) } else { None })
         // (CUSTOM-ART's Easel and Disc Lathe)
         .or_else(|| crate::custom_art_blocks::render(id))
+        // (FALLBACKS F4: an id this build does not register is the unknown block)
+        .or_else(|| crate::fallback_look::render(id))
 }
 
 /// `(name, vanilla sprite)` of every backport sprite that has no file or switch behind it: the atlas indexes the name as the vanilla sprite of the
@@ -515,7 +520,8 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(213).is_none() && render(199).is_none());
+        // (an id nobody registers is the unknown block, FALLBACKS F4)
+        assert!(std::ptr::eq(render(213).unwrap(), crate::fallback_look::block_row()) && std::ptr::eq(render(199).unwrap(), crate::fallback_look::block_row()));
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
         assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);

@@ -94,7 +94,7 @@ impl Core {
         }
         if r.is_oversize_stub(cx & 31, cz & 31) {
             return match std::fs::read(&side) {
-                Ok(data) => Some(crate::region::ChunkStream { compression: 2, data }),
+                Ok(data) => Some(crate::region::ChunkStream { compression: if crate::compression::is_zstd(&data) { crate::region::COMPRESSION_ZSTD } else { 2 }, data }),
                 Err(e) => {
                     eprintln!("the chunk {cx},{cz} is stored in {} which cannot be read: {e}", side.display());
                     None
@@ -353,7 +353,7 @@ fn io_thread(shared: Arc<Shared>) {
         match job {
             Job::Write(key, data) => {
                 let encoded = crate::nbt::write_ref(&JString::new(), &lock(&data)).expect("chunk NBT encodes");
-                let compressed = crate::compression::zlib_compress(&encoded);
+                let compressed = crate::compression::compress_chunk(&encoded);
                 drop(encoded);
                 lock(&shared.core).apply_write(key.0, key.1, &compressed);
                 let mut q = lock(&shared.queue);
@@ -582,7 +582,7 @@ impl RegionStorage {
             return;
         }
         // (the region may be damaged: `apply_write` says so and drops the chunk)
-        lock(&self.shared.core).apply_write(cx, cz, &crate::compression::zlib_compress(&bytes));
+        lock(&self.shared.core).apply_write(cx, cz, &crate::compression::compress_chunk(&bytes));
     }
 
     /// The layer's region IO, made on first use (None: the layer is off).

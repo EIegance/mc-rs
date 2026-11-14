@@ -303,7 +303,7 @@ mod tests {
             assert!(item_gui(id).is_some() && block_gui(id).is_some(), "item {id}");
             assert!(crate::backport::extra_gui(id, 0, None).is_some() && crate::backport::extra_block_gui(id, 0).is_some(), "the backport tables reach {id}");
         }
-        assert!(render(213).is_none() && render(216).is_none());
+        assert!(std::ptr::eq(render(213).unwrap(), crate::fallback_look::block_row()) && std::ptr::eq(render(216).unwrap(), crate::fallback_look::block_row()));
         // the butcher block: front where it looks, the plain side behind and beside, top and bottom
         let r = render(209).unwrap();
         for (meta, front) in [(0, 3), (1, 4), (2, 2), (3, 5)] {
