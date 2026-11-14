@@ -41,6 +41,7 @@ impl World {
                     let v = vox_mut(ax);
                     if let Some(g) = v.guard.as_mut() {
                         g.morale = (g.morale + n * cfg.morale_kill).min(100);
+                        g.killed |= n > 0;
                     }
                 }
             }

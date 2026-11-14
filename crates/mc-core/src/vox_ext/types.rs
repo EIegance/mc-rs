@@ -277,6 +277,9 @@ pub struct VoxGuardState {
     pub hired: i64,
     /// Alpha 2 (E2): the barracks bed it is billeted in.
     pub billet: Option<[i32; 3]>,
+    /// A3-2b (user's Q1 decision): the consecutive dawns without a kill, and whether a kill happened since the last dawn (`guards.rs` `vox_guard_dawn`).
+    pub dry: u8,
+    pub killed: bool,
 }
 
 impl VoxGuardState {

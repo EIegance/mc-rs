@@ -258,6 +258,7 @@ impl World {
             g.morale = (g.morale + cap_kills * cfg.morale_kill).min(100);
             g.merit = (i32::from(g.merit) + merit).clamp(0, i32::from(u16::MAX)) as u16;
             g.form[0] = (i32::from(g.form[0]) + n).min(255) as u8;
+            g.killed |= n > 0;
         }
         if patrol == 0 {
             return;
@@ -276,6 +277,7 @@ impl World {
             let g = Arc::make_mut(arc).guard.as_mut().expect("a guard");
             g.merit = (i32::from(g.merit) + n * cfg.merit_kill).clamp(0, i32::from(u16::MAX)) as u16;
             g.morale = (g.morale + n * cfg.morale_group_kill).min(100);
+            g.killed |= n > 0;
         }
     }
 
