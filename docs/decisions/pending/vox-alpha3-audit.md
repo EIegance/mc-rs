@@ -25,7 +25,7 @@ alpha 2's show content.
 ## Questions for the user (recommendation first)
 - **Q1 Morale (F4):** (a) *recommended:* a night patrolled to dawn costs no morale; -15 only for a guard that neither patrolled nor slept, and kills still add;
   (b) keep -15 every dawn, as PLAN 1.8 says (patrols fade in safe villages: "guards lose levels" is the stated purpose); (c) a covered sector counts as +5 morale per night.
-- **Q2 Alpha-3 content after the fixes:** (a) *recommended:* work beats + children and nitwit life + friends (LIVING-VILLAGE 1, ranks 4/11), then visitors, then
+- **Q2 Alpha-3 content after the fixes:** (a) *recommended:* work beats + children and nitwit life + friends (LIVING-VILLAGE 1, ranks 4/11), then (visitors struck, user 2026-11-14) 
   loom/grindstone/cartography functions; (b) visitors first; (c) the chronicle and weddings first.
 - **Q3 A player rings the bell:** (a) *recommended:* by day it calls a gather (villagers within 48 walk to the bell for 600 ticks); at night with a hostile
   in the village it starts the alarm; (b) sound only.

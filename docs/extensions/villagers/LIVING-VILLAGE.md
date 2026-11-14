@@ -91,8 +91,8 @@ Effects stay inside existing levers (stock, rare chance, morale, mourning days, 
 | **Harvest feast** | larder >= 80 % and 3 food kinds; at most once per 8 days | evening at the bell (or tavern) until 13500: the butcher grills, nitwits dance, a jukebox plays, fireworks at dusk | spends 25 % of the larder; everyone's food flag is met next day; Leisure +3 for 2 days (inside the cap) | one late bedtime |
 | **Festival** | happiness >= 75 for 3 dawns; at most once per 16 days | a whole day: half work time, games at the bell, children run with fireworks, the market is open | the next re-roll draws its rare roll twice (question 8) | as the feast |
 | **Project done** | a Consul project's need turns met (section 4) | at the next gather: bell, hearts, one firework, the Consul bows to the builders | chronicle entry; the next project appears | none |
-| **Village tier-up** | Hamlet < 10 adults; Village 10+; Town 20+ with 6 professions, a Ledger and H >= 50; City 35+ with 10 professions, 2 patrols and H >= 70 | title on screen like the village name ("Oakham is now a Town"), fireworks | tiers unlock: market (Village), feast and festival (Town), visitors and caravans (City) | none |
-| **Visitors** (rare, one at a time) | Town or larger; 1 in 6 days | **refugee family** takes spare beds when H >= 70; **bard** (note bubbles at the bell for a day); **pilgrim cleric** (heals); **kingdom caravan** (a villager with a chested donkey from another village of the same Kingdom) | refugees = growth without breeding; a caravan gives both villages +10 % stock that cycle | 1-3 entities, despawn at dusk |
+| **Village tier-up** | Hamlet < 10 adults; Village 10+; Town 20+ with 6 professions, a Ledger and H >= 50; City 35+ with 10 professions, 2 patrols and H >= 70 | title on screen like the village name ("Oakham is now a Town"), fireworks | tiers unlock: market (Village), feast and festival (Town), ~~visitors and caravans~~ (struck) (City) | none |
+| ~~**Visitors**~~ (struck, user 2026-11-14: "We're not doing visitors") | Town or larger; 1 in 6 days | **refugee family** takes spare beds when H >= 70; **bard** (note bubbles at the bell for a day); **pilgrim cleric** (heals); **kingdom caravan** (a villager with a chested donkey from another village of the same Kingdom) | refugees = growth without breeding; a caravan gives both villages +10 % stock that cycle | 1-3 entities, despawn at dusk |
 | **Children's games / nitwit leisure / gossip** | free-running beats | tag, hide and seek, sitting, dancing; at the bell villagers swap one **news token** (death, birth, promotion, rare offer); the needs panel shows it as one line ("They say the librarian has Fortune III") | information only: no prices, no reputation (the 1.14 gossip stays out) | 1 byte per villager |
 | **Weather** | rain or thunder | wanderers prefer covered cells; thunder cancels the gathering (the 1-of-2-days flag rule of review 5 covers it) | none | a path-cost tweak |
 
@@ -155,7 +155,7 @@ bring the first animal pair, and supply the ingots and diamonds for the top gear
 | 12 | Weddings, births, funerals, night-watch story, gossip tokens | M | high | 3 |
 | 13 | Feast + festival + fireworks | M | high | 3 |
 | 14 | Repairs log (mason, toolsmith) | M | medium | 3 |
-| 15 | Visitors and kingdom caravans | L | medium | 3 |
+| 15 | ~~Visitors and kingdom caravans~~ (struck, user 2026-11-14) | - | - | - |
 | 16 | Tower archers fed by the fletcher (with the user's defense tower schematic) | L | medium | 3+ |
 | 17 | Desire paths: masons turn the most-walked grass into gravel (off by default, question 3) | M | medium | 3+ |
 
@@ -192,4 +192,4 @@ bring the first animal pair, and supply the ingots and diamonds for the top gear
    the Ledger list only / neither (walk door to door).
 10. **Larder?** A shared village food store filled by farmers, fishers and butchers, capacity from barrels / personal inventories only (PLAN).
 11. **Village tiers?** Hamlet, Village, Town, City by population, professions and happiness, unlocking events / titles only / none.
-12. **Visitors?** Refugee families, a bard, a pilgrim cleric, kingdom caravans / refugees only / none.
+12. ~~**Visitors?**~~ **Answered 2026-11-14: no visitors.** Refugee families, a bard, a pilgrim cleric, kingdom caravans / refugees only / none.

@@ -6,6 +6,10 @@ Base: the 1.14 villager system (professions, job sites, schedule, food, breeding
 from 1.14: gossip and per-player prices (everyone pays the same), trade XP leveling, mid-cycle restocks, 1.14 textures for the existing
 looks, and 1.14 golem rules (the 1.6.4 golem spawning stays).
 
+**User decisions 2026-11-14:** (1) **"We're not doing visitors"**: the visitors (refugee family, bard, pilgrim cleric, kingdom caravan) are struck from the
+plan (LIVING-VILLAGE section 3 row and rank 15, alpha 3 lists). (2) **"Just do whatever is next"**: the next alpha-3 package is A3-6, the living-village content
+(work beats, children and nitwit life, friends; `docs/decisions/pending/vox-a3-6-beats.md`).
+
 **Core principle (user):** villagers level up because the player builds them a good life (home, work, social life, freedom, food,
 sleep, family), not because the player trades with them. Building is what drives trading power.
 
