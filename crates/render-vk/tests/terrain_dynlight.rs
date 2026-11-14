@@ -111,10 +111,11 @@ fn a_light_raises_the_block_light_of_the_sections_it_touches_and_only_those() {
     let far = t.upload_section((6, 0, 0), 0, [layer(quad(4.0, 12.0, 8.0)), None]);
     let dark = frame(&mut r, &t, 0, CAM, &[a[0]]);
     assert_eq!(dark.pixel(W / 2, H / 2)[0], 0, "no light: the block light 0 column of the ramp");
-    // a light in the middle of the quad's plane, level 15 (ILLUM-EDGES: lit per pixel, so the centre is at the light, the corners (4, 4, 8 ..) sqrt(32) away)
+    // a light in the middle of the quad's plane, level 15: the corners (4, 4, 8 .. ) are sqrt(32) away
     t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
-    let want = expect_red(15.0 * 16.0);
+    let corner = 15.0 - 32f32.sqrt();
+    let want = expect_red(corner * 16.0);
     let got = f32::from(lit.pixel(W / 2, H / 2)[0]);
     assert!((got - want).abs() < 6.0, "the quad's centre is {got}, the formula says {want}");
     assert_eq!(lit.pixel(2, 2), dark.pixel(2, 2), "outside the quad: the clear colour");
@@ -137,10 +138,9 @@ fn a_cone_lights_what_it_points_at_and_not_what_is_behind_it() {
     let toward = DynLight { pos: at, level: 1.0, cone: Some(Cone { dir: [0.0, 0.0, -1.0], reach }) };
     t.set_dyn_lights(lights(&[toward]));
     let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
-    // (per pixel: the centre of the quad is on the axis, 16 blocks from the light)
-    let centre = cone_level([0.0, 0.0, -16.0], [0.0, 0.0, -1.0], reach);
-    assert!(centre > 5.0, "the formula lights the centre: {centre}");
-    let want = expect_red(centre * 16.0);
+    let corner = cone_level([-4.0, -4.0, -16.0], [0.0, 0.0, -1.0], reach);
+    assert!(corner > 5.0, "the formula lights the corners: {corner}");
+    let want = expect_red(corner * 16.0);
     let got = f32::from(lit.pixel(W / 2, H / 2)[0]);
     assert!((got - want).abs() < 6.0, "the quad's centre is {got}, the cone formula says {want}");
     // aimed the other way: only the glow (1 - 16 < 0) remains, the quad is dark
@@ -152,11 +152,11 @@ fn a_cone_lights_what_it_points_at_and_not_what_is_behind_it() {
     finish(r, t, "cone");
 }
 
-/// ILLUM-EDGES: the light is worked out per pixel, not per vertex: a light in the middle of a quad whose four corners are equally far from it is brightest in the
-/// middle and falls off towards the corners (per vertex the quad was one flat level), the fall-off is the same on both diagonals of the quad (the two
-/// triangles of it show no seam), and a cone whose soft edge crosses the quad lights it symmetrically.
+/// ILLUM-EDGES: the light is worked out per vertex (flat cost): a light in the middle of a quad whose four corners are equally far from it lights the quad
+/// flat (the corner level), and a cone aimed at the quad lights it symmetrically about its axis, with no brighter or darker triangle (the four corners of a
+/// quad on the axis' symmetry axes are alike, so the two triangles of the face interpolate the same level).
 #[test]
-fn the_light_is_per_pixel_so_a_face_shows_no_triangles() {
+fn the_light_is_per_vertex_and_a_cone_face_shows_no_triangles() {
     use render_vk::terrain::dynlight::Cone;
     let Some((mut r, t)) = setup() else { return };
     let a = t.upload_section((0, 0, 0), 0, [layer(quad(2.0, 14.0, 8.0)), None]);
@@ -165,11 +165,9 @@ fn the_light_is_per_pixel_so_a_face_shows_no_triangles() {
     let red = |x: u32, y: u32| i32::from(lit.pixel(x, y)[0]);
     let (cx, cy) = (W / 2, H / 2);
     let (dx, dy) = (14u32, 14u32);
-    assert!(red(cx, cy) > red(cx + dx, cy + dy) + 20, "brighter in the middle: {} vs {}", red(cx, cy), red(cx + dx, cy + dy));
-    // the four points round the middle are alike, on both diagonals (a quad is two triangles split along one of them)
-    let c = [red(cx - dx, cy - dy), red(cx + dx, cy - dy), red(cx - dx, cy + dy), red(cx + dx, cy + dy)];
+    let c = [red(cx, cy), red(cx - dx, cy - dy), red(cx + dx, cy - dy), red(cx - dx, cy + dy), red(cx + dx, cy + dy)];
     for v in c {
-        assert!((v - c[0]).abs() <= 12, "the four sides of the quad light alike: {c:?}");
+        assert!((v - c[0]).abs() <= 12, "per vertex, a quad with equally lit corners is flat: {c:?}");
     }
     // a cone aimed at the quad: lit symmetrically about its axis
     let toward = DynLight { pos: [8.0, 8.0, 24.0], level: 1.0, cone: Some(Cone { dir: [0.0, 0.0, -1.0], reach: 28.0 }) };
@@ -177,10 +175,9 @@ fn the_light_is_per_pixel_so_a_face_shows_no_triangles() {
     let lit = frame(&mut r, &t, 0, CAM, &[a[0]]);
     let red = |x: u32, y: u32| i32::from(lit.pixel(x, y)[0]);
     let c = [red(cx - dx, cy - dy), red(cx + dx, cy - dy), red(cx - dx, cy + dy), red(cx + dx, cy + dy)];
-    // (left and right of the axis alike; the rows differ a little, the pixel grid is not centred on the quad's middle)
-    assert!((c[0] - c[1]).abs() <= 14 && (c[2] - c[3]).abs() <= 14, "the cone lights the quad symmetrically: {c:?}");
-    assert!(red(cx, cy) > c[0], "brightest on the axis: {} vs {c:?}", red(cx, cy));
-    finish(r, t, "per pixel");
+    // (left and right of the axis alike, and both diagonals of the quad alike)
+    assert!((c[0] - c[1]).abs() <= 14 && (c[2] - c[3]).abs() <= 14 && (c[0] - c[3]).abs() <= 14, "the cone lights the quad symmetrically: {c:?}");
+    finish(r, t, "per vertex");
 }
 
 /// A section next to a lit one that the light does not reach (mask 0) is drawn exactly as without the light, in the same frame, while the lit one changes.
@@ -246,8 +243,7 @@ fn the_translucent_pass_and_the_palette_vertex_are_lit_too() {
     let a = t.upload_section((0, 0, 0), 0, [None, layer(quad(4.0, 12.0, 8.0))]);
     t.set_dyn_lights(lights(&[DynLight::point([8.0, 8.0, 8.0], 15.0)]));
     let lit = frame(&mut r, &t, 1, CAM, &[a[1]]);
-    // (per pixel: the quad's centre is at the light)
-    let want = expect_red(15.0 * 16.0);
+    let want = expect_red((15.0 - 32f32.sqrt()) * 16.0);
     assert!((f32::from(lit.pixel(W / 2, H / 2)[0]) - want).abs() < 6.0, "translucent: {:?}", lit.pixel(W / 2, H / 2));
     // the 16-byte palette vertex goes through the same `place`
     t.set_vertex_palette(true);

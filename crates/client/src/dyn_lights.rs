@@ -208,9 +208,11 @@ pub fn effective_mode() -> Mode {
 
 /// The brightest level of a cone (on its axis, at the wearer).
 pub const CONE_PEAK: f32 = 15.0;
-/// The cosines where a cone's angular falloff ends (32 degrees off the axis) and where it is full (11 degrees); the shader's constants.
-pub const CONE_COS_OUTER: f32 = 0.848_048_1;
-pub const CONE_COS_INNER: f32 = 0.981_627_2;
+/// The shader's cone constants (`render_vk::terrain::dynlight`): the tangent of the half angle far from the light (32 degrees), the margin in blocks added to the
+/// width at every distance (and the axial ramp-in), and the share of the width at full strength.
+pub const CONE_TAN: f32 = 0.624_869_35;
+pub const CONE_SOFT: f32 = 3.0;
+pub const CONE_CORE: f32 = 0.25;
 /// The most sources a frame has with `dynamic_lights` off (only helmet cones are gathered then).
 pub const CONE_ONLY_MAX: usize = 8;
 
@@ -250,15 +252,23 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The level of a cone at `v`, the vector from the wearer: 0 past the reach or behind, else `15 * (1 - (d / reach)^2) * smoothstep(32 deg, 11 deg, angle)`.
+/// The level of a cone at `v`, the vector from the wearer: 0 past the reach or behind, else `15 * (1 - (d / reach)^2)` times a lateral falloff across the axis
+/// (width `a * CONE_TAN + CONE_SOFT`, full inside `CONE_CORE` of it) and an axial ramp-in over `CONE_SOFT` blocks (`a` = the distance along the axis).
 pub fn cone_level(v: [f32; 3], c: Cone) -> f32 {
-    let d = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if c.reach <= 0.0 || d >= c.reach {
+    let d2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if c.reach <= 0.0 || d2 >= c.reach * c.reach {
         return 0.0;
     }
-    let cos = if d > 1.0e-4 { (v[0] * c.dir[0] + v[1] * c.dir[1] + v[2] * c.dir[2]) / d } else { 1.0 };
-    let t = d / c.reach;
-    CONE_PEAK * (1.0 - t * t) * smoothstep(CONE_COS_OUTER, CONE_COS_INNER, cos)
+    let a = v[0] * c.dir[0] + v[1] * c.dir[1] + v[2] * c.dir[2];
+    if a <= 0.0 {
+        return 0.0;
+    }
+    let u = (d2 - a * a).max(0.0).sqrt() / (a * CONE_TAN + CONE_SOFT);
+    if u >= 1.0 {
+        return 0.0;
+    }
+    let t = d2.sqrt() / c.reach;
+    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_SOFT, a)
 }
 
 /// The glow round a wearer of Illumination `level` (1..=3): 5, 6 or 7 blocks of `level - distance`.
@@ -484,9 +494,9 @@ mod tests {
         assert_eq!(level_at(&c, [0.0, 64.0, -7.0]), 0.0);
         assert_eq!(level_at(&c, [10.0, 64.0, 0.0]), 0.0);
         assert_eq!(level_at(&c, [0.0, 64.0, 20.0]), 0.0, "the reach");
-        // the soft edge between 11 and 32 degrees
+        // the soft edge: full near the axis, nothing past about 47 degrees 10 blocks out (the cone is 3 blocks wider than its 32 degrees, ILLUM-EDGES)
         let at = |deg: f64| level_at(&c, [10.0 * deg.to_radians().sin(), 64.0, 10.0 * deg.to_radians().cos()]);
-        assert!((at(5.0) - 11.25).abs() < 1e-3 && at(40.0) == 0.0 && at(20.0) > 0.0 && at(20.0) < 11.25);
+        assert!((at(5.0) - 11.25).abs() < 0.3 && at(60.0) == 0.0 && at(35.0) > 0.0 && at(35.0) < 11.25);
         // the raise of a lightmap coordinate follows: on the axis 10 blocks out it is 11.25 * 16 = 180
         assert_eq!(raise_with(&c, 0, [0.0, 64.0, 10.0]), 180);
     }
