@@ -17,3 +17,14 @@ Decisions (the spec did not settle them):
   block to `docs/perf/STRESS-HISTORY.md`. "Tick" = poll + tick + poll of the bench loop (the part of the 50 ms the tick thread works), 15 s runs, view 8, warm
   chunks, fake clients of the test (login + flying packets + chat), not `mc_bot` (needs a jar + the oracle's session server rules; the fake clients are what NIO-2 used).
 - COMPAT: not bumped (no packet or format change).
+
+## NIO-5 result (oracle VM, PMU, view 8, warm chunks, A B A B x2, counted from the clients connect to their leaving; table in docs/perf/STRESS-HISTORY.md)
+| bots | transport | user Ginsn | kernel Ginsn | worst tick ms | p99 tick ms |
+|---|---|---|---|---|---|
+| 1 | inline / threaded | 3.556 / 3.548 (-0.2 %) | 0.304 / 0.185 (-38.9 %) | 8.8 / 8.3 | 6.4 / 6.0 |
+| 8 | inline / threaded | 8.770 / 8.702 (-0.8 %) | 0.536 / 0.358 (-33.2 %) | 25.9 / 21.8 (-15.8 %) | 22.5 / 19.7 (-12.6 %) |
+| 100 | inline / threaded | 44.01 / 44.13 (+0.3 %) | 3.108 / 3.663 (+17.9 %) | 204.8 / 107.2 (-47.7 %) | 143.8 / 96.9 (-32.7 %) |
+
+Reading: tick-thread user instructions do not drop (the tick own work, chunk packets and compression, dominates; the spec 15 % estimate did not
+materialise); kernel time drops 33-39 % at 1-8 bots but RISES 18 % at 100 (the tick wakes many writer threads); the gain is the tail: worst tick -48 %
+and p99 -33 % at 100 bots. Not slower at 1 bot. Open: batch the writer wake-ups per poll to cut the 100-bot kernel time.
