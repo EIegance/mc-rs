@@ -121,7 +121,7 @@ pub struct Shared {
     pub pending: AtomicUsize,
     /// The reader waits for bytes or for the tick (see [`super::Listener::settle`]).
     pub idle: AtomicBool,
-    /// Raw bytes the reader has read, counted after what they framed was queued.
+    /// Raw bytes the reader has read (counted before they are framed; wait for  after it).
     pub read_total: AtomicU64,
     wake: Arc<Wake>,
     threads: Arc<AtomicUsize>,
@@ -293,6 +293,8 @@ fn reader_loop(stream: &mut TcpStream, sh: &Shared, key: &RsaPrivateKey, updates
                     continue;
                 }
                 codec.feed(&buf[..n], Instant::now());
+                // (counted before the framing: a gate waits for the tick inside it. `idle` is false from the read's return to the end of the framing)
+                sh.read_total.fetch_add(n as u64, AcqRel);
                 if !frame_loop(&mut codec, sh, key, updates, &mut stopped) {
                     return;
                 }
@@ -302,7 +304,6 @@ fn reader_loop(stream: &mut TcpStream, sh: &Shared, key: &RsaPrivateKey, updates
                     stopped = true;
                     codec.resume(Control::Stop);
                 }
-                sh.read_total.fetch_add(n as u64, AcqRel);
             }
             Err(e) if is_timeout(&e) => {
                 if stopped {

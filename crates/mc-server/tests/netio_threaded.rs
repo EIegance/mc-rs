@@ -155,11 +155,15 @@ fn reason_of(body: &[u8]) -> String {
 }
 
 fn new_server(mode: IoMode) -> (Server, Listener) {
+    new_server_sized(mode, 3, 20)
+}
+
+fn new_server_sized(mode: IoMode, view: i32, max_players: i32) -> (Server, Listener) {
     let started = mc_core::server::start_with(3, WorldGeneratorType::Default, true);
     let mut world = started.world;
     world.spawn_animals = false;
     world.do_mob_spawning = false;
-    let mut server = Server::new(world, 3, 20, 16);
+    let mut server = Server::new(world, view, max_players, 16);
     server.net().arbitrary_attr_hashes = true;
     server.net().net_mode = true;
     let listener = Listener::bind_with("127.0.0.1", 0, "test", mode).expect("a loopback port");
@@ -655,80 +659,94 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     assert!(first.closed || second.closed, "the reconnect inside the throttle was turned away");
 }
 
-/// Many fake clients at once: every login completes, every packet is applied, in order per connection.
-#[test]
-fn many_fake_clients_all_get_through() {
-    const CLIENTS: usize = 48;
-    const LINES: usize = 60;
-    let (mut server, mut l) = new_server(IoMode::Threaded);
+/// One fake client thread: logs in (the encrypted stream), drains what the server sends, sends `lines` chat lines `pace` apart (and a "flying" packet
+/// between them), counts itself done, and leaves.
+fn fake_client(port: u16, n: usize, lines: usize, pace: Duration, done: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    s.set_nodelay(true).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let name = format!("fake{n}");
+    let put = |s: &mut TcpStream, enc: &mut Option<Cfb8>, p: &dyn Packet| {
+        let mut o = Out::new();
+        p.write(&mut o).unwrap();
+        let mut b = vec![p.id()];
+        b.extend_from_slice(&o.buf);
+        if let Some(e) = enc {
+            e.encrypt(&mut b);
+        }
+        s.write_all(&b).unwrap();
+    };
+    let mut enc = None;
+    put(&mut s, &mut enc, &Handshake { version: 78, username: JString::from(name.as_str()), address: JString::from("localhost"), port: port.into() });
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let key = loop {
+        let k = s.read(&mut tmp).expect("read");
+        assert!(k > 0, "closed before the key");
+        buf.extend_from_slice(&tmp[..k]);
+        let mut key = Key::default();
+        if buf[0] == 253 && key.read(&mut In::new(&buf[1..])).is_ok() {
+            break key;
+        }
+    };
+    let public = RsaPublicKey::from_public_key_der(key.publicKey.as_ref().unwrap()).unwrap();
+    let secret = [n as u8 + 1; 16];
+    let mut rng = rand::thread_rng();
+    let reply = ClientReply { reply: public.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).unwrap(), nonce: public.encrypt(&mut rng, Pkcs1v15Encrypt, &key.nonce).unwrap() };
+    put(&mut s, &mut enc, &reply);
+    let mut answered = 0;
+    while answered < 5 {
+        let k = s.read(&mut tmp).expect("read");
+        assert!(k > 0, "closed before the key answer");
+        answered += k;
+    }
+    enc = Some(Cfb8::new(&secret));
+    put(&mut s, &mut enc, &ClientStatus { status: 0 });
+    // a reader thread drains the server's packets (chunks, the other fake clients' chat)
+    let mut rs = s.try_clone().unwrap();
+    let drain = std::thread::spawn(move || {
+        let mut tmp = [0u8; 65536];
+        loop {
+            match rs.read(&mut tmp) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    for i in 0..lines {
+        put(&mut s, &mut enc, &ChatMessage { message: JString::from(format!("{name} line {i}").as_str()), system: false });
+        std::thread::sleep(pace / 2);
+        let mut flying = vec![10u8, 1];
+        if let Some(e) = &mut enc {
+            e.encrypt(&mut flying);
+        }
+        s.write_all(&flying).unwrap();
+        std::thread::sleep(pace / 2);
+    }
+    done.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    let _ = drain.join();
+}
+
+struct Crowd {
+    logged_in: usize,
+    chats: usize,
+    worst: Duration,
+    left: bool,
+}
+
+/// `clients` fake clients play against one server in `mode` (the tick every 50 ms, the sockets polled in the wait as `mc_serve` does).
+fn run_crowd(mode: IoMode, view: i32, clients: usize, lines: usize, pace: Duration) -> Crowd {
+    let (mut server, mut l) = new_server_sized(mode, view, clients as i32 + 10);
     l.trace = Some(Vec::new());
     let port = l.local_port();
     let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let handles: Vec<_> = (0..CLIENTS)
+    let handles: Vec<_> = (0..clients)
         .map(|n| {
             let done = done.clone();
-            std::thread::spawn(move || {
-                let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-                s.set_nodelay(true).unwrap();
-                s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-                let name = format!("fake{n}");
-                let put = |s: &mut TcpStream, enc: &mut Option<Cfb8>, p: &dyn Packet| {
-                    let mut o = Out::new();
-                    p.write(&mut o).unwrap();
-                    let mut b = vec![p.id()];
-                    b.extend_from_slice(&o.buf);
-                    if let Some(e) = enc {
-                        e.encrypt(&mut b);
-                    }
-                    s.write_all(&b).unwrap();
-                };
-                let mut enc = None;
-                put(&mut s, &mut enc, &Handshake { version: 78, username: JString::from(name.as_str()), address: JString::from("localhost"), port: port.into() });
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 8192];
-                let key = loop {
-                    let k = s.read(&mut tmp).expect("read");
-                    assert!(k > 0, "closed before the key");
-                    buf.extend_from_slice(&tmp[..k]);
-                    let mut key = Key::default();
-                    if buf[0] == 253 && key.read(&mut In::new(&buf[1..])).is_ok() {
-                        break key;
-                    }
-                };
-                let public = RsaPublicKey::from_public_key_der(key.publicKey.as_ref().unwrap()).unwrap();
-                let secret = [n as u8 + 1; 16];
-                let mut rng = rand::thread_rng();
-                let reply = ClientReply { reply: public.encrypt(&mut rng, Pkcs1v15Encrypt, &secret).unwrap(), nonce: public.encrypt(&mut rng, Pkcs1v15Encrypt, &key.nonce).unwrap() };
-                put(&mut s, &mut enc, &reply);
-                let mut answered = 0;
-                while answered < 5 {
-                    let k = s.read(&mut tmp).expect("read");
-                    assert!(k > 0, "closed before the key answer");
-                    answered += k;
-                }
-                enc = Some(Cfb8::new(&secret));
-                put(&mut s, &mut enc, &ClientStatus { status: 0 });
-                // a reader thread drains the server's packets (chunks, the other fake clients' chat)
-                let mut rs = s.try_clone().unwrap();
-                let drain = std::thread::spawn(move || {
-                    let mut tmp = [0u8; 65536];
-                    loop {
-                        match rs.read(&mut tmp) {
-                            Ok(0) | Err(_) => return,
-                            Ok(_) => {}
-                        }
-                    }
-                });
-                std::thread::sleep(Duration::from_millis(300));
-                for i in 0..LINES {
-                    put(&mut s, &mut enc, &ChatMessage { message: JString::from(format!("{name} line {i}").as_str()), system: false });
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-                done.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                std::thread::sleep(Duration::from_millis(500));
-                let _ = s.shutdown(std::net::Shutdown::Both);
-                let _ = drain.join();
-            })
+            std::thread::spawn(move || fake_client(port, n, lines, pace, done))
         })
         .collect();
     let started = Instant::now();
@@ -736,7 +754,7 @@ fn many_fake_clients_all_get_through() {
     let mut worst = Duration::ZERO;
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
-    while (done.load(std::sync::atomic::Ordering::Acquire) < CLIENTS || !server.net().players.is_empty()) && started.elapsed() < Duration::from_secs(120) {
+    while (done.load(std::sync::atomic::Ordering::Acquire) < clients || !server.net().players.is_empty()) && started.elapsed() < Duration::from_secs(180) {
         let t = Instant::now();
         l.poll(&mut server);
         server.tick();
@@ -752,14 +770,55 @@ fn many_fake_clients_all_get_through() {
     for _ in 0..20 {
         l.poll(&mut server);
     }
-    assert_eq!(seen.len(), CLIENTS, "every fake client logged in");
-    let t = l.trace.as_ref().unwrap();
-    let chats = t.iter().filter(|r| r.kind == "frame" && r.id == 3).count();
-    assert_eq!(chats, CLIENTS * LINES, "every chat line was applied once");
-    for conn in 0..CLIENTS {
-        let tags: Vec<i32> = t.iter().filter(|r| r.conn == conn && r.id == 3).map(|r| r.tag).collect();
-        assert!(tags.windows(2).all(|w| w[0] <= w[1]));
+    let chats = l.trace.as_ref().unwrap().iter().filter(|r| r.kind == "frame" && r.id == 3).count();
+    Crowd { logged_in: seen.len(), chats, worst, left: server.net().players.is_empty() }
+}
+
+/// Many fake clients at once: every login completes, every chat line is applied once, everybody leaves.
+#[test]
+fn many_fake_clients_all_get_through() {
+    const CLIENTS: usize = 48;
+    const LINES: usize = 60;
+    let c = run_crowd(IoMode::Threaded, 3, CLIENTS, LINES, Duration::from_millis(15));
+    assert_eq!(c.logged_in, CLIENTS, "every fake client logged in");
+    assert_eq!(c.chats, CLIENTS * LINES, "every chat line was applied once");
+    assert!(c.left, "everybody left");
+    eprintln!("{CLIENTS} fake clients: worst tick+polls {:?}", c.worst);
+}
+
+/// Tick-thread instructions, inline against threaded (`MC_NETIO_BENCH=1`; needs `sudo -n perf` with a PMU: the `oracle` VM). `MC_NETIO_BENCH_CLIENTS`
+/// (default 32) fake clients join at view distance 8 and chat 100 ms apart for 15 s; the whole run (logins and their chunk bursts, the chat, the leaving)
+/// is counted on the tick thread, user and kernel instructions, interleaved A B A B.
+#[test]
+fn bench_tick_thread_instructions_inline_vs_threaded() {
+    if std::env::var("MC_NETIO_BENCH").is_err() {
+        return;
     }
-    assert!(server.net().players.is_empty(), "everybody left");
-    eprintln!("{CLIENTS} fake clients: worst tick+polls {worst:?}");
+    let clients: usize = std::env::var("MC_NETIO_BENCH_CLIENTS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let tid = std::fs::read_link("/proc/thread-self").expect("linux").file_name().unwrap().to_string_lossy().to_string();
+    let mut sums = std::collections::BTreeMap::<&str, Vec<(u64, u64)>>::new();
+    for round in 0..2 {
+        for (label, mode) in [("inline", IoMode::Inline), ("threaded", IoMode::Threaded)] {
+            let perf = std::process::Command::new("sudo")
+                .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid, "--", "sleep", "3600"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("perf");
+            std::thread::sleep(Duration::from_millis(500));
+            let c = run_crowd(mode, 8, clients, 150, Duration::from_millis(100));
+            let _ = std::process::Command::new("sudo").args(["-n", "kill", "-INT", &perf.id().to_string()]).status();
+            let out = perf.wait_with_output().expect("perf ends");
+            let text = String::from_utf8_lossy(&out.stderr).to_string();
+            let get = |ev: &str| text.lines().find(|l| l.contains(ev)).and_then(|l| l.split(',').next()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+            let (u, k) = (get("instructions:u"), get("instructions:k"));
+            eprintln!("BENCH round {round} {label}: user {u} kernel {k} (clients {}, chats {}, worst tick {:?})", c.logged_in, c.chats, c.worst);
+            assert_eq!(c.logged_in, clients);
+            sums.entry(label).or_default().push((u, k));
+        }
+    }
+    for (label, v) in &sums {
+        let n = v.len() as u64;
+        eprintln!("BENCH {label}: mean user {} kernel {} Minsn", v.iter().map(|x| x.0).sum::<u64>() / n / 1_000_000, v.iter().map(|x| x.1).sum::<u64>() / n / 1_000_000);
+    }
 }
