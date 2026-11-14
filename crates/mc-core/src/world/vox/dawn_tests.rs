@@ -69,7 +69,7 @@ fn tick(w: &mut World, t: i64) {
 fn masons(w: &mut World, n: i32) -> Vec<u64> {
     (0..n)
         .map(|i| {
-            let (x, z) = (-8 + 2 * i, 2);
+            let (x, z) = (1 + i, 2);
             put(w, x, 61, z + 2, 200, 0);
             spawn(w, f64::from(x) + 0.5, f64::from(z) + 0.5, |m| {
                 let mut v = VoxVillager::fresh(-1);
@@ -203,8 +203,8 @@ fn player(w: &mut World, x: f64, z: f64) {
 
 #[test]
 fn the_reroll_day_shows_to_a_player_within_32_blocks() {
-    // (the first mason stands at x -7.5; entities tick where the chunks around them are loaded)
-    for (px, shown) in [(3.5, true), (26.5, false)] {
+    // (the first mason stands at x 1.5; an entity ticks where the 65 x 65 columns around it are loaded: x 0..15)
+    for (px, shown) in [(3.5, true), (-31.5, false)] {
         let mut w = world(VoxConfig::default());
         let ids = masons(&mut w, 1);
         player(&mut w, px, 2.5);
