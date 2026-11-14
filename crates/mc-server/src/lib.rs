@@ -14,6 +14,7 @@ pub mod deferred;
 pub mod dimension;
 pub mod handler;
 pub mod host;
+pub(crate) mod local_clock;
 pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;

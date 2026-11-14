@@ -748,7 +748,9 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         let now = e.get("name").and_then(Value::as_str).unwrap_or("");
                         ui.add_enabled_ui(!cx.read_only, |ui| {
                             egui::ComboBox::from_id_salt(("spawn-mob", sel, list_name, j)).width(120.0).selected_text(now).show_ui(ui, |ui| {
-                                for m in SPAWNABLE {
+                                // (chunk population only places animals: the creatures list offers no monsters)
+                                let names: &[&str] = if list_name == "creatures" { &mc_worldgen_config::POPULATION_ANIMALS } else { &SPAWNABLE };
+                                for &m in names {
                                     if ui.selectable_label(m == now, m).clicked() && m != now {
                                         ops.push(Op::Set(format!("{ep}.name"), json!(m)));
                                     }

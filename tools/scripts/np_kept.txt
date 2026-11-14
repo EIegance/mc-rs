@@ -25,9 +25,8 @@ crates/mc-core/src/world/pistons.rs:block entity of block {id} | BlockEntity::cr
 crates/mc-core/src/world/redstone.rs:signal of block {id} | all 19 is_signal_source ids have arms | np1-block-arms
 crates/mc-core/src/world/redstone_io.rs:use of block {other} | only levers and buttons reach use_block from play | np1-block-arms
 
-# --- np2: closed sets and small guards (9 sites) ---
+# --- np2: closed sets and small guards (8 sites) ---
 crates/mc-core/src/world/spawner.rs:natural spawning of | names come from monster_entries, creature_entries and the ambient / water lists | np2-closed-sets
-crates/mc-core/src/world/mobs.rs:the population of | the caller draws names only from creature_entries | np2-closed-sets
 crates/mc-core/src/world/monsters.rs:initializing a | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets
 crates/mc-core/src/world/monsters.rs:turning into a wither skeleton after its first tick | the callers run before any tick | np2-closed-sets
 crates/mc-server/src/integrated.rs:a second login on the memory connection | one Link per IntegratedServer; the in-process client logs in once | np2-closed-sets

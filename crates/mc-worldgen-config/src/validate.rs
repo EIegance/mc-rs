@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::types::{biome, BandBiome, CarverConfig, GenConfig, OreDist, YRange, SPAWNABLE};
+use crate::types::{biome, BandBiome, CarverConfig, GenConfig, OreDist, YRange, POPULATION_ANIMALS, SPAWNABLE};
 
 /// One problem: where (`terrain.sea_level`, `ores[3].max_y`) and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1204,6 +1204,13 @@ impl Validator<'_> {
                     let q = format!("{p}.spawns.{list_name}[{j}]");
                     if !SPAWNABLE.contains(&e.name.as_str()) {
                         self.err(&format!("{q}.name"), format!("\"{}\" cannot spawn naturally here (use one of {})", e.name, SPAWNABLE.join(", ")));
+                    }
+                    if list_name == "creatures" && SPAWNABLE.contains(&e.name.as_str()) && !POPULATION_ANIMALS.contains(&e.name.as_str()) {
+                        // chunk population only places animals; a monster / bat / squid belongs in its own list
+                        self.err(
+                            &format!("{q}.name"),
+                            format!("\"{}\" is not an animal: the \"creatures\" list is for {} (put it under monsters, ambient or water)", e.name, POPULATION_ANIMALS.join(", ")),
+                        );
                     }
                     self.int(&format!("{q}.weight"), e.weight, 1, 1000);
                     self.int(&format!("{q}.min"), e.min, 1, 16);
