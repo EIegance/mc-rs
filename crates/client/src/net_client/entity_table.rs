@@ -128,3 +128,11 @@ impl Index<&i32> for EntityTable {
         self.get(id).expect("no entity with that id")
     }
 }
+
+impl<'a> IntoIterator for &'a EntityTable {
+    type Item = (&'a i32, &'a RemoteEntity);
+    type IntoIter = Box<dyn Iterator<Item = (&'a i32, &'a RemoteEntity)> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
