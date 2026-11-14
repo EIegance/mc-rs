@@ -1,7 +1,9 @@
 //! VOX: the trading screen of the Balanced Villager Overhaul (`docs/extensions/villagers/PLAN.md` 2.4), the 1.14 layout over `TraderMenu`'s slots: the offers in a list on the left
 //! (7 rows and a scrollbar; a click selects the offer and asks the server to fill the payments, `MCRS|Vox` Pick), the payments and the result on the right, the level's title with
 //! a progress bar in days, and two more tabs over the list: the villager's needs (a tick or a cross each, the hint of the one under the mouse) and its village (happiness, prices,
-//! mourning, the next re-roll). The panel is drawn with flat fills in vanilla's colours (no new texture file). Only used when the server said Hello (`vox_ui::active`).
+//! mourning, the next re-roll). The look is the modern (1.14+) merchant screen: its panel (`villager.png`, 276 x 166 of a 512 x 256 file) and sprites (scroller, the
+//! trade arrow, the out-of-stock cross, the progress bar) come from the backports' folder (`textures/gui/bp_villager*.png`, manifest rows of `bp_vox_blocks`); a file that
+//! is absent falls back to flat fills in vanilla's colours. Only used when the server said Hello (`vox_ui::active`); without it the vanilla merchant screen is used.
 
 use crate::container::{item_tooltip_lines, render_tooltip, ContainerState};
 use crate::gui;
@@ -23,6 +25,29 @@ pub const ROWS: usize = 7;
 pub const BAR_X: i32 = 94;
 pub const BAR_W: i32 = 6;
 pub const BAR_H: i32 = ROWS as i32 * ROW_H;
+/// The scroller sprite's height (it does not grow with the list, as in the modern screen).
+pub const SCROLL_H: i32 = 27;
+/// The row's parts (relative to the panel): the first cost, the second cost, the arrow and the result.
+pub const A_X: i32 = 10;
+pub const B_X: i32 = 40;
+pub const ARROW_X: i32 = 60;
+pub const R_X: i32 = 73;
+/// The progress bar of the villager's level (relative to the panel): x, y, width, height.
+pub const XP_BAR: (i32, i32, i32, i32) = (136, 16, 102, 5);
+/// The big out-of-stock cross over the arrow between the payments and the result.
+pub const SOLD_X: i32 = 182;
+pub const SOLD_Y: i32 = 35;
+/// The backports' files (`assets.tsv`, 1.21.7).
+pub const PANEL: &str = "textures/gui/bp_villager.png";
+const SCROLLER: &str = "textures/gui/bp_villager_scroller.png";
+const SCROLLER_DISABLED: &str = "textures/gui/bp_villager_scroller_disabled.png";
+const OUT_OF_STOCK: &str = "textures/gui/bp_villager_out_of_stock.png";
+const ARROW: &str = "textures/gui/bp_villager_trade_arrow.png";
+const ARROW_OUT: &str = "textures/gui/bp_villager_trade_arrow_out_of_stock.png";
+const XP_BACKGROUND: &str = "textures/gui/bp_villager_xp_background.png";
+const XP_CURRENT: &str = "textures/gui/bp_villager_xp_current.png";
+/// Every file the screen reads (the manifest test checks each has a row).
+pub const FILES: [&str; 8] = [PANEL, SCROLLER, SCROLLER_DISABLED, OUT_OF_STOCK, ARROW, ARROW_OUT, XP_BACKGROUND, XP_CURRENT];
 /// The tabs over the list.
 pub const TAB_Y: i32 = 3;
 pub const TAB_H: i32 = 13;
@@ -81,6 +106,29 @@ pub fn row_at(px: i32, py: i32, start: usize, n: usize) -> Option<usize> {
     (row < ROWS && start + row < n).then_some(start + row)
 }
 
+/// What of a row a point (relative to the panel) is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    CostA,
+    CostB,
+    Result,
+}
+
+/// The stack of a row under a point's x (relative to the panel): 16 wide each.
+pub fn part_at(px: i32) -> Option<Part> {
+    [(A_X, Part::CostA), (B_X, Part::CostB), (R_X, Part::Result)].into_iter().find(|(x, _)| (*x..*x + 16).contains(&px)).map(|(_, p)| p)
+}
+
+/// The width in pixels of the progress bar's fill for a fraction `done` (0 to 1): none at 0, else at least 1 pixel (the modern bar draws `l + 1`).
+pub fn bar_fill_px(done: f32) -> i32 {
+    let w = XP_BAR.2 - 2;
+    if done <= 0.0 {
+        0
+    } else {
+        ((done.clamp(0.0, 1.0) * w as f32) as i32 + 1).min(w + 2)
+    }
+}
+
 /// The most the list can scroll: the offers that do not fit.
 pub fn max_start(n: usize) -> usize {
     n.saturating_sub(ROWS)
@@ -89,11 +137,10 @@ pub fn max_start(n: usize) -> usize {
 /// The scrollbar's handle: its y (relative to the list's top) and height for a scroll position.
 pub fn handle(start: usize, n: usize) -> (i32, i32) {
     if n <= ROWS {
-        return (0, BAR_H);
+        return (0, SCROLL_H);
     }
-    let h = (BAR_H * ROWS as i32 / n as i32).max(10);
-    let y = (BAR_H - h) * start as i32 / max_start(n) as i32;
-    (y, h)
+    let y = (BAR_H - SCROLL_H) * start as i32 / max_start(n) as i32;
+    (y, SCROLL_H)
 }
 
 /// The first row shown for a mouse at `py` (relative to the panel) while the handle is held.
@@ -143,17 +190,26 @@ fn mark(ctx: &mut Ctx, x: i32, y: i32, tick: bool, colour: i32) {
 pub fn render_background(ctx: &mut Ctx, st: &ContainerState, s: &State, mouse_x: i32, mouse_y: i32) {
     unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
     let (x, y) = (st.x, st.y);
-    panel(ctx, x, y, WIDTH, HEIGHT);
-    for i in 0..39 {
-        let (sx, sy) = slot_pos(i);
-        slot_frame(ctx, x + sx, y + sy);
+    if ctx.bind_backport(PANEL) {
+        // the modern panel: the slots' frames, the list's inset and the arrow are in it (a 276 x 166 corner of the 512 x 256 file)
+        unsafe {
+            gl::Enable(gl::TEXTURE_2D);
+            gl::Enable(gl::BLEND);
+        }
+        crate::container::draw_sprite(x, y, WIDTH, HEIGHT, st.draw_offset, [0.0, WIDTH as f32 / 512.0, 0.0, HEIGHT as f32 / 256.0]);
+    } else {
+        panel(ctx, x, y, WIDTH, HEIGHT);
+        for i in 0..39 {
+            let (sx, sy) = slot_pos(i);
+            slot_frame(ctx, x + sx, y + sy);
+        }
+        // the arrow between the payments and the result
+        let ar = 0xFF555555u32 as i32;
+        gui::fill(&mut ctx.tess, x + 188, y + 43, x + 204, y + 46, ar);
+        gui::fill(&mut ctx.tess, x + 204, y + 40, x + 206, y + 49, ar);
+        gui::fill(&mut ctx.tess, x + 206, y + 41, x + 208, y + 48, ar);
+        gui::fill(&mut ctx.tess, x + 208, y + 42, x + 210, y + 47, ar);
     }
-    // the arrow between the payments and the result
-    let ar = 0xFF555555u32 as i32;
-    gui::fill(&mut ctx.tess, x + 188, y + 43, x + 204, y + 46, ar);
-    gui::fill(&mut ctx.tess, x + 204, y + 40, x + 206, y + 49, ar);
-    gui::fill(&mut ctx.tess, x + 206, y + 41, x + 208, y + 48, ar);
-    gui::fill(&mut ctx.tess, x + 208, y + 42, x + 210, y + 47, ar);
     // the tabs
     for (tab, (label, tx, tw)) in [Tab::Trades, Tab::Needs, Tab::Village].into_iter().zip(TABS) {
         let on = s.tab == tab;
@@ -166,6 +222,20 @@ pub fn render_background(ctx: &mut Ctx, st: &ContainerState, s: &State, mouse_x:
     }
 }
 
+/// Draws the sprite file `dest` (the part `u` of its width) at (x, y, w, h); `false` when the folder has no such file (the caller draws its fallback).
+fn sprite(ctx: &mut Ctx, dest: &str, x: i32, y: i32, w: i32, h: i32, u: f32) -> bool {
+    if !ctx.bind_backport(dest) {
+        return false;
+    }
+    unsafe {
+        gl::Enable(gl::TEXTURE_2D);
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+    }
+    crate::container::draw_sprite(x, y, w, h, 0.0, [0.0, u, 0.0, 1.0]);
+    true
+}
+
 fn draw_stack(ctx: &mut Ctx, st: &mut ContainerState, stack: &ItemStack, x: i32, y: i32) {
     if stack.size > 0 {
         st.items.render_gui_item_with_glint(ctx, Some(stack), x, y);
@@ -176,21 +246,41 @@ fn draw_stack(ctx: &mut Ctx, st: &mut ContainerState, stack: &ItemStack, x: i32,
 /// The offers' rows: the rows' backgrounds first, then (with the item lighting on) the stacks and the red cross of a sold-out offer.
 fn render_rows(ctx: &mut Ctx, st: &mut ContainerState, trader: &Trader, s: &State, selected: usize) {
     let (x, y) = (st.x, st.y);
+    let modern = ctx.bind_backport(PANEL);
     for row in 0..ROWS {
         let i = s.start + row;
         if i >= trader.offers.len() {
             break;
         }
         let (rx, ry) = (x + LIST_X, y + LIST_Y + row as i32 * ROW_H);
-        let (edge, fill) = if i == selected { (0xFF000000u32, 0xFFB4B4B4u32) } else { (0xFF555555, 0xFFA0A0A0) };
-        gui::fill(&mut ctx.tess, rx, ry, rx + ROW_W, ry + ROW_H - 1, edge as i32);
-        gui::fill(&mut ctx.tess, rx + 1, ry + 1, rx + ROW_W - 1, ry + ROW_H - 2, fill as i32);
+        if modern {
+            // (the modern list has no row frames: the chosen offer only gets a darker band)
+            if i == selected {
+                gui::fill(&mut ctx.tess, rx, ry, rx + ROW_W, ry + ROW_H, 0x38000000);
+            }
+        } else {
+            let (edge, fill) = if i == selected { (0xFF000000u32, 0xFFB4B4B4u32) } else { (0xFF555555, 0xFFA0A0A0) };
+            gui::fill(&mut ctx.tess, rx, ry, rx + ROW_W, ry + ROW_H - 1, edge as i32);
+            gui::fill(&mut ctx.tess, rx + 1, ry + 1, rx + ROW_W - 1, ry + ROW_H - 2, fill as i32);
+        }
+        // the row's arrow (a crossed red one when the offer is sold out)
+        let o = &trader.offers[i];
+        let (ax, ay) = (x + ARROW_X, ry + 5);
+        if !sprite(ctx, if o.sold_out() { ARROW_OUT } else { ARROW }, ax, ay, 10, 9, 1.0) {
+            gui::fill(&mut ctx.tess, ax, ay + 3, ax + 8, ay + 5, 0xFF555555u32 as i32);
+            gui::fill(&mut ctx.tess, ax + 8, ay + 1, ax + 10, ay + 7, 0xFF555555u32 as i32);
+            if o.sold_out() {
+                mark(ctx, ax + 1, ay + 1, false, 0xFFCC2222u32 as i32);
+            }
+        }
     }
-    // the scrollbar
-    gui::fill(&mut ctx.tess, x + BAR_X, y + LIST_Y, x + BAR_X + BAR_W, y + LIST_Y + BAR_H, 0xFF555555u32 as i32);
+    // the scrollbar (the modern panel has the track; the sprite is the handle, greyed when nothing scrolls)
     let (hy, hh) = handle(s.start, trader.offers.len());
     let active = trader.offers.len() > ROWS;
-    gui::fill(&mut ctx.tess, x + BAR_X + 1, y + LIST_Y + hy, x + BAR_X + BAR_W - 1, y + LIST_Y + hy + hh, if active { 0xFFE0E0E0u32 } else { 0xFF8B8B8B } as i32);
+    if !sprite(ctx, if active { SCROLLER } else { SCROLLER_DISABLED }, x + BAR_X, y + LIST_Y + hy, BAR_W, hh, 1.0) {
+        gui::fill(&mut ctx.tess, x + BAR_X, y + LIST_Y, x + BAR_X + BAR_W, y + LIST_Y + BAR_H, 0xFF555555u32 as i32);
+        gui::fill(&mut ctx.tess, x + BAR_X + 1, y + LIST_Y + hy, x + BAR_X + BAR_W - 1, y + LIST_Y + hy + hh, if active { 0xFFE0E0E0u32 } else { 0xFF8B8B8B } as i32);
+    }
 }
 
 /// The stacks and marks of the rows (after the container's own items, with GUI lighting).
@@ -198,18 +288,12 @@ fn render_row_items(ctx: &mut Ctx, st: &mut ContainerState, trader: &Trader, s: 
     let (x, y) = (st.x, st.y);
     for row in 0..ROWS {
         let Some(o) = trader.offers.get(s.start + row) else { break };
-        let (rx, ry) = (x + LIST_X + 2, y + LIST_Y + row as i32 * ROW_H + 1);
-        draw_stack(ctx, st, &o.a, rx, ry);
+        let ry = y + LIST_Y + row as i32 * ROW_H + 1;
+        draw_stack(ctx, st, &o.a, x + A_X, ry);
         if let Some(b) = &o.b {
-            draw_stack(ctx, st, b, rx + 20, ry);
+            draw_stack(ctx, st, b, x + B_X, ry);
         }
-        draw_stack(ctx, st, &o.r, rx + 62, ry);
-        // (the arrow of the row)
-        gui::fill(&mut ctx.tess, rx + 44, ry + 7, rx + 55, ry + 9, 0xFF555555u32 as i32);
-        gui::fill(&mut ctx.tess, rx + 55, ry + 5, rx + 57, ry + 11, 0xFF555555u32 as i32);
-        if o.sold_out() {
-            mark(ctx, rx + 46, ry + 4, false, 0xFFCC2222u32 as i32);
-        }
+        draw_stack(ctx, st, &o.r, x + R_X, ry);
     }
 }
 
@@ -219,22 +303,34 @@ fn render_head(ctx: &mut Ctx, st: &ContainerState, trader: &Trader, needs: Optio
     let title = vox_ui::title(trader.prof, trader.level);
     let tw = ctx.font.width(&title);
     gui::draw_string(ctx, &title, x + 188 - tw / 2, y + 6, 0x404040);
-    // the progress bar: the days towards the next level
-    let (bx, by, bw) = (x + 112, y + 18, 156);
-    gui::fill(&mut ctx.tess, bx, by, bx + bw, by + 6, 0xFF000000u32 as i32);
-    gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + bw - 1, by + 5, 0xFF373737u32 as i32);
-    if let Some(n) = needs {
-        let done = if trader.level >= 5 { 1.0 } else { (n.progress / (n.progress + f32::from(n.days_next).max(0.01))).clamp(0.0, 1.0) };
-        let colour = if n.bad_days > 0 { 0xFFD0A030u32 } else { 0xFF55CC55 };
-        let fill = ((bw - 2) as f32 * done) as i32;
-        if fill > 0 {
-            gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + 1 + fill, by + 5, colour as i32);
+    // the progress bar (the modern one, from level 5 on none): the days towards the next level
+    let (bx, by, bw, bh) = (x + XP_BAR.0, y + XP_BAR.1, XP_BAR.2, XP_BAR.3);
+    if trader.level < 5 {
+        let modern = sprite(ctx, XP_BACKGROUND, bx, by, bw, bh, 1.0);
+        if !modern {
+            gui::fill(&mut ctx.tess, bx, by, bx + bw, by + bh + 1, 0xFF000000u32 as i32);
+            gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + bw - 1, by + bh, 0xFF373737u32 as i32);
         }
+        if let Some(n) = needs {
+            let done = (n.progress / (n.progress + f32::from(n.days_next).max(0.01))).clamp(0.0, 1.0);
+            let fill = bar_fill_px(done);
+            if fill > 0 {
+                // (a level at risk tints the bar)
+                unsafe { gl::Color4f(1.0, if n.bad_days > 0 { 0.7 } else { 1.0 }, if n.bad_days > 0 { 0.3 } else { 1.0 }, 1.0) };
+                if !(modern && sprite(ctx, XP_CURRENT, bx, by, fill.min(bw), bh, fill.min(bw) as f32 / bw as f32)) {
+                    let colour = if n.bad_days > 0 { 0xFFD0A030u32 } else { 0xFF55CC55 };
+                    gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + fill.min(bw - 1), by + bh, colour as i32);
+                }
+                unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
+            }
+        }
+    }
+    if let Some(n) = needs {
         let line = vox_ui::progress_line(n, trader.level);
         let lw = ctx.font.width(&line);
-        gui::draw_string(ctx, &line, x + 188 - lw / 2, y + 26, 0x606060);
+        gui::draw_string(ctx, &line, x + 188 - lw / 2, y + 23, 0x606060);
     }
-    if selected_sold_out {
+    if selected_sold_out && !sprite(ctx, OUT_OF_STOCK, x + SOLD_X, y + SOLD_Y, 28, 21, 1.0) {
         mark(ctx, x + 195, y + 41, false, 0xFFCC2222u32 as i32);
     }
 }
@@ -391,19 +487,14 @@ fn hovered_row_stack<'a>(st: &ContainerState, trader: &'a Trader, s: &State, mou
     let (px, py) = (mouse_x - st.x, mouse_y - st.y);
     let i = row_at(px, py, s.start, trader.offers.len())?;
     let o = &trader.offers[i];
-    let rx = px - LIST_X - 2;
     let mut stock = vec![format!("\u{a7}7Stock {}/{}", o.stock_left(), o.max)];
     if let Some(name) = o.tier.checked_sub(1).and_then(|t| LEVEL_NAMES.get(usize::from(t))) {
         stock.push(format!("\u{a7}7{name} offer"));
     }
-    if (0..16).contains(&rx) {
-        Some((&o.a, stock))
-    } else if (20..36).contains(&rx) && o.b.is_some() {
-        o.b.as_ref().map(|b| (b, stock))
-    } else if (62..78).contains(&rx) {
-        Some((&o.r, stock))
-    } else {
-        None
+    match part_at(px)? {
+        Part::CostA => Some((&o.a, stock)),
+        Part::CostB => o.b.as_ref().map(|b| (b, stock)),
+        Part::Result => Some((&o.r, stock)),
     }
 }
 
@@ -487,14 +578,65 @@ mod tests {
         assert_eq!(max_start(12), 5);
         assert_eq!(max_start(0), 0);
         // the handle covers the track when nothing scrolls, and travels the rest of it
-        assert_eq!(handle(0, 5), (0, BAR_H));
+        assert_eq!(handle(0, 5), (0, SCROLL_H), "the sprite keeps its size and sits at the top when nothing scrolls");
         let (y0, h) = handle(0, 14);
         let (y1, _) = handle(7, 14);
-        assert_eq!((y0, h), (0, BAR_H / 2));
+        assert_eq!((y0, h), (0, SCROLL_H));
         assert_eq!(y1, BAR_H - h);
+        assert_eq!(handle(3, 14).0, (BAR_H - SCROLL_H) * 3 / 7);
+        assert_eq!(handle(0, 0), (0, SCROLL_H));
         assert_eq!(start_from_mouse(LIST_Y, 14), 0);
         assert_eq!(start_from_mouse(LIST_Y + BAR_H, 14), 7);
         assert_eq!(start_from_mouse(0, 3), 0);
+    }
+
+    #[test]
+    fn a_row_has_two_costs_an_arrow_and_a_result_inside_its_88_pixels() {
+        assert_eq!(part_at(A_X), Some(Part::CostA));
+        assert_eq!(part_at(A_X + 15), Some(Part::CostA));
+        assert_eq!(part_at(A_X + 16), None);
+        assert_eq!(part_at(B_X + 3), Some(Part::CostB));
+        assert_eq!(part_at(ARROW_X + 4), None, "the arrow is no stack");
+        assert_eq!(part_at(R_X + 15), Some(Part::Result));
+        assert_eq!(part_at(R_X + 16), None);
+        assert!(A_X >= LIST_X && R_X + 16 <= LIST_X + ROW_W, "the stacks stay in the row");
+        assert!(A_X + 16 <= B_X && B_X + 16 <= ARROW_X && ARROW_X + 10 <= R_X);
+        // the arrow sits between the two payments and the result of the big layout too
+        assert!(slot_pos(1).0 + 16 < SOLD_X && SOLD_X + 28 <= slot_pos(2).0 + 16);
+    }
+
+    #[test]
+    fn the_progress_bar_fills_from_one_pixel_to_its_width() {
+        assert_eq!(bar_fill_px(0.0), 0);
+        assert_eq!(bar_fill_px(-1.0), 0);
+        assert_eq!(bar_fill_px(0.01), 1);
+        assert_eq!(bar_fill_px(0.5), 51);
+        assert_eq!(bar_fill_px(1.0), XP_BAR.2);
+        assert_eq!(bar_fill_px(7.0), XP_BAR.2, "clamped");
+    }
+
+    /// A click on a row selects its offer and asks the server to fill the payments (`MCRS|Vox` Pick); the fill itself is `Menu::trade_fill` (mc-core tests).
+    #[test]
+    fn a_pick_names_the_window_and_the_offer() {
+        let enc = |m: &mc_net::vox_channel::Message| mc_net::vox_channel::decode(&mc_net::vox_channel::encode(m).unwrap()).unwrap();
+        assert!(matches!(enc(&vox_ui::pick_message(7, 3)), mc_net::vox_channel::Message::Pick { window: 7, offer: 3 }));
+        assert!(matches!(enc(&vox_ui::pick_message(7, 999)), mc_net::vox_channel::Message::Pick { window: 7, offer: 255 }), "an index past a byte is clamped");
+    }
+
+    #[test]
+    fn a_sold_out_offer_is_told_from_the_stock() {
+        let offer = |uses, max| vox_ui::Offer { a: ItemStack::new(388, 1, 0), b: None, r: ItemStack::new(297, 1, 0), uses, max, tier: 1 };
+        assert!(!offer(0, 3).sold_out() && offer(0, 3).stock_left() == 3);
+        assert!(!offer(2, 3).sold_out() && offer(2, 3).stock_left() == 1);
+        assert!(offer(3, 3).sold_out() && offer(3, 3).stock_left() == 0);
+        assert!(offer(4, 3).sold_out() && offer(4, 3).stock_left() == 0, "never negative");
+    }
+
+    #[test]
+    fn every_file_of_the_screen_has_a_manifest_row() {
+        for f in FILES {
+            assert!(mc_backports::assets::manifest().iter().any(|e| e.dest == f && e.setting == "bp_vox_blocks"), "{f}");
+        }
     }
 
     #[test]

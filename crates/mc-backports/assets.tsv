@@ -137,3 +137,13 @@ textures/blocks/vox_barrel_side.png	user	user	barrel/barrel_side.png	-	sprite:pl
 textures/blocks/vox_kiln_top.png	user	user	kiln/kiln_top.png	-	sprite:cauldron_top	bp_vox_blocks
 sound/bp/barrel/open.ogg	user	user	barrel/chest_open.ogg	-	sound:random.chestopen	bp_vox_blocks
 sound/bp/barrel/close.ogg	user	user	barrel/chest_close.ogg	-	sound:random.chestclosed	bp_vox_blocks
+# VOX trading screen (VOX-TRADE-UI): the modern (1.21.7) merchant screen's panel and sprites; the screen falls back to flat fills without them
+textures/gui/bp_villager.png	jar	1.21.7	assets/minecraft/textures/gui/container/villager.png	28ff061bde05bfea926da2231deda6ba87e9fd97	none	bp_vox_blocks
+textures/gui/bp_villager_scroller.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/scroller.png	1cd19a8c38bb09b1166749384408cdd13e9e50bc	none	bp_vox_blocks
+textures/gui/bp_villager_scroller_disabled.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/scroller_disabled.png	ac48381f234bc5d531214ec1928aece61d0561f6	none	bp_vox_blocks
+textures/gui/bp_villager_out_of_stock.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/out_of_stock.png	d3d082537eaa0ebef7202243de84fa3cf5a87e10	none	bp_vox_blocks
+textures/gui/bp_villager_trade_arrow.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/trade_arrow.png	8ef989922c2893a9d4bd4f0cd790c4237ca6d4fc	none	bp_vox_blocks
+textures/gui/bp_villager_trade_arrow_out_of_stock.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/trade_arrow_out_of_stock.png	3ff114a6bb294cc078378e861242132dad513cba	none	bp_vox_blocks
+textures/gui/bp_villager_xp_background.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_background.png	50b038d2e43ad5ea9320a42c9c777b31e129c460	none	bp_vox_blocks
+textures/gui/bp_villager_xp_current.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_current.png	9c1acc384ba3ab9915cbb4ac6cd88fa1df04fba6	none	bp_vox_blocks
+textures/gui/bp_villager_xp_result.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_result.png	d796f2f83de48268c20fd0e68186760fa0b521c1	none	bp_vox_blocks
