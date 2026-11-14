@@ -515,3 +515,47 @@ fn option_hints_are_off_until_the_file_says_on() {
     assert!(option_hints());
     assert_eq!(value("option_hints").as_deref(), Some("on"));
 }
+
+/// 2026-11-14: Early-Z Terrain goes back to `auto` once on the first start of the new build; the marker is written, a later `on` / `off` sticks.
+#[test]
+fn the_early_z_reset_runs_once_per_file_and_a_later_choice_sticks() {
+    for old in ["on", "off"] {
+        let d = Dir::new();
+        let path = d.write(FILE_NAME, &format!("{FORMAT_HEADER}\nvk_solid_split={old}\nsky=off\n"));
+        let (mut store, _) = open(&path, &[]);
+        assert!(migrate_once(&mut store), "{old}");
+        assert_eq!(store.get("vk_solid_split"), Some("auto"));
+        let text = d.read(FILE_NAME);
+        assert!(text.contains("settings_migration=1") && !text.contains("vk_solid_split") && text.contains("sky=off"), "{text}");
+        // the second start: nothing runs
+        let (mut second, _) = open(&path, &[]);
+        assert!(!migrate_once(&mut second));
+        // the player chooses the other word and it is still there on the third start
+        let choice = if old == "on" { "off" } else { "on" };
+        second.set("vk_solid_split", Some(choice));
+        second.save().unwrap();
+        let (mut third, _) = open(&path, &[]);
+        assert!(!migrate_once(&mut third));
+        assert_eq!(third.get("vk_solid_split"), Some(choice));
+        assert_eq!(third.get("settings_migration"), Some("1"), "the marker survives later saves");
+    }
+}
+
+#[test]
+fn the_early_z_reset_on_a_fresh_install_only_records_the_marker_and_a_store_without_a_file_does_not_crash() {
+    let d = Dir::new();
+    let path = d.path(FILE_NAME);
+    let (mut store, _) = open(&path, &[]);
+    assert!(migrate_once(&mut store));
+    assert!(d.read(FILE_NAME).contains("settings_migration=1"));
+    assert!(!d.read(FILE_NAME).contains("vk_solid_split"), "auto is the default: not listed");
+    // a choice made after it sticks
+    store.set("vk_solid_split", Some("off"));
+    store.save().unwrap();
+    let (mut again, _) = open(&path, &[]);
+    assert!(!migrate_once(&mut again));
+    assert_eq!(again.get("vk_solid_split"), Some("off"));
+    // no path (a test, a tool): the map migrates, nothing is written
+    let mut nowhere = Store::new(HashMap::new(), None);
+    assert!(migrate_once(&mut nowhere));
+}

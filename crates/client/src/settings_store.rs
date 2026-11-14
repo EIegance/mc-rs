@@ -309,6 +309,21 @@ pub fn open(path: &Path, legacy_graphics: &[PathBuf]) -> (Store, Opened) {
     (store, opened)
 }
 
+/// The one-time value migrations ([`mc_settings::file::migrate`]: Early-Z Terrain back to `auto`) on the store, written at once when they ran.
+/// Called once per start after [`open`]; a file that already carries the marker is left alone, so a later choice sticks.
+pub fn migrate_once(store: &mut Store) -> bool {
+    if !mc_settings::file::migrate(&mut store.file) {
+        return false;
+    }
+    store.dirty = true;
+    store.unsaved.insert("vk_solid_split".to_string());
+    store.unsaved.insert(mc_settings::file::MIGRATION_KEY.to_string());
+    if let Err(e) = store.save() {
+        eprintln!("[client] settings: cannot write {FILE_NAME}: {e}");
+    }
+    true
+}
+
 /// The places of a graphics file of format 1: `--graphics <path>`, `MC_GRAPHICS`, `<game dir>/rust-graphics.txt`.
 pub fn legacy_graphics_paths(game_dir: &Path, args: &[String], env: Option<&str>) -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -355,7 +370,8 @@ pub fn init(game_dir: &Path, args: &[String]) {
         if g.is_some() {
             return;
         }
-        let (store, opened) = open(&path_from(game_dir, args), &legacy_graphics_paths(game_dir, args, std::env::var("MC_GRAPHICS").ok().as_deref()));
+        let (mut store, opened) = open(&path_from(game_dir, args), &legacy_graphics_paths(game_dir, args, std::env::var("MC_GRAPHICS").ok().as_deref()));
+        migrate_once(&mut store);
         if let Opened::Migrated(kept) = opened {
             eprintln!("[client] settings: today's files read once and {FILE_NAME} (format 2) written; kept: {kept:?}");
         }
