@@ -262,7 +262,8 @@ impl World {
         match *phase {
             PHASE_SLEEP => {
                 nav.path = None;
-                if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
+                // (a late riser still in bed after the clock turned is the dawn's, not a new night: the evaluation has cleared the flag)
+                if tod >= 6000 && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
                     vox_mut(ax).flags |= flag::SLEPT;
                 }
                 if !self.vox_sleep_tick(e, l, ax, (tx, ty, tz)) {
