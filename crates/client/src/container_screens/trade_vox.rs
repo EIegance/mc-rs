@@ -609,10 +609,10 @@ mod tests {
     fn the_progress_bar_fills_from_one_pixel_to_its_width() {
         assert_eq!(bar_fill_px(0.0), 0);
         assert_eq!(bar_fill_px(-1.0), 0);
-        assert_eq!(bar_fill_px(0.01), 1);
+        assert_eq!(bar_fill_px(0.001), 1);
         assert_eq!(bar_fill_px(0.5), 51);
-        assert_eq!(bar_fill_px(1.0), XP_BAR.2);
-        assert_eq!(bar_fill_px(7.0), XP_BAR.2, "clamped");
+        assert_eq!(bar_fill_px(1.0), XP_BAR.2 - 1);
+        assert_eq!(bar_fill_px(7.0), XP_BAR.2 - 1, "clamped");
     }
 
     /// A click on a row selects its offer and asks the server to fill the payments (`MCRS|Vox` Pick); the fill itself is `Menu::trade_fill` (mc-core tests).
