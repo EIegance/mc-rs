@@ -206,7 +206,7 @@ fn give(server: &mut Server, idx: usize) {
             }
             p.inventory.cursor = Some(ItemStack::new(2401, 1, 0));
         }
-        net.send_menu_contents(w, idx);
+        let _ = &net;
     });
 }
 

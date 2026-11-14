@@ -961,5 +961,53 @@ mod tests {
         forget(&mut hidden, &[5, 0, 0]);
         assert_eq!(hidden.len(), 1);
     }
+
+    /// The cost per chunk packet (a full chunk of 16 sections, sky light) on the three paths: a full-support client (the ceiling test only), a client below it with a chunk of
+    /// vanilla ids only (the packet is inflated and scanned, found clean, sent as it was) and one with new blocks in it (rewritten, deflated again).
+    /// `cargo test -p mc-server --release fallback_sub_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn fallback_sub_cost() {
+        let mut rng = 12345u32;
+        let mut next = move || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng >> 16) as u8
+        };
+        let mut data = vec![0u8; 16 * 10240 + 256];
+        for b in data[..16 * 4096].iter_mut() {
+            *b = if next() < 128 { 1 } else { 0 };
+        }
+        let mk = |data: &[u8]| {
+            let packed = pack(data, false);
+            let mut o = Vec::new();
+            o.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 2, 1]);
+            o.extend_from_slice(&0xFFFFu16.to_be_bytes());
+            o.extend_from_slice(&0u16.to_be_bytes());
+            o.extend_from_slice(&(packed.len() as i32).to_be_bytes());
+            o.extend_from_slice(&packed);
+            o
+        };
+        let clean = mk(&data);
+        data[5000] = 200;
+        let dirty = mk(&data);
+        let time = |name: &str, f: &mut dyn FnMut()| {
+            let n = 300;
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                f();
+            }
+            eprintln!("{name}: {:.1} us per chunk", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+        };
+        time("full-support client (ceiling test)", &mut || {
+            let level = std::hint::black_box(fallback::FLOOR_LEVEL);
+            std::hint::black_box(level < fallback::sub_ceiling());
+        });
+        time("vanilla client, vanilla ids only", &mut || {
+            std::hint::black_box(substitute(0, 51, std::hint::black_box(&clean)));
+        });
+        time("vanilla client, new blocks present", &mut || {
+            std::hint::black_box(substitute(0, 51, std::hint::black_box(&dirty)));
+        });
+    }
 }
 
