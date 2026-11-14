@@ -47,6 +47,9 @@ pub enum Control {
     Resume { phase: Phase, decrypt: Option<[u8; 16]> },
     /// The connection is closing: nothing more is framed (what is read is only thrown away by the transport).
     Stop,
+    /// NIO-2 (threaded transport): the tick moved the connection to `phase` (the login finished) while the codec runs ahead of it on a reader thread.
+    /// Not an answer to a gate: a gated codec stays gated.
+    SetPhase(Phase),
 }
 
 pub struct ConnCodec {
@@ -108,7 +111,16 @@ impl ConnCodec {
                 self.gated = false;
             }
             Control::Stop => self.stopped = true,
+            Control::SetPhase(phase) => self.phase = phase,
         }
+    }
+
+    /// How much longer a ping that arrived in pieces is waited for (None: nothing waits; the threaded reader's read timeout).
+    pub fn ping_wait(&self, now: Instant) -> Option<Duration> {
+        if self.gated || self.stopped || self.rbuf.first() != Some(&254) || ping_complete(&self.rbuf[1..]) {
+            return None;
+        }
+        Duration::from_millis(1500).checked_sub(now.saturating_duration_since(self.last_data))
     }
 
     /// The next event of the buffered bytes, or None when more bytes (or the tick's [`Control`]) are needed. `key` is the RSA key of the
