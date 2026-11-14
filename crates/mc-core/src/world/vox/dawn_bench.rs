@@ -126,6 +126,8 @@ fn bench(n: i32, per: i32) {
         return;
     }
     let mut w = build(n, per);
+    // (the entity tick idles after 1200 ticks without a player position)
+    w.players.push((0.0, 61.0, 0.0));
     let t0 = 22000i64;
     let mut rows: Vec<(i64, u64, u128)> = Vec::new();
     for t in t0..27600 {
