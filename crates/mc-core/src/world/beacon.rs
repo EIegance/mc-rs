@@ -100,7 +100,8 @@ impl World {
             amp = 1;
         }
         let mut b = Aabb::new(x as f64, y as f64, z as f64, (x + 1) as f64, (y + 1) as f64, (z + 1) as f64).grown(r, r, r);
-        b.max_y = 256.0;
+        // (the world's real height: 256 in vanilla, the Tall bounds reach 512)
+        b.max_y = self.bounds.max_y as f64;
         let players: Vec<u64> = self.entities_in_box(None, &b).into_iter().filter(|id| matches!(self.entity_map.get(id), Some(Entity::Player(_)))).collect();
         for &id in &players {
             self.beacon_effect_on(id, EffectInstance { id: primary, duration: 180, amplifier: amp, ambient: true, permanent: false });
@@ -162,5 +163,56 @@ impl World {
         if let Some(BlockEntity::Beacon { inventory, .. }) = self.beacon_entity(x, y, z) {
             *inventory = item;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block_entity::BlockEntity;
+    use crate::chunk::Chunk;
+    use crate::entity::Entity;
+    use mc_worldgen_config::WorldBounds;
+
+    const SPEED: i32 = 1;
+
+    /// A beacon at (0, y, 0) with one level and the speed effect, and a player standing at (8.5, y, 8.5).
+    fn beacon_and_player(w: &mut World, y: i32) -> u64 {
+        for cx in -2..=1 {
+            for cz in -2..=1 {
+                w.insert_chunk(Chunk::empty(cx, cz));
+            }
+        }
+        assert!(w.set_block_with_metadata(0, y, 0, 138, 0, 3));
+        w.set_block_entity(0, y, 0, BlockEntity::Beacon { levels: 1, primary: SPEED, secondary: 0, active: true, inventory: None, custom_name: None });
+        let mut p = w.new_server_player("t", (8, y, 8), 0, 0);
+        World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, y as f64, 8.5, 0.0, 0.0);
+        p.spawn_protection_ticks = 0;
+        w.add_player_entity(Entity::Player(Box::new(p)))
+    }
+
+    fn speed_of(w: &World, id: u64) -> Option<i32> {
+        match &w.entity_map[&id] {
+            Entity::Player(p) => p.living.effect_amplifier(SPEED),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_tall_world_beacon_at_y_300_reaches_a_player_at_y_300() {
+        let mut w = World::new(true);
+        w.set_bounds(WorldBounds::TALL);
+        let id = beacon_and_player(&mut w, 300);
+        w.beacon_spread_effects(0, 300, 0);
+        assert_eq!(speed_of(&w, id), Some(0), "the speed effect reaches the player above y 256");
+    }
+
+    #[test]
+    fn a_vanilla_world_beacon_keeps_its_256_reach() {
+        let mut w = World::new(true);
+        let id = beacon_and_player(&mut w, 240);
+        w.beacon_spread_effects(0, 240, 0);
+        assert_eq!(speed_of(&w, id), Some(0), "a vanilla beacon still reaches a player inside the world");
+        assert_eq!(w.bounds.max_y, 256, "the vanilla world is 256 high");
     }
 }
