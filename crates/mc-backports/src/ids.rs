@@ -20,7 +20,7 @@ pub const WITHER_ROSE: u16 = 204;
 pub const INVERTED_DAYLIGHT_DETECTOR: u16 = 205;
 
 /// VOX (`docs/extensions/villagers/PLAN.md` 2.4, the Balanced Villager Overhaul): the workstation and village blocks 206-218. WP-B registers all of them
-/// in [`BLOCKS`] but the bell (216: no texture, no function yet) and the unused 213; the rows, shapes, recipes and the switch (`bp_vox_blocks`) are in
+/// in [`BLOCKS`] but the unused 213 (the bell, 216, joined with A3-1); the rows, shapes, recipes and the switch (`bp_vox_blocks`) are in
 /// `mc_core::bp_ext::vox_blocks`.
 pub const COMPOSTER: u16 = 206;
 pub const BARREL: u16 = 207;
@@ -87,6 +87,7 @@ pub const BLOCKS: [BlockDef; 17] = [
     BlockDef { key: "loom", id: LOOM, name: "Loom", feature: Feature::VoxBlocks },
     BlockDef { key: "grindstone", id: GRINDSTONE, name: "Grindstone", feature: Feature::VoxBlocks },
     BlockDef { key: "smithing_table", id: SMITHING_TABLE, name: "Smithing Table", feature: Feature::VoxBlocks },
+    BlockDef { key: "bell", id: BELL, name: "Bell", feature: Feature::VoxBlocks },
     BlockDef { key: "guard_post", id: GUARD_POST, name: "Guard Post", feature: Feature::VoxBlocks },
     BlockDef { key: "ledger", id: LEDGER, name: "Ledger", feature: Feature::VoxBlocks },
 ];
@@ -148,6 +149,7 @@ mod tests {
             ("loom", 212),
             ("grindstone", 214),
             ("smithing_table", 215),
+            ("bell", 216),
             ("guard_post", 217),
             ("ledger", 218),
         ];
@@ -165,7 +167,8 @@ mod tests {
             assert_eq!(block_by_key(b.key).unwrap().id, b.id);
             assert!(is_backport_block(b.id));
         }
-        assert!(!is_backport_block(1) && !is_backport_block(173) && !is_backport_block(213) && !is_backport_block(216), "the lectern and the bell have no block");
+        assert!(!is_backport_block(1) && !is_backport_block(173) && !is_backport_block(213), "the lectern has no block");
+        assert!(is_backport_block(216), "the bell does (A3-1)");
         assert!(block_by_key("stone").is_none() && block_by_id(0).is_none());
     }
 

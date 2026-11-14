@@ -1,5 +1,5 @@
 //! The VOX workstation and village blocks (VOX WP-B, `docs/extensions/villagers/PLAN.md` sections 1.1 and 7; the Balanced Villager Overhaul): the ids 206..=218
-//! of `mc_backports::ids` (the lectern 213 and the bell 216 have no block). Like the other backport blocks they sit in the second block table
+//! of `mc_backports::ids` (the lectern 213 has no block). Like the other backport blocks they sit in the second block table
 //! ([`super::blocks`] asks [`by_id`] / [`item_props`] for an id it does not hold itself), their switch is `bp_vox_blocks` ([`mc_backports::Feature::VoxBlocks`]:
 //! the recipes and the creative entries; a placed block keeps working with it off) and the user's textures are the manifest's `vox_*` sprites.
 //!
@@ -14,6 +14,7 @@
 //! | 212 | loom | the shepherd's workstation |
 //! | 214 | grindstone | the weaponsmith's workstation |
 //! | 215 | smithing table | the toolsmith's workstation |
+//! | 216 | bell | a small standing bell (a flared lip and a body, 8x9x8 pixels; not a cube); hitting or right-clicking it rings it (`bp.bell.ring`, [`BELL_RING_SOUND`]); the village's bell |
 //! | 217 | guard post | the guard's workstation (spruce log look) |
 //! | 218 | ledger | the Consul's block (the town hall; its screen is WP-D) |
 //!
@@ -38,6 +39,7 @@ pub const GRINDSTONE: i32 = ids::GRINDSTONE as i32;
 pub const SMITHING_TABLE: i32 = ids::SMITHING_TABLE as i32;
 pub const GUARD_POST: i32 = ids::GUARD_POST as i32;
 pub const LEDGER: i32 = ids::LEDGER as i32;
+pub const BELL: i32 = ids::BELL as i32;
 
 /// The barrel's metadata bit that says a player has it open.
 pub const BARREL_OPEN: i32 = 8;
@@ -46,6 +48,12 @@ pub const KILN_LIGHT: i32 = 13;
 /// The sounds the barrel makes when it opens and closes (the user's chest sounds; the fallback is the chest's, `mc_backports::assets::sound_fallback`).
 pub const BARREL_OPEN_SOUND: &str = "bp.barrel.open";
 pub const BARREL_CLOSE_SOUND: &str = "bp.barrel.close";
+/// The sound of a ringing bell (the 1.21.7 bell's, `sound/bp/bell/ring.ogg`; the fallback is the note block's pling, `mc_backports::assets::sound_fallback`).
+pub const BELL_RING_SOUND: &str = "bp.bell.ring";
+/// The bounds of the bell: its flared lip (8x2x8 pixels) and the body on it (6x7x6), as one box (the collision and the selection box), 4/16 in from each side.
+pub const BELL_SHAPE: [f64; 6] = [0.25, 0.0, 0.25, 0.75, 0.5625, 0.75];
+/// The vanilla block a client that has no bell is sent in its place (a block of gold; the fallbacks table's row, `docs/decisions/pending/vox-a3-1-bell.md`).
+pub const BELL_STAND_IN: i32 = 41;
 
 /// Whether `id` is one of the VOX blocks.
 #[inline]
@@ -85,7 +93,8 @@ pub const fn barrel_meta(facing: i32, open: bool) -> i32 {
 /// needed to harvest), the grindstone is stone, the kiln a cauldron (iron: a pickaxe). `None` for any other id.
 pub const fn tool_rules_block(id: i32) -> Option<i32> {
     match id {
-        COMPOSTER | BARREL | BUTCHER_BLOCK | CARTOGRAPHY_TABLE | FLETCHING_TABLE | LOOM | SMITHING_TABLE | GUARD_POST | LEDGER => Some(5),
+        // (the bell: no tool needed to harvest it - a village's bell must not be lost to a bare hand - an axe at its tier speed like the others)
+        COMPOSTER | BARREL | BUTCHER_BLOCK | CARTOGRAPHY_TABLE | FLETCHING_TABLE | LOOM | SMITHING_TABLE | GUARD_POST | LEDGER | BELL => Some(5),
         GRINDSTONE => Some(1),
         KILN => Some(118),
         _ => None,
@@ -96,7 +105,7 @@ const WOOD: Material = Material::Wood;
 
 /// The rows, in id order. All are full cubes for the collision and the selection box; the kiln is the cauldron's row (render type 24, not a solid render, so its
 /// neighbours' faces stay) with light 13; the barrel has a block entity (a chest's, [`crate::block_entity::BlockEntity::Chest`]).
-pub(crate) const ROWS: [BlockProps; 11] = [
+pub(crate) const ROWS: [BlockProps; 12] = [
     row(COMPOSTER, "vox.composter", "vox_composter_side", "ComposterBlock", WOOD, true, 0.6, 0.6, 0, SOUND_WOOD),
     BlockProps { has_block_entity: true, ..row(BARREL, "vox.barrel", "vox_barrel_side", "BarrelBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD) },
     BlockProps { render_type: 24, ..row(KILN, "vox.kiln", "vox_kiln_top", "KilnBlock", Material::Iron, false, 2.0, 10.0, KILN_LIGHT, SOUND_STONE) },
@@ -106,6 +115,8 @@ pub(crate) const ROWS: [BlockProps; 11] = [
     row(LOOM, "vox.loom", "vox_loom_side", "LoomBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD),
     row(GRINDSTONE, "vox.grindstone", "vox_grindstone_side", "GrindstoneBlock", Material::Stone, true, 2.0, 6.0, 0, SOUND_STONE),
     row(SMITHING_TABLE, "vox.smithingTable", "vox_smithing_side", "SmithingTableBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD),
+    // the bell: a metal block of 5.0 that is not a cube (the shape above; it draws as two boxes, `client::vox_blocks`)
+    BlockProps { shape: BELL_SHAPE, ..row(BELL, "vox.bell", "vox_bell_side", "BellBlock", Material::Iron, false, 5.0, 5.0, 0, SOUND_STONE) },
     row(GUARD_POST, "vox.guardPost", "log_spruce", "GuardPostBlock", WOOD, true, 2.0, 3.0, 0, SOUND_WOOD),
     row(LEDGER, "vox.ledger", "bookshelf", "LedgerBlock", WOOD, true, 3.0, 6.0, 0, SOUND_WOOD),
 ];
@@ -123,7 +134,7 @@ const fn item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: false }
 }
 
-static ITEMS: [ItemProps; 11] = [
+static ITEMS: [ItemProps; 12] = [
     item(COMPOSTER),
     item(BARREL),
     item(KILN),
@@ -133,6 +144,7 @@ static ITEMS: [ItemProps; 11] = [
     item(LOOM),
     item(GRINDSTONE),
     item(SMITHING_TABLE),
+    item(BELL),
     item(GUARD_POST),
     item(LEDGER),
 ];
@@ -159,6 +171,7 @@ const CAULDRON: Option<(i32, i32)> = Some((380, 0));
 const FURNACE: Option<(i32, i32)> = Some((61, 0));
 const STONE_SLAB: Option<(i32, i32)> = Some((44, 0));
 const IRON_SWORD: Option<(i32, i32)> = Some((267, 32767));
+const GOLD: Option<(i32, i32)> = Some((266, 0));
 
 static COMPOSTER_GRID: [Option<(i32, i32)>; 9] = [WOOD_SLAB, None, WOOD_SLAB, WOOD_SLAB, None, WOOD_SLAB, WOOD_SLAB, WOOD_SLAB, WOOD_SLAB];
 static BARREL_GRID: [Option<(i32, i32)>; 9] = [PLANKS, WOOD_SLAB, PLANKS, PLANKS, None, PLANKS, PLANKS, WOOD_SLAB, PLANKS];
@@ -170,6 +183,7 @@ static FLETCHING_GRID: [Option<(i32, i32)>; 6] = [FLINT, FLINT, PLANKS, PLANKS, 
 static LOOM_GRID: [Option<(i32, i32)>; 4] = [STRING, STRING, PLANKS, PLANKS];
 static CARTOGRAPHY_GRID: [Option<(i32, i32)>; 6] = [PAPER, PAPER, PLANKS, PLANKS, PLANKS, PLANKS];
 static LEDGER_GRID: [Option<(i32, i32)>; 6] = [PLANKS, PLANKS, PLANKS, BOOK, EMERALD, BOOK];
+static BELL_GRID: [Option<(i32, i32)>; 9] = [None, STICK, None, GOLD, GOLD, GOLD, GOLD, None, GOLD];
 static GUARD_POST_GRID: [Option<(i32, i32)>; 3] = [LOG, IRON_SWORD, LOG];
 
 const fn recipe(width: usize, height: usize, items: &'static [Option<(i32, i32)>], result: i32) -> Recipe {
@@ -179,8 +193,9 @@ const fn recipe(width: usize, height: usize, items: &'static [Option<(i32, i32)>
 /// The crafting recipes of the VOX blocks (given while `bp_vox_blocks` is on; tried after the other backports'): modern's where there is one - composter (7 wooden
 /// slabs), barrel (6 planks and 2 slabs), grindstone (2 sticks, a stone slab, 2 planks), smithing table (2 iron ingots over 4 planks), fletching table (2 flint over
 /// 4 planks), loom (2 string over 2 planks), cartography table (2 paper over 4 planks) - and ours for the rest: kiln (7 brick blocks round a cauldron and a furnace),
-/// butcher block (3 logs, 5 planks and an iron ingot), ledger (3 planks, 2 books and an emerald), guard post (an iron sword between 2 logs).
-pub static RECIPES: [Recipe; 11] = [
+/// butcher block (3 logs, 5 planks and an iron ingot), ledger (3 planks, 2 books and an emerald), guard post (an iron sword between 2 logs), bell (5 gold ingots and
+/// a stick: the hanger over the body of three ingots and the lip of two; modern Minecraft has no recipe for it, the bell is found in villages there).
+pub static RECIPES: [Recipe; 12] = [
     recipe(3, 3, &COMPOSTER_GRID, COMPOSTER),
     recipe(3, 3, &BARREL_GRID, BARREL),
     recipe(3, 3, &KILN_GRID, KILN),
@@ -192,6 +207,7 @@ pub static RECIPES: [Recipe; 11] = [
     recipe(2, 3, &CARTOGRAPHY_GRID, CARTOGRAPHY_TABLE),
     recipe(3, 2, &LEDGER_GRID, LEDGER),
     recipe(1, 3, &GUARD_POST_GRID, GUARD_POST),
+    recipe(3, 3, &BELL_GRID, BELL),
 ];
 
 #[cfg(test)]
@@ -220,7 +236,7 @@ mod tests {
 
     #[test]
     fn every_vox_block_has_a_row_an_item_a_name_and_the_switch() {
-        for id in [COMPOSTER, BARREL, KILN, BUTCHER_BLOCK, CARTOGRAPHY_TABLE, FLETCHING_TABLE, LOOM, GRINDSTONE, SMITHING_TABLE, GUARD_POST, LEDGER] {
+        for id in [COMPOSTER, BARREL, KILN, BUTCHER_BLOCK, CARTOGRAPHY_TABLE, FLETCHING_TABLE, LOOM, GRINDSTONE, SMITHING_TABLE, BELL, GUARD_POST, LEDGER] {
             let p = bp::by_id(id).unwrap_or_else(|| panic!("{id} has no row"));
             assert_eq!(p.id, id);
             assert!(bp::item_props(id).is_some() && bp::is_block(id) && bp::in_range(id));
@@ -231,8 +247,11 @@ mod tests {
             assert!(crate::block::by_id(id).is_some(), "the block table answers for it");
             assert!(crate::item::by_id(id).is_some(), "so does the item table");
         }
-        // the lectern (213) and the bell (216) have no block
-        assert!(bp::by_id(213).is_none() && bp::by_id(216).is_none() && !is_vox(213) && !is_vox(216));
+        // the lectern (213) has no block; the bell (216) has one that is not a cube
+        assert!(bp::by_id(213).is_none() && !is_vox(213) && is_vox(216));
+        let bell = bp::by_id(BELL).unwrap();
+        assert!(!bell.is_cube && !bell.solid_render && bell.shape == BELL_SHAPE && bell.class == "BellBlock");
+        assert_eq!(bp::display_name(BELL), Some("Bell"));
         assert!(by_id(205).is_none() && by_id(219).is_none());
     }
 
@@ -284,6 +303,10 @@ mod tests {
         assert_eq!(crafted(on, &[&[bricks, bricks, bricks], &[bricks, Some((380, 0)), bricks], &[bricks, Some((61, 0)), bricks]]), Some(KILN));
         let log = Some((17, 0));
         assert_eq!(crafted(on, &[&[log, log, log], &[p, i, p], &[p, p, p]]), Some(BUTCHER_BLOCK));
+        // the bell: a stick over 3 gold ingots over 2 (the lip)
+        let g = Some((266, 0));
+        assert_eq!(crafted(on, &[&[None, Some((280, 0)), None], &[g, g, g], &[g, None, g]]), Some(BELL));
+        assert_eq!(crafted(Backports::none(), &[&[None, Some((280, 0)), None], &[g, g, g], &[g, None, g]]), None);
         // an empty grid and a stray item make nothing
         assert_eq!(crafted(on, &[]), None);
         assert_eq!(crafted(on, &[&[p, p, p], &[p, Some((1, 0)), p], &[p, p, p]]), None);

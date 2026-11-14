@@ -546,3 +546,23 @@ fn the_alpha_2_hooks_are_quiet_stubs_across_the_muster_and_the_march_out() {
         assert!(vox_of(&w, a).activity <= crate::vox_ext::act::SIT);
     }
 }
+
+/// A3-1: a bell placed through the block table (not a raw write) is found by the POI index at once, follows its removal, and a Ledger standing in a big enough
+/// room is valid only while a bell is within 16 blocks.
+#[test]
+fn a_placed_bell_is_found_and_a_ledger_room_is_valid_only_next_to_one() {
+    let mut w = flat();
+    vox(&mut w);
+    let cfg = VoxConfig::default();
+    hut(&mut w, 0, 0, 12, 6, true);
+    put(&mut w, 1, 61, 1, 26, 8);
+    w.set_block_with_metadata(5, 61, 3, 218, 0, 3);
+    assert_eq!(w.vox_nearest_bell(5, 61, 3, 16), None);
+    assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]), "no bell: no Ledger");
+    w.set_block_with_metadata(10, 61, 4, 216, 0, 3);
+    assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), Some([10, 61, 4]), "the block table's own write reaches the POI index");
+    assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]), "the room is big enough and the bell is 5 blocks away");
+    w.set_block_with_metadata(10, 61, 4, 0, 0, 3);
+    assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), None);
+    assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]));
+}

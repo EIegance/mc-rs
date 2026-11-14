@@ -200,7 +200,7 @@ impl World {
 
     /// Looks for a hostile within the village radius (only with a player near the bell) and rings the alarm: the nearest awake villager with a bed within
     /// `events.alarm-range` of the bell is the ringer.
-    fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
+    pub(in crate::world) fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
         let now = self.time;
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(ri)) else { return };
         let (vid, center, radius) = (rec.id, rec.center, rec.radius.max(16));
@@ -283,6 +283,10 @@ impl World {
         }
         let (kind, end) = vox.rt.show.get(&vid).copied()?;
         let bell = v.bell?;
+        // (a gather a player called with a bell: only the villagers of that bell, `bell.rs`)
+        if kind == show_kind::CALL && !self.vox_call_covers(vid, bell) {
+            return None;
+        }
         let (from, to) = ev::window(kind, cfg);
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
             return Some((super::schedule::PHASE_EVENT, pos(bell)));

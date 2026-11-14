@@ -8,6 +8,7 @@
 #![allow(clippy::arc_with_non_send_sync)]
 
 pub mod barracks;
+pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod eval;

@@ -136,5 +136,9 @@ textures/blocks/vox_barrel_front_open.png	user	user	barrel/barrel_top_open.png	-
 textures/blocks/vox_barrel_back.png	user	user	barrel/barrel_bottom.png	-	sprite:planks_spruce	bp_vox_blocks
 textures/blocks/vox_barrel_side.png	user	user	barrel/barrel_side.png	-	sprite:planks_spruce	bp_vox_blocks
 textures/blocks/vox_kiln_top.png	user	user	kiln/kiln_top.png	-	sprite:cauldron_top	bp_vox_blocks
+textures/blocks/vox_bell_top.png	jar	1.21.7	assets/minecraft/textures/block/bell_top.png	c8e62ef63ab5cb389e62ae0293bde506a653f307	sprite:gold_block	bp_vox_blocks
+textures/blocks/vox_bell_side.png	jar	1.21.7	assets/minecraft/textures/block/bell_side.png	2fe8283bb5297a3811ddbcf2e1bce528ac917114	sprite:gold_block	bp_vox_blocks
+textures/blocks/vox_bell_bottom.png	jar	1.21.7	assets/minecraft/textures/block/bell_bottom.png	92b91ed0dfdb9df01de858e32576ca91f3cc17a9	sprite:gold_block	bp_vox_blocks
 sound/bp/barrel/open.ogg	user	user	barrel/chest_open.ogg	-	sound:random.chestopen	bp_vox_blocks
 sound/bp/barrel/close.ogg	user	user	barrel/chest_close.ogg	-	sound:random.chestclosed	bp_vox_blocks
+sound/bp/bell/ring.ogg	index	1.21.7	minecraft/sounds/block/bell/bell_use01.ogg	af7fdeee060b5618460246826695c45b17fdbe3f	sound:note.pling	bp_vox_blocks

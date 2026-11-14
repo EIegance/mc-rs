@@ -22,7 +22,7 @@ pub const SPRITE_BASE: u16 = 0x8000;
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
 /// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
 /// other side, bottom), 43.. the VOX workstations' (`vox_blocks::SPRITE_FIRST`: the user's textures, in the manifest's order).
-pub static SPRITES: [&str; 78] = [
+pub static SPRITES: [&str; 81] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
@@ -39,6 +39,7 @@ pub static SPRITES: [&str; 78] = [
     "vox_loom_bottom", "vox_loom_front", "vox_loom_side", "vox_loom_top",
     "vox_barrel_front", "vox_barrel_front_open", "vox_barrel_back", "vox_barrel_side",
     "vox_kiln_top",
+    "vox_bell_top", "vox_bell_side", "vox_bell_bottom",
 ];
 
 const STONECUTTER_FIRST: usize = 39;
