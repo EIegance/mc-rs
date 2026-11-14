@@ -39,7 +39,7 @@ pub fn render(id: i32) -> Option<&'static BlockRender> {
 /// The sprite as the atlas stitcher takes a generated one: `(name, side, ARGB pixels)`.
 pub fn generated_sprite() -> crate::disc_texture::GeneratedSprite {
     let rgba = fallback::unknown_sprite();
-    let px = rgba.chunks_exact(4).map(|c| (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect();
+    let px = rgba.as_chunks::<4>().0.iter().map(|c| (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect();
     (fallback::UNKNOWN_SPRITE.to_string(), 16, px)
 }
 

@@ -520,7 +520,8 @@ mod tests {
                 assert_eq!(i.sprite(face, meta), n.sprite(face, meta));
             }
         }
-        assert!(render(213).is_none() && render(199).is_none());
+        // (an id nobody registers is the unknown block, FALLBACKS F4)
+        assert!(std::ptr::eq(render(213).unwrap(), crate::fallback_look::block_row()) && std::ptr::eq(render(199).unwrap(), crate::fallback_look::block_row()));
         assert_eq!(render(151).map(|r| r as *const _), table::by_id(151).map(|r| r as *const _), "a vanilla id is the original's row");
         assert_eq!(sprite_name(SPRITE_BASE + 1), Some("bp_glass_white"));
         assert_eq!(sprite_name(SPRITE_BASE + SPRITES.len() as u16), None);

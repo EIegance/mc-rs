@@ -852,7 +852,9 @@ mod tests {
             assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
             n += 1;
         }
-        assert_eq!(n, atlas.sprites.len(), "sprite count");
+        // (and FALLBACKS F4's unknown sprite, stitched after all of them: no captured sprite moved)
+        assert_eq!(n + 1, atlas.sprites.len(), "sprite count");
+        assert!(atlas.try_sprite(mc_core::fallback::UNKNOWN_SPRITE).is_some());
     }
 
     /// EXT-CTM: the connected-texture tiles are in the atlas only at the level that asks for them; the original's sprites keep their pixels, and no two
