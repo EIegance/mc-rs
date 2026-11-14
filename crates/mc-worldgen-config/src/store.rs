@@ -130,6 +130,14 @@ fn warn_stored(path: &Path, issues: &[crate::validate::Issue]) {
     }
 }
 
+fn warn_hash_mismatch(path: &Path, computed: &str, named: &str) {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    let first = WARNED.get_or_init(Default::default).lock().map_or(true, |mut s| s.insert(path.to_path_buf()));
+    if first {
+        eprintln!("[worldgen] {}: the file's content hashes to {computed}, not the {named} in its name (a newer build's config format, or an edited file); the stored version is used as it is", path.display());
+    }
+}
+
 impl WorldGenStore {
     /// `<world>/worldgen`.
     pub fn folder(world_dir: &Path) -> PathBuf {
@@ -316,13 +324,23 @@ impl WorldGenStore {
         Context { custom_biomes: self.registry.custom_ids() }
     }
 
-    fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
+    /// The config a stored version file holds, and whether it hashes to the name it carries.
+    fn read_version(&self, v: &VersionInfo) -> Result<(WorldgenConfig, bool)> {
         let path = self.root.join("versions").join(v.file_name());
         let text = io(&path, std::fs::read_to_string(&path))?;
         let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context()).map_err(|e| StoreError(format!("{}: {e}", path.display())))?;
         warn_stored(&path, &issues);
-        if cfg.content_hash() != v.hash {
-            return Err(StoreError(format!("{}: the file's content hashes to {}, not the {} in its name (edited?)", path.display(), cfg.content_hash(), v.hash)));
+        let ok = cfg.matches_stored_hash(&v.hash);
+        Ok((cfg, ok))
+    }
+
+    /// A version is identified by the hash in its NAME (the chunk stamps say the same), not by what this build computes from the file: a build
+    /// that adds a key to the config (completed from the base on load) must not make older worlds refuse to open. A file that does not hash to its
+    /// name (drift of the canonical form, or a hand edit) is used as it is, with one note in the log.
+    fn load_version(&self, v: &VersionInfo) -> Result<WorldgenConfig> {
+        let (cfg, ok) = self.read_version(v)?;
+        if !ok {
+            warn_hash_mismatch(&self.root.join("versions").join(v.file_name()), &cfg.content_hash(), &v.hash);
         }
         Ok(cfg)
     }
@@ -357,7 +375,7 @@ impl WorldGenStore {
         if let Some(v) = self.versions.iter().find(|v| v.hash == hash).cloned() {
             // a file a crash or a full disk left damaged is written again (atomically) before its number is handed out: the version is
             // immutable, so the config in hand is exactly what the file should hold
-            if self.load_version(&v).is_err() {
+            if !self.read_version(&v).is_ok_and(|(_, ok)| ok) {
                 write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.pretty_json())?;
                 self.log("repaired", &v, &cfg.name);
             }
@@ -546,12 +564,16 @@ pub struct ConfigLoader {
 }
 
 impl ConfigLoader {
-    /// The config with this hash; `None` when the world has no such version or its file cannot be read / was edited.
+    /// The config with this hash; `None` when the world has no such version or its file cannot be read.
     pub fn config_for_hash(&self, hash: &str) -> Option<WorldgenConfig> {
         let v = self.versions.iter().find(|v| v.hash == hash)?;
         let text = std::fs::read_to_string(self.root.join("versions").join(v.file_name())).ok()?;
         let (cfg, issues) = WorldgenConfig::load_stored(&text, &self.context).ok()?;
-        warn_stored(&self.root.join("versions").join(v.file_name()), &issues);
-        (cfg.content_hash() == v.hash).then_some(cfg)
+        let path = self.root.join("versions").join(v.file_name());
+        warn_stored(&path, &issues);
+        if !cfg.matches_stored_hash(&v.hash) {
+            warn_hash_mismatch(&path, &cfg.content_hash(), &v.hash);
+        }
+        Some(cfg)
     }
 }
