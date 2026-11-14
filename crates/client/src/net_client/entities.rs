@@ -491,7 +491,7 @@ fn use_duration(id: i32) -> i32 {
 
 /// The table.
 pub struct Entities {
-    pub map: BTreeMap<i32, RemoteEntity>,
+    pub map: super::entity_table::EntityTable,
     scratch: World,
     /// MOB-WALL-SNAP (`entity_net_smooth`): set by the connection at login from the setting; the bodies are not carried into blocks. False is vanilla.
     pub smooth: bool,
@@ -542,7 +542,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: BTreeMap::new(), scratch: w, smooth: false, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
+        Self { map: super::entity_table::EntityTable::new(), scratch: w, smooth: false, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
     }
 
     /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
@@ -1519,7 +1519,7 @@ impl Entities {
 
     /// `World.tickEntity` of one entity, then of its rider.
     fn tick_entity(&mut self, world: &mut World, id: i32, boxes: &[(u64, mc_core::entity::Aabb)], particles: &mut Vec<ClientParticle>) {
-        let Some(mut r) = self.map.remove(&id) else { return };
+        let Some(mut r) = self.map.take(&id) else { return };
         world.remote_net_smooth = self.smooth;
         // World.tickEntity: the position and angles before the tick are what the renderers interpolate from
         // (an item is ticked before the network phase, in `tick_items`, which stored its own: this one would erase the tick's motion)
@@ -1594,7 +1594,7 @@ impl Entities {
                 }
             }
         }
-        self.map.insert(id, r);
+        self.map.put(id, r);
         if let Some(rid) = rider {
             if let Some(ri) = self.map.get(&(rid as i32)) {
                 if ri.entity.base().vehicle == Some(id as u64) && !ri.entity.base().removed {
