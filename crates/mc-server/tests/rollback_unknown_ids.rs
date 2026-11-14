@@ -468,6 +468,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
             assert!(fallback::is_placeholder_item(r.id), "and item {}", r.id);
         }
         assert!(fallback::world_row(207).is_some() && fallback::world_item_row(2400).is_some(), "the world file's rows stand in for the ids it lacks");
+        host.server.net().net_mode = false;
         host.server.net().keep_bytes_up_to = 1 << 20;
         let vanilla = host.server.login("vanilla");
         let full = host.server.login("full");
