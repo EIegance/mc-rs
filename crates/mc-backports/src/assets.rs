@@ -291,7 +291,7 @@ mod tests {
                 assert!(["tl", "tr", "bl", "br"].contains(&q), "{}", e.path);
             }
         }
-        assert_eq!(pngs.iter().filter(|e| e.path.contains(".tl.") || e.path.contains(".tr.") || e.path.contains(".bl.") || e.path.contains(".br.")).count(), 4 + 2 + 3 + 4 + 4);
+        assert_eq!(pngs.iter().filter(|e| e.path.contains(".tl.") || e.path.contains(".tr.") || e.path.contains(".bl.") || e.path.contains(".br.")).count(), 4 + 3 + 3 + 4 + 4);
         assert_eq!(oggs.iter().map(|e| sound_name(&e.dest).unwrap()).collect::<Vec<_>>(), ["bp.barrel.open", "bp.barrel.close"]);
         assert_eq!(sound_fallback("bp.barrel.open"), Some("random.chestopen"));
         assert_eq!(sound_fallback("bp.barrel.close"), Some("random.chestclosed"));
