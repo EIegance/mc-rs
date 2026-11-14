@@ -262,6 +262,8 @@ pub struct ServerPlayer {
     pub ench_capable: bool,
     /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
     pub vox_registered: bool,
+    /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
+    pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
@@ -365,6 +367,7 @@ impl ServerPlayer {
             skin_channel: false,
             ench_registered: false,
             vox_registered: false,
+            vox_enter: None,
             ench_capable: false,
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,
@@ -2286,6 +2289,7 @@ impl Server {
         // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
         self.with_net(|net, world| net.sonar_tick(world));
         self.with_net(|net, world| net.vox_flush_titles(world));
+        self.with_net(|net, world| net.vox_enter_titles(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)

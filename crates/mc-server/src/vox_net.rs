@@ -21,6 +21,50 @@ use crate::Net;
 /// How near (blocks) a player must be to a village's Ledger to edit it.
 const EDIT_REACH: f64 = 48.0;
 
+/// The most often one player is shown the title of one village (ticks: 5 minutes).
+pub const ENTER_COOLDOWN: i32 = 6000;
+/// How often (ticks) the players' positions are matched to the villages.
+const ENTER_PERIOD: i32 = 20;
+
+/// Per player (that listed `MCRS|Vox.Enter`): the village record it stood in at the last look and the tick each village's title was last shown.
+#[derive(Clone, Debug, Default)]
+pub struct EnterTracker {
+    inside: Option<i32>,
+    shown: std::collections::HashMap<i32, i32>,
+}
+
+impl EnterTracker {
+    /// The player is now in village `village` (a record id) or in none, at tick `now`: whether to show the title. Only on entering (the change from outside or
+    /// another village), and at most once per village per [`ENTER_COOLDOWN`] ticks.
+    pub fn enter(&mut self, village: Option<i32>, now: i32) -> bool {
+        if self.inside == village {
+            return false;
+        }
+        self.inside = village;
+        let Some(v) = village else { return false };
+        if self.shown.get(&v).is_some_and(|&t| now.wrapping_sub(t) < ENTER_COOLDOWN) {
+            return false;
+        }
+        self.shown.insert(v, now);
+        true
+    }
+}
+
+/// The village record (an index) a point is in: the nearest centre within the village's radius + 16 (horizontally).
+pub fn village_at(villages: &[mc_core::vox_ext::types::VoxVillage], x: f64, z: f64) -> Option<usize> {
+    villages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let reach = f64::from((v.radius + 16).max(32));
+            let (dx, dz) = (f64::from(v.center.0) + 0.5 - x, f64::from(v.center.2) + 0.5 - z);
+            let d = dx * dx + dz * dz;
+            (d <= reach * reach).then_some((i, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 /// An item stack on the wire.
 pub fn wire_slot(s: &ItemStack) -> ch::WireSlot {
     let mut out = mc_net::Out::new();
@@ -188,6 +232,10 @@ impl Net {
             return;
         }
         self.players[idx].vox_registered = true;
+        // (A3-4: the feature channel of Title kind 2; a client without it is never sent one)
+        if ch::lists_enter(data.unwrap_or_default()) {
+            self.players[idx].vox_enter = Some(EnterTracker::default());
+        }
         self.vox_send(idx, &Message::Hello { parts: parts_bits(vox.cfg.parts) });
     }
 
@@ -257,6 +305,27 @@ impl Net {
                 if near {
                     self.vox_send(idx, &Message::Title { kind, tier, name: name.clone() });
                 }
+            }
+        }
+    }
+
+    /// A3-4: the title of the village a player walks into (Title kind 2: name and tier), to a client that listed `MCRS|Vox.Enter`, at most once per village per 5
+    /// minutes. Nothing with the overhaul or Village Life off, nothing for a player outside the overworld's villages.
+    pub(crate) fn vox_enter_titles(&mut self, world: &World) {
+        let Some(vox) = world.vox.as_ref() else { return };
+        if !vox.cfg.parts.village_life || self.ticks.rem_euclid(ENTER_PERIOD) != 0 {
+            return;
+        }
+        let now = self.ticks;
+        for idx in 0..self.players.len() {
+            if !self.players[idx].vox_registered || self.players[idx].vox_enter.is_none() {
+                continue;
+            }
+            let at = world.entity_map.get(&self.players[idx].eid).and_then(|p| village_at(&vox.villages, p.base().x, p.base().z));
+            let village = at.and_then(|i| vox.villages.get(i));
+            let fire = self.players[idx].vox_enter.as_mut().is_some_and(|t| t.enter(village.map(|v| v.id), now));
+            if let (true, Some(v)) = (fire, village) {
+                self.vox_send(idx, &Message::Title { kind: ch::TITLE_ENTER, tier: v.tier, name: v.name.clone() });
             }
         }
     }
@@ -368,6 +437,40 @@ mod tests {
         assert_eq!(edit_of(ch::EDIT_LEAVE, ""), Some(Edit::Leave));
         assert_eq!(edit_of(99, ""), None);
         assert_eq!(parts_bits(mc_core::vox_ext::VoxParts::default()), 0xFF);
+    }
+
+    #[test]
+    fn the_enter_title_is_throttled_per_village() {
+        let mut t = EnterTracker::default();
+        // outside: nothing; entering: once; standing inside: nothing
+        assert!(!t.enter(None, 0));
+        assert!(t.enter(Some(1), 100));
+        assert!(!t.enter(Some(1), 120));
+        // leaving and coming back within 5 minutes: no second title
+        assert!(!t.enter(None, 200));
+        assert!(!t.enter(Some(1), 400));
+        // another village has its own clock
+        assert!(t.enter(Some(2), 500));
+        assert!(!t.enter(Some(1), 600), "village 1 again, still within 5 minutes");
+        // after 5 minutes: shown again
+        assert!(!t.enter(None, 100 + ENTER_COOLDOWN));
+        assert!(t.enter(Some(1), 100 + ENTER_COOLDOWN));
+        // the tick counter wrapping never panics
+        assert!(!t.enter(None, i32::MAX));
+        let _ = t.enter(Some(2), i32::MIN);
+    }
+
+    #[test]
+    fn a_point_is_in_the_nearest_village_within_its_radius() {
+        use mc_core::vox_ext::types::VoxVillage;
+        let mk = |id, x, z, radius| VoxVillage { id, center: (x, 64, z), radius, ..VoxVillage::default() };
+        assert_eq!(village_at(&[], 0.0, 0.0), None, "no villages");
+        let vs = [mk(1, 0, 0, 20), mk(2, 50, 0, 20)];
+        assert_eq!(village_at(&vs, 10.0, 0.0), Some(0));
+        assert_eq!(village_at(&vs, 45.0, 0.0), Some(1), "nearest centre");
+        assert_eq!(village_at(&vs, 200.0, 0.0), None, "outside");
+        // an unset radius still reaches 32 blocks
+        assert_eq!(village_at(&[mk(3, 0, 0, 0)], 30.0, 0.0), Some(0));
     }
 
     #[test]
