@@ -115,8 +115,8 @@ pub(crate) const ROWS: [BlockProps; 12] = [
     row(LOOM, "vox.loom", "vox_loom_side", "LoomBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD),
     row(GRINDSTONE, "vox.grindstone", "vox_grindstone_side", "GrindstoneBlock", Material::Stone, true, 2.0, 6.0, 0, SOUND_STONE),
     row(SMITHING_TABLE, "vox.smithingTable", "vox_smithing_side", "SmithingTableBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD),
-    // the bell: a metal block of 5.0 that is not a cube (the shape above; it draws as two boxes, `client::vox_blocks`)
-    BlockProps { shape: BELL_SHAPE, ..row(BELL, "vox.bell", "vox_bell_side", "BellBlock", Material::Iron, false, 5.0, 5.0, 0, SOUND_STONE) },
+    // the bell: a block of 5.0 that is not a cube (the material is wood only so that no tool is needed to harvest it: a village's bell must not be lost to a bare hand) (the shape above; it draws as two boxes, `client::vox_blocks`)
+    BlockProps { shape: BELL_SHAPE, ..row(BELL, "vox.bell", "vox_bell_side", "BellBlock", WOOD, false, 5.0, 5.0, 0, SOUND_STONE) },
     row(GUARD_POST, "vox.guardPost", "log_spruce", "GuardPostBlock", WOOD, true, 2.0, 3.0, 0, SOUND_WOOD),
     row(LEDGER, "vox.ledger", "bookshelf", "LedgerBlock", WOOD, true, 3.0, 6.0, 0, SOUND_WOOD),
 ];
