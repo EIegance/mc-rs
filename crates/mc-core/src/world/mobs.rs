@@ -3437,6 +3437,10 @@ impl World {
         if !asleep {
             self.target_selector_tick(e, l, m, nav, ax, ts);
         }
+        if ax.kind == MobKind::Villager && self.vox.is_some() {
+            // VOX A3-2b: a patrol follower fights what its leader gave it, inside the leash
+            self.vox_patrol_target_hook(e, l, m, ax);
+        }
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
         }

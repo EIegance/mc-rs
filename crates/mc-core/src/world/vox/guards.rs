@@ -74,15 +74,26 @@ impl World {
         let allowed = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
         let mut g = v.guard.take().unwrap_or_else(|| new_guard(d.cfg, d.day));
         let patrols = d.cfg.parts.patrols_on();
-        if patrols && g.patrol != 0 && !g.garrison && allowed && g.morale >= d.cfg.patrol_morale_min {
+        let patrolled = patrols && g.patrol != 0 && !g.garrison && allowed && g.morale >= d.cfg.patrol_morale_min;
+        if patrolled {
             // a night patrolled and returned alive
             g.merit = g.merit.saturating_add(d.cfg.merit_night.max(0) as u16);
         }
+        let killed = std::mem::take(&mut g.killed);
         if patrols && (self.difficulty == 0 || !self.game_rules.get_bool("doMobSpawning")) {
             // nothing spawns: the morale is frozen at 50
             g.morale = 50;
+        } else if d.free_night || !allowed {
+            // (a skipped night or one kept inside counts as no night: the count stands)
+        } else if killed {
+            g.dry = 0;
         } else {
-            g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed);
+            // the user's Q1 decision: -`morale.dawn-loss` after `morale.dry-nights` consecutive dawns without a kill (then the count starts again)
+            g.dry = g.dry.saturating_add(1);
+            if i32::from(g.dry) >= d.cfg.morale_dry_nights {
+                g.morale = dawn_morale(d.cfg, g.morale, false);
+                g.dry = 0;
+            }
         }
         v.guard = Some(g);
     }
@@ -154,5 +165,58 @@ mod tests {
         assert_eq!(dawn_morale(&c, 50, false), 50 - c.morale_dawn_loss);
         assert_eq!(dawn_morale(&c, 50, true), 50);
         assert_eq!(dawn_morale(&c, 5, false), 0);
+    }
+
+    fn dawn_of(cfg: &std::sync::Arc<VoxConfig>, w: &mut World, v: &mut VoxVillager) {
+        let d = DawnV { cfg, id: 1, at: (0, 61, 0), village: None, day: 1, report: &[], role: None, free_night: false };
+        w.vox_guard_dawn(&d, v);
+    }
+
+    fn guard(cfg: &VoxConfig, patrol: u8) -> VoxVillager {
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        let mut g = new_guard(cfg, 0);
+        g.patrol = patrol;
+        v.guard = Some(g);
+        v
+    }
+
+    #[test]
+    fn a_guard_loses_morale_after_two_dawns_without_a_kill_and_a_kill_resets_the_count() {
+        let mut w = World::new(true);
+        w.difficulty = 2;
+        let cfg = std::sync::Arc::new(VoxConfig::default());
+        let mut v = guard(&cfg, 1);
+        let morale = |v: &VoxVillager| v.guard.as_ref().unwrap().morale;
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!((morale(&v), v.guard.as_ref().unwrap().dry), (50, 1), "one dry dawn costs nothing");
+        // a kill resets the count
+        v.guard.as_mut().unwrap().killed = true;
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!((morale(&v), v.guard.as_ref().unwrap().dry, v.guard.as_ref().unwrap().killed), (50, 0, false));
+        dawn_of(&cfg, &mut w, &mut v);
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!(morale(&v), 50 - cfg.morale_dawn_loss, "the second dry dawn in a row");
+        // the patrol survives 2 kill-less nights from the start (50 -> 35 at the second dawn, still >= 30), and the next two take it below
+        let mut v = guard(&cfg, 1);
+        for _ in 0..2 {
+            dawn_of(&cfg, &mut w, &mut v);
+        }
+        assert!(super::super::patrols::eligible(&cfg, v.guard.as_ref().unwrap()));
+        for _ in 0..2 {
+            dawn_of(&cfg, &mut w, &mut v);
+        }
+        assert_eq!(morale(&v), 50 - 2 * cfg.morale_dawn_loss);
+        assert!(!super::super::patrols::eligible(&cfg, v.guard.as_ref().unwrap()));
+        // a night that does not count (Peaceful freezes at 50; a night kept inside leaves the count)
+        w.difficulty = 0;
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!(morale(&v), 50);
+        // `morale.dry-nights` 1: every dawn
+        w.difficulty = 2;
+        let one = std::sync::Arc::new(VoxConfig { morale_dry_nights: 1, ..Default::default() });
+        let mut v = guard(&one, 1);
+        dawn_of(&one, &mut w, &mut v);
+        assert_eq!(morale(&v), 50 - one.morale_dawn_loss);
     }
 }

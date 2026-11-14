@@ -218,6 +218,7 @@ add("Schedule", "bell.call-ticks", int(20, 24000), "600", &["Ticks a bell call k
     add("Patrols and ranks", "merit.night", int(0, 100), "1", &["Merit for a night patrolled and returned alive.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "morale.group-kill", int(0, 100), "5", &["Morale a patrol member gains from a kill of another member within merit.group-radius.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "morale.night-cap", int(0, 1000), "30", &["Most morale a guard can gain in one night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "morale.dry-nights", int(1, 30), "2", &["A guard loses morale.dawn-loss after this many dawns in a row without a kill (a kill starts the count again; 1 = at every dawn).", "Part of the villager overhaul alpha 3 (the user's decision); see docs/decisions/pending/vox-a3-2b-patrols.md."]);
     add("Cleric magic", "cleric.day-range", int(1, 64), "10", &["Blocks around a cleric in which it defends the village by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-min-level", int(1, 5), "2", &["Cleric level from which the day magic works.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-cooldown", int(1, 24000), "200", &["Ticks between two day splashes on a hostile mob (before the level discount).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
@@ -375,7 +376,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 294);
+        assert_eq!(keys.len(), 295);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);
