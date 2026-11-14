@@ -132,6 +132,10 @@ impl ParticleManager {
     /// explosion is taken destructive), then per destroyed block the `explode` fragment and its smoke, the draws of
     /// the explosion in order (the explosion's fire flag is taken as set).
     pub fn explosion(&mut self, world: &mut World, rec: &ExplosionRecord) {
+        // (`Explosion.damageBlocks` plays `random.explode` first: its pitch is two `world.random.nextFloat()` of the client's world, drawn
+        // before any particle; the sound itself comes through the audio events)
+        self.wrnd.next_float();
+        self.wrnd.next_float();
         let name = if rec.power >= 2.0 { "hugeexplosion" } else { "largeexplode" };
         self.try_add(world, name, rec.x, rec.y, rec.z, 1.0, 0.0, 0.0);
         for &(bx, by, bz) in &rec.blocks {
