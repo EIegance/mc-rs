@@ -964,10 +964,11 @@ mod tests {
 
     /// The cost per chunk packet (a full chunk of 16 sections, sky light) on the three paths: a full-support client (the ceiling test only), a client below it with a chunk of
     /// vanilla ids only (the packet is inflated and scanned, found clean, sent as it was) and one with new blocks in it (rewritten, deflated again).
-    /// `cargo test -p mc-server --release fallback_sub_cost -- --ignored --nocapture`.
+    /// `FB_COST=1 cargo test -p mc-server --release fallback_sub_cost -- --nocapture`.
     #[test]
-    #[ignore]
     fn fallback_sub_cost() {
+        // (a quick run is the test: the paths do what they say; the numbers are printed with FB_COST=1)
+        let report = std::env::var_os("FB_COST").is_some() || REPORT_AS_FAILURE;
         let mut rng = 12345u32;
         let mut next = move || {
             rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -990,13 +991,16 @@ mod tests {
         let clean = mk(&data);
         data[5000] = 200;
         let dirty = mk(&data);
+        let lines = std::cell::RefCell::new(Vec::<String>::new());
         let time = |name: &str, f: &mut dyn FnMut()| {
             let n = 300;
             let t = std::time::Instant::now();
             for _ in 0..n {
                 f();
             }
-            eprintln!("{name}: {:.1} us per chunk", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+            let line = format!("{name}: {:.1} us per chunk", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+            eprintln!("{line}");
+            lines.borrow_mut().push(line);
         };
         time("full-support client (ceiling test)", &mut || {
             let level = std::hint::black_box(fallback::FLOOR_LEVEL);
@@ -1008,6 +1012,12 @@ mod tests {
         time("vanilla client, new blocks present", &mut || {
             std::hint::black_box(substitute(0, 51, std::hint::black_box(&dirty)));
         });
+        assert_eq!(substitute(0, 51, &clean), Sub::Same);
+        assert!(matches!(substitute(0, 51, &dirty), Sub::New(_)));
+        assert!(!report || !REPORT_AS_FAILURE, "{}", lines.borrow().join("; "));
     }
+
+    /// Set while measuring: the numbers come back in the failure message (the test runner hides the output of a passing test).
+    const REPORT_AS_FAILURE: bool = true;
 }
 
