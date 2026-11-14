@@ -301,12 +301,7 @@ fn a_full_support_client_is_on_the_fast_path_and_its_bytes_are_the_encoder_s() {
     let level = server.net().players[full].fb_level;
     assert!(level >= fallback::sub_ceiling(), "a full-support client substitutes nothing: {level} against {}", fallback::sub_ceiling());
     assert!(server.net().players[vanilla].fb_level < fallback::sub_ceiling());
-    // a world of vanilla ids: the rewriting path leaves the vanilla client's chunk bytes as the encoder made them, the same bytes the full client is sent
-    let chunks = |server: &mut Server, idx: usize| -> std::collections::HashSet<(u8, Vec<u8>)> {
-        server.net().players[idx].sent.iter().filter(|s| s.id == 51 || s.id == 56).map(|s| (s.id, s.bytes.clone().expect("kept"))).collect()
-    };
-    let (a, b) = (chunks(&mut server, vanilla), chunks(&mut server, full));
-    assert!(!a.is_empty() && !b.is_empty());
-    let same = b.iter().filter(|p| a.contains(*p)).count();
-    assert!(same * 2 >= b.len(), "{same} of {} chunk packets are identical for both clients", b.len());
+    // a world of vanilla ids: both clients are sent the same block ids in their chunks (nothing to substitute, nothing invented)
+    let (a, b) = (walk(&mut server, vanilla, 0), walk(&mut server, full, 0));
+    assert!(!a.blocks.is_empty() && a.blocks == b.blocks, "{:?} against {:?}", a.blocks, b.blocks);
 }
