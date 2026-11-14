@@ -18,7 +18,7 @@ across nearby complex block depths" (the nearby walls / ledges are exactly where
 ## The fix (free: the same ALU class per vertex, no extra pass, no extra varyings)
 `cone_level` is now a function that a vertex grid can show: lateral distance `q` across the axis over a width `a * tan32 + CONE_SOFT` (CONE_SOFT = 3 blocks:
 the width never falls below 3 blocks, so no edge is narrower than ~2 blocks), full strength inside 25 % of the width (`CONE_CORE`), smoothstep to 0 at the
-width, and an axial ramp-in over the first 3 blocks (no kink at the apex; 0 behind the light). Worst step between two neighbouring vertices on a plane
+width, and an axial ramp-in over the first 1.5 blocks (`CONE_RAMP`) (no kink at the apex; 0 behind the light). Worst step between two neighbouring vertices on a plane
 2 to 12 blocks out: 12.6 -> 5.5 levels (the unit test bounds it at 40 % of the peak at 3 / 4 / 5 / 8 / 12 blocks).
 The section mask test (`cone_meets_box`) measures the angle from the apex moved back by `CONE_SOFT / CONE_TAN`: the lit region is that cone (the
 brute-force mask test still proves every lit point is in its section's mask). The client's CPU mirror (`client/src/dyn_lights.rs cone_level`) has the same

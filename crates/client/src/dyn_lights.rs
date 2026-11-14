@@ -212,6 +212,8 @@ pub const CONE_PEAK: f32 = 15.0;
 /// width at every distance (and the axial ramp-in), and the share of the width at full strength.
 pub const CONE_TAN: f32 = 0.624_869_35;
 pub const CONE_SOFT: f32 = 3.0;
+/// The length in blocks over which a cone ramps in along its axis (no step across the plane through the light).
+pub const CONE_RAMP: f32 = 1.5;
 pub const CONE_CORE: f32 = 0.25;
 /// The most sources a frame has with `dynamic_lights` off (only helmet cones are gathered then).
 pub const CONE_ONLY_MAX: usize = 8;
@@ -253,7 +255,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// The level of a cone at `v`, the vector from the wearer: 0 past the reach or behind, else `15 * (1 - (d / reach)^2)` times a lateral falloff across the axis
-/// (width `a * CONE_TAN + CONE_SOFT`, full inside `CONE_CORE` of it) and an axial ramp-in over `CONE_SOFT` blocks (`a` = the distance along the axis).
+/// (width `a * CONE_TAN + CONE_SOFT`, full inside `CONE_CORE` of it) and an axial ramp-in over `CONE_RAMP` blocks (`a` = the distance along the axis).
 pub fn cone_level(v: [f32; 3], c: Cone) -> f32 {
     let d2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
     if c.reach <= 0.0 || d2 >= c.reach * c.reach {
@@ -268,7 +270,7 @@ pub fn cone_level(v: [f32; 3], c: Cone) -> f32 {
         return 0.0;
     }
     let t = d2.sqrt() / c.reach;
-    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_SOFT, a)
+    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_RAMP, a)
 }
 
 /// The glow round a wearer of Illumination `level` (1..=3): 5, 6 or 7 blocks of `level - distance`.

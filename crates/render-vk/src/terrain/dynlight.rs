@@ -13,7 +13,7 @@
 //! - [`shader_level`] is the shader's formula in Rust, for the tests.
 //! - **Cones** (LIGHT-HELMET, `illumination_enchant`): a light may carry a [`Cone`], a unit axis and a reach. Its level is then the glow of a point light
 //!   (`level - distance`) raised to [`cone_level`] inside the cone: `PEAK * (1 - (d / reach)^2)` times a smooth lateral falloff across the axis (full
-//!   within 25 % of the cone's width there, 0 at its edge, the width being `axial * tan 32 deg + CONE_SOFT`) and an axial ramp-in over the first `CONE_SOFT` blocks,
+//!   within 25 % of the cone's width there, 0 at its edge, the width being `axial * tan 32 deg + CONE_SOFT`) and an axial ramp-in over the first `CONE_RAMP` blocks,
 //!   0 behind the light. A cone is one entry of the at most [`MAX_LIGHTS`]; the shader pays a dot product, two roots and a smoothstep per vertex for it. No
 //!   occlusion, as for the points.
 
@@ -29,6 +29,8 @@ pub const CONE_TAN: f32 = 0.624_869_35;
 /// The margin in blocks added to a cone's width at every distance, and the length over which it ramps in along the axis: the cone has no edge sharper than
 /// about this (a vertex grid of 1 block cannot show a narrower one without the triangles of a face showing).
 pub const CONE_SOFT: f32 = 3.0;
+/// The length in blocks over which a cone ramps in along its axis (no step across the plane through the light).
+pub const CONE_RAMP: f32 = 1.5;
 /// The share of the cone's width (across the axis) that is at full strength; the level falls smoothly to 0 from there to the edge.
 pub const CONE_CORE: f32 = 0.25;
 /// The longest reach of a cone.
@@ -70,7 +72,7 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// The level of a cone at `v`, the vector from the light to the point: 0 past the reach or behind the light, else
-/// `CONE_PEAK * (1 - (d / reach)^2) * (1 - smoothstep(CONE_CORE, 1, u)) * smoothstep(0, CONE_SOFT, a)` with `a` the distance along the axis and
+/// `CONE_PEAK * (1 - (d / reach)^2) * (1 - smoothstep(CONE_CORE, 1, u)) * smoothstep(0, CONE_RAMP, a)` with `a` the distance along the axis and
 /// `u = (distance across the axis) / (a * CONE_TAN + CONE_SOFT)`. This is the shader's cone branch.
 pub fn cone_level(v: [f32; 3], axis: [f32; 3], reach: f32) -> f32 {
     let d2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
@@ -86,7 +88,7 @@ pub fn cone_level(v: [f32; 3], axis: [f32; 3], reach: f32) -> f32 {
         return 0.0;
     }
     let t = d2.sqrt() / reach;
-    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_SOFT, a)
+    CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_RAMP, a)
 }
 
 /// The lights of a frame.
@@ -280,8 +282,8 @@ mod tests {
         let axis = [0.0, 0.0, 1.0];
         // on the axis past the ramp-in the falloff is 1 - (d / reach)^2; at the light itself the ramp-in makes it 0 (no kink at the apex)
         assert_eq!(cone_level([0.0, 0.0, 0.0], axis, 20.0), 0.0);
-        assert!(cone_level([0.0, 0.0, 0.1], axis, 20.0) < 0.1);
-        assert!((cone_level([0.0, 0.0, CONE_SOFT], axis, 20.0) - CONE_PEAK * (1.0 - (CONE_SOFT / 20.0).powi(2))).abs() < 1e-3);
+        assert!(cone_level([0.0, 0.0, 0.1], axis, 20.0) < 0.25);
+        assert!((cone_level([0.0, 0.0, CONE_RAMP], axis, 20.0) - CONE_PEAK * (1.0 - (CONE_RAMP / 20.0).powi(2))).abs() < 1e-3);
         assert!((cone_level([0.0, 0.0, 10.0], axis, 20.0) - 15.0 * 0.75).abs() < 1e-4);
         assert!((cone_level([0.0, 0.0, 19.0], axis, 20.0) - 15.0 * (1.0 - 0.9025)).abs() < 1e-4);
         assert_eq!(cone_level([0.0, 0.0, 20.0], axis, 20.0), 0.0, "the reach is where it ends");

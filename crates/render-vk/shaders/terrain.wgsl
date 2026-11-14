@@ -53,6 +53,7 @@ struct Pass {
 const CONE_PEAK: f32 = 15.0;
 const CONE_TAN: f32 = 0.62486935;
 const CONE_SOFT: f32 = 3.0;
+const CONE_RAMP: f32 = 1.5;
 const CONE_CORE: f32 = 0.25;
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
@@ -263,7 +264,7 @@ fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_ligh
                 let u = sqrt(max(d2 - a * a, 0.0)) / (a * CONE_TAN + CONE_SOFT);
                 if u < 1.0 {
                     let t = sqrt(d2) / c.w;
-                    d = max(d, CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_SOFT, a));
+                    d = max(d, CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_RAMP, a));
                 }
             }
         }
