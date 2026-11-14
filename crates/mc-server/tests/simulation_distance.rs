@@ -79,3 +79,32 @@ fn the_host_limits_all_dimensions_to_the_view_distance() {
     let held = (host.server.world.held_view, host.server.with_nether(|w| w.held_view), host.server.with_end(|w| w.held_view));
     assert_eq!(held, (Some(4), Some(4), Some(4)));
 }
+
+/// The extension `tick-limit-to-view`: off, nothing limits the ticking to the view distance (vanilla's radii 7 / 8 hold at a view of 4), in all
+/// three dimensions; the switch works while the world runs, and on again limits them as before.
+#[test]
+fn tick_limit_to_view_off_leaves_the_vanilla_radius_and_the_switch_is_live() {
+    let tmp = Temp::new("tlv-off");
+    assert!(HostConfig::integrated(tmp.0.join("w"), "x", 0, 2, tmp.0.clone()).tick_limit_to_view, "the default is the limited behaviour");
+    let cfg = HostConfig { tick_limit_to_view: false, ..config(&tmp.0, 7) };
+    let mut host = Host::open(cfg, |_, _| {}).expect("the world opens");
+    let held = |host: &mut Host| (host.server.world.held_view, host.server.with_nether(|w| w.held_view), host.server.with_end(|w| w.held_view));
+    assert_eq!(held(&mut host), (None, None, None));
+    host.server.set_tick_limit_to_view(true);
+    assert_eq!(held(&mut host), (Some(4), Some(4), Some(4)));
+    host.server.set_tick_limit_to_view(false);
+    assert_eq!(held(&mut host), (None, None, None));
+}
+
+#[test]
+fn the_tick_limit_property_is_on_unless_the_file_says_false_and_never_written() {
+    let read = |text: &[u8]| {
+        let mut p = ServerProperties::from_text(text).unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        (s.tick_limit_to_view, p.store_text(0))
+    };
+    let (absent, file) = read(b"view-distance=4\n");
+    assert!(absent && !file.contains("tick-limit"), "{file}");
+    assert!(!read(b"tick-limit-to-view=false\n").0);
+    assert!(read(b"tick-limit-to-view=true\n").0);
+}

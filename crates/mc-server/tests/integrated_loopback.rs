@@ -243,6 +243,7 @@ fn host_config(dir: &Path) -> HostConfig {
         sort_assist: true,
         backports: mc_backports::Backports::none(),
         enderman_griefing: true,
+        tick_limit_to_view: true,
         snow_golem_damage: 0,
         mob_perf: mc_core::world::MobPerf::OFF,
         deep_rules: mc_core::world::DeepRules::OFF,

@@ -1058,6 +1058,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
         .at(U::World, "Simulation"),
+    tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
+        .integrated("tick-limit-to-view")
+        .hint("Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7.")
+        .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")

@@ -102,6 +102,22 @@ fn the_squares_stay_inside_the_held_view() {
     }
 }
 
+/// `tick-limit-to-view` off (no `held_view`): vanilla's radii 7 / 8 hold whatever the view distance is; limited (`Some(view)`) the square shrinks
+/// to the view at a small one.
+#[test]
+fn without_a_held_view_the_square_is_vanillas_radius() {
+    let mut w = world(None);
+    assert_eq!(w.held_view, None);
+    w.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+    assert_eq!(ticking(&w), square(0, 0, 7));
+    assert_eq!(spawn_chunks(&w), 17 * 17);
+    let mut limited = world(None);
+    limited.held_view = Some(3);
+    limited.tick_sandbox(vec![(8.0, 64.0, 8.0)]);
+    assert_eq!(ticking(&limited), square(0, 0, 3));
+    assert!(ticking(&limited).len() < ticking(&w).len());
+}
+
 #[test]
 fn a_view_of_8_or_more_changes_nothing() {
     let (mut a, mut b) = (world(None), world(None));

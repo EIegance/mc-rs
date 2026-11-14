@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 94] = [
+pub const KEYS: [&str; 95] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -64,6 +64,7 @@ pub const KEYS: [&str; 94] = [
     "uncapped_fps",
     "simulation_distance",
     "server_view_distance",
+    "tick_limit_to_view",
     "chunk_send_rate",
     "local_chunks_raw",
     "net_decode_thread",
@@ -195,6 +196,8 @@ pub struct ExtOptions {
     pub simulation_distance: u32,
     /// The single-player server's view distance, 3 to 15 (`MC_INTEGRATED_VIEW`).
     pub server_view_distance: u32,
+    /// The single-player server limits random ticks, lightning, snow / ice and the spawner to the chunks the player holds (`tick-limit-to-view`, default on; off is vanilla's radius 7 / 8 regardless of the view distance).
+    pub tick_limit_to_view: bool,
     /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
     pub chunk_send_rate: u32,
     /// HZ-4 (`local_chunks_raw`, not vanilla, default on): the integrated server sends the bulk chunk packets over the in-memory connection uncompressed
@@ -388,6 +391,7 @@ impl Default for ExtOptions {
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            tick_limit_to_view: true,
             chunk_send_rate: 0,
             local_chunks_raw: true,
             net_decode_thread: true,
@@ -506,6 +510,7 @@ impl ExtOptions {
             "uncapped_fps" => on_off(self.uncapped_fps),
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
+            "tick_limit_to_view" => on_off(self.tick_limit_to_view),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "local_chunks_raw" => on_off(self.local_chunks_raw),
             "net_decode_thread" => on_off(self.net_decode_thread),
@@ -618,6 +623,7 @@ impl ExtOptions {
             "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
+            "tick_limit_to_view" => parse_bool(value).map(|v| self.tick_limit_to_view = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
             "net_decode_thread" => parse_bool(value).map(|v| self.net_decode_thread = v).is_some(),
@@ -1178,6 +1184,7 @@ mod tests {
             uncapped_fps: true,
             simulation_distance: 12,
             server_view_distance: 5,
+            tick_limit_to_view: false,
             chunk_send_rate: 20,
             local_chunks_raw: false,
             net_decode_thread: false,
@@ -1562,6 +1569,7 @@ taau_sharpness=30");
             // (nor do the single-player server rules of SP-SERVER-ROWS: no launcher flag, no key in the file above)
             let d = ExtOptions::default();
             want.enderman_griefing = d.enderman_griefing;
+            want.tick_limit_to_view = d.tick_limit_to_view;
             want.monster_spawn_max_light = d.monster_spawn_max_light;
             want.deep_hunt = d.deep_hunt;
             want.deep_no_portals = d.deep_no_portals;
