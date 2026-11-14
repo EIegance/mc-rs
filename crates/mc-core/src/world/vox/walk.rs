@@ -52,7 +52,7 @@ impl World {
         let so = (to.0 - e.x, to.1 - e.y, to.2 - e.z);
         let found = self.target_finder_ext(e, l, None, 14, 3, Some(so), |w, x, y, z| {
             let d = (to.0 - (x as f64 + 0.5)).powi(2) + (to.1 - y as f64).powi(2) + (to.2 - (z as f64 + 0.5)).powi(2);
-            -(d as f32) - if w.vox_standable(x, y, z) { 0.0 } else { NOT_STANDABLE }
+            -(d as f32) - if w.vox_step_cell_ok(x, y, z) { 0.0 } else { NOT_STANDABLE }
         });
         let Some((x, y, z)) = found else { return false };
         self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, speed, safe_fall)
@@ -89,7 +89,7 @@ impl World {
     }
 
     /// A cell a villager can stand in: a solid block below, air at the feet and the head.
-    pub(in crate::world) fn vox_standable(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(in crate::world) fn vox_step_cell_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
         let (below, feet, head) = (self.vox_block(x, y - 1, z), self.vox_block(x, y, z), self.vox_block(x, y + 1, z));
         below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && feet == 0 && head == 0
     }
