@@ -767,6 +767,8 @@ struct Crowd {
     logged_in: usize,
     chats: usize,
     worst: Duration,
+    /// The 99th percentile of the tick+polls durations (NIO-5).
+    p99: Duration,
     left: bool,
 }
 
@@ -797,6 +799,7 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: D
     let started = Instant::now();
     let mut seen = std::collections::HashSet::new();
     let mut worst = Duration::ZERO;
+    let mut durations: Vec<Duration> = Vec::new();
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
     while (done.load(std::sync::atomic::Ordering::Acquire) < clients || !server.net().players.is_empty()) && started.elapsed() < Duration::from_secs(180) {
@@ -805,6 +808,7 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: D
         server.tick();
         l.poll(&mut server);
         worst = worst.max(t.elapsed());
+        durations.push(t.elapsed());
         seen.extend(server.net().players.iter().map(|p| p.name.clone()));
         next += tick;
         l.poll_until(&mut server, next, || {});
@@ -816,7 +820,9 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: D
         l.poll(&mut server);
     }
     let chats = l.trace.as_ref().unwrap().iter().filter(|r| r.kind == "frame" && r.id == 3).count();
-    Crowd { logged_in: seen.len(), chats, worst, left: server.net().players.is_empty() }
+    durations.sort();
+    let p99 = durations.get(durations.len().saturating_sub(1) * 99 / 100).copied().unwrap_or_default();
+    Crowd { logged_in: seen.len(), chats, worst, p99, left: server.net().players.is_empty() }
 }
 
 /// Many fake clients at once: every login completes, every chat line is applied once, everybody leaves.
@@ -832,39 +838,43 @@ fn many_fake_clients_all_get_through() {
     eprintln!("{CLIENTS} fake clients: worst tick+polls {:?}", c.worst);
 }
 
-/// Tick-thread instructions, inline against threaded (`MC_NETIO_BENCH=1`; needs `sudo -n perf` with a PMU: the `oracle` VM). `MC_NETIO_BENCH_CLIENTS`
-/// (default 32) fake clients join at view distance 8 and send a packet every 50 ms (a chat line every second) for 15 s; the whole run (logins and their chunk bursts, the chat, the leaving)
-/// is counted on the tick thread, user and kernel instructions, interleaved A B A B.
+/// NIO-5, the bench gate: tick-thread instructions (user and kernel), worst tick and p99 tick, inline against threaded (`MC_NETIO_BENCH=1`; needs `sudo -n perf`
+/// with a PMU: the `oracle` VM). `MC_NETIO_BENCH_CLIENTS` (default `32`; a list such as `1,8,100` runs each count) fake clients join at view distance 8 and send a
+/// packet every 50 ms (a chat line every second) for 15 s; the whole run (logins and their chunk bursts, the chat, the leaving) is counted on the tick thread,
+/// interleaved A B A B (`MC_NETIO_BENCH_ROUNDS`, default 2). One `BENCHROW` line per run; `tools/scripts/stress.py --netio` runs this and makes the table.
 #[test]
 fn bench_tick_thread_instructions_inline_vs_threaded() {
     if std::env::var("MC_NETIO_BENCH").is_err() {
         return;
     }
-    let clients: usize = std::env::var("MC_NETIO_BENCH_CLIENTS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let counts: Vec<usize> = std::env::var("MC_NETIO_BENCH_CLIENTS").unwrap_or_else(|_| "32".into()).split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let rounds: usize = std::env::var("MC_NETIO_BENCH_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
     let tid = std::fs::read_link("/proc/thread-self").expect("linux").file_name().unwrap().to_string_lossy().to_string();
-    let mut sums = std::collections::BTreeMap::<&str, Vec<(u64, u64)>>::new();
-    for round in 0..2 {
-        for (label, mode) in [("inline", IoMode::Inline), ("threaded", IoMode::Threaded)] {
-            let perf = std::process::Command::new("sudo")
-                .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("perf");
-            std::thread::sleep(Duration::from_millis(500));
-            let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20, true);
-            let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
-            let out = perf.wait_with_output().expect("perf ends");
-            let text = String::from_utf8_lossy(&out.stderr).to_string();
-            let get = |ev: &str| text.lines().find(|l| l.contains(ev)).and_then(|l| l.split(',').next()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-            let (u, k) = (get("instructions:u"), get("instructions:k"));
-            eprintln!("BENCH round {round} {label}: user {u} kernel {k} (clients {}, chats {}, worst tick {:?})", c.logged_in, c.chats, c.worst);
-            assert_eq!(c.logged_in, clients);
-            sums.entry(label).or_default().push((u, k));
+    for clients in counts {
+        for round in 0..rounds {
+            for (label, mode) in [("inline", IoMode::Inline), ("threaded", IoMode::Threaded)] {
+                let perf = std::process::Command::new("sudo")
+                    .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("perf");
+                std::thread::sleep(Duration::from_millis(500));
+                let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20, true);
+                let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
+                let out = perf.wait_with_output().expect("perf ends");
+                let text = String::from_utf8_lossy(&out.stderr).to_string();
+                let get = |ev: &str| text.lines().find(|l| l.contains(ev)).and_then(|l| l.split(',').next()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+                let (u, k) = (get("instructions:u"), get("instructions:k"));
+                eprintln!(
+                    "BENCHROW clients={clients} round={round} mode={label} user={u} kernel={k} worst_us={} p99_us={} logged_in={} chats={}",
+                    c.worst.as_micros(),
+                    c.p99.as_micros(),
+                    c.logged_in,
+                    c.chats
+                );
+                assert_eq!(c.logged_in, clients);
+            }
         }
-    }
-    for (label, v) in &sums {
-        let n = v.len() as u64;
-        eprintln!("BENCH {label}: mean user {} kernel {} Minsn", v.iter().map(|x| x.0).sum::<u64>() / n / 1_000_000, v.iter().map(|x| x.1).sum::<u64>() / n / 1_000_000);
     }
 }

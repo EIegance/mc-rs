@@ -157,6 +157,32 @@ class Tables(unittest.TestCase):
             self.assertEqual(c["commit"], "def")
 
 
+class NetIo(unittest.TestCase):
+    LOG = (
+        "noise\n"
+        "BENCHROW clients=8 round=0 mode=inline user=4000000000 kernel=400000000 worst_us=50000 p99_us=40000 logged_in=8 chats=3\n"
+        "BENCHROW clients=8 round=0 mode=threaded user=3900000000 kernel=300000000 worst_us=40000 p99_us=38000 logged_in=8 chats=3\n"
+        "BENCHROW clients=8 round=1 mode=inline user=4200000000 kernel=420000000 worst_us=54000 p99_us=44000 logged_in=8 chats=3\n"
+        "BENCHROW clients=8 round=1 mode=threaded user=4100000000 kernel=330000000 worst_us=42000 p99_us=40000 logged_in=8 chats=3\n"
+    )
+
+    def test_rows_means_and_table(self):
+        rows = stress.parse_netio(self.LOG)
+        self.assertEqual(len(rows), 4)
+        m = stress.netio_means(rows)
+        self.assertAlmostEqual(m[8]["inline"]["user_g"], 4.1)
+        self.assertAlmostEqual(m[8]["threaded"]["worst_ms"], 41.0)
+        table = stress.netio_table(m).splitlines()
+        self.assertEqual(len(table), 4)
+        self.assertIn("| 8 | threaded | 4.000 (-2.4 %)", table[3])
+
+    def test_history_block_is_appended_once_with_its_heading(self):
+        t = stress.append_netio_history("", "2026-11-14", "abc", "oracle VM", "x2", "| t |")
+        t = stress.append_netio_history(t, "2026-11-15", "def", "oracle VM", "", "| u |")
+        self.assertEqual(t.count("## Net I/O"), 1)
+        self.assertIn("### 2026-11-15 def (oracle VM)", t)
+
+
 class Doctests(unittest.TestCase):
     def test_doctests(self):
         self.assertEqual(doctest.testmod(stress).failed, 0)
