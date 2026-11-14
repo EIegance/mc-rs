@@ -1840,6 +1840,7 @@ dependencies = [
  "mc-jvm",
  "mc-lod",
  "mc-worldgen-config",
+ "serde_json",
  "tempfile",
  "zip",
 ]

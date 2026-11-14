@@ -101,6 +101,8 @@ pub fn gui(stack: &ItemStack) -> Option<&'static ItemGui> {
         .or_else(|| idx.get(&(stack.id, stack.metadata, None)))
         .or_else(|| idx.get(&(stack.id, 0, None)))
         .map(|&i| &ITEMS[i])
+        // (FALLBACKS F4: an item id this build does not register is the unknown item)
+        .or_else(|| crate::fallback_look::item_gui(stack.id))
 }
 
 /// `Item.getColorTint(stack, pass)`: the table's tint, except the two items that read their NBT: `ArmorItem` (leather, layer 0 = `display.color`,
@@ -154,7 +156,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
         }
     }
     let idx = block_index();
-    idx.get(&(id, meta)).or_else(|| idx.get(&(id, 0))).map(|&i| &BLOCKS[i])
+    idx.get(&(id, meta)).or_else(|| idx.get(&(id, 0))).map(|&i| &BLOCKS[i]).or_else(|| crate::fallback_look::block_gui(id))
 }
 
 /// Resolves the table's translation markers (U+E000 key U+E001, the captured format arguments each between U+E002

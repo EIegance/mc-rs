@@ -337,7 +337,7 @@ mod tests {
             for p in &t.pools {
                 for e in &p.entries {
                     if let EntryKind::Item { id: item, .. } = &e.kind {
-                        assert!(crate::item::by_id(*item).is_some(), "{id}: item {item} is not registered");
+                        assert!(crate::item::registered(*item).is_some(), "{id}: item {item} is not registered");
                     }
                 }
             }

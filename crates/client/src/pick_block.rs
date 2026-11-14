@@ -129,7 +129,7 @@ fn pick_item_metadata(id: i32, meta: i32, skull_type: impl FnOnce() -> Option<i3
 /// `doPick`'s block case. `block` and `meta` are the cell under the crosshair; None: nothing is picked (air, an unregistered
 /// block, a block with no pick item).
 pub fn block_pick(block: i32, meta: i32, skull_type: impl FnOnce() -> Option<i32>) -> Option<Pick> {
-    mc_core::block::by_id(block)?;
+    mc_core::block::registered(block)?;
     let item = pick_item(block, meta);
     if item == 0 {
         return None;

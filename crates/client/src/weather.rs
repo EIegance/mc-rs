@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn an_unknown_block_id_catches_the_rain() {
         let mut c = Chunk::from_blocks(&vec![0u8; 16 * 16 * 256], 0, 0, true);
-        assert!(mc_core::block::by_id(3000).is_none());
+        assert!(mc_core::block::registered(3000).is_none());
         c.set_block(3, 70, 3, 3000, 0, true);
         assert_eq!(super::precipitation_height(&c, 3, 3), 71);
     }

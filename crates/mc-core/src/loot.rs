@@ -90,7 +90,7 @@ impl LootRegistry {
             for p in &t.pools {
                 for e in &p.entries {
                     match &e.kind {
-                        EntryKind::Item { name, id: item_id, .. } if item::by_id(*item_id).is_none() => problems.push(format!("loot {id}: \"{name}\" is a block with no item; it is never dropped")),
+                        EntryKind::Item { name, id: item_id, .. } if item::registered(*item_id).is_none() => problems.push(format!("loot {id}: \"{name}\" is a block with no item; it is never dropped")),
                         EntryKind::Table(n) if !w.tables.contains_key(n) && cl::vanilla_kind(&cl::full_id(n)).is_none() && !w.tables.keys().any(|k| k.ends_with(&format!(":{n}"))) => {
                             problems.push(format!("loot {id}: it points at the table {n}, which no pack defines"));
                         }
@@ -453,7 +453,7 @@ impl Engine<'_> {
 
     fn template(e: &Entry) -> Option<ItemStack> {
         match &e.kind {
-            EntryKind::Item { id, meta, .. } if item::by_id(*id).is_some() => Some(ItemStack::new(*id, 1, *meta)),
+            EntryKind::Item { id, meta, .. } if item::registered(*id).is_some() => Some(ItemStack::new(*id, 1, *meta)),
             _ => None,
         }
     }

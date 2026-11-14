@@ -477,7 +477,7 @@ fn registering_late_sends_the_sonars_and_the_inventory_again_as_what_they_are() 
 }
 
 #[test]
-fn with_the_switch_off_the_bytes_are_untouched() {
+fn with_the_switch_off_a_leftover_sonar_is_still_a_note_block_to_an_old_client() {
     let mut server = server();
     let old = server.login("old");
     for _ in 0..3 {
@@ -494,5 +494,6 @@ fn with_the_switch_off_the_bytes_are_untouched() {
         }
     });
     let ids: Vec<i32> = packets_of(&mut server, old, from, 53).iter().map(|b| i32::from(u16::from_be_bytes([b[9], b[10]]))).collect();
-    assert!(ids.contains(&sonar::SONAR), "off: nothing is rewritten: {ids:?}");
+    // (FALLBACKS F3: the client below the Sonar's level is sent the stand-in whatever the switch says: it can never meet the id)
+    assert!(!ids.contains(&sonar::SONAR) && ids.contains(&25), "a note block in its place: {ids:?}");
 }

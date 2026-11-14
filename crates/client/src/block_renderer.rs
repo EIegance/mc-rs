@@ -4133,6 +4133,8 @@ mod piston_sprite_tests {
 /// VK-S: the slab shading fix reads the light under a hanging half block, and only there.
 #[cfg(test)]
 mod buried_tests;
+#[cfg(test)]
+mod unknown_tests;
 
 /// CULL-FACES: the faces on the wall of a cell that look into a solid neighbour.
 #[cfg(test)]

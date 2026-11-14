@@ -272,7 +272,7 @@ impl Net {
         if id >= 32000 {
             return Err(CmdErr::throwable("ArrayIndexOutOfBoundsException"));
         }
-        if mc_core::item::by_id(id).is_none() {
+        if mc_core::item::registered(id).is_none() {
             return Err(CmdErr::cmd("commands.give.notFound", vec![Tx::int(id as i64)]));
         }
         if args.len() >= 3 {
