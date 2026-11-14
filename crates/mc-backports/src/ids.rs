@@ -71,7 +71,7 @@ pub struct BlockDef {
 }
 
 /// The blocks, in id order. The VOX workstations (206..) are behind `bp_vox_blocks` ([`Feature::VoxBlocks`]).
-pub const BLOCKS: [BlockDef; 17] = [
+pub const BLOCKS: [BlockDef; 18] = [
     BlockDef { key: "stonecutter", id: STONECUTTER, name: "Stonecutter", feature: Feature::Stonecutter },
     BlockDef { key: "stained_glass", id: STAINED_GLASS, name: "Stained Glass", feature: Feature::StainedGlass },
     BlockDef { key: "stained_glass_pane", id: STAINED_GLASS_PANE, name: "Stained Glass Pane", feature: Feature::StainedGlass },
