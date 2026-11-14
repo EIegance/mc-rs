@@ -336,6 +336,7 @@ fn main() {
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.hardening = s.server_hardening;
+        net.network_io_threads = s.network_io_threads;
         net.modern_commands = s.modern_commands;
         net.content_packs = s.content_packs;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
@@ -351,7 +352,7 @@ fn main() {
         mc_server::slog!("{e}");
         std::process::exit(1);
     });
-    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind_with(&bind_ip, port, &motd, mc_server::netio::IoMode::for_setting(s.network_io_threads)).expect("the port is free")));
     // ROBUST-NET: `max-connections-per-ip` and `login-timeout` (0 = off)
     {
         let mut l = listener.borrow_mut();

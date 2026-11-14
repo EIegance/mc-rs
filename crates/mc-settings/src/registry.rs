@@ -1274,6 +1274,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
+    tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
+        .integrated("network-io-threads")
+        .hint("Connections are read and written on their own threads, not the tick; read at server start or Open to LAN; off is vanilla.")
+        .at(U::World, "Simulation"),
     tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
         .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")

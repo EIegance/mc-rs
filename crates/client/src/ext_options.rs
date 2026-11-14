@@ -98,6 +98,7 @@ pub const KEYS: [&str; 95] = [
     "announce_sleep",
     "spectator_mode",
     "server_hardening",
+    "network_io_threads",
     "modern_commands",
     "world_gen",
     "content_packs",
@@ -243,6 +244,9 @@ pub struct ExtOptions {
     /// The single-player server limits far move jumps, far block uses and book pages for what a LAN guest sends (`server-hardening`, ROBUST-HARDEN; default
     /// on, off is vanilla).
     pub server_hardening: bool,
+    /// The single-player server reads and writes a LAN game's connections on I/O threads (`network-io-threads`, NIO-3; default on, off is the inline transport).
+    /// Read when the game is opened to LAN.
+    pub network_io_threads: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
     pub modern_commands: bool,
@@ -410,6 +414,7 @@ impl Default for ExtOptions {
             announce_sleep: true,
             spectator_mode: true,
             server_hardening: true,
+            network_io_threads: true,
             modern_commands: true,
             enchanting_rework: false,
             illumination_enchant: true,
@@ -529,6 +534,7 @@ impl ExtOptions {
             "announce_sleep" => on_off(self.announce_sleep),
             "spectator_mode" => on_off(self.spectator_mode),
             "server_hardening" => on_off(self.server_hardening),
+            "network_io_threads" => on_off(self.network_io_threads),
             "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "illumination_enchant" => on_off(self.illumination_enchant),
@@ -642,6 +648,7 @@ impl ExtOptions {
             "announce_sleep" => parse_bool(value).map(|v| self.announce_sleep = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
             "server_hardening" => parse_bool(value).map(|v| self.server_hardening = v).is_some(),
+            "network_io_threads" => parse_bool(value).map(|v| self.network_io_threads = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "illumination_enchant" => parse_bool(value).map(|v| self.illumination_enchant = v).is_some(),
@@ -1203,6 +1210,7 @@ mod tests {
             announce_sleep: false,
             spectator_mode: false,
             server_hardening: false,
+            network_io_threads: false,
             modern_commands: false,
             enchanting_rework: true,
             illumination_enchant: false,
@@ -1536,6 +1544,7 @@ taau_sharpness=30");
             want.illumination_enchant = true;
             want.spectator_mode = true;
             want.server_hardening = true;
+            want.network_io_threads = true;
             want.modern_commands = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;

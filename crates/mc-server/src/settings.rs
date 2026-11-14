@@ -195,6 +195,9 @@ pub struct DedicatedSettings {
     /// The extension `server-hardening` (ROBUST-HARDEN; not a vanilla property): limits on a client's far moves, far block uses and book pages
     /// (`crate::hardening`). Default on; never added to the file.
     pub server_hardening: bool,
+    /// The extension `network-io-threads` (NIO-3; not a vanilla property): connections are read, decoded, encoded and written on I/O threads, so the tick thread
+    /// only drains packets (`crate::netio`). Default on; never added to the file; off is the inline transport; the environment variable `MC_NETIO` overrides.
+    pub network_io_threads: bool,
     /// `max-connections-per-ip` (ROBUST-NET; not a vanilla property): connections one address may have open at once, 0 = no limit (loopback is exempt).
     pub max_connections_per_ip: i32,
     /// `login-timeout` (ROBUST-NET; not a vanilla property): seconds a connection may take to log in, 0 = no limit.
@@ -447,6 +450,7 @@ impl DedicatedSettings {
         let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
+        let network_io_threads = if p.contains("network-io-threads") { p.get_bool("network-io-threads", true) } else { true };
         let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
         let login_timeout = if p.contains("login-timeout") { p.get_int("login-timeout", crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32).clamp(0, 3600) } else { crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32 };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
@@ -545,6 +549,7 @@ impl DedicatedSettings {
             announce_sleep,
             spectator_mode,
             server_hardening,
+            network_io_threads,
             max_connections_per_ip,
             login_timeout,
             modern_commands,
@@ -995,6 +1000,16 @@ ca-trash-days=9999
         assert!(s.dry_nether_end && !file.contains("dry-nether-end"), "{file}");
         assert!(!read_text(b"dry-nether-end=false\n").0.dry_nether_end);
         assert!(read_text(b"dry-nether-end=true\n").0.dry_nether_end);
+    }
+
+    #[test]
+    fn network_io_threads_is_on_by_default_and_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.network_io_threads && !file.contains("network-io-threads"), "{file}");
+        assert!(!read_text(b"network-io-threads=false
+").0.network_io_threads);
+        assert!(read_text(b"network-io-threads=true
+").0.network_io_threads);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 338 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 339 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -348,6 +348,7 @@ Every key of the settings registry: 338 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections are read and written on their own threads, not the tick; read at server start or Open to LAN; off is vanilla. |
 | `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth. |
 
 ## Backports

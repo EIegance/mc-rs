@@ -104,12 +104,33 @@ pub enum IoMode {
 }
 
 impl IoMode {
-    /// `MC_NETIO=threaded` selects the threaded transport, anything else the inline one.
-    pub fn from_env() -> Self {
-        match std::env::var("MC_NETIO") {
-            Ok(v) if v.eq_ignore_ascii_case("threaded") => IoMode::Threaded,
-            _ => IoMode::Inline,
+    /// `MC_NETIO` overrides the setting: `threaded` / `inline` (any case); anything else (or unset) leaves the choice to the setting.
+    pub fn env_override() -> Option<Self> {
+        Self::parse_override(std::env::var("MC_NETIO").ok().as_deref())
+    }
+
+    /// [`Self::env_override`] of a given value of `MC_NETIO` (None: unset).
+    pub fn parse_override(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some(v) if v.eq_ignore_ascii_case("threaded") => Some(IoMode::Threaded),
+            Some(v) if v.eq_ignore_ascii_case("inline") => Some(IoMode::Inline),
+            _ => None,
         }
+    }
+
+    /// The transport for the setting `threads` and a given `MC_NETIO` value: the override wins, else the setting.
+    pub fn choose(threads: bool, env: Option<&str>) -> Self {
+        Self::parse_override(env).unwrap_or(if threads { IoMode::Threaded } else { IoMode::Inline })
+    }
+
+    /// The transport of a server whose `network-io-threads` setting is `threads` (NIO-3): `MC_NETIO` first, else the setting.
+    pub fn for_setting(threads: bool) -> Self {
+        Self::choose(threads, std::env::var("MC_NETIO").ok().as_deref())
+    }
+
+    /// `MC_NETIO=threaded` selects the threaded transport, anything else the inline one (what [`Listener::bind`] uses: tests and the goldens stay inline).
+    pub fn from_env() -> Self {
+        Self::env_override().unwrap_or(IoMode::Inline)
     }
 }
 

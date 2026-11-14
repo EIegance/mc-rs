@@ -554,6 +554,9 @@ pub struct Net {
     /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
     /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
     pub hardening: bool,
+    /// `network-io-threads` (NIO-3, extension; the servers read it from their settings, the core's default is off = inline): the transport a LAN game's listener
+    /// opens with ([`lan::LanHost::publish`]); `mc_serve` reads the setting itself when it binds.
+    pub network_io_threads: bool,
     /// `modern-commands` (COMMANDS, extension, default on in the servers, off in the core): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
     /// vanilla's command set.
@@ -751,6 +754,7 @@ impl Net {
             fix_traveller_position: false,
             spectator_mode: false,
             hardening: false,
+            network_io_threads: false,
             modern_commands: false,
             content_packs: false,
             spectators: Vec::new(),

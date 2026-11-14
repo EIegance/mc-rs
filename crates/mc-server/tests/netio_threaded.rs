@@ -670,6 +670,20 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     assert!(first.closed || second.closed, "the reconnect inside the throttle was turned away");
 }
 
+/// NIO-3: the `network-io-threads` setting picks the transport and `MC_NETIO` overrides it (`Listener::bind`, used by the tests and goldens, stays inline).
+#[test]
+fn the_setting_chooses_the_transport_and_the_environment_overrides_it() {
+    assert_eq!(IoMode::choose(true, None), IoMode::Threaded);
+    assert_eq!(IoMode::choose(false, None), IoMode::Inline);
+    assert_eq!(IoMode::choose(true, Some("inline")), IoMode::Inline);
+    assert_eq!(IoMode::choose(false, Some("Threaded")), IoMode::Threaded);
+    assert_eq!(IoMode::choose(true, Some("")), IoMode::Threaded, "an unknown value leaves it to the setting");
+    for threads in [false, true] {
+        let l = Listener::bind_with("127.0.0.1", 0, "t", IoMode::choose(threads, None)).unwrap();
+        assert_eq!(l.mode(), if threads { IoMode::Threaded } else { IoMode::Inline });
+    }
+}
+
 /// One fake client thread: logs in (the encrypted stream), drains what the server sends, sends a "flying" packet every `pace` (a chat line with every
 /// `chat_every`-th: vanilla kicks a client that chats faster than about one line a second for spam), counts itself done, and leaves.
 fn fake_client(port: u16, n: usize, iterations: usize, pace: Duration, chat_every: usize, done: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
