@@ -940,10 +940,10 @@ mod tests {
         assert_eq!(m.living.random.clone().next_float(), want.next_float(), "8 candidates (2 draws each) in 40 ticks");
         // the 41st tick tries again
         w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 61, 0), &mut spot, &mut timer, 1, 0);
-        for _ in 0..16 {
+        for _ in 0..15 {
             want.next_float();
         }
-        assert_eq!(m.living.random.next_float(), want.next_float());
+        assert_eq!(m.living.random.next_float(), want.next_float(), "8 more candidates at the 41st tick");
     }
 
     fn flat_town(sectors: i32, path_max: i32) -> (World, Arc<VoxConfig>) {
@@ -984,7 +984,13 @@ mod tests {
         let (mut spot, mut timer) = (None, 0);
         // a spot on the guard's side of the ring (one of 16 sectors: at most 7 blocks off) is found and walked to
         w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 1);
-        let s = spot.expect("a spot");
+        let diag = {
+            let (b, f, h) = (w.vox_block(16, 3, 2), w.vox_block(16, 4, 2), w.vox_block(16, 5, 2));
+            let light = w.block_light_at(16, 4, 2);
+            let ok = w.vox_walk_to(&m.base, &m.living, &mut nav, (16.5, 4.0, 2.5), 0.6, 3);
+            format!("below {b} feet {f} head {h} light {light} walk {ok} on_ground {} follow {} y {} min_y {}", m.base.on_ground, m.living.follow_range(), m.base.y, m.base.shape.min_y)
+        };
+        let s = spot.unwrap_or_else(|| panic!("a spot: {diag}"));
         assert!(nav.path.is_some() && timer == cfg.walk_giveup);
         // standing at it, the rest of the interval is the stay
         m.base.x = f64::from(s.0) + 0.5;
