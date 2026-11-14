@@ -273,9 +273,9 @@ fn payload(channel: &str, data: Vec<u8>) -> CustomPayload {
 type Row = (usize, &'static str, u8, u64, i32);
 
 /// What the tick applied, without the poll numbers (they are not the same count), and without the hashes of packets that carry randomness (the RSA
-/// ciphertexts of the key reply, the keep-alive stamps).
+/// ciphertexts of the key reply, the keep-alive stamps, the port in the handshake).
 fn rows(t: &[TraceRow]) -> Vec<Row> {
-    t.iter().map(|r| (r.conn, r.kind, r.id, if r.id == 252 || r.id == 0 { 0 } else { r.hash }, r.tag)).collect()
+    t.iter().map(|r| (r.conn, r.kind, r.id, if matches!(r.id, 0 | 2 | 252) { 0 } else { r.hash }, r.tag)).collect()
 }
 
 /// Four scripted bots: A logs in, plays 300 mixed packets in bursts and leaves with a 255; B writes its chat lines one byte at a time; C sends a
