@@ -5,7 +5,7 @@
 use super::DawnV;
 use super::*;
 use crate::entity::{Goal, GoalSelector, TargetGoal, TargetSelector};
-use crate::vox_ext::types::VoxGuardState;
+use crate::vox_ext::types::{flag, VoxGuardState};
 
 /// Maximum health by level (plan 1.8: 20 / 24 / 28 / 32 / 40).
 pub fn health_of(cfg: &VoxConfig, level: i32) -> f32 {
@@ -74,15 +74,18 @@ impl World {
         let allowed = v.report.is_empty() || v.report.iter().any(|r| r.need == Need::GuardOutside && r.state == NeedState::Met);
         let mut g = v.guard.take().unwrap_or_else(|| new_guard(d.cfg, d.day));
         let patrols = d.cfg.parts.patrols_on();
-        if patrols && g.patrol != 0 && !g.garrison && allowed && g.morale >= d.cfg.patrol_morale_min {
+        let patrolled = patrols && g.patrol != 0 && !g.garrison && allowed && g.morale >= d.cfg.patrol_morale_min;
+        if patrolled {
             // a night patrolled and returned alive
             g.merit = g.merit.saturating_add(d.cfg.merit_night.max(0) as u16);
         }
+        // A3-2b, the audit's recommendation for Q1 (pending the user; `morale.dawn-rule` 1 brings back -15 at every dawn): a night patrolled to dawn or slept costs no morale
+        let rested = d.cfg.morale_dawn_rule == 0 && (patrolled || v.flags & flag::SLEPT != 0);
         if patrols && (self.difficulty == 0 || !self.game_rules.get_bool("doMobSpawning")) {
             // nothing spawns: the morale is frozen at 50
             g.morale = 50;
         } else {
-            g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed);
+            g.morale = dawn_morale(d.cfg, g.morale, d.free_night || !allowed || rested);
         }
         v.guard = Some(g);
     }
@@ -154,5 +157,57 @@ mod tests {
         assert_eq!(dawn_morale(&c, 50, false), 50 - c.morale_dawn_loss);
         assert_eq!(dawn_morale(&c, 50, true), 50);
         assert_eq!(dawn_morale(&c, 5, false), 0);
+    }
+
+    fn dawn_of(cfg: &VoxConfig, w: &mut World, v: &mut VoxVillager) {
+        let d = DawnV { cfg, id: 1, at: (0, 61, 0), village: None, day: 1, report: &[], role: None, free_night: false };
+        w.vox_guard_dawn(&d, v);
+    }
+
+    fn guard(cfg: &VoxConfig, patrol: u8, slept: bool) -> VoxVillager {
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        let mut g = new_guard(cfg, 0);
+        g.patrol = patrol;
+        v.guard = Some(g);
+        if slept {
+            v.flags |= flag::SLEPT;
+        }
+        v
+    }
+
+    #[test]
+    fn the_morale_rule_of_the_dawn_follows_the_recommendation_and_the_old_plan_on_request() {
+        let mut w = World::new(true);
+        w.difficulty = 2;
+        let cfg = VoxConfig::default();
+        // a night patrolled costs nothing: 5 kill-less nights keep the guard on the patrol (at 50, with the old rule it fell below 30 in two)
+        let mut v = guard(&cfg, 1, false);
+        for _ in 0..5 {
+            dawn_of(&cfg, &mut w, &mut v);
+            v.flags &= !flag::SLEPT;
+        }
+        let g = v.guard.as_ref().unwrap();
+        assert_eq!(g.morale, cfg.morale_start);
+        assert!(super::super::patrols::eligible(&cfg, g));
+        // slept in bed: nothing; neither patrolled nor slept: -15; at least 0
+        let mut v = guard(&cfg, 0, true);
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!(v.guard.as_ref().unwrap().morale, 50);
+        let mut v = guard(&cfg, 0, false);
+        dawn_of(&cfg, &mut w, &mut v);
+        assert_eq!(v.guard.as_ref().unwrap().morale, 50 - cfg.morale_dawn_loss);
+        // kills still add (the credit is not the dawn's)
+        // `morale.dawn-rule` 1: the plan's -15 at every dawn, patrolled or not
+        let mut old = VoxConfig::default();
+        old.morale_dawn_rule = 1;
+        let mut v = guard(&old, 1, true);
+        for _ in 0..2 {
+            dawn_of(&old, &mut w, &mut v);
+            v.flags |= flag::SLEPT;
+        }
+        let g = v.guard.as_ref().unwrap();
+        assert_eq!(g.morale, 50 - 2 * old.morale_dawn_loss);
+        assert!(!super::super::patrols::eligible(&old, g), "the patrol dissolves");
     }
 }

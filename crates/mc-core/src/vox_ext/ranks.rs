@@ -277,6 +277,36 @@ pub fn century_name(id: u8) -> String {
     format!("{} Century", roman(u32::from(id)))
 }
 
+/// A3-2b: hands each hostile (in the order given: nearest to the leader first) to the nearest member that is still free; a member takes one target, a hostile
+/// nobody is free for stays unassigned. Ties go to the lower key. Positions are (x, y, z); returns (member, hostile).
+pub fn assign_nearest(hostiles: &[(u64, (f64, f64, f64))], members: &[(u64, (f64, f64, f64))]) -> Vec<(u64, u64)> {
+    let mut taken = vec![false; members.len()];
+    let mut out = Vec::new();
+    for &(h, hp) in hostiles {
+        let best = members
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !taken[*i])
+            .map(|(i, &(k, p))| (i, k, dist2(p, hp)))
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+        if let Some((i, k, _)) = best {
+            taken[i] = true;
+            out.push((k, h));
+        }
+    }
+    out
+}
+
+/// A3-2b: whether a point is within `leash` blocks of the leader (the leash of a patrol: followers fight only inside it).
+pub fn within_leash(leader: (f64, f64, f64), p: (f64, f64, f64), leash: i32) -> bool {
+    dist2(leader, p) <= f64::from(leash) * f64::from(leash)
+}
+
+fn dist2(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+    let (dx, dy, dz) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
+    dx * dx + dy * dy + dz * dz
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +463,26 @@ mod tests {
         assert!((4500..5500).contains(&hits), "{hits}");
         assert_eq!(century_name(1), "I Century");
         assert_eq!(century_name(14), "XIV Century");
+    }
+
+    #[test]
+    fn hostiles_go_to_the_nearest_free_member_one_each() {
+        let members = [(7u64, (0.0, 0.0, 0.0)), (3, (10.0, 0.0, 0.0)), (9, (11.0, 0.0, 0.0))];
+        // 100 is nearest to member 9 (11,0,0); 101 (10.2) is nearest to 3 (10,0,0); 102 is far from all: the one left, 7
+        let hostiles = [(100u64, (11.4, 0.0, 0.0)), (101, (10.2, 0.0, 0.0)), (102, (50.0, 0.0, 0.0))];
+        let a = assign_nearest(&hostiles, &members);
+        assert_eq!(a, vec![(9, 100), (3, 101), (7, 102)]);
+        assert!(assign_nearest(&hostiles, &[]).is_empty());
+        assert!(assign_nearest(&[], &members).is_empty());
+        // a taken member is not asked twice: two hostiles beside one member, a second member far away
+        assert_eq!(assign_nearest(&[(1, (0.0, 0.0, 0.0)), (2, (0.5, 0.0, 0.0))], &[(5, (0.0, 0.0, 1.0)), (6, (30.0, 0.0, 0.0))]), vec![(5, 1), (6, 2)]);
+        // equal distance: the lower key
+        assert_eq!(assign_nearest(&[(1, (5.0, 0.0, 0.0))], &[(8, (4.0, 0.0, 0.0)), (2, (6.0, 0.0, 0.0))]), vec![(2, 1)]);
+    }
+
+    #[test]
+    fn the_leash_is_a_sphere_around_the_leader() {
+        assert!(within_leash((0.0, 60.0, 0.0), (12.0, 60.0, 0.0), 12));
+        assert!(!within_leash((0.0, 60.0, 0.0), (14.0, 60.0, 0.0), 12));
     }
 }

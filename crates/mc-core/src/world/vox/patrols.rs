@@ -334,12 +334,14 @@ impl World {
             // a guard that patrols the night has not slept: the night counts as its rest
             vox_mut(ax).flags |= flag::SLEPT;
         }
-        if (self.time + e.id as i64) % 20 != 0 {
+        // (a step is `patrol.leader-scan` ticks, 20 by default: the leader's scan, the retreat and the slots all run on it)
+        let step = i64::from(cfg.patrol_leader_scan.max(1));
+        if (self.time + e.id as i64) % step != 0 {
             return;
         }
         let Some(sq) = self.vox_squad(cfg, e, l, ax) else {
             if !muster {
-                self.vox_hunt_step(cfg, e, l, nav, ax, centre, spot, timer, 20, 0);
+                self.vox_hunt_step(cfg, e, l, nav, ax, centre, spot, timer, step as i32, 0);
             }
             return;
         };
@@ -357,7 +359,7 @@ impl World {
             if *spot != Some(centre) {
                 *spot = Some(centre);
                 *timer = 24000;
-                self.nav_move_to(e, l, nav, f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5), 0.6, ax.safe_fall);
             }
             return;
         }
@@ -369,11 +371,14 @@ impl World {
             if muster {
                 let (dx, dz) = (e.x - (f64::from(centre.0) + 0.5), e.z - (f64::from(centre.2) + 0.5));
                 if dx * dx + dz * dz > 9.0 && nav.is_done() {
-                    self.nav_move_to(e, l, nav, f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5, 0.6, ax.safe_fall);
+                    self.vox_walk_to(e, l, nav, (f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5), 0.6, ax.safe_fall);
                 }
             } else {
                 let patrol = ax.vil.vox.as_ref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.patrol);
-                self.vox_hunt_step(cfg, e, l, nav, ax, centre, spot, timer, 20, patrol);
+                // A3-2b: the leader hands the hostiles near it to its members (a wider look while it hunts)
+                let range = f64::from(if spot.is_some() { cfg.guard_hunt_radius_active } else { cfg.guard_hunt_radius });
+                self.vox_leader_scan(cfg, e.id, (e.x, e.y, e.z), patrol, range);
+                self.vox_hunt_step(cfg, e, l, nav, ax, centre, spot, timer, step as i32, patrol);
             }
             return;
         }
@@ -384,9 +389,9 @@ impl World {
         let d_slot = ((e.x - sx).powi(2) + (e.z - sz).powi(2)).sqrt();
         if d_leader > f64::from(cfg.patrol_regroup_distance) {
             let (tx, ty, tz) = if muster { (f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5) } else { sq.leader };
-            self.nav_move_to(e, l, nav, tx, ty, tz, 0.6, ax.safe_fall);
+            self.vox_walk_to(e, l, nav, (tx, ty, tz), 0.6, ax.safe_fall);
         } else if d_slot > f64::from(cfg.patrol_slot_slack) {
-            self.nav_move_to(e, l, nav, sx, sq.leader.1, sz, 0.6, ax.safe_fall);
+            self.vox_walk_to(e, l, nav, (sx, sq.leader.1, sz), 0.6, ax.safe_fall);
         }
     }
 
@@ -412,6 +417,9 @@ impl World {
 
     /// The hunting spot of a patrol (plan 1.8): every `guard-patrol-interval` ticks a spot in the ring around the village where the block light is low, in the
     /// patrol's sector when `patrol` is not 0, then the walk there; back to the centre beyond `go-home-distance`. `dt` ticks passed since the last call.
+    /// A3-2b: a spot is within `guard.path-max` of the guard (`patrol.path-max-optio` while an Optio of the patrol is alive); the walk is given up after
+    /// `walk.giveup` ticks without reaching it; a pick that finds no spot waits 40 ticks before it tries 8 candidates again (`timer` is the walk's budget, the
+    /// stay at the spot, or that wait).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_hunt_step(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, center: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32, dt: i32, patrol: u8) {
         *timer -= dt;
@@ -423,13 +431,26 @@ impl World {
         };
         if far > (radius + cfg.guard_go_home_distance) as f64 {
             *spot = None;
+            *timer = 0;
             if nav.is_done() {
-                self.nav_move_to(e, l, nav, center.0 as f64 + 0.5, center.1 as f64, center.2 as f64 + 0.5, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (center.0 as f64 + 0.5, center.1 as f64, center.2 as f64 + 0.5), 0.6, ax.safe_fall);
             }
             return;
         }
-        if spot.is_some() && *timer > 0 {
-            return;
+        match *spot {
+            Some(s) if *timer > 0 => {
+                // on the way (a far spot is walked in steps: the walk repeats when the path is done), or at the spot for the rest of the interval
+                let (dx, dz) = (e.x - (f64::from(s.0) + 0.5), e.z - (f64::from(s.2) + 0.5));
+                if dx * dx + dz * dz <= 9.0 {
+                    *timer = (*timer).min(cfg.guard_patrol_interval);
+                } else if nav.is_done() {
+                    self.vox_walk_to(e, l, nav, (f64::from(s.0) + 0.5, f64::from(s.1), f64::from(s.2) + 0.5), 0.6, ax.safe_fall);
+                }
+                return;
+            }
+            // the wait after a failed pick
+            None if *timer > 0 => return,
+            _ => {}
         }
         // the patrol's sector tonight (an arc of the ring), if any
         let arc = (patrol != 0)
@@ -437,7 +458,8 @@ impl World {
             .flatten()
             .filter(|&s| s >= 0)
             .map(|s| ranks::sector_arc(s as usize, ranks::sector_count(cfg, radius)));
-        *timer = cfg.guard_patrol_interval;
+        let optio = patrol != 0 && vi.is_some_and(|i| self.vox_guards_of(i).iter().any(|g| g.g.patrol == patrol && g.g.rank == rank::OPTIO));
+        let cap = if optio { cfg.patrol_path_max_optio } else { cfg.guard_path_max };
         for _ in 0..8 {
             let f = l.random.next_float() as f64;
             let ang = match arc {
@@ -459,9 +481,142 @@ impl World {
             if self.block_light_at(x, y, z) >= cfg.guard_light_max {
                 continue;
             }
-            if self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.6, ax.safe_fall) {
+            // (the straight line is the shortest a path can be)
+            let (dx, dz) = (f64::from(x) + 0.5 - e.x, f64::from(z) + 0.5 - e.z);
+            if dx * dx + dz * dz > f64::from(cap) * f64::from(cap) {
+                continue;
+            }
+            if self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), 0.6, ax.safe_fall) {
+                if nav.path.as_ref().is_some_and(|p| p.length > cap) {
+                    nav.path = None;
+                    continue;
+                }
                 *spot = Some((x, y, z));
+                *timer = cfg.walk_giveup.max(1);
                 return;
+            }
+        }
+        // no spot: stand, and try again in 40 ticks
+        *spot = None;
+        *timer = 40;
+    }
+
+    /// A3-2b, the leader's scan (every `patrol.leader-scan` ticks): each hostile within `patrol.leash` of the leader goes to the nearest free member of the
+    /// patrol within 40 blocks (`rt.assign`, member -> hostile); stale entries (a dead or gone member or hostile, a hostile beyond the leash) are dropped first.
+    /// `range` is the look around the leader (`guard.hunt-radius`, `guard.hunt-radius-active` while hunting); only hostiles inside the leash are handed out.
+    /// Returns the number of new assignments.
+    pub(in crate::world) fn vox_leader_scan(&mut self, cfg: &VoxConfig, lid: u64, pos: (f64, f64, f64), patrol: u8, range: f64) -> usize {
+        if patrol == 0 || !cfg.parts.patrols_on() {
+            return 0;
+        }
+        let at = |w: &World, id: u64| -> Option<(f64, f64, f64)> {
+            match w.entity_map.get(&id) {
+                Some(Entity::PathMob(m)) if m.living.health > 0.0 => Some((m.base.x, m.base.y, m.base.z)),
+                _ => None,
+            }
+        };
+        // the stale entries
+        let stale: Vec<u64> = {
+            let Some(vox) = self.vox.as_ref() else { return 0 };
+            vox.rt.assign.iter().filter(|&(&k, &t)| k == lid || at(self, k).is_none() || !at(self, t).is_some_and(|p| ranks::within_leash(pos, p, cfg.patrol_leash))).map(|(&k, _)| k).collect()
+        };
+        if let Some(vox) = self.vox.as_mut() {
+            for k in stale {
+                vox.rt.assign.remove(&k);
+            }
+        }
+        // the free members of the patrol
+        let mut members: Vec<(u64, (f64, f64, f64))> = Vec::new();
+        for id in self.vox_villagers_near(pos.0, pos.1, pos.2, 40.0, 24.0) {
+            if id == lid || self.vox.as_ref().is_none_or(|v| v.rt.assign.contains_key(&id)) {
+                continue;
+            }
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
+            let Some(v) = m.vil.vox.as_deref() else { continue };
+            let Some(g) = v.guard.as_ref() else { continue };
+            if v.prof != Prof::Guard || v.bandit || m.age < 0 || g.patrol != patrol || !eligible(cfg, g) || m.living.health <= 0.0 {
+                continue;
+            }
+            members.push((id, (m.base.x, m.base.y, m.base.z)));
+        }
+        if members.is_empty() {
+            return 0;
+        }
+        members.sort_by_key(|m| m.0);
+        // the hostiles inside the leash that nobody has yet
+        let r = range.max(f64::from(cfg.patrol_leash));
+        let b = Aabb::new(pos.0 - r, pos.1 - 6.0, pos.2 - r, pos.0 + r, pos.1 + 6.0, pos.2 + r);
+        let ids = self.entities_in_box_of_by(None, &b, section_class::MOB, |en| {
+            matches!(en, Entity::PathMob(m) if super::super::targets::is_monster_kind(m.kind) && !matches!(m.kind, MobKind::Creeper | MobKind::Enderman) && m.living.health > 0.0)
+        });
+        let mut hostiles: Vec<(u64, (f64, f64, f64))> = Vec::new();
+        for id in ids {
+            if self.vox.as_ref().is_none_or(|v| v.rt.assign.values().any(|&t| t == id)) {
+                continue;
+            }
+            let Some(p) = at(self, id) else { continue };
+            if ranks::within_leash(pos, p, cfg.patrol_leash) {
+                hostiles.push((id, p));
+            }
+        }
+        let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
+        hostiles.sort_by(|a, b| d2(a.1).total_cmp(&d2(b.1)).then(a.0.cmp(&b.0)));
+        let given = ranks::assign_nearest(&hostiles, &members);
+        let Some(vox) = self.vox.as_mut() else { return 0 };
+        for &(m, h) in &given {
+            vox.rt.assign.insert(m, h);
+        }
+        given.len()
+    }
+
+    /// A3-2b, after the target selector of a villager (hook in `mobs.rs`): a patrol follower's target is the one the leader gave it, and it drops any target
+    /// more than `patrol.leash` blocks from the leader (the selector picks within 16 blocks of the follower alone). Every 4 ticks, only for a guard of a patrol
+    /// with a target or an assignment; the leader is not leashed. A guard of no patrol and a villager are untouched.
+    pub(in crate::world) fn vox_patrol_target_hook(&mut self, e: &EntityBase, l: &LivingBase, m: &mut MobBase, ax: &AnimalCtx) {
+        let Some(vox) = self.vox.as_ref() else { return };
+        if !vox.cfg.parts.patrols_on() {
+            return;
+        }
+        let assigned = vox.rt.assign.get(&e.id).copied();
+        if (m.attack_target.is_none() && assigned.is_none()) || (self.time + e.id as i64) % 4 != 0 {
+            return;
+        }
+        if !ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.guard.as_ref().is_some_and(|g| g.patrol != 0)) {
+            return;
+        }
+        let cfg = vox.cfg.clone();
+        let Some(sq) = self.vox_squad(&cfg, e, l, ax) else { return };
+        let forget = |w: &mut World| {
+            if let Some(v) = w.vox.as_mut() {
+                v.rt.assign.remove(&e.id);
+            }
+        };
+        if sq.leader_is_me {
+            forget(self);
+            return;
+        }
+        let at = |w: &World, id: u64| -> Option<(f64, f64, f64)> {
+            match w.entity_map.get(&id) {
+                Some(Entity::PathMob(t)) if t.living.health > 0.0 => Some((t.base.x, t.base.y, t.base.z)),
+                _ => None,
+            }
+        };
+        if let Some(t) = m.attack_target {
+            if at(self, t).is_some_and(|p| !ranks::within_leash(sq.leader, p, cfg.patrol_leash)) {
+                m.attack_target = None;
+                if assigned == Some(t) {
+                    forget(self);
+                }
+            }
+        }
+        if let Some(t) = assigned.filter(|_| self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id))) {
+            match at(self, t) {
+                Some(p) if ranks::within_leash(sq.leader, p, cfg.patrol_leash) => {
+                    if m.attack_target != Some(t) {
+                        m.attack_target = Some(t);
+                    }
+                }
+                _ => forget(self),
             }
         }
     }
@@ -671,5 +826,189 @@ mod tests {
         let g = w.vox_guards_of(0).pop().unwrap();
         assert!(g.g.garrison && g.g.patrol == 0 && !eligible(&cfg, &g.g));
         let _ = ids;
+    }
+
+    fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
+        let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        w.add_entity_id(Entity::PathMob(m)).expect("added")
+    }
+
+    fn ctx(m: &PathMob) -> AnimalCtx {
+        AnimalCtx { kind: MobKind::Villager, age: 0, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil: m.vil.clone(), witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
+    }
+
+    /// Runs the post-selector hook for guard `id` with `target` as its attack target (the guard is out of the map as it is while it ticks); returns what it keeps.
+    fn hook(w: &mut World, id: u64, target: Option<u64>) -> Option<u64> {
+        w.time = 400 - (id % 4) as i64;
+        let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!("a guard") };
+        m.mob.attack_target = target;
+        let ax = ctx(&m);
+        w.vox_patrol_target_hook(&m.base, &m.living, &mut m.mob, &ax);
+        let kept = m.mob.attack_target;
+        w.entity_map.insert(id, Entity::PathMob(m));
+        kept
+    }
+
+    #[test]
+    fn a_follower_drops_a_zombie_14_blocks_out_and_keeps_one_10_blocks_out() {
+        let (mut w, _) = town(3);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let gs = w.vox_guards_of(0);
+        let leader = gs.iter().find(|g| g.g.rank == rank::CENTURION).expect("a Centurion").clone();
+        let follower = gs.iter().find(|g| g.g.rank != rank::CENTURION).expect("a follower").eid;
+        let far = zombie_at(&mut w, leader.pos.0 + 14.0, leader.pos.2);
+        let near = zombie_at(&mut w, leader.pos.0 + 10.0, leader.pos.2);
+        assert_eq!(hook(&mut w, follower, Some(far)), None, "beyond the leash");
+        assert_eq!(hook(&mut w, follower, Some(near)), Some(near), "inside the leash");
+        // the leader is not leashed; a guard with nothing to drop is left alone
+        assert_eq!(hook(&mut w, leader.eid, Some(far)), Some(far));
+        assert_eq!(hook(&mut w, follower, None), None);
+        // an assignment of a hostile that ran beyond the leash is forgotten
+        w.vox.as_mut().unwrap().rt.assign.insert(follower, far);
+        assert_eq!(hook(&mut w, follower, None), None);
+        assert!(w.vox.as_ref().unwrap().rt.assign.is_empty());
+    }
+
+    #[test]
+    fn the_leader_hands_a_zombie_to_the_nearest_free_member_who_then_attacks_it() {
+        let (mut w, _) = town(3);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let gs = w.vox_guards_of(0);
+        let leader = gs.iter().find(|g| g.g.rank == rank::CENTURION).expect("a Centurion").clone();
+        let mut followers: Vec<&GuardInfo> = gs.iter().filter(|g| g.g.rank != rank::CENTURION).collect();
+        // (the guards stand in a row along x, z the same: the largest x is nearest to a zombie out east)
+        followers.sort_by(|a, b| b.pos.0.total_cmp(&a.pos.0));
+        let patrol = leader.g.patrol;
+        let z1 = zombie_at(&mut w, 6.5, 2.5);
+        assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0), 1);
+        assert_eq!(w.vox.as_ref().unwrap().rt.assign.get(&followers[0].eid), Some(&z1));
+        assert_eq!(w.vox.as_ref().unwrap().rt.assign.len(), 1);
+        // nothing new on the next scan; a zombie 14 blocks out is beyond the leash
+        let _far = zombie_at(&mut w, leader.pos.0 + 14.0, 2.5);
+        assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 24.0), 0);
+        // the second zombie goes to the other free member
+        let z2 = zombie_at(&mut w, 6.5, 3.5);
+        assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0), 1);
+        assert_eq!(w.vox.as_ref().unwrap().rt.assign.get(&followers[1].eid), Some(&z2));
+        // a third finds nobody free
+        let _z3 = zombie_at(&mut w, 6.5, 4.5);
+        assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0), 0);
+        // the member attacks what it was given
+        assert_eq!(hook(&mut w, followers[0].eid, None), Some(z1));
+        // a dead target frees its member at the next scan
+        if let Some(Entity::PathMob(z)) = w.entity_map.get_mut(&z1) {
+            z.living.health = 0.0;
+        }
+        w.vox_leader_scan(&cfg, leader.eid, leader.pos, patrol, 16.0);
+        assert!(!w.vox.as_ref().unwrap().rt.assign.values().any(|&t| t == z1));
+        // a guard of no patrol and a village without guards do no harm
+        assert_eq!(w.vox_leader_scan(&cfg, leader.eid, leader.pos, 0, 16.0), 0);
+    }
+
+    fn solo_guard(w: &mut World, x: f64, z: f64) -> PathMob {
+        let mut m = w.new_villager(0, x, 61.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        m.base.on_ground = true;
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        m.vil.vox = Some(super::share(v));
+        m
+    }
+
+    #[test]
+    fn a_solo_guard_without_a_spot_tries_8_candidates_per_40_ticks() {
+        // (empty chunks: no candidate has ground under it)
+        let (mut w, _) = town(0);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        let mut m = solo_guard(&mut w, 1.5, 2.5);
+        let mut ax = ctx(&m);
+        let mut nav = Navigation::new();
+        let (mut spot, mut timer) = (None, 0);
+        let mut want = m.living.random.clone();
+        for _ in 0..16 {
+            want.next_float();
+        }
+        for _ in 0..40 {
+            w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 61, 0), &mut spot, &mut timer, 1, 0);
+        }
+        assert!(spot.is_none());
+        assert_eq!(m.living.random.clone().next_float(), want.next_float(), "8 candidates (2 draws each) in 40 ticks");
+        // the 41st tick tries again
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 61, 0), &mut spot, &mut timer, 1, 0);
+        for _ in 0..16 {
+            want.next_float();
+        }
+        assert_eq!(m.living.random.next_float(), want.next_float());
+    }
+
+    fn flat_town(sectors: i32, path_max: i32) -> (World, Arc<VoxConfig>) {
+        let mut w = World::new(true);
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        for x in -31..32 {
+            for z in -31..32 {
+                let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
+                let s = c.sections[0].get_or_insert_with(|| Box::new(crate::chunk::Section::new(0, true)));
+                for y in 0..=3 {
+                    s.set_block(x & 15, y, z & 15, 1);
+                }
+            }
+        }
+        // (the floor is y 0..=3: the guards stand on y 4 here)
+        let mut cfg = VoxConfig::default();
+        cfg.guard_ring_margin = 1;
+        cfg.patrol_sectors = sectors;
+        cfg.guard_path_max = path_max;
+        let cfg = Arc::new(cfg);
+        let mut vw = crate::vox_ext::VoxWorld::new(cfg.clone());
+        vw.villages.push(VoxVillage { id: 1, radius: 16, center: (0, 4, 0), patrols: vec![Patrol { id: 1, name: "I Century".into(), pin: -1, sector: 0, cleric: None }], ..Default::default() });
+        w.vox = Some(Box::new(vw));
+        (w, cfg)
+    }
+
+    #[test]
+    fn a_hunt_spot_is_walked_to_given_up_after_the_timeout_and_a_spot_beyond_the_path_cap_is_refused() {
+        let (mut w, cfg) = flat_town(16, 48);
+        let mut m = w.new_villager(0, 16.5, 4.0, 0.5);
+        World::set_position_and_angles(&mut m.base, &mut m.living, 16.5, 4.0, 0.5, 0.0, 0.0);
+        m.base.on_ground = true;
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        m.vil.vox = Some(super::share(v));
+        let mut ax = ctx(&m);
+        let mut nav = Navigation::new();
+        let (mut spot, mut timer) = (None, 0);
+        // a spot on the guard's side of the ring (one of 16 sectors: at most 7 blocks off) is found and walked to
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 1);
+        let s = spot.expect("a spot");
+        assert!(nav.path.is_some() && timer == cfg.walk_giveup);
+        // standing at it, the rest of the interval is the stay
+        m.base.x = f64::from(s.0) + 0.5;
+        m.base.z = f64::from(s.2) + 0.5;
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 1);
+        assert_eq!((spot, timer), (Some(s), cfg.guard_patrol_interval));
+        // a walk that does not arrive in `walk.giveup` ticks is abandoned for a new spot
+        m.base.x = 16.5;
+        m.base.z = 0.5;
+        spot = Some((0, 4, 0));
+        timer = cfg.walk_giveup;
+        w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, cfg.walk_giveup, 1);
+        assert!(spot.is_some() && spot != Some((0, 4, 0)) && timer == cfg.walk_giveup, "{spot:?} {timer}");
+        // the same ring seen from across the village (33 blocks) with a cap of 8: no spot, a 40 tick wait
+        let (mut w, cfg) = flat_town(16, 8);
+        let mut m2 = w.new_villager(0, -16.5, 4.0, 0.5);
+        World::set_position_and_angles(&mut m2.base, &mut m2.living, -16.5, 4.0, 0.5, 0.0, 0.0);
+        m2.base.on_ground = true;
+        m2.vil.vox = m.vil.vox.clone();
+        let mut ax2 = ctx(&m2);
+        let (mut spot, mut timer) = (None, 0);
+        w.vox_hunt_step(&cfg, &m2.base, &mut m2.living, &mut nav, &mut ax2, (0, 4, 0), &mut spot, &mut timer, 1, 1);
+        assert_eq!((spot, timer), (None, 40));
     }
 }

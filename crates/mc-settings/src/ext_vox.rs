@@ -217,6 +217,7 @@ add("Schedule", "bell.call-ticks", int(20, 24000), "600", &["Ticks a bell call k
     add("Patrols and ranks", "merit.group-radius", int(1, 64), "16", &["Blocks within which patrol members share the merit and morale of a kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "merit.night", int(0, 100), "1", &["Merit for a night patrolled and returned alive.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "morale.group-kill", int(0, 100), "5", &["Morale a patrol member gains from a kill of another member within merit.group-radius.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "morale.dawn-rule", int(0, 1), "0", &["Dawn morale of a guard: 0 = a night patrolled or slept costs nothing (only a guard that did neither loses morale.dawn-loss), 1 = every dawn costs morale.dawn-loss (the original plan; patrols fade in safe villages).", "Part of the villager overhaul alpha 3; pending the user's answer to Q1, see docs/decisions/pending/vox-a3-2b-patrols.md."]);
     add("Patrols and ranks", "morale.night-cap", int(0, 1000), "30", &["Most morale a guard can gain in one night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-range", int(1, 64), "10", &["Blocks around a cleric in which it defends the village by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-min-level", int(1, 5), "2", &["Cleric level from which the day magic works.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
@@ -375,7 +376,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 294);
+        assert_eq!(keys.len(), 295);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);
