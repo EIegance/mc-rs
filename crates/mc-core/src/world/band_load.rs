@@ -358,7 +358,9 @@ impl World {
         if self.ticking_block_entities {
             self.moving_pending.extend(moving);
         } else {
-            self.moving_list.extend(moving);
+            for m in moving {
+                self.moving_list_push(m);
+            }
         }
         for (x, y, z) in plain {
             if !self.be_list.contains(&(x, y, z)) {
