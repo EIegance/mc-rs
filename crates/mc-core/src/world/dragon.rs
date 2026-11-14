@@ -37,8 +37,9 @@ pub fn dragon_part_of(id: u64) -> Option<(u64, usize)> {
 /// What damaged a dragon part: `source.getAttacker() instanceof PlayerEntity || source.isExplosive()` lets the damage through.
 #[derive(Clone, Copy, Debug)]
 pub enum DragonDamage {
-    /// `DamageSource.explosion(...)` (here without an attacker: crystals, TNT).
-    Explosion,
+    /// `DamageSource.explosion(explosion)`: its attacker is `Explosion.getSource()` (a TNT's igniter, a creeper), none for a crystal or
+    /// an unlit TNT.
+    Explosion(Option<Attacker>),
     /// `DamageSource.player(player)`.
     Player(Attacker),
     /// Anything else: the dragon turns away and takes nothing.
@@ -126,7 +127,7 @@ impl World {
             let removed = self.entity_map.get(&cid).is_none_or(|e| e.base().removed);
             if removed {
                 // takeDamage(head, DamageSource.explosion(null), 10.0F)
-                self.dragon_hit_part(c, d, crate::entity::DRAGON_HEAD, DragonDamage::Explosion, 10.0f32);
+                self.dragon_hit_part(c, d, crate::entity::DRAGON_HEAD, DragonDamage::Explosion(None), 10.0f32);
                 d.connected_crystal = None;
             } else if c.base.ticks % 10 == 0 && c.living.health < c.living.max_health {
                 c.living.health = crate::math_helper::clamp_f(c.living.health + 1.0f32, 0.0, c.living.max_health);
@@ -519,9 +520,9 @@ impl World {
             DragonDamage::Player(at) => {
                 self.dragon_damage(c, d, Some(at), amount);
             }
-            DragonDamage::Explosion => {
+            DragonDamage::Explosion(at) => {
                 c.living.damage_flags = crate::entity::DamageFlags::EXPLOSIVE;
-                self.dragon_damage(c, d, None, amount);
+                self.dragon_damage(c, d, at, amount);
             }
             DragonDamage::Other => {}
         }

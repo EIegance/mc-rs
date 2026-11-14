@@ -495,7 +495,9 @@ impl World {
                 let density = self.block_density(x, y, z, &shape) as f64;
                 let impact = (1.0 - dist) * density;
                 let damage = ((impact * impact + impact) / 2.0 * 8.0 * p as f64 + 1.0) as i32;
-                self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Explosion, damage as f32);
+                // (`damageDragon(source)` keeps the explosion's attacker: `Explosion.getSource()`)
+                let who = self.attacker_with_looting(explosion_attacker(self.explosion_credit(source)));
+                self.dragon_part_take_damage(did, k, super::dragon::DragonDamage::Explosion(who), damage as f32);
                 continue;
             }
             let Some(e) = self.entity_map.get(&id) else {
@@ -646,6 +648,22 @@ impl World {
                 }
                 // SmallFireballEntity / WitherSkullEntity.takeDamage: false (no markDamaged)
                 Entity::Fireball(f) if f.small || f.wither => {}
+                // ProjectileEntity.takeDamage(explosion source): markDamaged; with a living attacker (`Explosion.getSource()`) the
+                // velocity becomes its look vector, the acceleration a tenth of it and it becomes the fireball's shooter; none: false
+                Entity::Fireball(_) => {
+                    let Some(Entity::Fireball(mut f)) = self.entity_map.remove(&id) else { unreachable!() };
+                    match credit {
+                        Some(c) => {
+                            let look = self.attacker_look_vector(c.id);
+                            let nid = self.entity_network_id(c.id);
+                            Self::fireball_take_damage(&mut f, Some((c.id, look)), nid);
+                        }
+                        None => {
+                            Self::fireball_take_damage(&mut f, None, 0);
+                        }
+                    }
+                    self.entity_map.insert(id, Entity::Fireball(f));
+                }
                 // Entity.takeDamage: markDamaged
                 _ => self.entity_map.get_mut(&id).expect("entity").base_mut().damaged = true,
             }
