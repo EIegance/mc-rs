@@ -110,7 +110,7 @@ pub fn item(name: &str) -> Option<(i32, i32)> {
     let damage = damage.parse::<i32>().ok().filter(|d| (0..=32767).contains(d))?;
     // `5:2` (a number with a damage) or `planks:2` (a name with one)
     let id = match base.parse::<i32>() {
-        Ok(id) => mc_core::item::by_id(id).map(|_| id)?,
+        Ok(id) => mc_core::item::registered(id).map(|_| id)?,
         Err(_) => item_exact(base)?.0,
     };
     Some((id, damage))

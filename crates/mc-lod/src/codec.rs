@@ -3,14 +3,15 @@
 //!
 //! ```text
 //! byte 0      format version (1)
-//! byte 1      flags: bits 0-1 source, bit 2 payload is deflated
+//! byte 1      flags: bits 0-1 source, bit 2 payload is deflated (zlib), bit 3 payload is a zstd frame (ZSTD-WIRE; bits 2 and 3 never both)
 //! bytes 2-5   stamp (u32 LE)
 //! bytes 6-9   version (u32 LE, the content hash)
 //! byte 10     edge mask
 //! payload     palette length n (u16 LE, 1..=32768), n voxels (u32 LE), then 32768 indices of ceil(log2 n) bits, LSB first
 //!             (0 bits when n == 1: a uniform section is 17 bytes in all)
 //! ```
-//! The plan names zstd; the flags byte leaves room (bits 3-4) for a codec id when it is added.
+//! Readers take every flag combination of format 2: blobs written before zstd (bit 2 or none) stay valid forever, so a store is not rebuilt for it. A
+//! build without zstd reads a bit-3 blob as raw bytes and finds it corrupt (the store rebuilds that section); the wire version moved with it.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -26,6 +27,17 @@ pub const FORMAT: u8 = 3;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;
+const FLAG_ZSTD: u8 = 8;
+/// zstd level of the stored sections (written once, read many times).
+const ZSTD_LEVEL: i32 = 3;
+
+static ZSTD_WRITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether new sections are stored as zstd frames (default off: zlib, the bytes of older builds; the game's binaries switch it on with
+/// `mc_core::compression::set_zstd_store`). Reading takes both whatever this says.
+pub fn set_zstd_write(on: bool) {
+    ZSTD_WRITE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 /// Payloads shorter than this are not worth deflating.
 const DEFLATE_MIN: usize = 96;
 /// The largest payload a valid section can have (full 32768-entry palette + 15-bit indices), plus slack: bounds a corrupt deflate stream.
@@ -65,6 +77,11 @@ pub fn index_bits(n: usize) -> u32 {
 }
 
 pub fn encode(s: &Section) -> Vec<u8> {
+    encode_with(s, ZSTD_WRITE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`encode`] with the codec given: zstd frames (flag bit 3) or zlib (bit 2) for a payload that does not stay raw.
+pub fn encode_with(s: &Section, zstd: bool) -> Vec<u8> {
     let mut payload: Vec<u8>;
     match s.voxels() {
         Voxels::Uniform(v) => {
@@ -110,12 +127,21 @@ pub fn encode(s: &Section) -> Vec<u8> {
     }
     let mut flags = s.source as u8;
     if payload.len() >= DEFLATE_MIN {
-        let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(payload.len() / 2), flate2::Compression::new(3));
-        if enc.write_all(&payload).is_ok() {
-            if let Ok(z) = enc.finish() {
+        if zstd {
+            if let Ok(z) = zstd::bulk::compress(&payload, ZSTD_LEVEL) {
                 if z.len() < payload.len() {
                     payload = z;
-                    flags |= FLAG_DEFLATE;
+                    flags |= FLAG_ZSTD;
+                }
+            }
+        } else {
+            let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(payload.len() / 2), flate2::Compression::new(3));
+            if enc.write_all(&payload).is_ok() {
+                if let Ok(z) = enc.finish() {
+                    if z.len() < payload.len() {
+                        payload = z;
+                        flags |= FLAG_DEFLATE;
+                    }
                 }
             }
         }
@@ -151,7 +177,17 @@ pub fn decode_meta(bytes: &[u8]) -> Result<SectionMeta, CodecError> {
 pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
     let meta = decode_meta(bytes)?;
     let raw: Vec<u8>;
-    let payload: &[u8] = if bytes[1] & FLAG_DEFLATE != 0 {
+    let payload: &[u8] = if bytes[1] & FLAG_ZSTD != 0 {
+        let src = &bytes[HEADER_LEN..];
+        let cap = zstd::zstd_safe::get_frame_content_size(src).ok().flatten().map_or(MAX_PAYLOAD, |n| (n as usize).min(MAX_PAYLOAD));
+        let mut out = vec![0u8; cap];
+        let n = zstd::bulk::Decompressor::new()
+            .and_then(|mut d| d.decompress_to_buffer(src, &mut out[..]))
+            .map_err(CodecError::Inflate)?;
+        out.truncate(n);
+        raw = out;
+        &raw
+    } else if bytes[1] & FLAG_DEFLATE != 0 {
         let mut out = Vec::with_capacity(SECTION_VOLUME * 2);
         flate2::read::ZlibDecoder::new(&bytes[HEADER_LEN..]).take(MAX_PAYLOAD as u64).read_to_end(&mut out).map_err(CodecError::Inflate)?;
         raw = out;
@@ -286,6 +322,67 @@ mod tests {
         assert_eq!(encode(&s), encode(&s.clone()));
         let meta = decode_meta(&encode(&s)).unwrap();
         assert_eq!(meta, s.meta());
+    }
+
+    fn noisy_section() -> Section {
+        let t = table();
+        let mut s = Section::empty(key(), Source::Real, 5);
+        let mut seed = 7u64;
+        for x in 0..32 {
+            for z in 0..32 {
+                let h = 8 + (rng(&mut seed) % 6) as usize;
+                for y in 0..h {
+                    s.set(x, y, z, v(if y + 1 == h { 2 } else { STONE }));
+                }
+            }
+        }
+        s.refresh(&t);
+        s
+    }
+
+    /// ZSTD-WIRE: a store holds blobs of both codecs (format 2 either way): the flag bit says which, every one decodes, the header stays readable.
+    #[test]
+    fn zstd_and_zlib_blobs_both_decode_and_the_header_says_which() {
+        let s = noisy_section();
+        let z = encode_with(&s, false);
+        let zs = encode_with(&s, true);
+        assert_eq!(z[0], FORMAT);
+        assert_eq!(zs[0], FORMAT, "the format number did not move: older stores are not rebuilt");
+        assert_eq!(z[1] & (FLAG_DEFLATE | FLAG_ZSTD), FLAG_DEFLATE);
+        assert_eq!(zs[1] & (FLAG_DEFLATE | FLAG_ZSTD), FLAG_ZSTD);
+        assert_eq!(decode_meta(&z).unwrap(), decode_meta(&zs).unwrap());
+        assert!(decode(key(), &z).unwrap().same_content(&s), "an older blob");
+        assert!(decode(key(), &zs).unwrap().same_content(&s), "a zstd blob");
+        assert!(zs.len() <= z.len(), "zstd 3 is not bigger than zlib 3 ({} vs {})", zs.len(), z.len());
+        // small and uniform sections stay raw in both
+        let u = Section::from_voxels(key(), Source::Seed, 77, vec![v(STONE); SECTION_VOLUME], &table());
+        assert_eq!(encode_with(&u, true), encode_with(&u, false));
+        assert_eq!(encode_with(&u, true)[1] & (FLAG_DEFLATE | FLAG_ZSTD), 0);
+    }
+
+    #[test]
+    fn damaged_zstd_blobs_are_errors_not_panics() {
+        let zs = encode_with(&noisy_section(), true);
+        assert!(decode(key(), &zs[..zs.len() - 5]).is_err());
+        assert!(decode(key(), &zs[..HEADER_LEN + 3]).is_err());
+        let mut bad = zs.clone();
+        for b in bad.iter_mut().skip(HEADER_LEN + 8).take(24) {
+            *b ^= 0x5a;
+        }
+        let _ = decode(key(), &bad);
+        // a zstd flag over bytes that are not a frame
+        let mut junk = zs[..HEADER_LEN].to_vec();
+        junk.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(decode(key(), &junk).is_err());
+        let mut seed = 5u64;
+        for _ in 0..100 {
+            let mut g: Vec<u8> = (0..(rng(&mut seed) as usize % 200)).map(|_| rng(&mut seed) as u8).collect();
+            if g.len() > 2 {
+                g[0] = FORMAT;
+                g[1] = FLAG_ZSTD;
+            }
+            let _ = decode(key(), &g);
+        }
     }
 
     #[test]

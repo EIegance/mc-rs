@@ -252,6 +252,10 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
     let sprite_at: HashMap<(i32, i32), usize> = atlas.sprites.iter().enumerate().map(|(i, s)| ((s.x, s.y), i)).collect();
     let mut tile_sprite: Vec<Option<usize>> = vec![None];
     for id in 1..4096i32 {
+        // (FALLBACKS F4: an unknown block draws in the mesh only; the LOD keeps drawing nothing for it, its tiles stay where they were)
+        if mc_core::fallback::is_placeholder_block(id) {
+            continue;
+        }
         let Some(br) = crate::backport_blocks::render(id) else { continue };
         for meta in 0..16i32 {
             for face in 0..6i32 {

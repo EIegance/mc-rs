@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 # zlib (deflate) for the section payloads; the same build of zlib mc-core links. The plan's zstd is a drop-in later (the codec byte in the header).
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib"] }
+# zstd (C, static, cc builds it like libz-sys; ZSTD-WIRE): chunk packets, region chunks (type 5), LOD store blobs
+zstd = { version = "0.13.3", default-features = false }
 libz-sys = { version = "1.1.29", default-features = false, features = ["static"] }
 
 [dev-dependencies]

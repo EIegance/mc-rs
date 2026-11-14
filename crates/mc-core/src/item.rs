@@ -23,8 +23,8 @@ static MUSHROOM_SUBTYPE_ITEMS: [ItemProps; 2] = [
 /// The sponge item while `bp_sponge` is on: damage 1 is the wet sponge, which stays apart from the dry ones in a stack.
 static SPONGE_SUBTYPE_ITEM: ItemProps = ItemProps { id: 19, max_stack_size: 64, max_damage: 0, has_custom_data: true };
 
-/// `Item.BY_ID[id]` (None for unregistered ids: null in the original).
-pub fn by_id(id: i32) -> Option<&'static ItemProps> {
+/// `Item.BY_ID[id]` of an item this build registers (None for every other id: null in the original).
+pub fn registered(id: i32) -> Option<&'static ItemProps> {
     if (id == 99 || id == 100) && crate::bp_ext::mushroom::subtypes() {
         return Some(&MUSHROOM_SUBTYPE_ITEMS[(id - 99) as usize]);
     }
@@ -35,8 +35,17 @@ pub fn by_id(id: i32) -> Option<&'static ItemProps> {
         Ok(i) => Some(&ITEMS[i]),
         // (the backports' block items, 200..=231, in `bp_ext::blocks`)
         // (CUSTOM-ART's blocks and items, `custom_art`)
+        Err(_) if crate::fallback::lacks_item(id) => None,
         Err(_) => crate::bp_ext::blocks::item_props(id).or_else(|| crate::custom_art::item_props(id)).or_else(|| crate::sonar::item_props(id)),
     }
+}
+
+/// The item of `id` for the simulation: [`registered`], else for an id outside vanilla that this build lacks (a newer build's item in a chest, an inventory or
+/// on the ground) the placeholder [`crate::fallback::UNKNOWN_ITEM`] (stacks to 64, raw damage kept, no behaviour), so no stack operation panics on it and
+/// the stack is saved back unchanged. `None` for the vanilla gaps (422..2255, 2268..2299) and ids above 32000, as before.
+#[inline]
+pub fn by_id(id: i32) -> Option<&'static ItemProps> {
+    registered(id).or_else(|| crate::fallback::unknown_item_ref(id))
 }
 
 /// `Enchantment.ALL`.

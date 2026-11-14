@@ -190,7 +190,7 @@ fn parse_layer(preset: &str, y: i32) -> Option<FlatLayer> {
     if !(0..4096).contains(&block) {
         return None;
     }
-    if crate::block::by_id(block).is_none() {
+    if crate::block::registered(block).is_none() {
         block = 0;
         meta = 0;
     }

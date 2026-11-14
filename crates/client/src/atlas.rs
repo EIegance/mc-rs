@@ -633,6 +633,12 @@ impl Atlas {
 
     fn stitch_dir(res: &mut crate::resources::Resources, dir: &str, names: &[&str], max_size: i32, ctm: crate::ctm::CtmLevel, generated: &[crate::disc_texture::GeneratedSprite]) -> Atlas {
         let mut sprites: Vec<Sprite> = Vec::new();
+        // FALLBACKS F4: the block atlas holds the unknown sprite, stitched with the generated ones (after every other, so no known sprite moves)
+        let mut generated: Vec<crate::disc_texture::GeneratedSprite> = generated.to_vec();
+        if dir == "blocks" {
+            generated.push(crate::fallback_look::generated_sprite());
+        }
+        let generated = &generated[..];
         for name in names {
             let Some(l) = load_sprite(res, dir, name) else { continue };
             let frame_order = l.anim.as_ref().filter(|a| a.explicit).map(|a| a.index.clone()).unwrap_or_default();
@@ -846,7 +852,9 @@ mod tests {
             assert_eq!((s.x, s.y, s.width, s.height), (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap(), f[4].parse().unwrap()), "{l}");
             n += 1;
         }
-        assert_eq!(n, atlas.sprites.len(), "sprite count");
+        // (and FALLBACKS F4's unknown sprite, stitched after all of them: no captured sprite moved)
+        assert_eq!(n + 1, atlas.sprites.len(), "sprite count");
+        assert!(atlas.try_sprite(mc_core::fallback::UNKNOWN_SPRITE).is_some());
     }
 
     /// EXT-CTM: the connected-texture tiles are in the atlas only at the level that asks for them; the original's sprites keep their pixels, and no two

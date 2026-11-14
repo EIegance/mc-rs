@@ -608,6 +608,11 @@ pub fn read_compressed_net(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
 /// A region chunk as `AnvilChunkStorage` reads it:
 /// `NbtIo.read(DataInputStream(BufferedInputStream(InflaterInputStream(ByteArrayInputStream(data)))))`.
 pub fn read_zlib(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
+    // ZSTD-WIRE: a chunk our own build stored as zstd (region type 5, the oversize side file); the bytes tell it from zlib
+    if crate::compression::is_zstd(bytes) {
+        let raw = crate::compression::zstd_decompress(bytes, crate::compression::ZSTD_MAX_OUT)?;
+        return read_from(&mut DataInputStream::new(BufferedInputStream::new(ByteArrayInputStream::new(&raw))));
+    }
     let z = crate::compression::InflaterInputStream::new(ByteArrayInputStream::new(bytes));
     read_from(&mut DataInputStream::new(BufferedInputStream::new(z)))
 }

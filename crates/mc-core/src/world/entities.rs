@@ -252,6 +252,9 @@ impl World {
             _ => 0.0f32,
         };
         self.removed_eyes.insert(id, eye);
+        if matches!(gone, Entity::PathMob(c) if super::targets::is_monster_kind(c.kind)) {
+            self.removed_monster.insert(id);
+        }
     }
 
     /// Stores where the entity `id` was when it left, and forgets the oldest quarter of what is remembered when
@@ -267,6 +270,7 @@ impl World {
                     self.removed_positions.remove(&old);
                     self.removed_names.remove(&old);
                     self.removed_eyes.remove(&old);
+                    self.removed_monster.remove(&old);
                 }
             }
         }
@@ -2654,7 +2658,7 @@ mod unknown_block_tests {
     #[test]
     fn an_unknown_block_id_is_a_solid_cube() {
         let mut w = World::new(true);
-        assert!(block::by_id(3000).is_none());
+        assert!(block::registered(3000).is_none());
         let c = w.collision_box(3000, 4, 5, 6).expect("a solid cube");
         assert_eq!((c.min_x, c.min_y, c.min_z, c.max_x, c.max_y, c.max_z), (4.0, 5.0, 6.0, 5.0, 6.0, 7.0));
     }

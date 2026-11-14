@@ -1102,6 +1102,9 @@ pub struct World {
     pub(super) removed_names: HashMap<u64, &'static str>,
     /// `getEyeHeight()` of the entities that left the world (0 for what is not a living entity).
     pub(super) removed_eyes: HashMap<u64, f32>,
+    /// The removed mobs that were a `MonsterEntity` (kept as long as `removed_positions` keeps them): what a villager killed by an
+    /// attacker whose ghost is gone still needs to know of it.
+    pub(super) removed_monster: std::collections::HashSet<u64>,
     /// Chunks treated as loaded although their data is absent (see [`World::assume_loaded`]).
     assumed_loaded: crate::pos_hash::PosSet<(i32, i32)>,
     /// A client world (`ClientChunkCache.getChunk` answers its `EmptyChunk` for a chunk that has not arrived): the block, its
@@ -1419,6 +1422,7 @@ impl World {
             ghost_order: std::collections::VecDeque::new(),
             removed_names: HashMap::new(),
             removed_eyes: HashMap::new(),
+            removed_monster: std::collections::HashSet::new(),
             decay_center: 0,
             xp_dropped: 0,
             players: Vec::new(),
@@ -2528,8 +2532,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old) || crate::fallback::is_placeholder_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id) || crate::fallback::is_placeholder_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         // (a section made by this write starts with the sky light its columns have, not with a full 15: the heights are the old ones)
@@ -2826,8 +2830,8 @@ impl World {
             return false;
         }
         assert!(
-            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old))
-                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id)),
+            (in_bitmap(&REMOVABLE_MAP, old) || crate::bp_ext::blocks::is_block(old) || crate::custom_art::is_block(old) || crate::sonar::is_block(old) || crate::fallback::is_placeholder_block(old))
+                && (in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id) || crate::custom_art::is_block(id) || crate::sonar::is_block(id) || crate::fallback::is_placeholder_block(id)),
             "block callbacks not ported yet (replacing {old} with {id})"
         );
         let mut created = false;
@@ -3642,6 +3646,9 @@ mod np4b_fall_tests;
 #[cfg(test)]
 #[path = "world/bp6_tests.rs"]
 mod bp6_tests;
+#[cfg(test)]
+#[path = "world/f2_unknown_ids_tests.rs"]
+mod f2_unknown_ids_tests;
 #[cfg(test)]
 #[path = "world/bp7_tests.rs"]
 mod bp7_tests;
