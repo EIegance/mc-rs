@@ -629,6 +629,10 @@ impl World {
         b.chunk_y = cy;
         b.chunk_z = cz;
         self.entity_sections.entry((cx, cz)).or_default().push(cy as usize, SectionEntry { id: b.id, class });
+        // (`WorldChunk.addEntity`: `lastSaveHadEntities = true`)
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.last_save_had_entities = true;
+        }
         if class == section_class::PLAYER {
             self.player_slots.push((b.id, cx, cy, cz));
         }
@@ -753,6 +757,10 @@ impl World {
                 continue;
             }
             if let Some(gone) = self.entity_map.remove(&id) {
+                // a fishing bobber of an unloaded chunk is not ticked again, but its thrower still holds it (`fishingBobber`): kept for the reel
+                if let Entity::Bobber(b) = &gone {
+                    self.strand_bobber(id, b);
+                }
                 self.removed_network_ids.insert(id, gone.base().network_id);
                 self.note_removed(id, &gone);
                 self.bury(id, &gone);
@@ -815,7 +823,7 @@ impl World {
         }
         self.check_block_entity_ticks();
         self.tick_be_list();
-        self.tick_block_entities();
+        self.tick_block_entities(true);
     }
 
     /// The block entities' ticks in `World.tickEntities`, for the kinds that exist so far, with no players: a chest's

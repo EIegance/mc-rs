@@ -93,7 +93,7 @@ impl Net {
             }
             let name = self.players[idx].name.clone();
             // (the console shows what is said: `PlayerManager.sendMessage` logs the text)
-            eprintln!("<{}> {text}", world.player_display_name(&name));
+            crate::slog!("<{}> {text}", world.player_display_name(&name));
             // (getDisplayName: the team's prefix and suffix around the name)
             let display = world.player_display_name(&name);
             let json = translatable("chat.type.text", None, &[&display, &text]);

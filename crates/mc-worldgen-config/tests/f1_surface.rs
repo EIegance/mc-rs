@@ -145,3 +145,18 @@ fn a_surface_biome_may_be_a_table_row_and_a_band_parent() {
     // the decorator comes from the definition
     assert_eq!(c.gen.decorator(40).biome, 40);
 }
+
+#[test]
+fn the_creatures_list_of_a_surface_biome_takes_animals_only() {
+    // chunk population places animals; a monster, bat or squid in `creatures` used to pass and crash the first chunk of the biome
+    for name in ["Bat", "Squid", "Zombie", "Ocelot", "Slime"] {
+        assert_eq!(bad(&|g| g.band_biomes[0].spawns.creatures = vec![SpawnEntry::new(name, 10, 1, 2)]), ["band_biomes[0].spawns.creatures[0].name"], "{name}");
+    }
+    for name in POPULATION_ANIMALS {
+        assert!(bad(&|g| g.band_biomes[0].spawns.creatures = vec![SpawnEntry::new(name, 10, 1, 2)]).is_empty(), "{name}");
+    }
+    // the same mobs stay fine in the lists that the spawner's tick reads
+    assert!(bad(&|g| g.band_biomes[0].spawns.monsters = vec![SpawnEntry::new("Zombie", 10, 1, 2)]).is_empty());
+    assert!(bad(&|g| g.band_biomes[0].spawns.ambient = vec![SpawnEntry::new("Bat", 10, 1, 2)]).is_empty());
+    assert!(bad(&|g| g.band_biomes[0].spawns.water = vec![SpawnEntry::new("Squid", 10, 1, 2)]).is_empty());
+}

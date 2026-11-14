@@ -122,6 +122,9 @@ pub struct DedicatedSettings {
     /// The extension `enderman-griefing` (not a vanilla property): whether endermen pick up and put down blocks (the `mobGriefing` rule stops it too).
     /// Default true (vanilla); read only when the file has the key, and never written back.
     pub enderman_griefing: bool,
+    /// The extension `tick-limit-to-view` (not a vanilla property): random ticks, lightning, snow / ice and the spawner stay within the chunks the players hold
+    /// (the view distance). Default true (the current behaviour); false is vanilla's radius 7 / 8 whatever the view distance. Read only when the file has the key, and never written back.
+    pub tick_limit_to_view: bool,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits, 0..=20 (1 is half a heart;
     /// blazes take at least 3). Default 1; 0 is vanilla. Read only when the file has the key, and never written back.
     pub snow_golem_damage: i32,
@@ -152,6 +155,15 @@ pub struct DedicatedSettings {
     /// The extension `sort-assist` (not a vanilla property): Rust clients may sort a chest or inventory with one message (`sort_net`; EXT-SORT-8).
     /// Default true; read only when the file has it, never written back.
     pub sort_assist: bool,
+    /// The extension `server-log-times` (not a vanilla property): console lines and `server.log` start with `yyyy-MM-dd HH:mm:ss [LEVEL]` (vanilla's
+    /// log format, `crate::serverlog`). Default true; read only when the file has the key, never written back.
+    pub log_times: bool,
+    /// The extension `world-newer-warning` (WORLD-STAMP; not a vanilla property): every save stamps level.dat with the build, and a world saved by a
+    /// newer build is warned about at the start. Default true; read only when the file has the key, never written back.
+    pub world_newer_warning: bool,
+    /// The extension `refuse-newer-world` (WORLD-STAMP): the server stops at the start instead of only warning when the world was saved by a newer
+    /// build. Default false; needs `world-newer-warning`.
+    pub refuse_newer_world: bool,
     /// The extension `chunk-send-rate` (not a vanilla property): chunks sent to a player each tick while its view fills in, 5 (vanilla) to 40.
     /// Default [`DEFAULT_CHUNK_SEND_RATE`]; read only when the file has the key, never written back. Ignored with the performance layer off.
     pub chunk_send_rate: i32,
@@ -180,6 +192,13 @@ pub struct DedicatedSettings {
     pub announce_sleep: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
+    /// The extension `server-hardening` (ROBUST-HARDEN; not a vanilla property): limits on a client's far moves, far block uses and book pages
+    /// (`crate::hardening`). Default on; never added to the file.
+    pub server_hardening: bool,
+    /// `max-connections-per-ip` (ROBUST-NET; not a vanilla property): connections one address may have open at once, 0 = no limit (loopback is exempt).
+    pub max_connections_per_ip: i32,
+    /// `login-timeout` (ROBUST-NET; not a vanilla property): seconds a connection may take to log in, 0 = no limit.
+    pub login_timeout: i32,
     /// The extension `modern-commands` (COMMANDS; not a vanilla property): `/locate`, `/setblock`, `/fill`, `/clone`, entity `/summon`, names for ids.
     /// Default on; never added to the file.
     pub modern_commands: bool,
@@ -376,6 +395,7 @@ impl DedicatedSettings {
             mc_backports::Backports::from_server_props(&|key| values.get(key).copied())
         };
         let enderman_griefing = if p.contains("enderman-griefing") { p.get_bool("enderman-griefing", true) } else { true };
+        let tick_limit_to_view = if p.contains("tick-limit-to-view") { p.get_bool("tick-limit-to-view", true) } else { true };
         let snow_golem_damage = if p.contains("snow-golem-damage") { p.get_int("snow-golem-damage", 1).clamp(0, 20) } else { 1 };
         let mob_perf = mc_core::world::MobPerf {
             dormant: !p.contains("dormant-mobs") || p.get_bool("dormant-mobs", true),
@@ -393,6 +413,9 @@ impl DedicatedSettings {
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
         let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
+        let log_times = if p.contains("server-log-times") { p.get_bool("server-log-times", true) } else { true };
+        let world_newer_warning = !p.contains("world-newer-warning") || p.get_bool("world-newer-warning", true);
+        let refuse_newer_world = p.contains("refuse-newer-world") && p.get_bool("refuse-newer-world", false);
         // (0, or any number below it, is Auto; 1 to 4 are raised to vanilla's 5)
         let chunk_send_rate = if p.contains("chunk-send-rate") {
             match p.get_int("chunk-send-rate", DEFAULT_CHUNK_SEND_RATE) {
@@ -423,6 +446,9 @@ impl DedicatedSettings {
         let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
         let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
+        let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
+        let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
+        let login_timeout = if p.contains("login-timeout") { p.get_int("login-timeout", crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32).clamp(0, 3600) } else { crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32 };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
@@ -494,6 +520,7 @@ impl DedicatedSettings {
             craft_shift_grid,
             backports,
             enderman_griefing,
+            tick_limit_to_view,
             snow_golem_damage,
             mob_perf,
             deep_rules,
@@ -504,6 +531,9 @@ impl DedicatedSettings {
             simulation_distance,
             share_skins,
             sort_assist,
+            log_times,
+            world_newer_warning,
+            refuse_newer_world,
             chunk_send_rate,
             serve_client_updates,
             voice,
@@ -514,6 +544,9 @@ impl DedicatedSettings {
             dry_nether_end,
             announce_sleep,
             spectator_mode,
+            server_hardening,
+            max_connections_per_ip,
+            login_timeout,
             modern_commands,
             enchanting_rework,
             mob_difficulty,
@@ -965,6 +998,27 @@ ca-trash-days=9999
     }
 
     #[test]
+    fn the_hardening_and_connection_keys_have_their_defaults_and_are_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert!(s.server_hardening && s.max_connections_per_ip == 32 && s.login_timeout == 60, "defaults");
+        assert!(!file.contains("server-hardening") && !file.contains("max-connections-per-ip") && !file.contains("login-timeout"), "{file}");
+        assert!(!read_text(b"server-hardening=false
+").0.server_hardening);
+        let s = read_text(b"max-connections-per-ip=0
+login-timeout=0
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (0, 0), "0 is off");
+        let s = read_text(b"max-connections-per-ip=-4
+login-timeout=999999
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (0, 3600), "limited to the range");
+        let s = read_text(b"max-connections-per-ip=many
+login-timeout=soon
+").0;
+        assert_eq!((s.max_connections_per_ip, s.login_timeout), (32, 60), "a bad number is the default");
+    }
+
+    #[test]
     fn announce_sleep_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
         let (s, file) = read_text(b"");
         assert!(s.announce_sleep && !file.contains("announce-sleep"), "{file}");
@@ -1049,6 +1103,20 @@ ca-trash-days=9999
         assert!(read_text(b"max-lod-render-distance=40\n").0.notices().iter().any(|n| n.contains("max-lod-render-distance=40")), "a notice: no effect yet");
         assert!(read_text(b"max-lod-render-distance=0\n").0.notices().is_empty());
         assert_eq!((clamp_lod_render_distance(-1), clamp_lod_render_distance(80), clamp_lod_render_distance(81)), (0, 80, 80));
+    }
+
+    #[test]
+    fn the_log_times_extension_is_on_by_default_and_never_added_to_the_file() {
+        let mut p = ServerProperties::from_text(b"view-distance=8
+").unwrap();
+        assert!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).log_times);
+        assert!(!p.contains("server-log-times") && !p.store_text(0).contains("server-log-times"));
+        for (text, want) in [(&b"server-log-times=false
+"[..], false), (b"server-log-times=true
+", true)] {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            assert_eq!(DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).log_times, want, "{text:?}");
+        }
     }
 
     #[test]

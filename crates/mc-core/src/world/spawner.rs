@@ -5,12 +5,11 @@
 //! entry picked once per group, the mob constructed (its constructor's draws happen even when it cannot spawn),
 //! placed with a `World.random` yaw, `canSpawn`, added, then `initialize`.
 //!
-//! Ported kinds: pigs, cows, sheep, chickens, bats, squid and the monsters (D133): zombies, skeletons, creepers, spiders,
-//! slimes, endermen (see `monsters.rs`: the biomes' entries, `canSpawn`, `initialize`). Wolves, horses, mooshrooms,
-//! witches, ocelots (a jungle's "monster") that can spawn, and the end's entries panic as not ported. The Nether (D156): no
-//! creatures, bats or squid; the monster entries are ghasts (50), zombie pigmen (100) and magma cubes (1): a pigman is ported
-//! (its natural spawn is not covered by an oracle run: a ghast is picked a third of the time, and panics as not ported), a
-//! ghast or a magma cube panics, and so does any spawn inside a fortress (blazes).
+//! Ported kinds (`natural_spawn_one_vanilla`): every kind a vanilla biome list holds - pigs, cows, mooshrooms, sheep, chickens,
+//! wolves, horses, ocelots, bats, squid, zombies, skeletons, creepers, spiders, cave spiders, silverfish, witches, slimes,
+//! endermen, and in the Nether ghasts, zombie pigmen, magma cubes and the fortress's blazes (see `monsters.rs`: `canSpawn`,
+//! `initialize`). Only a name no vanilla list has panics as not ported. The lists: the overworld's per biome, the witch hut's
+//! witch (normal generator only: the flat one has no hut rule), the Nether's and the fortress's, the End's endermen.
 
 use super::*;
 use crate::entity::{Entity, MobKind};
@@ -530,7 +529,7 @@ impl World {
     }
 
     /// `ServerWorld.pickSpawnEntry(category, x, y, z)`: the biome's entries, one picked with `World.random`
-    /// (`WeightedPicker`); none for an empty list. (No witch huts: monsters are not ported.)
+    /// (`WeightedPicker`); none for an empty list.
     fn pick_spawn_entry(&mut self, category: Category, x: i32, y: i32, z: i32) -> Option<(&'static str, i32, i32, i32)> {
         let biome = self.get_biome(x, z).id;
         // NetherChunkGenerator.getSpawnEntries: inside a fortress (a piece holds the position) or, over its nether bricks, in the
@@ -542,7 +541,8 @@ impl World {
         let entries = if in_fortress {
             // FortressStructure.monsterSpawnEntries
             vec![("Blaze", 10, 2, 3), ("PigZombie", 5, 4, 4), ("Skeleton", 10, 4, 4), ("LavaSlime", 3, 4, 4)]
-        } else if category == Category::Monster && self.is_witch_hut(x, y, z) {
+        } else if category == Category::Monster && !self.generator_flat && self.is_witch_hut(x, y, z) {
+            // (`FlatChunkGenerator.getSpawnEntries` is the biome's list only: no hut rule)
             vec![("Witch", 1, 1, 1)]
         } else if let Some(band) = self.band_spawn_entries(category, x, y, z) {
             // (WG-E1) the cell here is a band biome: its own lists
@@ -1113,5 +1113,44 @@ mod witch_spawn_tests {
                 assert_ne!(e.0, "Witch");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hut_tests {
+    //! `OverworldChunkGenerator.getSpawnEntries` has the witch hut rule; `FlatChunkGenerator.getSpawnEntries` has none.
+    use super::*;
+    use crate::biome_layer::WorldGeneratorType;
+    use crate::structure::{temple, Piece, StartKind, StructureStart};
+
+    /// A world whose column (1, 1) is a swamp, with a witch hut start over (0..9, 64..69, 0..9).
+    fn world_with_hut(flat: bool) -> World {
+        let mut w = World::new(true);
+        let mut source = ChunkSource::new(7, WorldGeneratorType::Default, true);
+        let feature = source.structures.iter_mut().flatten().find(|f| f.kind == StartKind::Temple).expect("the temple feature");
+        let piece = crate::structure::temple::TemplePiece::new(temple::Kind::WitchHut, &mc_jvm::JavaRandom::new(1), 0, 0);
+        let mut start = StructureStart { kind: StartKind::Temple, chunk_x: 0, chunk_z: 0, pieces: vec![Piece::Temple(piece)], bounds: crate::structure::StructureBox::infinite(), valid: None };
+        start.find_bounds();
+        feature.push_start(start);
+        w.source = Some(Box::new(source));
+        w.seed_unpinned(7);
+        let mut c = Chunk::empty(0, 0);
+        c.biomes[1 << 4 | 1] = 6;
+        w.chunks.insert((0, 0), c);
+        w.generator_flat = flat;
+        w
+    }
+
+    #[test]
+    fn a_witch_hut_has_the_witch_list_only_in_the_normal_generator() {
+        let mut w = world_with_hut(false);
+        assert!(w.is_witch_hut(1, 65, 1), "the hut holds the cell");
+        for _ in 0..30 {
+            assert_eq!(w.pick_spawn_entry(Category::Monster, 1, 65, 1), Some(("Witch", 1, 1, 1)));
+        }
+        // the flat generator: the swamp's own list (zombies, spiders, ... and slimes)
+        let mut w = world_with_hut(true);
+        let names: std::collections::BTreeSet<_> = (0..300).filter_map(|_| w.pick_spawn_entry(Category::Monster, 1, 65, 1)).map(|e| e.0).collect();
+        assert!(names.contains("Zombie") && names.contains("Spider") && names.contains("Slime"), "{names:?}");
     }
 }

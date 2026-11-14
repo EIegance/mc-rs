@@ -883,8 +883,9 @@ impl World {
         self.chunk_root_banded(cx, cz, &ents, banded, None)
     }
 
-    /// `ServerChunkCache.saveChunks(true)`: every loaded chunk and its entities to storage, then the files to disk. With the
-    /// queued storage (the servers) this waits for the IO thread (`ChunkIo.waitUntilFinished`, `RegionIo.flush`).
+    /// `ServerChunkCache.save(true, listener)`: the loaded chunks that `WorldChunk.shouldSave(true)` picks (dirty, or with entities at their
+    /// last save and the time moved on) and their entities to storage, then the files to disk. With the queued storage (the servers) this
+    /// waits for the IO thread (`ChunkIo.waitUntilFinished`, `RegionIo.flush`).
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
         if !self.queue_all_chunks() {
             return Ok(());
@@ -892,8 +893,9 @@ impl World {
         self.storage.as_mut().unwrap().flush()
     }
 
-    /// The 900-tick autosave: the same chunk saves as [`World::save_all_chunks`] (every NBT is built and encoded here, now), but
-    /// with the queued storage the IO thread writes them and the region files after this returns, as vanilla's does.
+    /// The 900-tick autosave: the same chunk saves as [`World::save_all_chunks`] (the NBT of each chunk picked is built and encoded here,
+    /// now), but with the queued storage the IO thread writes them and the region files after this returns, as vanilla's does.
+    /// (The `MinecraftServer.saveWorlds` of the 900-tick autosave and of the shutdown both call `ServerWorld.save(true, null)`: one rule.)
     pub fn autosave_chunks(&mut self) {
         if !self.queue_all_chunks() {
             return;
@@ -908,22 +910,52 @@ impl World {
         }
     }
 
-    /// Hands every loaded chunk to the storage (false: there is none).
+    /// The loaded chunks `ServerChunkCache.save(true)` writes (`WorldChunk.shouldSave(true)`), sorted by position.
+    fn chunks_to_save(&self) -> Vec<(i32, i32)> {
+        let time = self.time;
+        let mut keys: Vec<(i32, i32)> = self.chunks.iter().filter(|(_, c)| c.should_save(time)).map(|(k, _)| *k).collect();
+        keys.sort();
+        keys
+    }
+
+    /// The chunk flags an autosave leaves (`ServerChunkCache.saveChunk`: `lastSaveTime`, `lastSaveHadEntities`, `dirty = false`) for a
+    /// world without storage: what the oracle tests of a server that does not write its chunks compare. Returns the chunks it picked.
+    pub fn autosave_flags_only(&mut self) -> Vec<(i32, i32)> {
+        let time = self.time;
+        let keys = self.chunks_to_save();
+        for &(cx, cz) in &keys {
+            let (ents, banded) = self.chunk_entities_nbt(cx, cz);
+            let wrote = !ents.is_empty() || banded.iter().any(|b| !b.is_empty());
+            if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+                c.saved(time, wrote);
+            }
+        }
+        keys
+    }
+
+    /// Hands the chunks `shouldSave(true)` picks to the storage (false: there is none): `ServerChunkCache.save`'s loop, `saveChunk` (the
+    /// chunk's `lastSaveTime` is now, `lastSaveHadEntities` is whether the save wrote an entity) then `dirty = false`. Vanilla's cap of
+    /// 24 chunks a call is for `save(false)`, which nothing calls.
     fn queue_all_chunks(&mut self) -> bool {
         self.touch_saved_tags();
         if self.storage.is_none() {
             return false;
         }
-        let mut keys: Vec<(i32, i32)> = self.chunks.keys().copied().collect();
-        keys.sort();
+        let time = self.time;
+        let keys = self.chunks_to_save();
         // (nothing below changes the pending ticks: one index serves every chunk)
         // (the chunk buckets serve every chunk unless a priority is wild: then one index of the set)
         let index = if self.ticks.wild_priority() { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
         for (cx, cz) in keys {
             let (ents, banded) = self.chunk_entities_nbt(cx, cz);
+            // (`writeChunkToNbt`: `lastSaveHadEntities` is true when `writeNbtIfNotMount` wrote one, in a band too)
+            let wrote = !ents.is_empty() || banded.iter().any(|b| !b.is_empty());
             let root = self.chunk_root_banded(cx, cz, &ents, banded, index.as_ref());
             self.storage.as_mut().unwrap().write_owned(cx, cz, root);
+            if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+                c.saved(time, wrote);
+            }
         }
         debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while saving");
         true
@@ -938,6 +970,12 @@ impl World {
     /// [`World::level_dat`] with the single-player data (`WorldData.writeNbt(nbt, playerData)`: a `Player` compound after the
     /// game rules, when the integrated server's player manager has one).
     pub fn level_dat_with_player(&self, level: &crate::level::NewLevel, player: Option<&NbtCompound>) -> Vec<u8> {
+        self.level_dat_stamped(level, player, None)
+    }
+
+    /// [`World::level_dat_with_player`] with the build stamp (WORLD-STAMP: the `(version, commit)` of the saving build as two extra
+    /// tags in `Data`); None writes the vanilla file.
+    pub fn level_dat_stamped(&self, level: &crate::level::NewLevel, player: Option<&NbtCompound>, stamp: Option<(&str, &str)>) -> Vec<u8> {
         let mut root = level.to_nbt();
         let mut d = root.get_compound("Data").cloned().unwrap_or_default();
         d.put("SpawnX", Nbt::Int(self.spawn_point.0));
@@ -957,6 +995,9 @@ impl World {
         d.put("GameRules", Nbt::Compound(rules));
         if let Some(p) = player {
             d.put("Player", Nbt::Compound(p.clone()));
+        }
+        if let Some((version, commit)) = stamp {
+            crate::level::put_build_stamp(&mut d, version, commit);
         }
         root.put("Data", Nbt::Compound(d));
         let raw = crate::nbt::write(&crate::nbt::NamedCompound { name: JString::new(), compound: root }).expect("level.dat");

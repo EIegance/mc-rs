@@ -68,6 +68,9 @@ pub const FACE_ENTRIES: usize = 65536 * 6;
 pub const MAX_TILES: usize = 4096;
 /// (biome, kind) entries of the tint table.
 pub const TINT_ENTRIES: usize = 256 * 8;
+/// LK-4: words of the tint clipmap buffer: 16 header words (the origins of the six windows, `lod.wgsl` `clip_org`), then 18 layers (level * 3 + kind - 1) of 256 x 256
+/// `0xFFRRGGBB` texels, row `z & 255`, column `x & 255`.
+pub const TINT_CLIP_WORDS: usize = 16 + 18 * 65536;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
 pub const UNIFORM_SIZE: usize = 128 + 16 * 8 + 1024 + MASK_WORDS * 4;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
@@ -295,6 +298,8 @@ struct Inner {
     faces: HostBuffer,
     tiles: HostBuffer,
     tints: HostBuffer,
+    /// LK-4: the biome tint clipmap (written by [`LodRenderer::set_tint_clip`]).
+    clip: HostBuffer,
     tables_ready: bool,
     /// LK-2: the block textures and what they are sampled with (made by `set_tables`; None until then), the staging of the animated layers' rewrites per frame
     /// slot, and the rewrites waiting for the next `prepare`.
@@ -518,6 +523,7 @@ impl LodRenderer {
             faces: HostBuffer::new(device, (FACE_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod face table")?,
             tiles: HostBuffer::new(device, (MAX_TILES * 16) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tile table")?,
             tints: HostBuffer::new(device, (TINT_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint table")?,
+            clip: HostBuffer::new(device, (TINT_CLIP_WORDS * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint clipmap")?,
             tables_ready: false,
             tile_array: None,
             samplers: [vk::Sampler::null(); 2],
@@ -577,6 +583,23 @@ impl LodRenderer {
     /// Replaces the lookup tables and the tile array (a new atlas, a resource reload). Sections stay resident.
     pub fn set_tables(&self, t: &Tables) -> Result<(), VkError> {
         self.lock().set_tables(t)
+    }
+
+    /// LK-4: writes rows of the tint clipmap (`(word offset after the header, words)`) and then, if given, the origins of its windows. Rows first: a frame in
+    /// flight that reads the old origins sees at worst the exposed strip of the old window changed.
+    pub fn set_tint_clip(&self, header: Option<[i32; 12]>, rows: &[(usize, Vec<u32>)]) {
+        let mut g = self.lock();
+        // (the rows go straight into the mapping as words, the origins last, one flush for all of it: no byte vector a row, no flush a row)
+        let mut head = [0u32; 16];
+        if let Some(h) = header {
+            for (d, v) in head.iter_mut().zip(h) {
+                *d = v as u32;
+            }
+        }
+        let runs = rows.iter().map(|(at, words)| (((16 + at) * 4) as u64, words.as_slice())).chain(header.map(|_| (0u64, &head[..])));
+        if let Err(e) = g.clip.write_words(runs) {
+            eprintln!("[lod] the tint clipmap could not be written: {e}");
+        }
     }
 
     /// The cover mask: chunk columns the exact renderer draws (see [`mask_set`]); `window` is the lowest chunk x and z of the mask.
@@ -771,6 +794,7 @@ impl Inner {
             storage(1),
             storage(2),
             storage(3),
+            // (LK-4: the tint clipmap)
             // (the tile array, LK-2; its view is a 2D array)
             vk::DescriptorSetLayoutBinding::default().binding(4).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             // (the section table, read by the vertex shader of the indirect path)
@@ -778,6 +802,7 @@ impl Inner {
             // (the samplers: 6 nearest, 7 trilinear + anisotropy)
             vk::DescriptorSetLayoutBinding::default().binding(6).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
             vk::DescriptorSetLayoutBinding::default().binding(7).descriptor_type(vk::DescriptorType::SAMPLER).descriptor_count(1).stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            storage(8),
         ];
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
@@ -785,7 +810,7 @@ impl Inner {
         self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&ranges), None) }.ctx("vkCreatePipelineLayout")?;
         let sizes = [
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC).descriptor_count(1),
-            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(4),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(5),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1),
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLER).descriptor_count(2),
         ];
@@ -800,6 +825,7 @@ impl Inner {
             Some(g) => g.table.buffer,
             None => self.tints.buffer,
         };
+        let tc = [vk::DescriptorBufferInfo::default().buffer(self.clip.buffer).offset(0).range((TINT_CLIP_WORDS * 4) as u64)];
         let ts = [vk::DescriptorBufferInfo::default().buffer(table_buffer).offset(0).range(if self.gpu.is_some() { (MAX_SECTIONS * cull::ENTRY_BYTES) as u64 } else { (TINT_ENTRIES * 4) as u64 })];
         let (point, tri) = tiles::make_samplers(&self.device)?;
         self.samplers = [point, tri];
@@ -813,8 +839,13 @@ impl Inner {
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(2).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&fc),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(3).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ft),
             vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(5).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&ts),
+            vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(8).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&tc),
         ];
         unsafe { d.update_descriptor_sets(&writes, &[]) };
+        // (white texels and origins 0 until the client's first rows arrive)
+        let mut init = vec![0xFFu8; TINT_CLIP_WORDS * 4];
+        init[..64].fill(0);
+        self.clip.write(0, &init)?;
         Ok(())
     }
 

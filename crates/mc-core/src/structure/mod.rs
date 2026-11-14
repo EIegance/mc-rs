@@ -1073,11 +1073,16 @@ impl StructureFeature {
             }
         }
         for start in loaded {
-            let key = chunk_key(start.chunk_x, start.chunk_z);
-            self.starts.push(start);
-            self.map.insert(key, self.starts.len() - 1);
+            self.push_start(start);
         }
         self.rebind_custom();
+    }
+
+    /// A start in `structures` (the map entry of its chunk).
+    pub(crate) fn push_start(&mut self, start: StructureStart) {
+        let key = chunk_key(start.chunk_x, start.chunk_z);
+        self.starts.push(start);
+        self.map.insert(key, self.starts.len() - 1);
     }
 
     /// Forgets the loaded starts and the saved data, as if the file had never been read (the `structures` map is cleared, not

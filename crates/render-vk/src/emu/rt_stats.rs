@@ -179,6 +179,22 @@ pub fn upload(bytes: u64) {
     }
 }
 
+static LOD_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The render thread spent `ns` recording the distant terrain's draw (`lod::draw_in_frame`: prepare + record; it is inside the terrain tag, so
+/// this is a share of it, not a tag of its own). Counted while the accounting is on.
+#[inline]
+pub fn lod_cpu(ns: u64) {
+    if enabled() {
+        LOD_NS.fetch_add(ns, Ordering::Relaxed);
+    }
+}
+
+/// The distant terrain's recording time since the last call, microseconds.
+pub fn take_lod_us() -> u64 {
+    LOD_NS.swap(0, Ordering::Relaxed) / 1000
+}
+
 static STAGE_NS: AtomicU64 = AtomicU64::new(0);
 static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static ARENA_GROWS: AtomicU64 = AtomicU64::new(0);

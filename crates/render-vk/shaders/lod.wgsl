@@ -11,6 +11,9 @@
 // mean colour of the leaves behind it with the chance the deeper layers cover it, else the sky; tier B and C: the filtered coverage alpha becomes 1 - (1 - a)^n
 // and is tested against a hashed threshold in world texels of the sampled mip level (the holes sit still when the camera moves; Wyman and McGuire's remap keeps
 // the threshold uniform while two levels of the hash are blended), or with multisampling goes out as alpha-to-coverage (entry point `fs_a2c`).
+// LK-4 biome tint: the quads carry no biome. The grass, foliage and water tint (kinds 1..3) is read per fragment from the tint clipmap (binding 8, lod_tint.rs in the
+// client): six levels of 256 x 256 texels of 1 .. 32 blocks, toroidal. Level 0 is point sampled per block (vanilla's blended colour), the others are sampled
+// bilinearly (the blend across texels is the far-away biome blend); a fragment reads its quad's level, or the first coarser one whose window holds it.
 // Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
 
 struct Frame {
@@ -56,6 +59,8 @@ struct Pc {
 @group(0) @binding(5) var<storage, read> sections: array<u32>;
 @group(0) @binding(6) var s_point: sampler;
 @group(0) @binding(7) var s_tri: sampler;
+// LK-4: words 0..11 the origins (x, z) of the six windows in texels, from word 16 18 layers (level * 3 + kind - 1) of 256 x 256 texels 0xAARRGGBB, row z & 255, column x & 255
+@group(0) @binding(8) var<storage, read> tint_clip: array<u32>;
 
 const NOISE_P0: f32 = 3.0;
 const NOISE_P1: f32 = 1.5;
@@ -63,6 +68,10 @@ const NOISE_CELL_PX: f32 = 2.0;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 const LEAF_LAYERS_MAX: f32 = 8.0;
+// LK-4: the clipmap's levels, the texels of a window's edge, the margin kept inside a window (texels)
+const CLIP_LEVELS: u32 = 6u;
+const CLIP_EDGE: i32 = 256;
+const CLIP_HALF_VALID: i32 = 120;
 
 var<immediate> pc: Pc;
 
@@ -272,6 +281,42 @@ fn plane_of(blk: vec3<i32>, face: u32) -> i32 {
     return blk.x;
 }
 
+fn clip_org(k: u32) -> vec2<i32> {
+    return vec2<i32>(bitcast<i32>(tint_clip[2u * k]), bitcast<i32>(tint_clip[2u * k + 1u]));
+}
+
+fn clip_texel(k: u32, kind: u32, t: vec2<i32>) -> vec3<f32> {
+    let c = tint_clip[16u + (k * 3u + kind - 1u) * 65536u + u32(t.y & 255) * 256u + u32(t.x & 255)];
+    return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
+}
+
+// The tint of kind 1..3 (grass, foliage, water) at a fragment: `blk` the world block column, `rel` the camera-relative position, `lvl` the quad's level.
+fn clip_tint(blk: vec2<i32>, rel: vec2<f32>, kind: u32, lvl: u32) -> vec3<f32> {
+    var k = min(lvl, CLIP_LEVELS - 1u);
+    loop {
+        let d = abs((blk >> vec2<u32>(k)) - (clip_org(k) + vec2<i32>(CLIP_EDGE / 2)));
+        if (k >= CLIP_LEVELS - 1u || (d.x < CLIP_HALF_VALID && d.y < CLIP_HALF_VALID)) {
+            break;
+        }
+        k += 1u;
+    }
+    let org = clip_org(k);
+    if (k == 0u) {
+        return clip_texel(0u, kind, blk);
+    }
+    // the position in texels from the window's origin (small numbers: the origin is subtracted in integers), the texel centres at +0.5
+    let p = (rel + frame.camf.xz + vec2<f32>(frame.cami.xz - (org << vec2<u32>(k)))) / f32(1u << k) - vec2<f32>(0.5);
+    let i0 = vec2<i32>(floor(p));
+    let f = p - vec2<f32>(i0);
+    let a = clamp(i0, vec2<i32>(0), vec2<i32>(CLIP_EDGE - 1));
+    let b = clamp(i0 + vec2<i32>(1), vec2<i32>(0), vec2<i32>(CLIP_EDGE - 1));
+    let c00 = clip_texel(k, kind, org + a);
+    let c10 = clip_texel(k, kind, org + vec2<i32>(b.x, a.y));
+    let c01 = clip_texel(k, kind, org + vec2<i32>(a.x, b.y));
+    let c11 = clip_texel(k, kind, org + b);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return frag(in, false);
@@ -446,7 +491,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             }
         }
     }
-    if (kind != 0u) {
+    if (kind >= 1u && kind <= 3u) {
+        let blk = world_block(in);
+        col = vec4<f32>(col.rgb * clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z)))), col.a);
+    } else if (kind != 0u) {
         let t = tints[biome * 8u + kind];
         col = vec4<f32>(col.rgb * (vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0), col.a);
     }

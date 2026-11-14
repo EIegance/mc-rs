@@ -223,7 +223,7 @@ impl ArtState {
             // (a broken file is reported and the settings' defaults are used; the file is never overwritten by a load)
             match Fallbacks::load(store.dir()) {
                 Ok(f) => a.fallbacks = f,
-                Err(e) => eprintln!("[art] {e}: using the settings' fallbacks"),
+                Err(e) => crate::slog!("[art] {e}: using the settings' fallbacks"),
             }
             a.uses = crate::art_scan::Uses::load(store.dir());
         }
@@ -262,7 +262,7 @@ impl ArtState {
         match store.purge_trash(now, Some(days)) {
             Ok(done) => !done.is_empty(),
             Err(e) => {
-                eprintln!("[art] could not purge the trash: {e}");
+                crate::slog!("[art] could not purge the trash: {e}");
                 false
             }
         }
@@ -518,7 +518,7 @@ impl ArtState {
             Ok(art_store::OwnerRemoved::Shared { .. }) => (Code::Ok, true),
             Ok(art_store::OwnerRemoved::NotOwner) => (Code::NotAllowed, false),
             Err(e) => {
-                eprintln!("[art] could not delete {hex}: {e}");
+                crate::slog!("[art] could not delete {hex}: {e}");
                 (Code::Invalid, false)
             }
         }

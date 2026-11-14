@@ -158,8 +158,16 @@ pub fn tint_kind(id: u16, meta: u8, face: u8) -> u32 {
     }
 }
 
-/// Whether the mesher must keep the biome of this face (the tint depends on it).
-pub fn tinted(state: u16, face: u8) -> bool {
+/// Whether the mesher must keep the biome of this face. LK-4: never. The grass, foliage and water tints come from the clipmap (`lod_tint.rs`, per world
+/// column, blended like the real chunks), so the biome is out of the merge key and a section across a biome edge makes the quads of one biome. The fixed
+/// kinds (spruce, birch) never depended on it.
+pub fn tinted(_state: u16, _face: u8) -> bool {
+    false
+}
+
+/// Whether a face's tint kind reads the clipmap (the shader's `kind` 1..3).
+#[cfg(test)]
+pub fn clip_tinted(state: u16, face: u8) -> bool {
     matches!(tint_kind(state >> 4, (state & 15) as u8, face), TINT_GRASS | TINT_FOLIAGE | TINT_WATER)
 }
 
@@ -315,6 +323,27 @@ mod tests {
     }
 
     #[test]
+    fn a_two_biome_grass_section_makes_fewer_quads_than_before_lk4() {
+        use mc_lod::mesh::{mesh_section, Neighbors};
+        use mc_lod::section::{Section, Source};
+        use mc_lod::{voxel, SectionKey};
+        let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                // (a checker of four biomes, 8 columns each way: the worst case for a merge keyed by biome)
+                v[voxel::index(x, 0, z)] = voxel::pack(2 << 4, ((x / 8 + z / 8) % 4) as u8, 0xF0);
+            }
+        }
+        let table = mc_core::lod_vox::class_table();
+        let s = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, table);
+        let now = mesh_section(&s, &Neighbors::default(), table, &|st, f| tinted(st, f));
+        let before = mesh_section(&s, &Neighbors::default(), table, &|st, f| clip_tinted(st, f));
+        assert!(now.quads() < before.quads(), "{} quads now, {} with the biome in the key", now.quads(), before.quads());
+        assert_eq!(now.solid.iter().filter(|q| (q[0] >> 25) & 7 == 1).count(), 1, "one top quad for the whole section");
+        assert!(now.surface.is_some_and(|s| s.biome[0] == 0 && s.biome[8] == 1 && s.biome[8 * 32 + 8] == 2));
+    }
+
+    #[test]
     fn grass_tops_leaves_and_water_are_tinted_and_the_rest_is_not() {
         assert_eq!(tint_kind(2, 0, 1), TINT_GRASS);
         assert_eq!(tint_kind(2, 0, 2), TINT_NONE, "the side's overlay is dropped");
@@ -323,9 +352,10 @@ mod tests {
         assert_eq!(tint_kind(18, 2 | 4, 3), TINT_BIRCH, "the decay bit does not matter");
         assert_eq!(tint_kind(9, 0, 1), TINT_WATER);
         assert_eq!(tint_kind(1, 0, 1), TINT_NONE);
-        assert!(tinted(2 << 4, 1) && tinted(18 << 4, 0) && tinted(8 << 4, 4));
-        assert!(!tinted(2 << 4, 4), "the biome only splits quads of tinted faces");
-        assert!(!tinted(18 << 4 | 1, 0), "spruce leaves have a fixed colour");
+        assert!(clip_tinted(2 << 4, 1) && clip_tinted(18 << 4, 0) && clip_tinted(8 << 4, 4));
+        assert!(!clip_tinted(2 << 4, 4), "the side of grass is not tinted");
+        assert!(!clip_tinted(18 << 4 | 1, 0), "spruce leaves have a fixed colour");
+        assert!(!tinted(2 << 4, 1) && !tinted(18 << 4, 0) && !tinted(8 << 4, 4), "LK-4: the biome is out of the merge key");
     }
 
     #[test]

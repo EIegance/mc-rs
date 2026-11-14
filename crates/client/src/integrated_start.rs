@@ -128,6 +128,7 @@ fn host_config(
         view_distance: view,
         simulation_distance: simulation,
         announce_achievements: ext.announce_achievements,
+        world_stamp: ext.world_newer_warning,
         stats_survival_only: ext.stats_survival_only,
         entity_net_smooth: ext.entity_net_smooth,
         fix_traveller_position: ext.fix_traveller_position,
@@ -158,6 +159,7 @@ fn host_config(
 /// [`mc_core::world::MobCaps::VANILLA`] (the Deep's own cap acts only in a world that has a Deep), light 7, endermen griefing, no server relight.
 pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::ExtOptions) -> HostConfig {
     cfg.enderman_griefing = ext.enderman_griefing;
+    cfg.tick_limit_to_view = ext.tick_limit_to_view;
     cfg.monster_spawn_block_light_limit = ext.monster_spawn_max_light as i32;
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
@@ -318,7 +320,9 @@ impl App {
             let lan = crate::settings_store::with(|st| st.effective("voice_lan", &|name| std::env::var(name).ok())).is_some_and(|w| w == "on");
             s.enabled && lan
         };
+        let hardening = crate::ext_options::current().server_hardening;
         cfg.setup = Some(Box::new(move |net, _| {
+            net.hardening = hardening;
             net.voice_cfg = mc_server::voice_net::VoiceConfig { enabled: voice_lan, ..Default::default() };
             net.far_max = far_max;
             net.far_threads = 1;
@@ -675,6 +679,7 @@ mod server_rules_tests {
             ("deep_hunt", "deep-hunt", "on"),
             ("deep_no_portals", "deep-no-portals", "on"),
             ("enderman_griefing", "enderman-griefing", "on"),
+            ("tick_limit_to_view", "tick-limit-to-view", "on"),
             ("monster_spawn_max_light", "monster-spawn-max-light", "7"),
             ("mob_cap_monsters", "mob-cap-monsters", "70"),
             ("mob_cap_split_monsters", "mob-cap-split-monsters", "off"),
@@ -689,6 +694,7 @@ mod server_rules_tests {
             ("mob_cap_deep_ambient", "mob-cap-deep-ambient", "15"),
             ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
             ("server_relight", "server-relight", "off"),
+            ("server_hardening", "server-hardening", "on"),
         ] {
             let row = mc_settings::setting(key).unwrap_or_else(|| panic!("{key} has no registry row"));
             assert_eq!(row.side, mc_settings::Side::Integrated { server_key }, "{key}");

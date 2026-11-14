@@ -196,6 +196,17 @@ impl World {
     }
 
     /// `ServerWorld.tick()` with no players online.
+    /// `World.getCalendar()`: the calendar is set from the clock again whenever it is read on a tick with `getTime() % 600 == 0` (the
+    /// spawner's bat rule and the zombies' / skeletons' Halloween pumpkins read it). Refreshing on every such tick is the same: the reads
+    /// of one tick all see the date of that tick, and the ones between two refreshes see the last.
+    pub(crate) fn refresh_calendar(&mut self) {
+        if self.time % 600 == 0 {
+            if let Some(clock) = self.calendar_clock {
+                self.calendar = clock();
+            }
+        }
+    }
+
     pub fn tick_server(&mut self) {
         crate::hang_note::set(crate::hang_note::Note::WorldTick);
         // MinecraftServer.tickWorlds: "pools" first
@@ -215,6 +226,7 @@ impl World {
             }
             self.wake_sleeping_players();
         }
+        self.refresh_calendar();
         // the mob spawner (gamerule doMobSpawning; creatures every 400 ticks of the world time)
         if self.do_mob_spawning {
             let (monsters, animals, rare) = (self.spawn_monsters, self.spawn_animals, self.time % 400 == 0);
@@ -615,11 +627,11 @@ impl World {
                 if s < low {
                     low = s;
                 }
-                self.light_gap(wx, wz, low);
-                self.light_gap(wx - 1, wz, h);
-                self.light_gap(wx + 1, wz, h);
-                self.light_gap(wx, wz - 1, h);
-                self.light_gap(wx, wz + 1, h);
+                self.light_gap(cx, cz, wx, wz, low);
+                self.light_gap(cx, cz, wx - 1, wz, h);
+                self.light_gap(cx, cz, wx + 1, wz, h);
+                self.light_gap(cx, cz, wx, wz - 1, h);
+                self.light_gap(cx, cz, wx, wz + 1, h);
             }
         }
         self.loaded_mut(cx, cz).recheck_gaps = false;
@@ -634,7 +646,8 @@ impl World {
     }
 
     /// `lightGap(x, z, y)` -> `updateSkyLight(x, z, minY, maxY)`: sky-light updates between y and the column's height.
-    fn light_gap(&mut self, x: i32, z: i32, y: i32) {
+    /// (`updateSkyLight` is the ticking chunk's own method: it sets that chunk's `dirty`, whichever chunk the column is in.)
+    fn light_gap(&mut self, cx: i32, cz: i32, x: i32, z: i32, y: i32) {
         let h = self.get_height(x, z);
         let (lo, hi) = if h > y {
             (y, h + 1)
@@ -644,6 +657,7 @@ impl World {
             return;
         };
         if hi > lo && self.is_area_loaded_box(x - 16, -16, z - 16, x + 16, 16, z + 16) {
+            self.loaded_mut(cx, cz).dirty = true;
             for yy in lo..hi {
                 self.update_light(LightType::Sky, x, yy, z);
             }
@@ -849,5 +863,55 @@ mod set_fill_tests {
         assert!(ChunkSeen::new([(0, 0), (100_000, -100_000)].into_iter(), 7).is_none());
         fill_ticking_set(&mut t, &[(0, 0), (100_000, -100_000)], 7, |_, _| ids.next(), true);
         assert_eq!(t.len(), 450);
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    //! `World.getCalendar()` rereads the clock on a tick with `getTime() % 600 == 0`.
+    use super::*;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static DAY: AtomicI32 = AtomicI32::new(19);
+    fn clock() -> (i32, i32) {
+        (10, DAY.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn the_calendar_follows_the_clock_every_600_ticks() {
+        let mut w = World::new(true);
+        w.calendar = (10, 19);
+        w.calendar_clock = Some(clock);
+        DAY.store(20, Ordering::SeqCst);
+        // between two refreshes it keeps its date, whatever the clock says
+        for t in [1, 2, 300, 599, 601, 1199] {
+            w.time = t;
+            w.refresh_calendar();
+            assert_eq!(w.calendar, (10, 19), "tick {t}");
+        }
+        w.time = 600;
+        w.refresh_calendar();
+        assert_eq!(w.calendar, (10, 20), "the 600th tick reads the clock");
+        // the bat rule of `canSpawn` then switches to the 4/7 bound window (month 10, day >= 20): that is what reads `calendar`
+        DAY.store(31, Ordering::SeqCst);
+        w.time = 1200;
+        w.refresh_calendar();
+        assert_eq!(w.calendar, (10, 31));
+        // a world without a clock (an oracle run, a test) keeps what it was given
+        let mut w = World::new(true);
+        w.calendar = (3, 3);
+        w.time = 600;
+        w.refresh_calendar();
+        assert_eq!(w.calendar, (3, 3));
+    }
+
+    #[test]
+    fn the_dimensions_made_from_the_overworld_share_the_clock() {
+        let mut w = World::new(true);
+        w.calendar_clock = Some(clock);
+        let nether = World::new_nether_of(&w, 1, 2);
+        assert_eq!(nether.calendar_clock.map(|f| f()), Some(clock()));
+        let end = World::new_end_of(&w, 1, 2);
+        assert_eq!(end.calendar_clock.map(|f| f()), Some(clock()));
     }
 }

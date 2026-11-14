@@ -13,7 +13,9 @@ pub mod data;
 pub mod deferred;
 pub mod dimension;
 pub mod handler;
+pub mod hardening;
 pub mod host;
+pub(crate) mod local_clock;
 pub mod shutdown_signal;
 pub mod integrated;
 pub mod lan;
@@ -33,6 +35,8 @@ pub mod properties;
 pub mod query;
 pub mod rcon;
 pub mod settings;
+pub mod serverlog;
+pub mod world_stamp;
 pub mod console;
 pub mod interact;
 pub mod achievement_ext;
@@ -89,6 +93,8 @@ mod portal_death_tests;
 mod deep_entities_tests;
 #[cfg(test)]
 mod dupe_tests;
+#[cfg(test)]
+mod fishing_dim_tests;
 pub mod content_net;
 pub mod proto2_net;
 pub mod tickstat;
@@ -208,6 +214,9 @@ pub struct ServerPlayer {
     /// Network mode: how much of the outbox was sent before the connection closed (a 255 `handleDisconnect`, or the handler's own
     /// `disconnect`): `LocalConnection.send` drops everything after it. Set on the player when it leaves.
     pub closed_at: Option<usize>,
+    /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
+    /// closes the connection at its next write (`disconnect.overflow`).
+    pub send_overflow: bool,
     /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
     /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
     pub close_requested: bool,
@@ -328,6 +337,7 @@ impl ServerPlayer {
             memory: false,
             disconnected: false,
             closed_at: None,
+            send_overflow: false,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
@@ -370,6 +380,9 @@ impl ServerPlayer {
 
 /// The most data bytes of one plugin message (packet 250) the reader takes (`size < 32767`).
 pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
+/// ROBUST-NET: the most bytes a socket player's outbox may gather inside one tick (a login chunk burst is some MB; 1001 queued big answers are
+/// hundreds). Past it the connection is closed with "disconnect.overflow" and nothing more is kept for it.
+pub const MAX_TICK_OUTBOX: usize = 64 * 1024 * 1024;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -524,6 +537,9 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
+    /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
+    pub hardening: bool,
     /// `modern-commands` (COMMANDS, extension, default on in the servers, off in the core): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids in `/give` `/effect` `/enchant`, `/kill` with a target, `/time query`, `/tp` with a rotation (`commands/modern.rs`); off is
     /// vanilla's command set.
@@ -718,6 +734,7 @@ impl Net {
             entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            hardening: false,
             modern_commands: false,
             content_packs: false,
             spectators: Vec::new(),
@@ -900,7 +917,7 @@ impl Net {
             return;
         }
         if packet.id() == 250 && !Self::plugin_payload_fits(&o.buf) {
-            eprintln!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
+            crate::slog!("[net] dropped a plugin message of {} bytes for {} (over {})", o.buf.len(), self.players[player].name, MAX_PLUGIN_PAYLOAD);
             return;
         }
         let hash = if self.net_mode { 0 } else { fnv(&o.buf) };
@@ -937,6 +954,11 @@ impl Net {
         let tick = self.log_tick.unwrap_or(tick);
         let p = &mut self.players[player];
         if self.net_mode {
+            // ROBUST-NET: the 2 MB limit of the socket layer is measured after a write, so within one tick the outbox of a socket player had no bound
+            if !p.memory && p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX {
+                p.send_overflow = true;
+                return;
+            }
             p.outbox.push(id);
             p.outbox.extend_from_slice(bytes);
             return;
@@ -1242,7 +1264,7 @@ impl Net {
         // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
         // or a crash in between lost the player's inventory); a failure is reported, the old file stays
         if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
-            eprintln!("Failed to save player data for {name}: {e}");
+            crate::slog!("Failed to save player data for {name}: {e}");
         }
     }
 
@@ -1441,7 +1463,7 @@ impl Net {
         }
         if memory && handled_count >= MEMORY_PACKETS_PER_TICK - 1 {
             // (`readQueue.size() > n` after the loop: a log line only)
-            eprintln!("Memory connection overburdened; after processing 2500 packets, we still have {} to go!", leftover.len());
+            crate::slog!("Memory connection overburdened; after processing 2500 packets, we still have {} to go!", leftover.len());
         }
         let queue_empty = leftover.is_empty();
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
@@ -1888,15 +1910,21 @@ impl Server {
         n
     }
 
-    /// Limits the random ticks and the spawner of every dimension to the chunks the players hold (the view distance): vanilla's radii 7
-    /// and 8 reach past a small view distance, where `getChunkAt` would generate chunks no holder keeps (they never unload). With a view
-    /// of 8 or more, the usual case, nothing changes. Call after the dimensions exist.
-    pub fn limit_ticking_to_view(&mut self) {
-        let view = self.net().chunk_map.view_distance;
-        self.world.held_view = Some(view);
+    /// The extension `tick-limit-to-view`. On: limits the random ticks, the thunder / snow / ice rolls and the spawner of every dimension to the
+    /// chunks the players hold (the view distance): vanilla's radii 7 and 8 reach past a small view distance, where `getChunkAt` would generate
+    /// chunks no holder keeps (they never unload). With a view of 8 or more, the usual case, nothing changes. Off: [`World::held_view`] is
+    /// None, the radii are vanilla's (the simulation distance, 7). Call after the dimensions exist.
+    pub fn set_tick_limit_to_view(&mut self, on: bool) {
+        let view = on.then(|| self.net().chunk_map.view_distance);
+        self.world.held_view = view;
         for o in self.net().others.iter_mut() {
-            o.world.held_view = Some(view);
+            o.world.held_view = view;
         }
+    }
+
+    /// [`Server::set_tick_limit_to_view`] on.
+    pub fn limit_ticking_to_view(&mut self) {
+        self.set_tick_limit_to_view(true);
     }
 
     /// Makes the Nether (`new ServerWorld(.., -1)`): its chunk source from the world seed, and the Randoms vanilla leaves
@@ -1988,7 +2016,7 @@ impl Server {
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
                 }
-                eprintln!("loading single player");
+                crate::slog!("loading single player");
             } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
@@ -2005,12 +2033,12 @@ impl Server {
                             }
                         }
                         Err(e) => {
-                            eprintln!("Failed to load player data for {name}: {e:?}");
+                            crate::slog!("Failed to load player data for {name}: {e:?}");
                             // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
                             let bad = dir.join(format!("{name}.dat.corrupt"));
                             match std::fs::write(&bad, &bytes) {
-                                Ok(()) => eprintln!("(the unreadable file is kept as {})", bad.display()),
-                                Err(e2) => eprintln!("(the unreadable file could not be kept: {e2})"),
+                                Ok(()) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
+                                Err(e2) => crate::slog!("(the unreadable file could not be kept: {e2})"),
                             }
                         }
                     }

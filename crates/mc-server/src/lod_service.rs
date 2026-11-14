@@ -479,7 +479,7 @@ impl Net {
             match LodService::open(&world_dir) {
                 Ok(s) => self.lod_svc = Some(s),
                 Err(e) => {
-                    eprintln!("[lod] the world's LOD store could not be opened: {e}");
+                    crate::slog!("[lod] the world's LOD store could not be opened: {e}");
                     self.lod_cache = false;
                     return;
                 }

@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 92] = [
+pub const KEYS: [&str; 95] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -64,6 +64,7 @@ pub const KEYS: [&str; 92] = [
     "uncapped_fps",
     "simulation_distance",
     "server_view_distance",
+    "tick_limit_to_view",
     "chunk_send_rate",
     "local_chunks_raw",
     "net_decode_thread",
@@ -96,9 +97,11 @@ pub const KEYS: [&str; 92] = [
     "dry_nether_end",
     "announce_sleep",
     "spectator_mode",
+    "server_hardening",
     "modern_commands",
     "world_gen",
     "content_packs",
+    "world_newer_warning",
     "ca_enabled",
     "sonar_block",
     "snow_golem_damage",
@@ -193,6 +196,8 @@ pub struct ExtOptions {
     pub simulation_distance: u32,
     /// The single-player server's view distance, 3 to 15 (`MC_INTEGRATED_VIEW`).
     pub server_view_distance: u32,
+    /// The single-player server limits random ticks, lightning, snow / ice and the spawner to the chunks the player holds (`tick-limit-to-view`, default on; off is vanilla's radius 7 / 8 regardless of the view distance).
+    pub tick_limit_to_view: bool,
     /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
     pub chunk_send_rate: u32,
     /// HZ-4 (`local_chunks_raw`, not vanilla, default on): the integrated server sends the bulk chunk packets over the in-memory connection uncompressed
@@ -235,6 +240,9 @@ pub struct ExtOptions {
     /// The single-player server has the `announceSleep` game rule (`announce-sleep`; default on): chat lines when a player gets into a bed.
     pub announce_sleep: bool,
     pub spectator_mode: bool,
+    /// The single-player server limits far move jumps, far block uses and book pages for what a LAN guest sends (`server-hardening`, ROBUST-HARDEN; default
+    /// on, off is vanilla).
+    pub server_hardening: bool,
     /// The single-player server runs the modern commands (`modern-commands`, COMMANDS; default on): `/locate`, `/setblock`, `/fill`, `/clone`, `/summon` of any
     /// entity, names for ids. Off is vanilla's command set. Read when the world opens.
     pub modern_commands: bool,
@@ -272,6 +280,9 @@ pub struct ExtOptions {
     /// The single-player server loads the world's `content/` packs and offers them to joining Rust clients (`content-packs`, ST-3; default on).
     /// Without packs it does nothing.
     pub content_packs: bool,
+    /// WORLD-STAMP (`world-newer-warning`; default on): every save stamps level.dat with the build, and the world list asks before opening a world
+    /// that a newer build saved. Off: no stamp, no question.
+    pub world_newer_warning: bool,
     /// CUSTOM-ART (`ca_enabled`; default on): the single-player server offers the Easel and the Disc Lathe (recipes, creative entries). Placed
     /// ones stay. The switch is read when the world opens (`mc_core::custom_art::set_active`).
     pub ca_enabled: bool,
@@ -380,6 +391,7 @@ impl Default for ExtOptions {
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            tick_limit_to_view: true,
             chunk_send_rate: 0,
             local_chunks_raw: true,
             net_decode_thread: true,
@@ -397,6 +409,7 @@ impl Default for ExtOptions {
             dry_nether_end: true,
             announce_sleep: true,
             spectator_mode: true,
+            server_hardening: true,
             modern_commands: true,
             enchanting_rework: false,
             illumination_enchant: true,
@@ -414,6 +427,7 @@ impl Default for ExtOptions {
             vox_hostile: true,
             world_gen: false,
             content_packs: true,
+            world_newer_warning: true,
             ca_enabled: true,
             sonar: false,
             snow_golem_damage: 1,
@@ -496,6 +510,7 @@ impl ExtOptions {
             "uncapped_fps" => on_off(self.uncapped_fps),
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
+            "tick_limit_to_view" => on_off(self.tick_limit_to_view),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "local_chunks_raw" => on_off(self.local_chunks_raw),
             "net_decode_thread" => on_off(self.net_decode_thread),
@@ -513,6 +528,7 @@ impl ExtOptions {
             "dry_nether_end" => on_off(self.dry_nether_end),
             "announce_sleep" => on_off(self.announce_sleep),
             "spectator_mode" => on_off(self.spectator_mode),
+            "server_hardening" => on_off(self.server_hardening),
             "modern_commands" => on_off(self.modern_commands),
             "enchanting_rework" => on_off(self.enchanting_rework),
             "illumination_enchant" => on_off(self.illumination_enchant),
@@ -530,6 +546,7 @@ impl ExtOptions {
             "vox_hostile" => on_off(self.vox_hostile),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
+            "world_newer_warning" => on_off(self.world_newer_warning),
             "ca_enabled" => on_off(self.ca_enabled),
             "sonar_block" => on_off(self.sonar),
             "snow_golem_damage" => self.snow_golem_damage.to_string(),
@@ -606,6 +623,7 @@ impl ExtOptions {
             "uncapped_fps" => parse_bool(value).map(|v| self.uncapped_fps = v).is_some(),
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
+            "tick_limit_to_view" => parse_bool(value).map(|v| self.tick_limit_to_view = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
             "net_decode_thread" => parse_bool(value).map(|v| self.net_decode_thread = v).is_some(),
@@ -623,6 +641,7 @@ impl ExtOptions {
             "dry_nether_end" => parse_bool(value).map(|v| self.dry_nether_end = v).is_some(),
             "announce_sleep" => parse_bool(value).map(|v| self.announce_sleep = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
+            "server_hardening" => parse_bool(value).map(|v| self.server_hardening = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
             "enchanting_rework" => parse_bool(value).map(|v| self.enchanting_rework = v).is_some(),
             "illumination_enchant" => parse_bool(value).map(|v| self.illumination_enchant = v).is_some(),
@@ -640,6 +659,7 @@ impl ExtOptions {
             "vox_hostile" => parse_bool(value).map(|v| self.vox_hostile = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
+            "world_newer_warning" => parse_bool(value).map(|v| self.world_newer_warning = v).is_some(),
             "ca_enabled" => parse_bool(value).map(|v| self.ca_enabled = v).is_some(),
             "sonar_block" => parse_bool(value).map(|v| self.sonar = v).is_some(),
             "snow_golem_damage" => parse_number(value, SNOW_GOLEM_DAMAGE_RANGE).map(|v| self.snow_golem_damage = v).is_some(),
@@ -1164,6 +1184,7 @@ mod tests {
             uncapped_fps: true,
             simulation_distance: 12,
             server_view_distance: 5,
+            tick_limit_to_view: false,
             chunk_send_rate: 20,
             local_chunks_raw: false,
             net_decode_thread: false,
@@ -1181,6 +1202,7 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            server_hardening: false,
             modern_commands: false,
             enchanting_rework: true,
             illumination_enchant: false,
@@ -1198,6 +1220,7 @@ mod tests {
             vox_hostile: false,
             world_gen: true,
             content_packs: false,
+            world_newer_warning: false,
             ca_enabled: false,
             sonar: true,
             snow_golem_damage: 5,
@@ -1512,6 +1535,7 @@ taau_sharpness=30");
             want.announce_sleep = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
+            want.server_hardening = true;
             want.modern_commands = true;
             want.item_model_fix = true;
             want.local_chunks_raw = true;
@@ -1536,6 +1560,8 @@ taau_sharpness=30");
             want.modern_trapdoors = true;
             // (nor does `content_packs`)
             want.content_packs = true;
+            // (nor `world_newer_warning`: no launcher flag, the game default, on)
+            want.world_newer_warning = true;
             // (nor does `ca_enabled`: no launcher flag, the game default, on)
             want.ca_enabled = true;
             // (nor does `snow_golem_damage`: the launcher has no flag for it and the file above does not list it)
@@ -1543,6 +1569,7 @@ taau_sharpness=30");
             // (nor do the single-player server rules of SP-SERVER-ROWS: no launcher flag, no key in the file above)
             let d = ExtOptions::default();
             want.enderman_griefing = d.enderman_griefing;
+            want.tick_limit_to_view = d.tick_limit_to_view;
             want.monster_spawn_max_light = d.monster_spawn_max_light;
             want.deep_hunt = d.deep_hunt;
             want.deep_no_portals = d.deep_no_portals;

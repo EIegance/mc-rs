@@ -64,6 +64,9 @@ pub struct HostConfig {
     pub backports: mc_backports::Backports,
     /// The extension `enderman-griefing`: endermen pick up and put down blocks. True (the default, vanilla); applied to the three dimensions.
     pub enderman_griefing: bool,
+    /// The extension `tick-limit-to-view`: random ticks, lightning, snow / ice and the spawner stay within the chunks the players hold (the view
+    /// distance). True (the default) is the behaviour before the setting; false ticks the full simulation radius (7, the spawner 8) like vanilla.
+    pub tick_limit_to_view: bool,
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
     /// dedicated server; the single-player server takes its Gameplay setting). Applied to the three dimensions.
     pub snow_golem_damage: i32,
@@ -80,6 +83,9 @@ pub struct HostConfig {
     pub deep_ruins: bool,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
+    /// WORLD-STAMP (`world-newer-warning`): every save writes the build version and commit into level.dat (`mcrsBuild`, `mcrsBuildCommit`). False
+    /// writes the vanilla file.
+    pub world_stamp: bool,
     /// The extension `entity-net-smooth` (MOB-WALL-SNAP; default on): clients that list `MCRS|Prec` are sent the exact positions of the entities they track.
     pub entity_net_smooth: bool,
     pub stats_survival_only: bool,
@@ -142,15 +148,15 @@ fn load_content(dir: &std::path::Path) -> Option<mc_content::WorldContent> {
         Ok(Some(mut c)) => {
             c.clear_pending_restart();
             let _ = c.save();
-            eprintln!("(content) {} pack{} in {}", c.packs.len(), if c.packs.len() == 1 { "" } else { "s" }, mc_content::world::folder(dir).display());
+            crate::slog!("(content) {} pack{} in {}", c.packs.len(), if c.packs.len() == 1 { "" } else { "s" }, mc_content::world::folder(dir).display());
             for w in &c.warnings {
-                eprintln!("(content) {w}");
+                crate::slog!("(content) {w}");
             }
             Some(c)
         }
         Ok(None) => None,
         Err(e) => {
-            eprintln!("(content) the world's content folder is not used: {e}");
+            crate::slog!("(content) the world's content folder is not used: {e}");
             None
         }
     }
@@ -164,12 +170,12 @@ pub fn custom_structures_of(content: Option<&mc_content::WorldContent>) -> Optio
     let (cs, more) = mc_core::structure::custom::build_from_files(entries.iter().map(|(k, e)| (k.as_str(), &e.def, e.schematic.as_slice())));
     problems.extend(more);
     for p in &problems {
-        eprintln!("(content) structure {p}");
+        crate::slog!("(content) structure {p}");
     }
     if cs.is_empty() {
         return None;
     }
-    eprintln!("(content) {} custom structure{}", cs.items.len(), if cs.items.len() == 1 { "" } else { "s" });
+    crate::slog!("(content) {} custom structure{}", cs.items.len(), if cs.items.len() == 1 { "" } else { "s" });
     Some(std::sync::Arc::new(cs))
 }
 
@@ -183,12 +189,12 @@ pub fn variants_of(content: Option<&mc_content::WorldContent>) -> Option<std::sy
     }
     let (table, problems) = mc_core::variants::VariantTable::build(&w);
     for p in &problems {
-        eprintln!("(content) entity {p}");
+        crate::slog!("(content) entity {p}");
     }
     if table.is_empty() {
         return None;
     }
-    eprintln!("(content) {} entity variant{}, {} spawn rule{}", table.len(), if table.len() == 1 { "" } else { "s" }, table.rules().len(), if table.rules().len() == 1 { "" } else { "s" });
+    crate::slog!("(content) {} entity variant{}, {} spawn rule{}", table.len(), if table.len() == 1 { "" } else { "s" }, table.rules().len(), if table.rules().len() == 1 { "" } else { "s" });
     Some(std::sync::Arc::new(table))
 }
 
@@ -202,12 +208,12 @@ pub fn loot_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::
     }
     let (reg, problems) = mc_core::loot::LootRegistry::build(&w);
     for p in &problems {
-        eprintln!("(content) {p}");
+        crate::slog!("(content) {p}");
     }
     if reg.is_empty() {
         return None;
     }
-    eprintln!("(content) {} loot table{}", reg.len(), if reg.len() == 1 { "" } else { "s" });
+    crate::slog!("(content) {} loot table{}", reg.len(), if reg.len() == 1 { "" } else { "s" });
     Some(std::sync::Arc::new(reg))
 }
 
@@ -220,14 +226,14 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
     match mc_content::world::plan_worldgen(&pack, w.store.registry()) {
         Ok(Some(plan)) => match w.publish(&plan.config) {
             Ok(()) => {
-                eprintln!("(content) {file}: its world gen is now the active config (hash {})", plan.config.content_hash());
+                crate::slog!("(content) {file}: its world gen is now the active config (hash {})", plan.config.content_hash());
                 c.mark_worldgen_applied(Some(&sha));
                 let _ = c.save();
             }
-            Err(e) => eprintln!("(content) {file}: its world gen was not applied: {e}"),
+            Err(e) => crate::slog!("(content) {file}: its world gen was not applied: {e}"),
         },
         Ok(None) => {}
-        Err(e) => eprintln!("(content) {file}: its world gen does not fit this world and was not applied: {e}"),
+        Err(e) => crate::slog!("(content) {file}: its world gen does not fit this world and was not applied: {e}"),
     }
 }
 
@@ -236,17 +242,17 @@ pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::World
 pub fn log_blend_status(w: &mc_core::worldgen_ext::WorldGenSetup) {
     let s = w.store.blend_status();
     if s.state != mc_worldgen_config::BlendState::FirstVersion {
-        eprintln!("(worldgen) {}", s.line());
+        crate::slog!("(worldgen) {}", s.line());
     }
 }
 
 /// WG-QUICK at a server start: give the existing world `dir` its `worldgen/` folder (version 0 = the world's own vanilla config, no frontier) at
 /// the world's own height, a backup first. A world that cannot take it (superflat, a custom level type) stays vanilla; the reason goes to the log.
 fn enable_worldgen_for_existing_world(dir: &std::path::Path) {
-    eprintln!("(worldgen) {} has no worldgen folder yet: turning custom world gen on for it (same height, a backup of the world is made first) ...", dir.display());
+    crate::slog!("(worldgen) {} has no worldgen folder yet: turning custom world gen on for it (same height, a backup of the world is made first) ...", dir.display());
     match mc_core::worldgen_upgrade::enable_worldgen(dir, true) {
-        Ok(r) => eprintln!("(worldgen) done: {} files backed up to {}; chunks that exist keep their terrain, new chunks use the world gen config", r.files, r.backup.display()),
-        Err(e) => eprintln!("(worldgen) custom world gen could not be turned on for this world, it stays vanilla: {e}"),
+        Ok(r) => crate::slog!("(worldgen) done: {} files backed up to {}; chunks that exist keep their terrain, new chunks use the world gen config", r.files, r.backup.display()),
+        Err(e) => crate::slog!("(worldgen) custom world gen could not be turned on for this world, it stays vanilla: {e}"),
     }
 }
 
@@ -262,6 +268,8 @@ pub struct Host {
     /// STRUCTURES-1: `surface-ruins` was on when the world opened (a live publish keeps the built-in ruins in the set).
     pub surface_ruins: bool,
     pub level: NewLevel,
+    /// WORLD-STAMP: [`HostConfig::world_stamp`].
+    pub world_stamp: bool,
     pub dir: PathBuf,
     pub files: PathBuf,
     /// SAVE-AUDIT 3: the start time this host wrote into `session.lock` (`AlphaWorldStorage.startTime`): another start time in the file
@@ -377,7 +385,7 @@ impl Host {
         let offer = match mc_content::wire::ServerOffer::from_content(c) {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("(content) not offered to clients: {e}");
+                crate::slog!("(content) not offered to clients: {e}");
                 None
             }
         };
@@ -420,8 +428,9 @@ impl Host {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
         // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
         // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
-        let t = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok())).unwrap_or(t);
-        eprintln!("(clock seed {t})");
+        let pinned = cfg.clock_seed.or_else(|| std::env::var("MC_HOST_CLOCK_SEED").ok().and_then(|v| v.parse().ok()));
+        let t = pinned.unwrap_or(t);
+        crate::slog!("(clock seed {t})");
         let mut player_data = None;
         let mut worldgen = None;
         // (the extension `content-packs`: the world's `content/` folder, when it has one; nothing at all otherwise)
@@ -446,7 +455,7 @@ impl Host {
                         data.version
                     ));
                 }
-                eprintln!("Loading {} (seed {})", dir.display(), data.seed);
+                crate::slog!("Loading {} (seed {})", dir.display(), data.seed);
                 // (`new WorldData(nbt)`: "default" read with generatorVersion 0 is the 1.1 generator)
                 let name = data.generator_key().to_string();
                 // (boxed: a World is ~31 KB, and this frame held a copy of each World by value on the 2 MB test stack)
@@ -475,7 +484,7 @@ impl Host {
                             log_blend_status(w);
                         }
                         if worldgen.is_none() && !integrated {
-                            eprintln!("(note) this world stays vanilla: custom world gen could not be turned on for it (see above); /worldgen upgrade makes it a deep & tall world, with a backup first");
+                            crate::slog!("(note) this world stays vanilla: custom world gen could not be turned on for it (see above); /worldgen upgrade makes it a deep & tall world, with a backup first");
                         }
                     }
                     // (WG-D2: the world's vertical bounds, set before its chunks load)
@@ -528,7 +537,7 @@ impl Host {
             }
             LevelLoad::Crash(e) => panic!("{e}"),
             _ => {
-                eprintln!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
+                crate::slog!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
                 let type_key = cfg.level_type.as_str();
                 let started = if type_key == "flat" {
                     mc_core::server::start_flat(cfg.seed, &cfg.generator_settings, cfg.generate_structures)
@@ -598,8 +607,12 @@ impl Host {
         world.ambient_sound_cooldown = r.next_int_bounded(12000);
         // the container blocks' own Randoms (unseeded in the original)
         world.container_seed = r.next_long();
-        // World.getCalendar() (bats near Halloween): today's date, in UTC (the original uses the local time zone)
-        world.calendar = civil_date(t.div_euclid(1_000_000_000).div_euclid(86_400));
+        // World.getCalendar() (bats near Halloween, the pumpkins of Oct 31): today's date in the local time zone, set again from the
+        // clock on every 600th tick (`World.tick_server`). A run with a pinned clock seed replays its date and keeps it.
+        world.calendar = crate::local_clock::local_month_day(t.div_euclid(1_000_000));
+        if pinned.is_none() {
+            world.calendar_clock = Some(crate::local_clock::today);
+        }
         world.init_weather_and_darkness();
         // (`MinecraftServer.setDifficulty`: a hardcore world is difficulty 3 with every spawn allowed; else the `difficulty` property and
         // `setAllowedMobSpawns(isMonsterSpawningEnabled(), spawnAnimals)`. The Nether and the End made below copy the overworld's)
@@ -624,7 +637,7 @@ impl Host {
             }
         });
         server.set_simulation_distance(cfg.simulation_distance);
-        server.limit_ticking_to_view();
+        server.set_tick_limit_to_view(cfg.tick_limit_to_view);
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
@@ -646,7 +659,7 @@ impl Host {
         if mc_core::custom_art::active() {
             match crate::art_net::ArtState::open(dir.join("custom_art"), crate::art_net::config()) {
                 Ok(art) => server.net().art = art,
-                Err(e) => eprintln!("(custom art) not available in this world: {e}"),
+                Err(e) => crate::slog!("(custom art) not available in this world: {e}"),
             }
         }
         server.net().keepalive_random = mc_jvm::JavaRandom::new(t ^ 0x5DEECE66D);
@@ -672,7 +685,7 @@ impl Host {
         if let Some(c) = &content {
             match mc_content::wire::ServerOffer::from_content(c) {
                 Ok(offer) => server.net().set_content_offer(offer),
-                Err(e) => eprintln!("(content) not offered to clients: {e}"),
+                Err(e) => crate::slog!("(content) not offered to clients: {e}"),
             }
         }
         if cfg.worldgen.is_some() && !integrated {
@@ -694,16 +707,16 @@ impl Host {
         // the older one stops saving at its next save
         let (found, session_token) = mc_core::session_lock::acquire(&dir);
         if found == mc_core::session_lock::Found::InUse {
-            eprintln!(
+            crate::slog!(
                 "Warning: {} seems to be open in another program: from now on only this one saves it, the other one stops saving ({})",
                 dir.display(),
                 mc_core::session_lock::LOST_MESSAGE
             );
         }
         if !integrated || dat.is_none() && old.is_none() {
-            write_world(&mut server, &dir, &level, true);
+            write_world(&mut server, &dir, &level, true, cfg.world_stamp);
         }
-        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, surface_ruins: cfg.surface_ruins, level, dir, files: cfg.files, session_token })
+        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, surface_ruins: cfg.surface_ruins, level, world_stamp: cfg.world_stamp, dir, files: cfg.files, session_token })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -771,11 +784,11 @@ impl Host {
         let opts = mc_core::worldgen_upgrade::UpgradeOptions { preset: preset.to_string(), owner: true, deep_biome: true, ..Default::default() };
         match mc_core::worldgen_upgrade::upgrade_world(&self.dir, &opts) {
             Ok(report) => {
-                eprintln!("{}", report.summary());
-                eprintln!("The world is upgraded. The server stops now: start it again to play the deep & tall world.");
+                crate::slog!("{}", report.summary());
+                crate::slog!("The world is upgraded. The server stops now: start it again to play the deep & tall world.");
                 self.server.net().stop_requested = true;
             }
-            Err(e) => eprintln!("The world could not be upgraded: {e}"),
+            Err(e) => crate::slog!("The world could not be upgraded: {e}"),
         }
     }
 
@@ -808,10 +821,10 @@ impl Host {
         }
         // (`ServerWorld.saveData`: `checkSessionLock()` first; `MinecraftServer.saveWorlds` logs the exception's message and saves nothing)
         if let Err(message) = mc_core::session_lock::check_token(&self.dir, self.session_token) {
-            eprintln!("{message}");
+            crate::slog!("{message}");
             return;
         }
-        write_world(&mut self.server, &self.dir, &self.level, wait);
+        write_world(&mut self.server, &self.dir, &self.level, wait, self.world_stamp);
         self.write_backport_stamp();
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
     }
@@ -825,11 +838,11 @@ impl Host {
             return;
         }
         if let Err(e) = mc_backports::stamp::Stamp::record(&self.dir, &mc_core::bp_ext::blocks::stamp_keys(used), &[]) {
-            eprintln!("The backports stamp of the world could not be written: {e}");
+            crate::slog!("The backports stamp of the world could not be written: {e}");
         }
         if mounts {
             if let Err(e) = mc_backports::stamp::Stamp::record_mounts(&self.dir) {
-                eprintln!("The backports stamp of the world could not be written: {e}");
+                crate::slog!("The backports stamp of the world could not be written: {e}");
             }
         }
     }
@@ -848,23 +861,23 @@ impl Host {
     /// `shutdown()` saves the players and the worlds (the state the panic left; a panic of the save itself is reported, not fatal).
     pub fn crash(&mut self, payload: Box<dyn std::any::Any + Send>) {
         let message = crate::crash::payload_message(&*payload);
-        eprintln!("Encountered an unexpected exception: {message}");
+        crate::slog!("Encountered an unexpected exception: {message}");
         let record = crate::crash::last_panic().unwrap_or(crate::crash::PanicRecord { message, ..Default::default() });
         let ticks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.server.net().ticks)).unwrap_or(-1);
         match crate::crash::write_crash_report(&self.files, "Exception in server tick loop", &record, ticks) {
-            Ok(path) => eprintln!("This crash report has been saved to: {}", path.display()),
-            Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
+            Ok(path) => crate::slog!("This crash report has been saved to: {}", path.display()),
+            Err(e) => crate::slog!("We were unable to save this crash report to disk: {e}"),
         }
-        eprintln!("Stopping server");
+        crate::slog!("Stopping server");
         let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if !self.server.recover_after_panic() {
-                eprintln!("(the dimensions could not be put back in place: saving what is there)");
+                crate::slog!("(the dimensions could not be put back in place: saving what is there)");
             }
-            eprintln!("Saving players and worlds");
+            crate::slog!("Saving players and worlds");
             self.shutdown();
         }));
         if saved.is_err() {
-            eprintln!("Saving after the crash failed");
+            crate::slog!("Saving after the crash failed");
         }
     }
 }
@@ -894,25 +907,25 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
 }
 
 /// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
-fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool) {
+fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool, stamp: bool) {
     server.save_players();
     // (the extension `worldgen`, chunk blending: the old chunks' summaries built since the last save go to worldgen/blend/)
     if let Some(blend) = server.world.source.as_ref().and_then(|s| s.blend.clone()) {
         if let Err(e) = blend.flush() {
-            eprintln!("Saving the blend summaries failed: {e}");
+            crate::slog!("Saving the blend summaries failed: {e}");
         }
     }
     if wait {
         if let Err(e) = server.world.save_all_chunks() {
-            eprintln!("Saving the chunks failed: {e}");
+            crate::slog!("Saving the chunks failed: {e}");
         }
         // (the Nether's chunks: DIM-1/region)
         if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
-            eprintln!("Saving the Nether's chunks failed: {e}");
+            crate::slog!("Saving the Nether's chunks failed: {e}");
         }
         // (the End's chunks: DIM1/region)
         if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
-            eprintln!("Saving the End's chunks failed: {e}");
+            crate::slog!("Saving the End's chunks failed: {e}");
         }
     } else {
         server.world.autosave_chunks();
@@ -929,7 +942,9 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
     stamped.last_played = now_millis();
     // (`ServerWorld.saveData`: `storage.saveData(data, playerManager.getSingleplayerData())`: the integrated server's owner)
     let player = server.net().sp_save.clone();
-    write_level_dat(dir, &server.world.level_dat_with_player(&stamped, player.as_ref()));
+    // (WORLD-STAMP: the build that saved the world, when the setting is on)
+    let build = stamp.then_some((mc_update::build_stamp::VERSION, mc_update::build_stamp::COMMIT));
+    write_level_dat(dir, &server.world.level_dat_stamped(&stamped, player.as_ref(), build));
 }
 
 /// `System.currentTimeMillis()`.
@@ -945,14 +960,14 @@ fn write_level_dat(dir: &std::path::Path, bytes: &[u8]) {
     // and a whole `level.dat_old` (the copy used to be truncated in place)
     let (old, dat) = (dir.join("level.dat_old"), dir.join("level.dat"));
     if let Err(e) = mc_core::session_lock::guard_file(&dat) {
-        eprintln!("Saving level.dat failed: {e}");
+        crate::slog!("Saving level.dat failed: {e}");
         return;
     }
     if let Ok(previous) = std::fs::read(&dat) {
         let _ = mc_core::atomic_io::write_atomic(&old, &previous);
     }
     if let Err(e) = mc_core::atomic_io::write_atomic(&dat, bytes) {
-        eprintln!("Saving level.dat failed: {e}");
+        crate::slog!("Saving level.dat failed: {e}");
     }
 }
 
@@ -967,7 +982,7 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("Saving the villages failed: {e:?}");
+            crate::slog!("Saving the villages failed: {e:?}");
             return;
         }
     };
@@ -976,7 +991,7 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("villages.dat"), &gz));
     match result {
         Ok(()) => server.world.villages.dirty = false,
-        Err(e) => eprintln!("Saving the villages failed: {e}"),
+        Err(e) => crate::slog!("Saving the villages failed: {e}"),
     }
 }
 
@@ -994,7 +1009,7 @@ fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("Saving mcrs_villages.dat failed: {e:?}");
+            crate::slog!("Saving mcrs_villages.dat failed: {e:?}");
             return;
         }
     };
@@ -1002,7 +1017,7 @@ fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
     let data = dir.join("data");
     let tmp = data.join("mcrs_villages.dat.tmp");
     if let Err(e) = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, &path)) {
-        eprintln!("Saving mcrs_villages.dat failed: {e}");
+        crate::slog!("Saving mcrs_villages.dat failed: {e}");
     }
 }
 
@@ -1015,10 +1030,10 @@ fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if !world.vox_villages_load(&root.compound) {
-                    eprintln!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
+                    crate::slog!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
                 }
             }
-            Err(e) => eprintln!("Failed to load mcrs_villages.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load mcrs_villages.dat: {e:?}"),
         }
     }
 }
@@ -1034,7 +1049,7 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("Saving the scoreboard failed: {e:?}");
+            crate::slog!("Saving the scoreboard failed: {e:?}");
             return;
         }
     };
@@ -1043,7 +1058,7 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
     let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("scoreboard.dat"), &gz));
     match result {
         Ok(()) => server.world.scoreboard.dirty = false,
-        Err(e) => eprintln!("Saving the scoreboard failed: {e}"),
+        Err(e) => crate::slog!("Saving the scoreboard failed: {e}"),
     }
 }
 
@@ -1059,7 +1074,7 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
         let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("Saving map_{id} failed: {e:?}");
+                crate::slog!("Saving map_{id} failed: {e:?}");
                 continue;
             }
         };
@@ -1068,7 +1083,7 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
         let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("map_{id}.dat")), &gz));
         match result {
             Ok(()) => server.world.maps.get_mut(&id).expect("the map").dirty = false,
-            Err(e) => eprintln!("Saving map_{id} failed: {e}"),
+            Err(e) => crate::slog!("Saving map_{id} failed: {e}"),
         }
     }
     // (`idcounts.dat` is not written here: `getNextCount` wrote it when the id was handed out, `World::saved_data_count_map`)
@@ -1090,7 +1105,7 @@ pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
         let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("Saving {name}.dat failed: {e:?}");
+                crate::slog!("Saving {name}.dat failed: {e:?}");
                 continue;
             }
         };
@@ -1099,7 +1114,7 @@ pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
         // SAVE-AUDIT 5: temporary file, sync, rename (`mc_core::atomic_io`)
         let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("{name}.dat")), &gz));
         if let Err(e) = result {
-            eprintln!("Saving {name}.dat failed: {e}");
+            crate::slog!("Saving {name}.dat failed: {e}");
         }
     }
 }
@@ -1112,7 +1127,7 @@ pub fn load_structure_files(source: &mut mc_core::world::ChunkSource, dir: &std:
         let Ok(bytes) = std::fs::read(dir.join("data").join(format!("{name}.dat"))) else { continue };
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => source.load_structure_data(name, root.compound.get_compound("data").unwrap_or(&mc_core::nbt::NbtCompound::new())),
-            Err(e) => eprintln!("Failed to load {name}.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load {name}.dat: {e:?}"),
         }
     }
 }
@@ -1147,7 +1162,7 @@ fn load_maps(world: &mut World, dir: &std::path::Path) {
                     world.map_count = Some(*c);
                 }
             }
-            Err(e) => eprintln!("Failed to load idcounts.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load idcounts.dat: {e:?}"),
         }
     }
     let Ok(entries) = std::fs::read_dir(&data) else { return };
@@ -1161,7 +1176,7 @@ fn load_maps(world: &mut World, dir: &std::path::Path) {
                     world.maps.insert(id, m);
                 }
             }
-            Err(e) => eprintln!("Failed to load map_{id}.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load map_{id}.dat: {e:?}"),
         }
     }
 }
@@ -1175,7 +1190,7 @@ fn load_scoreboard(world: &mut World, dir: &std::path::Path) {
                     world.scoreboard.read_nbt(d);
                 }
             }
-            Err(e) => eprintln!("Failed to load scoreboard.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load scoreboard.dat: {e:?}"),
         }
     }
 }
@@ -1189,23 +1204,9 @@ fn load_villages(world: &mut World, dir: &std::path::Path) {
                     world.villages = mc_core::village::VillageSet::from_nbt(d);
                 }
             }
-            Err(e) => eprintln!("Failed to load villages.dat: {e:?}"),
+            Err(e) => crate::slog!("Failed to load villages.dat: {e:?}"),
         }
     }
-}
-
-/// (month, day) of the day `days` after 1970-01-01 (the proleptic Gregorian calendar).
-fn civil_date(days: i64) -> (i32, i32) {
-    // Howard Hinnant's days_from_civil, inverted
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (m as i32, d as i32)
 }
 
 #[cfg(test)]
@@ -1252,12 +1253,14 @@ mod tests {
             sort_assist: true,
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
+            tick_limit_to_view: true,
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
             surface_ruins: false,
             deep_ruins: false,
             announce_achievements: false,
+            world_stamp: false,
             stats_survival_only: false,
             entity_net_smooth: false,
             fix_traveller_position: false,
@@ -1553,9 +1556,6 @@ mod tests {
         assert!(matches!(generator_type(""), WorldGeneratorType::Default));
         assert!(matches!(generator_type("largeBiomes"), WorldGeneratorType::LargeBiomes));
         assert!(matches!(generator_type("default_1_1"), WorldGeneratorType::Default11));
-        assert_eq!(civil_date(0), (1, 1));
-        assert_eq!(civil_date(59), (3, 1));
-        assert_eq!(civil_date(11_016), (2, 29)); // 2000-02-29
-        assert_eq!(civil_date(20_392), (10, 31)); // 2025-10-31
+        assert_eq!(crate::local_clock::civil_month_day(20_392), (10, 31)); // 2025-10-31
     }
 }

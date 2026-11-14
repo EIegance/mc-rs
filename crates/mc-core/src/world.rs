@@ -881,6 +881,9 @@ pub struct World {
     pub all_players_sleeping: bool,
     /// The date `World.getCalendar()` gives (month 1-12, day): bats spawn more easily around Halloween.
     pub calendar: (i32, i32),
+    /// The clock `World.getCalendar()` rereads (`calendar.setTimeInMillis(System.currentTimeMillis())`) when it is asked on a tick with
+    /// `getTime() % 600 == 0`: today's (month, day), set by the host (a test or an oracle run leaves it unset and keeps `calendar`).
+    pub calendar_clock: Option<fn() -> (i32, i32)>,
     /// `NaturalSpawner.mobSpawningChunks` (its table outlives `clear()`), identity hashes for its new keys (or the
     /// original's, by position, from a test).
     pub(crate) spawn_chunks: mc_jvm::JavaHashMap<bool, tick::ChunkPos>,
@@ -960,6 +963,10 @@ pub struct World {
     /// Mobs and items whose `Entity.baseTick` called `changeDimension` this tick: the entity as it was then (its destination as
     /// `dimension`), to be carried over by the server between the worlds' ticks.
     pub pending_transfers: Vec<(crate::entity::Entity, i32)>,
+    /// What `Entities.createSilently` took at the moment a queued transfer's entity touched the portal (`Entity.changeDimension` makes its copy
+    /// right there, not when the server carries the entity over): by the entity's world id, the Random seed, the network id and the
+    /// `Math.random()` state the copy is constructed with (see [`World::push_transfer`]).
+    pub portal_copies: HashMap<u64, (i64, i32, JavaRandom)>,
     /// A piston's moving block is moving entities (`MovingBlockEntity.moveEntities`): an entity that touches an end portal block then is only
     /// moved on in the destination, its own tick is not run there (`EntityBase::move_only_tail`).
     pub piston_moving_entity: bool,
@@ -1042,6 +1049,13 @@ pub struct World {
     pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
+    /// The fishing bobbers whose chunk unloaded (they leave the entity list, nobody ticks them, `thrower.fishingBobber` still names them),
+    /// by entity id: `retrieve()` runs on them when the thrower reels in.
+    pub stranded_bobbers: std::collections::HashMap<u64, crate::entity::BobberEntity>,
+    /// Set by the server for one `player_use_fishing_rod`: the bobber was reeled in in another dimension; (the rod's wear, whether the bobber was a modern one).
+    pub foreign_reel: Option<(i32, bool)>,
+    /// While `Some`, a reel in `retrieve()` collects the experience orb (`thrower.world.addEntity`) here instead of adding it to this world.
+    pub foreign_spawns: Option<Vec<crate::entity::Entity>>,
     /// The player as it was at each `sendPickup` still queued (its `updateListeners` runs at once in vanilla: a later
     /// pickup in the same tick is not in it yet).
     pub pickup_snapshots: Vec<Box<crate::entity::PlayerEntity>>,
@@ -1328,6 +1342,7 @@ impl World {
             equipment_tags: std::collections::VecDeque::new(),
             all_players_sleeping: false,
             calendar: (1, 1),
+            calendar_clock: None,
             spawn_chunks: mc_jvm::JavaHashMap::new(),
             spawn_identities: Default::default(),
             spawn_identity_override: None,
@@ -1367,6 +1382,7 @@ impl World {
             explosion_depth: 0,
             carts_in_flight: Vec::new(),
             pending_transfers: Vec::new(),
+            portal_copies: HashMap::new(),
             piston_moving_entity: false,
             portal_resume: false,
             end_portal_snapshot: None,
@@ -1411,6 +1427,9 @@ impl World {
             foreign_throwers: Vec::new(),
             foreign_map_players: Vec::new(),
             foreign_hook_clears: Vec::new(),
+            stranded_bobbers: std::collections::HashMap::new(),
+            foreign_reel: None,
+            foreign_spawns: None,
             pickup_snapshots: Vec::new(),
             last_player_death: None,
             pvp: true,
@@ -1727,27 +1746,27 @@ impl World {
     pub fn insert_chunk(&mut self, mut chunk: Chunk) {
         chunk.adopt_bounds(self.bounds);
         self.backfill_deep_cells(&mut chunk);
-        // WorldChunk.load -> World.loadBlockEntities: the moving blocks of the chunk join the ticking (or pending) list
-        let moving: Vec<_> = chunk
-            .block_entities
-            .values()
-            .filter_map(|be| if let crate::block_entity::BlockEntity::Piston(m) = be { Some(m.clone()) } else { None })
-            .collect();
-        if self.ticking_block_entities {
-            self.moving_pending.extend(moving);
-        } else {
-            self.moving_list.extend(moving);
-        }
-        // ... and the other block entities join World.blockEntities in the chunk map's (HashMap) order
+        // WorldChunk.load -> World.loadBlockEntities: the chunk's block entities join World.blockEntities in the chunk map's (HashMap)
+        // order, the moving blocks among them (a moving block joins the pending list while block entities tick)
         let (cx, cz) = (chunk.x, chunk.z);
-        let others: Vec<(i32, i32, i32)> = chunk
-            .block_entities
-            .iter()
-            .filter(|(_, be)| !matches!(be, crate::block_entity::BlockEntity::Piston(_)))
-            .map(|(p, _)| (cx * 16 + p.x, p.y, cz * 16 + p.z))
-            .collect();
-        self.be_list.extend(others);
+        for (p, be) in chunk.block_entities.iter() {
+            match be {
+                crate::block_entity::BlockEntity::Piston(m) => {
+                    if self.ticking_block_entities {
+                        self.moving_pending.push(m.clone());
+                    } else {
+                        self.moving_list_push(m.clone());
+                    }
+                }
+                _ => self.be_list.push((cx * 16 + p.x, p.y, cz * 16 + p.z)),
+            }
+        }
         self.chunk_list.push((chunk.x, chunk.z));
+        // (an entity listed for this chunk before it was in the map - made while its neighbour was populated - was added to it by
+        // `WorldChunk.addEntity`, which flags the chunk)
+        if self.entity_sections.get(&(cx, cz)).is_some_and(|s| s.iter().any(|l| !l.is_empty())) {
+            chunk.last_save_had_entities = true;
+        }
         // `bp_observer`: a loaded chunk with observers joins the index
         if !self.is_multiplayer && Self::chunk_has_observer(&chunk) {
             self.bp_observer_chunks.insert((cx, cz));
@@ -1995,6 +2014,11 @@ impl World {
             }
         }
         self.insert_chunk(chunk);
+        // (`ServerChunkCache.loadChunkFromStorage`: `lastSaveTime = world.getTime()`)
+        let now = self.time;
+        if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+            c.last_save_time = now;
+        }
         if !self.bounds.is_vanilla() {
             // WG-D9 (found by the fuzzer): an empty high band has no blob (it is "loaded" at once, no parse will light it), but the light the core
             // band's sources throw up into it is not stored (empty sections are not), so after a reload its lowest rows read dark. Pull it in now.
@@ -2086,6 +2110,10 @@ impl World {
             }
             if let Some(s) = self.source.as_mut() {
                 s.populating -= 1;
+            }
+            // (`ServerChunkCache.populateChunk`: `markDirty()` after the generator's populate)
+            if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+                c.mark_dirty();
             }
             if self.server_relight {
                 // the extension: the chunks this population may have made final are lit (at the end of the outermost one)
@@ -2393,6 +2421,8 @@ impl World {
             c.sections[(y >> 4) as usize] = Some(Box::new(Section::new((y >> 4) << 4, has_sky)));
             c.populate_height_map(has_sky);
         }
+        // (`WorldChunk.setLightAt`: `dirty = true` whether the value changes or not)
+        c.dirty = true;
         let s = c.sections[(y >> 4) as usize].as_mut().unwrap();
         let mut changed = false;
         match t {
@@ -2755,6 +2785,8 @@ impl World {
         }
         s.set_metadata(lx, y & 15, lz, metadata);
         let id = s.get_block(lx, y & 15, lz);
+        // (`WorldChunk.setBlockMetadataAt`: `dirty = true` once the metadata differs)
+        c.dirty = true;
         if self.track_dirty {
             self.dirty.push((x, y, z));
         }
@@ -2820,6 +2852,8 @@ impl World {
             return false;
         }
         s.set_metadata(lx, y & 15, lz, metadata);
+        // (`WorldChunk.setBlockWithMetadataAt` ends with `dirty = true`; nothing saves in between)
+        c.dirty = true;
         if created && lit {
             // the extension: vanilla's heights, and the engine relights the columns whose height changed
             let before = c.height_map.clone();
@@ -2886,6 +2920,8 @@ impl World {
         }
         let wx = lx.wrapping_add(cx.wrapping_mul(16));
         let wz = lz.wrapping_add(cz.wrapping_mul(16));
+        // (`WorldChunk.updateHeightMap` ends with `dirty = true` once the height changed)
+        self.loaded_mut(cx, cz).dirty = true;
         if self.server_relight {
             // the extension: vanilla's heights; the sky light of the column is the engine's (with the block's `checkLight`)
             let c = self.loaded_mut(cx, cz);

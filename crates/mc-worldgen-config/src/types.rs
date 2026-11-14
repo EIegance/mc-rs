@@ -1141,6 +1141,10 @@ pub const SPAWNABLE: [&str; 19] = [
     "Witch", "Ocelot", "Slime", "Enderman", "Silverfish",
 ];
 
+/// The animals chunk population (`NaturalSpawner.populateChunk`) can place: a surface biome's `creatures` list may only use these
+/// (the other `SPAWNABLE` names belong to the monster / ambient / water lists the spawner's own tick reads).
+pub const POPULATION_ANIMALS: [&str; 7] = ["Pig", "Cow", "MushroomCow", "Wolf", "EntityHorse", "Sheep", "Chicken"];
+
 /// The four spawn lists of a biome (`Biome.getSpawnEntries(category)`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

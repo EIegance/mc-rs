@@ -1058,6 +1058,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
         .at(U::World, "Simulation"),
+    tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
+        .integrated("tick-limit-to-view")
+        .hint("Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7.")
+        .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
@@ -1149,6 +1153,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
+        .integrated("server-hardening")
+        .hint("Refuses far move jumps, block uses far away or in unloaded chunks, and books over 50 pages; off is vanilla 1.6.4.")
+        .at(U::World, "Rules"),
     tog("modern_commands", WorldRules, "Modern Commands", "on", NextWorld)
         .integrated("modern-commands")
         .hint("Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant.")
@@ -1173,6 +1181,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("deep-ruins")
         .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
         .at(U::World, "World Generation"),
+    tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
+        .integrated("world-newer-warning")
+        .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")
+        .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
@@ -1258,11 +1270,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
-    tog("server_relight", WorldRules, "Server Relight", "off", NextWorld)
+    tog("server_relight", MobRules, "Server Relight", "off", NextWorld)
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
-    tog("extended_view_distance", WorldRules, "Extended View Distance", "off", NextWorld)
+    tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
         .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
@@ -1486,6 +1498,22 @@ pub static SETTINGS: &[Setting] = &[
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
+        .at(U::Server, "Server"),
+    slider("max-connections-per-ip", Server, "Connections per IP", 0, 100, 1, "", "32", Restart)
+        .dedicated()
+        .hint("The most connections one address may have open at once, 0 for no limit; loopback is never limited.")
+        .at(U::Server, "Server"),
+    slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
+        .dedicated()
+        .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
+        .at(U::Server, "Server"),
+    tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
+        .dedicated()
+        .hint("Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file.")
+        .at(U::Server, "Server"),
+    tog("refuse-newer-world", Server, "Refuse Newer World", "false", Restart)
+        .dedicated()
+        .hint("The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on.")
         .at(U::Server, "Server"),
     // ---- Client Updates (dedicated server.properties only) ----
     tog("serve-client-updates", ClientUpdates, "Serve Client Updates", "true", Restart)

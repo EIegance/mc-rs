@@ -147,7 +147,7 @@ impl World {
             // the rest of its tick is run by `resume_after_portal` in the destination
             let mut old = b.clone();
             old.base.dimension = to;
-            self.pending_transfers.push((Entity::Bat(old), to));
+            self.push_transfer(Entity::Bat(old), to);
             b.base.removed = true;
             return;
         }
@@ -205,7 +205,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.pending_transfers.push((Entity::Bat(old), to));
+            self.push_transfer(Entity::Bat(old), to);
             b.base.removed = true;
         }
     }
@@ -2707,7 +2707,9 @@ impl World {
             "MushroomCow" => MobKind::MushroomCow,
             "Wolf" => MobKind::Wolf,
             "EntityHorse" => MobKind::Horse,
-            other => panic!("the population of {other} entities is not ported"),
+            // vanilla constructs whatever class a list holds; our lists only carry animals (config validation, `creature_entries_in`),
+            // so any other name is a stale config: skip it rather than take the server down
+            _ => return,
         };
         let mut m = self.new_animal(kind, x, y, z);
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
@@ -2744,7 +2746,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.pending_transfers.push((Entity::PathMob(old), to));
+            self.push_transfer(Entity::PathMob(old), to);
             c.base.removed = true;
         }
     }
@@ -2814,7 +2816,7 @@ impl World {
             // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
             let mut old = c.clone();
             old.base.dimension = to;
-            self.pending_transfers.push((Entity::PathMob(old), to));
+            self.push_transfer(Entity::PathMob(old), to);
             c.base.removed = true;
             return;
         }

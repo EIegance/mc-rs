@@ -370,10 +370,10 @@ pub fn spawn_watchdog(
             } else {
                 hang_message(age / 1000)
             };
-            eprintln!("Encountered an unexpected exception: {message}");
+            crate::slog!("Encountered an unexpected exception: {message}");
             match write_hang_report_with(&dir, message.clone()) {
-                Ok(p) => eprintln!("This crash report has been saved to: {}", p.display()),
-                Err(e) => eprintln!("We were unable to save this crash report to disk: {e}"),
+                Ok(p) => crate::slog!("This crash report has been saved to: {}", p.display()),
+                Err(e) => crate::slog!("We were unable to save this crash report to disk: {e}"),
             }
             if let Some(f) = on_hang.take() {
                 f(message);

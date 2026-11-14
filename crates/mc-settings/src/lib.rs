@@ -31,6 +31,7 @@ pub mod ext_vox;
 pub mod file;
 pub mod gpu_profile;
 pub mod gpu_tiers;
+pub mod logtime;
 mod registry;
 
 pub use registry::{LAUNCHER_DIFFERENCES, PAGES, SERVER_DIFFERENCES, SETTINGS};

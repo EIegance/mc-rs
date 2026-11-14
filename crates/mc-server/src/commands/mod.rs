@@ -378,7 +378,7 @@ impl Net {
     pub fn console_log(&mut self, t: &Tx) {
         let line = t.render(&self.lang);
         // (the log keeps the message's own text; a color or the italic flag are not part of `toString()`)
-        eprintln!("{line}");
+        crate::slog!("{line}");
         self.console_lines.push(line);
     }
 
@@ -487,7 +487,7 @@ impl Net {
                     self.source_message(src, &t);
                 }
                 ErrKind::Throwable(ref what) => {
-                    eprintln!("command exception: {what}");
+                    crate::slog!("command exception: {what}");
                     self.source_message(src, &Tx::key("commands.generic.exception").red());
                 }
             }

@@ -134,9 +134,9 @@ impl Net {
             return false;
         }
         let who = format!("{}/{}", self.players[idx].name, self.players[idx].ip.as_deref().unwrap_or(""));
-        eprintln!("Failed to handle packet for {who}: {}", payload_message(payload));
+        crate::slog!("Failed to handle packet for {who}: {}", payload_message(payload));
         if let Some(rec) = last_panic() {
-            eprintln!("\tat {}\n{}", rec.location, rec.backtrace);
+            crate::slog!("\tat {}\n{}", rec.location, rec.backtrace);
         }
         catch_unwind(AssertUnwindSafe(|| self.disconnect(world, idx, "Internal server error"))).is_ok()
     }

@@ -267,6 +267,13 @@ impl World {
         e.finish();
         let changed = e.changed;
         self.relight_ext.nanos += t0.elapsed().as_nanos() as u64;
+        // (the engine's light writes are the extension's `setLightAt`: the chunks it changed are dirty)
+        for (i, p) in win.iter().enumerate() {
+            if changed[i] != 0 && !p.is_null() {
+                // SAFETY: as above, the chunk is still in the map and the run is over
+                unsafe { (**p).dirty = true };
+            }
+        }
         changed
     }
 

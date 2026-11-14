@@ -1976,7 +1976,7 @@ impl Net {
         static TRACK: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
         if *TRACK.get_or_init(|| std::env::var("MCS_TRACK").ok().and_then(|v| v.parse::<i32>().ok())) == Some(nid) {
             let st = self.ticks;
-            eprintln!(
+            crate::slog!(
                 "tracker tick {}: nid {nid} ticks {} v=({}, {}, {}) tracked v=({}, {}, {}) y={} players={:?}",
                 st, ticks, v.vx, v.vy, v.vz, t.vx, t.vy, t.vz, v.y, t.players.key_list()
             );

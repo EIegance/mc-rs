@@ -358,7 +358,9 @@ impl World {
         if self.ticking_block_entities {
             self.moving_pending.extend(moving);
         } else {
-            self.moving_list.extend(moving);
+            for m in moving {
+                self.moving_list_push(m);
+            }
         }
         for (x, y, z) in plain {
             if !self.be_list.contains(&(x, y, z)) {
@@ -655,6 +657,12 @@ impl World {
     /// Entities read back from a chunk's saved list (or a band's): made in list order, the vehicle chains mounted, the kinds the port cannot
     /// make kept as they are. The entities are added to chunk (cx, cz).
     pub(super) fn spawn_saved_entities(&mut self, cx: i32, cz: i32, list: Vec<NbtCompound>) {
+        // (`AnvilChunkStorage.createChunkFromNbt`: `lastSaveHadEntities = true` for every entity element read, made or not)
+        if !list.is_empty() {
+            if let Some(c) = self.chunks.get_mut(&(cx, cz)) {
+                c.last_save_had_entities = true;
+            }
+        }
         let mut loaded = Vec::new();
         let mut foreign = Vec::new();
         // (rider, vehicle) as indices of `loaded`

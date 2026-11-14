@@ -22,6 +22,7 @@ mod real {
     use crate::lod_render::{LodTarget, LodView, PlanInfo, ViewParams};
     use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
+    use crate::lod_tint::{TintShared, TintWorker};
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
     static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -59,10 +60,18 @@ mod real {
         }
     }
 
-    struct VkTarget(Arc<LodRenderer>);
+    /// The renderer, and (LK-4) the tint clipmap's queue the surface maps of the uploaded sections go to (the worker applies them).
+    struct VkTarget(Arc<LodRenderer>, Arc<TintShared>);
+
+    impl VkTarget {
+        fn surface(&self, key: SectionKey, s: Option<Box<mc_lod::mesh::Surface>>) {
+            self.1.surface(key.level(), key.x(), key.y(), key.z(), s);
+        }
+    }
 
     impl LodTarget for VkTarget {
         fn upload(&mut self, key: SectionKey, mesh: Arc<SectionMesh>) {
+            self.surface(key, mesh.surface.clone());
             let l = self.0.clone();
             in_stream(move || {
                 l.upload(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water);
@@ -72,6 +81,7 @@ mod real {
             self.0.take_failed_uploads().into_iter().map(SectionKey::from_raw).collect()
         }
         fn remove(&mut self, key: SectionKey) {
+            self.surface(key, None);
             let l = self.0.clone();
             in_stream(move || l.remove(key.raw()));
         }
@@ -137,6 +147,9 @@ mod real {
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
+        /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
+        tint: TintWorker,
+        tint_dim: Option<i8>,
     }
 
     /// What a published ring was made from.
@@ -162,6 +175,8 @@ mod real {
         /// GP-1 R1: N (chunks) of the full detail ring; None with the ring off (the exact path of before).
         pub ring_chunks: Option<i32>,
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
+        /// LK-4: the biomes (`z << 4 | x`, 255 = unknown) of a loaded real chunk.
+        pub chunk_biomes: &'a dyn Fn(i32, i32) -> Option<Vec<u8>>,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
         pub colors: &'a Arc<crate::render_world::Colormaps>,
         /// The game's graphics setting (LK-3: fast graphics has opaque leaves; the tables follow it).
@@ -183,8 +198,11 @@ mod real {
         /// None without a running Vulkan terrain.
         pub fn start(store: StoreHandle) -> Option<LodDraw> {
             let renderer = crate::vk_backend::terrain_handle()?.lod()?;
+            let tint = TintWorker::spawn();
             Some(LodDraw {
-                target: VkTarget(renderer.clone()),
+                target: VkTarget(renderer.clone(), tint.shared().clone()),
+                tint,
+                tint_dim: None,
                 renderer,
                 view: LodView::new(store),
                 tables_for: 0,
@@ -238,6 +256,7 @@ mod real {
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
+            self.tint_tick(a);
             let shown = self.view.stats().resident >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
             if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
@@ -263,6 +282,7 @@ mod real {
                     // (the animation follows the atlas the tables were built from, not the game's current one: see `TableAnim`)
                     let (t, built_from) = t;
                     self.animator = crate::lod_tables::TableAnim::new(built_from, &t);
+                    self.tint.shared().table(t.tints.clone());
                     let tables = lod::Tables { faces: t.faces, tiles: t.tiles, tints: t.tints, images: t.images, tile_edge: t.tile_edge };
                     in_stream(move || {
                         if let Err(e) = l.set_tables(&tables) {
@@ -281,6 +301,36 @@ mod real {
                     let t = crate::lod_tables::build(&atlas, &colors, lod::MAX_TILES, fancy);
                     let _ = tx.send((t, atlas));
                 });
+            }
+        }
+
+        /// LK-4: the tint clipmap follows the camera, the loaded real chunks' biomes and the `biome_blend` radius. The clipmap lives on its worker thread: this
+        /// only queues what the game knows (the camera, the chunks' biomes) and sends on the rows the worker has made.
+        fn tint_tick(&mut self, a: &DrawArgs<'_>) {
+            let t = self.tint.shared();
+            if self.tint_dim != Some(a.dim) {
+                self.tint_dim = Some(a.dim);
+                t.reset();
+            }
+            t.camera(a.pos.0.floor() as i32, a.pos.2.floor() as i32, crate::biome_blend::radius());
+            // (`None`: the worker holds the clipmap, asked again next tick)
+            if let Some((wants, Some((ox, oz)))) = t.feed_state() {
+                if wants || self.age.is_multiple_of(crate::lod_tint::FEED_EVERY) {
+                    let mut chunks = Vec::new();
+                    for cz in (oz >> 4)..=((oz + crate::lod_tint::EDGE - 1) >> 4) {
+                        for cx in (ox >> 4)..=((ox + crate::lod_tint::EDGE - 1) >> 4) {
+                            if let Some(b) = (a.chunk_biomes)(cx, cz) {
+                                chunks.push((cx, cz, b));
+                            }
+                        }
+                    }
+                    t.feed(chunks, (ox, oz));
+                }
+            }
+            let batch = t.take_batch();
+            if !batch.is_empty() {
+                let l = self.renderer.clone();
+                in_stream(move || l.set_tint_clip(batch.header, &batch.rows));
             }
         }
 

@@ -134,6 +134,7 @@ impl World {
             Some(BlockEntity::Chest(c)) => c.set_item(slot, stack),
             other => panic!("ClassCastException: not a chest ({other:?})"),
         }
+        self.notify_block_entity_changed(x, z);
         let id = self.get_block(x, y, z);
         if block::by_id(id).is_some() {
             self.update_neighbor_comparators(x, y, z, id);
@@ -172,6 +173,7 @@ impl World {
             Some(BlockEntity::Dispenser(d)) | Some(BlockEntity::Dropper(d)) => d.set_item(slot, stack),
             other => panic!("ClassCastException: not a dispenser ({other:?})"),
         }
+        self.notify_block_entity_changed(x, z);
         let id = self.get_block(x, y, z);
         if block::by_id(id).is_some() {
             self.update_neighbor_comparators(x, y, z, id);

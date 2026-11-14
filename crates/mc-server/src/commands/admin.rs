@@ -171,7 +171,7 @@ impl BanEntry {
         }
         match dates::parse(jv::trim(parts[1])) {
             Some(ms) => e.start_ms = ms,
-            None => eprintln!("Could not read creation date format for ban entry '{}' (was: '{}')", e.user, parts[1]),
+            None => crate::slog!("Could not read creation date format for ban entry '{}' (was: '{}')", e.user, parts[1]),
         }
         if parts.len() <= 2 {
             return Some(e);
@@ -184,7 +184,7 @@ impl BanEntry {
         if !x.eq_ignore_ascii_case("Forever") && !x.is_empty() {
             match dates::parse(x) {
                 Some(ms) => e.expiry_ms = Some(ms),
-                None => eprintln!("Could not read expiry date format for ban entry '{}' (was: '{}')", e.user, parts[3]),
+                None => crate::slog!("Could not read expiry date format for ban entry '{}' (was: '{}')", e.user, parts[3]),
             }
         }
         if parts.len() <= 4 {
@@ -327,7 +327,7 @@ impl Net {
             text.push('\n');
         }
         if let Err(e) = mc_core::atomic_io::write_atomic(f.as_ref(), text.as_bytes()) {
-            eprintln!("Failed to save {what}: {e}");
+            crate::slog!("Failed to save {what}: {e}");
         }
     }
 
@@ -347,7 +347,7 @@ impl Net {
                     self.ops.insert(JString::from(jv::trim(&l).to_lowercase().as_str()), ());
                 }
             }
-            Err(e) => eprintln!("Failed to load operators list: {e}"),
+            Err(e) => crate::slog!("Failed to load operators list: {e}"),
         }
     }
 
@@ -372,7 +372,7 @@ impl Net {
                     self.whitelist.insert(JString::from(jv::trim(&l).to_lowercase().as_str()), ());
                 }
             }
-            Err(e) => eprintln!("Failed to load white-list: {e}"),
+            Err(e) => crate::slog!("Failed to load white-list: {e}"),
         }
     }
 
@@ -382,7 +382,7 @@ impl Net {
         let text = if ip { self.ip_bans.file_text() } else { self.bans.file_text() };
         if let Some(f) = self.list_file(file) {
             if let Err(e) = mc_core::atomic_io::write_atomic(f.as_ref(), text.as_bytes()) {
-                eprintln!("Could not save ban list: {e}");
+                crate::slog!("Could not save ban list: {e}");
             }
         }
     }

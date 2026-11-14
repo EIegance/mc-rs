@@ -118,3 +118,52 @@ fn healing_with_a_nan_max_health_does_not_panic_and_keeps_java_semantics() {
     World::living_heal(&mut l, 5.0);
     assert_eq!(l.health, 12.0);
 }
+
+/// An item's "moved to another block" test truncates x and z as vanilla's `(int)` does in every world; only y floors below row 0 (the
+/// Deep). x -0.2 -> 0.3 is one column (0) by truncation, two by flooring: no merge on that tick; -1.2 -> -0.2 changes the column.
+#[test]
+fn an_item_changes_cells_by_truncation_in_x_and_z() {
+    use crate::entity::ItemEntity;
+    use crate::item::ItemStack;
+    for deep in [false, true] {
+        for (from, to, moved) in [(-0.2, 0.3, false), (-1.2, -0.2, true), (0.2, -0.3, false), (0.3, 1.1, true)] {
+            for axis in 0..2 {
+                let mut w = World::new(true);
+                if deep {
+                    w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+                }
+                for cx in -1..=1 {
+                    for cz in -1..=1 {
+                        w.insert_chunk(Chunk::empty(cx, cz));
+                    }
+                }
+                let (x, z, lx, lz) = if axis == 0 { (to, 0.5, from, 0.5) } else { (0.5, to, 0.5, from) };
+                let other = ItemEntity::new(x, 64.5, z, ItemStack::new(263, 1, 0));
+                w.add_entity_id(Entity::Item(other));
+                let mut it = ItemEntity::new(x, 64.5, z, ItemStack::new(263, 1, 0));
+                it.base.ticks = 1;
+                w.item_tick_rest(&mut it, lx, 64.5, lz);
+                assert_eq!(it.base.removed, moved, "deep {deep}, axis {axis}, {from} -> {to}");
+            }
+        }
+    }
+}
+
+/// Below row 0 the y cell is the floor (-3.5 -> -3.0 changes rows -4 -> -3; a cast would read -3 and -3), above it the cast.
+#[test]
+fn an_item_changes_rows_by_floor_below_zero() {
+    use crate::entity::ItemEntity;
+    use crate::item::ItemStack;
+    let mut w = World::new(true);
+    w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+    }
+    w.add_entity_id(Entity::Item(ItemEntity::new(0.5, -3.0, 0.5, ItemStack::new(263, 1, 0))));
+    let mut it = ItemEntity::new(0.5, -3.0, 0.5, ItemStack::new(263, 1, 0));
+    it.base.ticks = 1;
+    w.item_tick_rest(&mut it, 0.5, -3.5, 0.5);
+    assert!(it.base.removed, "the row changed: merged");
+}

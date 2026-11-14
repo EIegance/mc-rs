@@ -988,7 +988,8 @@ impl World {
             self.furnace_update_lit_state(burning, x, y, z);
         }
         if dirty {
-            // BlockEntity.markDirty: updateNeighborComparators with the block
+            // BlockEntity.markDirty: the chunk is flagged for saving, updateNeighborComparators with the block
+            self.notify_block_entity_changed(x, z);
             let id = self.get_block(x, y, z);
             self.update_neighbor_comparators(x, y, z, id);
         }
