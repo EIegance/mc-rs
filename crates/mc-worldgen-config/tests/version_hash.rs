@@ -22,6 +22,7 @@ fn paths(v: &serde_json::Value, prefix: String, out: &mut Vec<String>) {
 #[test]
 fn probe_drift() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old_world_nov5/versions");
+    let mut all = String::new();
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         let text = std::fs::read_to_string(&p).unwrap();
@@ -37,6 +38,8 @@ fn probe_drift() {
         b.dedup();
         let added: Vec<_> = b.iter().filter(|x| !a.contains(x)).collect();
         let gone: Vec<_> = a.iter().filter(|x| !b.contains(x)).collect();
-        println!("PROBE {} hash {} added {:?} gone {:?}", p.file_name().unwrap().to_string_lossy(), cfg.content_hash(), added, gone);
+        all += &format!("PROBE {} hash {} added {:?} gone {:?}
+", p.file_name().unwrap().to_string_lossy(), cfg.content_hash(), added, gone);
     }
+    panic!("{all}");
 }
