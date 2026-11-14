@@ -285,6 +285,7 @@ pub fn hint_text(row: &ch::NeedRow) -> String {
         ch::hint::BARRACKS => numbers("No barracks bed (a roofed room with beds)"),
         ch::hint::FORGE => "No forge nearby (an anvil and a furnace)".to_string(),
         ch::hint::BELL_CHEST => "No chest with food by the bell".to_string(),
+        ch::hint::COULD_NOT_REACH_BED => "Couldn't reach its bed".to_string(),
         _ => "Not met".to_string(),
     }
 }

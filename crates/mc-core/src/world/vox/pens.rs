@@ -158,7 +158,7 @@ impl World {
         }
         if let Some((x, y, z)) = *spot {
             if nav.is_done() || *timer % 20 == 1 {
-                self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (x as f64, y as f64, z as f64), 0.6, ax.safe_fall);
             }
         }
     }
