@@ -819,14 +819,14 @@ fn bench_tick_thread_instructions_inline_vs_threaded() {
     for round in 0..2 {
         for (label, mode) in [("inline", IoMode::Inline), ("threaded", IoMode::Threaded)] {
             let perf = std::process::Command::new("sudo")
-                .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid, "--", "sleep", "3600"])
+                .args(["-n", "perf", "stat", "-x,", "-e", "instructions:u,instructions:k", "-t", &tid])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("perf");
             std::thread::sleep(Duration::from_millis(500));
             let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20);
-            let _ = std::process::Command::new("sudo").args(["-n", "kill", "-INT", &perf.id().to_string()]).status();
+            let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &format!("perf stat -x, -e instructions:u,instructions:k -t {tid}")]).status();
             let out = perf.wait_with_output().expect("perf ends");
             let text = String::from_utf8_lossy(&out.stderr).to_string();
             let get = |ev: &str| text.lines().find(|l| l.contains(ev)).and_then(|l| l.split(',').next()).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
