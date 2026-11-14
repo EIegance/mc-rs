@@ -304,3 +304,22 @@ fn a_hopper_fills_a_barrel_below_it_and_one_below_the_barrel_empties_it() {
     }
     assert_eq!(stones(&mut w), 0, "the hopper below pulled the stones out");
 }
+
+/// WS-RENDER-1113: the placed kiln (a cauldron to look at, but the cauldron's row is not a cube) had no collision box at all: it is a solid full block, like
+/// every other VOX block.
+#[test]
+fn every_vox_block_collides_as_a_full_cube_the_kiln_included() {
+    let (mut w, _p) = plateau(on());
+    let cell = crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 65.0, 13.0);
+    for id in [vox::COMPOSTER, vox::BARREL, vox::KILN, vox::BUTCHER_BLOCK, vox::CARTOGRAPHY_TABLE, vox::FLETCHING_TABLE, vox::LOOM, vox::GRINDSTONE, vox::SMITHING_TABLE, vox::GUARD_POST, vox::LEDGER] {
+        w.set_block_with_metadata(12, 64, 12, id, 0, 3);
+        let boxes = w.get_block_collisions(&cell);
+        assert_eq!(boxes.len(), 1, "block {id}");
+        let b = &boxes[0];
+        assert_eq!((b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z), (12.0, 64.0, 12.0, 13.0, 65.0, 13.0), "block {id}");
+        assert_eq!(w.collision_shape(id, 12, 64, 12).map(|b| b.max_y - b.min_y), Some(1.0), "block {id}");
+    }
+    // air beside it, an unloaded chunk and the void stay empty (no panic)
+    assert!(w.get_block_collisions(&crate::entity::Aabb::new(10.0, 64.0, 10.0, 11.0, 65.0, 11.0)).is_empty());
+    assert!(w.get_block_collisions(&crate::entity::Aabb::new(900.0, 64.0, 900.0, 901.0, 65.0, 901.0)).is_empty());
+}
