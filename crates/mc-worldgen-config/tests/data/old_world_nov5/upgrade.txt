@@ -1,0 +1,7 @@
+upgraded=1793908412
+from=vanilla
+backup=MinecraftU-before-deep-20261105-195332.zip
+min_y=-128
+max_y=512
+config=vanilla
+engine=1
