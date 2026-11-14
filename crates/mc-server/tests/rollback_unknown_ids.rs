@@ -406,6 +406,8 @@ fn give(host: &mut Host, idx: usize) {
     host.server.with_net(|net, w| {
         let eid = net.players[idx].eid;
         if let Some(Entity::Player(p)) = w.entity_map.get_mut(&eid) {
+            // (the platform is far from a flat world's spawn: the players stand on it, so the world's chunks around it are the ones they are sent)
+            World::set_position_and_angles(&mut p.base, &mut p.living, 7.5, f64::from(Y), 8.5, 0.0, 0.0);
             p.inventory.items[0] = Some(stack(2400, 3, 0, true));
             p.inventory.items[1] = Some(stack(200, 3, 0, false));
             p.inventory.items[2] = Some(stack(FUTURE_BLOCK, 2, 5, true));
