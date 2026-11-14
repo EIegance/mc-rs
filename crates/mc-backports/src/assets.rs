@@ -281,18 +281,23 @@ mod tests {
         // VOX WP-B: the workstation blocks' textures (35 faces; the user's own, cut from their 32x32 maps) and the barrel's two chest sounds
         let vox: Vec<&Entry> = entries_for("bp_vox_blocks").collect();
         let (pngs, oggs): (Vec<&&Entry>, Vec<&&Entry>) = vox.iter().partition(|e| e.dest.ends_with(".png"));
-        assert_eq!((pngs.len(), oggs.len()), (35, 2));
-        assert!(vox.iter().all(|e| e.source == Source::User && e.version == "user" && e.sha1.is_none()));
+        assert_eq!((pngs.len(), oggs.len()), (38, 3));
+        // (A3-1: the bell's three block textures and its ring are Mojang's, from the 1.21.7 jar and sound index, pinned; the rest are the user's)
+        let (bell, user): (Vec<&&Entry>, Vec<&&Entry>) = vox.iter().partition(|e| e.dest.contains("bell"));
+        assert_eq!(bell.len(), 4);
+        assert!(bell.iter().all(|e| e.version == "1.21.7" && e.sha1.is_some() && matches!(e.source, Source::Jar | Source::Index)));
+        assert!(user.iter().all(|e| e.source == Source::User && e.version == "user" && e.sha1.is_none()));
         assert!(pngs.iter().all(|e| e.dest.starts_with("textures/blocks/vox_") && matches!(&e.fallback, Fallback::Sprite(_))));
         // a face of a map is `x.tl.png` (top left, top right, bottom left, bottom right) of the user's `x.png`
-        for e in &pngs {
+        for e in pngs.iter().filter(|e| !e.dest.contains("bell")) {
             let stem = e.path.strip_suffix(".png").unwrap();
             if let Some((_, q)) = stem.rsplit_once('.') {
                 assert!(["tl", "tr", "bl", "br"].contains(&q), "{}", e.path);
             }
         }
         assert_eq!(pngs.iter().filter(|e| e.path.contains(".tl.") || e.path.contains(".tr.") || e.path.contains(".bl.") || e.path.contains(".br.")).count(), 4 + 3 + 3 + 4 + 4);
-        assert_eq!(oggs.iter().map(|e| sound_name(&e.dest).unwrap()).collect::<Vec<_>>(), ["bp.barrel.open", "bp.barrel.close"]);
+        assert_eq!(oggs.iter().map(|e| sound_name(&e.dest).unwrap()).collect::<Vec<_>>(), ["bp.barrel.open", "bp.barrel.close", "bp.bell.ring"]);
+        assert_eq!(sound_fallback("bp.bell.ring"), Some("note.pling"));
         assert_eq!(sound_fallback("bp.barrel.open"), Some("random.chestopen"));
         assert_eq!(sound_fallback("bp.barrel.close"), Some("random.chestclosed"));
         assert_eq!(entries_for("bp_witch_sounds").count(), 11);

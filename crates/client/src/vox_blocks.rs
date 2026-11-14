@@ -337,12 +337,19 @@ mod tests {
 
     #[test]
     fn every_vox_block_has_a_row_and_an_item_and_the_front_turns_with_the_metadata() {
-        for id in [206, 207, 208, 209, 210, 211, 212, 214, 215, 217, 218] {
+        for id in [206, 207, 208, 209, 210, 211, 212, 214, 215, 216, 217, 218] {
             assert!(render(id).is_some(), "row {id}");
             assert!(item_gui(id).is_some() && block_gui(id).is_some(), "item {id}");
             assert!(crate::backport::extra_gui(id, 0, None).is_some() && crate::backport::extra_block_gui(id, 0).is_some(), "the backport tables reach {id}");
         }
-        assert!(render(213).is_none() && render(216).is_none());
+        assert!(render(213).is_none());
+        // the bell is not a cube: its row has its own small box and the three bell sprites
+        let bell = render(216).unwrap();
+        assert!(!bell.is_cube && !bell.solid_render && bell.shape == vox::BELL_SHAPE);
+        assert_eq!(bell.sprites[0][1], sprite_index("vox_bell_top"));
+        assert_eq!(bell.sprites[0][0], sprite_index("vox_bell_bottom"));
+        assert_eq!(bell.sprites[0][2], sprite_index("vox_bell_side"));
+        assert_eq!(block_gui(216).unwrap().render_type, 40);
         // the butcher block: front where it looks and behind, the side texture beside, top and bottom
         let r = render(209).unwrap();
         for (meta, front) in [(0, 3), (1, 4), (2, 2), (3, 5)] {
