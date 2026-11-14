@@ -8,6 +8,7 @@ pub mod scoreboard;
 pub mod chunks;
 pub mod conn;
 pub mod entities;
+pub mod entity_table;
 pub mod far;
 pub mod interaction;
 pub mod mining_progress;
@@ -2236,6 +2237,8 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod entity_table_bench;
+    mod entity_table_tests;
     mod prec_tests;
     mod join_reset_tests;
     mod live_apply_tests;
