@@ -603,7 +603,7 @@ mod tests {
         // the server's snapshot of section -3 (y -48..-33): dark, as it was before the torch
         let dark = {
             let mut s = w.chunk(0, 0).unwrap().ext.as_ref().unwrap().section(-3).expect("section -3").clone();
-            s.block_light.iter_mut().for_each(|b| *b = 0);
+            s.block_light.fill(0);
             s
         };
         let snapshot = mc_net::proto2::BandLight::build(0, 0, &[(-3, &dark)], w.has_sky_light);

@@ -323,7 +323,7 @@ impl World {
                 .unwrap_or_default();
             let heights = c.height_map.clone();
             for s in c.sections.iter_mut().flatten() {
-                s.block_light.iter_mut().for_each(|b| *b = 0);
+                s.block_light.fill(0);
                 if has_sky {
                     init_section_sky(s, &heights);
                 }
@@ -331,7 +331,7 @@ impl World {
             // (the band sections in memory too: their light is the engine's from now on)
             if let Some(e) = c.ext.as_deref_mut() {
                 for (_, s) in e.sections_light_mut() {
-                    s.block_light.iter_mut().for_each(|b| *b = 0);
+                    s.block_light.fill(0);
                     if has_sky {
                         init_section_sky(s, &heights);
                     }
