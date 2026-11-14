@@ -8,7 +8,7 @@
 //! filled. `bandit_guards` doubles as the state: a negative value is a conquered village (see `vox_ext::hostile`). No world Random is drawn anywhere here.
 
 use super::guards::{damage_of, health_of};
-use super::schedule::vox_mut;
+use super::schedule::{vox_mut, PHASE_NONE, PHASE_POST};
 use super::*;
 use crate::entity::{Goal, GoalSelector, MobBase, PathMob, TargetGoal, TargetKind, TargetSelector};
 use crate::block_entity::BlockEntity;
@@ -104,6 +104,14 @@ impl World {
         }
         let cfg = &vox.cfg;
         let guard = v.guard.is_some();
+        // a guard that holds the vault door takes a player only within its leash of the post (it walks back afterwards: `vox_bandit_pick`)
+        if guard && v.flags & hr::FLAG_POST != 0 {
+            if let Some(post) = self.vox_post_of(floor_d(e.x), floor_d(e.z)) {
+                if !hr::within_leash(post, tx, tz, 0.0) || !hr::within_leash(post, e.x, e.z, 2.0) {
+                    return false;
+                }
+            }
+        }
         let tod = self.day_time % 24000;
         let night = !(0..13000).contains(&tod);
         let range = if guard {
@@ -126,6 +134,70 @@ impl World {
         let bound = r + if guard { 16.0 } else { 0.0 };
         let (bx, bz) = (tx - c.0 as f64, tz - c.2 as f64);
         bx * bx + bz * bz <= bound * bound
+    }
+
+    /// The post of a bandit guard standing at (x, z): the cell in front of its village's vault door, while the village is hostile and has a vault.
+    fn vox_post_of(&self, x: i32, z: i32) -> Option<(i32, i32, i32)> {
+        let vox = self.vox.as_ref()?;
+        let rec = &vox.villages[self.vox_hostile_record_of_guard(x, z, false)?];
+        let chest = rec.vault.filter(|_| rec.hostile && rec.bandit_guards >= 0)?;
+        Some(hr::post_of_vault((chest.x, chest.y, chest.z)))
+    }
+
+    /// The schedule pick of a bandit (`vox_pick`): a post guard walks to and holds the cell in front of the vault door; every other bandit keeps the vanilla idle
+    /// wander. The goal stands there until a target takes the guard away (the melee goal outranks it); `vox_bandit_may_target` keeps the chase within the leash.
+    pub(in crate::world) fn vox_bandit_pick(&mut self, e: &EntityBase, v: &VoxVillager) -> (u8, (i32, i32, i32)) {
+        let none = (PHASE_NONE, (0, 0, 0));
+        if v.flags & hr::FLAG_POST == 0 || v.guard.is_none() || !self.vox.as_ref().is_some_and(|w| w.cfg.parts.hostile) {
+            return none;
+        }
+        self.vox_post_of(floor_d(e.x), floor_d(e.z)).map_or(none, |p| (PHASE_POST, p))
+    }
+
+    /// Gives the vault door its `POSTS` guards: of the loaded bandit guards of village `vi`, the ones nearest the post that hold none yet get the flag (and extra
+    /// holders lose it, as when two villages' worth of guards load together). A no-op while the village has no vault. Called at the first look and each dawn.
+    fn vox_hostile_assign_posts(&mut self, vi: usize) {
+        let Some(vox) = self.vox.as_ref() else { return };
+        let rec = &vox.villages[vi];
+        let (Some(chest), c, r) = (rec.vault, rec.center, rec.radius) else { return };
+        let post = hr::post_of_vault((chest.x, chest.y, chest.z));
+        let mut held: Vec<u64> = Vec::new();
+        let mut free: Vec<(f64, u64)> = Vec::new();
+        for (id, guard) in self.vox_hostile_bandits(c, (r + 16).max(16) as f64) {
+            if !guard {
+                continue;
+            }
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
+            if m.vil.vox.as_deref().is_some_and(|v| v.flags & hr::FLAG_POST != 0) {
+                held.push(id);
+            } else {
+                let (dx, dz) = (m.base.x - post.0 as f64, m.base.z - post.2 as f64);
+                free.push((dx * dx + dz * dz, id));
+            }
+        }
+        free.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        let set = |w: &mut World, id: u64, on: bool| {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                if let Some(v) = m.vil.vox.as_mut() {
+                    let v = Arc::make_mut(v);
+                    if on {
+                        v.flags |= hr::FLAG_POST;
+                    } else {
+                        v.flags &= !hr::FLAG_POST;
+                    }
+                }
+            }
+        };
+        if held.len() < hr::POSTS {
+            for (_, id) in free.into_iter().take(hr::POSTS - held.len()) {
+                set(self, id, true);
+            }
+        } else {
+            held.sort_unstable();
+            for id in held.into_iter().skip(hr::POSTS) {
+                set(self, id, false);
+            }
+        }
     }
 
     /// The VOX record of the village a cell is in (a stored centre within radius + 16), without making one.
@@ -221,9 +293,10 @@ impl World {
         v.locked = false;
         v.guard = None;
         v.job = None;
-        v.flags &= !hr::FLAG_CURING;
+        v.flags &= !(hr::FLAG_CURING | hr::FLAG_POST);
         v.activity = act::SURRENDER;
         v.claim_time = now + 60;
+        ax.vil.profession = Prof::Unemployed.family();
         l.max_health = 20.0;
         l.max_health_dirty = true;
         l.health = l.health.min(20.0);
@@ -343,6 +416,7 @@ impl World {
         if self.vox.as_ref().is_some_and(|w| w.villages[vi].vault.is_none()) {
             self.vox_hostile_build_vault(vi);
         }
+        self.vox_hostile_assign_posts(vi);
     }
 
     /// The village dawn slot (E5; runs when `vox_hostile` is on): a first look when the tick has not made one, the live count of bandit guards (loaded ones
@@ -375,6 +449,7 @@ impl World {
         if vault.is_none() {
             self.vox_hostile_build_vault(vi);
         }
+        self.vox_hostile_assign_posts(vi);
     }
 
     /// A player right-clicked a villager (hook of `player_interact_entity`, only with the overhaul on): true when a bandit takes the click (no trade, angry
@@ -849,5 +924,193 @@ mod tests {
         let mut plain = ax.clone();
         Arc::make_mut(plain.vil.vox.as_mut().unwrap()).bandit = false;
         assert!(!w.vox_bandit_may_target(&e, &plain, 5.0, 3.5), "a villager is never hostile");
+    }
+
+    /// A world whose chunks reach far enough that an entity near the vault ticks (the 65 x 65 columns around it must be loaded).
+    fn wide_world() -> World {
+        let mut w = world();
+        for cx in -6..=6 {
+            for cz in -6..=6 {
+                if !w.chunks.contains_key(&(cx, cz)) {
+                    w.insert_chunk(Chunk::empty(cx, cz));
+                }
+            }
+        }
+        w
+    }
+
+    /// A world with its vault built: (world, the door-front post).
+    fn world_with_vault() -> (World, (i32, i32, i32)) {
+        let mut w = wide_world();
+        assert!(w.vox_hostile_build_vault(0));
+        let at = w.vox.as_ref().unwrap().villages[0].vault.expect("vault");
+        (w, hr::post_of_vault((at.x, at.y, at.z)))
+    }
+
+    fn flags_of(w: &World, id: u64) -> i32 {
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("loaded") };
+        m.vil.vox.as_deref().expect("VOX").flags
+    }
+
+    fn pick_of(w: &mut World, id: u64) -> (u8, (i32, i32, i32)) {
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+        let (e, v) = (m.base.clone(), m.vil.vox.as_deref().cloned().unwrap());
+        w.vox_bandit_pick(&e, &v)
+    }
+
+    #[test]
+    fn two_guards_hold_the_post_and_the_others_keep_wandering() {
+        let (mut w, post) = world_with_vault();
+        let ids: Vec<u64> = (0..4).map(|i| bandit(&mut w, post.0 as f64 + 0.5 + i as f64 * 3.0, post.2 as f64 + 12.5, true)).collect();
+        w.vox_hostile_assign_posts(0);
+        let held: Vec<bool> = ids.iter().map(|id| flags_of(&w, *id) & hr::FLAG_POST != 0).collect();
+        // the two nearest the post (the first two spawned) hold it; a second call changes nothing
+        assert_eq!(held, vec![true, true, false, false]);
+        w.vox_hostile_assign_posts(0);
+        assert_eq!(ids.iter().filter(|id| flags_of(&w, **id) & hr::FLAG_POST != 0).count(), 2);
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(pick_of(&mut w, *id), if i < 2 { (PHASE_POST, post) } else { (PHASE_NONE, (0, 0, 0)) });
+        }
+        // a plain bandit never holds a post
+        let plain = bandit(&mut w, post.0 as f64 + 0.5, post.2 as f64 + 0.5, false);
+        w.vox_hostile_assign_posts(0);
+        assert_eq!(flags_of(&w, plain) & hr::FLAG_POST, 0);
+        // a conquered village holds no post
+        w.vox.as_mut().unwrap().villages[0].bandit_guards = hr::CONQUERED_FILLED;
+        assert_eq!(pick_of(&mut w, ids[0]).0, PHASE_NONE);
+    }
+
+    #[test]
+    fn a_post_guard_takes_only_a_player_within_the_leash_of_its_post() {
+        let (mut w, post) = world_with_vault();
+        let id = bandit(&mut w, post.0 as f64 + 0.5, post.2 as f64 + 0.5, true);
+        w.vox_hostile_assign_posts(0);
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+        let (e, ax) = (m.base.clone(), ctx_of(m));
+        let (px, pz) = (post.0 as f64 + 0.5, post.2 as f64 + 0.5);
+        assert!(w.vox_bandit_may_target(&e, &ax, px + 5.0, pz));
+        assert!(!w.vox_bandit_may_target(&e, &ax, px + 9.0, pz), "inside the 16-block hunt range, outside the leash");
+        // a guard that has been pushed out beyond the leash takes none
+        let mut far = e.clone();
+        far.x = px + 9.0;
+        assert!(!w.vox_bandit_may_target(&far, &ax, px + 5.0, pz));
+        // a guard without the flag hunts as before
+        let other = bandit(&mut w, px + 20.0, pz, true);
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&other) else { panic!() };
+        let (e2, ax2) = (m.base.clone(), ctx_of(m));
+        assert!(w.vox_bandit_may_target(&e2, &ax2, px + 25.0, pz));
+    }
+
+    #[test]
+    fn two_guards_stay_within_six_blocks_of_the_door_over_a_full_day() {
+        let (mut w, post) = world_with_vault();
+        let ids: Vec<u64> = (0..2).map(|i| bandit(&mut w, post.0 as f64 + 0.5 + i as f64 * 2.0, post.2 as f64 - 2.5, true)).collect();
+        w.vox_hostile_assign_posts(0);
+        let (mut t, mut worst) = (1000i64, 0.0f64);
+        while t < 1000 + 24000 {
+            t += 3;
+            w.time = t;
+            w.day_time = t;
+            w.tick_entities();
+            for id in &ids {
+                let Some(Entity::PathMob(m)) = w.entity_map.get(id) else { panic!("a guard stays loaded") };
+                let (dx, dz) = (m.base.x - (post.0 as f64 + 0.5), m.base.z - (post.2 as f64 + 0.5));
+                worst = worst.max((dx * dx + dz * dz).sqrt());
+            }
+        }
+        assert!(worst <= hr::LEASH, "the farthest a guard strayed from the door: {worst}");
+    }
+
+    #[test]
+    fn a_post_guard_walks_back_after_it_was_pushed_away() {
+        let (mut w, post) = world_with_vault();
+        let id = bandit(&mut w, post.0 as f64 + 0.5, post.2 as f64 + 0.5, true);
+        w.vox_hostile_assign_posts(0);
+        {
+            let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!() };
+            m.base.z = post.2 as f64 + 0.5 + 9.0;
+        }
+        let mut t = 1000i64;
+        for _ in 0..600 {
+            t += 3;
+            w.time = t;
+            w.day_time = t;
+            w.tick_entities();
+        }
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+        let d = (m.base.z - (post.2 as f64 + 0.5)).hypot(m.base.x - (post.0 as f64 + 0.5));
+        assert!(d <= 2.5, "back at the post: {d}");
+    }
+
+    #[test]
+    fn the_conquest_comes_exactly_at_the_last_guard_post_guards_included() {
+        let (mut w, post) = world_with_vault();
+        let ids: Vec<u64> = (0..3).map(|i| bandit(&mut w, post.0 as f64 + 0.5 + i as f64, post.2 as f64 + 1.5, true)).collect();
+        w.vox_hostile_assign_posts(0);
+        w.vox.as_mut().unwrap().villages[0].bandit_guards = 3;
+        for (n, id) in ids.iter().enumerate() {
+            let Some(Entity::PathMob(m)) = w.entity_map.get(id) else { panic!() };
+            let (e, guard) = (m.base.clone(), m.vil.vox.as_deref().unwrap().guard.is_some());
+            assert!(w.vox.as_ref().unwrap().villages[0].hostile, "still hostile before death {n}");
+            w.vox_bandit_died(&e, guard);
+            let rec = &w.vox.as_ref().unwrap().villages[0];
+            if n < 2 {
+                assert!(rec.hostile && rec.bandit_guards == 2 - n as i32, "{n}: {}", rec.bandit_guards);
+            } else {
+                assert!(!rec.hostile && rec.bandit_guards == hr::CONQUERED_FILLED, "the last guard conquers");
+            }
+        }
+        assert_eq!(w.vox.as_ref().unwrap().rt.titles.len(), 1);
+    }
+
+    #[test]
+    fn l3_the_ticking_bandit_counts_in_the_first_look_by_its_flag() {
+        let mut w = wide_world();
+        {
+            let rec = &mut w.vox.as_mut().unwrap().villages[0];
+            rec.hostile = false;
+            rec.bandit_guards = 0;
+        }
+        let a = bandit(&mut w, 2.5, 2.5, true);
+        // the ticking guard (out of the map) is the second guard: counted
+        w.vox_hostile_mark(0, Some((777_777, true)));
+        assert_eq!(w.vox.as_ref().unwrap().villages[0].bandit_guards, 2);
+        assert!(w.vox.as_ref().unwrap().villages[0].vault.is_some());
+        // the loaded guard holds the post
+        assert_ne!(flags_of(&w, a) & hr::FLAG_POST, 0);
+        // a plain ticking bandit is not counted as a guard (the min of 2 promotes it: 1 loaded guard + 1 promoted)
+        let mut w2 = wide_world();
+        {
+            let rec = &mut w2.vox.as_mut().unwrap().villages[0];
+            rec.hostile = false;
+            rec.bandit_guards = 0;
+        }
+        bandit(&mut w2, 2.5, 2.5, true);
+        w2.vox_hostile_mark(0, Some((888_888, false)));
+        assert_eq!(w2.vox.as_ref().unwrap().villages[0].bandit_guards, 1);
+    }
+
+    #[test]
+    fn l5_the_vault_waits_for_the_chunk_of_its_door_row() {
+        let mut w = wide_world();
+        // a footprint at z 16..20 (chunk row 1) whose door row z 15 is in chunk row 0
+        assert!(w.vox_vault_ground(0, 16, 61).is_some());
+        w.chunks.remove(&(0, 0));
+        assert!(w.vox_vault_ground(0, 16, 61).is_none(), "the door row is in an unloaded chunk: nothing is built");
+        assert!(!w.chunks.contains_key(&(0, 0)), "and no chunk was loaded");
+    }
+
+    #[test]
+    fn l8_a_spawned_bandit_is_found_by_its_id_not_its_position() {
+        let mut w = wide_world();
+        let mut m = w.new_villager(0, 20.5, 61.0, 20.5);
+        m.vil.vox = Some(share(VoxVillager::fresh(-1)));
+        let id = w.add_entity_id(Entity::PathMob(m)).expect("added");
+        // the generator's cell is not where the villager stands: it is still the one that becomes a bandit
+        w.vox_hostile_spawned(3, 61, 3, Some(id));
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };
+        assert!(m.vil.vox.as_deref().is_some_and(|v| v.bandit && v.prof == Prof::Bandit));
+        // nothing spawned: nothing happens
+        w.vox_hostile_spawned(3, 61, 3, None);
     }
 }

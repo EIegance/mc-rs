@@ -380,11 +380,11 @@ fn apply_client_light(c: &mut Chunk, l: &mc_core::nbt::NbtCompound) {
         let Some(sec) = sec else { continue };
         if let Some(Nbt::ByteArray(v)) = l.get(&format!("sky{i}")) {
             if sec.sky_light.is_some() {
-                sec.sky_light = Some(v.clone());
+                sec.sky_light = Some(v.clone().into());
             }
         }
         if let Some(Nbt::ByteArray(v)) = l.get(&format!("blk{i}")) {
-            sec.block_light = v.clone();
+            sec.block_light = v.clone().into();
         }
     }
 }
@@ -464,7 +464,7 @@ mod tests {
     use super::*;
 
     /// A section's light: sky (none in the Nether), block.
-    type SectionLight = Option<(Option<Vec<u8>>, Vec<u8>)>;
+    type SectionLight = Option<(Option<mc_core::nibbles::Nibbles>, mc_core::nibbles::Nibbles)>;
 
     /// The light of every section of the chunks within 7 of (cx, cz).
     fn light_near(mut chunks: impl FnMut(i32, i32) -> Option<Chunk>, cx: i32, cz: i32) -> Vec<((i32, i32), Vec<SectionLight>)> {

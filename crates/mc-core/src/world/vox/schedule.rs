@@ -28,6 +28,8 @@ pub const PHASE_MUSTER: u8 = 8;
 pub const PHASE_EVENT: u8 = 9;
 pub const PHASE_PEN: u8 = 10;
 pub const PHASE_CHEST: u8 = 11;
+/// A bandit guard holding its post in front of the vault door (A3-5 `vox_bandit_pick`, `world/vox/hostile.rs`).
+pub const PHASE_POST: u8 = 12;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -67,12 +69,11 @@ impl World {
             }
             (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
         };
-        let _ = e;
         if v.prof == Prof::Guard {
             return self.vox_guard_pick(&cfg, v, ax, tod);
         }
         if v.prof == Prof::Bandit {
-            return none;
+            return self.vox_bandit_pick(e, v);
         }
         if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod) {
             return r;
@@ -136,7 +137,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST) { t } else { self.vox_approach(t) };
+        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST) { t } else { self.vox_approach(t) };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -201,6 +202,7 @@ impl World {
             PHASE_SLEEP => 3.0,
             PHASE_WORK => 4.0,
             PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
+            PHASE_POST => 1.5,
             _ => 5.0,
         };
         let near = dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach;
@@ -284,6 +286,8 @@ impl World {
         }
         v.cycle = -1;
         let _ = day;
+        // VOX-JOBLESS: it changes clothes (the profession's 1.6.4 look; the metadata update goes to the clients)
+        ax.vil.profession = p.family();
         if let Some(pos) = ledger {
             let at = (job.0, job.1, job.2);
             self.vox_set_ledger(at, pos);

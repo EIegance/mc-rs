@@ -212,6 +212,8 @@ impl World {
             MobKind::Villager => {
                 Self::mob_initialize(m);
                 m.vil.profession = self.random.next_int_bounded(5);
+                // VOX-JOBLESS: a spawn egg's villager is jobless too (its draw above stays)
+                self.vox_jobless_spawn(m);
             }
             _ => Self::mob_initialize(m),
         }

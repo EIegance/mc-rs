@@ -28,6 +28,7 @@ pub mod schedule;
 pub mod show;
 pub mod tiers;
 pub mod village_data;
+pub mod walk;
 #[cfg(test)]
 mod soak_tests;
 #[cfg(test)]

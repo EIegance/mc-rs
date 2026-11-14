@@ -297,9 +297,12 @@ fn clone_map_result(g: &Grid) -> Option<ItemStack> {
     Some(r)
 }
 
-/// `DyeItem.COLORS[meta]`: an index past 15 is an `ArrayIndexOutOfBoundsException` in the original.
+/// `DyeItem.COLORS[meta]`: an index past 15 (or below 0) is an `ArrayIndexOutOfBoundsException` in the original, thrown inside
+/// `FireworksRecipe.matches` while a client packet sets the crafting grid (a creative client can send any positive damage). The
+/// panic is the exception: `ConnectionListener.tick` logs "Failed to handle packet" and kicks the sender ("Internal server error"),
+/// a memory (integrated) connection crashes the server (`crash.rs`); oracle_fwdye / oracle_fwdyef compare the kick.
 fn firework_color(meta: i32) -> i32 {
-    *DYE_ITEM_COLORS.get(meta as usize).unwrap_or_else(|| panic!("ArrayIndexOutOfBoundsException: DyeItem.COLORS[{meta}]"))
+    *usize::try_from(meta).ok().and_then(|i| DYE_ITEM_COLORS.get(i)).unwrap_or_else(|| panic!("java.lang.ArrayIndexOutOfBoundsException: {meta}"))
 }
 
 /// `FireworksRecipe.matches(inventory, world)`: the result it leaves in `this.result` when it holds.

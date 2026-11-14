@@ -89,8 +89,8 @@ fn a_damaged_folder_is_an_error_not_vanilla() {
     let mut edited = rare();
     edited.gen.carvers.caves.rarity += 1.0;
     std::fs::write(&file, edited.pretty_json()).unwrap();
-    let err = WorldGenStore::open(dir.path()).unwrap_err();
-    assert!(err.0.contains("hashes"), "{err}");
+    // (it is used as it is, with a note in the log: it must not stop the server; see tests/version_hash.rs)
+    assert!(WorldGenStore::open(dir.path()).unwrap().is_some());
     std::fs::write(&file, text).unwrap();
     assert!(WorldGenStore::open(dir.path()).unwrap().is_some());
     // engine newer than this game

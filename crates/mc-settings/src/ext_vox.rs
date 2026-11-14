@@ -37,6 +37,9 @@ pub fn keys() -> Vec<ExtKey> {
     add("Schedule", "schedule.child-play1-end", int(0, 24000), "6000", &["End of the first play period of children.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Schedule", "schedule.child-play2-start", int(0, 24000), "10000", &["Start of the second play period of children.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Schedule", "schedule.child-play2-end", int(0, 24000), "12000", &["End of the second play period of children.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+add("Schedule", "schedule.offset", int(0, 6000), "600", &["Ticks either side of each schedule time over which villagers' departures are spread (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
+add("Schedule", "walk.giveup", int(60, 24000), "600", &["Ticks without progress before a villager gives up a walk for the day (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
+add("Schedule", "bell.call-ticks", int(20, 24000), "600", &["Ticks a bell call keeps the villagers gathering after it rings (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
     add("Needs: home, food, social, freedom", "needs.home.min-space", float(1.0, 256.0), "12.0", &["Effective floor cells per bed a room needs (12 is a 3x4 room, 3 high).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.flood-cap", int(16, 4096), "256", &["Cells of the room flood; a larger area is \"not in a room\".", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.cover-height", int(1, 32), "8", &["Every room cell must have a block within this many blocks above it.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -312,6 +315,7 @@ pub fn keys() -> Vec<ExtKey> {
     add("Hostile villages", "vault.iron-min", int(0, 64), "8", &["Fewest iron ingots in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Hostile villages", "vault.iron-max", int(0, 64), "16", &["Most iron ingots in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Performance", "dawn.reads-per-tick", int(64, 1000000), "4096", &["Block reads per tick the dawn evaluation may use.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+add("Performance", "dawn.read-budget", int(64, 1000000), "4096", &["Block reads per tick the dawn queue may use (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
     v
 }
 
@@ -371,7 +375,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 290);
+        assert_eq!(keys.len(), 294);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

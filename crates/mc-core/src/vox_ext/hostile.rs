@@ -21,6 +21,25 @@ pub const CONQUERED_FILLED: i32 = -2;
 /// The flag bit of `VoxVillager::flags` a bandit being cured carries (`claim_time` then holds the world time the cure ends).
 pub const FLAG_CURING: i32 = 64;
 
+/// The flag bit of a bandit guard that holds the vault door (`POSTS` of them per village, saved with the villager).
+pub const FLAG_POST: i32 = 128;
+/// How many bandit guards hold the cell in front of the vault door, and how far (blocks) from that cell they chase before they walk back.
+pub const POSTS: usize = 2;
+pub const LEASH: f64 = 6.0;
+
+/// The cell a post guard stands on: the one in front of the vault's iron door. The vault is built facing north, its chest at (x0 + 2, y, z0 + 3) and its door
+/// at (x0 + 2, y, z0), so the front cell is 4 blocks north of the chest.
+pub fn post_of_vault(chest: (i32, i32, i32)) -> (i32, i32, i32) {
+    (chest.0, chest.1, chest.2 - 4)
+}
+
+/// Whether (x, z) is within `LEASH + slack` blocks of the post cell (the middle of its block).
+pub fn within_leash(post: (i32, i32, i32), x: f64, z: f64, slack: f64) -> bool {
+    let (dx, dz) = (x - (post.0 as f64 + 0.5), z - (post.2 as f64 + 0.5));
+    let r = LEASH + slack;
+    dx * dx + dz * dz <= r * r
+}
+
 /// SplitMix64's finaliser.
 fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -176,6 +195,16 @@ mod tests {
         assert_eq!(guard_adjust(1, 0, &cfg), 0);
         assert_eq!(guard_adjust(3, 5, &cfg), 0);
         assert_eq!(guard_adjust(9, 5, &cfg), -3);
+    }
+
+    #[test]
+    fn the_post_is_the_cell_in_front_of_the_door_and_the_leash_is_six_blocks() {
+        assert_eq!(post_of_vault((12, 61, 33)), (12, 61, 29));
+        let post = (10, 61, 10);
+        assert!(within_leash(post, 10.5, 16.4, 0.0));
+        assert!(!within_leash(post, 10.5, 16.6, 0.0));
+        assert!(within_leash(post, 10.5, 18.0, 2.0));
+        assert!(!within_leash(post, 10.5, 18.6, 2.0));
     }
 
     #[test]

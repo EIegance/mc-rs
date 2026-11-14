@@ -1920,6 +1920,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
             // the VOX barrel (207): its staves turn with its axis (`vox_blocks::barrel_face_rotations`)
             0 if id == 207 => self.tesselate_barrel(id, x, y, z),
+            // the VOX loom (212): its top turns with its facing, so the threads run on into the front face (`vox_blocks::top_rotation`)
+            0 if id == mc_core::bp_ext::vox_blocks::LOOM => self.tesselate_loom(id, x, y, z),
             0 if self.buried_plain_cube(id, x, y, z) => {
                 // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
                 // the end state of its two paths: no ambient occlusion pending, and the AO path's `tess.brightness(983055)`
@@ -2119,6 +2121,14 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         // (as for the observer: `tesselate_west_face` reads `east_face_rotation`)
         self.east_face_rotation = r[4];
         self.west_face_rotation = r[5];
+        let drew = self.tesselate_block(id, x, y, z);
+        self.clear_rotations();
+        drew
+    }
+
+    /// The VOX loom: a cube whose top turns with its facing (`vox_blocks::top_rotation`).
+    fn tesselate_loom(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        self.top_face_rotation = crate::vox_blocks::top_rotation(id, self.world.get_metadata(x, y, z));
         let drew = self.tesselate_block(id, x, y, z);
         self.clear_rotations();
         drew

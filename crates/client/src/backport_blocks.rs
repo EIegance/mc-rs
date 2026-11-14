@@ -22,7 +22,7 @@ pub const SPRITE_BASE: u16 = 0x8000;
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
 /// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
 /// other side, bottom), 43.. the VOX workstations' (`vox_blocks::SPRITE_FIRST`: the user's textures, in the manifest's order).
-pub static SPRITES: [&str; 77] = [
+pub static SPRITES: [&str; 78] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
@@ -30,7 +30,7 @@ pub static SPRITES: [&str; 77] = [
     "bp_observer_front", "bp_observer_back", "bp_observer_back_on", "bp_observer_side", "bp_observer_top",
     "bp_stonecutter_top", "bp_stonecutter_side", "bp_stonecutter_other_side", "bp_stonecutter_bottom",
     "vox_butcher_top", "vox_butcher_bottom", "vox_butcher_front", "vox_butcher_side",
-    "vox_composter_side", "vox_composter_top",
+    "vox_composter_side", "vox_composter_top", "vox_composter_bottom",
     "vox_easel_side", "vox_easel_top", "vox_easel_bottom", "vox_lathe_top",
     "vox_grindstone_top", "vox_grindstone_bottom", "vox_grindstone_front", "vox_grindstone_side",
     "vox_smithing_top", "vox_smithing_bottom", "vox_smithing_front", "vox_smithing_side",

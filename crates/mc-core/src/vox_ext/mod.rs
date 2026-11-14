@@ -84,6 +84,8 @@ pub struct VoxRuntime {
     pub show_step: std::collections::HashMap<i32, i32>,
     /// E5: villages whose bandits already surrendered while unloaded ones wait for their chunk (village id -> pending count).
     pub surrender_pending: std::collections::HashMap<i32, i32>,
+    /// A3-0: the patrol assignments, member (entity id) -> target (entity id of the hostile it was sent after). Empty with `vox_patrols` off.
+    pub assign: std::collections::HashMap<u64, u64>,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
     pub titles: Vec<VoxTitle>,
 }

@@ -39,7 +39,7 @@ use super::light_engine::{Engine, BLOCK, SKY};
 use super::*;
 
 /// A section's light layers (block, sky) as they were.
-type SectionLight = (Vec<u8>, Option<Vec<u8>>);
+type SectionLight = (crate::nibbles::Nibbles, Option<crate::nibbles::Nibbles>);
 
 /// One chunk's marks: sections out of band, in band, lazy (see the module doc), and the world time of the last change.
 #[derive(Clone, Copy, Default)]
@@ -330,7 +330,7 @@ impl World {
                 .unwrap_or_default();
             let heights = c.height_map.clone();
             for s in c.sections.iter_mut().flatten() {
-                s.block_light.iter_mut().for_each(|b| *b = 0);
+                s.block_light.fill(0);
                 if has_sky {
                     init_section_sky(s, &heights);
                 }
@@ -338,7 +338,7 @@ impl World {
             // (the band sections in memory too: their light is the engine's from now on)
             if let Some(e) = c.ext.as_deref_mut() {
                 for (_, s) in e.sections_light_mut() {
-                    s.block_light.iter_mut().for_each(|b| *b = 0);
+                    s.block_light.fill(0);
                     if has_sky {
                         init_section_sky(s, &heights);
                     }

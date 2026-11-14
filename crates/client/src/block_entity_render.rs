@@ -334,7 +334,7 @@ pub fn render_all(ctx: &mut Ctx, v: &View) {
         if !crate::entity_cull::block_entity_in_range(e, d.0 * d.0 + d.1 * d.1 + d.2 * d.2, crate::entity_cull::factor()) {
             continue;
         }
-        if !has_renderer(e) {
+        if !has_renderer(e) || is_barrel_storage(e, v.block(x, y, z)) {
             continue;
         }
         n_cand += 1;
@@ -458,7 +458,7 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
     chests.extend(
         out.iter()
             .copied()
-            .filter(|&(x, y, z)| chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }), Some(BlockEntity::Chest(_))))),
+            .filter(|&(x, y, z)| chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 }), Some(e @ BlockEntity::Chest(_)) if !is_barrel_storage(e, c.get_block(x & 15, y, z & 15))))),
     );
     for &(x, y, z) in drawn.chests.iter() {
         let d = (x as f64 + 0.5 - cam.0, y as f64 + 0.5 - cam.1, z as f64 + 0.5 - cam.2);
@@ -474,6 +474,12 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
         PREPARED.with(|p| *p.borrow_mut() = Some(Prepared { map, cam, factor, has_sky, out }));
     }
     drawn.give_back();
+}
+
+/// The VOX barrel (207) keeps its 27 slots in a chest's block entity, but it is a plain cube (its own mesh): no chest model, no lid, no shape to
+/// look at (it never joins), so the tile entity loop passes it by.
+fn is_barrel_storage(e: &BlockEntity, block: i32) -> bool {
+    block == mc_core::bp_ext::vox_blocks::BARREL && matches!(e, BlockEntity::Chest(_))
 }
 
 fn has_renderer(e: &BlockEntity) -> bool {
@@ -2053,5 +2059,20 @@ mod list_cache_tests {
         assert!(list(&chunks).is_empty());
         assert_eq!(SPAWNERS.with(|c| c.borrow().len()), 1);
         SPAWNERS.with(|c| c.borrow_mut().clear());
+    }
+}
+
+#[cfg(test)]
+mod barrel_tests {
+    use super::*;
+
+    /// The VOX barrel keeps a chest's block entity for its 27 slots but is never drawn as a chest (no model, no lid, no joining); a chest still is.
+    #[test]
+    fn a_barrels_storage_is_no_chest_to_draw() {
+        let chest = BlockEntity::Chest(Default::default());
+        assert!(has_renderer(&chest));
+        assert!(is_barrel_storage(&chest, 207));
+        assert!(!is_barrel_storage(&chest, 54) && !is_barrel_storage(&chest, 146) && !is_barrel_storage(&chest, 0));
+        assert!(!is_barrel_storage(&BlockEntity::EnderChest(Default::default()), 207));
     }
 }

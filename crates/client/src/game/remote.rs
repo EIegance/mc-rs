@@ -4261,6 +4261,31 @@ mod tests {
             assert!(Game::block_has_use(84, 1, Some(&ItemStack::new(1, 1, 0))));
         }
 
+        /// The VOX barrel (207) opens like a chest: with a block in hand the client's own `Block.use` takes the click, so the stone is not
+        /// placed here (no ghost block) and the one packet that goes out is the click the server opens the barrel with; sneaking (no `Block.use`)
+        /// places as for a chest.
+        #[test]
+        fn a_block_in_hand_does_not_place_against_a_barrel_unless_sneaking() {
+            let (mut net, mut peer) = remote();
+            let (mut w, body) = setup(true);
+            let mut body = body.unwrap();
+            crate::net_client::chunks::set_block(&mut w, 12, 63, 12, 207, 2);
+            assert!(Game::block_has_use(207, 2, Some(&ItemStack::new(STONE, 1, 0))), "the barrel takes the click like a chest");
+            assert!(Game::block_has_use(207, 2, None));
+            assert!(Game::block_has_use(54, 0, Some(&ItemStack::new(STONE, 1, 0))));
+            let held = Some(ItemStack::new(STONE, 1, 0));
+            let mut inter = Interaction::default();
+            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, true, (12, 63, 12, 1), (0.5, 1.0, 0.5));
+            assert!(rc.sent && rc.used.is_none(), "{rc:?}");
+            assert_eq!(w.get_block(12, 64, 12), 0, "no block predicted above the barrel");
+            let got = received(&mut net, &mut peer);
+            assert_eq!(got.iter().filter(|g| g.starts_with("15: ")).count(), 1, "{got:?}");
+            // sneaking with the stack: `block_uses` is false, the stone is placed (predicted) like against a chest
+            let rc = right_click_block(&mut inter, &mut net, &mut w, Some(&mut body), 0, &held, false, (12, 63, 12, 1), (0.5, 1.0, 0.5));
+            assert!(rc.sent, "{rc:?}");
+            assert_eq!(w.get_block(12, 64, 12), STONE, "the sneaking click places");
+        }
+
         /// S3 (sound audit): flint and steel on a TNT block is the client's own `TntBlock.use`: the block goes at once and the stack wears by
         /// one; the last point of wear breaks it and the local player hears `random.break` (the server's own goes to the others only).
         #[test]
