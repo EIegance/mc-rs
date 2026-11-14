@@ -78,6 +78,8 @@ fn button(server: &mut Server, idx: usize, id: i32) {
 
 fn join(server: &mut Server) -> (usize, (i32, i32, i32)) {
     let idx = server.login("cutter");
+    // (a Rust client of this build: the windows of this game open for it)
+    server.net().players[idx].fb_level = mc_core::fallback::FLOOR_LEVEL;
     for _ in 0..3 {
         server.tick();
     }
