@@ -245,6 +245,12 @@ pub mod flag {
     pub const ANGRY_NOW: i32 = 32;
     /// The butcher slaughtered today (cleared at the dawn: once a day, however often its pen goal restarts).
     pub const SLAUGHTERED: i32 = 1 << 21;
+    /// Alpha 3 (A3-2a): the villager was woken in the night (a hit) and stays up till dawn; it gave up the walk to its bed / workstation / bell today.
+    /// All four are cleared at the dawn evaluation.
+    pub const WOKEN: i32 = 1 << 22;
+    pub const UNREACH_BED: i32 = 1 << 23;
+    pub const UNREACH_JOB: i32 = 1 << 24;
+    pub const UNREACH_BELL: i32 = 1 << 25;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.

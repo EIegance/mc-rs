@@ -20,6 +20,8 @@ pub mod hint {
     pub const COULD_NOT_REACH_WORKSTATION: u8 = 11;
     pub const GUARD_MORALE_LOW: u8 = 12;
     pub const LEVEL_WARNING: u8 = 13;
+    /// Alpha 3: the villager gave up the walk to its bed.
+    pub const COULD_NOT_REACH_BED: u8 = 17;
 }
 
 pub const fn bit(n: Need) -> u32 {
@@ -155,6 +157,17 @@ pub enum Activity {
     Gather,
     Meal,
     Sleep,
+}
+
+/// A villager's own shift of the day (alpha 3, G10): `-offset..=offset` ticks from a stable hash of its uuid.
+pub fn offset_of(uuid: (i64, i64), offset: i32) -> i32 {
+    if offset <= 0 {
+        return 0;
+    }
+    let mut h = (uuid.0 as u64) ^ (uuid.1 as u64).rotate_left(29);
+    h = (h ^ (h >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 29;
+    (h % (2 * offset as u64 + 1)) as i32 - offset
 }
 
 pub fn activity(cfg: &VoxConfig, tod: i32) -> Activity {

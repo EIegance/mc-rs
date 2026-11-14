@@ -98,6 +98,8 @@ pub mod hint {
     pub const BARRACKS: u8 = 14;
     pub const FORGE: u8 = 15;
     pub const BELL_CHEST: u8 = 16;
+    /// Alpha 3: the villager gave up the walk to its bed.
+    pub const COULD_NOT_REACH_BED: u8 = 17;
 }
 
 /// The `REGISTER` message that announces this channel alone.

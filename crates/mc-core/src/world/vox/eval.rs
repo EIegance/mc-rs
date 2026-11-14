@@ -189,7 +189,7 @@ impl World {
         // home
         let slept = flags & flag::SLEPT != 0 || (skipped && v.bed.is_some());
         let room = v.bed.map(|b| self.vox_room(cfg, b));
-        rep(&mut report, &mut met, Need::HomeBed, slept && v.bed.is_some(), hint::NO_BED, 0, 0);
+        rep(&mut report, &mut met, Need::HomeBed, slept && v.bed.is_some(), if flags & flag::UNREACH_BED != 0 { hint::COULD_NOT_REACH_BED } else { hint::NO_BED }, 0, 0);
         match room {
             None => {
                 na(&mut report, Need::HomeSpace);
@@ -339,7 +339,7 @@ impl World {
         v.need_bits = met as i32;
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
-        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED);
+        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED | flag::WOKEN | flag::UNREACH_BED | flag::UNREACH_JOB | flag::UNREACH_BELL);
         ax.vil.vox = Some(Arc::new(v));
     }
 

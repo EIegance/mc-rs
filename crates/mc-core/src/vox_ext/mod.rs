@@ -68,6 +68,19 @@ pub struct VoxWorld {
 /// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
 pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
 
+/// A3-2a: the progress of one villager's walk (never saved): the target cell, the closest it got (squared), the world time of its last progress and of the last
+/// call, and whether it gave up (`walk.giveup` ticks without getting closer).
+#[derive(Clone, Debug, Default)]
+pub struct VoxWalk {
+    pub to: (i32, i32, i32),
+    pub best: f64,
+    pub since: i64,
+    pub seen: i64,
+    /// No new path search before this world time (a failed search backs off 20 ticks).
+    pub retry: i64,
+    pub gave_up: bool,
+}
+
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
 #[derive(Clone, Debug, Default)]
 pub struct VoxRuntime {
@@ -86,6 +99,8 @@ pub struct VoxRuntime {
     pub surrender_pending: std::collections::HashMap<i32, i32>,
     /// A3-0: the patrol assignments, member (entity id) -> target (entity id of the hostile it was sent after). Empty with `vox_patrols` off.
     pub assign: std::collections::HashMap<u64, u64>,
+    /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
+    pub walks: std::collections::HashMap<u64, VoxWalk>,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
     pub titles: Vec<VoxTitle>,
 }

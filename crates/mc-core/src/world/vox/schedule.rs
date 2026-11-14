@@ -51,7 +51,7 @@ impl World {
     }
 
     /// What the villager should be doing now and where: (phase, block).
-    fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx) -> (u8, (i32, i32, i32)) {
+    fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx, running: u8) -> (u8, (i32, i32, i32)) {
         let none = (PHASE_NONE, (0, 0, 0));
         let Some(vox) = self.vox.as_ref() else { return none };
         let cfg = vox.cfg.clone();
@@ -67,32 +67,36 @@ impl World {
             }
             (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
         };
-        let _ = e;
         if v.prof == Prof::Guard {
             return self.vox_guard_pick(&cfg, v, ax, tod);
         }
         if v.prof == Prof::Bandit {
             return none;
         }
-        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod) {
+        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod, e.id, running) {
             return r;
         }
-        match rules::activity(&cfg, tod) {
+        // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
+        let st = if cfg.parts.village_life { tod + rules::offset_of(e.uuid, cfg.schedule_offset) } else { tod };
+        // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
+        let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
+        match rules::activity(&cfg, st) {
             Activity::Wander => none,
-            Activity::Sleep => v.bed.map_or(none, |b| (PHASE_SLEEP, pos(b))),
-            Activity::Meal => meet(ax).map_or(none, |m| (PHASE_MEAL, m)),
-            Activity::Gather => meet(ax).map_or(none, |m| (PHASE_GATHER, m)),
+            Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
+            Activity::Sleep => v.bed.map_or(none, |b| reach(flag::UNREACH_BED, (PHASE_SLEEP, pos(b)))),
+            Activity::Meal => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_MEAL, m))),
+            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_GATHER, m))),
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
-                (Prof::Unemployed, Some(j)) => (PHASE_CLAIM, pos(j)),
-                (_, Some(j)) => (PHASE_WORK, pos(j)),
+                (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
+                (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
             },
         }
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
     /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
-    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, id: u64, running: u8) -> Option<(u8, (i32, i32, i32))> {
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
                 return Some(r);
@@ -104,8 +108,12 @@ impl World {
             }
         }
         if cfg.parts.village_life {
-            if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
-                return Some(r);
+            // L9: the chest check (a chest read, the deposit split) at most once per 20 ticks of a villager that is not on its way to the chest already
+            // (a running goal re-picks every 10 ticks)
+            if running != PHASE_NONE || (self.time + id as i64) % 20 == 0 {
+                if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
+                    return Some(r);
+                }
             }
             if let Some(r) = self.vox_pens_pick(cfg, v, ax, tod) {
                 return Some(r);
@@ -115,7 +123,7 @@ impl World {
     }
 
     /// A standable cell beside a solid block (the villager walks there, not into the block).
-    fn vox_approach(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
+    pub(in crate::world) fn vox_approach(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             for dy in [0, -1, 1] {
                 let (x, y, z) = (p.0 + dx, p.1 + dy, p.2 + dz);
@@ -132,7 +140,7 @@ impl World {
         if self.vox.is_none() {
             return false;
         }
-        let (p, t) = self.vox_pick(e, ax);
+        let (p, t) = self.vox_pick(e, ax, PHASE_NONE);
         if p == PHASE_NONE {
             return false;
         }
@@ -144,11 +152,18 @@ impl World {
     }
 
     pub(in crate::world) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
-        let Goal::VoxSchedule { phase, target, .. } = goal else { return false };
-        if self.vox.is_none() {
-            return false;
+        let Goal::VoxSchedule { phase, target, task, .. } = goal else { return false };
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return false };
+        // the pick runs every 10 ticks (the goal's own tick counter), at once while an alarm rings; the night look of the alarm still runs on its beat
+        if *task % 10 != 0 {
+            if cfg.parts.village_life {
+                let _ = self.vox_events_night_look(&cfg, ax, (self.day_time % 24000) as i32);
+            }
+            if !self.vox_alarm_any() {
+                return true;
+            }
         }
-        let (p, t) = self.vox_pick(e, ax);
+        let (p, t) = self.vox_pick(e, ax, *phase);
         p == *phase && t == *target
     }
 
@@ -158,6 +173,8 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (the end of the sleep phase: dawn, an alarm, a flight: up and out of the bed)
+        self.vox_wake(ax);
         super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
         // (the march of a guard is kept against the schedule's writes: its goal clears it when it stops)
         if ax.vil.vox.as_deref().is_some_and(|v| v.activity == crate::vox_ext::types::act::MARCH) {
@@ -198,23 +215,33 @@ impl World {
             _ => {}
         }
         let reach = match *phase {
-            PHASE_SLEEP => 3.0,
             PHASE_WORK => 4.0,
             PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
             _ => 5.0,
         };
-        let near = dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach;
+        // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
+        let near = if *phase == PHASE_SLEEP { Self::vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20) } else { dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach };
         super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
         if !near {
             *repath -= 1;
             if *repath <= 0 || nav.is_done() {
                 *repath = 40;
                 let (gx, gy, gz) = *goto;
-                self.nav_move_to(e, l, nav, gx as f64 + 0.5, gy as f64, gz as f64 + 0.5, 0.6, ax.safe_fall);
+                // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
+                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    let bit = match *phase {
+                        PHASE_SLEEP => flag::UNREACH_BED,
+                        PHASE_WORK | PHASE_CLAIM => flag::UNREACH_JOB,
+                        _ => flag::UNREACH_BELL,
+                    };
+                    vox_mut(ax).flags |= bit;
+                }
             }
             return;
         }
-        look.look_at(tx as f64 + 0.5, ty as f64 + 0.5, tz as f64 + 0.5, 10.0, 30.0);
+        if *phase != PHASE_SLEEP {
+            look.look_at(tx as f64 + 0.5, ty as f64 + 0.5, tz as f64 + 0.5, 10.0, 30.0);
+        }
         let tod = (self.day_time % 24000) as i32;
         let day = self.day_time / 24000;
         match *phase {
@@ -223,6 +250,7 @@ impl World {
                 if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
                     vox_mut(ax).flags |= flag::SLEPT;
                 }
+                self.vox_sleep_tick(e, l, ax, (tx, ty, tz));
             }
             PHASE_CLAIM => {
                 nav.path = None;
@@ -317,7 +345,7 @@ impl World {
                     }
                 }
             } else if nav.is_done() {
-                self.nav_move_to(e, l, nav, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall);
             }
             return;
         }
