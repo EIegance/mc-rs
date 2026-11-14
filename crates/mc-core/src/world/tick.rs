@@ -615,11 +615,11 @@ impl World {
                 if s < low {
                     low = s;
                 }
-                self.light_gap(wx, wz, low);
-                self.light_gap(wx - 1, wz, h);
-                self.light_gap(wx + 1, wz, h);
-                self.light_gap(wx, wz - 1, h);
-                self.light_gap(wx, wz + 1, h);
+                self.light_gap(cx, cz, wx, wz, low);
+                self.light_gap(cx, cz, wx - 1, wz, h);
+                self.light_gap(cx, cz, wx + 1, wz, h);
+                self.light_gap(cx, cz, wx, wz - 1, h);
+                self.light_gap(cx, cz, wx, wz + 1, h);
             }
         }
         self.loaded_mut(cx, cz).recheck_gaps = false;
@@ -634,7 +634,8 @@ impl World {
     }
 
     /// `lightGap(x, z, y)` -> `updateSkyLight(x, z, minY, maxY)`: sky-light updates between y and the column's height.
-    fn light_gap(&mut self, x: i32, z: i32, y: i32) {
+    /// (`updateSkyLight` is the ticking chunk's own method: it sets that chunk's `dirty`, whichever chunk the column is in.)
+    fn light_gap(&mut self, cx: i32, cz: i32, x: i32, z: i32, y: i32) {
         let h = self.get_height(x, z);
         let (lo, hi) = if h > y {
             (y, h + 1)
@@ -644,6 +645,7 @@ impl World {
             return;
         };
         if hi > lo && self.is_area_loaded_box(x - 16, -16, z - 16, x + 16, 16, z + 16) {
+            self.loaded_mut(cx, cz).dirty = true;
             for yy in lo..hi {
                 self.update_light(LightType::Sky, x, yy, z);
             }

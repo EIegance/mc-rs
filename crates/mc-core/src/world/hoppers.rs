@@ -277,6 +277,7 @@ impl World {
             if x == CART_MARK {
                 continue;
             }
+            self.notify_block_entity_changed(x, z);
             let id = self.get_block(x, y, z);
             if block::by_id(id).is_some() {
                 self.update_neighbor_comparators(x, y, z, id);

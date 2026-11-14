@@ -500,8 +500,19 @@ impl World {
         self.note_play(x, y, z, n);
     }
 
-    /// `BlockEntity.markDirty` (the world's part): `updateNeighborComparators` with the block there.
+    /// `World.notifyBlockEntityChanged(x, y, z, be)`: the chunk is loaded, so it is marked dirty (`WorldChunk.markDirty`: the autosave
+    /// writes it).
+    pub(super) fn notify_block_entity_changed(&mut self, x: i32, z: i32) {
+        if in_world(x, z) {
+            if let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) {
+                c.mark_dirty();
+            }
+        }
+    }
+
+    /// `BlockEntity.markDirty` (the world's part): `notifyBlockEntityChanged`, then `updateNeighborComparators` with the block there.
     pub(super) fn block_entity_mark_dirty(&mut self, x: i32, y: i32, z: i32) {
+        self.notify_block_entity_changed(x, z);
         let id = self.get_block(x, y, z);
         if id > 0 && block::by_id(id).is_some() {
             self.update_neighbor_comparators(x, y, z, id);

@@ -472,6 +472,14 @@ pub struct Chunk {
     /// number nobody else has when it enters the map and bumps it on every `get_mut` (the only way to write a chunk in the map), so two
     /// reads of one chunk that show the same revision saw the same blocks, metadata, light, height map and biomes. Not saved, not compared.
     pub rev: u64,
+    /// `WorldChunk.dirty`: the chunk changed since it was last saved (set where vanilla sets it: a block or metadata write, light, the height
+    /// map, `populateChunk`, `World.notifyBlockEntityChanged`; cleared by a save). A chunk that never was stored starts dirty; one read from
+    /// storage starts clean. `ServerChunkCache.save` writes a chunk only when [`Chunk::should_save`].
+    pub dirty: bool,
+    /// `WorldChunk.lastSaveHadEntities`: set by `addEntity`, by a load that read an entity, and by a save that wrote one.
+    pub last_save_had_entities: bool,
+    /// `WorldChunk.lastSaveTime`: the world time of the last save, or of the load from storage (0 for a generated chunk).
+    pub last_save_time: i64,
 }
 
 pub use mc_worldgen_config::GenStamp;
@@ -607,7 +615,30 @@ impl Chunk {
             biome3d: None,
             dust_cross: Vec::new(),
             rev: 0,
+            dirty: true,
+            last_save_had_entities: false,
+            last_save_time: 0,
         }
+    }
+
+    /// `WorldChunk.markDirty`.
+    #[inline]
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// `WorldChunk.shouldSave(true)` (every save the server makes passes `saveEntities` true): a chunk with entities at its last save is
+    /// written again once the time moved on, a dirty chunk always. Not vanilla: a chunk of a world with bands is always written (their
+    /// writes are not all tracked).
+    pub fn should_save(&self, world_time: i64) -> bool {
+        (self.last_save_had_entities && world_time != self.last_save_time) || self.dirty || self.ext.is_some()
+    }
+
+    /// `ServerChunkCache.saveChunk` + `AnvilChunkStorage.writeChunkToNbt`: the save happened at `world_time`; `wrote_entities`: it wrote one.
+    pub fn saved(&mut self, world_time: i64, wrote_entities: bool) {
+        self.last_save_time = world_time;
+        self.last_save_had_entities = wrote_entities;
+        self.dirty = false;
     }
 
     /// Bumps the revision (HZ-1): for a write that did not come through `ChunkLookup::get_mut` (a chunk held outside the world's map).
@@ -702,10 +733,12 @@ impl Chunk {
         match (self.dust_cross.iter().position(|&c| c == k), cross) {
             (None, true) => {
                 self.dust_cross.push(k);
+                self.dirty = true;
                 true
             }
             (Some(i), false) => {
                 self.dust_cross.remove(i);
+                self.dirty = true;
                 true
             }
             _ => false,
@@ -830,6 +863,8 @@ impl Chunk {
     /// section changes nothing), the section's counters are kept, nothing else is (no light, no height map, no block entity). False when
     /// nothing was written: y outside the bounds, or in a corrupt band.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, id: i32, metadata: i32, has_sky_light: bool) -> bool {
+        // (the vanilla writers set `dirty` where they call this; the extensions that write a loaded chunk through it need it too)
+        self.dirty = true;
         if (y as u32) < 256 {
             let slot = &mut self.sections[(y >> 4) as usize];
             if slot.is_none() {
@@ -913,6 +948,7 @@ impl Chunk {
         }
         self.recheck_gap.iter_mut().for_each(|g| *g = true);
         self.recheck_gaps = true;
+        self.dirty = true;
     }
 
     /// [`Chunk::populate_height_map`] without its sky light (the extension `server-relight`: the engine relights the columns whose
@@ -941,6 +977,7 @@ impl Chunk {
         }
         self.recheck_gap.iter_mut().for_each(|g| *g = true);
         self.recheck_gaps = true;
+        self.dirty = true;
     }
 
     /// The height map of column (lx, lz) after block `id` was written at `y` (bands, WG-D2; the core band's writes go through the world's
@@ -1027,6 +1064,7 @@ impl Chunk {
         }
         self.recheck_gap.iter_mut().for_each(|g| *g = true);
         self.recheck_gaps = true;
+        self.dirty = true;
     }
 
     /// [`Chunk::write_nbt`] for the chunk of a world that was just created in memory: the light-gap flags and `lowestHeight` go along
@@ -1186,7 +1224,9 @@ impl Chunk {
             return Ok(None);
         }
         let first = ticks.len();
-        let loaded = create_from_nbt(&mut level, has_sky_light, ticks)?;
+        let mut loaded = create_from_nbt(&mut level, has_sky_light, ticks)?;
+        // (read from storage: nothing to save until something changes; `loadChunkFromStorage` stamps `lastSaveTime`, the world does)
+        loaded.dirty = false;
         if loaded.x == chunk_x && loaded.z == chunk_z {
             return Ok(Some(loaded));
         }
