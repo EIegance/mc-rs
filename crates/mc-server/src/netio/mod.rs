@@ -442,6 +442,15 @@ impl Listener {
         self.conns.get(idx).and_then(|c| c.th.as_ref()).map_or(0, |t| t.sh.read_total.load(Acquire))
     }
 
+    /// Test hook (threaded transport): the writer's view of connection `idx`: bytes handed and not written, the state it reported, whether its
+    /// reader is idle.
+    pub fn debug_state(&self, idx: usize) -> String {
+        match self.conns.get(idx).and_then(|c| c.th.as_ref()) {
+            Some(t) => format!("pending {} w_state {} idle {} eof {} queued {}", t.sh.pending.load(Acquire), t.sh.w_state.load(Acquire), t.sh.idle.load(Acquire), t.sh.eof.load(Acquire), t.sh.queued()),
+            None => "no such threaded connection".to_string(),
+        }
+    }
+
     /// Test hook: the I/O threads alive (readers, writers).
     pub fn io_threads(&self) -> usize {
         self.th.as_ref().map_or(0, |t| t.live_threads())

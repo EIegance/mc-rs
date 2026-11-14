@@ -59,6 +59,8 @@ struct Bot {
     closed: bool,
     /// Raw bytes written (what the server's reader must have read before the test polls).
     sent: u64,
+    /// The server has let go of this bot's connection (it is no longer in the listener's list).
+    gone: bool,
 }
 
 impl Bot {
@@ -66,7 +68,7 @@ impl Bot {
         let stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts");
         stream.set_nonblocking(true).unwrap();
         stream.set_nodelay(true).unwrap();
-        Bot { stream, enc: None, dec: None, inbuf: Vec::new(), closed: false, sent: 0 }
+        Bot { stream, enc: None, dec: None, inbuf: Vec::new(), closed: false, sent: 0, gone: false }
     }
 
     fn send(&mut self, id: u8, body: &[u8]) {
@@ -183,7 +185,7 @@ fn pump(server: &mut Server, l: &mut Listener, bots: &mut [Bot]) {
     }
 }
 
-/// Bots are listed in accept order (the listener's connection order) as long as none has been reaped; bots after a reaped one are not synced.
+/// Bots are listed in accept order (the listener's connection order); one the server let go of is marked `gone`.
 /// One tick with polls on each side, no waiting for the readers (a test whose bots are not in the listener's order).
 fn pump_free(server: &mut Server, l: &mut Listener, bots: &mut [Bot]) {
     l.poll(server);
@@ -201,14 +203,16 @@ fn sync(l: &mut Listener, bots: &[Bot]) {
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
     let started = Instant::now();
-    for (i, b) in bots.iter().enumerate() {
-        if l.connection_count() < bots.len() {
+    let mut i = 0;
+    for b in bots.iter().filter(|b| !b.gone) {
+        if l.connection_count() < bots.iter().filter(|b| !b.gone).count() {
             return;
         }
         while l.bytes_read(i) < b.sent && !b.closed {
             assert!(started.elapsed() < Duration::from_secs(20), "reader {i} read {} of {} bytes", l.bytes_read(i), b.sent);
             std::thread::sleep(Duration::from_micros(200));
         }
+        i += 1;
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
 }
@@ -329,9 +333,12 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
     // D: a packet id nobody has
     bots[3].send_raw(vec![99]);
     pump(&mut server, &mut l, &mut bots);
+    bots[3].gone = true;
     // A leaves
     bots[0].send(255, &[0, 0]);
-    for _ in 0..4 {
+    pump(&mut server, &mut l, &mut bots);
+    bots[0].gone = true;
+    for _ in 0..3 {
         pump(&mut server, &mut l, &mut bots);
     }
     let mut names: Vec<String> = server.net().players.iter().map(|p| p.name.clone()).collect();
@@ -451,7 +458,7 @@ fn a_flooding_client_costs_the_tick_nothing_and_is_cut_off() {
     log_in(&mut server, &mut l, &mut bots, 0, "flooder");
     log_in(&mut server, &mut l, &mut bots, 1, "probe");
     // the flood: 50 MB of chat lines, written by a thread of its own over a clone of the socket, in the client's encrypted stream
-    let mut flood_bot = Bot { stream: bots[0].stream.try_clone().unwrap(), enc: bots[0].enc.take(), dec: None, inbuf: Vec::new(), closed: false, sent: 0 };
+    let mut flood_bot = Bot { stream: bots[0].stream.try_clone().unwrap(), enc: bots[0].enc.take(), dec: None, inbuf: Vec::new(), closed: false, sent: 0, gone: false };
     let line = {
         let mut o = Out::new();
         ChatMessage { message: JString::from("flood flood flood"), system: false }.write(&mut o).unwrap();
@@ -512,7 +519,7 @@ fn a_client_that_never_reads_is_cut_off_and_the_others_are_unaffected() {
     let started = Instant::now();
     let mut handed = 0usize;
     while server.net().players.iter().any(|p| p.name == "deaf") {
-        assert!(started.elapsed() < Duration::from_secs(60), "never cut off after {handed} bytes");
+        assert!(started.elapsed() < Duration::from_secs(20) && handed < 512 << 20, "never cut off after {handed} bytes: {}", l.debug_state(0));
         if let Some(p) = server.net().players.iter_mut().find(|p| p.name == "deaf") {
             p.outbox.extend_from_slice(&vec![0u8; 1024 * 1024]);
             handed += 1024 * 1024;
@@ -550,7 +557,7 @@ fn the_zstd_registration_and_the_chunk_packets_work_through_the_threaded_writer(
     assert!(!server.net().players.iter().find(|p| p.name == "zl").unwrap().zstd_wire);
     let mut seen = [(0usize, 0usize); 2];
     let started = Instant::now();
-    while seen.iter().any(|s| s.0 + s.1 == 0) {
+    while seen[0].0 == 0 || seen[1].0 + seen[1].1 == 0 {
         pump(&mut server, &mut l, &mut bots);
         for (i, b) in bots.iter_mut().enumerate() {
             for (id, body) in b.frames() {
@@ -566,7 +573,8 @@ fn the_zstd_registration_and_the_chunk_packets_work_through_the_threaded_writer(
         }
         assert!(started.elapsed() < Duration::from_secs(60), "no chunk packets: {seen:?}");
     }
-    assert!(seen[0].0 > 0 && seen[0].1 == 0, "the registered player: zstd only: {seen:?}");
+    // (the chunks sent at the login, before the registration, are zlib for both)
+    assert!(seen[0].0 > 0, "the registered player got zstd chunk data: {seen:?}");
     assert!(seen[1].1 > 0 && seen[1].0 == 0, "the other: zlib only: {seen:?}");
 }
 
@@ -611,6 +619,8 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     let (mut server, mut l) = new_server(IoMode::Threaded);
     l.limit_loopback = true;
     l.throttle_ms = 0;
+    // (the accept thread learns the settings at the next intake)
+    assert!(l.settle(Duration::from_secs(5)));
     let mut bots = Vec::new();
     for _ in 0..4 {
         connect(&mut server, &mut l, &mut bots);
@@ -659,9 +669,9 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     assert!(first.closed || second.closed, "the reconnect inside the throttle was turned away");
 }
 
-/// One fake client thread: logs in (the encrypted stream), drains what the server sends, sends `lines` chat lines `pace` apart (and a "flying" packet
-/// between them), counts itself done, and leaves.
-fn fake_client(port: u16, n: usize, lines: usize, pace: Duration, done: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+/// One fake client thread: logs in (the encrypted stream), drains what the server sends, sends a "flying" packet every `pace` (a chat line with every
+/// `chat_every`-th: vanilla kicks a client that chats faster than about one line a second for spam), counts itself done, and leaves.
+fn fake_client(port: u16, n: usize, iterations: usize, pace: Duration, chat_every: usize, done: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     s.set_nodelay(true).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
@@ -714,15 +724,16 @@ fn fake_client(port: u16, n: usize, lines: usize, pace: Duration, done: std::syn
         }
     });
     std::thread::sleep(Duration::from_millis(300));
-    for i in 0..lines {
-        put(&mut s, &mut enc, &ChatMessage { message: JString::from(format!("{name} line {i}").as_str()), system: false });
-        std::thread::sleep(pace / 2);
+    for i in 0..iterations {
+        if i % chat_every == 0 {
+            put(&mut s, &mut enc, &ChatMessage { message: JString::from(format!("{name} line {i}").as_str()), system: false });
+        }
         let mut flying = vec![10u8, 1];
         if let Some(e) = &mut enc {
             e.encrypt(&mut flying);
         }
         s.write_all(&flying).unwrap();
-        std::thread::sleep(pace / 2);
+        std::thread::sleep(pace);
     }
     done.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     std::thread::sleep(Duration::from_millis(500));
@@ -738,7 +749,7 @@ struct Crowd {
 }
 
 /// `clients` fake clients play against one server in `mode` (the tick every 50 ms, the sockets polled in the wait as `mc_serve` does).
-fn run_crowd(mode: IoMode, view: i32, clients: usize, lines: usize, pace: Duration) -> Crowd {
+fn run_crowd(mode: IoMode, view: i32, clients: usize, iterations: usize, pace: Duration, chat_every: usize) -> Crowd {
     let (mut server, mut l) = new_server_sized(mode, view, clients as i32 + 10);
     l.trace = Some(Vec::new());
     let port = l.local_port();
@@ -746,7 +757,7 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, lines: usize, pace: Durati
     let handles: Vec<_> = (0..clients)
         .map(|n| {
             let done = done.clone();
-            std::thread::spawn(move || fake_client(port, n, lines, pace, done))
+            std::thread::spawn(move || fake_client(port, n, iterations, pace, chat_every, done))
         })
         .collect();
     let started = Instant::now();
@@ -778,16 +789,17 @@ fn run_crowd(mode: IoMode, view: i32, clients: usize, lines: usize, pace: Durati
 #[test]
 fn many_fake_clients_all_get_through() {
     const CLIENTS: usize = 48;
-    const LINES: usize = 60;
-    let c = run_crowd(IoMode::Threaded, 3, CLIENTS, LINES, Duration::from_millis(15));
+    const ITERATIONS: usize = 200;
+    const CHAT_EVERY: usize = 60;
+    let c = run_crowd(IoMode::Threaded, 3, CLIENTS, ITERATIONS, Duration::from_millis(15), CHAT_EVERY);
     assert_eq!(c.logged_in, CLIENTS, "every fake client logged in");
-    assert_eq!(c.chats, CLIENTS * LINES, "every chat line was applied once");
+    assert_eq!(c.chats, CLIENTS * ITERATIONS.div_ceil(CHAT_EVERY), "every chat line was applied once");
     assert!(c.left, "everybody left");
     eprintln!("{CLIENTS} fake clients: worst tick+polls {:?}", c.worst);
 }
 
 /// Tick-thread instructions, inline against threaded (`MC_NETIO_BENCH=1`; needs `sudo -n perf` with a PMU: the `oracle` VM). `MC_NETIO_BENCH_CLIENTS`
-/// (default 32) fake clients join at view distance 8 and chat 100 ms apart for 15 s; the whole run (logins and their chunk bursts, the chat, the leaving)
+/// (default 32) fake clients join at view distance 8 and send a packet every 50 ms (a chat line every second) for 15 s; the whole run (logins and their chunk bursts, the chat, the leaving)
 /// is counted on the tick thread, user and kernel instructions, interleaved A B A B.
 #[test]
 fn bench_tick_thread_instructions_inline_vs_threaded() {
@@ -806,7 +818,7 @@ fn bench_tick_thread_instructions_inline_vs_threaded() {
                 .spawn()
                 .expect("perf");
             std::thread::sleep(Duration::from_millis(500));
-            let c = run_crowd(mode, 8, clients, 150, Duration::from_millis(100));
+            let c = run_crowd(mode, 8, clients, 300, Duration::from_millis(50), 20);
             let _ = std::process::Command::new("sudo").args(["-n", "kill", "-INT", &perf.id().to_string()]).status();
             let out = perf.wait_with_output().expect("perf ends");
             let text = String::from_utf8_lossy(&out.stderr).to_string();

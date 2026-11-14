@@ -36,6 +36,8 @@ const LINGER: Duration = Duration::from_secs(2);
 /// What a dropped connection's writer still tries to write.
 const DROP_FLUSH: Duration = Duration::from_secs(2);
 const STACK: usize = 128 * 1024;
+/// The writer takes messages from its channel until it holds this much unwritten, then writes (and checks the limits).
+const DRAIN_SLICE: usize = 256 * 1024;
 
 /// [`Shared::w_state`]: what the writer reports to the tick.
 pub const W_OK: u8 = 0;
@@ -438,7 +440,9 @@ fn writer_loop(stream: &mut TcpStream, rx: &Receiver<OutMsg>, sh: &Shared) -> u8
                 Err(RecvTimeoutError::Disconnected) => disconnected = Some(Instant::now()),
             }
         }
-        loop {
+        // (at most a slice of the backlog per pass: the encryption of a backlog that the tick keeps adding to would otherwise never end, and the pass
+        // with its overflow check never come)
+        while wbuf.len() < DRAIN_SLICE {
             match rx.try_recv() {
                 Ok(m) => handle(m, &mut enc, &mut wbuf, &mut closing),
                 Err(TryRecvError::Empty) => break,
