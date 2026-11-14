@@ -7,7 +7,9 @@
 //! 3. Otherwise the highest [`Class`] present wins: opaque, then translucent.
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
-//! 5. Biome = the most frequent biome of the group (same tie order); light = max sky and max block light of the group.
+//! 5. Biome = the most frequent biome of the group (same tie order); light (LK-5) = the **mean** sky and block light of the group's non-opaque children (air,
+//!    plants, water, leaves; rounded half up), so a forest floor or an overhang's underside keeps its shade at distance instead of taking the brightest child's
+//!    light; a group of nothing but opaque voxels (the interior, never seen) takes the maximum.
 //! 6. (LK-1) A water group stores its fill height in its meta nibble ([`crate::mesh::water_fill`]: n/16 of the voxel, 0 = full), from the highest water
 //!    child (a level-0 child stands at 8/9 of its block, a coarser one at its own fill), so the mesher's surface voxels reach vanilla's 62.89 at every level.
 //!
@@ -74,7 +76,9 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     }
     let mut cls = [Class::Air; 8];
     let mut water = [false; 8];
-    let (mut sky, mut blk) = (0u8, 0u8);
+    // (LK-5: the light sums of the non-opaque children and their number, and the maxima of all eight for a group that has none)
+    let (mut sky_max, mut blk_max) = (0u8, 0u8);
+    let (mut sky_sum, mut blk_sum, mut open) = (0u32, 0u32, 0u32);
     for (i, &gv) in g.iter().enumerate() {
         let mut c = table.class(gv);
         if c == Class::Plant {
@@ -82,9 +86,15 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
         }
         cls[i] = c;
         water[i] = c != Class::Air && table.is_water(gv);
-        sky = sky.max(voxel::sky_light(gv));
-        blk = blk.max(voxel::block_light(gv));
+        sky_max = sky_max.max(voxel::sky_light(gv));
+        blk_max = blk_max.max(voxel::block_light(gv));
+        if c != Class::Opaque {
+            sky_sum += voxel::sky_light(gv) as u32;
+            blk_sum += voxel::block_light(gv) as u32;
+            open += 1;
+        }
     }
+    let (sky, blk) = if open == 0 { (sky_max, blk_max) } else { (((2 * sky_sum + open) / (2 * open)) as u8, ((2 * blk_sum + open) / (2 * open)) as u8) };
     let best = *cls.iter().max().unwrap();
     let mut st = 0u16;
     if best != Class::Air {
@@ -408,12 +418,34 @@ mod tests {
         let g = grp([a, a, b, AIR], [a, pack(0, 7, 0x05), AIR, AIR]);
         let r = reduce_group(&g, &t);
         assert_eq!(voxel::biome(r), 3, "3 x a ties with 3 air voxels of biome 0; the upper layer (a) comes first");
-        assert_eq!(voxel::sky_light(r), 0xF);
-        assert_eq!(voxel::block_light(r), 0x5);
+        // (LK-5: the mean of the four air children: sky 0 everywhere, block light 5 / 4 rounded)
+        assert_eq!(voxel::sky_light(r), 0);
+        assert_eq!(voxel::block_light(r), 1);
         // an air group keeps light and biome
         let air = pack(0, 9, 0xF0);
         let r = reduce_group(&[air; 8], &t);
         assert_eq!((voxel::state(r), voxel::biome(r), voxel::light(r)), (0, 9, 0xF0));
+    }
+
+    #[test]
+    fn a_group_takes_the_mean_light_of_its_open_children_so_a_shaded_floor_stays_dark() {
+        let t = table();
+        let lit = pack(0, 0, 0xF0);
+        let dark = pack(0, 0, 0x00);
+        // a forest floor: the ground (stone, lit 0) below, above it two lit air voxels and two shaded ones under the canopy: the mean (7.5 -> 8), not the maximum 15
+        let g = grp([v(STONE); 4], [lit, lit, dark, dark]);
+        let r = reduce_group(&g, &t);
+        assert_eq!(voxel::sky_light(r), 8, "half up");
+        // the opaque children do not drag it down: stone with sky light 0 is not counted
+        let g = grp([v(STONE); 4], [lit, lit, lit, dark]);
+        assert_eq!(voxel::sky_light(reduce_group(&g, &t)), 11, "11.25 rounds to 11");
+        // nothing open: the interior keeps the brightest
+        let g = grp([pack(STONE << 4, 0, 0x30), pack(STONE << 4, 0, 0x90), v(STONE), v(STONE)], [v(STONE); 4]);
+        assert_eq!(voxel::sky_light(reduce_group(&g, &t)), 9);
+        // block light is averaged the same way
+        let torch = pack(0, 0, 0x0F);
+        let g = grp([v(STONE); 4], [torch, torch, dark, dark]);
+        assert_eq!(voxel::block_light(reduce_group(&g, &t)), 8);
     }
 
     #[test]

@@ -22,8 +22,9 @@ use crate::voxel::Voxel;
 use crate::SECTION_VOLUME;
 
 /// (2: LK-1 stores a water voxel's fill height in its meta nibble at levels >= 1: caches and server stores of format 1 are rebuilt;
-/// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1)
-pub const FORMAT: u8 = 3;
+/// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1;
+/// 4: LK-5 mips take the mean light of the group's non-opaque children, not the maximum)
+pub const FORMAT: u8 = 4;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;
