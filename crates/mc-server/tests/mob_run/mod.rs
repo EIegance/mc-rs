@@ -213,7 +213,7 @@ pub fn run(file: &str, opts: Opts) {
     let mut villagers: Vec<u64> = Vec::new();
     let mut zvils: Vec<u64> = Vec::new();
     let mut last_mob: u64 = 0;
-    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2", "ctnt", "citem", "putlate", "pbreath", "mspecial", "mdrop"];
+    let ops = ["wfill", "wspawnernbt", "otame", "mfire", "wspawner", "vil", "vilbaby", "minit", "mobat", "zvil", "zconv", "hdiff", "wtime", "wpin", "epin", "aitem", "give", "effect", "wweather", "gtarget", "atarget", "wtame", "wtarget", "mkill", "armor", "health", "p2at", "p2health", "m197", "wtame2", "ctnt", "citem", "putlate", "pbreath", "mspecial", "mdrop"];
     #[allow(clippy::needless_range_loop)]
     for k in 0..limit {
         let t = k as i32 + 1;
@@ -341,6 +341,14 @@ pub fn run(file: &str, opts: Opts) {
                     let id = *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
                     if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&id) {
                         m.mob.attack_target = None;
+                    }
+                }
+                "atarget" => {
+                    // MobEntity.setAttackTarget(entity) (`atarget i:tick i:mob i:target`)
+                    let find = |run: &Run, nid: i32| *run.server.world.entity_map.iter().find(|(_, e)| e.base().network_id == nid).map(|(id, _)| id).expect("the entity");
+                    let (a, b) = (find(&run, r.v(1).i()), find(&run, r.v(2).i()));
+                    if let Some(Entity::PathMob(m)) = run.server.world.entity_map.get_mut(&a) {
+                        m.mob.attack_target = Some(b);
                     }
                 }
                 "mkill" => {

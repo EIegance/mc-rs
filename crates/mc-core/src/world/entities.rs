@@ -252,6 +252,9 @@ impl World {
             _ => 0.0f32,
         };
         self.removed_eyes.insert(id, eye);
+        if matches!(gone, Entity::PathMob(c) if super::targets::is_monster_kind(c.kind)) {
+            self.removed_monster.insert(id);
+        }
     }
 
     /// Stores where the entity `id` was when it left, and forgets the oldest quarter of what is remembered when
@@ -267,6 +270,7 @@ impl World {
                     self.removed_positions.remove(&old);
                     self.removed_names.remove(&old);
                     self.removed_eyes.remove(&old);
+                    self.removed_monster.remove(&old);
                 }
             }
         }
