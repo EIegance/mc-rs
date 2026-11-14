@@ -105,9 +105,7 @@ fn a_target_beyond_the_follow_range_has_no_path_but_the_vox_walk_makes_one() {
 
 #[test]
 fn a_villager_40_blocks_from_its_bed_reaches_it_and_lies_down_by_13000() {
-    let mut cfg = VoxConfig::default();
-    cfg.schedule_offset = 0;
-    let mut w = flat(cfg);
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
     bed(&mut w, 20, 0);
     let id = spawn(&mut w, -20.5, 0.5, with_bed(20, 0));
     run(&mut w, 11900, 1100);
@@ -120,10 +118,7 @@ fn a_villager_40_blocks_from_its_bed_reaches_it_and_lies_down_by_13000() {
 
 #[test]
 fn a_walled_off_bed_is_given_up_with_the_hint_and_the_villager_stops_trying() {
-    let mut cfg = VoxConfig::default();
-    cfg.walk_giveup = 100;
-    cfg.schedule_offset = 0;
-    let mut w = flat(cfg);
+    let mut w = flat(VoxConfig { walk_giveup: 100, schedule_offset: 0, ..Default::default() });
     bed(&mut w, 12, 0);
     // a sealed box of stone around the bed, 3 high
     for x in 9..=15 {
@@ -161,9 +156,7 @@ fn a_walled_off_bed_is_given_up_with_the_hint_and_the_villager_stops_trying() {
 
 #[test]
 fn a_sleeper_is_in_the_bed_and_a_hit_wakes_it_for_the_night() {
-    let mut cfg = VoxConfig::default();
-    cfg.schedule_offset = 0;
-    let mut w = flat(cfg);
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
     bed(&mut w, 3, 3);
     let id = spawn(&mut w, 1.5, 3.5, with_bed(3, 3));
     run(&mut w, 12000, 300);
@@ -189,9 +182,7 @@ fn a_sleeper_is_in_the_bed_and_a_hit_wakes_it_for_the_night() {
 
 #[test]
 fn the_end_of_the_sleep_phase_wakes_the_sleeper() {
-    let mut cfg = VoxConfig::default();
-    cfg.schedule_offset = 0;
-    let mut w = flat(cfg);
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
     bed(&mut w, 3, 3);
     let id = spawn(&mut w, 1.5, 3.5, with_bed(3, 3));
     run(&mut w, 12000, 300);
