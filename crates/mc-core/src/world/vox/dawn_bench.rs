@@ -1,4 +1,5 @@
-//! A3-3 bench (ignored; `cargo test --release -p mc-core dawn_bench -- --ignored --nocapture`): villages of huts around a bell, the world ticked from the
+//! A3-3 bench (runs only with the env `DAWN_BENCH=1`, and then ends by panicking with its result line, which is what `remote.py test --summary` prints;
+//! `remote.py test --summary -- --profile release -p mc-core -k dawn_bench --env DAWN_BENCH=1`): villages of huts around a bell, the world ticked from the
 //! night over the dawn of day 1 and the morning after. Prints the tick thread's user-space instructions (Linux, `perf_event_open`; needs
 //! `kernel.perf_event_paranoid <= 2`, the bench tries `sudo -n sysctl` once) and the wall time per tick: steady (night, day) and the dawn window.
 
@@ -77,7 +78,7 @@ fn build(n: i32, per: i32) -> World {
                 put(&mut w, x, 60, z, 1, 0);
             }
         }
-        put(&mut w, x0, 61, z0, 216, 0);
+        // (no bell block: the path finder panics on ids the block table lacks until A3-1; the walk roots at the village centre)
         let v = w.villages.new_village();
         w.villages.arena[v].center = (x0, 61, z0);
         w.villages.arena[v].radius = 28;
@@ -121,6 +122,9 @@ fn build(n: i32, per: i32) -> World {
 }
 
 fn bench(n: i32, per: i32) {
+    if std::env::var_os("DAWN_BENCH").is_none() {
+        return;
+    }
     let mut w = build(n, per);
     let t0 = 22000i64;
     let mut rows: Vec<(i64, u64, u128)> = Vec::new();
@@ -150,7 +154,7 @@ fn bench(n: i32, per: i32) {
     let peak_ns = rows.iter().filter(|r| dawn(r)).map(|r| r.2).max().unwrap_or(0);
     let dawn_total: u64 = rows.iter().filter(|r| dawn(r)).map(|r| r.1).sum();
     let evaluated = w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.vil.vox.as_ref().is_some_and(|v| v.eval_day == 1))).count();
-    println!(
+    let line = format!(
         "BENCH villages={n} villagers={} evaluated={evaluated}: night mean {:.0} instr {:.0} us | day mean {:.0} instr {:.0} us | dawn window total {} instr, mean {:.0} instr, peak {} instr at tod {} | max tick wall {:.3} ms",
         n * per,
         mean(&night, &|r| r.1 as f64),
@@ -163,16 +167,15 @@ fn bench(n: i32, per: i32) {
         tod(peak.0),
         peak_ns as f64 / 1e6,
     );
+    panic!("{line}");
 }
 
 #[test]
-#[ignore]
 fn dawn_bench_3_villages_of_30() {
     bench(3, 30);
 }
 
 #[test]
-#[ignore]
 fn dawn_bench_200_villagers() {
     bench(4, 50);
 }
