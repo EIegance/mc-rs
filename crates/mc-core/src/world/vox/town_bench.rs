@@ -8,7 +8,7 @@ use super::dawn_bench::{build_with, hw};
 use super::*;
 
 /// The scenario's rows: (world time, instructions, wall ns) per tick.
-type Rows = Vec<(i64, u64, u128)>;
+type Rows = Vec<(i64, u64, u128, u128)>;
 
 fn player(w: &mut World, x: f64, z: f64) {
     let mut p = w.new_server_player("bench", (0, 60, 0), 0, 0);
@@ -55,13 +55,14 @@ fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
         let i0 = hw::instructions();
         let c0 = hw::thread_cpu_ns();
         w.vox_tick();
+        let vox_ns = hw::thread_cpu_ns() - c0;
         w.tick_entities();
         let ns = hw::thread_cpu_ns() - c0;
         let ins = match (i0, hw::instructions()) {
             (Some(a), Some(b)) => b - a,
             _ => 0,
         };
-        rows.push((t, ins, ns));
+        rows.push((t, ins, ns, vox_ns));
     }
     rows
 }
@@ -80,16 +81,18 @@ fn hash(w: &World) -> u64 {
     h
 }
 
-fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128)]) -> String {
+fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)]) -> String {
     let n = rows.len().max(1) as f64;
-    let (si, sn) = rows.iter().fold((0u64, 0u128), |(a, b), r| (a + r.1, b + r.2));
-    let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0));
+    let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
+    let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0, 0));
     let peak_ns = rows.iter().map(|r| r.2).max().unwrap_or(0);
     format!(
-        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
         si as f64 / n,
         si as f64 / n / f64::from(villagers),
         sn as f64 / n / 1000.0,
+        sv as f64 / n / 1000.0,
+        sn as f64 / n / 1000.0 / f64::from(villagers),
         peak.1,
         peak.0 % 24000,
         peak_ns as f64 / 1e6,
@@ -106,6 +109,11 @@ fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
     let mut w = make();
     let rows = run(&mut w, 6000, 6500);
     out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+    // the same day with the overhaul off (the vanilla villager ticks: what VOX adds is the difference)
+    let mut w = make();
+    w.vox = None;
+    let rows = run(&mut w, 6000, 6500);
+    out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
     // night
     let mut w = make();
     let rows = run(&mut w, 14000, 14500);
@@ -119,11 +127,11 @@ fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
     // dawn: the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
     let mut w = make();
     let rows = run(&mut w, 23000, 26000);
-    let win: Vec<&(i64, u64, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
+    let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
     out.push(line("  dawn ", &w, villagers, &win));
-    let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0));
-    let mut top: Vec<&(i64, u64, u128)> = win.clone();
-    top.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
+    let mut top: Vec<&(i64, u64, u128, u128)> = win.clone();
+    top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
     let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
     out.push(format!("  dawn tod-1 tick {} instr {:.2} ms | top5 {}", t1.1, t1.2 as f64 / 1e6, top5.join(" ")));
     panic!("{}", out.join("\n"));

@@ -81,6 +81,57 @@ pub(super) fn dist(a: (f64, f64, f64), x: f64, z: f64) -> f64 {
     ((a.0 - x).powi(2) + (a.2 - z).powi(2)).sqrt()
 }
 
+/// The mobs in `order` ask for a walk to the same cell; the indices of those that got a path.
+fn ask_walks(w: &mut World, mobs: &mut [crate::entity::PathMob], order: &[usize]) -> Vec<usize> {
+    let mut granted = Vec::new();
+    for &i in order {
+        let m = &mut mobs[i];
+        m.nav.path = None;
+        if w.vox_walk_to(&m.base, &m.living, &mut m.nav, (-2.5, 61.0, 0.5), 0.6, 3) {
+            granted.push(i);
+        }
+    }
+    granted
+}
+
+/// A4-5: at most 2 new searches per village per tick, the refused ones are served first next tick (first refused, first served) and the wait is no lack of
+/// progress for the give-up.
+#[test]
+fn a_village_starts_two_path_searches_a_tick_and_serves_the_refused_first() {
+    let mut w = flat(VoxConfig::default());
+    w.vox.as_mut().expect("VOX").villages.push(crate::vox_ext::VoxVillage { id: 1, center: (0, 61, 0), radius: 30, ..Default::default() });
+    let mut mobs = Vec::new();
+    for i in 0..4 {
+        let id = spawn(&mut w, -10.5, 0.5 + f64::from(i), VoxVillager::fresh(0));
+        let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!() };
+        m.base.on_ground = true;
+        mobs.push(m);
+    }
+    w.time = 1000;
+    assert_eq!(ask_walks(&mut w, &mut mobs, &[0, 1, 2, 3]), vec![0, 1], "two searches; 2 and 3 are refused");
+    w.time = 1001;
+    // (a walker that asks first but was not refused before waits behind the two that were)
+    assert_eq!(ask_walks(&mut w, &mut mobs, &[0, 3, 2]), vec![3, 2]);
+    let walk = w.vox.as_ref().expect("VOX").rt.walks.get(&mobs[3].base.id).expect("a walk").clone();
+    assert!(!walk.gave_up);
+    w.time = 1002;
+    assert_eq!(ask_walks(&mut w, &mut mobs, &[0]), vec![0], "nobody else asks: the budget is free");
+}
+
+#[test]
+fn a_walker_outside_every_village_is_not_limited() {
+    let mut w = flat(VoxConfig::default());
+    w.time = 5;
+    for i in 0..6u64 {
+        assert!(w.vox_walk_grant(100 + i, -10.5, 0.5), "no village at all: walker {i}");
+    }
+    w.vox.as_mut().expect("VOX").villages.push(crate::vox_ext::VoxVillage { id: 1, center: (500, 61, 500), radius: 30, ..Default::default() });
+    w.time = 6;
+    for i in 0..6u64 {
+        assert!(w.vox_walk_grant(100 + i, -10.5, 0.5), "a village far away: walker {i}");
+    }
+}
+
 /// The audit's finding F2: the path search stops at the follow range of 16, so a target 35 blocks away has no path for `nav_move_to`; the VOX walk takes a step.
 #[test]
 fn a_target_beyond_the_follow_range_has_no_path_but_the_vox_walk_makes_one() {

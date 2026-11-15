@@ -212,14 +212,27 @@ impl World {
             return;
         }
         let r2 = (radius as f64).powi(2);
-        let hostile = self.entity_map.values().any(|e| match e {
-            Entity::PathMob(m) => {
-                let (dx, dy, dz) = (m.base.x - center.0 as f64, m.base.y - center.1 as f64, m.base.z - center.2 as f64);
-                crate::world::targets::is_monster_kind(m.kind) && !m.base.removed && m.living.health > 0.0 && dx * dx + dz * dz <= r2 && dy.abs() <= 24.0
-            }
-            _ => false,
-        });
+        // (A4-5: the monsters are listed once per tick for every village's look, not scanned out of the entity map by each)
+        let stamp = (now, self.entity_map.len());
+        if self.vox.as_ref().and_then(|v| v.rt.hostiles.as_ref()).is_none_or(|h| (h.0, h.1) != stamp) {
+            let list: Vec<(f64, f64, f64)> = self
+                .entity_map
+                .values()
+                .filter_map(|e| match e {
+                    Entity::PathMob(m) if crate::world::targets::is_monster_kind(m.kind) && !m.base.removed && m.living.health > 0.0 => Some((m.base.x, m.base.y, m.base.z)),
+                    _ => None,
+                })
+                .collect();
+            let Some(vox) = self.vox.as_mut() else { return };
+            vox.rt.hostiles = Some((stamp.0, stamp.1, list));
+        }
         let Some(vox) = self.vox.as_mut() else { return };
+        let hostile = vox.rt.hostiles.as_ref().is_some_and(|h| {
+            h.2.iter().any(|&(x, y, z)| {
+                let (dx, dy, dz) = (x - center.0 as f64, y - center.1 as f64, z - center.2 as f64);
+                dx * dx + dz * dz <= r2 && dy.abs() <= 24.0
+            })
+        });
         let (state, rang) = ev::alarm_update(vox.rt.alarm.get(&vid).copied(), hostile, now, cfg);
         let Some(state) = state else { return };
         vox.rt.alarm.insert(vid, state);

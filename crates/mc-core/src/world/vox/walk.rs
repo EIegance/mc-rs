@@ -20,6 +20,25 @@ const RETRY: i64 = 20;
 /// The penalty (squared blocks) of a step cell that is not standable.
 const NOT_STANDABLE: f32 = 20_000.0;
 
+/// New path searches a village may start per tick (A4-5).
+const PATH_BUDGET: u8 = 2;
+/// Ticks a refused walker stays in the queue without asking again.
+const QUEUE_STALE: i64 = 10;
+
+/// The path budget of one village: the tick, the searches granted in it and the refused walkers (entity id, tick of the last ask) in the order of the first refusal.
+#[derive(Clone, Debug, Default)]
+pub struct VillageBudget {
+    tick: i64,
+    used: u8,
+    queue: Vec<(u64, i64)>,
+}
+
+/// `VillageBudget` per VOX village id (runtime only).
+#[derive(Clone, Debug, Default)]
+pub struct PathBudgets {
+    by_village: std::collections::HashMap<i32, VillageBudget>,
+}
+
 impl World {
     /// Walks a VOX mob towards `to` (feet position); true when a path was started. False also when the walk is given up (see `vox_walk_gave_up`).
     pub(in crate::world) fn vox_walk_to(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, to: (f64, f64, f64), speed: f64, safe_fall: i32) -> bool {
@@ -29,6 +48,9 @@ impl World {
             return false;
         }
         if self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).is_some_and(|w| self.time < w.retry) {
+            return false;
+        }
+        if !self.vox_walk_grant(e.id, e.x, e.z) {
             return false;
         }
         let ok = self.vox_walk_path(e, l, nav, to, d2, speed, safe_fall);
@@ -56,6 +78,41 @@ impl World {
         });
         let Some((x, y, z)) = found else { return false };
         self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, speed, safe_fall)
+    }
+
+    /// The path budget (A4-5): at most `PATH_BUDGET` new searches per village per tick, in the order the walkers were first refused (a refused walker keeps
+    /// walking its old path or waits, and asks again next tick; the wait is no lack of progress for the give-up). A walker outside every village is not limited.
+    pub(in crate::world) fn vox_walk_grant(&mut self, id: u64, x: f64, z: f64) -> bool {
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return true };
+        let Some(vid) = vox.villages.iter().find(|r| {
+            let lim = f64::from(r.radius.max(16) + 16);
+            (x - f64::from(r.center.0)).powi(2) + (z - f64::from(r.center.2)).powi(2) <= lim * lim
+        }).map(|r| r.id) else {
+            return true;
+        };
+        let b = vox.rt.path_budget.by_village.entry(vid).or_default();
+        if b.tick != now {
+            b.tick = now;
+            b.used = 0;
+            b.queue.retain(|q| now - q.1 <= QUEUE_STALE);
+        }
+        let pos = b.queue.iter().position(|q| q.0 == id);
+        if pos.unwrap_or(b.queue.len()) + usize::from(b.used) < usize::from(PATH_BUDGET) {
+            b.used += 1;
+            if let Some(p) = pos {
+                b.queue.remove(p);
+            }
+            return true;
+        }
+        match pos {
+            Some(p) => b.queue[p].1 = now,
+            None => b.queue.push((id, now)),
+        }
+        if let Some(w) = vox.rt.walks.get_mut(&id) {
+            w.since = now;
+        }
+        false
     }
 
     /// Whether the villager's current walk was given up (`walk.giveup` ticks without getting closer).

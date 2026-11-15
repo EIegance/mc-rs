@@ -110,6 +110,10 @@ pub struct VoxRuntime {
     pub leash_ok: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// A4-5: the path budget of each village (`world/vox/walk.rs`).
+    pub path_budget: crate::world::vox::walk::PathBudgets,
+    /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.
+    pub hostiles: Option<(i64, usize, Vec<(f64, f64, f64)>)>,
     /// The tick `walks` was last pruned.
     pub walks_pruned: i64,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
