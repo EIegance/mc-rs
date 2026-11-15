@@ -157,6 +157,7 @@ Alpha Testing" (2017); Castano, "Computing Alpha Mipmaps" (2010); Lysenko (0fps)
 7. Switches for the look fixes: **none** - they are simply how LOD looks.
 8. Overall direction (user 2026-11-10): "take a lot from how Voxy and DH does it. Heavy on the GPU like Voxy, seamless like DH, full textures on the nearby area like Voxy, and coloured noise texture on far distant like DH" - GPU-heavy LOD (Voxy), seamless transitions (DH), real textures on the near rings (Voxy), averaged colour + subtle coloured noise on the far rings (DH). Ideas only (DH LGPL-3.0; Voxy all rights reserved).
    User follow-up: "idk how it works exactly, it's up to you to make it look and perform great" - the techniques are ours to choose, judged by real-vs-LOD shots and GPU ms.
+9. **LOD ambient occlusion default (user decision 2026-11-14): ON.** The distant-terrain AO (LK-5) has no switch of its own: it follows the vanilla Smooth Lighting option (`options.rs` `ambient_occlusion`, default 2 = Maximum), so it is on by default. Turning Smooth Lighting Off turns it off. No new registry row; `MC_LOD_AO=0` stays a development knob only.
 
 ## Native 80 truth (one-time reference set, 2026-11-13)
 The LOD target is 80 chunks, so the truth for it is the game itself at native render distance 80 (Extended View Distance on, `render_distance=80`, `lod` off; the
