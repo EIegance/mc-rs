@@ -1517,7 +1517,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     slider("max-pending-per-ip", Server, "Pending per IP", 0, 100, 1, "", "16", Restart)
         .dedicated()
-        .hint("Most unfinished logins one address may hold; an IPv6 address counts by its /64, all of one machine. 0 is no limit.")
+        .hint("Most unfinished logins one address may hold, an IPv6 address counting by its /64 (all of one machine); 0 is no limit.")
         .at(U::Server, "Server"),
     tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
         .dedicated()

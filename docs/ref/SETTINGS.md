@@ -415,7 +415,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `max-connections-per-ip` | Connections per IP | `32` | 0..100 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
 | `login-timeout` | Login Timeout | `60` | 0..600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
 | `max-pending-logins` | Pending Logins | `256` | 0..1024 step 16 | - | Restart | - | Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt. |
-| `max-pending-per-ip` | Pending per IP | `16` | 0..100 step 1 | - | Restart | - | Most unfinished logins one address may hold; an IPv6 address counts by its /64, all of one machine. 0 is no limit. |
+| `max-pending-per-ip` | Pending per IP | `16` | 0..100 step 1 | - | Restart | - | Most unfinished logins one address may hold, an IPv6 address counting by its /64 (all of one machine); 0 is no limit. |
 | `server-log-times` | Log Time Stamps | `true` | on / off | - | Restart | - | Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file. |
 | `refuse-newer-world` | Refuse Newer World | `false` | on / off | - | Restart | - | The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on. |
 | **World Generation** | | | | | | | |
