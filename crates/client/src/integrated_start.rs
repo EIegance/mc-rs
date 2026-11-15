@@ -321,8 +321,10 @@ impl App {
             s.enabled && lan
         };
         let hardening = crate::ext_options::current().server_hardening;
+        let io_threads = crate::ext_options::current().network_io_threads;
         cfg.setup = Some(Box::new(move |net, _| {
             net.hardening = hardening;
+            net.network_io_threads = io_threads;
             net.voice_cfg = mc_server::voice_net::VoiceConfig { enabled: voice_lan, ..Default::default() };
             net.far_max = far_max;
             net.far_threads = 1;
@@ -695,6 +697,7 @@ mod server_rules_tests {
             ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
             ("server_relight", "server-relight", "off"),
             ("server_hardening", "server-hardening", "on"),
+            ("network_io_threads", "network-io-threads", "on"),
         ] {
             let row = mc_settings::setting(key).unwrap_or_else(|| panic!("{key} has no registry row"));
             assert_eq!(row.side, mc_settings::Side::Integrated { server_key }, "{key}");

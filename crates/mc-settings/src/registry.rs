@@ -1274,6 +1274,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
         .at(U::World, "Rules"),
+    tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
+        .integrated("network-io-threads")
+        .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
+        .at(U::World, "Simulation"),
     tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
         .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
@@ -1506,6 +1510,14 @@ pub static SETTINGS: &[Setting] = &[
     slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
         .dedicated()
         .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
+        .at(U::Server, "Server"),
+    slider("max-pending-logins", Server, "Pending Logins", 0, 1024, 16, "", "256", Restart)
+        .dedicated()
+        .hint("Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt.")
+        .at(U::Server, "Server"),
+    slider("max-pending-per-ip", Server, "Pending per IP", 0, 100, 1, "", "16", Restart)
+        .dedicated()
+        .hint("Most unfinished logins one address may hold, an IPv6 address counting by its /64 (all of one machine); 0 is no limit.")
         .at(U::Server, "Server"),
     tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
         .dedicated()

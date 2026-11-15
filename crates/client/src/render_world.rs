@@ -504,6 +504,53 @@ struct AnimSlots {
     member: Vec<bool>,
 }
 
+/// Resident pass lists (`TerrainSink::wants_slot_table`): what the opaque pass needs about the slots, kept in step by `refresh_slot_to`, so that the pass
+/// is made from bitmaps (the visible slots AND the slots the section graph reached AND the slots with a list) and the sink keeps the slots' handles, instead
+/// of a loop over the layer's list that reads every visible slot.
+#[derive(Default)]
+struct SlotLog {
+    /// The sink keeps the slot table (asked at `with_sink` / `replace_sink`).
+    on: bool,
+    /// The window was made again with this many slots since the sink was told.
+    reset: Option<usize>,
+    /// Slots whose lists changed since the sink was told (in order; only while `on`).
+    changes: Vec<crate::terrain_sink::SlotLists>,
+    /// Per layer: the slots with a list (`lists[layer] != 0`).
+    present: [Vec<u64>; 2],
+    /// The slots whose section's geometry leaves its box (`graph.spill != 0`): the section graph may count them reached through a neighbour.
+    spill: Vec<u64>,
+    /// The pass' bitmap (scratch).
+    out: Vec<u64>,
+}
+
+impl SlotLog {
+    fn resize(&mut self, slots: usize) {
+        let words = slots.div_ceil(64);
+        for v in self.present.iter_mut().chain(std::iter::once(&mut self.spill)) {
+            v.clear();
+            v.resize(words, 0);
+        }
+        self.changes.clear();
+        self.reset = self.on.then_some(slots);
+    }
+
+    fn put(bits: &mut [u64], i: usize, on: bool) {
+        if let Some(w) = bits.get_mut(i >> 6) {
+            *w = *w & !(1 << (i & 63)) | u64::from(on) << (i & 63);
+        }
+    }
+
+    /// Slot `i` had the lists `old` and has `new`.
+    fn set_lists(&mut self, i: usize, old: [u32; 2], new: [u32; 2]) {
+        for (bits, &id) in self.present.iter_mut().zip(new.iter()) {
+            Self::put(bits, i, id != 0);
+        }
+        if self.on && old != new {
+            self.changes.push(crate::terrain_sink::SlotLists { slot: i as u32, lists: new });
+        }
+    }
+}
+
 impl Slot {
     /// The slot has a display list (in either layer) and animated sprites among its layers' sprites.
     fn has_list_and_anim(&self) -> bool {
@@ -643,6 +690,22 @@ pub fn draw_lists() -> bool {
     DRAW_LISTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Resident pass lists: `MC_CP3_OFF=slotlists` (a comma list, as the other CP3 kill switches) draws the opaque pass from the game's list as before.
+fn slot_lists_on() -> bool {
+    !crate::cp3_switch::off("slotlists")
+}
+
+/// `MC_GFX_DIFF=slot_lists`: the opaque pass is made from the game's list while this is off (the table the sink keeps stays current either way).
+static SLOT_LISTS_PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Opaque passes made from bitmaps, and the sections they drew (the counts of the diff).
+pub static BIT_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static BIT_SECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The picture gate's switch: whether the opaque pass may be made from bitmaps.
+pub fn set_slot_lists_pass(on: bool) {
+    SLOT_LISTS_PASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// PERF-1: `MC_LIST_CHECK=1` compares every pass's slot list with the scan of the whole window it replaces (the slots, in order) and panics on a difference.
 fn list_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -776,6 +839,8 @@ pub struct WorldRenderer {
     listed: Listed,
     /// PERF-GEN-3: the visible-section bitmap of the slots (see [`VisBits`]).
     vis: VisBits,
+    /// Resident pass lists (see [`SlotLog`]).
+    slot_log: SlotLog,
     /// PERF-STREAM-2: the re-sort on a worker thread (off unless `set_async_sort`).
     async_sort: AsyncSort,
     prev_cam: (f64, f64, f64),
@@ -879,6 +944,7 @@ impl WorldRenderer {
             sort_tmp: Vec::new(),
             listed: Listed::default(),
             vis: VisBits::default(),
+            slot_log: SlotLog::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -902,6 +968,7 @@ impl WorldRenderer {
         r.feed_atlas(atlas, Some(anim));
         // (WG-D6: a sink that outlives a world is told this one's rows, vanilla's until the game says otherwise)
         r.sink.set_section_range(0, 16);
+        r.slot_log.on = r.sink.wants_slot_table() && slot_lists_on();
         r.reload(view_distance);
         for m in meshes {
             r.replace(m.key, Some(m));
@@ -945,6 +1012,7 @@ impl WorldRenderer {
         self.slots.clear();
         self.listed.valid = false;
         self.anim_slots.valid = false;
+        self.slot_log.resize(n);
         for i in 0..n as i32 {
             let x = i % self.count_x;
             let y = i / self.count_x % self.sy_count + self.sy_min;
@@ -1023,6 +1091,7 @@ impl WorldRenderer {
     fn refresh_slot_to(&mut self, i: usize, new: [u32; 2], key: Option<(i32, i32, i32)>) {
         let old = self.slots[i].lists;
         self.slots[i].lists = new;
+        self.slot_log.set_lists(i, old, new);
         if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
         }
@@ -1058,6 +1127,7 @@ impl WorldRenderer {
                 self.slots[i].graph = Default::default();
             }
         }
+        SlotLog::put(&mut self.slot_log.spill, i, self.slots[i].graph.spill != 0);
         if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
             self.anim_slots.list.push(i as u32);
         }
@@ -1105,6 +1175,9 @@ impl WorldRenderer {
     pub fn replace_sink(&mut self, sink: Box<dyn TerrainSink>, atlas: &Atlas) {
         self.clear_world();
         self.sink = sink;
+        // (the new sink has no slot table: the window is made again for it, every slot without lists, as `clear_world` left them)
+        self.slot_log.on = self.sink.wants_slot_table() && slot_lists_on();
+        self.slot_log.resize(self.slots.len());
         // (the sort worker converts with the sink's converter: the next one is made with the new sink's)
         self.tsort.worker = None;
         self.reset_atlas_first_frames(atlas);
@@ -1759,6 +1832,7 @@ impl WorldRenderer {
         if view_distance != self.view_distance {
             self.reload(view_distance);
         }
+        self.flush_slot_log();
         if pass == 0 {
             crate::frame_log::span("sort_take", || self.take_async_sort());
         }
@@ -1806,6 +1880,10 @@ impl WorldRenderer {
         let use_graph = self.walk.used && crate::section_graph::active();
         // CLIENT-PERF-5: a sink whose pass does not read the ghosts gets the list without them (`dropped` counts them, so the figures below stay the list's)
         let keep_ghosts = self.sink.wants_ghosts(pass, self.depth_only);
+        // Resident pass lists: the opaque colour pass of a sink that keeps the slot table is made from bitmaps (nothing is listed, sorted or handed over)
+        if pass == 0 && !self.depth_only && !keep_ghosts && self.bits_pass_possible() {
+            return self.render_pass_bits(cam, use_graph);
+        }
         let mut dropped = 0usize;
         // (the glass test below looks at the ghosts too: it decides whether the depth-only pass is left out)
         let watch_glass = !sorted && pass == 1 && !self.tint_glass.is_empty();
@@ -1944,6 +2022,83 @@ impl WorldRenderer {
         }
         self.pass_scratch = draws;
         count
+    }
+
+    /// Resident pass lists: the sink is told the slots whose lists changed since the last pass (or that the window was made again).
+    fn flush_slot_log(&mut self) {
+        if self.slot_log.reset.is_none() && self.slot_log.changes.is_empty() {
+            return;
+        }
+        let (reset, changes) = (self.slot_log.reset.take(), std::mem::take(&mut self.slot_log.changes));
+        self.sink.set_slot_lists(reset, &changes);
+        self.slot_log.changes = changes;
+        self.slot_log.changes.clear();
+    }
+
+    /// Resident pass lists: whether the opaque pass may be made from bitmaps now. The visible bitmap must be current for the window (`prepare_visibility`), no
+    /// full detail ring or fog culling may leave sections out (those tests read the slot), and the check modes (`MC_LIST_CHECK`) and the vanilla loop
+    /// (`draw_lists` off) keep the list.
+    fn bits_pass_possible(&self) -> bool {
+        #[cfg(test)]
+        let ring = self.ring_test.clone().or_else(crate::lod_ring::current);
+        #[cfg(not(test))]
+        let ring = crate::lod_ring::current();
+        let words = self.slots.len().div_ceil(64);
+        self.slot_log.on
+            && SLOT_LISTS_PASS.load(std::sync::atomic::Ordering::Relaxed)
+            && ring.is_none()
+            && self.fog_cull.is_none()
+            && draw_lists()
+            && !list_check()
+            && self.vis.ready
+            && self.vis.stamp.is_some_and(|s| s.1 == self.walk.epoch)
+            && self.vis.bits.len() == words
+            && self.slot_log.present[0].len() == words
+            && self.slot_log.spill.len() == words
+    }
+
+    /// Resident pass lists: `render_pass` for the opaque layer from bitmaps. The slots drawn are those with a layer 0 list, visible by the mesh queue's flags, and
+    /// (with the section graph in use) reached by its walk (`graph_drawn`): the same set the loop over the layer's list keeps without ghosts.
+    fn render_pass_bits(&mut self, cam: (f64, f64, f64), use_graph: bool) -> i32 {
+        self.vis.ready = false;
+        let words = self.vis.bits.len();
+        let mut out = std::mem::take(&mut self.slot_log.out);
+        out.clear();
+        let (mut listed, mut drawn) = (0u64, 0u64);
+        for w in 0..words {
+            let seen = self.vis.bits[w] & self.slot_log.present[0][w];
+            let mut keep = seen;
+            if use_graph {
+                // (`touched` past the walk's slots reads as touched; a slot the walk did not touch may still be reached through a neighbour its geometry spills into)
+                let reached = self.walk.done.as_ref().map_or(!0, |d| d.touched_bits.get(w).copied().unwrap_or(!0));
+                keep &= reached;
+                let mut maybe = seen & !reached & self.slot_log.spill[w];
+                while maybe != 0 {
+                    let i = w * 64 + maybe.trailing_zeros() as usize;
+                    maybe &= maybe - 1;
+                    if self.graph_drawn(i) {
+                        keep |= 1 << (i & 63);
+                    }
+                }
+            }
+            listed += u64::from(seen.count_ones());
+            drawn += u64::from(keep.count_ones());
+            out.push(keep);
+        }
+        crate::frame_log::span("t_sink", || self.sink.draw_pass_bits(&crate::terrain_sink::PassBits { layer: 0, depth_only: false, view: self.view.as_ref(), cam, bits: &out }));
+        self.slot_log.out = out;
+        let graph_culled = listed - drawn;
+        BIT_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        BIT_SECTIONS.fetch_add(drawn, std::sync::atomic::Ordering::Relaxed);
+        if use_graph {
+            crate::section_graph::TESTED.fetch_add(listed, std::sync::atomic::Ordering::Relaxed);
+            crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
+            crate::frame_log::count("#graph_culled", graph_culled);
+        }
+        self.walk.audit.last = [listed, graph_culled, 0];
+        crate::frame_log::count("#terrain_drawn", drawn);
+        crate::frame_log::count("#fog_culled", 0);
+        listed as i32
     }
 
     /// PERF-GEN-3: makes the slot bitmap of the visible sections current for the next `render_pass` call (which then skips the slots whose bit is
@@ -2260,6 +2415,7 @@ impl WorldRenderer {
         for i in 0..self.slots.len() {
             let o = self.slots[i].origin;
             self.slots[i].graph = self.graph.get(&(o.0 >> 4, o.1 >> 4, o.2 >> 4)).cloned().unwrap_or_default();
+            SlotLog::put(&mut self.slot_log.spill, i, self.slots[i].graph.spill != 0);
         }
         // (the walks in use and in the making were made under the other rule)
         self.walk.epoch += 1;
@@ -2940,6 +3096,7 @@ mod tests {
             sort_tmp: Vec::new(),
             listed: Listed::default(),
             vis: VisBits::default(),
+            slot_log: SlotLog::default(),
             async_sort: AsyncSort::default(),
             prev_cam: (-9999.0, -9999.0, -9999.0),
             window_sorted: false,
@@ -2960,6 +3117,7 @@ mod tests {
             recycled: Vec::new(),
             torus: Torus::default(),
         };
+        r.slot_log.on = r.sink.wants_slot_table();
         r.reload(view_distance);
         std::mem::ManuallyDrop::new(r)
     }
@@ -3102,6 +3260,193 @@ mod tests {
         // a pass with nothing to draw still reaches the sink (the atlas is bound)
         assert_eq!(r.render_pass((8.0, 70.0, 8.0), (8.0, 70.0, 8.0), 0, 0, &|_| false), 0);
         assert_eq!(rec.0.borrow().as_slice(), &[Ev::Draw(0, vec![])]);
+    }
+
+    /// A sink that keeps the slot table and records, per opaque pass, the handles it drew: from the list (`draw_pass`) or from the bitmap (`draw_pass_bits`).
+    #[derive(Clone, Default)]
+    struct BitsRec(std::rc::Rc<std::cell::RefCell<BitsLog>>);
+
+    /// The sink's slot table, the passes it drew (from bits, handles) and how often it was told the table.
+    type BitsLog = (Vec<[u32; 2]>, Vec<(bool, Vec<u32>)>, u32);
+
+    impl TerrainSink for BitsRec {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            unreachable!()
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, pass: &PassDraw) {
+            let mut ids: Vec<u32> = pass.sections.iter().map(|s| s.handle).collect();
+            ids.sort_unstable();
+            self.0.borrow_mut().1.push((false, ids));
+        }
+        fn wants_ghosts(&self, _: usize, _: bool) -> bool {
+            false
+        }
+        fn wants_slot_table(&self) -> bool {
+            true
+        }
+        fn set_slot_lists(&mut self, reset: Option<usize>, changes: &[crate::terrain_sink::SlotLists]) {
+            let mut st = self.0.borrow_mut();
+            if let Some(n) = reset {
+                st.0.clear();
+                st.0.resize(n, [0; 2]);
+            }
+            for c in changes {
+                st.0[c.slot as usize] = c.lists;
+            }
+            st.2 += 1;
+        }
+        fn draw_pass_bits(&mut self, pass: &crate::terrain_sink::PassBits) {
+            let mut st = self.0.borrow_mut();
+            let mut ids = Vec::new();
+            for (w, &word) in pass.bits.iter().enumerate() {
+                for b in 0..64 {
+                    if word >> b & 1 != 0 {
+                        let id = st.0[w * 64 + b][pass.layer];
+                        if id != 0 {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+            ids.sort_unstable();
+            st.1.push((true, ids));
+        }
+    }
+
+    /// The opaque pass made from bitmaps draws the very sections the loop over the layer's list does, through window moves, sections that come and go
+    /// and a changing visibility; the sink's slot table follows `refresh_slot` exactly.
+    #[test]
+    fn the_opaque_pass_from_bitmaps_draws_what_the_list_loop_draws() {
+        let rec = BitsRec::default();
+        let mut r = headless_with(WINDOW_CUSTOM + 3, Box::new(rec.clone()));
+        assert!(r.slot_log.on);
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut id = 0u32;
+        let mut epoch = 1u64;
+        let mut cam = (8.0f64, 70.0f64, 8.0f64);
+        for round in 0..12 {
+            // sections come and go (some with only a translucent list, some with none)
+            for _ in 0..60 {
+                let key = ((next() % 9) as i32 - 4, 4 + (next() % 3) as i32, (next() % 9) as i32 - 4);
+                match next() % 4 {
+                    0 => {
+                        r.sections.remove(&key);
+                    }
+                    1 => {
+                        id += 1;
+                        r.sections.insert(key, SectionHandle([0, id]));
+                    }
+                    _ => {
+                        id += 1;
+                        r.sections.insert(key, SectionHandle([id, if next() % 2 == 0 { id } else { 0 }]));
+                    }
+                }
+            }
+            // the window moves now and then
+            if round % 3 == 2 {
+                cam = (cam.0 + 40.0, cam.1, cam.2 - 25.0);
+            }
+            r.sort_chunks(cam.0 as i32, cam.1 as i32, cam.2 as i32);
+            for i in 0..r.slots.len() {
+                r.refresh_slot(i);
+            }
+            let salt = next();
+            let visible = move |k: (i32, i32, i32)| (k.0 as u64).wrapping_mul(31).wrapping_add((k.1 as u64).wrapping_mul(131)).wrapping_add((k.2 as u64).wrapping_mul(7919)).wrapping_add(salt) % 3 != 0;
+            epoch += 1;
+            // (a first pass makes the sort the window wants, which can recycle slots)
+            r.render_pass(cam, cam, WINDOW_CUSTOM + 3, 1, &visible);
+            rec.0.borrow_mut().1.clear();
+            // bitmaps: the visible bits are current
+            r.prepare_visibility(epoch, 0, None, &visible, &|_, _, _, _| None);
+            let n_bits = r.render_pass(cam, cam, WINDOW_CUSTOM + 3, 0, &visible);
+            // the list loop: the bits are not made for this call
+            let n_list = r.render_pass(cam, cam, WINDOW_CUSTOM + 3, 0, &visible);
+            let log = rec.0.borrow();
+            assert_eq!(log.1.len(), 2, "round {round}");
+            assert_eq!((log.1[0].0, log.1[1].0), (true, false), "round {round}: the first pass is the bitmap one, the second the list");
+            assert_eq!(log.1[0].1, log.1[1].1, "round {round}: the same handles");
+            assert_eq!(n_bits, n_list, "round {round}: the same count");
+            // the sink's table is the window's
+            let table: Vec<[u32; 2]> = r.slots.iter().map(|s| s.lists).collect();
+            assert_eq!(log.0, table, "round {round}: the slot table");
+        }
+    }
+
+    /// The section graph's part of the bitmap pass: a slot the walk did not touch is drawn only when its geometry spills into a touched neighbour.
+    #[test]
+    fn the_bitmap_pass_keeps_the_slots_the_walk_reached_or_the_spill_reaches() {
+        let rec = BitsRec::default();
+        let mut r = headless_with(WINDOW_CUSTOM + 2, Box::new(rec.clone()));
+        r.sort_chunks(8, 70, 8);
+        let n = r.slots.len();
+        let touched: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
+        for i in 0..r.slots.len() {
+            r.refresh_slot_to(i, [i as u32 + 1, 0], None);
+            // every fifth slot spills towards +x
+            r.slots[i].graph.spill = u8::from(i % 5 == 0);
+            let spills = r.slots[i].graph.spill != 0;
+            SlotLog::put(&mut r.slot_log.spill, i, spills);
+        }
+        r.walk.done = Some(crate::section_graph::Done {
+            seq: 1,
+            epoch: 0,
+            eye: [0.0; 3],
+            radius: 1.0,
+            cone: crate::section_graph::Cone::around(&[[0.0, 0.0, 1.0]; 4], 0.1),
+            touched_bits: crate::section_graph::pack_touched(&touched),
+            touched,
+            sources: vec![],
+            ok: true,
+            visited: 0,
+            reached: vec![],
+            starts: vec![],
+            vis: vec![],
+        });
+        r.vis.bits = vec![!0u64; n.div_ceil(64)];
+        r.vis.ready = true;
+        r.vis.stamp = Some((0, r.walk.epoch, r.sy_min, r.sy_count, r.count_x, r.count_z));
+        r.flush_slot_log();
+        let listed = r.render_pass_bits((8.0, 70.0, 8.0), true);
+        assert_eq!(listed as usize, n);
+        let log = rec.0.borrow();
+        let want: Vec<u32> = (0..n).filter(|&i| r.graph_drawn(i)).map(|i| i as u32 + 1).collect();
+        assert!(want.len() > n / 3 && want.len() < n, "the spill adds slots but not all of them");
+        assert_eq!(log.1[0].1, want);
+        // with the graph off every slot with a list is drawn
+        drop(log);
+        r.vis.ready = true;
+        r.render_pass_bits((8.0, 70.0, 8.0), false);
+        assert_eq!(rec.0.borrow().1[1].1.len(), n);
+    }
+
+    #[test]
+    fn the_slot_table_is_told_again_when_the_window_is_made_again_or_the_sink_replaced() {
+        let rec = BitsRec::default();
+        let mut r = headless_with(WINDOW_CUSTOM + 2, Box::new(rec.clone()));
+        r.sort_chunks(8, 70, 8);
+        r.sections.insert((0, 4, 0), SectionHandle([5, 0]));
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        r.flush_slot_log();
+        let at = r.slot_index((0, 4, 0)).unwrap();
+        assert_eq!(rec.0.borrow().0[at], [5, 0]);
+        // a bigger window: the table is made again, then the section is found again by its key
+        r.reload(WINDOW_CUSTOM + 3);
+        r.flush_slot_log();
+        assert_eq!(rec.0.borrow().0.len(), r.slots.len());
+        assert!(rec.0.borrow().0.iter().all(|l| *l == [0; 2]) || r.slots.iter().zip(rec.0.borrow().0.iter()).all(|(s, l)| s.lists == *l));
+        // nothing to tell: the sink is not called
+        let calls = rec.0.borrow().2;
+        r.flush_slot_log();
+        assert_eq!(rec.0.borrow().2, calls);
     }
 
     #[test]

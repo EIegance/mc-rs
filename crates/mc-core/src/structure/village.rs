@@ -844,6 +844,8 @@ impl VillagePiece {
                 self.well(world, clip);
                 // (VOX hostile village: skulls on the well; no vanilla Random draw; only while the overhaul is on)
                 self.vox_hostile_well(world, clip);
+                // (VOX A3-1: the village's bell on the roof; no vanilla Random draw; only while the overhaul and `bp_vox_blocks` are on)
+                self.vox_well_bell(world, clip);
                 true
             }
             _ => {

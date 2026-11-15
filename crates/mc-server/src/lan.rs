@@ -269,11 +269,13 @@ pub struct LanHost {
     stub_port: Option<u16>,
     /// The port of the open listener.
     pub port: Option<u16>,
+    /// `network-io-threads` (NIO-3), taken from [`Net::network_io_threads`] when the game is published: the listener serves its sockets on I/O threads.
+    pub io_threads: bool,
 }
 
 impl LanHost {
     pub fn new(motd: &str) -> LanHost {
-        LanHost { motd: motd.to_string(), net: LanNet::from_env(), listener: None, pinger: None, published: false, stub_port: None, port: None }
+        LanHost { motd: motd.to_string(), net: LanNet::from_env(), listener: None, pinger: None, published: false, stub_port: None, port: None, io_threads: false }
     }
 
     /// A host that opens no sockets and always publishes on `port` (tests and the oracle comparison).
@@ -290,7 +292,7 @@ impl LanHost {
             // (an IOException of the free-port search is swallowed: -1; a port <= 0 is the fallback)
             let found = local_port(&self.net).map(i32::from).unwrap_or(-1);
             let port = if found <= 0 { FALLBACK_PORT } else { found as u16 };
-            let listener = Listener::bind(&self.net.bind_address().to_string(), port, &self.motd)?;
+            let listener = Listener::bind_with(&self.net.bind_address().to_string(), port, &self.motd, crate::netio::IoMode::for_setting(self.io_threads))?;
             self.port = Some(port);
             self.listener = Some(listener);
         }
@@ -301,6 +303,7 @@ impl LanHost {
     /// the pinger's socket answers null, with the game already published), then the player manager's game mode and cheats for the
     /// players who join. `None` is vanilla's null ("commands.publish.failed").
     pub fn publish(&mut self, net: &mut Net, game_mode: i32, allow_commands: bool) -> Option<String> {
+        self.io_threads = net.network_io_threads;
         let port = self.get_port().ok()?;
         crate::slog!("Started on {port}");
         self.published = true;
@@ -325,7 +328,9 @@ impl LanHost {
 
     /// `IntegratedServer.shutdown()` / `stop()`: the listener closes ("Stopping server connection"), the last pinger is interrupted.
     pub fn close(&mut self) {
-        if self.listener.take().is_some() {
+        if let Some(mut l) = self.listener.take() {
+            // (threaded: the queued kicks are sent and the I/O threads end; inline: nothing to do)
+            l.shutdown(std::time::Duration::from_millis(300));
             crate::slog!("Stopping server connection");
         }
         if let Some(p) = self.pinger.take() {
@@ -337,6 +342,17 @@ impl LanHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_listener_follows_network_io_threads() {
+        for threads in [false, true] {
+            let mut h = LanHost::new("t - w");
+            h.io_threads = threads;
+            h.get_port().expect("a free port");
+            assert_eq!(h.listener.as_ref().unwrap().mode(), crate::netio::IoMode::for_setting(threads));
+            h.close();
+        }
+    }
 
     #[test]
     fn the_metadata_is_motd_and_port_in_their_tags() {

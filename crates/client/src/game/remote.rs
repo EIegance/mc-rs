@@ -1526,6 +1526,7 @@ impl Game {
                     atlas: &self.atlas,
                     colors: &self.colors,
                     fancy: self.fancy,
+                    smooth_lighting: self.ao != 0,
                 });
             }
             for msg in l.remote_tick(now) {

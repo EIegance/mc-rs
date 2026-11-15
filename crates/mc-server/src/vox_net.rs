@@ -6,6 +6,8 @@
 
 use mc_core::item::ItemStack;
 use mc_core::village::TradeOffer;
+use mc_core::vox_ext::explain::{self, Breakdown, Mode, PriceFactors, Who};
+use mc_core::vox_ext::happiness::{self as happy, HappyItem, HappyPart};
 use mc_core::vox_ext::ledger::{self, Edit, EditError, Role};
 use mc_core::vox_ext::types::{Need, NeedState, Prof};
 use mc_core::vox_ext::{view, VoxVillager};
@@ -20,6 +22,50 @@ use crate::Net;
 
 /// How near (blocks) a player must be to a village's Ledger to edit it.
 const EDIT_REACH: f64 = 48.0;
+
+/// The most often one player is shown the title of one village (ticks: 5 minutes).
+pub const ENTER_COOLDOWN: i32 = 6000;
+/// How often (ticks) the players' positions are matched to the villages.
+const ENTER_PERIOD: i32 = 20;
+
+/// Per player (that listed `MCRS|Vox.Enter`): the village record it stood in at the last look and the tick each village's title was last shown.
+#[derive(Clone, Debug, Default)]
+pub struct EnterTracker {
+    inside: Option<i32>,
+    shown: std::collections::HashMap<i32, i32>,
+}
+
+impl EnterTracker {
+    /// The player is now in village `village` (a record id) or in none, at tick `now`: whether to show the title. Only on entering (the change from outside or
+    /// another village), and at most once per village per [`ENTER_COOLDOWN`] ticks.
+    pub fn enter(&mut self, village: Option<i32>, now: i32) -> bool {
+        if self.inside == village {
+            return false;
+        }
+        self.inside = village;
+        let Some(v) = village else { return false };
+        if self.shown.get(&v).is_some_and(|&t| now.wrapping_sub(t) < ENTER_COOLDOWN) {
+            return false;
+        }
+        self.shown.insert(v, now);
+        true
+    }
+}
+
+/// The village record (an index) a point is in: the nearest centre within the village's radius + 16 (horizontally).
+pub fn village_at(villages: &[mc_core::vox_ext::types::VoxVillage], x: f64, z: f64) -> Option<usize> {
+    villages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            let reach = f64::from((v.radius + 16).max(32));
+            let (dx, dz) = (f64::from(v.center.0) + 0.5 - x, f64::from(v.center.2) + 0.5 - z);
+            let d = dx * dx + dz * dz;
+            (d <= reach * reach).then_some((i, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
 
 /// An item stack on the wire.
 pub fn wire_slot(s: &ItemStack) -> ch::WireSlot {
@@ -101,6 +147,105 @@ pub fn needs_message(world: &World, eid: u64, network_id: i32) -> Option<Message
         supply_iron: supply.0.clamp(0, i32::from(i16::MAX)) as i16,
         supply_diamond: supply.1.clamp(0, i32::from(i16::MAX)) as i16,
     })
+}
+
+/// The `Ui` flags of a server's alpha 4 explanation switches.
+pub fn ui_flags(cfg: &mc_core::vox_ext::VoxConfig) -> u8 {
+    (if cfg.ui_need_hints { ch::ui::NEED_HINTS } else { 0 }) | (if cfg.ui_happy_parts { ch::ui::HAPPY_PARTS } else { 0 }) | (if cfg.ui_price_breakdown { ch::ui::PRICE } else { 0 })
+}
+
+/// The wire code of a happiness part.
+fn part_code(p: HappyPart) -> u8 {
+    match p {
+        HappyPart::Needs => ch::part::NEEDS,
+        HappyPart::Safety => ch::part::SAFETY,
+        HappyPart::Leisure => ch::part::LEISURE,
+    }
+}
+
+/// The wire code of a happiness input.
+fn item_code(i: HappyItem) -> u8 {
+    use ch::happy_input as h;
+    match i {
+        HappyItem::NeedsMet => h::NEEDS_MET,
+        HappyItem::Guards => h::GUARDS,
+        HappyItem::GuardMorale => h::GUARD_MORALE,
+        HappyItem::Golem => h::GOLEM,
+        HappyItem::Coverage => h::COVERAGE,
+        HappyItem::Attacks => h::ATTACKS,
+        HappyItem::Mourning => h::MOURNING,
+        HappyItem::Bell => h::BELL,
+        HappyItem::DecoratedHomes => h::DECORATED_HOMES,
+        HappyItem::Jukebox => h::JUKEBOX,
+        HappyItem::Garden => h::GARDEN,
+        HappyItem::Families => h::FAMILIES,
+        HappyItem::Nitwits => h::NITWITS,
+        HappyItem::Clothing => h::CLOTHING,
+        HappyItem::Feast => h::FEAST,
+    }
+}
+
+/// The Happy message of a village record: the happiness split into its three whole-number parts (they add up to the record's happiness) and the inputs
+/// behind them. `None` when the last dawn has not counted yet (a freshly loaded world), or `ui.happy-parts` is off.
+pub fn happy_message_of(rec: &mc_core::vox_ext::VoxVillage, cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
+    if !cfg.ui_happy_parts {
+        return None;
+    }
+    let input = rec.happy_input.as_ref()?;
+    let (parts, lines) = happy::breakdown(input, cfg);
+    let (needs, safety, leisure) = parts.rounded();
+    let rows = lines
+        .iter()
+        .take(ch::MAX_HAPPY_ROWS)
+        .map(|l| ch::HappyRow { part: part_code(l.part), input: item_code(l.item), have: l.have.clamp(0, i32::from(i16::MAX)) as i16, want: l.want.clamp(0, i32::from(i16::MAX)) as i16 })
+        .collect();
+    Some(Message::Happy { village: rec.id, needs: needs as u8, needs_max: cfg.happy_needs_max.clamp(0, 100) as u8, safety: safety as u8, leisure: leisure as u8, rows })
+}
+
+/// The Happy message of village `vi`.
+pub fn happy_message(world: &World, vi: usize) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    happy_message_of(vox.villages.get(vi)?, &vox.cfg)
+}
+
+/// The Price message of a trade window: the factors and one breakdown per offer (the order of the Offers message). `None` when `ui.price-breakdown` is off.
+pub fn price_message_of(window: i32, network_id: i32, f: &PriceFactors, rows: &[Breakdown], cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
+    if !cfg.ui_price_breakdown {
+        return None;
+    }
+    let who = match f.who {
+        Who::Member => ch::who::MEMBER,
+        Who::Stranger => ch::who::STRANGER,
+        Who::NoLedger => ch::who::NO_LEDGER,
+        Who::NoVillage => ch::who::NO_VILLAGE,
+    };
+    let parts = ch::PriceParts { who, size_pct: explain::pct(f.size) as i16, happy_pct: explain::pct(f.happy) as i16, clamp_pct: explain::pct(f.clamp) as i16, stranger_pct: explain::pct(f.stranger) as i16 };
+    let n = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let rows = rows
+        .iter()
+        .take(ch::MAX_OFFERS)
+        .map(|b| ch::PriceRow {
+            mode: match b.mode {
+                Mode::Sell => ch::price_mode::SELL,
+                Mode::Buy => ch::price_mode::BUY,
+                Mode::Scaled => ch::price_mode::SCALED,
+            },
+            base: n(b.base),
+            size: n(b.steps[0]),
+            happy: n(b.steps[1]),
+            clamp: n(b.steps[2]),
+            stranger: n(b.steps[3]),
+            shown: n(b.shown),
+        })
+        .collect();
+    Some(Message::Price { window: window as i8, entity: network_id, parts, rows })
+}
+
+/// The Price message of the villager `eid`'s open trade window.
+pub fn price_message(world: &World, eid: u64, window: i32, network_id: i32) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    let (f, rows) = world.vox_price_breakdown(eid)?;
+    price_message_of(window, network_id, &f, &rows, &vox.cfg)
 }
 
 /// The VillageInfo message of village `vi` for a player of that name.
@@ -188,7 +333,12 @@ impl Net {
             return;
         }
         self.players[idx].vox_registered = true;
+        // (A3-4: the feature channel of Title kind 2; a client without it is never sent one)
+        if ch::lists_enter(data.unwrap_or_default()) {
+            self.players[idx].vox_enter = Some(EnterTracker::default());
+        }
         self.vox_send(idx, &Message::Hello { parts: parts_bits(vox.cfg.parts) });
+        self.vox_send(idx, &Message::Ui { flags: ui_flags(&vox.cfg) });
     }
 
     /// A trader menu was opened by player `idx` (window `window`): the Offers and the Needs of the villager, for a client that registered the channel.
@@ -201,6 +351,13 @@ impl Net {
         self.vox_send(idx, &offers);
         if let Some(n) = needs_message(world, villager, nid) {
             self.vox_send(idx, &n);
+        }
+        // alpha 4 (A4-1): the price breakdown of the offers and the happiness split of the village on the Village tab
+        if let Some(m) = price_message(world, villager, window, nid) {
+            self.vox_send(idx, &m);
+        }
+        if let Some(m) = world.vox_village_of_villager(villager).and_then(|vi| happy_message(world, vi)) {
+            self.vox_send(idx, &m);
         }
     }
 
@@ -232,6 +389,10 @@ impl Net {
         if let Some(m) = village_info_message(world, vi, &name) {
             self.vox_send(idx, &m);
         }
+        // alpha 4 (A4-1): the happiness split (the Overview line and its tooltip)
+        if let Some(m) = happy_message(world, vi) {
+            self.vox_send(idx, &m);
+        }
         // alpha 2: the Guards tab's rows (E1; nothing without patrols)
         if let Some(m) = crate::vox_patrol_net::guards_message(world, vi) {
             self.vox_send(idx, &m);
@@ -257,6 +418,27 @@ impl Net {
                 if near {
                     self.vox_send(idx, &Message::Title { kind, tier, name: name.clone() });
                 }
+            }
+        }
+    }
+
+    /// A3-4: the title of the village a player walks into (Title kind 2: name and tier), to a client that listed `MCRS|Vox.Enter`, at most once per village per 5
+    /// minutes. Nothing with the overhaul or Village Life off, nothing for a player outside the overworld's villages.
+    pub(crate) fn vox_enter_titles(&mut self, world: &World) {
+        let Some(vox) = world.vox.as_ref() else { return };
+        if !vox.cfg.parts.village_life || self.ticks.rem_euclid(ENTER_PERIOD) != 0 {
+            return;
+        }
+        let now = self.ticks;
+        for idx in 0..self.players.len() {
+            if !self.players[idx].vox_registered || self.players[idx].vox_enter.is_none() {
+                continue;
+            }
+            let at = world.entity_map.get(&self.players[idx].eid).and_then(|p| village_at(&vox.villages, p.base().x, p.base().z));
+            let village = at.and_then(|i| vox.villages.get(i));
+            let fire = self.players[idx].vox_enter.as_mut().is_some_and(|t| t.enter(village.map(|v| v.id), now));
+            if let (true, Some(v)) = (fire, village) {
+                self.vox_send(idx, &Message::Title { kind: ch::TITLE_ENTER, tier: v.tier, name: v.name.clone() });
             }
         }
     }
@@ -368,6 +550,94 @@ mod tests {
         assert_eq!(edit_of(ch::EDIT_LEAVE, ""), Some(Edit::Leave));
         assert_eq!(edit_of(99, ""), None);
         assert_eq!(parts_bits(mc_core::vox_ext::VoxParts::default()), 0xFF);
+    }
+
+    #[test]
+    fn the_enter_title_is_throttled_per_village() {
+        let mut t = EnterTracker::default();
+        // outside: nothing; entering: once; standing inside: nothing
+        assert!(!t.enter(None, 0));
+        assert!(t.enter(Some(1), 100));
+        assert!(!t.enter(Some(1), 120));
+        // leaving and coming back within 5 minutes: no second title
+        assert!(!t.enter(None, 200));
+        assert!(!t.enter(Some(1), 400));
+        // another village has its own clock
+        assert!(t.enter(Some(2), 500));
+        assert!(!t.enter(Some(1), 600), "village 1 again, still within 5 minutes");
+        // after 5 minutes: shown again
+        assert!(!t.enter(None, 100 + ENTER_COOLDOWN));
+        assert!(t.enter(Some(1), 100 + ENTER_COOLDOWN));
+        // the tick counter wrapping never panics
+        assert!(!t.enter(None, i32::MAX));
+        let _ = t.enter(Some(2), i32::MIN);
+    }
+
+    #[test]
+    fn a_point_is_in_the_nearest_village_within_its_radius() {
+        use mc_core::vox_ext::types::VoxVillage;
+        let mk = |id, x, z, radius| VoxVillage { id, center: (x, 64, z), radius, ..VoxVillage::default() };
+        assert_eq!(village_at(&[], 0.0, 0.0), None, "no villages");
+        let vs = [mk(1, 0, 0, 20), mk(2, 50, 0, 20)];
+        assert_eq!(village_at(&vs, 10.0, 0.0), Some(0));
+        assert_eq!(village_at(&vs, 45.0, 0.0), Some(1), "nearest centre");
+        assert_eq!(village_at(&vs, 200.0, 0.0), None, "outside");
+        // an unset radius still reaches 32 blocks
+        assert_eq!(village_at(&[mk(3, 0, 0, 0)], 30.0, 0.0), Some(0));
+    }
+
+    #[test]
+    fn the_happy_message_splits_the_happiness_and_adds_up() {
+        use mc_core::vox_ext::{VoxConfig, VoxVillage};
+        let cfg = VoxConfig::default();
+        let input = happy::HappyInput { needs_avg: 0.76, adults: 17, guards: 2, guard_morale_avg: 41, mournings: 1, bell_reachable: true, garden_flowers: 5, families: 2, ..Default::default() };
+        let total = happy::happiness(&input, &cfg).total_u8();
+        let rec = VoxVillage { id: 6, happiness: total, happy_input: Some(input), ..Default::default() };
+        let Some(Message::Happy { village, needs, needs_max, safety, leisure, rows }) = happy_message_of(&rec, &cfg) else { panic!("a Happy message") };
+        assert_eq!(village, 6);
+        assert_eq!(i32::from(needs) + i32::from(safety) + i32::from(leisure), total, "the three parts are the shown happiness");
+        assert!(needs <= needs_max && safety <= 25 && leisure <= 25);
+        assert!(rows.iter().any(|r| r.input == ch::happy_input::GUARDS && (r.have, r.want) == (2, 3)));
+        assert!(rows.len() <= ch::MAX_HAPPY_ROWS && ch::encode(&Message::Happy { village, needs, needs_max, safety, leisure, rows }).is_ok());
+        // no count yet (a loaded world before its first dawn): no message; switched off: none either
+        assert!(happy_message_of(&VoxVillage { id: 1, ..Default::default() }, &cfg).is_none());
+        let off = VoxConfig { ui_happy_parts: false, ..VoxConfig::default() };
+        assert!(happy_message_of(&rec, &off).is_none());
+    }
+
+    #[test]
+    fn the_ui_flags_follow_the_three_switches() {
+        let mut c = mc_core::vox_ext::VoxConfig::default();
+        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE);
+        c.ui_need_hints = false;
+        c.ui_price_breakdown = false;
+        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS);
+        c.ui_happy_parts = false;
+        assert_eq!(ui_flags(&c), 0);
+    }
+
+    #[test]
+    fn the_price_message_carries_the_breakdown_rows_in_order() {
+        use mc_core::vox_ext::types::VoxOffer;
+        let cfg = mc_core::vox_ext::VoxConfig::default();
+        let f = explain::price_factors(20, 50, Who::Stranger, &cfg);
+        let offers = [
+            VoxOffer { a: ItemStack::new(388, 10, 0), b: None, r: ItemStack::new(297, 1, 0), uses: 0, max: 5, tier: 1 },
+            VoxOffer { a: ItemStack::new(296, 20, 0), b: None, r: ItemStack::new(388, 1, 0), uses: 0, max: 5, tier: 1 },
+        ];
+        let rows = explain::breakdowns(&offers, &f);
+        let Some(Message::Price { window, entity, parts, rows: out }) = price_message_of(3, 77, &f, &rows, &cfg) else { panic!("a Price message") };
+        assert_eq!((window, entity, parts.who, parts.stranger_pct), (3, 77, ch::who::STRANGER, 50));
+        assert_eq!((parts.size_pct, parts.happy_pct), (20, -5));
+        assert_eq!(out.len(), 2);
+        for (o, b) in out.iter().zip(&rows) {
+            let sum = i32::from(o.base) * 10 + i32::from(o.size) + i32::from(o.happy) + i32::from(o.clamp) + i32::from(o.stranger);
+            assert_eq!(sum, i32::from(o.shown) * 10, "the wire row adds up");
+            assert_eq!(i32::from(o.shown), b.shown);
+        }
+        assert_eq!((out[0].mode, out[1].mode), (ch::price_mode::SELL, ch::price_mode::BUY));
+        let off = mc_core::vox_ext::VoxConfig { ui_price_breakdown: false, ..Default::default() };
+        assert!(price_message_of(3, 77, &f, &rows, &off).is_none());
     }
 
     #[test]

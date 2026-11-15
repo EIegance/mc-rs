@@ -53,6 +53,11 @@ impl World {
         if dt - prev > 1000 && dt % 24000 < 3000 && prev % 24000 >= 12000 || (dt / 24000 > prev / 24000 && dt - prev > 1000 && dt % 24000 < 3000) {
             vox.skipped_night_day = dt / 24000;
         }
+        // (A3-3) the villages' dawn walks are only read by the dawn queue: they go when the dawn window is over
+        if dt % 24000 >= 3000 && !(vox.rt.dawn.walks.is_empty() && vox.rt.dawn.builds.is_empty()) {
+            vox.rt.dawn.walks.clear();
+            vox.rt.dawn.builds.clear();
+        }
         let (cfg, villages, next_pass) = (vox.cfg.clone(), vox.villages.len(), vox.next_pass);
         // alpha 2 (E1): the muster and the march-out, once per village each time the clock passes the time of day (a time jump passes none)
         if cfg.parts.patrols_on() && villages > 0 && dt > prev && dt - prev <= 1000 {
@@ -105,11 +110,13 @@ impl World {
         }
     }
 
-    /// Once a day, after dawn: happiness of every village from its villagers' last reports (plan 1.6), and the daily clean-up of the runtime caches.
+    /// Once a day, at dawn: happiness of every village from its villagers' last reports (plan 1.6), the village slots (barracks, billets, forge caps...) and
+    /// the daily clean-up of the runtime caches. A3-3 (L4): it runs before the villagers' own dawn (they wait for it, `vox_dawn_turn`), so the billets, the
+    /// forge caps and the happiness a guard's gear and a villager's level read are today's, not yesterday's.
     fn vox_village_pass(&mut self) {
         let day = self.day_time / 24000;
         let tod = self.day_time % 24000;
-        if !(150..3000).contains(&tod) {
+        if !(40..3000).contains(&tod) {
             return;
         }
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
@@ -125,6 +132,8 @@ impl World {
             bell: bool,
             nid: i32,
             morale: i32,
+            /// It has had a dawn evaluation (a villager that has not, has no needs to count yet).
+            judged: bool,
         }
         let mut rows = Vec::new();
         for e in self.entity_map.values() {
@@ -140,6 +149,7 @@ impl World {
                             bell: v.bell.is_some(),
                             nid: m.base.network_id,
                             morale: v.guard.as_ref().map_or(0, |g| g.morale),
+                            judged: !v.report.is_empty() || v.need_bits != 0,
                         });
                     }
                 }
@@ -196,11 +206,12 @@ impl World {
                 }
 
                 Prof::Nitwit => a.nitwits += 1,
-                _ => {
+                _ if r.judged => {
                     let mask = rules::required_mask((r.level + 1).min(5));
                     a.ratio_sum += (r.bits & mask).count_ones() as f64 / mask.count_ones().max(1) as f64;
                     a.ratio_n += 1;
                 }
+                _ => {}
             }
             if r.bits & rules::bit(Need::HomeDecor) != 0 {
                 a.decor += 1;
@@ -238,6 +249,7 @@ impl World {
                 feast: rec.feast_until > now,
             };
             rec.happiness = happy::happiness(&input, &cfg).total_u8();
+            rec.happy_input = Some(input);
             rec.professions = a.profs.count_ones() as i32;
             rec.clothing_level = a.leather;
             touched.push(i);
@@ -255,6 +267,11 @@ impl World {
         for vi in touched {
             self.vox_village_dawn_slots(&cfg, vi, day);
         }
+        let gone: std::collections::HashSet<u64> = self
+            .vox
+            .as_ref()
+            .map(|v| v.rt.assign.iter().filter(|(m, t)| !self.entity_map.contains_key(*m) || !self.entity_map.contains_key(*t)).map(|(m, _)| *m).collect())
+            .unwrap_or_default();
         if let Some(vox) = self.vox.as_mut() {
             let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
             vox.snap.retain(|nid, _| alive.contains(nid));
@@ -263,6 +280,11 @@ impl World {
             let now = self.time;
             vox.rt.cleric_cd.retain(|_, t| *t > now);
             vox.rt.alarm.retain(|_, (ends, again)| (*ends).max(*again) > now);
+            // (A3-3, L7) a show that is over, a patrol assignment whose member or target is gone
+            vox.rt.show.retain(|_, (_, ends)| *ends > now);
+            vox.rt.assign.retain(|m, _| !gone.contains(m));
+            vox.rt.assign_owner.retain(|m, _| vox.rt.assign.contains_key(m));
+            vox.rt.leash_ok.clear();
             if vox.rt.titles.len() > 16 {
                 let drop = vox.rt.titles.len() - 16;
                 vox.rt.titles.drain(..drop);

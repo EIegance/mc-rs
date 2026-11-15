@@ -4391,6 +4391,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: vk_backend::translucent_totals,
             exact: true,
         }),
+        // Resident pass lists: `MC_GFX_DIFF=slot_lists:300:7` draws random cameras with the opaque pass made from the game's list and from the bitmaps of the
+        // window's slots; the counts are the opaque passes made from bitmaps and the sections they drew
+        "slot_lists" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "bitmap passes",
+            verb: "sections drawn",
+            set: render_world::set_slot_lists_pass,
+            counts: || (render_world::BIT_PASSES.load(Ordering::Relaxed), render_world::BIT_SECTIONS.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // SOD-15: `MC_GFX_DIFF=vk_opaque_front_to_back:2000:7` draws random cameras with the GPU-made opaque pass' regions in slot order and nearest first;
         // the counts are the opaque regions drawn and those drawn nearest first
         "vk_opaque_front_to_back" => Some(GfxToggle {

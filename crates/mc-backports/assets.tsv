@@ -136,6 +136,9 @@ textures/blocks/vox_barrel_front_open.png	user	user	barrel/barrel_top_open.png	-
 textures/blocks/vox_barrel_back.png	user	user	barrel/barrel_bottom.png	-	sprite:planks_spruce	bp_vox_blocks
 textures/blocks/vox_barrel_side.png	user	user	barrel/barrel_side.png	-	sprite:planks_spruce	bp_vox_blocks
 textures/blocks/vox_kiln_top.png	user	user	kiln/kiln_top.png	-	sprite:cauldron_top	bp_vox_blocks
+textures/blocks/vox_bell_top.png	jar	1.21.7	assets/minecraft/textures/block/bell_top.png	c8e62ef63ab5cb389e62ae0293bde506a653f307	sprite:gold_block	bp_vox_blocks
+textures/blocks/vox_bell_side.png	jar	1.21.7	assets/minecraft/textures/block/bell_side.png	2fe8283bb5297a3811ddbcf2e1bce528ac917114	sprite:gold_block	bp_vox_blocks
+textures/blocks/vox_bell_bottom.png	jar	1.21.7	assets/minecraft/textures/block/bell_bottom.png	92b91ed0dfdb9df01de858e32576ca91f3cc17a9	sprite:gold_block	bp_vox_blocks
 sound/bp/barrel/open.ogg	user	user	barrel/chest_open.ogg	-	sound:random.chestopen	bp_vox_blocks
 sound/bp/barrel/close.ogg	user	user	barrel/chest_close.ogg	-	sound:random.chestclosed	bp_vox_blocks
 # VOX trading screen (VOX-TRADE-UI): the modern (1.21.7) merchant screen's panel and sprites; the screen falls back to flat fills without them
@@ -148,3 +151,4 @@ textures/gui/bp_villager_trade_arrow_out_of_stock.png	jar	1.21.7	assets/minecraf
 textures/gui/bp_villager_xp_background.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_background.png	50b038d2e43ad5ea9320a42c9c777b31e129c460	none	bp_vox_blocks
 textures/gui/bp_villager_xp_current.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_current.png	9c1acc384ba3ab9915cbb4ac6cd88fa1df04fba6	none	bp_vox_blocks
 textures/gui/bp_villager_xp_result.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_result.png	d796f2f83de48268c20fd0e68186760fa0b521c1	none	bp_vox_blocks
+sound/bp/bell/ring.ogg	index	1.21.7	minecraft/sounds/block/bell/bell_use01.ogg	af7fdeee060b5618460246826695c45b17fdbe3f	sound:note.pling	bp_vox_blocks

@@ -8,6 +8,7 @@ pub mod scoreboard;
 pub mod chunks;
 pub mod conn;
 pub mod entities;
+pub mod entity_table;
 pub mod far;
 pub mod interaction;
 pub mod mining_progress;
@@ -887,6 +888,8 @@ impl Remote {
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
+            // (A3-4: this client draws Title kind 2, the village entered; a server sends it to no client without this)
+            channels.push(mc_net::vox_channel::ENTER_CHANNEL);
             // (EXT-SORT-8: a client with Inventory Sorting off at login does not list the channel, so a server never sends it a byte of it)
             self.sort_listed = crate::inv_sort::enabled();
             if self.sort_listed {
@@ -2234,6 +2237,8 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod entity_table_bench;
+    mod entity_table_tests;
     mod prec_tests;
     mod join_reset_tests;
     mod live_apply_tests;

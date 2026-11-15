@@ -52,6 +52,7 @@ dry_nether_end=off
 announce_sleep=off
 spectator_mode=off
 server_hardening=off
+network_io_threads=off
 modern_commands=off
 world_gen=on
 content_packs=off

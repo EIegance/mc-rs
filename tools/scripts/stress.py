@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """stress.py - the STANDARD stress-benchmark suite: fixed, seeded, scripted scenarios so every perf branch and every build is measured the same way.
 
-    python -I tools/scripts/stress.py [--client | --server] [--compare REV] [--rounds N] [--scenarios a,b,...] [--list]
+    python -I tools/scripts/stress.py [--client | --server | --netio [--netio-bots 1,8,100]] [--compare REV] [--rounds N] [--scenarios a,b,...] [--list]
                                       [--exe PATH --label NAME] [--bench-world-from DIR] [--set-baseline] [--no-history] [--vm oracle]
 
 No flag runs both halves. Without `--compare` the run is printed against the stored baseline (docs/perf/stress-baseline.json: the first
@@ -20,6 +20,11 @@ GPU ms (`#gpu_us`), the LOD pass's GPU ms (`#gp_lod`) and CPU ms (`#rt_lod_us`: 
 SERVER scenarios (the VM `oracle`, the only one with a PMU): `remote.py perf` with the probe phases `fly crowd busy` (8 simulated players spread
 out, the busy survival world) and `hall --mobs 420 --hoppers 20` (a mob farm + hopper chains); per scenario the tick wall ms, the tick thread's
 CPU ms (mean / p99) and its instructions per tick (the number to judge an A/B by: wall time follows the VM's load).
+
+NET I/O (`--netio [--netio-bots 1,8,100] [--rounds N]`, NIO-5, the VM `oracle`): the fake-client bench of crates/mc-server/tests/netio_threaded.rs
+(`bench_tick_thread_instructions_inline_vs_threaded`) at each bot count: the server (view 8, warm chunks) with the network transport inline (the tick thread reads,
+decodes, encodes and writes) against threaded (`network-io-threads`), interleaved; the tick thread's user and kernel instructions (perf stat -t), the worst tick and
+the 99th percentile tick (poll + tick + poll, ms). The table is printed and added to docs/perf/STRESS-HISTORY.md ("Net I/O"); no baseline.
 
 Pure parts (the frame-log statistics, the report parsing, the history and the comparison table) are tested by test_stress.py.
 """
@@ -536,6 +541,80 @@ def server_half(a, head_sha, compare_sha):
     return out
 
 
+# ---- the net I/O half (NIO-5) ----------------------------------------------------------------------------------------------------------------
+
+NETIO_ROW = re.compile(r"BENCHROW clients=(\d+) round=(\d+) mode=(\w+) user=(\d+) kernel=(\d+) worst_us=(\d+) p99_us=(\d+)")
+
+
+def parse_netio(text):
+    """The `BENCHROW` lines of the bench test's log -> [{clients, round, mode, user, kernel, worst_ms, p99_ms}].
+
+    >>> parse_netio("x\\nBENCHROW clients=8 round=0 mode=inline user=3000000000 kernel=100 worst_us=58700 p99_us=41000 logged_in=8 chats=1\\n")[0]["worst_ms"]
+    58.7
+    """
+    return [{"clients": int(m[1]), "round": int(m[2]), "mode": m[3], "user": int(m[4]), "kernel": int(m[5]), "worst_ms": int(m[6]) / 1000, "p99_ms": int(m[7]) / 1000}
+            for m in NETIO_ROW.finditer(text)]
+
+
+def netio_means(rows):
+    """{clients: {mode: {user_g, kernel_g, worst_ms, p99_ms, runs}}}: the means over the rounds (instructions in G)."""
+    out = {}
+    for r in rows:
+        out.setdefault(r["clients"], {}).setdefault(r["mode"], []).append(r)
+    return {n: {mode: {"user_g": statistics.mean(x["user"] for x in rs) / 1e9, "kernel_g": statistics.mean(x["kernel"] for x in rs) / 1e9,
+                       "worst_ms": statistics.mean(x["worst_ms"] for x in rs), "p99_ms": statistics.mean(x["p99_ms"] for x in rs), "runs": len(rs)}
+                for mode, rs in modes.items()} for n, modes in sorted(out.items())}
+
+
+def netio_table(means):
+    """The markdown table of [`netio_means`]: per bot count the inline and threaded numbers and the threaded change.
+
+    >>> m = netio_means([{"clients": 1, "round": 0, "mode": "inline", "user": 2_000_000_000, "kernel": 200_000_000, "worst_ms": 30.0, "p99_ms": 20.0},
+    ...                  {"clients": 1, "round": 0, "mode": "threaded", "user": 1_900_000_000, "kernel": 100_000_000, "worst_ms": 25.0, "p99_ms": 18.0}])
+    >>> print(netio_table(m).splitlines()[2])
+    | 1 | inline | 2.000 | 0.200 | 30.0 | 20.0 |
+    >>> print(netio_table(m).splitlines()[3])
+    | 1 | threaded | 1.900 (-5.0 %) | 0.100 (-50.0 %) | 25.0 (-16.7 %) | 18.0 (-10.0 %) |
+    """
+    lines = ["| bots | transport | tick-thread user Ginsn | kernel Ginsn | worst tick ms | p99 tick ms |", "|---|---|---|---|---|---|"]
+    for n, modes in means.items():
+        a, b = modes.get("inline"), modes.get("threaded")
+        if a:
+            lines.append(f"| {n} | inline | {a['user_g']:.3f} | {a['kernel_g']:.3f} | {a['worst_ms']:.1f} | {a['p99_ms']:.1f} |")
+        if b:
+            def pct(key, digits):
+                v = f"{b[key]:.{digits}f}"
+                return f"{v} ({(b[key] - a[key]) / a[key] * 100:+.1f} %)" if a and a[key] else v
+            lines.append(f"| {n} | threaded | {pct('user_g', 3)} | {pct('kernel_g', 3)} | {pct('worst_ms', 1)} | {pct('p99_ms', 1)} |")
+    return "\n".join(lines)
+
+
+def append_netio_history(text, date, commit, machine, note, table):
+    """STRESS-HISTORY text with a "Net I/O" block (a heading line per run, then its table) added at the end of the file."""
+    body = (text or HISTORY_HEAD).rstrip("\n")
+    if "## Net I/O" not in body:
+        body += "\n\n## Net I/O\n\nThe fake-client bench (`stress.py --netio`): tick-thread instructions of the server's tick thread, the worst and the 99th percentile tick, inline against threaded."
+    return body + f"\n\n### {date} {commit} ({machine}{', ' + note if note else ''})\n\n{table}\n"
+
+
+def netio_half(a):
+    """Runs the bench test on the VM (`remote.py test --summary`), reads its log, returns the rows."""
+    cmd = [sys.executable, "-I", str(HERE / "remote.py"), "--summary", "test", "--vm", a.vm, "--", "--profile", "release", "-p", "mc-server",
+           "-k", "bench_tick_thread_instructions_inline_vs_threaded", "--env", "MC_NETIO_BENCH=1", "--env", f"MC_NETIO_BENCH_CLIENTS={a.netio_bots}",
+           "--env", f"MC_NETIO_BENCH_ROUNDS={a.rounds}"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(r.stdout[-2000:])
+    if r.returncode != 0:
+        raise SystemExit(f"stress: remote.py test failed (exit {r.returncode}): {r.stderr[-800:]}")
+    # (a passing test's output is not in the job log: testpar keeps it per test on the VM, the newest copy is this run's)
+    import remote
+    rc, out, err = remote.ssh(a.vm, "f=$(ls -t ~/mcwt/target-s-*/testpar/release/mc-server_netio_threaded__bench_tick_thread_instructions_inline_vs_threaded.log | head -1); grep BENCHROW \"$f\"")
+    rows = parse_netio(out.decode("utf-8", "replace"))
+    if not rows:
+        raise SystemExit(f"stress: no BENCHROW lines on the VM (rc {rc}; the VM needs `sudo -n perf` with a PMU: oracle): {err[-300:]!r}")
+    return rows
+
+
 # ---- main -------------------------------------------------------------------------------------------------------------------------------------
 
 def report(kind, a, head, results, compare_label, machine):
@@ -568,6 +647,8 @@ def main(argv):
     ap.add_argument("--rounds", type=int, default=2, help="interleaved rounds (medians; the server's rounds are the probe's, 3 is the survey's)")
     ap.add_argument("--scenarios", help="a,b,... (default: all of the kind)")
     ap.add_argument("--list", action="store_true", help="print the scenarios and stop")
+    ap.add_argument("--netio", action="store_true", help="the net I/O bench only (NIO-5): inline against threaded transport at --netio-bots")
+    ap.add_argument("--netio-bots", default="1,8,100", help="the fake-client counts of --netio")
     ap.add_argument("--exe", type=Path, help="the client to measure instead of building HEAD (with --label)")
     ap.add_argument("--label", help="the commit name of --exe in the history (default: HEAD's)")
     ap.add_argument("--bench-world-from", type=Path, help="copy a finished bench world (chunk_insert_bench.py gen) into the stress dir")
@@ -582,6 +663,14 @@ def main(argv):
             print(f"client  {n:10} {s['title']}  [window ticks {window(s['path'])}]")
         for n, s in SERVER.items():
             print(f"server  {n:14} {s['title']}")
+        return 0
+    if a.netio:
+        table = netio_table(netio_means(netio_half(a)))
+        print(f"\n== net I/O ({rev_sha('HEAD')[:8]}, oracle VM) ==\n{table}")
+        if not a.no_history:
+            HISTORY.write_text(append_netio_history(HISTORY.read_text(encoding="utf-8") if HISTORY.exists() else "", datetime.date.today().isoformat(), rev_sha("HEAD")[:8], "oracle VM",
+                                                    f"bots {a.netio_bots} x{a.rounds}", table), encoding="utf-8")
+            print(f"history block appended: {HISTORY}")
         return 0
     do_client, do_server = a.client or not a.server, a.server or not a.client
     os.environ["MC_CI_DIR"] = str(SCRATCH / "bench")  # chunk_insert_bench's work dir (its bench world and spawn)

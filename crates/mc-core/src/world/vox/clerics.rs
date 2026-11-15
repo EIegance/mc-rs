@@ -170,7 +170,7 @@ impl World {
         if dist > 2.0 {
             let speed = if dist > cfg.cleric_night_speed_distance as f64 / 2.0 { 0.8 } else { 0.6 };
             let y = lpos.1.floor();
-            if self.nav_move_to(e, l, nav, sx, y, sz, speed, ax.safe_fall) {
+            if self.vox_walk_to(e, l, nav, (sx, y, sz), speed, ax.safe_fall) {
                 *spot = Some((sx.floor() as i32, y as i32, sz.floor() as i32));
             }
         } else {

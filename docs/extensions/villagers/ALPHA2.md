@@ -7,7 +7,7 @@ here is a `villagers.properties` key **(tunable)** unless the user gave it (mark
 ## 0. Scope
 **In:** guard ranks + patrols, night clerics + day magic, forge/barracks gear without ingots, shows and events with small buffs, self-kept pens
 with slaughter, moving house, the bell chest, hostile villages + conquest, tiers, clothing, nitwit leisure. **Never (round 17):** bubbles, names,
-projects, market day, block changes beyond own fields. **Alpha 3:** repairs, chronicle, weddings/births/gossip, hauls + links, visitors,
+projects, market day, block changes beyond own fields. **Alpha 3:** repairs, chronicle, weddings/births/gossip, hauls + links, ~~visitors~~ (struck 2026-11-14),
 user schematics (walls, towers, barracks), hostile-village maps, kingdom-wide view, lectern/loom/grindstone/cartography functions, raids.
 
 ## 1. Switches (registry rows, server + single-player switch, same default; `.needs("villager_overhaul")`, NextWorld)

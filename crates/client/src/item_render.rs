@@ -1313,6 +1313,20 @@ fn render_as_item_quads(ctx: &mut Ctx, b: &BlockGui, brightness: f32, tint: bool
                 translate(0.5, 0.5, 0.5);
             }
         }
+        // the VOX bell (render type 40): the lip and the body of `vox_blocks::BELL_PARTS`, 1.5 times as big as placed, moved up to the middle of the slot
+        40 => {
+            flush();
+            mx::scale(1.5, 1.5, 1.5);
+            for (uv, off) in crate::vox_blocks::BELL_PARTS {
+                s.prepare(uv);
+                s.offset = (off.0, off.1 + 0.2, off.2);
+                translate(-0.5, -0.5, -0.5);
+                s.six(ctx, b.sprites_meta);
+                translate(0.5, 0.5, 0.5);
+            }
+            flush();
+            mx::scale(1.0 / 1.5, 1.0 / 1.5, 1.0 / 1.5);
+        }
         27 => {
             translate(-0.5, -0.5, -0.5);
             let mut height = 0i32;

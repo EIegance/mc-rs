@@ -16,7 +16,11 @@
 //! | C2S | 6 Inspect | `[entity i32]`: the Ledger UI asks for the Needs of one villager of its list (the server answers with a Needs message) |
 //! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][sectors u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
 //! | C2S | 8 PatrolEdit | `[village i32][op u8][entity i32][patrol u8][sector i8][name str]`: op 0 move the guard `entity` to `patrol`, 1 pin `patrol` to `sector` (-1 unpin), 2 garrison on (`patrol` 1) or off (0) for the guard `entity`, 3 rename `patrol` to `name`; Kings only; the server answers with a fresh Guards |
-//! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest)][tier u8][name str]` |
+//! | S2C | 10 Happy | alpha 4 (A4-1): the happiness split `[village i32][needs u8][needs_max u8][safety u8][leisure u8][n u8]{part u8, input u8, have i16, want i16}`; the three parts add up to the village's H; sent after VillageInfo (and after a Needs) when `ui.happy-parts` is on and the village has a report |
+//! | S2C | 11 Price | alpha 4 (A4-1): the price breakdown of the trade window `[window i8][entity i32][who u8][size_pct i16][happy_pct i16][clamp_pct i16][stranger_pct i16][n u8]{mode u8, base i16, size i16, happy i16, clamp i16, stranger i16, shown i16}` (steps in tenths, one row per offer, in the order of Offers); sent after Offers when `ui.price-breakdown` is on |
+//! | S2C | 12 History | alpha 4 (A4-2 fills it, A4-1 draws nothing yet): the chronicle `[village i32][n u8]{day i32, kind u8, arg u8, arg2 u8}`, at most [`MAX_HISTORY`] rows, oldest first |
+//! | S2C | 13 Ui | alpha 4 (A4-1): `[flags u8]` (see [`ui`]): which of the alpha 4 explanations the server has on; sent right after Hello |
+//! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest, 2 enter)][tier u8][name str]`; kind 2 only to a client that listed [`ENTER_CHANNEL`] |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
 
@@ -24,6 +28,8 @@
 pub const CHANNEL: &str = "MCRS|Vox";
 /// The channel a client uses to announce the channels it listens on.
 pub const REGISTER: &str = "REGISTER";
+/// The feature channel a client lists in its `REGISTER` (besides [`CHANNEL`]) when it understands Title kind 2; a client without it is never sent one.
+pub const ENTER_CHANNEL: &str = "MCRS|Vox.Enter";
 /// The payload format.
 pub const VERSION: u8 = 1;
 /// A payload over this is refused before it is looked at.
@@ -44,6 +50,10 @@ pub const KIND_INSPECT: u8 = 6;
 pub const KIND_GUARDS: u8 = 7;
 pub const KIND_PATROL_EDIT: u8 = 8;
 pub const KIND_TITLE: u8 = 9;
+pub const KIND_HAPPY: u8 = 10;
+pub const KIND_PRICE: u8 = 11;
+pub const KIND_HISTORY: u8 = 12;
+pub const KIND_UI: u8 = 13;
 
 /// The PatrolEdit ops.
 pub const PATROL_MOVE: u8 = 0;
@@ -54,8 +64,103 @@ pub const PATROL_RENAME: u8 = 3;
 /// The Title kinds.
 pub const TITLE_TIER_UP: u8 = 0;
 pub const TITLE_CONQUEST: u8 = 1;
+/// A3-4: a player entered a village (the name and the tier); sent only to a client that listed [`ENTER_CHANNEL`] (an older client would read it as a tier-up).
+pub const TITLE_ENTER: u8 = 2;
 
 pub const MAX_GUARDS: usize = 128;
+/// The most rows of a Happy, a Price and a History message.
+pub const MAX_HAPPY_ROWS: usize = 24;
+pub const MAX_HISTORY: usize = 64;
+
+/// `Ui.flags`: the alpha 4 explanations the server has on (a client without the message shows none).
+pub mod ui {
+    /// Hovering a need mark says what is missing and how to fix it (`ui.need-hints`).
+    pub const NEED_HINTS: u8 = 1;
+    /// The Happy message follows the Ledger and the trade window (`ui.happy-parts`).
+    pub const HAPPY_PARTS: u8 = 2;
+    /// The Price message follows the Offers (`ui.price-breakdown`).
+    pub const PRICE: u8 = 4;
+}
+
+/// `HappyRow.part`: which of the three happiness parts an input belongs to.
+pub mod part {
+    pub const NEEDS: u8 = 0;
+    pub const SAFETY: u8 = 1;
+    pub const LEISURE: u8 = 2;
+}
+
+/// `HappyRow.input` codes (the client keeps the English text). `have` / `want` as the comment says; every input is one row, met or not.
+pub mod happy_input {
+    /// Needs: the share of needs met, in percent (have), 100 (want).
+    pub const NEEDS_MET: u8 = 0;
+    /// Safety: guards (have) against the guards the village needs for the full bonus (want).
+    pub const GUARDS: u8 = 1;
+    /// Safety: the guards' average morale (have) against the morale that earns the bonus (want); only with guards.
+    pub const GUARD_MORALE: u8 = 2;
+    /// Safety: a golem stands (have 0 or 1) when there are no guards (want 1).
+    pub const GOLEM: u8 = 3;
+    /// Safety: the share of the ring a patrol covered, percent (have, want 100).
+    pub const COVERAGE: u8 = 4;
+    /// Safety: attacks on villagers in the last days (have; want 0).
+    pub const ATTACKS: u8 = 5;
+    /// Safety: open mournings (have; want 0).
+    pub const MOURNING: u8 = 6;
+    /// Leisure: the bell can be reached (have 0 or 1; want 1).
+    pub const BELL: u8 = 7;
+    /// Leisure: homes decorated well enough, percent (have, want 100).
+    pub const DECORATED_HOMES: u8 = 8;
+    /// Leisure: a jukebox was played (have 0 or 1; want 1).
+    pub const JUKEBOX: u8 = 9;
+    /// Leisure: flowers around the bell (have, want).
+    pub const GARDEN: u8 = 10;
+    /// Leisure: families (have, want = the most that count).
+    pub const FAMILIES: u8 = 11;
+    /// Leisure: nitwits at the bell (have, want = the most that count).
+    pub const NITWITS: u8 = 12;
+    /// Leisure: the best leatherworker's level (have, want = the level at which the bonus is full).
+    pub const CLOTHING: u8 = 13;
+    /// Leisure: a feast is remembered (have 0 or 1; want 1).
+    pub const FEAST: u8 = 14;
+}
+
+/// `PriceParts.who`: whose price it is.
+pub mod who {
+    /// A member or King of the village's Ledger: no fee.
+    pub const MEMBER: u8 = 0;
+    /// A stranger of a village with a Ledger: the fee.
+    pub const STRANGER: u8 = 1;
+    /// A village without a Ledger: everyone pays the fee.
+    pub const NO_LEDGER: u8 = 2;
+    /// A villager outside any village.
+    pub const NO_VILLAGE: u8 = 3;
+}
+
+/// `PriceRow.mode`.
+pub mod price_mode {
+    /// A villager sells: the player pays emeralds (`base`, the steps and `shown` are in emeralds).
+    pub const SELL: u8 = 0;
+    /// A villager buys: the player gives items for one emerald (`base`, steps, `shown` in items).
+    pub const BUY: u8 = 1;
+    /// A cheap sell whose emerald price stays and the amount of the result changes (the items the player gets).
+    pub const SCALED: u8 = 2;
+}
+
+/// `HistoryRow.kind` codes (A4-2 fills them).
+pub mod history {
+    /// A villager died (arg: profession id, arg2: 0 other, 1 zombie, 2 player, 3 fall, 4 fire or lava, 5 drowning).
+    pub const DEATH: u8 = 0;
+    /// The village became a tier (arg).
+    pub const TIER: u8 = 1;
+    pub const WEDDING: u8 = 2;
+    pub const BIRTH: u8 = 3;
+    /// A villager reached a level (arg: profession id, arg2: level); level down is kind 5.
+    pub const LEVEL_UP: u8 = 4;
+    pub const LEVEL_DOWN: u8 = 5;
+    pub const FUNERAL: u8 = 6;
+    pub const FEAST: u8 = 7;
+    pub const FESTIVAL: u8 = 8;
+    pub const CONQUEST: u8 = 9;
+}
 pub const MAX_PATROLS: usize = 32;
 
 /// The operations of a VillageEdit.
@@ -98,6 +203,8 @@ pub mod hint {
     pub const BARRACKS: u8 = 14;
     pub const FORGE: u8 = 15;
     pub const BELL_CHEST: u8 = 16;
+    /// Alpha 3: the villager gave up the walk to its bed.
+    pub const COULD_NOT_REACH_BED: u8 = 17;
 }
 
 /// The `REGISTER` message that announces this channel alone.
@@ -108,6 +215,11 @@ pub fn register_payload() -> Vec<u8> {
 /// Whether a `REGISTER` message lists this channel.
 pub fn registers(data: &[u8]) -> bool {
     data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// Whether a `REGISTER` message lists [`ENTER_CHANNEL`] (the client understands Title kind 2).
+pub fn lists_enter(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == ENTER_CHANNEL.as_bytes())
 }
 
 /// An item stack on the wire.
@@ -232,6 +344,51 @@ pub struct GuardRow {
     pub billeted: bool,
 }
 
+/// One input row of a Happy message ([`happy_input`] codes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HappyRow {
+    /// [`part`].
+    pub part: u8,
+    pub input: u8,
+    pub have: i16,
+    pub want: i16,
+}
+
+/// The header of a Price message: whose price it is and the percent of each factor (size, happiness, the clamp that held the product between
+/// `price.min` and `price.max`, the stranger fee), each relative to the step before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PriceParts {
+    /// [`who`].
+    pub who: u8,
+    pub size_pct: i16,
+    pub happy_pct: i16,
+    pub clamp_pct: i16,
+    pub stranger_pct: i16,
+}
+
+/// The breakdown of one offer's price. `base` is in whole units, the steps in tenths of a unit; `base * 10 + size + happy + clamp + stranger` is
+/// the unrounded total and `shown` is what the offer asks for (the total rounded, with the offer's own limits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PriceRow {
+    /// [`price_mode`].
+    pub mode: u8,
+    pub base: i16,
+    pub size: i16,
+    pub happy: i16,
+    pub clamp: i16,
+    pub stranger: i16,
+    pub shown: i16,
+}
+
+/// One line of the chronicle ([`history`] codes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub day: i32,
+    pub kind: u8,
+    pub arg: u8,
+    pub arg2: u8,
+}
+
 /// A decoded message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -279,6 +436,14 @@ pub enum Message {
     Guards { village: i32, coverage: u8, tier: u8, sectors: u8, patrols: Vec<PatrolRow>, guards: Vec<GuardRow> },
     PatrolEdit { village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: String },
     Title { kind: u8, tier: u8, name: String },
+    /// Alpha 4 (A4-1): the happiness split. The parts add up to the village's happiness.
+    Happy { village: i32, needs: u8, needs_max: u8, safety: u8, leisure: u8, rows: Vec<HappyRow> },
+    /// Alpha 4 (A4-1): the price breakdown of the open trade window, one row per offer of the Offers message.
+    Price { window: i8, entity: i32, parts: PriceParts, rows: Vec<PriceRow> },
+    /// Alpha 4 (A4-1): the explanations the server has on ([`ui`] flags).
+    Ui { flags: u8 },
+    /// Alpha 4 (A4-2 fills it): the village chronicle, oldest first.
+    History { village: i32, rows: Vec<HistoryRow> },
 }
 
 /// Why a payload was refused.
@@ -453,6 +618,54 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(KIND_TITLE);
             out.extend_from_slice(&[*kind, *tier]);
             put_str(&mut out, name)?;
+        }
+        Message::Happy { village, needs, needs_max, safety, leisure, rows } => {
+            if rows.len() > MAX_HAPPY_ROWS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_HAPPY);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.extend_from_slice(&[*needs, *needs_max, *safety, *leisure, rows.len() as u8]);
+            for r in rows {
+                out.extend_from_slice(&[r.part, r.input]);
+                out.extend_from_slice(&r.have.to_be_bytes());
+                out.extend_from_slice(&r.want.to_be_bytes());
+            }
+        }
+        Message::Price { window, entity, parts, rows } => {
+            if rows.len() > MAX_OFFERS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_PRICE);
+            out.push(*window as u8);
+            out.extend_from_slice(&entity.to_be_bytes());
+            out.push(parts.who);
+            for v in [parts.size_pct, parts.happy_pct, parts.clamp_pct, parts.stranger_pct] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            out.push(rows.len() as u8);
+            for r in rows {
+                out.push(r.mode);
+                for v in [r.base, r.size, r.happy, r.clamp, r.stranger, r.shown] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+        }
+        Message::Ui { flags } => {
+            out.push(KIND_UI);
+            out.push(*flags);
+        }
+        Message::History { village, rows } => {
+            if rows.len() > MAX_HISTORY {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_HISTORY);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(rows.len() as u8);
+            for r in rows {
+                out.extend_from_slice(&r.day.to_be_bytes());
+                out.extend_from_slice(&[r.kind, r.arg, r.arg2]);
+            }
         }
         Message::VillageEdit { village, op, text } => {
             out.push(KIND_VILLAGE_EDIT);
@@ -660,6 +873,46 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
         }
         KIND_PATROL_EDIT => Message::PatrolEdit { village: r.i32()?, op: r.u8()?, entity: r.i32()?, patrol: r.u8()?, sector: r.u8()? as i8, name: r.string()? },
         KIND_TITLE => Message::Title { kind: r.u8()?, tier: r.u8()?, name: r.string()? },
+        KIND_HAPPY => {
+            let village = r.i32()?;
+            let (needs, needs_max, safety, leisure) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+            let n = r.u8()? as usize;
+            if n > MAX_HAPPY_ROWS {
+                return Err(VoxError::Count);
+            }
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push(HappyRow { part: r.u8()?, input: r.u8()?, have: r.i16()?, want: r.i16()? });
+            }
+            Message::Happy { village, needs, needs_max, safety, leisure, rows }
+        }
+        KIND_PRICE => {
+            let window = r.u8()? as i8;
+            let entity = r.i32()?;
+            let parts = PriceParts { who: r.u8()?, size_pct: r.i16()?, happy_pct: r.i16()?, clamp_pct: r.i16()?, stranger_pct: r.i16()? };
+            let n = r.u8()? as usize;
+            if n > MAX_OFFERS {
+                return Err(VoxError::Count);
+            }
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push(PriceRow { mode: r.u8()?, base: r.i16()?, size: r.i16()?, happy: r.i16()?, clamp: r.i16()?, stranger: r.i16()?, shown: r.i16()? });
+            }
+            Message::Price { window, entity, parts, rows }
+        }
+        KIND_UI => Message::Ui { flags: r.u8()? },
+        KIND_HISTORY => {
+            let village = r.i32()?;
+            let n = r.u8()? as usize;
+            if n > MAX_HISTORY {
+                return Err(VoxError::Count);
+            }
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push(HistoryRow { day: r.i32()?, kind: r.u8()?, arg: r.u8()?, arg2: r.u8()? });
+            }
+            Message::History { village, rows }
+        }
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
@@ -752,6 +1005,22 @@ mod tests {
             Message::VillageEdit { village: 4, op: EDIT_INVITE_ONLY, text: "1".to_string() },
             Message::VillageEdit { village: 4, op: EDIT_LEAVE, text: String::new() },
             Message::Inspect { entity: -77 },
+            Message::Happy {
+                village: 3,
+                needs: 38,
+                needs_max: 50,
+                safety: 15,
+                leisure: 9,
+                rows: vec![HappyRow { part: part::SAFETY, input: happy_input::GUARDS, have: 2, want: 3 }, HappyRow { part: part::LEISURE, input: happy_input::JUKEBOX, have: 0, want: 1 }],
+            },
+            Message::Price {
+                window: 4,
+                entity: 99,
+                parts: PriceParts { who: who::STRANGER, size_pct: 10, happy_pct: -12, clamp_pct: 0, stranger_pct: 50 },
+                rows: vec![PriceRow { mode: price_mode::SELL, base: 12, size: 12, happy: -14, clamp: 0, stranger: 59, shown: 18 }],
+            },
+            Message::Ui { flags: ui::NEED_HINTS | ui::PRICE },
+            Message::History { village: 3, rows: vec![HistoryRow { day: 41, kind: history::DEATH, arg: 3, arg2: 1 }, HistoryRow { day: 43, kind: history::TIER, arg: 2, arg2: 0 }] },
         ]
     }
 
@@ -761,6 +1030,20 @@ mod tests {
             let bytes = encode(&m).unwrap();
             assert_eq!(bytes[0], VERSION);
             assert_eq!(decode(&bytes).unwrap(), m, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn the_alpha_4_messages_refuse_too_many_rows_and_cut_payloads() {
+        let rows = vec![HappyRow { part: 0, input: 0, have: 0, want: 0 }; MAX_HAPPY_ROWS + 1];
+        assert_eq!(encode(&Message::Happy { village: 1, needs: 0, needs_max: 50, safety: 0, leisure: 0, rows }), Err(VoxError::Count));
+        let rows = vec![HistoryRow { day: 0, kind: 0, arg: 0, arg2: 0 }; MAX_HISTORY + 1];
+        assert_eq!(encode(&Message::History { village: 1, rows }), Err(VoxError::Count));
+        for m in samples().into_iter().filter(|m| matches!(m, Message::Happy { .. } | Message::Price { .. } | Message::History { .. } | Message::Ui { .. })) {
+            let ok = encode(&m).unwrap();
+            for cut in 2..ok.len() {
+                assert!(decode(&ok[..cut]).is_err(), "{m:?} cut at {cut}");
+            }
         }
     }
 
@@ -811,6 +1094,19 @@ mod tests {
         assert!(registers(&register_payload()));
         assert!(registers(b"MCRS|Ench\0MCRS|Vox"));
         assert!(!registers(b"MCRS|Ench"));
+        // the enter feature is a channel of its own: an older client never lists it
+        assert!(ENTER_CHANNEL.len() <= 20);
+        assert!(lists_enter(b"MCRS|Vox MCRS|Vox.Enter") && !lists_enter(&register_payload()) && !lists_enter(b"MCRS|Vox.EnterX"));
+    }
+
+    #[test]
+    fn title_kind_2_round_trips() {
+        let m = Message::Title { kind: TITLE_ENTER, tier: 3, name: "Oakham".into() };
+        let bytes = encode(&m).expect("encodes");
+        assert_eq!(&bytes[..3], &[VERSION, KIND_TITLE, TITLE_ENTER]);
+        assert_eq!(decode(&bytes), Ok(m));
+        let unnamed = Message::Title { kind: TITLE_ENTER, tier: 0, name: String::new() };
+        assert_eq!(decode(&encode(&unnamed).expect("encodes")), Ok(unnamed));
     }
 
     #[test]

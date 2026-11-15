@@ -471,8 +471,10 @@ fn plain_pass() -> PassParams {
 /// uploaded after the frame's pass (drawn from the next frame on).
 #[test]
 fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
-    let run = |queued: bool| -> Option<Vec<Vec<u8>>> {
+    // (`bits`: the passes name the sections by the bits of the slots they were given ids at, `Terrain::set_slot_ids`, instead of by their ids)
+    let run = |queued: bool, bits: bool| -> Option<Vec<Vec<u8>>> {
         let rig = Rig::with_emu(false, EmuOptions { thread: queued, pipeline: queued, ..EmuOptions::default() })?;
+        let slot_of = |key: (i32, i32, i32)| (key.0 + 3) as usize;
         assert_eq!(rig.emu.pipelined(), queued);
         let (e, t) = (&rig.emu, &rig.terrain);
         let upload = |key: (i32, i32, i32), x0: f32, uv: [f32; 2]| -> [u32; 2] {
@@ -484,7 +486,27 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
             let id = t.new_id();
             let tt = Arc::clone(t);
             e.in_stream(move |_| tt.upload_section_id(id, key, 0, layers));
-            draws.map(|d| if d { id } else { 0 })
+            let ids = draws.map(|d| if d { id } else { 0 });
+            if bits {
+                let tt = Arc::clone(t);
+                let slot = slot_of(key) as u32;
+                e.in_stream(move |_| tt.set_slot_ids(None, &[(slot, ids)]));
+            }
+            ids
+        };
+        let pass_bits = |slots: Vec<usize>| {
+            e.snapshot_camera();
+            let tt = Arc::clone(t);
+            let mut words = [0u64; 2];
+            for s in slots {
+                words[s >> 6] |= 1 << (s & 63);
+            }
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            e.in_stream_with(&bytes, move |i, b| {
+                let mut p = plain_pass();
+                (p.proj, p.model_view) = i.camera;
+                assert!(i.native_pass(|nf| tt.draw_pass_bits_in_frame(nf, p, b)).is_some(), "a frame is in progress");
+            });
         };
         let remove = |key: (i32, i32, i32), h: [u32; 2]| {
             if !queued {
@@ -546,7 +568,11 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
                     t.atlas_region(0, 0, 16, 16, white);
                 }
             }
-            pass(live.iter().map(|(_, h)| h[0]).collect());
+            if bits {
+                pass_bits(live.iter().map(|(k, _)| slot_of(*k)).collect());
+            } else {
+                pass(live.iter().map(|(_, h)| h[0]).collect());
+            }
             rig.gl_quad(1.0, 10.0, [0.0, 1.0, 0.0]);
             if k == 5 {
                 // after the frame's pass: in the next frame's picture only
@@ -564,11 +590,16 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
         rig.finish();
         Some(frames)
     };
-    let Some(want) = run(false) else { return };
-    let got = run(true).expect("a device for the second run too");
+    let Some(want) = run(false, false) else { return };
+    let got = run(true, false).expect("a device for the second run too");
     assert_eq!(got.len(), want.len());
     for (k, (g, w)) in got.iter().zip(&want).enumerate() {
         assert!(g == w, "frame {k} differs");
+    }
+    // resident pass lists: the passes made from bitmaps of the slots draw the same pictures
+    let by_bits = run(true, true).expect("a device for the third run too");
+    for (k, (g, w)) in by_bits.iter().zip(&want).enumerate() {
+        assert!(g == w, "frame {k} differs when the passes are named by slot bits");
     }
     // (the scene does change from frame to frame)
     assert!(want.windows(2).all(|p| p[0] != p[1]));

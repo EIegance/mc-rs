@@ -1922,6 +1922,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             0 if id == 207 => self.tesselate_barrel(id, x, y, z),
             // the VOX loom (212): its top turns with its facing, so the threads run on into the front face (`vox_blocks::top_rotation`)
             0 if id == mc_core::bp_ext::vox_blocks::LOOM => self.tesselate_loom(id, x, y, z),
+            // the VOX bell (216): a lip and a body (`vox_blocks::BELL_PARTS`)
+            0 if id == mc_core::bp_ext::vox_blocks::BELL => self.tesselate_bell(id, x, y, z),
             0 if self.buried_plain_cube(id, x, y, z) => {
                 // SOD-23: every face is culled (`tesselate_block` would test the six, draw none and return false); what it leaves behind is
                 // the end state of its two paths: no ambient occlusion pending, and the AO path's `tess.brightness(983055)`

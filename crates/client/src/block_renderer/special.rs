@@ -567,6 +567,35 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
         true
     }
 
+    /// The VOX bell: the lip and the body of `vox_blocks::BELL_PARTS`, each drawn face by face (the sprite is cropped by the part's uv bounds and the face moved by
+    /// its offset, so the pixels are the modern bell's) at the light of the block's own cell, with 1.6.4's face shades (bottom 0.5, top 1, north and south 0.8,
+    /// west and east 0.6); no ambient occlusion. The body's underside is hidden by the lip.
+    pub(super) fn tesselate_bell(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        let l = self.light_color(x, y, z);
+        self.tess.brightness(l);
+        for (part, (uv, off)) in crate::vox_blocks::BELL_PARTS.iter().enumerate() {
+            self.prepare(uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
+            let (px, py, pz) = (x as f64 + off.0, y as f64 + off.1, z as f64 + off.2);
+            let shade = |s: &mut Self, v: f32| s.tess.color_f3(v, v, v);
+            if part == 0 {
+                shade(self, 0.5);
+                let sp = self.sprite(id, 0, 0);
+                self.tesselate_bottom_face(px, py, pz, sp);
+            }
+            shade(self, 1.0);
+            let sp = self.sprite(id, 1, 0);
+            self.tesselate_top_face(px, py, pz, sp);
+            let side = self.sprite(id, 2, 0);
+            shade(self, 0.8);
+            self.tesselate_north_face(px, py, pz, side);
+            self.tesselate_south_face(px, py, pz, side);
+            shade(self, 0.6);
+            self.tesselate_west_face(px, py, pz, side);
+            self.tesselate_east_face(px, py, pz, side);
+        }
+        true
+    }
+
     pub(super) fn tesselate_flower_pot(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
         self.tesselate_block(id, x, y, z);
         let l = self.light_color(x, y, z);

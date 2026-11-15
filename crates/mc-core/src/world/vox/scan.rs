@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::entity::{HangingKind, Loot};
-use std::collections::{HashSet, VecDeque};
+use crate::pos_hash::{PosMap, PosSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub fn is_door_like(id: i32) -> bool {
     matches!(id, 64 | 71 | 96 | 107)
@@ -15,7 +16,7 @@ fn wall(id: i32) -> bool {
 }
 
 /// A cell the body passes through (air, plants, torches, carpets, rails; no liquids).
-fn passable(id: i32) -> bool {
+pub(super) fn passable(id: i32) -> bool {
     id == 0 || (!is_door_like(id) && !matches!(id, 8..=11) && crate::block::by_id(id).is_some_and(|b| !b.is_solid))
 }
 
@@ -130,9 +131,80 @@ pub struct RoleEval {
     pub unknown: bool,
 }
 
+/// A block cell (x, y, z).
+pub type Cell = (i32, i32, i32);
+
+/// The walk's `near` test: a cell within 1 of the target horizontally and 2 vertically counts as the target reached.
+fn near(c: Cell, t: &[i32; 3]) -> bool {
+    (c.0 - t[0]).abs() <= 1 && (c.2 - t[2]).abs() <= 1 && (c.1 - t[1]).abs() <= 2
+}
+
+/// The cap of one walkable area of the village's dawn walk (four times a villager's own 3072: the village walk is done once, and villagers outside the
+/// cells it reached fall back to their own).
+pub const VILLAGE_WALK_CAP: usize = 3072 * 4;
+
+/// One walkable area of the village walk.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompInfo {
+    pub cells: usize,
+    pub capped: bool,
+    pub unknown: bool,
+    /// The farthest horizontal distance from the village centre.
+    pub far: i32,
+}
+
+/// The reached set of a village's dawn (alpha 3, A3-3): every standable cell connected to the bell (the village centre when it has none), with the walkable
+/// area (`comps`) each cell belongs to. A villager checks its bed and job cells against it instead of flooding from its own bed.
+#[derive(Clone, Debug, Default)]
+pub struct VillageWalk {
+    pub bounds: (Cell, i32),
+    pub comp: PosMap<Cell, u16>,
+    pub comps: Vec<CompInfo>,
+}
+
+/// A village walk under construction: the flood runs a few thousand reads per tick (`dawn.read-budget`) and resumes.
+#[derive(Clone, Debug, Default)]
+pub struct WalkBuild {
+    walk: VillageWalk,
+    root: Cell,
+    seeded: bool,
+    seeds: Vec<Cell>,
+    next_seed: usize,
+    queue: VecDeque<Cell>,
+    cur: u16,
+}
+
+impl WalkBuild {
+    pub fn new(bounds: (Cell, i32), root: Cell) -> Self {
+        WalkBuild { walk: VillageWalk { bounds, ..Default::default() }, root, ..Default::default() }
+    }
+
+    /// The walk, once [`World::vox_walk_build_step`] returned true.
+    pub fn finish(self) -> VillageWalk {
+        self.walk
+    }
+}
+
+/// The dawn queue's state (`VoxRuntime.dawn`, runtime only).
+#[derive(Clone, Debug, Default)]
+pub struct DawnState {
+    /// Every block read of the VOX scans so far (monotonic; the dawn bills the difference around its work).
+    pub reads: u64,
+    /// The world tick `spent` belongs to, and the reads the dawn work used in it.
+    pub stamp: i64,
+    pub spent: u64,
+    /// By VOX village id: the day and the finished walk, or the walk being built.
+    pub walks: HashMap<i32, (i64, VillageWalk)>,
+    pub builds: HashMap<i32, (i64, WalkBuild)>,
+}
+
 impl World {
     /// The block id of a loaded cell, or -1.
     pub(in crate::world) fn vox_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        // (the dawn queue's read budget: every read of a VOX scan counts, `vox_dawn_charge` bills the dawn's share)
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.dawn.reads += 1;
+        }
         if !(0..256).contains(&y) {
             return 0;
         }
@@ -244,12 +316,12 @@ impl World {
     /// `min_cells`. `cap` cells end it (the answer is then "open"). Doors are passable, trapdoors and iron doors are not.
     pub(in crate::world) fn vox_walk(&mut self, start: [i32; 3], targets: &[[i32; 3]], bounds: ((i32, i32, i32), i32), cap: usize) -> Walk {
         let mut walk = Walk::default();
-        let ((cx, cy, cz), r) = bounds;
-        let mut seen: HashSet<(i32, i32, i32)> = HashSet::new();
+        let (cx, cz) = ((bounds.0).0, (bounds.0).2);
+        let mut seen: PosSet<Cell> = PosSet::default();
         let mut queue = VecDeque::new();
+        let mut out = Vec::new();
         seen.insert((start[0], start[1], start[2]));
         queue.push_back((start[0], start[1], start[2]));
-        let near = |c: (i32, i32, i32), t: &[i32; 3]| (c.0 - t[0]).abs() <= 1 && (c.2 - t[2]).abs() <= 1 && (c.1 - t[1]).abs() <= 2;
         while let Some(c) = queue.pop_front() {
             walk.far = walk.far.max((c.0 - cx).abs().max((c.2 - cz).abs()));
             for (i, t) in targets.iter().enumerate().take(3) {
@@ -261,32 +333,47 @@ impl World {
                 walk.capped = true;
                 break;
             }
-            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                for dy in [0, 1, -1] {
-                    let n = (c.0 + dx, c.1 + dy, c.2 + dz);
-                    if seen.contains(&n) || (n.0 - cx).abs() > r || (n.2 - cz).abs() > r || (n.1 - cy).abs() > 12 {
-                        continue;
-                    }
-                    if dy == 1 {
-                        let above = self.vox_block(c.0, c.1 + 2, c.2);
-                        if above < 0 || !passable(above) {
-                            continue;
-                        }
-                    }
-                    match self.vox_standable(n.0, n.1, n.2) {
-                        None => walk.unknown = true,
-                        Some(true) => {
-                            seen.insert(n);
-                            queue.push_back(n);
-                            break;
-                        }
-                        Some(false) => {}
-                    }
-                }
+            out.clear();
+            if self.vox_walk_expand(c, bounds, |n| seen.contains(n), &mut out) {
+                walk.unknown = true;
+            }
+            for n in out.drain(..) {
+                seen.insert(n);
+                queue.push_back(n);
             }
         }
         walk.cells = seen.len();
         walk
+    }
+
+    /// The standable cells a walk steps to from `c` that `seen` does not know yet (one per side: level, up one, down one), inside the bounds. True when a cell
+    /// was not loaded.
+    fn vox_walk_expand(&mut self, c: Cell, bounds: (Cell, i32), seen: impl Fn(&Cell) -> bool, out: &mut Vec<Cell>) -> bool {
+        let ((cx, cy, cz), r) = bounds;
+        let mut unknown = false;
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for dy in [0, 1, -1] {
+                let n = (c.0 + dx, c.1 + dy, c.2 + dz);
+                if seen(&n) || (n.0 - cx).abs() > r || (n.2 - cz).abs() > r || (n.1 - cy).abs() > 12 {
+                    continue;
+                }
+                if dy == 1 {
+                    let above = self.vox_block(c.0, c.1 + 2, c.2);
+                    if above < 0 || !passable(above) {
+                        continue;
+                    }
+                }
+                match self.vox_standable(n.0, n.1, n.2) {
+                    None => unknown = true,
+                    Some(true) => {
+                        out.push(n);
+                        break;
+                    }
+                    Some(false) => {}
+                }
+            }
+        }
+        unknown
     }
 
     /// One pass over the work area of a workstation: the counts in the S box (11 x 5 x 11) and the L box (17 x 5 x 17).
@@ -448,6 +535,188 @@ impl World {
 
 fn id_ok_head(id: i32) -> bool {
     id == 64 || passable(id)
+}
+
+impl World {
+    /// The dawn queue's reads left this tick (`dawn.read-budget` minus what the dawn work already used in this tick).
+    pub(in crate::world) fn vox_dawn_left(&mut self, cfg: &VoxConfig) -> u64 {
+        let now = self.time;
+        let Some(v) = self.vox.as_mut() else { return 0 };
+        let d = &mut v.rt.dawn;
+        if d.stamp != now {
+            d.stamp = now;
+            d.spent = 0;
+        }
+        (cfg.dawn_read_budget.max(1) as u64).saturating_sub(d.spent)
+    }
+
+    /// The count of block reads so far (see [`DawnState::reads`]).
+    pub(in crate::world) fn vox_reads(&self) -> u64 {
+        self.vox.as_ref().map_or(0, |v| v.rt.dawn.reads)
+    }
+
+    /// Bills the reads since `from` to this tick's dawn budget.
+    pub(in crate::world) fn vox_dawn_charge(&mut self, from: u64) {
+        let used = self.vox_reads().saturating_sub(from);
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.dawn.spent += used;
+        }
+    }
+
+    /// Advances a village walk by about `allowance` reads. True when the flood is complete.
+    pub(in crate::world) fn vox_walk_build_step(&mut self, b: &mut WalkBuild, allowance: u64) -> bool {
+        let r0 = self.vox_reads();
+        if !b.seeded {
+            // the cells around the root a villager can stand on (a bell stands on the ground or in a well)
+            let (rx, ry, rz) = b.root;
+            for dy in -3..=3 {
+                for dz in -3..=3 {
+                    for dx in -3..=3 {
+                        if self.vox_standable(rx + dx, ry + dy, rz + dz) == Some(true) {
+                            b.seeds.push((rx + dx, ry + dy, rz + dz));
+                        }
+                    }
+                }
+            }
+            b.seeded = true;
+        }
+        let mut out = Vec::new();
+        loop {
+            if self.vox_reads().saturating_sub(r0) >= allowance {
+                return false;
+            }
+            let Some(c) = b.queue.pop_front() else {
+                // the next walkable area: the first seed no earlier flood reached
+                let mut started = false;
+                while b.next_seed < b.seeds.len() {
+                    let s = b.seeds[b.next_seed];
+                    b.next_seed += 1;
+                    if b.walk.comp.contains_key(&s) {
+                        continue;
+                    }
+                    b.cur = b.walk.comps.len() as u16;
+                    b.walk.comps.push(CompInfo { cells: 1, ..Default::default() });
+                    b.walk.comp.insert(s, b.cur);
+                    b.queue.push_back(s);
+                    started = true;
+                    break;
+                }
+                if !started {
+                    return true;
+                }
+                continue;
+            };
+            let cur = b.cur as usize;
+            let (cx, cz) = ((b.walk.bounds.0).0, (b.walk.bounds.0).2);
+            let info = &mut b.walk.comps[cur];
+            info.far = info.far.max((c.0 - cx).abs().max((c.2 - cz).abs()));
+            if info.cells >= VILLAGE_WALK_CAP {
+                info.capped = true;
+                b.queue.clear();
+                continue;
+            }
+            out.clear();
+            let unknown = self.vox_walk_expand(c, b.walk.bounds, |n| b.walk.comp.contains_key(n), &mut out);
+            let info = &mut b.walk.comps[cur];
+            info.unknown |= unknown;
+            info.cells += out.len();
+            for n in out.drain(..) {
+                b.walk.comp.insert(n, b.cur);
+                b.queue.push_back(n);
+            }
+        }
+    }
+
+    /// Whether the dawn of this villager may run now: its village's walk is done (or it does not need one). Builds the walk with at most `allowance` reads;
+    /// the villager waits, tick after tick, until it is complete.
+    pub(in crate::world) fn vox_dawn_walk_ready(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &AnimalCtx, day: i64, allowance: u64) -> bool {
+        if ax.age < 0 {
+            return true;
+        }
+        let Some(v) = ax.vil.vox.as_deref() else { return true };
+        if v.bed.is_none() && !(v.prof == Prof::Guard && v.job.is_some()) {
+            return true;
+        }
+        let (ex, ey, ez) = Self::vox_cell_of(e);
+        let Some(vi) = self.vox_village_at(ex, ey, ez) else { return true };
+        let Some((id, center, radius)) = self.vox.as_ref().and_then(|w| w.villages.get(vi)).map(|r| (r.id, r.center, r.radius.max(16))) else { return true };
+        let bounds = (center, radius + cfg.graph_margin);
+        let Some(vox) = self.vox.as_mut() else { return true };
+        if vox.rt.dawn.walks.get(&id).is_some_and(|(d, w)| *d == day && w.bounds == bounds) {
+            return true;
+        }
+        let resumed = vox.rt.dawn.builds.remove(&id).filter(|(d, b)| *d == day && b.walk.bounds == bounds).map(|(_, b)| b);
+        let mut b = match resumed {
+            Some(b) => b,
+            None => {
+                let root = self.vox_nearest_bell(center.0, center.1, center.2, radius + 16).map_or(center, |p| (p[0], p[1], p[2]));
+                WalkBuild::new(bounds, root)
+            }
+        };
+        let done = self.vox_walk_build_step(&mut b, allowance);
+        if let Some(vox) = self.vox.as_mut() {
+            if done {
+                vox.rt.dawn.walks.insert(id, (day, b.walk));
+            } else {
+                vox.rt.dawn.builds.insert(id, (day, b));
+            }
+        }
+        done
+    }
+
+    /// The walk of the dawn evaluation ([`World::vox_walk`]'s answer from the village's one walk): `from_job` starts at a job site that may itself be a block
+    /// (the guards' way out, no targets), else at a bed. A start the village walk did not reach (a sealed room, an area behind the cap) gets its own flood.
+    pub(in crate::world) fn vox_walk_dawn(&mut self, vi: Option<usize>, start: [i32; 3], targets: &[[i32; 3]], bounds: (Cell, i32), cap: usize, from_job: bool) -> Walk {
+        if let Some(w) = self.vox_dawn_lookup(vi, start, targets, bounds, cap, from_job) {
+            return w;
+        }
+        self.vox_walk(start, targets, bounds, cap)
+    }
+
+    fn vox_dawn_lookup(&self, vi: Option<usize>, start: [i32; 3], targets: &[[i32; 3]], bounds: (Cell, i32), cap: usize, from_job: bool) -> Option<Walk> {
+        let vox = self.vox.as_ref()?;
+        let id = vox.villages.get(vi?)?.id;
+        let (day, vw) = vox.rt.dawn.walks.get(&id)?;
+        if vw.bounds != bounds || *day != self.day_time / 24000 {
+            return None;
+        }
+        let near_comp = |t: &[i32; 3], c: u16| (-2..=2).any(|dy| (-1..=1).any(|dz| (-1..=1).any(|dx| vw.comp.get(&(t[0] + dx, t[1] + dy, t[2] + dz)) == Some(&c))));
+        let mut walk = Walk::default();
+        if !from_job {
+            let c = *vw.comp.get(&(start[0], start[1], start[2]))?;
+            let info = vw.comps[c as usize];
+            for (i, t) in targets.iter().enumerate().take(3) {
+                walk.reached[i] = near_comp(t, c);
+            }
+            (walk.cells, walk.unknown, walk.far, walk.capped) = (info.cells, info.unknown, info.far, info.capped || info.cells >= cap);
+        } else {
+            // the cell itself and the cells a step from it
+            let mut seen: Vec<u16> = Vec::new();
+            let mut cells = vec![(start[0], start[1], start[2])];
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                for dy in [0, 1, -1] {
+                    cells.push((start[0] + dx, start[1] + dy, start[2] + dz));
+                }
+            }
+            for cell in cells {
+                if let Some(&c) = vw.comp.get(&cell) {
+                    if seen.contains(&c) {
+                        continue;
+                    }
+                    seen.push(c);
+                    let info = vw.comps[c as usize];
+                    walk.cells += info.cells;
+                    walk.unknown |= info.unknown;
+                    walk.far = walk.far.max(info.far);
+                    walk.capped |= info.capped || info.cells >= cap;
+                }
+            }
+            if seen.is_empty() {
+                return None;
+            }
+        }
+        Some(walk)
+    }
 }
 
 #[cfg(test)]

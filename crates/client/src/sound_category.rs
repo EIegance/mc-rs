@@ -169,6 +169,7 @@ pub fn category_of(name: &str) -> Category {
         ("bp.stonecutter.", Category::Blocks),
         // (the VOX barrel's open and close: the chest's sounds)
         ("bp.barrel.", Category::Blocks),
+        ("bp.bell.", Category::Blocks),
         // (`bp_leads`: the lead's sounds are the animals' - modern plays them in the neutral category)
         ("bp.lead.", Category::Friendly),
         ("music.", Category::Music),

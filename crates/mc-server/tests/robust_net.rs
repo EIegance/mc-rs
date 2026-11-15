@@ -181,6 +181,35 @@ fn log_in(client: &mut Client, port: u16, name: &str, server: &mut Server, liste
     }
 }
 
+/// NIO-1: the trace of the inline transport lists what the tick applied, in stream order, with the tick each packet is queued for.
+#[test]
+fn the_trace_lists_the_applied_packets_in_stream_order() {
+    let (mut server, mut listener) = new_server();
+    listener.trace = Some(Vec::new());
+    let port = listener.local_port();
+    let mut c = Client::connect(port);
+    log_in(&mut c, port, "tracer", &mut server, &mut listener);
+    // three chat lines in one write: framed in one poll, in order, for one tick
+    for i in 0..3 {
+        c.send_packet(&ChatMessage { message: JString::from(format!("m{i}").as_str()), system: false });
+    }
+    let n0 = listener.trace.as_ref().unwrap().len();
+    let started = Instant::now();
+    while listener.trace.as_ref().unwrap().len() < n0 + 3 {
+        pump(&mut server, &mut listener, &mut [&mut c]);
+        assert!(started.elapsed() < Duration::from_secs(30), "the chat lines were not applied");
+    }
+    let t = listener.trace.as_ref().unwrap();
+    let ids: Vec<u8> = t.iter().map(|r| r.id).collect();
+    assert_eq!(&ids[..3], &[2, 252, 205], "the login packets in the order sent");
+    assert!(t.iter().all(|r| r.kind == "frame" && r.conn == 0));
+    assert!(t.windows(2).all(|w| w[0].poll <= w[1].poll && w[0].tag <= w[1].tag), "polls and tags never go back");
+    assert_eq!(&ids[ids.len() - 3..], &[3, 3, 3]);
+    let mut hashes: Vec<u64> = t[t.len() - 3..].iter().map(|r| r.hash).collect();
+    hashes.dedup();
+    assert_eq!(hashes.len(), 3, "three different lines");
+}
+
 #[test]
 fn a_second_key_reply_is_a_protocol_error() {
     let (mut server, mut listener) = new_server();

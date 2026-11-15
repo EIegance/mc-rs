@@ -245,6 +245,12 @@ pub mod flag {
     pub const ANGRY_NOW: i32 = 32;
     /// The butcher slaughtered today (cleared at the dawn: once a day, however often its pen goal restarts).
     pub const SLAUGHTERED: i32 = 1 << 21;
+    /// Alpha 3 (A3-2a): the villager was woken in the night (a hit) and stays up till dawn; it gave up the walk to its bed / workstation / bell today.
+    /// All four are cleared at the dawn evaluation.
+    pub const WOKEN: i32 = 1 << 22;
+    pub const UNREACH_BED: i32 = 1 << 23;
+    pub const UNREACH_JOB: i32 = 1 << 24;
+    pub const UNREACH_BELL: i32 = 1 << 25;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.
@@ -277,6 +283,9 @@ pub struct VoxGuardState {
     pub hired: i64,
     /// Alpha 2 (E2): the barracks bed it is billeted in.
     pub billet: Option<[i32; 3]>,
+    /// A3-2b (user's Q1 decision): the consecutive dawns without a kill, and whether a kill happened since the last dawn (`guards.rs` `vox_guard_dawn`).
+    pub dry: u8,
+    pub killed: bool,
 }
 
 impl VoxGuardState {
@@ -456,6 +465,9 @@ pub struct VoxVillage {
     pub clothing_level: i32,
     pub bell_food: i32,
     pub bell_food_kinds: i32,
+    /// Alpha 4 (A4-1): what the last dawn counted for the happiness (runtime, never saved; `None` until the first dawn after a load): the Ledger splits the
+    /// happiness into its parts and inputs from it.
+    pub happy_input: Option<super::happiness::HappyInput>,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.

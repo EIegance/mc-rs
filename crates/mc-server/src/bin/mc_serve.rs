@@ -336,6 +336,7 @@ fn main() {
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.hardening = s.server_hardening;
+        net.network_io_threads = s.network_io_threads;
         net.modern_commands = s.modern_commands;
         net.content_packs = s.content_packs;
         // `DedicatedPlayerManager.<init>`: `white-list`; later `whitelist on|off` writes it back to the file
@@ -351,12 +352,14 @@ fn main() {
         mc_server::slog!("{e}");
         std::process::exit(1);
     });
-    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind(&bind_ip, port, &motd).expect("the port is free")));
+    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind_with(&bind_ip, port, &motd, mc_server::netio::IoMode::for_setting(s.network_io_threads)).expect("the port is free")));
     // ROBUST-NET: `max-connections-per-ip` and `login-timeout` (0 = off)
     {
         let mut l = listener.borrow_mut();
         l.max_connections_per_ip = s.max_connections_per_ip.max(0) as usize;
         l.login_timeout = std::time::Duration::from_secs(s.login_timeout.max(0) as u64);
+        // (`max-pending-logins`, `max-pending-per-ip`: connections that have not logged in, in all and per address (IPv6: per /64); 0 = no cap)
+        l.set_pending_caps(s.max_pending_logins.max(0) as usize, s.max_pending_per_ip.max(0) as usize);
     }
     // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)
     match host.server.net().start_voice(&bind_ip, port, &s.voice) {
@@ -513,6 +516,8 @@ fn main() {
                         listener.borrow_mut().poll(&mut host.server);
                         std::thread::sleep(Duration::from_millis(30));
                     }
+                    // (the threaded transport: the writers get a moment to finish the kicks; inline: nothing to wait for)
+                    listener.borrow_mut().shutdown(Duration::from_millis(300));
                 }));
                 if closed.is_err() {
                     mc_server::slog!("(the players could not be told that the server closed)");

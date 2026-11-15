@@ -1,7 +1,7 @@
 //! The village kit (VOX WP-B, `docs/extensions/villagers/PLAN.md` section 1.13): under the Balanced Villager Overhaul a newly generated village gets, after each
 //! piece's vanilla post-processing, one bed per villager the piece spawns and the workstation of its role - a library an enchanting table, a smithy a kiln,
 //! a grindstone or a smithing table (one, chosen by the piece's own hash), a church a brewing stand, a butcher shop a butcher block, a field a composter at a
-//! corner. (The plan's bell on the well waits for a bell block.)
+//! corner; the well gets the village's bell on its roof ([`VillagePiece::vox_well_bell`], A3-1).
 //!
 //! **Vanilla is untouched**: the kit runs only while `World::vox` is set (the overhaul is on), draws no number from the vanilla Random (the smithy's choice
 //! has a Random of its own, seeded from the piece's position), and each cell is a fixed one of the piece's layout (read from its drawing code), so what a chunk
@@ -85,6 +85,17 @@ impl VillagePiece {
             d.set(world, block, meta, x, 1, z);
         }
         self.vox_kit_beds(world, &d, plan.beds, foot);
+    }
+
+    /// The village's bell: on the middle of the well's roof (the cobblestone slab at local y 15; the hostile village's skulls sit on its corners), where the
+    /// village's centre is. Only with the overhaul on and `bp_vox_blocks` on (the block exists only then); draws no number from any Random.
+    pub(super) fn vox_well_bell(&mut self, world: &mut World, clip: &StructureBox) {
+        if world.vox.is_none() || !world.backports.is(mc_backports::Feature::VoxBlocks) {
+            return;
+        }
+        let base = self.base.clone();
+        let d = Draw { b: &base, desert: self.desert, clip };
+        d.set(world, vox::BELL, 0, 2, 16, 2);
     }
 
     fn vox_kit_beds(&self, world: &mut World, d: &Draw, beds: &[BedAt], foot: i32) {
@@ -256,6 +267,50 @@ mod tests {
         }
         for id in [BED, vox::BUTCHER_BLOCK] {
             assert_eq!(count(&mut whole, id), count(&mut halves, id), "block {id}");
+        }
+    }
+    /// A well piece post-processed on a flat world with the overhaul and `bp_vox_blocks` as given; also the next number of the vanilla Random afterwards.
+    fn well_built(overhaul: bool, vox_blocks: bool) -> (World, VillagePiece, i32) {
+        let flat = crate::server::start_flat(1, "", true);
+        let mut world = flat.world;
+        world.backports = mc_backports::Backports::none().with(mc_backports::Feature::VoxBlocks, vox_blocks);
+        if overhaul {
+            world.vox = Some(Box::new(crate::vox_ext::VoxWorld::new(std::sync::Arc::new(crate::vox_ext::VoxConfig::default()))));
+        }
+        let clip = StructureBox { min_x: -1000, min_y: 0, min_z: -1000, max_x: 1000, max_y: 255, max_z: 1000 };
+        let mut piece = VillagePiece::new(Kind::Start, 0, false, StructureBox::new(2, 64, 2, 7, 78, 7), 0);
+        piece.start = Some((0, 0));
+        let random = JavaRandom::new(7);
+        assert!(piece.post_process(&mut world, &random, &clip));
+        let next = random.next_int_bounded(1_000_000);
+        (world, piece, next)
+    }
+
+    /// A3-1: the well's roof carries the village's bell (one, at the middle of the roof) with the overhaul and `bp_vox_blocks` on; with either off nothing changes,
+    /// and the vanilla Random is in the same state in every case (the bell draws nothing).
+    #[test]
+    fn the_well_gets_a_bell_on_its_roof_and_the_random_is_not_touched() {
+        let (mut on, piece, next_on) = well_built(true, true);
+        let (mut no_overhaul, _, next_off) = well_built(false, true);
+        let (mut no_blocks, _, next_nb) = well_built(true, false);
+        assert_eq!((next_on, next_nb), (next_off, next_off), "no number is drawn from the vanilla Random");
+        let b = piece.base.clone();
+        let at = (b.transform_x(2, 2), b.transform_y(16), b.transform_z(2, 2));
+        assert_eq!(on.get_block(at.0, at.1, at.2), vox::BELL);
+        assert_eq!(on.get_block(at.0, at.1 - 1, at.2), COBBLESTONE, "on the roof");
+        let bells = |w: &mut World| (0..120).flat_map(|y| (0..30).flat_map(move |z| (0..30).map(move |x| (x, y, z)))).filter(|&(x, y, z)| w.get_block(x, y, z) == vox::BELL).count();
+        assert_eq!(bells(&mut on), 1);
+        assert_eq!(bells(&mut no_overhaul), 0, "the overhaul off: the vanilla well");
+        assert_eq!(bells(&mut no_blocks), 0, "no bell block without bp_vox_blocks");
+        // everything else of the well is the same with and without the bell
+        for y in 60..80 {
+            for z in 0..12 {
+                for x in 0..12 {
+                    if (x, y, z) != at {
+                        assert_eq!(on.get_block(x, y, z), no_overhaul.get_block(x, y, z), "({x}, {y}, {z})");
+                    }
+                }
+            }
         }
     }
 }

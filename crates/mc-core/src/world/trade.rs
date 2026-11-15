@@ -449,6 +449,31 @@ impl World {
         vox_trades::player_mult(vox_trades::price_mult(adults, h, cfg), stranger, cfg)
     }
 
+    /// Alpha 4 (A4-1): the price of every offer of a VOX villager taken apart for its customer, in the order of the offers the menu shows (`None`: the
+    /// overhaul is off, or the villager has no trades). The factors multiply to [`Self::vox_player_mult`] and each breakdown adds up to its offer's price.
+    pub fn vox_price_breakdown(&self, vid: u64) -> Option<(crate::vox_ext::explain::PriceFactors, Vec<crate::vox_ext::explain::Breakdown>)> {
+        use crate::vox_ext::explain::{self, Who};
+        let vw = self.vox.as_ref()?;
+        let Some(Entity::PathMob(v)) = self.entity_map.get(&vid) else { return None };
+        let state = v.vil.vox.as_deref().filter(|s| vox_prof::trades(s.prof))?;
+        let customer = v.vil.customer.and_then(|c| match self.entity_map.get(&c) {
+            Some(Entity::Player(p)) => Some(p.name.clone()),
+            _ => None,
+        });
+        let village = v.vil.village;
+        let adults = village.and_then(|i| self.villages.arena.get(i)).map_or(0, |v| v.population_size);
+        let rec = self.vox_village_record(village);
+        let who = match (rec, customer.as_deref()) {
+            (None, _) => Who::NoVillage,
+            (Some(r), _) if r.ledger.is_none() => Who::NoLedger,
+            (Some(r), Some(n)) if r.members.iter().chain(r.kings.iter()).any(|m| m.eq_ignore_ascii_case(n)) => Who::Member,
+            _ => Who::Stranger,
+        };
+        let f = explain::price_factors(adults, rec.map_or(50, |r| r.happiness), who, &vw.cfg);
+        let rows = explain::breakdowns(&state.offers, &f);
+        Some((f, rows))
+    }
+
     /// Re-rolls the offers of a VOX villager for the current cycle (`floor(world time / 24000 / economy.cycle-days)`), seeded by the world seed,
     /// the villager's UUID and the cycle, with the stock set by the village's happiness and mourning. WP-C's dawn job calls this at the first
     /// dawn of a new cycle and at a level change; `villager_get_offers` calls it for a villager that has none yet.
@@ -643,6 +668,38 @@ mod vox_tests {
         w.vox.as_mut().expect("vox").villages[0].ledger = None;
         assert!((w.vox_player_mult(Some(vi), Some("Alex")) - 1.71).abs() < 1e-9);
         assert!((w.vox_player_mult(None, Some("Alex")) - 1.5 * vox_trades::price_mult(0, 50, &VoxConfig::default())).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_price_breakdown_matches_the_offers_the_menu_shows() {
+        let mut w = world(true);
+        villager(&mut w, Prof::Librarian, 2);
+        let vi = w.villages.new_village();
+        w.villages.arena[vi].population_size = 24;
+        let rec = VoxVillage { id: vi as i32, happiness: 35, ledger: Some(crate::chunk::BlockPos { x: 0, y: 64, z: 0 }), members: vec!["Alex".into()], ..Default::default() };
+        w.vox.as_mut().expect("vox").villages.push(rec);
+        set_village(&mut w, vi);
+        for (name, member) in [("Alex", true), ("Steve", false)] {
+            customer(&mut w, name);
+            let offers = w.villager_get_offers(VID);
+            let (f, rows) = w.vox_price_breakdown(VID).expect("a VOX trader");
+            assert_eq!(rows.len(), offers.len(), "one row per offer");
+            assert_eq!(f.who == crate::vox_ext::explain::Who::Member, member);
+            assert!((f.mult() - w.vox_player_mult(Some(vi), Some(name))).abs() < 1e-9);
+            for (o, b) in offers.iter().zip(&rows) {
+                assert_eq!(b.total_tenths(), b.shown * 10, "the parts add up to the price");
+                let shown = match b.mode {
+                    crate::vox_ext::explain::Mode::Sell => {
+                        if o.primary.id == vox_trades::EMERALD { o.primary.size } else { o.primary.size * 9 + o.secondary.as_ref().map_or(0, |s| s.size) }
+                    }
+                    crate::vox_ext::explain::Mode::Buy => o.primary.size + o.secondary.as_ref().map_or(0, |s| s.size),
+                    crate::vox_ext::explain::Mode::Scaled => o.result.size,
+                };
+                assert_eq!(shown, b.shown, "{name}: the breakdown names the price of the offer");
+            }
+        }
+        // a villager with no trades (or the overhaul off) has no breakdown
+        assert!(world(false).vox_price_breakdown(VID).is_none());
     }
 
     #[test]
