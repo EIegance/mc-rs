@@ -381,6 +381,21 @@ impl Net {
         }
     }
 
+    /// A trade went through (audit 1115 #7): the 1.14 trading screen is sent the offers again (their uses) and the price rows, so a sold-out row shows at once.
+    pub(crate) fn vox_trade_refresh(&mut self, world: &mut World, idx: usize, villager: u64) {
+        if !self.players[idx].vox_registered || world.vox.is_none() {
+            return;
+        }
+        let window = self.players[idx].open_id;
+        let offers = world.villager_get_offers(villager);
+        let (Some(vox), Some(nid)) = (world.vox_villager(villager), world.entity_map.get(&villager).map(|e| e.base().network_id)) else { return };
+        let m = offers_message(window, nid, vox, &offers);
+        self.vox_send(idx, &m);
+        if let Some(m) = price_message(world, villager, window, nid) {
+            self.vox_send(idx, &m);
+        }
+    }
+
     /// A right-click on a Consul: with the channel, the Ledger UI of its village opens instead of a trading window. True when it did.
     pub(crate) fn vox_consul_opens(&mut self, world: &World, idx: usize, villager: u64) -> bool {
         if !self.players[idx].vox_registered || world.vox_villager(villager).is_none_or(|v| v.prof != Prof::Consul) {
@@ -483,6 +498,12 @@ impl Net {
         match m {
             Message::Pick { window, offer } => self.vox_pick(world, idx, window, offer),
             Message::Inspect { entity } => {
+                // (audit 1115 #10: each Inspect scans the world's entities: at most one per 5 ticks per player)
+                let now = world.time;
+                if now.saturating_sub(self.players[idx].vox_inspect_at) < 5 {
+                    return;
+                }
+                self.players[idx].vox_inspect_at = now;
                 if let Some(eid) = world.vox_villager_by_network_id(entity) {
                     if self.vox_near(world, idx, eid) {
                         if let Some(n) = needs_message(world, eid, entity) {

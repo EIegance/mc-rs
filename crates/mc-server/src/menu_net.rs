@@ -235,6 +235,7 @@ impl Net {
                     self.bp_stat(world, idx, mc_core::bp_ext::stats::TRADED_WITH_VILLAGER, 1);
                     world.villager_trade(villager, offer);
                     self.drain_entity_events(world);
+                    self.vox_trade_refresh(world, idx, villager);
                 }
                 MenuEvent::TradeClosed { villager } => world.villager_set_customer(villager, None),
                 MenuEvent::AnvilUpdate { slots } => {

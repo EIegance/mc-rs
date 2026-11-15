@@ -205,7 +205,8 @@ impl World {
         if let Some(v) = self.vox.as_mut() {
             v.rt.dawn.reads += 1;
         }
-        if !(0..256).contains(&y) {
+        // (audit 1115 #4: the bands of an extended world are part of the world)
+        if !self.y_in_world(y) {
             return 0;
         }
         if self.chunks.get(&(x >> 4, z >> 4)).is_none() {

@@ -7,6 +7,7 @@
 // (`VoxVillager` holds item stacks, whose NBT tags use `Cell`s; the world is single-threaded, so the shared record is an `Arc` for its cheap clone)
 #![allow(clippy::arc_with_non_send_sync)]
 
+pub mod adopt;
 pub mod barracks;
 pub mod beats;
 pub mod bell;
@@ -32,6 +33,8 @@ pub mod sleep;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;
+#[cfg(test)]
+mod audit1115_tests;
 #[cfg(test)]
 mod soak_tests;
 #[cfg(test)]

@@ -264,6 +264,8 @@ pub struct ServerPlayer {
     pub vox_registered: bool,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
+    /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
+    pub vox_inspect_at: i64,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
@@ -368,6 +370,7 @@ impl ServerPlayer {
             ench_registered: false,
             vox_registered: false,
             vox_enter: None,
+            vox_inspect_at: i64::MIN,
             ench_capable: false,
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,
@@ -2319,6 +2322,8 @@ impl Server {
             self.with_net(|net, world| net.entity_map_tick(world));
             // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
             self.with_net(|net, world| net.sonar_tick(world));
+            // (audit 1115 #8: the tier-up and conquest titles of this dimension's villages)
+            self.with_net(|net, world| net.vox_flush_titles(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
         connection(self);

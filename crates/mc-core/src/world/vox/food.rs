@@ -134,6 +134,14 @@ impl World {
 
     /// Takes up to `points` food points out of a chest into `inv`; returns the points taken.
     pub(in crate::world) fn vox_chest_take(&mut self, cfg: &VoxConfig, c: [i32; 3], inv: &mut Vec<ItemStack>, points: i32) -> i32 {
+        let got = self.vox_chest_take_inner(cfg, c, inv, points);
+        if got > 0 {
+            self.vox_chest_changed(c[0], c[1], c[2]);
+        }
+        got
+    }
+
+    fn vox_chest_take_inner(&mut self, cfg: &VoxConfig, c: [i32; 3], inv: &mut Vec<ItemStack>, points: i32) -> i32 {
         let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c[0], c[1], c[2]) else { return 0 };
         let mut got = 0;
         for slot in ch.inventory.iter_mut() {
@@ -157,6 +165,14 @@ impl World {
     }
 
     pub(in crate::world) fn vox_chest_put(&mut self, c: [i32; 3], stack: ItemStack) -> bool {
+        let done = self.vox_chest_put_inner(c, stack);
+        if done {
+            self.vox_chest_changed(c[0], c[1], c[2]);
+        }
+        done
+    }
+
+    fn vox_chest_put_inner(&mut self, c: [i32; 3], stack: ItemStack) -> bool {
         let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c[0], c[1], c[2]) else { return false };
         for s in ch.inventory.iter_mut().flatten() {
             if s.id == stack.id && s.metadata == stack.metadata && s.size + stack.size <= 64 {
