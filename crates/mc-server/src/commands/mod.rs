@@ -695,6 +695,17 @@ impl Net {
 
     /// `ServerPlayNetworkHandler.handleCommandSuggestions(packet)`: the suggestions, joined with NUL, go back.
     pub(crate) fn handle_command_suggestions(&mut self, world: &World, idx: usize, command: &str) {
+        // (`server-hardening`, audit 11-13 row 16: vanilla answers every request; 4 a tick, the rest unanswered)
+        if self.hardening {
+            let p = &mut self.players[idx];
+            if p.tab_tick != self.ticks {
+                (p.tab_tick, p.tab_count) = (self.ticks, 0);
+            }
+            if p.tab_count >= crate::hardening::TAB_PER_TICK {
+                return;
+            }
+            p.tab_count += 1;
+        }
         let src = Source::Player(self.players[idx].conn);
         let list = self.command_suggestions(world, &src, command);
         let tick = self.ticks;

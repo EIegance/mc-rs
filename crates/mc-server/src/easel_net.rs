@@ -81,7 +81,8 @@ impl Net {
         if (w, h) != size || !custom_art::size_allowed(w as i32, h as i32) {
             return refuse(self, Code::Invalid);
         }
-        let title = if title.trim().is_empty() { row_title } else { title.to_string() };
+        let title = custom_art::tag::clean_text(title);
+        let title = if title.is_empty() { row_title } else { title };
         let tag = PaintingTag { hash: ch::hex(&hash), w: w as i32, h: h as i32, title, author: self.players[idx].name.clone(), clear };
         let eid = self.players[idx].eid;
         let written = with_player(world, eid, |_w, p| {
