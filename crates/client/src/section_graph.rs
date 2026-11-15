@@ -1069,6 +1069,24 @@ pub struct Job {
     pub masks: Vec<((i32, i32, i32), FaceMasks)>,
 }
 
+/// [`Done::touched_bits`]: the flags packed 64 to a word, the bits past the end set.
+pub fn pack_touched(touched: &[bool]) -> Vec<u64> {
+    let mut words: Vec<u64> = touched
+        .chunks(64)
+        .map(|c| {
+            let mut w = !0u64;
+            for (i, &t) in c.iter().enumerate() {
+                w = w & !(1 << i) | u64::from(t) << i;
+            }
+            w
+        })
+        .collect();
+    if touched.is_empty() {
+        words.clear();
+    }
+    words
+}
+
 /// A finished walk.
 pub struct Done {
     pub seq: u64,
@@ -1078,6 +1096,8 @@ pub struct Done {
     pub cone: Cone,
     /// Per slot: touched (false for every slot when the eye's section was not in the window: then nothing is left out, see `ok`).
     pub touched: Vec<bool>,
+    /// `touched` as a bitmap (bit `i % 64` of word `i / 64`); the bits past the last slot are set, as `touched.get(i).unwrap_or(true)` reads them.
+    pub touched_bits: Vec<u64>,
     /// The source cells, sorted (see [`Walk::run`]).
     pub sources: Vec<[i32; 3]>,
     pub ok: bool,
@@ -1156,7 +1176,8 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
             job.cone.admits_box(job.eye, lo, lo.map(|v| v + 20.0), job.radius - job.core)
         },
     );
-    let touched = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
+    let touched: Vec<bool> = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
+    let touched_bits = pack_touched(&touched);
     let starts = walk.starts.iter().map(|s| (s.0, s.1)).collect();
     Done {
         seq: job.seq,
@@ -1165,6 +1186,7 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
         radius: job.radius,
         cone: job.cone,
         touched,
+        touched_bits,
         sources: walk.sources.clone(),
         ok,
         visited: walk.visited,
@@ -1672,7 +1694,7 @@ mod tests {
         // (a 16:9 view is no circle: a ray off the top edge by twice the margin is outside, one as far off the side edge too)
         assert!(!cone.holds([0.0, 0.62, 1.0]) && cone.holds([0.0, 0.45, 1.0]));
         let sources: Vec<[i32; 3]> = (-2..=1).flat_map(|x| (-2..=1).flat_map(move |y| (-2..=1).map(move |z| [x, y, z]))).collect();
-        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], sources, ok: true, visited: 0, reached: vec![], starts: vec![], vis: vec![] };
+        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], touched_bits: vec![!2u64], sources, ok: true, visited: 0, reached: vec![], starts: vec![], vis: vec![] };
         assert!(d.holds(2, [0.5, 0.0, -0.5], 0.2, &corners, &[]));
         // another window, an eye too far for its near reach, a view turned too far
         assert!(!d.holds(3, [0.0; 3], 0.2, &corners, &[]));

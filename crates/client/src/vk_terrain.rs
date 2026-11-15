@@ -53,6 +53,82 @@ impl VkTerrainSink {
         VkTerrainSink { terrain, handles: Vec::new(), warned: false, audit_at: std::time::Instant::now(), audit_seen: terrain::audit::Summary::default() }
     }
 
+    fn warn_no_view(&mut self) {
+        if !self.warned {
+            eprintln!("[client] the native terrain was asked to draw a pass without the camera's view; nothing is drawn");
+            self.warned = true;
+        }
+    }
+
+    /// Queues the pass whose payload is in `self.handles`: the ids of its sections (4 bytes each, `bits` false) or the bitmap of the window's slots
+    /// (`bits` true, see `Terrain::draw_pass_bits_in_frame`).
+    #[allow(clippy::too_many_arguments)]
+    fn submit(&mut self, view: &crate::terrain_sink::ViewState, layer: usize, depth_only: bool, cam: (f64, f64, f64), no_depth: bool, sorted: bool, bits: bool) {
+        let mut params = PassParams {
+            layer,
+            depth_only,
+            cam,
+            proj: view.proj,
+            model_view: view.model_view,
+            fog: fog_of(&view.fog),
+            // `glAlphaFunc(GL_GREATER, 0.1)` (Minecraft.startGame), never changed for the terrain
+            alpha_ref: 0.1,
+            lightmap: view.lightmap,
+        };
+        let Some(emu) = render_vk::emu::active() else { return };
+        let terrain = Arc::clone(&self.terrain);
+        // LOD L3: the distant terrain is drawn in the colour passes (the opaque one after the real terrain, the water one before the real water)
+        let lod = if depth_only { None } else { crate::lod_draw::pass_hook(&self.terrain) };
+        let mip_levels = self.terrain.wanted_mip_levels();
+        // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
+        emu.in_stream_with(&self.handles, move |i, bytes| {
+            // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
+            (params.proj, params.model_view) = i.camera;
+            let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
+            terrain.set_translucent_no_depth(no_depth || sorted);
+            terrain.set_translucent_cull(sorted);
+            i.native_pass(|nf| {
+                let draw_lod = |nf: &render_vk::emu::NativeFrame<'_>| {
+                    if let Some((l, max_distance)) = &lod {
+                        let p = render_vk::lod::DrawParams {
+                            layer: params.layer,
+                            cam: params.cam,
+                            proj: params.proj,
+                            model_view: params.model_view,
+                            fog: params.fog,
+                            lightmap: &params.lightmap,
+                            max_distance: *max_distance,
+                            mip_levels,
+                        };
+                        // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
+                        nf.stamp(render_vk::emu::gpass::Pass::Lod, true);
+                        let t0 = render_vk::emu::rt_stats::enabled().then(std::time::Instant::now);
+                        l.draw_in_frame(nf, &p, terrain.atlas_view());
+                        if let Some(t0) = t0 {
+                            render_vk::emu::rt_stats::lod_cpu(t0.elapsed().as_nanos() as u64);
+                        }
+                        nf.stamp(render_vk::emu::gpass::Pass::Lod, false);
+                    }
+                };
+                if params.layer == 1 {
+                    draw_lod(nf);
+                }
+                let layer = params.layer;
+                let own = if layer == 0 { render_vk::emu::gpass::Pass::Terrain } else { render_vk::emu::gpass::Pass::Water };
+                nf.stamp(own, true);
+                if bits {
+                    terrain.draw_pass_bits_in_frame(nf, params.clone(), bytes);
+                } else {
+                    terrain.draw_pass_ids_in_frame(nf, params.clone(), ids);
+                }
+                nf.stamp(own, false);
+                if layer == 0 {
+                    draw_lod(nf);
+                }
+            });
+        });
+    }
+
     /// Runs `f` on the terrain at this point of the GL command stream (queued for the emulator's worker with `emu_thread`), or now when there is
     /// no emulator (nothing else draws then).
     fn in_stream(&self, f: impl FnOnce(&Terrain) + Send + 'static) {
@@ -128,75 +204,32 @@ impl TerrainSink for VkTerrainSink {
 
     fn draw_pass(&mut self, pass: &PassDraw) {
         let Some(view) = pass.view else {
-            if !self.warned {
-                eprintln!("[client] the native terrain was asked to draw a pass without the camera's view; nothing is drawn");
-                self.warned = true;
-            }
+            self.warn_no_view();
             return;
         };
         self.handles.clear();
         // (SOD-6: a ghost keeps its place for the order of the regions, `render_vk::terrain::GHOST`)
         crate::frame_log::span("t_handles", || self.handles.extend(pass.sections.iter().flat_map(|s| (s.handle | if s.ghost { terrain::GHOST } else { 0 }).to_le_bytes())));
-        let mut params = PassParams {
-            layer: pass.layer,
-            depth_only: pass.depth_only,
-            cam: pass.cam,
-            proj: view.proj,
-            model_view: view.model_view,
-            fog: fog_of(&view.fog),
-            // `glAlphaFunc(GL_GREATER, 0.1)` (Minecraft.startGame), never changed for the terrain
-            alpha_ref: 0.1,
-            lightmap: view.lightmap,
+        self.submit(view, pass.layer, pass.depth_only, pass.cam, pass.no_depth_write, pass.sorted, false);
+    }
+
+    fn wants_slot_table(&self) -> bool {
+        true
+    }
+
+    fn set_slot_lists(&mut self, reset: Option<usize>, changes: &[crate::terrain_sink::SlotLists]) {
+        let changes: Vec<(u32, [u32; 2])> = changes.iter().map(|c| (c.slot, c.lists)).collect();
+        self.in_stream(move |t| t.set_slot_ids(reset, &changes));
+    }
+
+    fn draw_pass_bits(&mut self, pass: &crate::terrain_sink::PassBits) {
+        let Some(view) = pass.view else {
+            self.warn_no_view();
+            return;
         };
-        let Some(emu) = render_vk::emu::active() else { return };
-        let terrain = Arc::clone(&self.terrain);
-        let (no_depth, sorted) = (pass.no_depth_write, pass.sorted);
-        // LOD L3: the distant terrain is drawn in the colour passes (the opaque one after the real terrain, the water one before the real water)
-        let lod = if pass.depth_only { None } else { crate::lod_draw::pass_hook(&self.terrain) };
-        let mip_levels = self.terrain.wanted_mip_levels();
-        // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
-        emu.in_stream_with(&self.handles, move |i, bytes| {
-            // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
-            (params.proj, params.model_view) = i.camera;
-            let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
-            terrain.set_translucent_no_depth(no_depth || sorted);
-            terrain.set_translucent_cull(sorted);
-            i.native_pass(|nf| {
-                let draw_lod = |nf: &render_vk::emu::NativeFrame<'_>| {
-                    if let Some((l, max_distance)) = &lod {
-                        let p = render_vk::lod::DrawParams {
-                            layer: params.layer,
-                            cam: params.cam,
-                            proj: params.proj,
-                            model_view: params.model_view,
-                            fog: params.fog,
-                            lightmap: &params.lightmap,
-                            max_distance: *max_distance,
-                            mip_levels,
-                        };
-                        // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
-                        nf.stamp(render_vk::emu::gpass::Pass::Lod, true);
-                        let t0 = render_vk::emu::rt_stats::enabled().then(std::time::Instant::now);
-                        l.draw_in_frame(nf, &p, terrain.atlas_view());
-                        if let Some(t0) = t0 {
-                            render_vk::emu::rt_stats::lod_cpu(t0.elapsed().as_nanos() as u64);
-                        }
-                        nf.stamp(render_vk::emu::gpass::Pass::Lod, false);
-                    }
-                };
-                if params.layer == 1 {
-                    draw_lod(nf);
-                }
-                let layer = params.layer;
-                let own = if layer == 0 { render_vk::emu::gpass::Pass::Terrain } else { render_vk::emu::gpass::Pass::Water };
-                nf.stamp(own, true);
-                terrain.draw_pass_ids_in_frame(nf, params.clone(), ids);
-                nf.stamp(own, false);
-                if layer == 0 {
-                    draw_lod(nf);
-                }
-            });
-        });
+        self.handles.clear();
+        self.handles.extend(pass.bits.iter().flat_map(|w| w.to_le_bytes()));
+        self.submit(view, pass.layer, pass.depth_only, pass.cam, false, false, true);
     }
 
     fn wants_view(&self) -> bool {
