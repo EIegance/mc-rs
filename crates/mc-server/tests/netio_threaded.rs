@@ -743,7 +743,8 @@ fn a_panic_in_the_accept_thread_is_survived() {
 #[test]
 fn a_pinger_that_half_closes_after_its_request_still_gets_the_answer() {
     // (threaded only: the inline transport closes at the end of the stream, in the poll that read the request, as the original does)
-    for mode in [IoMode::Threaded] {
+    {
+        let mode = IoMode::Threaded;
         let (mut server, mut l) = new_server(mode);
         let mut bots = Vec::new();
         connect(&mut server, &mut l, &mut bots);
