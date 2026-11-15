@@ -136,7 +136,8 @@ fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
     if want("dawn") {
         // the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
         let mut w = make();
-        let rows = run(&mut w, 23000, 26000);
+        let end = std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(26000);
+        let rows = run(&mut w, 23000, end);
         let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
         out.push(line("  dawn ", &w, villagers, &win));
         let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
