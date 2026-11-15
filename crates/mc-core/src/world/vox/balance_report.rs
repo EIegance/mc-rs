@@ -53,15 +53,15 @@ fn prof_of(i: i32) -> Prof {
 /// A village of huts around a plaza with the bell and a chest of bread (centre (0, 61, 0)).
 fn build() -> World {
     let mut w = World::new(true);
-    for cx in -10..=10 {
-        for cz in -10..=10 {
+    for cx in -16..=16 {
+        for cz in -16..=16 {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
     w.difficulty = 2;
     w.vox = Some(Box::new(VoxWorld::new(Arc::new(VoxConfig::default()))));
-    for x in -64..64 {
-        for z in -64..64 {
+    for x in -96..96 {
+        for z in -96..96 {
             put(&mut w, x, 60, z, 1, 0);
         }
     }
