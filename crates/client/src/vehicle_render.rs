@@ -75,7 +75,8 @@ fn snap_position_to_rail(block: &dyn Fn(i32, i32, i32) -> (i32, i32), x: f64, y:
     if id != 66 {
         meta &= 7;
     }
-    let a = ADJACENT[meta as usize];
+    // (a plain rail with metadata 10..15 from a bad chunk: the original throws, the cart is simply not snapped)
+    let a = *ADJACENT.get(meta as usize)?;
     let var15 = var7 as f64 + 0.5 + a[0][0] as f64 * 0.5;
     let var17 = var8 as f64 + 0.5 + a[0][1] as f64 * 0.5;
     let var19 = var9 as f64 + 0.5 + a[0][2] as f64 * 0.5;
@@ -123,7 +124,7 @@ fn snap_with_offset(block: &dyn Fn(i32, i32, i32) -> (i32, i32), x: f64, y: f64,
     if (2..=5).contains(&meta) {
         var22 = (var10 + 1) as f64;
     }
-    let a = ADJACENT[meta as usize];
+    let a = *ADJACENT.get(meta as usize)?;
     let mut var15 = (a[1][0] - a[0][0]) as f64;
     let mut var17 = (a[1][2] - a[0][2]) as f64;
     let var19 = (var15 * var15 + var17 * var17).sqrt();
@@ -219,6 +220,18 @@ pub fn render_minecart(ctx: &mut Ctx, m: &MinecartEntity, p: (f64, f64, f64), mu
     unsafe { gl::PopMatrix() };
 }
 
+/// One log line per display block the cart cannot show (the frame loop would repeat it every frame).
+fn note_undrawn_display_block(block: i32, meta: i32) -> bool {
+    static SEEN: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.contains(&(block, meta)) || seen.len() >= 64 {
+        return false;
+    }
+    seen.push((block, meta));
+    eprintln!("[render] the minecart display block {block}:{meta} is not in the item table; drawn empty");
+    true
+}
+
 /// `MinecartRenderer.renderBlockInMinecart` (a `TntMinecartRenderer` for a TNT cart: the scale pulse before the block and the white
 /// flash over it). The spawner cart's spinning mob (`SpawnerMinecartRenderer`) is not drawn.
 fn render_block_in_minecart(ctx: &mut Ctx, m: &MinecartEntity, t: f32, block: i32, meta: i32, v: &View) {
@@ -236,7 +249,9 @@ fn render_block_in_minecart(ctx: &mut Ctx, m: &MinecartEntity, t: f32, block: i3
     let brightness = (v.brightness)(&m.base);
     unsafe { gl::PushMatrix() };
     if !item_render::render_block_as_item(ctx, block, meta, brightness) {
-        panic!("the minecart display block {block}:{meta} is not in the item table");
+        // a block the item table does not list (a server's `CustomDisplayTile` of a plant, a door, a sign ...): `renderAsItem` draws
+        // nothing for a render type it does not handle, so neither does the cart
+        note_undrawn_display_block(block, meta);
     }
     unsafe { gl::PopMatrix() };
     if tnt && fuse > -1 && fuse / 5 % 2 == 0 {
@@ -682,6 +697,20 @@ mod tests {
 
     fn rails(cells: &[((i32, i32, i32), i32, i32)]) -> impl Fn(i32, i32, i32) -> (i32, i32) + '_ {
         move |x, y, z| cells.iter().find(|c| c.0 == (x, y, z)).map_or((0, 0), |c| (c.1, c.2))
+    }
+
+    /// Crash audit 1115 #1 / #7: a display block outside the item table is skipped (logged once), and a plain rail with metadata 10..15
+    /// does not snap a cart (no index panic).
+    #[test]
+    fn a_bad_display_block_or_rail_metadata_does_not_panic() {
+        assert!(note_undrawn_display_block(55, 0));
+        assert!(!note_undrawn_display_block(55, 0), "logged once");
+        for meta in 10..16 {
+            let cells = [((5, 64, 5), 66, meta)];
+            let b = rails(&cells);
+            assert!(snap_position_to_rail(&b, 5.8, 64.3, 5.2).is_none());
+            assert!(snap_with_offset(&b, 5.8, 64.3, 5.2, 0.3).is_none());
+        }
     }
 
     /// A straight east-west rail (metadata 1): the cart snaps onto the line through the cell, level with its floor.

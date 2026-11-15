@@ -138,11 +138,14 @@ pub struct LootPage {
     seed: i64,
     states: [i32; 6],
     result: Option<SimResult>,
+    base_fp: u64,
+    /// Loaded from the pack with the Pack page's id: a publish takes the page's tables as the whole loot of the pack.
+    pub from_pack: bool,
 }
 
 impl Default for LootPage {
     fn default() -> Self {
-        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, equipped: false, by_skeleton: false, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None }
+        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, equipped: false, by_skeleton: false, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None, base_fp: 0, from_pack: false }
     }
 }
 
@@ -171,11 +174,27 @@ impl LootPage {
         Ok(out)
     }
 
-    /// Add what a world's packs hold (the tables the page does not have yet).
-    pub fn load_from_world(&mut self, folder: &Path) -> Result<String, String> {
+    /// What the page would write into a pack, as one number (0: nothing).
+    pub fn fingerprint(&self) -> u64 {
+        crate::content_ui::fingerprint(self.pack_entries())
+    }
+
+    /// Edits since the page was last saved or loaded from a pack.
+    pub fn dirty(&self) -> bool {
+        self.fingerprint() != self.base_fp
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.base_fp = self.fingerprint();
+    }
+
+    /// Add what the world's pack `pack_id` holds (the tables the page does not have yet).
+    pub fn load_from_world(&mut self, folder: &Path, pack_id: &str) -> Result<String, String> {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };
+        crate::content_ui::pack_in(&c, pack_id)?;
+        let clean = !self.dirty();
         let mut n = 0;
-        for lp in c.active() {
+        for lp in c.active().filter(|p| p.pack.manifest.id == pack_id) {
             let (list, _) = cl::read_pack(&lp.pack);
             for (name, table) in list {
                 if !self.items.iter().any(|x| x.name == name) {
@@ -187,7 +206,11 @@ impl LootPage {
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
         }
-        Ok(format!("Loaded {n} loot table{} from the world's packs.", plural(n)))
+        self.from_pack = true;
+        if clean {
+            self.mark_saved();
+        }
+        Ok(format!("Loaded {n} loot table{} from the world's pack.", plural(n)))
     }
 
     /// A new table that replaces vanilla table `which` ([`VANILLA`]) and starts as a copy of it.
@@ -265,14 +288,14 @@ impl LootPage {
                 }
             }
             if let Some(folder) = env.world {
-                if ui.button("Load from this world's packs").on_hover_text("Add the tables of the packs the opened world uses, to change them").clicked() {
-                    self.msg = Some(match self.load_from_world(folder) {
+                if ui.button("Load from this world's packs").on_hover_text("Add the tables of the world's pack with this pack's id (the Pack page), to change them").clicked() {
+                    self.msg = Some(match self.load_from_world(folder, &env.pack_id) {
                         Ok(t) => (true, t),
                         Err(e) => (false, e),
                     });
                 }
             }
-            if env.connected && ui.button("Publish to the server").on_hover_text("Publish the whole pack (the Pack page's Publish): the loot applies at once, to the next chest, drop or catch").clicked() {
+            if env.connected && ui.button("Publish to the server").on_hover_text("Publish this page's content to the server's pack with this pack's id (the world gen is not touched): the loot applies at once, to the next chest, drop or catch").clicked() {
                 action = Some(Action::Publish);
             }
         });
@@ -1053,6 +1076,11 @@ mod tests {
     fn load_from_world_with_no_packs_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         let mut p = LootPage::default();
-        assert!(p.load_from_world(tmp.path()).is_err());
+        assert!(p.load_from_world(tmp.path(), "x").is_err());
+        assert!(!p.dirty());
+        p.items.push(LootItem { name: "t".into(), table: LootTable::default() });
+        assert!(p.dirty());
+        p.mark_saved();
+        assert!(!p.dirty());
     }
 }

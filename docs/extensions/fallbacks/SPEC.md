@@ -83,14 +83,14 @@ pub fn client_level(...) -> u32; pub const LEGACY_LEVEL: u32 = 30; pub const VAN
 ## 4. Network (server substitutes per client)
 
 - **Announce:** a new client -> server channel `MCRS|Ids`, body `[1 u8][level u32 = COMPAT]`, sent right after `REGISTER`. Level inference when absent:
-  `MCRS|Ext` registered -> `LEGACY_LEVEL` 30 (today's Rust clients know 200-233); nothing -> `VANILLA_LEVEL` 0 (every non-vanilla id substituted).
+  `MCRS|Ext` and `MCRS|Vox` registered -> `LEGACY_LEVEL` 30 (today's Rust clients know 200-233; `MCRS|Ext` alone is a client from before the VOX blocks 206-218: level 0); nothing -> `VANILLA_LEVEL` 0 (every non-vanilla id substituted).
   `MCRS|Sonar` registered without `MCRS|Ids` -> 31. Never a kick (user 2026-11-11).
 - **Rewrite:** generalise `sonar_sub.rs` into `fallback_sub.rs`, table-driven: the same packets (5, 20, 40, 51, 52, 53, 56, 61, 103, 104, 240, 242, 243)
   map every block/item whose row `since > level`; plus 23/24 entity spawn types (`EntityFallback::As` -> its vanilla type and only the synced entries
   that type has; `Marker` -> spawn and its later packets not sent), 132 (`BeFallback::Drop` not sent), 100 (window refused). Only players with
   `level < max(since)` pay anything; the late-REGISTER resend and the inline chunk compression of the sonar code are kept. The Sonar becomes a row.
   Chunk rewrite: inflate, scan the id bytes (and `Add` nibbles), deflate; skip packets whose `may_carry` is false.
-- Not substituted: tags inside items (unknown enchantments are skipped by every client), LOD messages (classes, not ids: F3 verifies).
+- Not substituted: tags inside items (unknown enchantments are skipped by every client), LOD messages (the LOD store sends voxel states, not classes: a client below a row's `since` draws a hole for such a block in the distant terrain, never a crash; audit 1115 #10, accepted).
 
 ## 5. Rollback-safe storage (an older build with this code)
 
