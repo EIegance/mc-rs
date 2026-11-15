@@ -365,6 +365,26 @@ pub fn add_pack(world: &Path, bytes: &[u8]) -> Result<AddReport, String> {
     })
 }
 
+/// [`add_pack`] for a pack that may be an update of one the world has: with the same id, the new pack is laid over the old one
+/// ([`pack::merge_over`]) so nothing the new one does not define is lost; the sections in `replace` are the new pack's alone. A pack with a new id
+/// is added as it is.
+pub fn add_pack_merging(world: &Path, bytes: &[u8], replace: &[pack::Section]) -> Result<AddReport, String> {
+    let new = pack::read(bytes).map_err(|e| e.to_string())?;
+    let existing = open(world)?;
+    let Some(old) = existing.as_ref().and_then(|c| c.packs.iter().find(|p| p.pack.manifest.id == new.manifest.id)) else { return add_pack(world, bytes) };
+    let merged = pack::merge_over(&old.pack, &new, replace).map_err(|e| e.to_string())?;
+    // the old world gen part carried over: when the world's `worldgen/` had taken it over, it has still taken it over (the merged pack must not
+    // look like a new config to apply: a later live publish may have changed the active one since)
+    let carried_applied = new.worldgen.is_none() && old.pack.worldgen.is_some() && existing.as_ref().and_then(|c| c.lock.applied_worldgen.as_deref()) == Some(old.sha256.as_str());
+    let report = add_pack(world, &merged.to_bytes().map_err(|e| e.to_string())?)?;
+    if carried_applied {
+        let mut c = open(world)?.ok_or("the content folder vanished")?;
+        c.mark_worldgen_applied(Some(&report.sha256));
+        c.save()?;
+    }
+    Ok(report)
+}
+
 /// Remove a pack file from the world (backup first) and update the lock. The ids it had stay reserved.
 pub fn remove_pack(world: &Path, file: &str) -> Result<Option<PathBuf>, String> {
     plain_file_name(file)?;

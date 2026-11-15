@@ -315,10 +315,19 @@ impl Host {
     /// parts that are live (the world gen part becomes the active config for new chunks) and offer the new set to the clients that join from now on.
     /// What a client draws shows after it rejoins / the server restarts (`pending_restart` in `lock.json`).
     pub fn publish_content(&mut self, bytes: &[u8]) -> Result<ContentPublish, String> {
+        self.publish_content_merging(bytes, None)
+    }
+
+    /// [`publish_content`](Self::publish_content); with `merge` (World Studio's publish) a pack with the id of one the world has is laid over it
+    /// instead of replacing it: what the new pack does not define stays, and the sections listed are the new pack's alone (Studio audit 1115).
+    pub fn publish_content_merging(&mut self, bytes: &[u8], merge: Option<&[mc_content::pack::Section]>) -> Result<ContentPublish, String> {
         if !self.content_enabled {
             return Err("content packs are off on this server (content-packs=false)".into());
         }
-        let report = mc_content::world::add_pack(&self.dir, bytes)?;
+        let report = match merge {
+            Some(replace) => mc_content::world::add_pack_merging(&self.dir, bytes, replace)?,
+            None => mc_content::world::add_pack(&self.dir, bytes)?,
+        };
         let mut c = mc_content::world::open(&self.dir)?.ok_or("the content folder vanished")?;
         let mut notes = Vec::new();
         let mut worldgen_applied = None;

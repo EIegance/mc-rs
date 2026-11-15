@@ -8,7 +8,7 @@
 //! to a `.schematic`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ pub struct Env<'a> {
     /// The opened world: its folder, seed and generator (for the region export and "load from this world").
     pub world: Option<(&'a Path, i64, &'a str)>,
     pub read_only: bool,
+    /// The id of the pack this Studio session builds (the pack page's): "load from this world" takes this pack's structures only.
+    pub pack_id: &'a str,
 }
 
 pub struct StructuresPage {
@@ -65,6 +67,13 @@ pub struct StructuresPage {
     bio_text: String,
     bio_for: Option<usize>,
     pub bed: StructureBed,
+    base_fp: u64,
+    /// Loaded from the pack with the Pack page's id: a publish takes the page's structures as the whole of the pack's.
+    pub from_pack: bool,
+    /// The pack id the placed set's keys carry (`<id>:<name>`, as the server names them: the decay and the grid are salted by the key).
+    key_id: String,
+    /// A region capture on a worker thread (up to thousands of chunks): the answer, and where the schematic goes.
+    capture: Option<(std::sync::mpsc::Receiver<Result<Schematic, String>>, Option<PathBuf>)>,
 }
 
 impl Default for StructuresPage {
@@ -84,6 +93,10 @@ impl Default for StructuresPage {
             bio_text: String::new(),
             bio_for: None,
             bed: StructureBed::new(),
+            base_fp: 0,
+            from_pack: false,
+            key_id: String::new(),
+            capture: None,
         }
     }
 }
@@ -111,7 +124,8 @@ impl StructuresPage {
     /// The structures as the server places them (and what is wrong with the ones left out). Rebuilt when something changed.
     pub fn placed_set(&mut self) -> (Arc<CustomStructures>, Vec<String>) {
         if self.built.as_ref().is_none_or(|b| b.0 != self.rev) {
-            let key = |i: &Item| format!("studio:{}", i.name);
+            let id = if self.key_id.is_empty() { "studio" } else { self.key_id.as_str() };
+            let key = |i: &Item| format!("{id}:{}", i.name);
             let keys: Vec<String> = self.items.iter().map(key).collect();
             let (cs, problems) = mc_core::structure::custom::build_from_files(self.items.iter().zip(&keys).map(|(i, k)| (k.as_str(), &i.def, i.file.as_slice())));
             self.built = Some((self.rev, Arc::new(cs), problems));
@@ -127,7 +141,7 @@ impl StructuresPage {
             return None;
         }
         let sel = self.sel.and_then(|i| self.items.get(i))?;
-        let key = format!("studio:{}", sel.name);
+        let key = format!("{}:{}", if self.key_id.is_empty() { "studio" } else { self.key_id.as_str() }, sel.name);
         let village = sel.def.kind == Kind::Village;
         Some(CustomSpec { set, key: Some(key), village })
     }
@@ -142,17 +156,43 @@ impl StructuresPage {
         std::mem::take(&mut self.want_3d)
     }
 
+    /// The id of the pack the structures go into: the placed set is keyed by it, as the server keys them.
+    pub fn set_pack_id(&mut self, id: &str) {
+        if self.key_id != id {
+            self.key_id = id.to_string();
+            self.rev += 1;
+            self.built = None;
+        }
+    }
+
     fn touch(&mut self) {
         self.rev += 1;
         self.faces = None;
     }
 
-    /// Add the structures of a world's packs (the ones the page does not have yet).
-    pub fn load_from_world(&mut self, folder: &Path) -> Result<String, String> {
+    /// What the page would write into a pack, as one number (0: nothing).
+    pub fn fingerprint(&self) -> u64 {
+        crate::content_ui::fingerprint(self.pack_entries())
+    }
+
+    /// Edits since the page was last saved or loaded from a pack.
+    pub fn dirty(&self) -> bool {
+        self.fingerprint() != self.base_fp
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.base_fp = self.fingerprint();
+    }
+
+    /// Add the structures of the world's pack `pack_id` (the ones the page does not have yet).
+    pub fn load_from_world(&mut self, folder: &Path, pack_id: &str) -> Result<String, String> {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };
+        crate::content_ui::pack_in(&c, pack_id)?;
+        let clean = !self.dirty();
         let (list, problems) = st::from_content(&c);
+        let prefix = format!("{pack_id}:");
         let mut added = 0;
-        for (_, e) in list {
+        for (_, e) in list.into_iter().filter(|(k, _)| k.starts_with(&prefix)) {
             let Ok(schem) = Schematic::read(&e.schematic) else { continue };
             let name = unique_name(&self.items, &e.name);
             self.items.push(Item { name, def: e.def, file: e.schematic, schem });
@@ -162,7 +202,11 @@ impl StructuresPage {
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
         }
-        Ok(format!("Loaded {added} structure{} from the world's packs.{}", if added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" ({} problem{} - see the server log)", problems.len(), if problems.len() == 1 { "" } else { "s" }) }))
+        self.from_pack = true;
+        if clean {
+            self.mark_saved();
+        }
+        Ok(format!("Loaded {added} structure{} from the world's pack.{}", if added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" ({} problem{} - see the server log)", problems.len(), if problems.len() == 1 { "" } else { "s" }) }))
     }
 
     /// Read a schematic file and add it (or, with blocks 1.6.4 does not have, ask).
@@ -261,8 +305,8 @@ impl StructuresPage {
                 }
             }
             if let Some((folder, _, _)) = env.world {
-                if ui.button("Load from this world's packs").on_hover_text("Add the structures of the packs the opened world uses, to change them").clicked() {
-                    self.msg = Some(match self.load_from_world(folder) {
+                if ui.button("Load from this world's packs").on_hover_text("Add the structures of the world's pack with this pack's id (the Pack page), to change them").clicked() {
+                    self.msg = Some(match self.load_from_world(folder, env.pack_id) {
                         Ok(t) => (true, t),
                         Err(e) => (false, e),
                     });
@@ -377,14 +421,53 @@ impl StructuresPage {
         }
     }
 
+    /// Capture a box on a worker thread (the window stays alive while the chunks are generated); [`poll_capture`](Self::poll_capture) takes the answer.
+    fn start_capture(&mut self, folder: &Path, seed: i64, generator: &str, a: (i32, i32, i32), b: (i32, i32, i32), to_file: Option<PathBuf>) {
+        let (folder, generator) = (folder.to_path_buf(), generator.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(capture_region(&folder, seed, &generator, a, b));
+        });
+        self.capture = Some((rx, to_file));
+        self.msg = Some((true, "Reading the box from the world (unexplored chunks are generated first) ...".into()));
+    }
+
+    fn poll_capture(&mut self, ctx: &egui::Context) {
+        let Some((rx, dest)) = self.capture.as_ref() else { return };
+        let answer = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the export stopped without an answer".into()),
+        };
+        let dest = dest.clone();
+        self.capture = None;
+        match (answer, dest) {
+            (Ok(s), Some(p)) => {
+                self.msg = Some(match std::fs::write(&p, s.write()) {
+                    Ok(()) => (true, format!("Exported {} x {} x {} blocks to {}.", s.width, s.height, s.length, p.display())),
+                    Err(e) => (false, format!("{}: {e}", p.display())),
+                });
+            }
+            (Ok(s), None) => self.add("region", s),
+            (Err(e), _) => self.msg = Some((false, e)),
+        }
+    }
+
     fn export_box(&mut self, ui: &mut egui::Ui, env: &Env) {
+        self.poll_capture(ui.ctx());
+        let busy = self.capture.is_some();
+        // the box may reach as far down and up as the opened world does (a deep & tall world), not only 0..255
+        let (lo, hi) = env.world.and_then(|(f, _, _)| mc_worldgen_config::WorldBounds::load(f).ok()).map_or((0, 255), |b| (b.min_y, b.max_y - 1));
         ui.group(|ui| {
             ui.label("Export a box of the opened world as a .schematic (both corners are included).");
             let drag = |ui: &mut egui::Ui, label: &str, v: &mut (i32, i32, i32)| -> bool {
                 ui.horizontal(|ui| {
                     ui.label(label);
                     let mut c = ui.add(egui::DragValue::new(&mut v.0).prefix("x ").speed(1.0)).changed();
-                    c |= ui.add(egui::DragValue::new(&mut v.1).prefix("y ").range(0..=255).speed(1.0)).changed();
+                    c |= ui.add(egui::DragValue::new(&mut v.1).prefix("y ").range(lo..=hi).speed(1.0)).changed();
                     c |= ui.add(egui::DragValue::new(&mut v.2).prefix("z ").speed(1.0)).changed();
                     c
                 })
@@ -420,22 +503,13 @@ impl StructuresPage {
                 }
                 Some((folder, seed, generator)) => {
                     ui.horizontal(|ui| {
-                        if ui.button("Export to a file...").clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new("Export to a file...")).clicked() {
                             if let Some(p) = rfd::FileDialog::new().set_title("Export the region").add_filter("MCEdit schematic", &["schematic"]).set_file_name("region.schematic").save_file() {
-                                self.msg = Some(match capture_region(folder, seed, generator, a, b) {
-                                    Ok(s) => match std::fs::write(&p, s.write()) {
-                                        Ok(()) => (true, format!("Exported {} x {} x {} blocks to {}.", s.width, s.height, s.length, p.display())),
-                                        Err(e) => (false, format!("{}: {e}", p.display())),
-                                    },
-                                    Err(e) => (false, e),
-                                });
+                                self.start_capture(folder, seed, generator, a, b, Some(p));
                             }
                         }
-                        if ui.add_enabled(!env.read_only, egui::Button::new("Add it here as a structure")).on_hover_text("Capture the box straight into the list").clicked() {
-                            match capture_region(folder, seed, generator, a, b) {
-                                Ok(s) => self.add("region", s),
-                                Err(e) => self.msg = Some((false, e)),
-                            }
+                        if ui.add_enabled(!env.read_only && !busy, egui::Button::new("Add it here as a structure")).on_hover_text("Capture the box straight into the list").clicked() {
+                            self.start_capture(folder, seed, generator, a, b, None);
                         }
                     });
                 }
@@ -685,7 +759,19 @@ pub fn capture_region(folder: &Path, seed: i64, generator: &str, a: (i32, i32, i
     use mc_core::world::{ChunkSource, World};
     let ty = crate::blend_preview::generator_type(generator)?;
     let mut world = World::new(true);
-    world.source = Some(Box::new(ChunkSource::with_config(seed, ty, false, Arc::new(mc_worldgen_config::GenConfig::vanilla(ty)))));
+    // chunks nobody has visited are generated the way the server would: the world's active config, its blend frontier and its height / depth
+    let setup = mc_core::worldgen_ext::WorldGenSetup::open(folder)?;
+    let config = setup.as_ref().map_or_else(|| Arc::new(mc_worldgen_config::GenConfig::vanilla(ty)), |w| w.config.clone());
+    let mut source = ChunkSource::with_config(seed, ty, false, config);
+    if let Some(w) = &setup {
+        source.gen_stamp = Some(w.stamp.clone());
+        source.set_blend(w.blend.clone());
+        world.set_bounds(w.bounds);
+        if w.bounds.min_y < 0 {
+            world.enable_deep_generation();
+        }
+    }
+    world.source = Some(Box::new(source));
     world.storage = Some(mc_core::world::storage::RegionStorage::new_server(folder));
     world.seed_unpinned(seed);
     Schematic::capture(&mut world, a, b)
@@ -1072,7 +1158,7 @@ mod tests {
         let mut page = StructuresPage::default();
         for _ in 0..2 {
             crate::ui_pages::test_frame(&ctx, |ui| {
-                page.show(ui, &Env { world: None, read_only: false });
+                page.show(ui, &Env { world: None, read_only: false, pack_id: "" });
             });
             if page.items.is_empty() {
                 page.add("hut", tiny());
@@ -1111,6 +1197,22 @@ mod tests {
     }
 
     #[test]
+    fn a_region_of_unexplored_land_is_what_the_worlds_own_config_and_height_make() {
+        let custom = tempfile::tempdir().unwrap();
+        let plain = tempfile::tempdir().unwrap();
+        let mut cfg = mc_worldgen_config::WorldgenConfig::vanilla();
+        cfg.gen.terrain.sea_level = 90;
+        mc_worldgen_config::WorldGenStore::create(custom.path(), &cfg).unwrap();
+        mc_worldgen_config::WorldBounds { min_y: 0, max_y: 384 }.save(custom.path()).unwrap();
+        let a = capture_region(custom.path(), 5, "default", (0, 0, 0), (15, 120, 15)).unwrap();
+        let b = capture_region(plain.path(), 5, "default", (0, 0, 0), (15, 120, 15)).unwrap();
+        assert_ne!(a.blocks, b.blocks, "the world's config generates, not the vanilla one");
+        // the box may reach above 255 in a tall world, and is cut at the vanilla top in a vanilla one
+        assert_eq!(capture_region(custom.path(), 5, "default", (0, 300, 0), (1, 310, 1)).unwrap().height, 11);
+        assert!(capture_region(plain.path(), 5, "default", (0, 300, 0), (1, 310, 1)).is_err());
+    }
+
+    #[test]
     fn the_export_box_is_the_coordinate_fields_and_the_3d_pick_is_offered_only_while_the_form_is_open() {
         let ctx = egui::Context::default();
         let mut page = StructuresPage::default();
@@ -1126,7 +1228,7 @@ mod tests {
         assert_eq!(page.export.normalized(), ((1, 64, 9), (6, 70, 12)));
         for _ in 0..2 {
             crate::ui_pages::test_frame(&ctx, |ui| {
-                page.show(ui, &Env { world: None, read_only: false });
+                page.show(ui, &Env { world: None, read_only: false, pack_id: "" });
             });
         }
         assert!(page.pick_mut().is_some());
