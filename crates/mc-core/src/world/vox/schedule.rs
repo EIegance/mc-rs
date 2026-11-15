@@ -183,6 +183,10 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (A4-4: the goods of a work visit are put away)
+        if ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY != 0) {
+            vox_mut(ax).flags &= !flag::CARRY;
+        }
         // (the end of the sleep phase: dawn, an alarm, a flight: up and out of the bed)
         self.vox_wake(ax);
         super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
