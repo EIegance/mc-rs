@@ -110,7 +110,7 @@ pub struct MapData {
 }
 
 impl MapData {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { center_x: 0, center_z: 0, dimension: 0, scale: 0, colors: vec![0; 16384], holders: Vec::new(), decorations: Vec::new(), dirty: false }
     }
 
@@ -374,7 +374,10 @@ impl World {
             let d = &self.maps[&key];
             (d.scale, d.center_x, d.center_z, d.dimension)
         };
-        let n = self.saved_data_count_map();
+        // (a client's id counter is not the server's: it starts at 0 and never reads idcounts.dat, so a guessed id would overwrite
+        // a map the client has, the held one included; the predicted map takes the first id past the client's own, and the
+        // server's packets bring its data under the server's id)
+        let n = if self.is_multiplayer { self.maps.keys().next_back().map_or(0, |&m| m + 1) } else { self.saved_data_count_map() };
         st.metadata = n.max(0);
         let mut d = MapData::new();
         d.scale = (scale + 1).min(4);

@@ -784,6 +784,8 @@ impl Host {
             }
         } else if save_asked {
             self.save(false);
+            // (the Server Manager's backup waits for this line: the answer of `save-all` is printed before the save, which runs after the tick)
+            crate::slog!("[save-all] the world is written");
         }
         stop_asked
     }

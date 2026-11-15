@@ -8,7 +8,7 @@
 //! [`Layers`] is the frame thread's bookkeeping on top: which resident sections may go, because a ready node replaced them or because they are out
 //! of range. Pure data and hash lookups, no I/O.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{FxMap, FxSet};
 
 use crate::key::SectionKey;
 use crate::DEFAULT_TOP_LEVEL;
@@ -137,7 +137,7 @@ fn walk(n: Node, p: &SelectParams, out: &mut Vec<Node>) {
 /// The pyramid the GPU walk needs: the wanted nodes (the leaves of the selection) and their ancestors up to `top`, ancestors first (coarsest level first), then
 /// the leaves nearest first. Each node once.
 pub fn pyramid(leaves: &[Node], top: u8) -> Vec<Node> {
-    let mut seen: HashSet<Node> = leaves.iter().copied().collect();
+    let mut seen: FxSet<Node> = leaves.iter().copied().collect();
     let mut above: Vec<Node> = Vec::new();
     for &n in leaves {
         for up in 1..=top.min(crate::MAX_LEVEL).saturating_sub(n.level) {
@@ -163,7 +163,7 @@ pub fn column_y_range(level: u8) -> std::ops::RangeInclusive<i32> {
 #[derive(Default)]
 pub struct Layers {
     /// Resident sections by level, then by column.
-    levels: [HashMap<(i32, i32), HashSet<SectionKey>>; 8],
+    levels: [FxMap<(i32, i32), FxSet<SectionKey>>; 8],
     total: usize,
 }
 
@@ -235,8 +235,8 @@ impl Layers {
     /// The pyramid kind of keeping: resident sections that are neither a leaf of the selection nor an ancestor of one (the finer ones under a leaf, and what left
     /// the range or went under the real chunks): the walk on the GPU has no use for them, and the ancestors that stay are what it falls back to.
     pub fn unwanted_pyramid(&self, leaves: &[Node]) -> Vec<SectionKey> {
-        let set: HashSet<Node> = leaves.iter().copied().collect();
-        let mut above: HashSet<Node> = HashSet::new();
+        let set: FxSet<Node> = leaves.iter().copied().collect();
+        let mut above: FxSet<Node> = FxSet::default();
         for &w in leaves {
             for up in 1..=(crate::MAX_LEVEL - w.level) {
                 above.insert(w.ancestor(up));
@@ -256,8 +256,8 @@ impl Layers {
 
     /// Resident sections that no wanted node covers or is covered by: they have nothing to show any more.
     pub fn unwanted(&self, wanted: &[Node]) -> Vec<SectionKey> {
-        let mut set: HashSet<Node> = HashSet::new();
-        let mut above: HashSet<Node> = HashSet::new();
+        let mut set: FxSet<Node> = FxSet::default();
+        let mut above: FxSet<Node> = FxSet::default();
         for &w in wanted {
             set.insert(w);
             for up in 1..=(crate::MAX_LEVEL - w.level) {

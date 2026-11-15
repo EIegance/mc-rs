@@ -39,7 +39,7 @@ impl ProfileSettings {
 
     pub fn save(&self, profile_dir: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(profile_dir.join(SETTINGS_FILE), json).map_err(|e| format!("{SETTINGS_FILE}: {e}"))
+        mc_settings::file::write_atomic_bytes(&profile_dir.join(SETTINGS_FILE), json.as_bytes()).map_err(|e| format!("{SETTINGS_FILE}: {e}"))
     }
 }
 

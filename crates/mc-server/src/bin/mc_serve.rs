@@ -52,6 +52,7 @@ fn main() {
     let mut jar: Option<PathBuf> = None;
     let mut ops: Vec<String> = Vec::new();
     let mut allow_flight_arg = false;
+    let mut managed = false;
     let mut upgrade_arg: Option<PathBuf> = None;
     let mut art_scan_arg: Option<PathBuf> = None;
     let mut upgrade_preset = String::from("vanilla");
@@ -74,6 +75,7 @@ fn main() {
             "--jar" => jar = Some(PathBuf::from(v())),
             "--op" => ops.push(v()),
             "--allow-flight" => allow_flight_arg = true,
+            "--managed" => managed = true,
             // WG-UPG: `--upgrade-world <world folder> [--preset <id>] [--range tall|<min_y>:<max_y>]` upgrades a closed world to the deep &
             // tall range (backup first) and exits; the Server Manager runs it
             "--upgrade-world" => upgrade_arg = Some(PathBuf::from(v())),
@@ -302,6 +304,14 @@ fn main() {
         files: files.clone(),
     };
     // the commands: the operators / ban lists / white list files, the level's default game mode, the English text of the console
+    // (vanilla `DedicatedServer.startServer` binds the port before `loadAllWorlds`: a second server on a busy port must not open the world, whose
+    // `session.lock` it would take from the running one)
+    let listener = Listener::bind_with(&bind_ip, port, &motd, mc_server::netio::IoMode::for_setting(s.network_io_threads)).unwrap_or_else(|e| {
+        mc_server::slog!("**** FAILED TO BIND TO PORT!");
+        mc_server::slog!("The exception was: {e}");
+        mc_server::slog!("Perhaps a server is already running on that port?");
+        std::process::exit(1);
+    });
     let mut host = Host::open(cfg, |net, level| {
         net.files_dir = Some(files.clone());
         // (`DedicatedPlayerManager.<init>`: the ban lists loaded and saved, the operators and the white list loaded, the operators saved)
@@ -352,7 +362,7 @@ fn main() {
         mc_server::slog!("{e}");
         std::process::exit(1);
     });
-    let listener = std::rc::Rc::new(std::cell::RefCell::new(Listener::bind_with(&bind_ip, port, &motd, mc_server::netio::IoMode::for_setting(s.network_io_threads)).expect("the port is free")));
+    let listener = std::rc::Rc::new(std::cell::RefCell::new(listener));
     // ROBUST-NET: `max-connections-per-ip` and `login-timeout` (0 = off)
     {
         let mut l = listener.borrow_mut();
@@ -450,6 +460,10 @@ fn main() {
         while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
             let _ = tx.send(line.trim().to_string());
             line.clear();
+        }
+        // (`--managed`: the Server Manager's pipe closed, it crashed or was ended: stop (and save) instead of running on invisibly)
+        if managed {
+            let _ = tx.send("stop".to_string());
         }
     });
     // SAVE-AUDIT 1: Ctrl+C / SIGTERM / console close stop the server like `stop` (everything is saved first)

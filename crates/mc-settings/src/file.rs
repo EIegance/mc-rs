@@ -194,9 +194,41 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// [`write_atomic`] for any bytes, with `<file name>.tmp` as the temporary file (an existing extension is kept): the launcher's and the Server
+/// Manager's own files (`profiles.json`, `manager.json`, `server.properties`) are never left truncated by a crash or a power loss.
+pub fn write_atomic_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_bytes_replaces_the_file_and_leaves_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("mc-wab-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("profiles.json");
+        write_atomic_bytes(&p, b"one").unwrap();
+        write_atomic_bytes(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        assert!(!dir.join("profiles.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()

@@ -415,12 +415,24 @@ fn upscale_map_result(g: &Grid) -> ItemStack {
 /// `CraftingManager.getResult(inventory, world)` of a loose grid: no world (the sheep's dye mixing and the like).
 pub fn result(g: &Grid) -> Option<ItemStack> {
     let mut items = g.items.to_vec();
-    result_in(g.width, g.height, &mut items, None)
+    result_in_with(g.width, g.height, &mut items, None, None)
+}
+
+/// A loose grid under the given world's own backports (`World.backports`), not the process-wide set (the sheep's dye mixing,
+/// `animal_make_child`: a single-player or multi-world process has one set per world).
+pub fn result_with(g: &Grid, backports: mc_backports::Backports) -> Option<ItemStack> {
+    let mut items = g.items.to_vec();
+    result_in_with(g.width, g.height, &mut items, None, Some(backports))
 }
 
 /// `CraftingManager.getResult(inventory, world)`. `maps` is the world's map data (`None`: a world that has none, so a map
 /// is never upscaled); the grid is mutable because `getSavedMapData` changes the damage of a map without data.
-pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], mut maps: Option<&mut dyn MapAccess>) -> Option<ItemStack> {
+pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], maps: Option<&mut dyn MapAccess>) -> Option<ItemStack> {
+    result_in_with(width, height, items, maps, None)
+}
+
+/// [`result_in`] with the loose grid's backports given (`None`: the process-wide set, for a grid with no world).
+fn result_in_with(width: usize, height: usize, items: &mut [Option<ItemStack>], mut maps: Option<&mut dyn MapAccess>, loose: Option<mc_backports::Backports>) -> Option<ItemStack> {
     let mut first: Option<&ItemStack> = None;
     let mut second: Option<&ItemStack> = None;
     let mut n = 0;
@@ -505,7 +517,7 @@ pub fn result_in(width: usize, height: usize, items: &mut [Option<ItemStack>], m
     // the backports' recipes come after every vanilla one (`bp_dye_wool`): a world's own set, else (the client's menu has no world) the one its server announced
     let backports = match maps.as_deref() {
         Some(m) => m.backports(),
-        None => crate::bp_ext::render::current(),
+        None => loose.unwrap_or_else(crate::bp_ext::render::current),
     };
     // (the backport blocks' recipes, `bp_ext::blocks::RECIPES`, then the re-dye)
     let g = Grid { width, height, items: &*items };

@@ -267,7 +267,7 @@ mod real {
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
             self.tint_tick(a);
-            let shown = self.view.stats().resident >= MIN_RESIDENT;
+            let shown = self.view.resident_count() >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
             if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
                 self.cover(a, player);

@@ -153,9 +153,11 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
     let world = top.ok_or("the zip is empty")?;
     crate::profiles::valid_name(&world).map_err(|e| format!("the world folder in the zip: {e}"))?;
     let dest = profile_dir.join(&world);
+    let mut moved_away: Option<PathBuf> = None;
     if dest.exists() {
         let moved = profile_dir.join(format!("{world}.before-restore-{stamp}"));
         std::fs::rename(&dest, &moved).map_err(|e| format!("could not move the existing world away: {e}"))?;
+        moved_away = Some(moved);
     }
     let result = (|| -> Result<(), String> {
         for i in 0..archive.len() {
@@ -176,7 +178,12 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&dest);
-        return Err(e);
+        // the world that was moved away comes back: `level-name` must not point at nothing (the next start would generate a new world there)
+        let back = match &moved_away {
+            Some(moved) => std::fs::rename(moved, &dest).map_err(|e2| format!(" (the old world stays as {}: {e2})", moved.display())).err().unwrap_or_default(),
+            None => String::new(),
+        };
+        return Err(format!("{e}{back}"));
     }
     Ok(world)
 }
@@ -213,6 +220,28 @@ mod tests {
         assert_eq!(stamp(0), "19700101-000000");
         assert_eq!(stamp(1_792_540_800 + 3661), "20261021-010101");
         assert_eq!(stamp(951_782_400), "20000229-000000");
+    }
+
+    #[test]
+    fn a_failed_restore_puts_the_old_world_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "OLD");
+        // a zip whose second entry cannot be created ("a" is a file, then a folder inside it)
+        let zip_path = tmp.path().join("bad.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            for (n, body) in [("world/level.dat", "NEW"), ("world/a", "x"), ("world/a/b", "y")] {
+                z.start_file(n, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        assert!(restore(&profile, &zip_path, "20261020-130000").is_err());
+        assert_eq!(std::fs::read_to_string(profile.join("world/level.dat")).unwrap(), "OLD", "the original world is back under its name");
+        assert!(!profile.join("world.before-restore-20261020-130000").exists());
+        assert!(!profile.join("world/a").exists(), "nothing of the partial restore is left");
     }
 
     #[test]

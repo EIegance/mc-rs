@@ -481,3 +481,23 @@ fn the_elevated_step_installs_only_the_manifest_the_user_approved() {
     assert_eq!(elevated_inner_with(&inst, &base, Some(&key()), None, &right, &mut |_, _| panic!("no helper")), Ok(false));
     assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v2 NEW");
 }
+
+/// Update audit 2026-11-15, finding 4: an install in Program Files refuses a normal user "access denied" for every executable, running or not.
+#[test]
+fn only_a_sharing_violation_means_the_program_runs() {
+    #[cfg(windows)]
+    {
+        assert!(mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(32)), "ERROR_SHARING_VIOLATION");
+        assert!(!mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(5)), "ERROR_ACCESS_DENIED says nothing");
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(26)), "ETXTBSY");
+        assert!(!mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(13)), "EACCES says nothing");
+    }
+    assert!(!mc_update::swap::is_busy_error(&std::io::Error::other("x")));
+    let d = tempfile::tempdir().unwrap();
+    assert!(!exe_in_use(&d.path().join("missing.exe")));
+    std::fs::write(d.path().join("idle.exe"), b"x").unwrap();
+    assert!(!exe_in_use(&d.path().join("idle.exe")), "a file nobody runs is writable");
+}

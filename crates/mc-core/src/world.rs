@@ -3590,6 +3590,9 @@ mod wg_perf1_tests {
 #[path = "world/dormant_tests.rs"]
 mod dormant_tests;
 #[cfg(test)]
+#[path = "world/zoom_tests.rs"]
+mod zoom_tests;
+#[cfg(test)]
 #[path = "world/deep_hunt_tests.rs"]
 mod deep_hunt_tests;
 #[cfg(test)]

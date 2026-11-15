@@ -58,3 +58,11 @@ Done: 1 (mesh version = hash of own + 6 neighbour versions; a new section also r
 uploads; `LodTarget::take_failed` lets the view forget them as resident, node goes not-ready, next plan retries; no retry cap, replans at most once a
 second), 3 partly (budget counts only real uploads/removes; MAX_UPLOADS / MAX_UPLOAD_BYTES NOT raised: no hitch bench run), 4 (Vec with capacity,
 no bytemuck dependency). Left: 5 onward; `NodeSet::insert` failure (16384 nodes) still lets `column_ready` report covered.
+
+## Status (2026-11-15, branch worktree-agent-a9029824bcadcc439; bench `lod_view_bench`, `MC_LOD_BENCH=1 ... -p client --features vulkan -k lod_view_bench`, gcp at load 50+, so numbers are noisy)
+Kept: 6 (`LodView::resident_count()`; the per-tick `stats().resident` cost 59-235 us on a 5000-node plan, now 80 ns), 8 (`mc_lod::hash` Fx hasher for the Node / SectionKey
+maps; frame thread per plan during a flight 4.5 -> 1.5 ms, `plan_job` -3.6 %), 9 (one `meta` per candidate: `plan_job` 15.2 -> 14.65 ms), 5 (`SectionCache`: 96 decoded
+sections shared by the mesh jobs, validated by the store's version; `mesh_job` 2.09 -> 1.78 ms, -15 %).
+Skipped: 3 (raising `MAX_UPLOADS` / `MAX_UPLOAD_BYTES` needs the hitch bench on a GPU: no unit measure), 7 (the ring is off by default, `lod_ring`), 10 (at most the 2 running
+jobs per plan are meshed twice, about 26 jobs of 3000 in the flying-fill bench; the carried-keys logic measured nothing: reverted), 11 (user decision: pixel scale). 4 was done
+in 8b3086a07 (quad copy), 1-2 in 9e71e050f.

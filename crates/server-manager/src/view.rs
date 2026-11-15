@@ -218,7 +218,7 @@ impl ProfileView {
 
     pub fn save_props(&mut self) {
         let bytes = self.props.to_bytes();
-        match std::fs::write(self.props_path(), &bytes) {
+        match mc_settings::file::write_atomic_bytes(&self.props_path(), &bytes) {
             Ok(()) => {
                 self.props_disk = bytes;
                 self.props_error = None;
