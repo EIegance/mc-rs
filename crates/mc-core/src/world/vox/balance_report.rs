@@ -1,5 +1,5 @@
 //! A4-7 balance report (a no-op unless the env `BALANCE_REPORT=1` is set): a village of 30 villagers (4 guards, 20 trading professions, 6 unemployed) around a bell and a bell chest,
-//! 10 game days with 3 zombies at the plaza each night, and a table per day. A second table lists the top emerald prices per profession and level.
+//! 10 game days with a zombie at the plaza each night, and a table per day. A second table lists the top emerald prices per profession and level.
 //! Run it with `remote.py test --summary -- --profile release -p mc-core -k balance_report --env BALANCE_REPORT=1`: the report ends the test by panicking with the
 //! tables (that is the only thing `--summary` prints; the same text goes to stdout). It asserts nothing about balance: a human reads it
 //! (`docs/extensions/villagers/BALANCE.md`).
@@ -14,6 +14,8 @@ const DAY: i64 = 24000;
 const STEP: i64 = 3;
 const VILLAGERS: i32 = 30;
 const DAYS: i64 = 10;
+/// (3 a night killed all 4 guards and then the village by day 9 in the first run: one a night is what a defended village sees.)
+const ZOMBIES_PER_NIGHT: i32 = 1;
 
 fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
@@ -233,7 +235,7 @@ fn balance_report() {
     let mut w = build();
     let cfg = w.vox.as_ref().expect("VOX").cfg.clone();
     let mut out = String::new();
-    let _ = writeln!(out, "BALANCE REPORT: 30 villagers (4 guards, 20 traders, 6 unemployed), {DAYS} days, 3 zombies each night");
+    let _ = writeln!(out, "BALANCE REPORT: 30 villagers (4 guards, 20 traders, 6 unemployed), {DAYS} days, {ZOMBIES_PER_NIGHT} zombie(s) each night; no farms, so no level moves");
     let _ = writeln!(out, "| day | levels L1 L2 L3 L4 L5 | H = needs+safety+leisure | larder pts/kinds | guard morale avg (min..max) | patrols / coverage | buy payout / cycle (E) | dearest sell |");
     let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
     let t0 = 18000i64;
@@ -245,7 +247,7 @@ fn balance_report() {
         w.time = t;
         w.day_time = t;
         if prev % DAY < 14000 && t % DAY >= 14000 {
-            for i in 0..3 {
+            for i in 0..ZOMBIES_PER_NIGHT {
                 let (x, z) = (-1.5 + f64::from(i), -3.5);
                 let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
                 World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
