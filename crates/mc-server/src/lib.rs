@@ -571,6 +571,10 @@ pub struct Net {
     pub content_packs: bool,
     /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
     pub spectators: Vec<String>,
+    /// SAVE-AUDIT 1115 (3): players whose file said mode 3 while `spectator-mode` is off; the file keeps the 3 (`spectator.rs`).
+    pub kept_spectators: Vec<String>,
+    /// SAVE-AUDIT 1115 (8): the `Riding` compound of a player's file that did not read, by player name; written back by `save_player`.
+    pub kept_riding: std::collections::HashMap<String, mc_core::nbt::NbtCompound>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
@@ -764,6 +768,8 @@ impl Net {
             modern_commands: false,
             content_packs: false,
             spectators: Vec::new(),
+            kept_spectators: Vec::new(),
+            kept_riding: std::collections::HashMap::new(),
             ench_config: None,
             modern_trapdoors: false,
             craft_shift_grid: false,
@@ -1220,6 +1226,10 @@ impl Net {
                     }
                     self.drain_entity_events(world);
                 }
+            } else {
+                // SAVE-AUDIT 1115 (8): a vehicle this build cannot read (a newer build's, or a damaged tag) is kept and written back with the
+                // player's next saves, with whatever it holds
+                self.kept_riding.insert(name.clone(), rn);
             }
         }
         idx
@@ -1234,6 +1244,8 @@ impl Net {
         // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
         self.save_player(world, eid, &name);
+        self.drop_kept_spectator(&name);
+        self.kept_riding.remove(&name);
         // a player on a vehicle: the vehicle is removed at once (and its tracking ends), then the player gets off it
         // (`removeEntity(player)` -> `startRiding(null)`: `dismountRider` beside the vehicle's last position, the
         // attach and teleport packets to the connection that is going away)
@@ -1286,6 +1298,7 @@ impl Net {
     pub fn save_player(&mut self, world: &World, eid: u64, name: &str) {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
         let mut nbt = mc_core::entity_nbt::write_player(p);
+        self.spectator_kept_nbt(name, p.game_mode, &mut nbt);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
         // (`vehicle.writeNbt(riding)` is false for a vehicle that was removed: the rider still points at it until its next tick
         // clears the field (`Entity.tick`), and the removed vehicle has left the entity map - a boat broken or a cart destroyed under a
@@ -1294,6 +1307,8 @@ impl Net {
             if let Some(riding) = world.entity_map.get(&v).and_then(mc_core::entity_nbt::write_entity_with_rider) {
                 nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
             }
+        } else if let Some(kept) = self.kept_riding.get(name) {
+            nbt.put("Riding", mc_core::nbt::Nbt::Compound(kept.clone()));
         }
         // `IntegratedPlayerManager.save`: the owner's data is kept for level.dat (`getSingleplayerData`), then `super.save` writes the file
         if self.is_owner(name) {
@@ -2059,6 +2074,7 @@ impl Server {
                     p.game_mode = net.property_game_mode;
                 }
                 net.restore_spectator(&mut p, &c);
+                net.keep_saved_spectator(name, &c);
                 world.player_read_asleep(&mut p);
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
@@ -2074,6 +2090,7 @@ impl Server {
                                 p.game_mode = net.property_game_mode;
                             }
                             net.restore_spectator(&mut p, &root.compound);
+                            net.keep_saved_spectator(name, &root.compound);
                             world.player_read_asleep(&mut p);
                             if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
                                 riding = Some(c.clone());
@@ -2099,6 +2116,7 @@ impl Server {
             if (dim == -1 || dim == 1) && net.has_dimension(world, dim) {
                 net.enter_dim(world, dim);
             }
+            net.relocate_kept_spectator(world, &mut p);
             let idx = net.on_login(world, p, riding, tick);
             net.enter_dim(world, 0);
             net.log_tick = None;
@@ -2114,6 +2132,7 @@ impl Server {
             net.log_tick = Some(tick);
             let eid = net.players[idx].eid;
             let mode = net.clamp_game_mode(mode);
+            net.drop_kept_spectator(&net.players[idx].name.clone());
             if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
                 p.game_mode = mode;
                 apply_game_mode(p);

@@ -9,7 +9,9 @@ use crate::vox_ext::{Kingdom, Prof, VoxOffer, VoxVillage, VoxVillager};
 use mc_jvm::JString;
 
 /// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
-pub const VERSION: i32 = 2;
+/// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
+/// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
+pub const VERSION: i32 = 3;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
 pub const VILLAGES_VERSION: i32 = 3;
@@ -477,7 +479,7 @@ mod tests {
         assert_eq!(back.offers[0].r.id, 265);
         assert_eq!(back.guard.as_ref().map(|g| g.loot.len()), Some(1));
         assert_eq!(back.guard, v.guard);
-        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, 2));
+        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, VERSION as u8));
         assert!((back.progress - 1.5).abs() < 1e-6);
     }
 
@@ -562,5 +564,25 @@ mod tests {
         assert_eq!(vs.len(), 1);
         let v = &vs[0];
         assert_eq!((v.id, v.happiness, v.tier, v.coverage, v.hostile, v.vault, v.patrols.len(), v.bell_chests.len()), (3, 61, 0, 0, false, None, 0, 0));
+    }
+
+    #[test]
+    fn every_older_format_still_loads() {
+        // a V2 villager (before the guard's Dry/Killed keys) loads with their defaults and is rewritten at the current version
+        let mut n = vox_to_nbt(&VoxVillager::fresh(1));
+        let mut g = NbtCompound::new();
+        g.put("Mor", Nbt::Byte(55));
+        n.put("Guard", Nbt::Compound(g));
+        n.put("V", Nbt::Byte(2));
+        let v = vox_from_nbt(&n).expect("a V2 villager loads");
+        let g = v.guard.expect("guard");
+        assert_eq!((g.morale, g.dry, g.killed), (55, 0, false));
+        // every villages-file version from 1 up to the current one loads (the villages file has one version number, VILLAGES_VERSION)
+        for ver in 1..=VILLAGES_VERSION {
+            let mut root = villages_to_nbt(&[VoxVillage { id: 9, happiness: 40, ..Default::default() }], &[]);
+            root.put("V", Nbt::Int(ver));
+            let (vs, _) = villages_from_nbt(&root).unwrap_or_else(|| panic!("a V{ver} file loads"));
+            assert_eq!((vs[0].id, vs[0].happiness), (9, 40));
+        }
     }
 }

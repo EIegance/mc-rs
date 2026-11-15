@@ -1016,7 +1016,23 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     }
 }
 
-/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone.
+/// SAVE-AUDIT 1115 (5): the `mcrs_villages.dat` files (of every dimension) that could not be read at the load (a sharing violation of a scanner
+/// or a backup tool): VOX started with no records there, and a save must not replace the file with that empty set.
+static VOX_LOAD_FAILED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps a copy of an undecodable `mcrs_villages.dat` beside it (`.corrupt`, as the player files do) before it is replaced.
+fn keep_corrupt_vox_villages(path: &std::path::Path, bytes: &[u8]) {
+    let bad = path.with_extension("dat.corrupt");
+    if !bad.exists() {
+        match std::fs::write(&bad, bytes) {
+            Ok(()) => crate::slog!("(the unreadable mcrs_villages.dat is kept as {})", bad.display()),
+            Err(e) => crate::slog!("(the unreadable mcrs_villages.dat could not be kept: {e})"),
+        }
+    }
+}
+
+/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone, and so is
+/// one that could not be read (the records in memory are not the file's); an undecodable one is kept as `.corrupt` first.
 fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
     write_vox_villages(&server.world, &dir.join("data").join("mcrs_villages.dat"), true);
     // (audit 1115 #8: the Nether's and the End's villages are saved next to their regions, `DIM-1/` and `DIM1/`; nothing when a dimension has none)
@@ -1029,11 +1045,22 @@ fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
     if !always && !path.exists() && world.vox.as_ref().is_none_or(|v| v.villages.is_empty() && v.kingdoms.is_empty()) {
         return;
     }
-    if let Ok(bytes) = std::fs::read(path) {
-        if let Ok(old) = mc_core::nbt::read_compressed(&bytes) {
-            if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
-                return;
+    if VOX_LOAD_FAILED.lock().is_ok_and(|v| v.iter().any(|p| p == path)) {
+        return;
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => match mc_core::nbt::read_compressed(&bytes) {
+            Ok(old) => {
+                if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
+                    return;
+                }
             }
+            Err(_) => keep_corrupt_vox_villages(path, &bytes),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::slog!("Saving mcrs_villages.dat skipped: the existing file cannot be read ({e})");
+            return;
         }
     }
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
@@ -1045,32 +1072,44 @@ fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let Some(data) = path.parent() else { return };
-    let tmp = data.join("mcrs_villages.dat.tmp");
-    if let Err(e) = std::fs::create_dir_all(data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, path)) {
+    let result = std::fs::create_dir_all(data)
+        .and_then(|_| mc_core::session_lock::guard_file(path))
+        .and_then(|_| mc_core::atomic_io::write_atomic(path, &gz));
+    if let Err(e) = result {
         crate::slog!("Saving mcrs_villages.dat failed: {e}");
     }
 }
 
 /// VOX: loads `data/mcrs_villages.dat` (nothing when the extension is off or the file is missing).
 fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
-    if world.vox.is_none() {
-        return;
-    }
     load_vox_villages_file(world, &dir.join("data").join("mcrs_villages.dat"));
 }
 
-fn load_vox_villages_file(world: &mut World, file: &std::path::Path) {
+fn load_vox_villages_file(world: &mut World, path: &std::path::Path) {
     if world.vox.is_none() {
         return;
     }
-    if let Ok(bytes) = std::fs::read(file) {
-        match mc_core::nbt::read_compressed(&bytes) {
+    if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+        failed.retain(|p| p != path);
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if !world.vox_villages_load(&root.compound) {
                     crate::slog!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
                 }
             }
-            Err(e) => crate::slog!("Failed to load mcrs_villages.dat: {e:?}"),
+            Err(e) => {
+                crate::slog!("Failed to load mcrs_villages.dat: {e:?}");
+                keep_corrupt_vox_villages(path, &bytes);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::slog!("Failed to read mcrs_villages.dat: {e} (it is left as it is)");
+            if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+                failed.push(path.to_path_buf());
+            }
         }
     }
 }
@@ -1382,6 +1421,36 @@ mod tests {
         assert_ne!(std::fs::read(&dat).unwrap(), before, "the newest owner saves");
         second.shutdown();
         assert!(mc_core::worldgen_upgrade::world_in_use(&tmp.0.join("world"), std::time::SystemTime::now()).is_none(), "released at the clean close");
+    }
+
+    /// SAVE-AUDIT 1115 (5): an `mcrs_villages.dat` that does not decode is kept as `.corrupt` before the next save replaces it, and one that
+    /// could not be read at the load is not replaced by the empty set VOX started with.
+    #[test]
+    fn the_vox_village_file_survives_a_failed_load() {
+        let tmp = Temp::new("voxfile");
+        let mut cfg = config(&tmp.0);
+        cfg.villagers = Some(std::sync::Arc::new(mc_core::vox_ext::VoxConfig::default()));
+        let mut host = Host::open(cfg.clone(), |_, _| {}).expect("the world opens");
+        assert!(host.server.world.vox.is_some(), "VOX is on");
+        let data = cfg.dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let path = data.join("mcrs_villages.dat");
+        // undecodable: kept as .corrupt, then replaced by a file that reads
+        std::fs::write(&path, b"not gzip at all").unwrap();
+        load_vox_villages(&mut host.server.world, &cfg.dir);
+        save_vox_villages(&mut host.server, &cfg.dir);
+        assert_eq!(std::fs::read(data.join("mcrs_villages.dat.corrupt")).unwrap(), b"not gzip at all");
+        assert!(mc_core::nbt::read_compressed(&std::fs::read(&path).unwrap()).is_ok(), "the file is replaced by a readable one");
+        // unreadable at the load: the save leaves the file alone
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, [&before[..], &[0u8][..]].concat()).unwrap();
+        let marked = std::fs::read(&path).unwrap();
+        VOX_LOAD_FAILED.lock().unwrap().push(path.clone());
+        save_vox_villages(&mut host.server, &cfg.dir);
+        assert_eq!(std::fs::read(&path).unwrap(), marked, "not replaced while the load failed");
+        load_vox_villages(&mut host.server.world, &cfg.dir);
+        assert!(!VOX_LOAD_FAILED.lock().unwrap().contains(&path), "a load that reads clears the mark");
+        host.shutdown();
     }
 
     #[test]

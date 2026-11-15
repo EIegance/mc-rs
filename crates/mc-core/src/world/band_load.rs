@@ -675,13 +675,18 @@ impl World {
                         self.next_entity_id
                     };
                     e.base_mut().id = id;
-                    let mut rider = loaded.len();
+                    let first = loaded.len();
+                    let mut rider = first;
+                    let first_mounts = mounts.len();
                     loaded.push(e);
                     // the vehicles it sits on (`Riding`, down the chain): made and added to the chunk after it, the rider mounted on each
                     let mut tag = n.clone();
+                    let mut broken = false;
                     while let Some(crate::nbt::Nbt::Compound(r)) = tag.get("Riding").cloned() {
                         let Some(mut v) = self.read_entity(&r) else {
-                            // (a link that cannot be made ends the chain)
+                            // SAVE-AUDIT 1115 (8): a link that cannot be made (a vehicle of a newer build, a damaged tag) keeps the whole
+                            // chain as stored, instead of loading the rider alone and losing the vehicle with what it holds
+                            broken = true;
                             break;
                         };
                         self.next_entity_id += 1;
@@ -690,6 +695,11 @@ impl World {
                         rider = loaded.len();
                         loaded.push(v);
                         tag = r;
+                    }
+                    if broken {
+                        loaded.truncate(first);
+                        mounts.truncate(first_mounts);
+                        foreign.push(n);
                     }
                 }
                 // an id the port cannot make (`read_entity` returns before it draws anything for those) or a damaged
