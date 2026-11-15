@@ -104,36 +104,47 @@ fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
     if std::env::var_os("TOWN_BENCH").is_none() {
         return;
     }
+    // (`TOWN_BENCH=dawn` runs one phase: day, vanilla, night, alarm, dawn; `1` runs all)
+    let only = std::env::var("TOWN_BENCH").unwrap_or_default();
+    let want = |p: &str| only == "1" || only.contains(p);
     let mut out = vec![format!("TOWN {tag} villagers={villagers}")];
-    // day
-    let mut w = make();
-    let rows = run(&mut w, 6000, 6500);
-    out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
-    // the same day with the overhaul off (the vanilla villager ticks: what VOX adds is the difference)
-    let mut w = make();
-    w.vox = None;
-    let rows = run(&mut w, 6000, 6500);
-    out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
-    // night
-    let mut w = make();
-    let rows = run(&mut w, 14000, 14500);
-    out.push(line("  night", &w, villagers, &rows.iter().filter(|r| r.0 >= 14100).collect::<Vec<_>>()));
-    // alarm night: 20 zombies at the plazas
-    let mut w = make();
-    run(&mut w, 14000, 14100);
-    zombies(&mut w, 20);
-    let rows = run(&mut w, 14100, 14500);
-    out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>()));
-    // dawn: the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
-    let mut w = make();
-    let rows = run(&mut w, 23000, 26000);
-    let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
-    out.push(line("  dawn ", &w, villagers, &win));
-    let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
-    let mut top: Vec<&(i64, u64, u128, u128)> = win.clone();
-    top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
-    let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
-    out.push(format!("  dawn tod-1 tick {} instr {:.2} ms | top5 {}", t1.1, t1.2 as f64 / 1e6, top5.join(" ")));
+    if want("day") {
+        let mut w = make();
+        let rows = run(&mut w, 6000, 6500);
+        out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+    }
+    if want("vanilla") {
+        // the same day with the overhaul off (the vanilla villager ticks: what VOX adds is the difference)
+        let mut w = make();
+        w.vox = None;
+        let rows = run(&mut w, 6000, 6500);
+        out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+    }
+    if want("night") {
+        let mut w = make();
+        let rows = run(&mut w, 14000, 14500);
+        out.push(line("  night", &w, villagers, &rows.iter().filter(|r| r.0 >= 14100).collect::<Vec<_>>()));
+    }
+    if want("alarm") {
+        // 20 zombies at the plazas
+        let mut w = make();
+        run(&mut w, 14000, 14100);
+        zombies(&mut w, 20);
+        let rows = run(&mut w, 14100, 14500);
+        out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>()));
+    }
+    if want("dawn") {
+        // the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
+        let mut w = make();
+        let rows = run(&mut w, 23000, 26000);
+        let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
+        out.push(line("  dawn ", &w, villagers, &win));
+        let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
+        let mut top: Vec<&(i64, u64, u128, u128)> = win.clone();
+        top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
+        let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
+        out.push(format!("  dawn tod-1 tick {} instr {:.2} ms | top5 {}", t1.1, t1.2 as f64 / 1e6, top5.join(" ")));
+    }
     panic!("{}", out.join("\n"));
 }
 
