@@ -343,9 +343,11 @@ impl Net {
         let throw = pk.slot < 0;
         let item = pk.item.as_ref();
         let in_menu = pk.slot >= 1 && pk.slot < 36 + 9;
-        // (an item of a newer build, a placeholder, is accepted for a slot move: a rolled-back server keeps what a creative player moves around; audit 1115 #5)
+        // (an item of a newer build, a placeholder, is accepted for a slot move from a Rust client at or above the floor, which sends the raw id of what it holds: a rolled-back
+        // server keeps what a creative player moves around; audit 1115 #5. A vanilla client never sends one.)
+        let raw_ids = self.players[idx].fb_level >= mc_core::fallback::FLOOR_LEVEL;
         let known = item.is_none_or(|i| {
-            i.id >= 0 && i.id < 32000 && (mc_core::item::registered(i.id).is_some() || (in_menu && mc_core::fallback::is_placeholder_item(i.id)))
+            i.id >= 0 && i.id < 32000 && (mc_core::item::registered(i.id).is_some() || (in_menu && raw_ids && mc_core::fallback::is_placeholder_item(i.id)))
         });
         let sane = item.is_none_or(|i| i.metadata >= 0 && i.size <= 64 && i.size > 0);
         let mut stack = item.map(|i| {
