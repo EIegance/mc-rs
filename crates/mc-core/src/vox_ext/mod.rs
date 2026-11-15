@@ -70,6 +70,9 @@ pub struct VoxWorld {
 /// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
 pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
 
+/// A4-5: the monsters of the world at one tick: (tick, entity count, positions).
+pub type HostileList = (i64, usize, Vec<(f64, f64, f64)>);
+
 /// A3-2a: the progress of one villager's walk (never saved): the target cell, the closest it got (squared), the world time of its last progress and of the last
 /// call, and whether it gave up (`walk.giveup` ticks without getting closer).
 #[derive(Clone, Debug, Default)]
@@ -113,7 +116,7 @@ pub struct VoxRuntime {
     /// A4-5: the path budget of each village (`world/vox/walk.rs`).
     pub path_budget: crate::world::vox::walk::PathBudgets,
     /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.
-    pub hostiles: Option<(i64, usize, Vec<(f64, f64, f64)>)>,
+    pub hostiles: Option<HostileList>,
     /// The tick `walks` was last pruned.
     pub walks_pruned: i64,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
