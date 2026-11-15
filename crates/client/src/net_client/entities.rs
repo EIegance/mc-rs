@@ -15,7 +15,10 @@ use std::collections::{BTreeMap, HashMap};
 /// An `ItemStack` from the wire.
 pub fn stack_of(i: &Option<NetItem>) -> Option<ItemStack> {
     i.as_ref().map(|n| {
-        let mut s = ItemStack::new(n.id, n.size, n.metadata);
+        // (an id that is neither registered nor one of the placeholder ranges, e.g. the vanilla gap 422..2255: the stack operations of a click,
+        // a drag or a shift-click look its item up and would panic on it; it is the placeholder "unknown item" here, size and damage kept)
+        let id = if mc_core::item::by_id(n.id).is_some() { n.id } else { UNKNOWN_STACK_ID };
+        let mut s = ItemStack::new(id, n.size, n.metadata);
         // (the tag keeps the name it was written under, "tag": `NbtCompound.equals` compares names, so a stack read from the wire matches the
         // server's own copy of the item, e.g. the anvil's result against what the client works out)
         s.nbt = n.nbt.as_ref().map(|c| {
@@ -26,6 +29,9 @@ pub fn stack_of(i: &Option<NetItem>) -> Option<ItemStack> {
         s
     })
 }
+
+/// The id a stack from the wire gets when its own is unknown to this build and outside the placeholder ranges (crash audit 1115 #10).
+const UNKNOWN_STACK_ID: i32 = 2300;
 
 /// The wire form of a stack (`Packet.writeItemStack`).
 pub fn net_item(s: &ItemStack) -> NetItem {
@@ -1946,6 +1952,23 @@ impl Entities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Crash audit 1115 #10: a wire stack of an id nothing registers (422..2255, 2268..2299, above 32000, negative) is the unknown item, so the
+    /// menu's stack operations (max size, stackable) work on it.
+    #[test]
+    fn a_wire_stack_of_an_unregistered_id_becomes_the_unknown_item() {
+        for id in [422, 1000, 2255, 2268, 2299, 32001, 32767, -5] {
+            let s = stack_of(&Some(NetItem { id, size: 3, metadata: 7, nbt: None })).expect("a stack");
+            assert_eq!((s.size, s.metadata), (3, 7));
+            assert!(mc_core::item::by_id(s.id).is_some(), "id {id} -> {}", s.id);
+            assert_eq!(s.max_size(), 64);
+            assert_eq!(s.max_damage(), 0);
+        }
+        // registered and placeholder ids are untouched
+        for id in [1, 278, 2256, 255, 2300, 32000] {
+            assert_eq!(stack_of(&Some(NetItem { id, size: 1, metadata: 0, nbt: None })).unwrap().id, id);
+        }
+    }
 
     /// A stack read from the wire keeps its tag's name ("tag"), so it matches the server's own copy (`NbtCompound.equals` compares names)
     /// and goes back out under the same name.

@@ -1675,6 +1675,16 @@ fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32)
     })
 }
 
+/// Layer indices (coat 0..7, markings 0..5, armour 0..4) of a horse's synced variant / armour. The original indexes its arrays
+/// directly and throws on a value outside them (a server `/summon horse {Variant:7}`); an out-of-range part is drawn as 0 here
+/// (white coat, no markings, no armour) so a bad value from the server cannot crash the client every frame.
+fn horse_layer_indices(variant: i32, armor: i32) -> (usize, usize, usize) {
+    let coat = (variant & 0xFF) as usize;
+    let marking = ((variant & 0xFF00) >> 8) as usize;
+    let armor = armor as usize;
+    (if coat < 7 { coat } else { 0 }, if marking < 5 { marking } else { 0 }, if armor < 4 { armor } else { 0 })
+}
+
 /// `HorseRenderer.getTextureLocation`: a horse (type 0) or any armoured one is a `LayeredTexture` of the coat, the
 /// markings and the armour; the other types have their own texture.
 fn bind_horse(ctx: &mut Ctx, h: &HorseKind) {
@@ -1702,9 +1712,7 @@ fn bind_horse(ctx: &mut Ctx, h: &HorseKind) {
     ];
     let t = h.anim.htype;
     if t == 0 {
-        let coat = (h.variant & 0xFF) as usize;
-        let marking = ((h.variant & 0xFF00) >> 8) as usize;
-        let armor = h.armor as usize;
+        let (coat, marking, armor) = horse_layer_indices(h.variant, h.armor);
         let key = format!("#horse/{coat}/{marking}/{armor}");
         ctx.bind_layered(&key, &[Some(COATS[coat]), MARKINGS[marking], ARMOR[armor]]);
         return;
@@ -4166,6 +4174,16 @@ fn fireball_scale(small: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// Crash audit 1115 #3: a horse variant or armour outside the texture tables (`/summon horse {Variant:7}`) indexed past them.
+    #[test]
+    fn horse_layers_stay_inside_their_tables() {
+        assert_eq!(horse_layer_indices(0x0204, 3), (4, 2, 3));
+        assert_eq!(horse_layer_indices(7, 0), (0, 0, 0));
+        assert_eq!(horse_layer_indices(0x0500, 9), (0, 0, 0));
+        assert_eq!(horse_layer_indices(-1, -5), (0, 0, 0));
+        assert_eq!(horse_layer_indices(0x7FFF_FFFF, i32::MAX), (0, 0, 0));
+    }
+
     use super::*;
 
     fn mob_with(name: &str, visible: bool) -> (mc_core::entity::Entity, u64) {

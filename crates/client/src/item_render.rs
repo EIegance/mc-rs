@@ -245,7 +245,13 @@ pub fn skull_owner_name(stack: &ItemStack, lang: &Lang) -> Option<String> {
     match stack.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
         None => None,
         Some(Nbt::String(o)) => Some(lang.translate_format("item.skull.player.name", &[&o.to_string()])),
-        Some(_) => panic!("ClassCastException: a SkullOwner that is not a string is not ported"),
+        // (the modern compound form names the player in `Name`; the original throws on anything but a string, the client shows the
+        // head unnamed instead)
+        Some(Nbt::Compound(c)) => match c.get("Name") {
+            Some(Nbt::String(o)) => Some(lang.translate_format("item.skull.player.name", &[&o.to_string()])),
+            _ => None,
+        },
+        Some(_) => None,
     }
 }
 
@@ -258,7 +264,8 @@ pub fn written_book_title(stack: &ItemStack) -> Option<String> {
     match stack.nbt.as_ref().and_then(|t| t.get("title")) {
         None => None,
         Some(Nbt::String(t)) => Some(t.to_string()),
-        Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
+        // (the original throws on a title that is no string; the table's name applies here)
+        Some(_) => None,
     }
 }
 
@@ -270,7 +277,7 @@ pub fn written_book_author_line(stack: &ItemStack, lang: &Lang) -> Option<String
     match stack.nbt.as_ref().and_then(|t| t.get("author")) {
         None => None,
         Some(Nbt::String(a)) => Some(format!("\u{a7}7{}", lang.translate_format("book.byAuthor", &[&a.to_string()]))),
-        Some(_) => panic!("ClassCastException: a written book whose author is not a string is not ported"),
+        Some(_) => None,
     }
 }
 
