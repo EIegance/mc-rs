@@ -542,8 +542,8 @@ impl SlotLog {
 
     /// Slot `i` had the lists `old` and has `new`.
     fn set_lists(&mut self, i: usize, old: [u32; 2], new: [u32; 2]) {
-        for l in 0..2 {
-            Self::put(&mut self.present[l], i, new[l] != 0);
+        for (bits, &id) in self.present.iter_mut().zip(new.iter()) {
+            Self::put(bits, i, id != 0);
         }
         if self.on && old != new {
             self.changes.push(crate::terrain_sink::SlotLists { slot: i as u32, lists: new });
