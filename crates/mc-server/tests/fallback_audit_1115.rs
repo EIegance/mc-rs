@@ -18,7 +18,9 @@ fn server() -> Server {
     let mut world = started.world;
     world.spawn_animals = false;
     world.do_mob_spawning = false;
-    Server::new(world, 3, 20, 16)
+    let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
+    server
 }
 
 fn raw(p: &dyn Packet) -> Vec<u8> {
