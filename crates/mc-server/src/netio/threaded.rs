@@ -288,7 +288,14 @@ impl Shared {
 
 /// A read that ended without data and without an end of the stream: a timeout, or (Windows) the tick's wake of a reader that has no timeout.
 fn is_timeout(e: &std::io::Error) -> bool {
-    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
+    is_timeout_code(e.kind(), e.raw_os_error(), cfg!(windows))
+}
+
+/// The classification behind `is_timeout`, pure so both platforms' rules are tested everywhere. `windows`: the raw codes of a `cancel_io` wake-up count
+/// as timeouts too, WSAEINTR (10004) and ERROR_OPERATION_ABORTED (995). std does not map WSAEINTR to `Interrupted` (it is `Uncategorized`).
+fn is_timeout_code(kind: std::io::ErrorKind, raw: Option<i32>, windows: bool) -> bool {
+    matches!(kind, std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
+        || (windows && matches!(raw, Some(10004 | 995)))
 }
 
 /// The deadline the reader published has passed (0: none published).
@@ -297,7 +304,7 @@ pub fn reader_wake_due(deadline: u64, now: u64) -> bool {
 }
 
 /// Wakes a thread blocked in a read or write on `s` (the socket's other handles) without ending the connection: Windows only (`CancelIoEx`; the blocked
-/// call returns WSAEINTR, `ErrorKind::Interrupted`, and the socket stays usable). Windows ignores `shutdown` for a blocked `recv`, which is why this exists;
+/// call fails with WSAEINTR (10004), which `is_timeout` counts as a timeout, and the socket stays usable). Windows ignores `shutdown` for a blocked `recv`, which is why this exists;
 /// elsewhere a read has its own timeout and `shutdown` wakes everything.
 pub fn cancel_io(s: &TcpStream) {
     #[cfg(windows)]
@@ -693,12 +700,13 @@ impl AcceptShared {
     }
 }
 
-/// The sweeper: sleeps while nothing is dying, else checks every 25 ms; it ends with the listener once nothing is left.
-fn sweeper(acc: Arc<AcceptShared>) {
+/// The sweeper: sleeps while nothing is dying, else checks every 25 ms. It ends once the listener is stopped, nothing is dying and no connection thread is
+/// left; a connection dropped later finds its threads gone (`ThConn::drop` checks under the same lock) or is pushed while the sweeper still runs.
+fn sweeper(acc: Arc<AcceptShared>, live: Arc<AtomicUsize>) {
     loop {
         let left = acc.sweep();
         let g = lk(&acc.dying);
-        if left == 0 && acc.stop.load(Acquire) {
+        if acc.stop.load(Acquire) && g.is_empty() && live.load(Acquire) == 0 {
             return;
         }
         let wait = if left == 0 { Duration::from_millis(500) } else { Duration::from_millis(25) };
@@ -737,9 +745,10 @@ impl ThListener {
         let wake = Arc::new(Wake::default());
         let (a, w, l) = (acc.clone(), wake.clone(), listener.try_clone()?);
         let handle = std::thread::Builder::new().name("accept".to_string()).stack_size(STACK).spawn(move || accept_thread(l, a, w))?;
-        let a2 = acc.clone();
-        std::thread::Builder::new().name("net sweep".to_string()).stack_size(STACK).spawn(move || sweeper(a2))?;
-        Ok(Self { acc, wake, threads: Arc::new(AtomicUsize::new(0)), handle: Some(handle), local })
+        let threads = Arc::new(AtomicUsize::new(0));
+        let (a2, t2) = (acc.clone(), threads.clone());
+        std::thread::Builder::new().name("net sweep".to_string()).stack_size(STACK).spawn(move || sweeper(a2, t2))?;
+        Ok(Self { acc, wake, threads, handle: Some(handle), local })
     }
 
     pub fn live_threads(&self) -> usize {
@@ -961,8 +970,12 @@ impl Drop for ThConn {
             // (a thread may still be blocked in a socket call: the sweeper shuts the socket down when the flush time is up, or when only the reader is left)
             if let Ok(ctl) = self.ctl.try_clone() {
                 let kill_at = Instant::now() + if aborted { Duration::ZERO } else { DROP_FLUSH + Duration::from_millis(500) };
-                lk(&self.acc.dying).push(Dying { ctl, sh: self.sh.clone(), kill_at });
-                self.acc.dying_cv.notify_all();
+                // (under the sweeper's lock: a connection whose threads are gone has nothing to wake, and the sweeper ends only with nothing dying)
+                let mut d = lk(&self.acc.dying);
+                if self.sh.alive.load(Acquire) != 0 {
+                    d.push(Dying { ctl, sh: self.sh.clone(), kill_at });
+                    self.acc.dying_cv.notify_all();
+                }
             }
         }
         lk(&self.sh.q).items.clear();
@@ -1111,6 +1124,24 @@ mod tests {
     }
 
     /// The listener's threads end and the port is free again after `stop` (the accept thread is woken by the self-connect).
+    #[test]
+    fn a_cancelled_read_is_a_timeout_on_windows_only() {
+        // WSAEINTR: the reader's wake-up (`cancel_io`); ERROR_OPERATION_ABORTED: the same wake-up on another path
+        let wsaeintr = std::io::Error::from_raw_os_error(10004);
+        let aborted = std::io::Error::from_raw_os_error(995);
+        assert!(is_timeout_code(wsaeintr.kind(), wsaeintr.raw_os_error(), true));
+        assert!(is_timeout_code(aborted.kind(), aborted.raw_os_error(), true));
+        assert!(!is_timeout_code(wsaeintr.kind(), wsaeintr.raw_os_error(), false));
+        // a real socket error (connection reset, WSAECONNRESET) still ends the connection as an I/O error
+        let reset = std::io::Error::from_raw_os_error(10054);
+        assert!(!is_timeout_code(reset.kind(), reset.raw_os_error(), true));
+        // the kinds that were timeouts before stay timeouts everywhere
+        for kind in [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut, std::io::ErrorKind::Interrupted] {
+            assert!(is_timeout_code(kind, None, false));
+        }
+        assert!(!is_timeout_code(std::io::ErrorKind::UnexpectedEof, None, true));
+    }
+
     #[test]
     fn stop_ends_the_accept_thread_and_frees_the_port() {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
