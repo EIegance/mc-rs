@@ -8,7 +8,7 @@ use crate::font::TextRenderer;
 use crate::gui::{self, Button};
 use crate::screen::{render_background, Action, Base, Screen};
 use crate::container_screens::ledger_guards as lg;
-use crate::vox_ui::{self, VillageInfo};
+use crate::vox_ui::{self, HappyInfo, VillageInfo};
 use crate::widgets::{ListWidget, TextField};
 use crate::Ctx;
 use mc_net::vox_channel as ch;
@@ -122,12 +122,17 @@ pub fn role_line(v: &VillageInfo) -> &'static str {
     }
 }
 
-/// The overview's lines (text, colour).
-pub fn overview_lines(v: &VillageInfo) -> Vec<(String, i32)> {
+/// The Happy message that belongs to this village's happiness (the parts must add up to the number the Ledger shows; a stale or foreign message is not used).
+pub fn happy_of<'a>(v: &VillageInfo, happy: Option<&'a HappyInfo>) -> Option<&'a HappyInfo> {
+    happy.filter(|h| h.village == v.village && h.total() == i32::from(v.happiness))
+}
+
+/// The overview's lines (text, colour). With the Happy message the happiness line splits into its three parts (alpha 4, A4-1).
+pub fn overview_lines(v: &VillageInfo, happy: Option<&HappyInfo>) -> Vec<(String, i32)> {
     let signed = |p: i16| if p >= 0 { format!("+{p} %") } else { format!("{p} %") };
     let mut lines = vec![
         (role_line(v).to_string(), 0xFFFF55),
-        (format!("Happiness: {}", v.happiness), 0xFFFFFF),
+        (happy_of(v, happy).map_or_else(|| format!("Happiness: {}", v.happiness), vox_ui::happy_line), 0xFFFFFF),
         (format!("Population: {} villagers", v.population), 0xFFFFFF),
         (format!("Size price: {}", signed(v.size_pct)), 0xFFFFFF),
     ];
@@ -159,6 +164,67 @@ pub fn villager_line(r: &ch::VillagerRow) -> String {
     } else {
         String::new()
     }
+}
+
+/// Unmet needs a Ledger row shows (the guard needs only for a guard).
+pub fn unmet_count(r: &ch::VillagerRow) -> usize {
+    (0..11u8).filter(|&c| !((c == 8 || c == 9) && r.prof != 15) && !vox_ui::bits_met(r.need_bits, c)).count()
+}
+
+/// The order of the Villagers tab: the unhappiest villager first (most unmet needs), the server's order among equals (alpha 4, A4-1).
+pub fn villager_order(rows: &[ch::VillagerRow]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..rows.len()).collect();
+    idx.sort_by_key(|&i| std::cmp::Reverse(unmet_count(&rows[i])));
+    idx
+}
+
+/// A vanilla-styled tooltip box (the container tooltip's frame) for a screen without a container: `lines` at the mouse, kept inside the screen.
+pub fn draw_tooltip(ctx: &mut Ctx, lines: &[String], x: i32, y: i32, sw: i32, sh: i32) {
+    if lines.is_empty() {
+        return;
+    }
+    let w = lines.iter().map(|l| ctx.font.width(l)).max().unwrap_or(0);
+    let h = if lines.len() > 1 { 8 + 2 + (lines.len() as i32 - 1) * 10 } else { 8 };
+    let mut tx = x + 12;
+    let mut ty = y - 12;
+    if tx + w > sw {
+        tx -= 28 + w;
+    }
+    if tx < 4 {
+        tx = 4;
+    }
+    if ty + h + 6 > sh {
+        ty = sh - h - 6;
+    }
+    if ty < 6 {
+        ty = 6;
+    }
+    let bg = -267386864;
+    let (b1, b2) = (1347420415, (1347420415 & 16711422) >> 1 | 1347420415 & 0xFF000000u32 as i32);
+    let t = &mut ctx.tess;
+    gui::fill_gradient(t, 0.0, tx - 3, ty - 4, tx + w + 3, ty - 3, bg, bg);
+    gui::fill_gradient(t, 0.0, tx - 3, ty + h + 3, tx + w + 3, ty + h + 4, bg, bg);
+    gui::fill_gradient(t, 0.0, tx - 3, ty - 3, tx + w + 3, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, 0.0, tx - 4, ty - 3, tx - 3, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, 0.0, tx + w + 3, ty - 3, tx + w + 4, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, 0.0, tx - 3, ty - 2, tx - 2, ty + h + 2, b1, b2);
+    gui::fill_gradient(t, 0.0, tx + w + 2, ty - 2, tx + w + 3, ty + h + 2, b1, b2);
+    gui::fill_gradient(t, 0.0, tx - 3, ty - 3, tx + w + 3, ty - 2, b1, b1);
+    gui::fill_gradient(t, 0.0, tx - 3, ty + h + 2, tx + w + 3, ty + h + 3, b2, b2);
+    let mut ly = ty;
+    for (i, l) in lines.iter().enumerate() {
+        ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, l, tx, ly, -1);
+        if i == 0 {
+            ly += 2;
+        }
+        ly += 10;
+    }
+}
+
+/// The tooltip lines of the need mark `code` of the villager `entity` of the Villagers tab: the villager's own hint is used when its Needs message is here.
+pub fn mark_tooltip(code: u8, met: bool, entity: i32) -> Vec<String> {
+    let row = vox_ui::needs().filter(|n| n.entity == entity).and_then(|n| n.needs.iter().find(|r| r.need == code).copied());
+    vox_ui::need_tooltip(code, met, row.as_ref())
 }
 
 fn mark(ctx: &mut Ctx, x: i32, y: i32, ok: bool) {
@@ -265,10 +331,21 @@ impl Screen for VoxLedgerScreen {
             b.visible = on_people;
             b.active = me_listed;
         }
+        let mut tip: Vec<String> = Vec::new();
         match self.tab {
             Tab::Overview => {
-                for (i, (text, colour)) in overview_lines(&v).iter().enumerate() {
+                let happy = vox_ui::happy();
+                let happy = happy_of(&v, happy.as_ref());
+                for (i, (text, colour)) in overview_lines(&v, happy).iter().enumerate() {
                     gui::draw_string(ctx, &cut(&ctx.font, text, width - 20), cx - 110, LIST_TOP + i as i32 * 10, *colour);
+                }
+                // alpha 4 (A4-1): the inputs behind the three parts, under the mouse on the happiness line
+                if let Some(h) = happy {
+                    let line = vox_ui::happy_line(h);
+                    let (lx, ly) = (cx - 110, LIST_TOP + 10);
+                    if mouse_x >= lx && mouse_x < lx + ctx.font.width(&line).min(width - 20) && mouse_y >= ly - 1 && mouse_y < ly + 9 {
+                        tip = vox_ui::happy_tooltip(h);
+                    }
                 }
                 gui::draw_string(ctx, "Village name", cx - 110, 119, 0xA0A0A0);
                 gui::draw_string(ctx, "Kingdom (a new name makes one)", cx - 110, 153, 0xA0A0A0);
@@ -278,19 +355,22 @@ impl Screen for VoxLedgerScreen {
             }
             Tab::Villagers => {
                 let rows = &v.villagers;
+                // (alpha 4, A4-1: the unhappiest first)
+                let order = villager_order(rows);
                 self.list.set_bounds(width, height, LIST_TOP + 22, height - 90);
                 let content = rows.len() as i32 * ROW_H;
                 if let Some((i, _)) = self.list.input(ctx, mouse_x, mouse_y, rows.len(), content) {
-                    let e = rows[i].entity;
+                    let e = rows[order[i]].entity;
                     if self.selected != Some(e) {
                         self.selected = Some(e);
                         vox_ui::inspect(e);
                     }
                 }
-                let selected = self.selected.and_then(|e| rows.iter().position(|r| r.entity == e));
+                let selected = self.selected.and_then(|e| order.iter().position(|&k| rows[k].entity == e));
+                let in_list = vox_ui::need_hints_on() && mouse_y >= LIST_TOP + 22 && mouse_y < height - 90;
                 gui::draw_string(ctx, &format!("{} villagers", rows.len()), cx - 110, LIST_TOP + 8, 0xA0A0A0);
                 self.list.draw(ctx, rows.len(), content, selected, &mut |ctx, i, x, y, _h| {
-                    let r = &rows[i];
+                    let r = &rows[order[i]];
                     gui::draw_string(ctx, &vox_ui::title(r.prof, r.level), x + 2, y + 1, 0xFFFFFF);
                     let line = villager_line(r);
                     let lw = ctx.font.width(&line);
@@ -298,7 +378,11 @@ impl Screen for VoxLedgerScreen {
                     for code in 0..11u8 {
                         let skip = (code == 8 || code == 9) && r.prof != 15;
                         if !skip {
-                            mark(ctx, x + 2 + i32::from(code) * 9, y + 13, vox_ui::bits_met(r.need_bits, code));
+                            let mx = x + 2 + i32::from(code) * 9;
+                            mark(ctx, mx, y + 13, vox_ui::bits_met(r.need_bits, code));
+                            if in_list && mouse_x >= mx && mouse_x < mx + 8 && mouse_y >= y + 13 && mouse_y < y + 21 {
+                                tip = mark_tooltip(code, vox_ui::bits_met(r.need_bits, code), r.entity);
+                            }
                         }
                     }
                 });
@@ -397,6 +481,7 @@ impl Screen for VoxLedgerScreen {
             }
         }
         self.base.render_buttons(ctx, mouse_x, mouse_y);
+        draw_tooltip(ctx, &tip, mouse_x, mouse_y, width, height);
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
@@ -522,7 +607,7 @@ mod tests {
 
     #[test]
     fn the_overview_says_what_the_player_is_and_what_the_village_is() {
-        let lines = overview_lines(&village(ch::ROLE_KING));
+        let lines = overview_lines(&village(ch::ROLE_KING), None);
         assert_eq!(lines[0].0, "You are a King of this village");
         assert!(lines.iter().any(|l| l.0 == "Happiness: 72"));
         assert!(lines.iter().any(|l| l.0 == "Size price: +8 %"));
@@ -532,12 +617,54 @@ mod tests {
         let mut v = village(ch::ROLE_STRANGER);
         v.guard_morale = -1;
         v.mourn_pct = 0;
-        let lines = overview_lines(&v);
+        let lines = overview_lines(&v, None);
         assert_eq!(lines[0].0, "You are a stranger here (+50 % prices)");
         assert!(lines.iter().any(|l| l.0 == "Guard morale: no guards") && lines.iter().any(|l| l.0 == "Mourning: none"));
         v.ledger = None;
         assert_eq!(role_line(&v), "This village has no Ledger: everyone is a stranger");
         assert_eq!(role_line(&village(ch::ROLE_MEMBER)), "You are a member of this village");
+    }
+
+    #[test]
+    fn the_overview_splits_the_happiness_into_its_three_parts() {
+        let v = village(ch::ROLE_KING);
+        // happiness 72 = 40 + 20 + 12
+        let h = HappyInfo { village: 1, needs: 40, needs_max: 50, safety: 20, leisure: 12, rows: vec![] };
+        let lines = overview_lines(&v, Some(&h));
+        assert_eq!(lines[1].0, "Happiness 72: Needs 40/50, Safety 20/25, Leisure 12/25");
+        assert_eq!(h.total(), i32::from(v.happiness), "the parts add up to the shown happiness");
+        // a message of another village, or one that does not add up, is not used
+        assert_eq!(overview_lines(&v, Some(&HappyInfo { village: 2, ..h.clone() }))[1].0, "Happiness: 72");
+        assert_eq!(overview_lines(&v, Some(&HappyInfo { needs: 41, ..h.clone() }))[1].0, "Happiness: 72");
+        assert!(happy_of(&v, Some(&h)).is_some() && happy_of(&v, None).is_none());
+        // every other line is the same with and without
+        let plain = overview_lines(&v, None);
+        assert_eq!(&lines[..1], &plain[..1]);
+        assert_eq!(&lines[2..], &plain[2..]);
+    }
+
+    #[test]
+    fn the_villagers_tab_puts_the_unhappiest_first() {
+        let row = |entity, need_bits| ch::VillagerRow { entity, prof: 5, level: 1, days_next: 1, bad_days: 0, need_bits };
+        // need bits 0..=10; guard needs (8, 9) do not count for a librarian
+        let all = 0b111_1111_1111u16;
+        let rows = [row(1, all), row(2, 0b101), row(3, all & !0b1111), row(4, all)];
+        assert_eq!(unmet_count(&rows[0]), 0);
+        assert_eq!(unmet_count(&rows[1]), 11 - 2 - 2, "bits 0 and 2 met; 8 and 9 not shown");
+        assert_eq!(unmet_count(&rows[2]), 4);
+        assert_eq!(villager_order(&rows), vec![1, 2, 0, 3], "most unmet first, the server's order among equals");
+        assert!(villager_order(&[]).is_empty());
+        let guard = ch::VillagerRow { prof: 15, ..rows[1] };
+        assert_eq!(unmet_count(&guard), 11 - 2, "a guard's morale and patrol way count");
+    }
+
+    #[test]
+    fn a_mark_tooltip_falls_back_to_the_generic_text() {
+        // (no Needs message of that villager in this process state)
+        let t = mark_tooltip(0, false, 12345);
+        assert_eq!(t[0], "\u{a7}cBed: missing");
+        assert_eq!(t.len(), 2);
+        assert_eq!(mark_tooltip(3, true, 12345), vec!["\u{a7}aFood: met".to_string()]);
     }
 
     #[test]

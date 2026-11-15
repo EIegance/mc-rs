@@ -7,6 +7,7 @@ pub mod books;
 pub mod cleric;
 pub mod config;
 pub mod events;
+pub mod explain;
 pub mod forge;
 pub mod happiness;
 pub mod home_score;

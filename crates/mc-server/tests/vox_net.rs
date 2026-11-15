@@ -114,7 +114,7 @@ fn hello_only_with_the_overhaul_on_and_the_channel_listed() {
     let (fa, fb) = (sent(&mut on, a), sent(&mut on, b));
     register(&mut on, a);
     // (a vanilla client sends no REGISTER at all)
-    assert_eq!(messages(&mut on, a, fa), vec![ch::Message::Hello { parts: 0xFF }]);
+    assert_eq!(messages(&mut on, a, fa), vec![ch::Message::Hello { parts: 0xFF }, ch::Message::Ui { flags: ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE }]);
     assert!(messages(&mut on, b, fb).is_empty());
     // a second REGISTER does not say Hello again
     let f2 = sent(&mut on, a);
@@ -264,6 +264,19 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
     let (rows, happy) = needs.expect("the Needs follow the Offers");
     assert!(rows > 0, "the needs panel has rows");
     assert_eq!(happy, 60, "the village's happiness (the villager stands by the Ledger)");
+    // alpha 4 (A4-1): the price breakdown follows, one row for each offer, each adding up to its price; no Happy yet (no dawn has counted)
+    let price = m.iter().find_map(|m| match m {
+        ch::Message::Price { rows, parts, .. } => Some((rows.clone(), *parts)),
+        _ => None,
+    });
+    let (price_rows, parts) = price.expect("the Price follows the Offers");
+    assert_eq!(price_rows.len(), offers.map_or(0, |o| o.2));
+    assert_ne!(parts.who, ch::who::MEMBER, "the player is no member of the village");
+    for r in &price_rows {
+        let sum = i32::from(r.base) * 10 + i32::from(r.size) + i32::from(r.happy) + i32::from(r.clamp) + i32::from(r.stranger);
+        assert_eq!(sum, i32::from(r.shown) * 10);
+    }
+    assert!(!m.iter().any(|m| matches!(m, ch::Message::Happy { .. })), "a village nobody counted yet has no split");
     // the Consul opens the Ledger and no trader window
     s.with_net(|net, _| net.players[idx].open_id = 0);
     let from = sent(&mut s, idx);
