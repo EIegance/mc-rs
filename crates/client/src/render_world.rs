@@ -3375,7 +3375,8 @@ mod tests {
             touched[i] = i % 3 == 0;
             // every fifth slot spills towards +x
             r.slots[i].graph.spill = u8::from(i % 5 == 0);
-            SlotLog::put(&mut r.slot_log.spill, i, r.slots[i].graph.spill != 0);
+            let spills = r.slots[i].graph.spill != 0;
+            SlotLog::put(&mut r.slot_log.spill, i, spills);
         }
         r.walk.done = Some(crate::section_graph::Done {
             seq: 1,
