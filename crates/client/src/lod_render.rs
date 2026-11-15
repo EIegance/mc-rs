@@ -963,4 +963,80 @@ mod tests {
         // the next plan asks for it again, and it comes back
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| v.is_resident(k) && r.ready.contains(&node) && r.uploads.iter().filter(|u| **u == k).count() > uploads);
     }
+
+    /// LOD quick-wins bench (`MC_LOD_BENCH=1`, release on the VM): `python -I tools/scripts/remote.py test --vm gcp -- --profile release --env MC_LOD_BENCH=1 -k lod_view_bench`.
+    /// Prints the best of several rounds: the frame thread's ns per update tick (idle), per plan (camera flight), `plan_job` and `mesh_job` ns.
+    #[test]
+    fn lod_view_bench() {
+        if std::env::var("MC_LOD_BENCH").ok().as_deref() != Some("1") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        for level in 0..=4u8 {
+            put_ground(&ing, level, -16, 15, -16, 15, 8);
+        }
+        let h = ing.store_handle();
+        let mut view = LodView::new(h.clone());
+        let mut rec = Rec::default();
+        let p = params(1800.0, None);
+        let t = Instant::now();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        });
+        let s = view.stats();
+        eprintln!("[lodbench] fill {} ms: {} resident, {} wanted nodes, {} mesh jobs", t.elapsed().as_millis(), s.resident, s.wanted_nodes, s.mesh_jobs);
+        // idle ticks (nothing due): update + what lod_draw's tick reads
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for _ in 0..2000 {
+                view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+                std::hint::black_box(view.stats().resident);
+            }
+            best = best.min(t.elapsed().as_nanos() / 2000);
+        }
+        eprintln!("[lodbench] idle tick (update + stats().resident): {best} ns");
+        // a camera flight: 1 block a tick east, a plan every 16 blocks
+        let mut best_per_plan = u128::MAX;
+        for round in 0..3 {
+            let plans0 = view.stats().plans;
+            let mut spent = 0u128;
+            for i in 0..640 {
+                let cam = ((round * 640 + i) as f64 + 1.0, 0.0);
+                let t = Instant::now();
+                view.update(Instant::now(), cam, &p, &[], &mut rec);
+                spent += t.elapsed().as_nanos();
+                if i % 4 == 3 {
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+            let plans = (view.stats().plans - plans0).max(1) as u128;
+            best_per_plan = best_per_plan.min(spent / plans);
+        }
+        eprintln!("[lodbench] flight: frame thread ns per plan (all ticks of the flight): {best_per_plan}");
+        // the plan job
+        let sp = SelectParams::new(0.0, 0.0, None, 1800.0, 2.0);
+        let mut best = u128::MAX;
+        let mut nodes = 0;
+        for _ in 0..10 {
+            let t = Instant::now();
+            let r = plan_job(&h, 0, 0, &sp, 2.0, 0);
+            best = best.min(t.elapsed().as_nanos());
+            nodes = r.nodes.len();
+        }
+        eprintln!("[lodbench] plan_job: {best} ns ({nodes} nodes)");
+        // mesh jobs of the level-0 sections, in order
+        let keys: Vec<SectionKey> = (-12..12).flat_map(|z| (-12..12).map(move |x| SectionKey::new(0, 0, x, 0, z))).collect();
+        let mut best = u128::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            for &k in &keys {
+                std::hint::black_box(mesh_job(&h, k));
+            }
+            best = best.min(t.elapsed().as_nanos() / keys.len() as u128);
+        }
+        eprintln!("[lodbench] mesh_job: {best} ns a job");
+    }
 }
