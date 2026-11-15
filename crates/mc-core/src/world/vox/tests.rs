@@ -728,3 +728,55 @@ fn a_placed_bell_is_found_and_a_ledger_room_is_valid_only_next_to_one() {
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), None);
     assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]));
 }
+
+fn add_player_with_spawn(w: &mut World, name: &str, spawn: Option<(i32, i32, i32)>) -> u64 {
+    let mut p = w.new_server_player(name, (-20, 61, -20), 0, 0);
+    World::set_position_and_angles(&mut p.base, &mut p.living, -20.5, 61.0, -20.5, 0.0, 0.0);
+    p.spawn_protection_ticks = 0;
+    p.spawn_point = spawn;
+    let pid = w.add_player_entity(Entity::Player(Box::new(p)));
+    w.player_ids.push(pid);
+    pid
+}
+
+/// A4-6: a bed a player set the spawn point in is never claimed, a claim on it is let go, and it stays so for a saved player (the file's spawn point
+/// pushed by the server) once the player has left.
+#[test]
+fn a_players_spawn_bed_is_never_claimed_online_or_saved() {
+    let mut w = flat();
+    vox(&mut w);
+    put(&mut w, 8, 61, 8, 26, 8);
+    // a villager holds the bed first
+    let id = spawn_villager(&mut w, 5.5, 5.5);
+    run(&mut w, 3000, 250);
+    assert_eq!(vox_of(&w, id).bed, Some([8, 61, 8]));
+    // a player sleeps in it (the spawn point is the head block): the claim is let go within the claim period, and nobody takes it again
+    let pid = add_player_with_spawn(&mut w, "Steve", Some((8, 61, 8)));
+    w.vox.as_mut().unwrap().rt.spawn_at = None;
+    run(&mut w, 3250, 300);
+    assert_eq!(vox_of(&w, id).bed, None);
+    // the player leaves, the saved file's spawn point keeps the bed (and the foot cell names the same bed)
+    w.remove_entity_now(pid);
+    w.player_ids.retain(|&p| p != pid);
+    w.vox_set_saved_spawns([(8, 61, 7)]);
+    run(&mut w, 3550, 300);
+    assert_eq!(vox_of(&w, id).bed, None, "after the reload: saved spawn, online player gone");
+    // nobody's spawn point any more: the bed is free again
+    w.vox_set_saved_spawns([]);
+    run(&mut w, 3850, 300);
+    assert_eq!(vox_of(&w, id).bed, Some([8, 61, 8]));
+}
+
+/// A4-6: another bed than the spawn bed is still claimed, and a player without a spawn point protects nothing.
+#[test]
+fn only_the_spawn_bed_is_off_limits() {
+    let mut w = flat();
+    vox(&mut w);
+    put(&mut w, 8, 61, 8, 26, 8);
+    put(&mut w, 8, 61, 12, 26, 8);
+    add_player_with_spawn(&mut w, "Steve", Some((8, 61, 8)));
+    add_player_with_spawn(&mut w, "Alex", None);
+    let id = spawn_villager(&mut w, 5.5, 5.5);
+    run(&mut w, 3000, 250);
+    assert_eq!(vox_of(&w, id).bed, Some([8, 61, 12]));
+}

@@ -64,6 +64,8 @@ pub(crate) fn forget(hidden: &mut HashSet<i32>, body: &[u8]) {
 
 /// Whether a chunk holds a block id above vanilla (what the rewrite would act on): the check that lets a chunk of vanilla ids go through the deferred (worker) compression
 /// for a client below the ceiling too, without inflating its packet to look.
+/// (Its only callers are the deferred-compression checks in `deferred.rs`, built with the `perf-layer` feature.)
+#[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
 pub(crate) fn chunk_has_foreign(c: &mc_core::chunk::Chunk) -> bool {
     c.sections.iter().flatten().any(|s| s.add.as_deref().is_some_and(|a| a.iter().any(|b| *b != 0)) || s.blocks.iter().any(|b| i32::from(*b) > mc_core::block::MAX_VANILLA_BLOCK_ID))
 }

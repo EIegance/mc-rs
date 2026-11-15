@@ -1920,8 +1920,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             0 if id == 203 => self.tesselate_observer(id, x, y, z),
             // the VOX barrel (207): its staves turn with its axis (`vox_blocks::barrel_face_rotations`)
             0 if id == 207 => self.tesselate_barrel(id, x, y, z),
-            // the VOX loom (212): its top turns with its facing, so the threads run on into the front face (`vox_blocks::top_rotation`)
-            0 if id == mc_core::bp_ext::vox_blocks::LOOM => self.tesselate_loom(id, x, y, z),
+            // the VOX loom (212) and grindstone (214): their tops turn with their facing, so the threads / the top layer line up with the front face (`vox_blocks::top_rotation`)
+            0 if id == mc_core::bp_ext::vox_blocks::LOOM || id == mc_core::bp_ext::vox_blocks::GRINDSTONE => self.tesselate_loom(id, x, y, z),
             // the VOX bell (216): a lip and a body (`vox_blocks::BELL_PARTS`)
             0 if id == mc_core::bp_ext::vox_blocks::BELL => self.tesselate_bell(id, x, y, z),
             0 if self.buried_plain_cube(id, x, y, z) => {

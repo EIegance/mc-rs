@@ -422,6 +422,9 @@ impl World {
             // setSpawnPoint(sleepingPos, false)
             p.spawn_point = p.sleeping_pos;
             p.respawn_forced = false;
+            if let Some(at) = p.sleeping_pos {
+                self.vox_note_spawn_bed(at);
+            }
         }
     }
 }
