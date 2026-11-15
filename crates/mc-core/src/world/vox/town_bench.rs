@@ -2,7 +2,7 @@
 //! `remote.py test --summary --no-goldens -- --profile release -p mc-core -k town_bench --env TOWN_BENCH=1`): one 200-villager town with the player at its
 //! heart block, and 4 villages of 50 with 4 parked players. Each layout runs four phases on a fresh world: a day, a night, an alarm night (20 zombies at the
 //! plaza) and the dawn (the window tod 0..2000). Per phase: the tick thread's user-space instructions per tick (Linux `perf_event_open`, see `dawn_bench`), per
-//! villager, the peak tick (instructions and wall time) and a hash of every villager's cell at the end (a pure optimisation keeps it).
+//! villager, the peak tick (instructions and thread CPU time; the CPU time where the VM has no PMU) and a hash of every villager's cell at the end (a pure optimisation keeps it).
 
 use super::dawn_bench::{build_with, hw};
 use super::*;
@@ -53,10 +53,10 @@ fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
         w.time = t;
         w.day_time = t;
         let i0 = hw::instructions();
-        let c0 = std::time::Instant::now();
+        let c0 = hw::thread_cpu_ns();
         w.vox_tick();
         w.tick_entities();
-        let ns = c0.elapsed().as_nanos();
+        let ns = hw::thread_cpu_ns() - c0;
         let ins = match (i0, hw::instructions()) {
             (Some(a), Some(b)) => b - a,
             _ => 0,
@@ -86,7 +86,7 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128)]) -> St
     let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0));
     let peak_ns = rows.iter().map(|r| r.2).max().unwrap_or(0);
     format!(
-        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us | peak {} instr at tod {} | max wall {:.2} ms | hash {:016x}",
+        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
         si as f64 / n,
         si as f64 / n / f64::from(villagers),
         sn as f64 / n / 1000.0,

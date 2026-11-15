@@ -24,6 +24,22 @@ pub(super) mod hw {
         unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 }
     }
 
+    #[repr(C)]
+    struct Ts {
+        s: i64,
+        ns: i64,
+    }
+    extern "C" {
+        fn clock_gettime(id: i32, ts: *mut Ts) -> i32;
+    }
+
+    /// The CPU time of this thread (CLOCK_THREAD_CPUTIME_ID): unlike the wall time it does not grow when the VM's cores are busy with other jobs.
+    pub fn thread_cpu_ns() -> u128 {
+        let mut t = Ts { s: 0, ns: 0 };
+        unsafe { clock_gettime(3, &mut t) };
+        t.s as u128 * 1_000_000_000 + t.ns as u128
+    }
+
     pub fn instructions() -> Option<u64> {
         if FD.with(|f| f.get()).is_none() && TRIED.with(|t| t.get()) < 2 {
             if TRIED.with(|t| t.replace(t.get() + 1)) == 1 {
@@ -48,6 +64,10 @@ pub(super) mod hw {
 pub(super) mod hw {
     pub fn instructions() -> Option<u64> {
         None
+    }
+
+    pub fn thread_cpu_ns() -> u128 {
+        0
     }
 }
 
