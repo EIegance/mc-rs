@@ -13,7 +13,7 @@
 //! a node splits when its voxels are too big and its children are ready, else the ancestor stays. No hole while the camera moves or while a finer level
 //! loads, no overlap. A section out of range, under the real chunks' square, or below a leaf goes with the next plan.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
