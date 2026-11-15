@@ -119,8 +119,8 @@ impl World {
     /// The deep generator for column (cx, cz): the config its stamp names when the world's blend context can run it again, else the source's
     /// current config; the seed of the source. `None` without a chunk source.
     fn deep_generator_for(&mut self, cx: i32, cz: i32) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
-        let stamp = self.chunks.get(&(cx, cz)).and_then(|c| c.gen_stamp.clone());
-        self.deep_generator_for_stamp(stamp.as_ref())
+        let (stamp, pinned) = self.chunks.get(&(cx, cz)).map_or((None, None), |c| (c.gen_stamp.clone(), c.deep_cfg.clone()));
+        self.deep_generator_for_pin(stamp.as_ref(), pinned.as_deref())
     }
 
     /// [`deep_generator_for`](Self::deep_generator_for) for a column with this stamp. An UNSTAMPED column of a world that has stamps is an old one,
@@ -129,10 +129,23 @@ impl World {
     /// section: the pack the world uses is what the player finds underground, not the default deep (pack-deep bug, 2026-11-04). Sections the
     /// player changed are stored and win; the pristine rest follows the active config.
     fn deep_generator_for_stamp(&mut self, stamp: Option<&crate::chunk::GenStamp>) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
+        self.deep_generator_for_pin(stamp, None)
+    }
+
+    /// [`deep_generator_for_stamp`](Self::deep_generator_for_stamp) for a column that may carry a pin (`Chunk::deep_cfg`, AUDIT-1115 #5a): an
+    /// unstamped column whose Deep config was pinned (the version active when it was first loaded) keeps making its pristine Deep from that
+    /// config, so a pack swap never re-rolls the Deep under an old chunk. The configs come from the stamp's version (the world's stored
+    /// versions, also while chunk blending has no frontier); the active config is only the answer for a column nothing pins.
+    fn deep_generator_for_pin(&mut self, stamp: Option<&crate::chunk::GenStamp>, pinned: Option<&str>) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
         let src = self.source.as_ref()?;
-        let deep = match (stamp, &src.gen_stamp) {
-            (Some(s), cur) if cur.as_ref() != Some(s) => src.blend.as_ref().and_then(|b| b.old_config(s)).unwrap_or_else(|| src.config.clone()).deep.clone(),
-            _ => src.config.deep.clone(),
+        let named = match (stamp, pinned, &src.gen_stamp) {
+            (Some(s), _, cur) if cur.as_ref() != Some(s) => Some(s.clone()),
+            (None, Some(h), Some(cur)) if cur.config != h => Some(crate::chunk::GenStamp { config: h.to_string(), engine: cur.engine }),
+            _ => None,
+        };
+        let deep = match named {
+            Some(s) => src.config_for_stamp(&s).unwrap_or_else(|| src.config.clone()).deep.clone(),
+            None => src.config.deep.clone(),
         };
         let seed = src.seed;
         let bottom = self.bounds.min_y;
@@ -159,10 +172,18 @@ impl World {
         if src.gen_stamp.is_none() || chunk.biomes.len() != 256 {
             return;
         }
+        // AUDIT-1115 #5a: the first load of an unstamped chunk pins its Deep to the version active now (saved with the chunk)
+        if chunk.deep_cfg.is_none() {
+            chunk.deep_cfg = src.gen_stamp.as_ref().map(|s| s.config.clone());
+            chunk.dirty = true;
+        }
         if chunk.biome3d.as_ref().is_some_and(|c| c.sections().any(|(sy, _)| sy < 0)) {
             return;
         }
-        let cfg = src.config.clone();
+        let cfg = match (&chunk.deep_cfg, &src.gen_stamp) {
+            (Some(h), Some(cur)) if *h != cur.config => src.config_for_stamp(&crate::chunk::GenStamp { config: h.clone(), engine: cur.engine }).unwrap_or_else(|| src.config.clone()),
+            _ => src.config.clone(),
+        };
         let mut columns = [0u8; 256];
         columns.copy_from_slice(&chunk.biomes);
         let mut surface = [0i32; 256];
@@ -171,7 +192,7 @@ impl World {
         }
         let mut cells = crate::band_cells::evaluate(&cfg, &columns, &surface, 16).unwrap_or_default();
         cells.retain_bounds(self.bounds.min_y, 0);
-        if let Some(gen) = self.deep_generator_for_stamp(None) {
+        if let Some(gen) = self.deep_generator_for_pin(None, chunk.deep_cfg.as_deref()) {
             if let Some(tags) = gen.cell_tags(chunk.x, chunk.z) {
                 tags.apply(&mut cells);
             }

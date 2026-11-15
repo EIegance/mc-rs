@@ -63,6 +63,12 @@ impl LoadedPack {
     pub fn active(&self) -> bool {
         self.enabled && self.unmet.is_empty()
     }
+
+    /// The world gen part's identity for the lock's `applied_worldgen`: the full hash of its config, not of the pack file (AUDIT-1115 #4: a
+    /// pack updated in loot or entities only keeps its world gen, which must not be taken over again).
+    pub fn worldgen_key(&self) -> Option<String> {
+        self.pack.worldgen.as_ref().map(|w| w.config.content_hash_full())
+    }
 }
 
 /// An open content folder.
@@ -210,7 +216,19 @@ impl WorldContent {
 
     /// [`worldgen_source`](Self::worldgen_source) when the world's `worldgen/` folder has not taken it over yet.
     pub fn worldgen_pending(&self) -> Option<&LoadedPack> {
-        self.worldgen_source().filter(|p| self.lock.applied_worldgen.as_deref() != Some(p.sha256.as_str()))
+        // (the lock holds the config hash; a lock of an older build holds the pack file's sha, still accepted)
+        self.worldgen_source().filter(|p| {
+            let applied = self.lock.applied_worldgen.as_deref();
+            applied != Some(p.sha256.as_str()) && applied != p.worldgen_key().as_deref()
+        })
+    }
+
+    /// The world's world gen is what it is: whichever pack is the source now (or none) is marked as taken over, so a pack that was REMOVED does not
+    /// make an older pack's config the active one again at the next start (disabling a pack does: that is how the earlier pack comes back).
+    /// Only when nothing was waiting to be applied.
+    fn accept_worldgen_source(&mut self) {
+        let key = self.worldgen_source().and_then(LoadedPack::worldgen_key);
+        self.mark_worldgen_applied(key.as_deref());
     }
 
     /// The world's `worldgen/` folder took over the pack with this hash (or, `None`, there is no world gen part any more).
@@ -372,9 +390,13 @@ pub fn remove_pack(world: &Path, file: &str) -> Result<Option<PathBuf>, String> 
     if !path.is_file() {
         return Err(format!("the world has no pack {file}"));
     }
+    let was_pending = open(world)?.is_some_and(|c| c.worldgen_pending().is_some());
     let b = backup(world, "remove")?;
     io(&path, std::fs::remove_file(&path))?;
     if let Some(mut c) = open(world)? {
+        if !was_pending {
+            c.accept_worldgen_source();
+        }
         c.save()?;
     }
     Ok(Some(b))

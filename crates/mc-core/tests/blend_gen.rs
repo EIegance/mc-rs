@@ -817,3 +817,86 @@ fn a_tall_config_blends_with_vanilla_height_chunks() {
         assert!((0..256).any(|y| chunk.get_block(5, y, 5) != 0));
     });
 }
+
+/// The highest ground block (not air, water, snow) of a raw chunk's column, `h` blocks per column.
+fn raw_ground(blocks: &[u8], h: usize, x: usize, z: usize) -> i32 {
+    blocks[(x * 16 + z) * h..][..h].iter().rposition(|&b| !matches!(b, 0 | 8 | 9 | 78)).map_or(-1, |y| y as i32)
+}
+
+/// AUDIT-1115 #1: a swap from a tall config to a short (128 high) one. The old mountains must continue into the new chunk above the new
+/// config's own height and fade out there, not end in a vertical wall at the frontier.
+#[test]
+fn a_short_config_blends_with_tall_old_chunks_without_a_wall() {
+    big(|| {
+        use mc_worldgen_config::WorldBounds;
+        let seed = 43;
+        let tall = Arc::new(mc_worldgen_config::preset("tall-mountains-classic").unwrap().gen);
+        let mut finder = OverworldGenerator::with_config(seed, tall.clone());
+        finder.set_top(512);
+        let h = finder.column_height();
+        let (mut pc, mut best) = ((0, 0), -1);
+        'scan: for cx in -8..8 {
+            for cz in -8..8 {
+                let raw = finder.generate(cx, cz);
+                let top = (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).map(|(x, z)| raw_ground(&raw.blocks, h, x, z)).max().unwrap();
+                if top > best {
+                    (pc, best) = ((cx, cz), top);
+                }
+                if top > 260 {
+                    break 'scan;
+                }
+            }
+        }
+        assert!(best > 160, "a seed with tall terrain");
+        let bounds = WorldBounds { min_y: 0, max_y: 512 };
+        let dir = tempfile::tempdir().unwrap();
+        let world_dir = dir.path().join("w");
+        let mut setup = WorldGenSetup::create_with_bounds(&world_dir, "tall-mountains-classic", WorldGeneratorType::Default, bounds).unwrap();
+        let mut w = World::new(true);
+        let mut s = ChunkSource::with_config(seed, WorldGeneratorType::Default, false, setup.config.clone());
+        s.gen_stamp = Some(setup.stamp.clone());
+        w.source = Some(Box::new(s));
+        w.storage = Some(RegionStorage::new(&world_dir));
+        w.set_bounds(bounds);
+        w.seed_unpinned(seed);
+        for cx in pc.0 - 1..=pc.0 + 1 {
+            for cz in pc.1 - 1..=pc.1 + 1 {
+                w.load_chunk(cx, cz);
+            }
+        }
+        let old: BTreeSet<(i32, i32)> = (pc.0 - 6..pc.0 + 6).flat_map(|x| (pc.1 - 6..pc.1 + 6).map(move |z| (x, z))).filter(|&(x, z)| w.chunk(x, z).is_some()).collect();
+        w.save_all_chunks().unwrap();
+        let short = extreme(); // 128 blocks high
+        assert!(short.gen.terrain.max_height <= 128);
+        setup.publish(&short).unwrap();
+        let ctx = setup.blend.clone().expect("a blend context after the swap");
+        let mut g = OverworldGenerator::with_config(seed, Arc::new(short.gen.clone()));
+        g.set_top(512);
+        g.set_blend(Some(BlendLink { ctx, unstamped: Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)) }));
+        assert_eq!(g.column_height(), 128);
+        let mut old_gen = OverworldGenerator::with_config(seed, tall);
+        old_gen.set_top(512);
+        // a new chunk right next to the saved ones (to the east of the peak chunk)
+        let mut cx = pc.0;
+        while old.contains(&(cx, pc.1)) {
+            cx += 1;
+        }
+        assert!(old.contains(&(cx - 1, pc.1)));
+        let raw = g.generate(cx, pc.1);
+        assert!(g.last_blended());
+        let nh = raw.blocks.len() / 256;
+        assert!(nh > 128, "the blended chunk is taller than the new config's 128 ({nh})");
+        let want = old_gen.generate(cx, pc.1);
+        let mut high = 0;
+        for z in 0..16 {
+            let (got, exp) = (raw_ground(&raw.blocks, nh, 0, z), raw_ground(&want.blocks, h, 0, z));
+            high = high.max(exp);
+            assert!((got - exp).abs() <= 3, "column z = {z} next to the old chunk: ground {got}, the old config's {exp} (a wall cuts it at 128)");
+        }
+        assert!(high > 140, "the test needs old ground above the short config's height at the seam ({high})");
+        // a chunk far from the saved ones is the plain short chunk (128 high)
+        let far = g.generate(cx + 40, pc.1);
+        assert!(!g.last_blended());
+        assert_eq!(far.blocks.len(), 256 * 128);
+    });
+}
