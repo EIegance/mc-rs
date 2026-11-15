@@ -275,6 +275,9 @@ pub struct ServerPlayer {
     /// client). Below `mc_core::fallback::sub_ceiling()` everything sent is rewritten to what the client knows (`fallback_sub`).
     pub fb_announced: Option<u32>,
     pub fb_ext: bool,
+    pub fb_vox: bool,
+    /// The real stacks of the creative slots this (stand-in-holding) client cleared lately: what it sends back as a stand-in is put back as the real stack (`menu_net`).
+    pub fb_creative_cleared: Vec<mc_core::item::ItemStack>,
     pub fb_level: u32,
     /// The entities (ids) that are not sent to this client (`EntityFallback::Marker`): none of their later packets is sent either.
     pub fb_hidden: std::collections::HashSet<i32>,
@@ -377,6 +380,8 @@ impl ServerPlayer {
             sonar_registered: false,
             fb_announced: None,
             fb_ext: false,
+            fb_vox: false,
+            fb_creative_cleared: Vec::new(),
             fb_level: mc_core::fallback::VANILLA_LEVEL,
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
@@ -538,6 +543,8 @@ pub struct Net {
     pub far_brake: mc_net::far_ring::Brake,
     pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
     pub far_stats: far_ring::FarStats,
+    /// Set around the one send of a packet that needs no `fallback_sub` rewrite (a far chunk of vanilla ids only).
+    pub(crate) fb_skip: bool,
     /// `lod-server-cache` (LOD-SERVER-CACHE, extension, needs `max-lod-render-distance` above 0): the server keeps an on-disk LOD store of the world and sends
     /// distant-terrain sections to clients that ask (`lod_service`). Off: no thread, no file, no message.
     pub lod_cache: bool,
@@ -755,6 +762,7 @@ impl Net {
             far_brake: Default::default(),
             far_pool: None,
             far_stats: Default::default(),
+            fb_skip: false,
             lod_cache: false,
             lod_svc: None,
             chunks_raw_last: 0,
@@ -969,7 +977,7 @@ impl Net {
     /// mode only). The tracker encodes a packet once for all its viewers.
     pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         // (FALLBACKS F3: a client that does not know some of the ids is sent their stand-ins; a client at or above the ceiling is sent the bytes as they are, one comparison)
-        if self.fallback_sub_for(player) {
+        if self.fallback_sub_for(player) && !self.fb_skip {
             let level = self.players[player].fb_level;
             let hidden = &mut self.players[player].fb_hidden;
             if !hidden.is_empty() {

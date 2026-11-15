@@ -268,3 +268,85 @@ fn a_vox_record_of_a_newer_format_is_kept_raw_and_never_rewritten() {
     assert_eq!(bytes(again.get_compound("Vox").expect("written back")), bytes(&vox), "the record is byte-equal");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Audit 1115 #6: a placeholder is the opaque unknown block for the light tables and the tree growth, not an unregistered (non-opaque) id.
+#[test]
+fn a_placeholder_is_opaque_for_light_and_solid_render() {
+    for id in [UB, UB2] {
+        assert!(block::opacity(id) > 0, "{id} stops sky light");
+        assert!(block::is_solid_render(id) && !block::is_translucent(id), "{id} is a solid render cube");
+    }
+    // vanilla ids answer as before
+    assert_eq!((block::opacity(1), block::is_solid_render(1)), (255, true));
+    assert_eq!(block::opacity(0), 0);
+    assert!(!block::is_solid_render(0) && block::is_translucent(0));
+}
+
+/// Audit 1115 #7: a placeholder drops nothing (no panic, no item of the same number), and a charged wither skull's blast does not remove it.
+#[test]
+fn a_placeholder_drops_nothing_and_survives_a_charged_skull() {
+    use super::drops::{drop_rule, Drop};
+    for id in [UB, UB2] {
+        assert!(matches!(drop_rule(id, 0), Drop::Nothing), "{id}");
+    }
+    let d = dir("skull");
+    let mut w = world_at(&d);
+    floor(&mut w);
+    put(&mut w, 4, 62, 2, UB, 0);
+    put(&mut w, 5, 62, 2, UB2, 0);
+    w.explosion_charged_skull = true;
+    w.explode(None, 4.5, 62.5, 2.5, 4.0);
+    w.explosion_charged_skull = false;
+    assert_eq!((w.get_block(4, 62, 2), w.get_block(5, 62, 2)), (UB, UB2), "the raw ids survive");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit 1115 #8 (SPEC 5): a `Vox` record of the current format with a profession this build lacks is kept verbatim, like one of a newer format.
+#[test]
+fn a_vox_record_with_an_unknown_profession_is_kept_raw() {
+    use crate::vox_ext::{VoxConfig, VoxWorld};
+    let d = dir("voxprof");
+    let mut w = world_at(&d);
+    floor(&mut w);
+    w.vox = Some(Box::new(VoxWorld::new(std::sync::Arc::new(VoxConfig::default()))));
+    let mut m = w.new_villager(0, 5.5, 61.0, 5.5);
+    World::set_position_and_angles(&mut m.base, &mut m.living, 5.5, 61.0, 5.5, 0.0, 0.0);
+    let mut saved = crate::entity_nbt::write_entity(&Entity::PathMob(m)).expect("saved");
+    let mut vox = NbtCompound::new();
+    vox.put("V", Nbt::Byte(crate::world::vox::nbt::VERSION as i8));
+    vox.put("Fam", Nbt::Int(-1));
+    vox.put("Prof", Nbt::Byte(77));
+    vox.put("Lvl", Nbt::Int(2));
+    vox.put("Future", Nbt::String(JString::from("a profession of a newer build")));
+    saved.put("Vox", Nbt::Compound(vox.clone()));
+    let e = w.read_entity(&saved).expect("loads");
+    let Entity::PathMob(m) = &e else { panic!("a mob") };
+    assert!(m.vil.vox.is_none() && m.vil.vox_raw.is_some(), "kept, not regenerated");
+    let again = crate::entity_nbt::write_entity(&e).expect("saved");
+    assert_eq!(bytes(again.get_compound("Vox").expect("written back")), bytes(&vox), "the record is byte-equal");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Audit 1115 #2: an item id of a newer build is never a "not ported" use: right-clicking the air with it does nothing (no panic).
+#[test]
+fn a_placeholder_item_is_not_a_not_ported_use() {
+    for id in [241, UI, UI2] {
+        assert!(!super::mining::use_not_ported(id), "{id}");
+    }
+}
+
+/// Audit 1115 #1: a block item of a newer build (id 174..=255) used on a block places nothing and panics nowhere (the stack is the caller's to put back).
+#[test]
+fn using_a_placeholder_block_item_on_a_block_does_nothing() {
+    let d = dir("useon");
+    let mut w = world_at(&d);
+    floor(&mut w);
+    let mut p = w.new_server_player("placer", (8, 64, 8), 16, 0);
+    for id in [UB, 241, UI, UI2] {
+        let mut st = ItemStack::new(id, 2, 0);
+        assert!(!w.block_item_use_on(&mut p, &mut st, 5, 60, 5, 1, 0.5, 0.5, 0.5), "{id}");
+        assert_eq!((st.id, st.size), (id, 2), "the stack is untouched");
+        assert_eq!(w.get_block(5, 61, 5), 0, "nothing was placed");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
