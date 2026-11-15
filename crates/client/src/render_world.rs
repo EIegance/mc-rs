@@ -695,6 +695,17 @@ fn slot_lists_on() -> bool {
     !crate::cp3_switch::off("slotlists")
 }
 
+/// `MC_GFX_DIFF=slot_lists`: the opaque pass is made from the game's list while this is off (the table the sink keeps stays current either way).
+static SLOT_LISTS_PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Opaque passes made from bitmaps, and the sections they drew (the counts of the diff).
+pub static BIT_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static BIT_SECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The picture gate's switch: whether the opaque pass may be made from bitmaps.
+pub fn set_slot_lists_pass(on: bool) {
+    SLOT_LISTS_PASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// PERF-1: `MC_LIST_CHECK=1` compares every pass's slot list with the scan of the whole window it replaces (the slots, in order) and panics on a difference.
 fn list_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2034,6 +2045,7 @@ impl WorldRenderer {
         let ring = crate::lod_ring::current();
         let words = self.slots.len().div_ceil(64);
         self.slot_log.on
+            && SLOT_LISTS_PASS.load(std::sync::atomic::Ordering::Relaxed)
             && ring.is_none()
             && self.fog_cull.is_none()
             && draw_lists()
@@ -2076,6 +2088,8 @@ impl WorldRenderer {
         crate::frame_log::span("t_sink", || self.sink.draw_pass_bits(&crate::terrain_sink::PassBits { layer: 0, depth_only: false, view: self.view.as_ref(), cam, bits: &out }));
         self.slot_log.out = out;
         let graph_culled = listed - drawn;
+        BIT_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        BIT_SECTIONS.fetch_add(drawn, std::sync::atomic::Ordering::Relaxed);
         if use_graph {
             crate::section_graph::TESTED.fetch_add(listed, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
