@@ -22,3 +22,7 @@ Source: `U:/mcwt/reports/nio-review.md` (NIO-1/2/3/5). Code: `crates/mc-server/s
   first (`::1` for `::`), then the other. LOW 7: I/O stacks 512 KB (was 128 KB; only touched pages are committed); no deep-NBT test added. LOW 8: covered by
   CancelIoEx / the sweeper. LOW 9: the gain is the worst tick (-48 % at 100 bots), not instructions; the setting hint says so.
 - COMPAT: not bumped (no packet or format change).
+
+- **INTEG note (2026-11-14), no SP rows for `max-pending-logins` / `max-pending-per-ip`**: kept dedicated-only, like the siblings `max-connections-per-ip` and
+  `login-timeout` (server-hardening.md). They are transport flood caps for a public listener; the LAN host's `Listener` already starts with the same defaults
+  (256 / 16, loopback exempt) as the registry rows, so a single-player switch would change nothing but add two rows to full pages. Add SP rows for all four together if wanted.
