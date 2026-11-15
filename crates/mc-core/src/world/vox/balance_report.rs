@@ -1,6 +1,6 @@
-//! A4-7 balance report (never runs by default): a village of 30 villagers (4 guards, 20 trading professions, 6 unemployed) around a bell and a bell chest,
+//! A4-7 balance report (a no-op unless the env `BALANCE_REPORT=1` is set): a village of 30 villagers (4 guards, 20 trading professions, 6 unemployed) around a bell and a bell chest,
 //! 10 game days with 3 zombies at the plaza each night, and a table per day. A second table lists the top emerald prices per profession and level.
-//! Run it with `remote.py test --summary -- --profile release -p mc-core -k balance_report --ignored`: the report ends the test by panicking with the
+//! Run it with `remote.py test --summary -- --profile release -p mc-core -k balance_report --env BALANCE_REPORT=1`: the report ends the test by panicking with the
 //! tables (that is the only thing `--summary` prints; the same text goes to stdout). It asserts nothing about balance: a human reads it
 //! (`docs/extensions/villagers/BALANCE.md`).
 
@@ -224,9 +224,12 @@ fn price_table(cfg: &Arc<VoxConfig>) -> String {
     out
 }
 
+/// (testpar has no `--ignored`: like the dawn bench the test does nothing unless the env `BALANCE_REPORT=1` is set.)
 #[test]
-#[ignore = "the A4-7 balance report: run by hand with --ignored (docs/extensions/villagers/BALANCE.md)"]
 fn balance_report() {
+    if std::env::var_os("BALANCE_REPORT").is_none() {
+        return;
+    }
     let mut w = build();
     let cfg = w.vox.as_ref().expect("VOX").cfg.clone();
     let mut out = String::new();
