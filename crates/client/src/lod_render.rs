@@ -14,10 +14,11 @@
 //! loads, no overlap. A section out of range, under the real chunks' square, or below a leaf goes with the next plan.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
+use mc_lod::section::Section;
 use mc_lod::mesh::{mesh_section, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
 use mc_lod::hash::{FxMap, FxSet};
@@ -126,6 +127,8 @@ pub struct LodView {
     queued: FxSet<SectionKey>,
     /// The keys of `queued` that were running when the last plan dropped the queue.
     carried: FxSet<SectionKey>,
+    /// The sections the mesh jobs read lately.
+    sections: Arc<SectionCache>,
     /// Resident sections whose data changed after their mesh was made.
     stale: FxSet<SectionKey>,
     versions: FxMap<SectionKey, u32>,
@@ -169,6 +172,7 @@ impl LodView {
             layers: Layers::default(),
             queued: FxSet::default(),
             carried: FxSet::default(),
+            sections: Arc::new(SectionCache::default()),
             stale: FxSet::default(),
             versions: FxMap::default(),
             wanted: Vec::new(),
@@ -333,8 +337,8 @@ impl LodView {
             return;
         }
         self.stats.mesh_jobs += 1;
-        let store = self.store.clone();
-        self.meshes.submit_tagged(prio, key.raw(), move || mesh_job(&store, key));
+        let (store, cache) = (self.store.clone(), self.sections.clone());
+        self.meshes.submit_tagged(prio, key.raw(), move || mesh_job(&store, &cache, key));
     }
 
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
@@ -544,24 +548,74 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
     PlanResult { epoch, seq, have, nodes, leaves, info }
 }
 
-fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
+/// Sections the mesh jobs read lately (the section itself and its neighbours): the jobs run nearest first, so a job's neighbours were mostly read by the one
+/// before it. An entry is used only while the store still holds that version (the header lookup is cheap, the file read and the decode are not).
+pub struct SectionCache {
+    inner: Mutex<CacheInner>,
+}
+
+struct CacheInner {
+    map: FxMap<SectionKey, (u64, Arc<Section>)>,
+    clock: u64,
+}
+
+/// Entries kept (a dense section is 128 KiB; a uniform one has no allocation).
+const CACHE_ENTRIES: usize = 96;
+
+impl Default for SectionCache {
+    fn default() -> Self {
+        SectionCache { inner: Mutex::new(CacheInner { map: FxMap::default(), clock: 0 }) }
+    }
+}
+
+impl SectionCache {
+    /// The stored section: from the cache when the store holds the version it has, else read (and kept).
+    fn get(&self, store: &StoreHandle, key: SectionKey) -> Option<Arc<Section>> {
+        let version = store.meta(key)?.version;
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.clock += 1;
+            let clock = g.clock;
+            if let Some((used, s)) = g.map.get_mut(&key) {
+                if s.version() == version {
+                    *used = clock;
+                    return Some(s.clone());
+                }
+            }
+        }
+        let s = Arc::new(store.get(key).ok().flatten()?);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.clock += 1;
+        let clock = g.clock;
+        if g.map.len() >= CACHE_ENTRIES && !g.map.contains_key(&key) {
+            // (the older half goes)
+            let mut ages: Vec<u64> = g.map.values().map(|(u, _)| *u).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            g.map.retain(|_, (u, _)| *u > cut);
+        }
+        g.map.insert(key, (clock, s.clone()));
+        Some(s)
+    }
+}
+
+fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
-    let section = match store.get(key) {
-        Ok(Some(s)) => s,
-        _ => return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 },
+    let Some(section) = cache.get(store, key) else {
+        return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 };
     };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let mut owned = [None, None, None, None, None, None];
     for (i, d) in NEIGHBORS.iter().enumerate() {
         let y = key.y() + d.1;
         if (-256..256).contains(&y) {
-            owned[i] = store.get(SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2)).ok().flatten();
+            owned[i] = cache.get(store, SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2));
         }
     }
     let mut sides = [None; 6];
     for (i, o) in owned.iter().enumerate() {
-        sides[i] = o.as_ref();
+        sides[i] = o.as_deref();
     }
     let nb = Neighbors { sides };
     let mut mesh = mesh_section(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
@@ -658,12 +712,12 @@ mod tests {
         }
         let h = ing.store_handle();
         for (level, want) in [(0u8, true), (AO_MAX_LEVEL, true), (AO_MAX_LEVEL + 1, false)] {
-            let m = mesh_job(&h, SectionKey::new(0, level, 0, 0, 0)).mesh.expect("a mesh");
+            let m = mesh_job(&h, &SectionCache::default(), SectionKey::new(0, level, 0, 0, 0)).mesh.expect("a mesh");
             assert!(!m.solid.is_empty(), "level {level}");
             assert_eq!(m.occupancy.is_some(), want, "level {level}");
         }
         // a section that is not stored: no mesh, no occupancy, no crash
-        assert!(mesh_job(&h, SectionKey::new(0, 0, 40, 0, 40)).mesh.is_none());
+        assert!(mesh_job(&h, &SectionCache::default(), SectionKey::new(0, 0, 40, 0, 40)).mesh.is_none());
     }
 
     fn params(max: f64, cover: Option<(i64, i64, i64, i64)>) -> ViewParams {
@@ -1066,9 +1120,10 @@ mod tests {
         let keys: Vec<SectionKey> = (-12..12).flat_map(|z| (-12..12).map(move |x| SectionKey::new(0, 0, x, 0, z))).collect();
         let mut best = u128::MAX;
         for _ in 0..3 {
+            let cache = SectionCache::default();
             let t = Instant::now();
             for &k in &keys {
-                std::hint::black_box(mesh_job(&h, k));
+                std::hint::black_box(mesh_job(&h, &cache, k));
             }
             best = best.min(t.elapsed().as_nanos() / keys.len() as u128);
         }
