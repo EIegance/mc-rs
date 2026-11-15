@@ -613,7 +613,7 @@ mod tests {
             [ch::history::DEATH, ch::history::TIER, ch::history::WEDDING, ch::history::BIRTH, ch::history::LEVEL_UP, ch::history::LEVEL_DOWN, ch::history::FUNERAL, ch::history::FEAST, ch::history::FESTIVAL, ch::history::CONQUEST]
         );
         let cfg = mc_core::vox_ext::VoxConfig::default();
-        let mut rec = VoxVillage { id: 7, ..Default::default() };
+        let mut rec = mc_core::vox_ext::VoxVillage { id: 7, ..Default::default() };
         assert_eq!(history_message_of(&rec, &cfg), Some(Message::History { village: 7, rows: vec![] }), "an empty chronicle still shows the tab");
         for d in 0..70 {
             c::push(&mut rec.chronicle, c::plain_row(d, c::kind::FEAST));

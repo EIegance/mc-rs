@@ -91,7 +91,7 @@ pub fn pack(rows: &[Row]) -> Vec<i32> {
 
 /// The rows of a save (a broken tail is dropped; at most [`CAP`], the newest).
 pub fn unpack(a: &[i32]) -> Vec<Row> {
-    let mut rows: Vec<Row> = a.chunks_exact(2).map(|c| Row { day: c[0], kind: ((c[1] >> 16) & 0xFF) as u8, arg: ((c[1] >> 8) & 0xFF) as u8, arg2: (c[1] & 0xFF) as u8 }).collect();
+    let mut rows: Vec<Row> = a.as_chunks::<2>().0.iter().map(|c| Row { day: c[0], kind: ((c[1] >> 16) & 0xFF) as u8, arg: ((c[1] >> 8) & 0xFF) as u8, arg2: (c[1] & 0xFF) as u8 }).collect();
     if rows.len() > CAP {
         rows.drain(..rows.len() - CAP);
     }
