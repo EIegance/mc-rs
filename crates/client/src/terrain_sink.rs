@@ -121,6 +121,8 @@ pub struct PassDraw<'a> {
 /// Resident pass lists: one pass given as a bitmap over the window's slots (bit `i` of word `i / 64`), for a sink that keeps the slots' handles
 /// ([`TerrainSink::set_slot_lists`]) itself. The sections are the ones the game's own list holds for the pass (visible, not left out by the section
 /// graph, with a mesh in the layer), without a defined order: the sink draws them as it draws a list.
+// Read by the native Vulkan sink (`vk_terrain`) only; the other sinks never draw from bitmaps.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub struct PassBits<'a> {
     pub layer: usize,
     pub depth_only: bool,

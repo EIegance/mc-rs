@@ -133,9 +133,10 @@ pub fn barrel_face_rotations(facing: i32) -> [i32; 6] {
 
 /// The turn of the top face of a block with metadata `meta`, as the mesher's rotation code (0..=3; the codes' "up" of the texture, read off
 /// `tesselate_top_face`: 0 north, 1 east, 2 west, 3 south): the loom's top has its threads running out to the texture's upper edge, which must meet the front
-/// face's upper edge, so the texture's up points at the way the front looks (meta 0 south, 1 west, 2 north, 3 east). 0 (no turn) for every other block.
+/// face's upper edge, so the texture's up points at the way the front looks (meta 0 south, 1 west, 2 north, 3 east). The grindstone's top does the same
+/// (its top layer faces the player). 0 (no turn) for every other block.
 pub fn top_rotation(id: i32, meta: i32) -> i32 {
-    if id != vox::LOOM {
+    if id != vox::LOOM && id != vox::GRINDSTONE {
         return 0;
     }
     [3, 2, 0, 1][(meta & 3) as usize]
@@ -485,8 +486,26 @@ mod tests {
         assert_eq!(codes, [0, 1, 2, 3]);
         assert_eq!(top_rotation(vox::LOOM, 4 + 2), top_rotation(vox::LOOM, 2));
         // no other block turns its top
-        for id in [206, 207, 208, 209, 210, 211, 214, 215, 217, 218, 1] {
+        for id in [206, 207, 208, 209, 210, 211, 215, 217, 218, 1] {
             assert_eq!((0..16).map(|m| top_rotation(id, m)).max(), Some(0), "block {id}");
+        }
+    }
+
+    #[test]
+    fn the_grindstones_top_turns_with_its_facing_so_its_top_layer_lines_up_with_the_front() {
+        // mirrors the loom's test: the texture's upper edge lies at the face the front looks at, in all four facings
+        for meta in 0..4 {
+            assert_eq!(top_edge_towards(top_rotation(vox::GRINDSTONE, meta)), FRONT_FACE[meta as usize], "grindstone meta {meta}");
+        }
+        let mut codes: Vec<i32> = (0..4).map(|m| top_rotation(vox::GRINDSTONE, m)).collect();
+        codes.sort_unstable();
+        assert_eq!(codes, [0, 1, 2, 3]);
+        assert_eq!(top_rotation(vox::GRINDSTONE, 4 + 2), top_rotation(vox::GRINDSTONE, 2));
+        // the top's face-to-UV rotation as the renderer reads it (the same code path as the loom's)
+        let r = render(214).unwrap();
+        for meta in 0..4 {
+            assert_eq!(r.sprite(1, meta), Some("vox_grindstone_top"), "grindstone top meta {meta}");
+            assert_eq!(top_edge_towards(top_rotation(214, meta)), FRONT_FACE[meta as usize], "grindstone row meta {meta}");
         }
     }
 
