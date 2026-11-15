@@ -742,7 +742,8 @@ fn a_panic_in_the_accept_thread_is_survived() {
 /// NIO review (LOW 4): a pinger that half-closes right after its request still gets the answer (the end of its stream does not discard what the writer holds).
 #[test]
 fn a_pinger_that_half_closes_after_its_request_still_gets_the_answer() {
-    for mode in [IoMode::Inline, IoMode::Threaded] {
+    // (threaded only: the inline transport closes at the end of the stream, in the poll that read the request, as the original does)
+    for mode in [IoMode::Threaded] {
         let (mut server, mut l) = new_server(mode);
         let mut bots = Vec::new();
         connect(&mut server, &mut l, &mut bots);
