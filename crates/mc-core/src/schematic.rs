@@ -374,14 +374,19 @@ enum Facing {
     Portal,
     /// Doors: the lower half (bit 3 clear) is a direction, the upper half carries the hinge.
     Door,
+    /// Observers: as `Side`, but the vertical ones placed looking east or west (6 down, 7 up) swap with 0 / 1 each quarter turn (their arrow faces).
+    Observer,
 }
 
 fn facing_of(id: u16) -> Facing {
     match id {
         53 | 67 | 108 | 109 | 114 | 128 | 134 | 135 | 136 | 156 => Facing::Stairs,
         50 | 75 | 76 | 77 | 143 => Facing::Wall,
-        65 | 68 | 54 | 146 | 130 | 61 | 62 | 23 | 158 | 154 | 33 | 29 | 34 | 144 => Facing::Side,
+        65 | 68 | 54 | 146 | 130 | 61 | 62 | 23 | 158 | 154 | 33 | 29 | 34 | 144 | 207 => Facing::Side,
         26 | 86 | 91 | 93 | 94 | 107 | 127 | 131 | 120 | 145 | 149 | 150 => Facing::Dir,
+        // stonecutter, butcher block, cartography table, fletching table, loom, grindstone, smithing table, ledger (a front 0..3)
+        200 | 209 | 210 | 211 | 212 | 214 | 215 | 218 => Facing::Dir,
+        203 => Facing::Observer,
         64 | 71 => Facing::Door,
         96 => Facing::Trapdoor,
         106 => Facing::Vine,
@@ -425,6 +430,13 @@ fn turn(f: Facing, m: u8) -> u8 {
             }
         }
         Facing::Trapdoor => keep(3, [3, 2, 0, 1][(m & 3) as usize]),
+        Facing::Observer => match m & 7 {
+            0 => keep(7, 6),
+            6 => keep(7, 0),
+            1 => keep(7, 7),
+            7 => keep(7, 1),
+            _ => turn(Facing::Side, m),
+        },
         Facing::Vine => ((m << 1) | (m >> 3)) & 15,
         Facing::Rail => match m {
             0 => 1,
@@ -509,6 +521,11 @@ pub fn mirror_x_meta(id: u16, meta: u8) -> u8 {
             _ => m,
         },
         Facing::Side => match m & 7 {
+            4 => keep(7, 5),
+            5 => keep(7, 4),
+            _ => m,
+        },
+        Facing::Observer => match m & 7 {
             4 => keep(7, 5),
             5 => keep(7, 4),
             _ => m,
@@ -671,6 +688,22 @@ mod tests {
         // logs: the two horizontal axes swap
         assert_eq!(rotate_meta(17, 4 | 2, 1), 8 | 2);
         assert_eq!(rotate_meta(17, 0, 1), 0);
+        // observers: north -> east -> south -> west; the vertical ones (6 down, 7 up) swap with 0 / 1 each quarter turn
+        assert_eq!([2, 5, 3, 4].map(|m| rotate_meta(203, m, 1)), [5, 3, 4, 2]);
+        assert_eq!([0, 6, 1, 7].map(|m| rotate_meta(203, m, 1)), [6, 0, 7, 1]);
+        assert_eq!(rotate_meta(203, 2 | 8, 1), 5 | 8, "the powered bit stays");
+        // barrels: the side turns like a chest, the up and down ones and the open bit stay
+        assert_eq!([2, 5, 3, 4].map(|m| rotate_meta(207, m, 1)), [5, 3, 4, 2]);
+        assert_eq!([0, 1, 8 | 1].map(|m| rotate_meta(207, m, 1)), [0, 1, 8 | 1]);
+        // stonecutter and the workstations: a front 0..3 turns like a pumpkin's
+        assert_eq!([0, 1, 2, 3].map(|m| rotate_meta(200, m, 1)), [1, 2, 3, 0]);
+        assert_eq!(rotate_meta(209, 3, 1), 0);
+        // four quarter turns are the identity for every new id, whatever its metadata
+        for id in [200, 203, 207, 209, 210, 211, 212, 214, 215, 218] {
+            for m in 0..16u8 {
+                assert_eq!((0..4).fold(m, |m, _| rotate_meta(id, m, 1)), m, "id {id} meta {m}");
+            }
+        }
         // vines: south -> west -> north -> east
         assert_eq!([1, 2, 4, 8].map(|m| rotate_meta(106, m, 1)), [2, 4, 8, 1]);
         // signs: 4 of 16 steps; rails: north-south <-> east-west

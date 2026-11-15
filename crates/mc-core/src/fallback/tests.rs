@@ -79,8 +79,21 @@ fn block_for_levels() {
     assert_eq!(block_for(207, 1, LEGACY_LEVEL - 1), (54, 2));
     assert_eq!(block_for(207, 4, VANILLA_LEVEL), (54, 4));
     assert_eq!(block_for(207, 4, LEGACY_LEVEL), (207, 4));
-    // the observer: a dispenser, the facing masked to 3 bits
-    assert_eq!(block_for(203, 15, VANILLA_LEVEL), (23, 7));
+    // the observer: a dispenser, the facing masked to 3 bits (a vertical one looking east or west, 6 / 7, keeps its front down / up)
+    assert_eq!(block_for(203, 15, VANILLA_LEVEL), (23, 1));
+    assert_eq!(block_for(203, 6, VANILLA_LEVEL), (23, 0));
+    assert_eq!(block_for(203, 7, VANILLA_LEVEL), (23, 1));
+    assert_eq!(block_for(203, 3, VANILLA_LEVEL), (23, 3));
+}
+
+#[test]
+fn a_barrel_stand_in_stays_the_same_when_it_opens_and_closes() {
+    // a barrel facing down or up is a chest facing north, closed (0, 1) or open (8, 9) alike: no flip on open / close
+    for m in [0, 1, 8, 9] {
+        assert_eq!(block_for(207, m, VANILLA_LEVEL), (54, 2), "barrel meta {m}");
+    }
+    assert_eq!(block_for(207, 4, VANILLA_LEVEL), (54, 4), "a barrel facing east, closed");
+    assert_eq!(block_for(207, 8 | 4, VANILLA_LEVEL), (54, 4), "the same barrel, open");
     // stained glass colour goes
     assert_eq!(block_for(201, 11, VANILLA_LEVEL), (20, 0));
     // the Sonar is only unknown below its own level
