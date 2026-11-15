@@ -83,13 +83,24 @@ pub fn asset_path(run: &Path, name: &str, asset: Asset) -> Option<PathBuf> {
 
 impl ProfileStore {
     pub fn load(run: &Path) -> Self {
-        std::fs::read_to_string(store_file(run)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let path = store_file(run);
+        let Ok(text) = std::fs::read_to_string(&path) else { return Self::default() };
+        match serde_json::from_str(&text) {
+            Ok(store) => store,
+            Err(_) => {
+                // a damaged file (a crash while it was written): keep it as `profiles.json.bad` instead of letting the next save erase every profile
+                let mut bad = path.clone().into_os_string();
+                bad.push(".bad");
+                let _ = std::fs::copy(&path, bad);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, run: &Path) -> Result<(), String> {
         std::fs::create_dir_all(run).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(store_file(run), json).map_err(|e| e.to_string())
+        mc_settings::file::write_atomic_bytes(&store_file(run), json.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn find(&self, name: &str) -> Option<&Profile> {
@@ -275,6 +286,20 @@ mod tests {
         assert!(!Asset::Skin.accepts(32, 32));
         assert!(Asset::Cape.accepts(22, 17));
         assert!(!Asset::Cape.accepts(10, 10));
+    }
+
+    #[test]
+    fn a_damaged_store_is_kept_as_bad_and_saves_are_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        let mut store = ProfileStore::default();
+        store.create(run, "Alex").unwrap();
+        store.save(run).unwrap();
+        assert!(!run.join("profiles.json.tmp").exists());
+        assert_eq!(ProfileStore::load(run).profiles.len(), 1);
+        std::fs::write(store_file(run), "{\"profiles\": [{\"na").unwrap();
+        assert!(ProfileStore::load(run).profiles.is_empty());
+        assert_eq!(std::fs::read_to_string(run.join("profiles.json.bad")).unwrap(), "{\"profiles\": [{\"na", "the damaged file is kept");
     }
 
     #[test]

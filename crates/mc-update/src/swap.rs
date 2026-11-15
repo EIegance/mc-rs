@@ -193,9 +193,51 @@ pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -
     let relaunch = read_relaunch(staging);
     let names: Vec<String> = manifest.files.iter().map(|f| f.name.clone()).collect();
     apply_files(install, &staging.join("files"), &names, &mut place)?;
+    record_applied(install, &manifest);
     let _ = std::fs::remove_dir_all(staging);
     let _ = std::fs::remove_file(install.join(PENDING_FILE));
     Ok((manifest, relaunch))
+}
+
+/// Whether failing to open an executable for writing means "it is running" (Windows `ERROR_SHARING_VIOLATION` 32; Linux / macOS `ETXTBSY` 26). Any
+/// other failure (an install in Program Files refuses a normal user with "access denied" whether the program runs or not) says nothing about it: the
+/// elevated install step checks again.
+pub fn is_busy_error(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    const BUSY: i32 = 32;
+    #[cfg(not(windows))]
+    const BUSY: i32 = 26;
+    e.raw_os_error() == Some(BUSY)
+}
+
+/// Whether the file at `path` is a running program: it cannot be opened for writing (see [`is_busy_error`]).
+pub fn exe_in_use(path: &Path) -> bool {
+    path.is_file() && std::fs::OpenOptions::new().write(true).open(path).is_err_and(|e| is_busy_error(&e))
+}
+
+/// The files a server-offered bundle put into the install, with their hashes (`<name> <sha256>` per line). The suite record is not changed by a
+/// bundle, so without this the launcher's "Check now" would see the newer executables as damaged files of the suite and offer to put the older
+/// ones back (update audit 2026-11-15, finding 11).
+pub const APPLIED_FILE: &str = "bundle-applied.txt";
+
+fn record_applied(install: &Path, manifest: &Manifest) {
+    let mut lines: Vec<String> = std::fs::read_to_string(install.join(APPLIED_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.split_once(' ').is_some_and(|(n, _)| !manifest.files.iter().any(|f| f.name.eq_ignore_ascii_case(n))))
+        .map(String::from)
+        .collect();
+    lines.extend(manifest.files.iter().map(|f| format!("{} {}", f.name, f.sha256)));
+    let _ = std::fs::write(install.join(APPLIED_FILE), lines.join("\n") + "\n");
+}
+
+/// True when the file `name` of the install is exactly what the last server-offered bundle put there (not a damaged or hand-edited file).
+pub fn applied_bundle_matches(install: &Path, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(install.join(APPLIED_FILE)) else { return false };
+    let Some(sha) = text.lines().filter_map(|l| l.split_once(' ')).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, h)| h.trim().to_string()) else {
+        return false;
+    };
+    bundle::file_sha256(&install.join(name)).is_ok_and(|h| crate::sha::hex(&h) == sha)
 }
 
 /// [`apply_staged`] for an install that already runs `own_compat` (the applying launcher's [`crate::COMPAT`]): update audit 2026-11-11, finding 5.
@@ -307,6 +349,11 @@ mod tests {
         assert!(!inst.join("mc-client.exe.old").exists(), "the old copy is deleted");
         assert!(!st.exists() && !inst.join(PENDING_FILE).exists(), "staging and pointer are gone");
         assert_eq!(pending_at(&inst), None);
+        // the launcher's "Check now" does not take the bundle's newer files for damaged ones of the suite
+        assert!(applied_bundle_matches(&inst, "mc-client.exe") && applied_bundle_matches(&inst, "mc-launcher.exe"));
+        assert!(!applied_bundle_matches(&inst, "play.bat"));
+        std::fs::write(inst.join("mc-client.exe"), b"hand edited").unwrap();
+        assert!(!applied_bundle_matches(&inst, "mc-client.exe"), "a changed file is not the bundle's any more");
     }
 
     #[test]

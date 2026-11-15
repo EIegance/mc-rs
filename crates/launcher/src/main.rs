@@ -221,7 +221,7 @@ impl App {
         if let Ok(layout) = &self.layout {
             let _ = std::fs::create_dir_all(layout.run_dir());
             if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-                let _ = std::fs::write(layout.settings_file(), json);
+                let _ = mc_settings::file::write_atomic_bytes(&layout.settings_file(), json.as_bytes());
             }
         }
     }

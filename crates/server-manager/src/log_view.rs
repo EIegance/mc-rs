@@ -65,6 +65,14 @@ pub fn clock_button(ui: &mut egui::Ui, on: bool) -> bool {
     resp.on_hover_text(if on { "Hide the time of each line (hover a line to see it)" } else { "Show the time of each line" }).clicked()
 }
 
+/// The text of "Copy all": one line each, with its full date and time in front (`~` for a receive time), whether the clock column is shown or not.
+pub fn copy_text<'a>(lines: impl Iterator<Item = &'a Line>) -> String {
+    lines
+        .map(|l| format!("{}{} {}", if l.time.approx { "~" } else { "" }, l.time.stamp.full(), l.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// One console row: the dim time column when it is on, then the message; the tooltip of both is the line's date and time.
 pub fn row(ui: &mut egui::Ui, view: &LogView, line: &Line, color: Color32) {
     let tip = LogView::tooltip(line);
@@ -110,6 +118,17 @@ mod tests {
         assert_eq!(cols, [Some("16:24:05".to_string()), Some("~09:00:01".to_string()), Some("09:00:01".to_string())]);
         v.toggle();
         assert!(lines().iter().all(|l| v.column(l).is_none()));
+    }
+
+    #[test]
+    fn copy_all_carries_the_time_of_every_line() {
+        let ls = lines();
+        let t = copy_text(ls.iter());
+        let rows: Vec<&str> = t.lines().collect();
+        assert_eq!(rows[0], "2026-11-13 16:24:05 Done. Listening on 0.0.0.0:25565");
+        assert_eq!(rows[1], "~2026-11-13 09:00:01 old server line");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(copy_text(std::iter::empty()), "");
     }
 
     #[test]
