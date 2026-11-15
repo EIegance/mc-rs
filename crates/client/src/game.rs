@@ -669,6 +669,10 @@ pub struct Game {
     /// the tick count that paces its settings check.
     pub lod_site: Option<crate::lod_client::LodSite>,
     lod: Option<crate::lod_client::LodClient>,
+    /// SESSION-AUDIT 1115: the cache of the next LOD client being opened on a thread of its own (the game thread never waits for it).
+    lod_opening: Option<crate::lod_client::LodOpening>,
+    /// The client-built cache of this connection was started empty already (later LOD clients of the connection keep it).
+    lod_wiped: bool,
     lod_age: u32,
     /// LOD-SERVER-CACHE: on a server (not single player) the game folder and the server's cache key, the capabilities its `MCRS|Lod` Hello was answered
     /// with, and when and for which distance the Hello went out.
@@ -1013,6 +1017,8 @@ impl Game {
             served_radius: 0,
             lod_site: None,
             lod: None,
+            lod_opening: None,
+            lod_wiped: false,
             lod_age: 0,
             lod_server: None,
             lod_caps: None,

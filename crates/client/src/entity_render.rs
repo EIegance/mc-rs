@@ -1617,16 +1617,24 @@ fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32)
         grass: [f32; 2],
         angry: [f32; 2],
         eating: [f32; 2],
+        /// When the horse was last drawn (SESSION-AUDIT 1115: tracks of horses unseen for a minute are dropped; the progresses settle within a second, so the
+        /// track a horse seen again gets, started at its limits, is the one it would have had).
+        seen: Option<std::time::Instant>,
     }
     thread_local! {
         static TRACKS: RefCell<std::collections::HashMap<u64, Track>> = RefCell::new(std::collections::HashMap::new());
     }
     TRACKS.with(|cell| {
         let mut map = cell.borrow_mut();
+        let now = std::time::Instant::now();
+        if map.len() > 128 {
+            map.retain(|_, t| t.seen.is_none_or(|s| now.duration_since(s) < std::time::Duration::from_secs(60)));
+        }
         // (an entity first seen long after it began has been in this state for a while: the progresses are at their limits)
         let tr = map.entry(id).or_insert(Track { ticks: if ticks >= 40 { ticks - 30 } else { ticks - 1 }, ..Default::default() });
         let steps = if ticks == tr.ticks { 0 } else { (ticks - tr.ticks).clamp(1, 30) };
         tr.ticks = ticks;
+        tr.seen = Some(now);
         for _ in 0..steps {
             tr.grass[0] = tr.grass[1];
             let g = &mut tr.grass[1];
