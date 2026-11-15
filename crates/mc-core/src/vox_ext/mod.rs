@@ -4,6 +4,7 @@
 
 pub mod beats;
 pub mod books;
+pub mod chronicle;
 pub mod cleric;
 pub mod config;
 pub mod events;
@@ -118,6 +119,8 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
+    /// A4-2: the weddings' pairs and the birth visits.
+    pub moments: chronicle::MomentRt,
 }
 
 impl VoxRuntime {

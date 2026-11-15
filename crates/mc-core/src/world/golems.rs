@@ -118,9 +118,12 @@ impl World {
     /// `VillagerEntity.die(source)` (before `LivingEntity.die`): a player killer costs reputation 2, a monster stops the village
     /// mating, and so does a death without an attacker with a player within 16 blocks.
     pub(super) fn villager_die_hook(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<Attacker>) {
-        if self.vox.is_some() && self.vox_villager_died(e, l) {
-            // VOX: a bandit's death costs no reputation (the village does not mourn it)
-            return;
+        if self.vox.is_some() {
+            self.vox_chron_death(e, l, attacker);
+            if self.vox_villager_died(e, l) {
+                // VOX: a bandit's death costs no reputation (the village does not mourn it)
+                return;
+            }
         }
         let Some(v) = l.village else { return };
         match attacker {

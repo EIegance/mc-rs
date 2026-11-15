@@ -11,6 +11,9 @@ use mc_jvm::JString;
 /// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
 pub const VERSION: i32 = 2;
 
+/// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
+pub const VILLAGES_VERSION: i32 = 3;
+
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
         Nbt::Int(v) => Some(*v),
@@ -262,7 +265,7 @@ fn pos_arr(p: &BlockPos) -> Nbt {
 /// `mcrs_villages.dat`.
 pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtCompound {
     let mut root = NbtCompound::new();
-    root.put("V", Nbt::Int(VERSION));
+    root.put("V", Nbt::Int(VILLAGES_VERSION));
     let mut list = NbtList::new();
     for v in villages {
         let mut c = NbtCompound::new();
@@ -321,6 +324,10 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
         c.put("ExtraRare", Nbt::Byte(v.extra_rare as i8));
         c.put("RankChanged", Nbt::Byte(v.rank_changed as i8));
         c.put("FuneralDue", Nbt::Byte(v.funeral_due as i8));
+        c.put("WeddingDue", Nbt::Byte(v.wedding_due as i8));
+        if !v.chronicle.is_empty() {
+            c.put("Chron", Nbt::IntArray(crate::vox_ext::chronicle::pack(&v.chronicle)));
+        }
         c.put("Hostile", Nbt::Byte(v.hostile as i8));
         c.put("BanditGuards", Nbt::Int(v.bandit_guards));
         if let Some(l) = &v.vault {
@@ -348,7 +355,7 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
 
 /// None for an unknown higher version (VOX acts as off for that world's records; the host does not overwrite the file).
 pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kingdom>)> {
-    if gi(root, "V")? > VERSION {
+    if gi(root, "V")? > VILLAGES_VERSION {
         return None;
     }
     let mut villages = Vec::new();
@@ -407,6 +414,10 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             v.extra_rare = gi(c, "ExtraRare").unwrap_or(0) != 0;
             v.rank_changed = gi(c, "RankChanged").unwrap_or(0) != 0;
             v.funeral_due = gi(c, "FuneralDue").unwrap_or(0) != 0;
+            v.wedding_due = gi(c, "WeddingDue").unwrap_or(0) != 0;
+            if let Some(Nbt::IntArray(a)) = c.get("Chron") {
+                v.chronicle = crate::vox_ext::chronicle::unpack(a);
+            }
             v.hostile = gi(c, "Hostile").unwrap_or(0) != 0;
             v.bandit_guards = gi(c, "BanditGuards").unwrap_or(0);
             v.vault = ga(c, "Vault").map(|a| BlockPos { x: a[0], y: a[1], z: a[2] });
@@ -476,7 +487,7 @@ mod tests {
         n.put("V", Nbt::Byte(99));
         assert!(vox_from_nbt(&n).is_none());
         let mut root = villages_to_nbt(&[], &[]);
-        root.put("V", Nbt::Int(VERSION + 1));
+        root.put("V", Nbt::Int(VILLAGES_VERSION + 1));
         assert!(villages_from_nbt(&root).is_none());
     }
 
@@ -505,6 +516,8 @@ mod tests {
             extra_rare: true,
             rank_changed: true,
             funeral_due: true,
+            wedding_due: true,
+            chronicle: vec![crate::vox_ext::chronicle::death_row(41, 1, 3, 1), crate::vox_ext::chronicle::plain_row(44, crate::vox_ext::chronicle::kind::WEDDING)],
             hostile: true,
             bandit_guards: 4,
             vault: Some(BlockPos { x: 1, y: 64, z: 2 }),
@@ -515,6 +528,14 @@ mod tests {
         let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k))).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
+    }
+
+    #[test]
+    fn a_v2_file_has_no_chronicle_and_no_wedding() {
+        let mut root = villages_to_nbt(&[VoxVillage { id: 2, ..Default::default() }], &[]);
+        root.put("V", Nbt::Int(2));
+        let (vs, _) = villages_from_nbt(&root).expect("a V2 file loads");
+        assert!(vs[0].chronicle.is_empty() && !vs[0].wedding_due);
     }
 
     #[test]
