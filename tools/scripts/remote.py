@@ -337,11 +337,16 @@ def job_id(kind):
 # ---------------------------------------------------------------- stale artifacts: swept before each job
 # Every rebuild after a merge leaves the previous hash's artifacts in <target>/<profile>/deps (8 copies of one test binary
 # were seen; agent targets reached 100-275 GB). Before a job, the deps dirs of this checkout's own target dirs keep the
-# SWEEP_KEEP newest hashes per artifact stem (by mtime) and delete the older ones. Other targets are never touched.
+# SWEEP_KEEP newest hashes per artifact stem (by mtime). An older hash goes only when its newest file is older than
+# SWEEP_MIN_AGE_S (a live hash is touched by every build). A deleted hash also loses its <profile>/.fingerprint and
+# <profile>/build units, so cargo rebuilds them instead of trusting them (2026-11-15: rlibs of live hashes were deleted and
+# later builds failed with E0463). Other targets are never touched.
 SWEEP_KEEP = 2
+SWEEP_MIN_AGE_S = 6 * 3600
 ARTIFACT_RE = re.compile(r"^(.+?)-([0-9a-f]{16})(\..*)?$")  # <stem>-<16-hex metadata hash>[.ext]
 SWEEP_LIST_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
+echo "NOW $(date +%s)"
 for t in TARGETS; do
   [ -d "$t" ] || continue
   for d in "$t"/*/deps "$t"/*/*/deps; do
@@ -351,11 +356,12 @@ done
 """
 
 
-def stale_hashes(entries, keep=SWEEP_KEEP):
+def stale_hashes(entries, now, keep=SWEEP_KEEP, min_age=SWEEP_MIN_AGE_S):
     """{(stem, hash)} to delete from one deps dir. `entries`: (file name, mtime) pairs of its files; a hash's mtime is its
-    newest file's. Per stem the `keep` newest hashes stay; names without a hash (libfoo.rlib, foo-fingerprint) never match.
+    newest file's. Per stem the `keep` newest hashes stay; of the others, only those whose mtime is at least `min_age` seconds
+    before `now` go. Names without a hash (libfoo.rlib, foo-fingerprint) never match.
     >>> sorted(stale_hashes([("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
-    ...                       ("foo-bbbbbbbbbbbbbbbb.rlib", 5), ("bar-cccccccccccccccc", 1), ("libx.rlib", 99)], keep=2))
+    ...                       ("foo-bbbbbbbbbbbbbbbb.rlib", 5), ("bar-cccccccccccccccc", 1), ("libx.rlib", 99)], now=10**6))
     [('foo', '0123456789abcdef'), ('foo', 'bbbbbbbbbbbbbbbb')]
     """
     newest = {}
@@ -369,35 +375,54 @@ def stale_hashes(entries, keep=SWEEP_KEEP):
         by_stem.setdefault(stem, []).append((t, h))
     out = set()
     for stem, hs in by_stem.items():
-        for _, h in sorted(hs, reverse=True)[keep:]:
-            out.add((stem, h))
+        for t, h in sorted(hs, reverse=True)[keep:]:
+            if now - t >= min_age:
+                out.add((stem, h))
     return out
 
 
 def sweep_plan(text):
-    """(paths, bytes) of the stale artifacts in a SWEEP_LIST_SH listing ("<path>\\t<mtime>\\t<bytes>" lines, paths relative to
-    ~/mcwt). Each deps dir is decided on its own: the same stem in debug and release keeps its own two hashes.
-    >>> sweep_plan("t/debug/deps/foo-0123456789abcdef\\t10\\t100\\nt/debug/deps/foo-fedcba9876543210\\t30\\t200\\n"
+    """(paths, bytes) to delete for a SWEEP_LIST_SH listing: a "NOW <epoch>" line (the VM clock) and "<path>\\t<mtime>\\t<bytes>"
+    lines (paths relative to ~/mcwt). Per deps dir: the stale files, plus the stale hash's <profile>/.fingerprint and
+    <profile>/build units (named <stem>-<hash>, and with the stem's '_' as '-': cargo names units after the package). No NOW
+    line means no clock to judge age by: nothing is deleted.
+    >>> sweep_plan("NOW 1000000\\nt/debug/deps/foo-0123456789abcdef\\t10\\t100\\nt/debug/deps/foo-fedcba9876543210\\t30\\t200\\n"
     ...            "t/debug/deps/foo-aaaaaaaaaaaaaaaa\\t20\\t300\\nt/release/deps/foo-0123456789abcdef\\t10\\t1000\\n"
     ...            "t/release/deps/foo-fedcba9876543210\\t30\\t2000\\ngarbage\\n")
-    (['t/debug/deps/foo-0123456789abcdef'], 100)
+    (['t/debug/.fingerprint/foo-0123456789abcdef', 't/debug/build/foo-0123456789abcdef', 't/debug/deps/foo-0123456789abcdef'], 100)
     """
+    now = None
     dirs = {}
     for line in text.splitlines():
+        if line.startswith("NOW "):
+            try:
+                now = float(line.split()[1])
+            except (IndexError, ValueError):
+                pass
+            continue
         parts = line.split("\t")
         if len(parts) != 3 or "/" not in parts[0]:
             continue
         d, base = parts[0].rsplit("/", 1)
         dirs.setdefault(d, []).append((base, float(parts[1]), int(parts[2])))
-    paths, total = [], 0
+    if now is None:
+        return [], 0
+    paths, total = set(), 0
     for d, files in dirs.items():
-        stale = stale_hashes([(b, t) for b, t, _ in files])
+        stale = stale_hashes([(b, t) for b, t, _ in files], now)
         for b, _, size in files:
             m = ARTIFACT_RE.match(b)
             if m and (m.group(1), m.group(2)) in stale:
-                paths.append(f"{d}/{b}")
+                paths.add(f"{d}/{b}")
                 total += size
-    return paths, total
+        profile = d.rsplit("/", 1)[0] if "/" in d else None
+        if profile is None:
+            continue
+        for stem, h in stale:
+            for name in {f"{stem}-{h}", f"{stem.replace('_', '-')}-{h}"}:
+                for unit in (".fingerprint", "build"):
+                    paths.add(f"{profile}/{unit}/{name}")
+    return sorted(paths), total
 
 
 def sweep_target(vm, name):
@@ -406,11 +431,11 @@ def sweep_target(vm, name):
     targets = [f"target-{name}", f"target-{name}-clippy", f"target-{name}-clippy-perf", f"target-{name}-perf"]
     script = SWEEP_LIST_SH.replace("TARGETS", " ".join(shlex.quote(t) for t in targets))
     rc, out, _ = ssh(vm, "bash -s", stdin=script.encode(), check=False)
-    if rc != 0 or not out.strip():
+    if rc != 0 or b"\t" not in out:
         return
     paths, total = sweep_plan(out.decode(errors="replace"))
     if paths:
-        rc, _, _ = ssh(vm, 'cd "$HOME/mcwt" && xargs -0 rm -f', stdin=b"\0".join(p.encode() for p in paths), check=False)
+        rc, _, _ = ssh(vm, 'cd "$HOME/mcwt" && xargs -0 rm -rf --', stdin=b"\0".join(p.encode() for p in paths), check=False)
         if rc != 0:
             total = 0
     print(f"[sweep] freed {total / GB:.1f} GB", flush=True)
