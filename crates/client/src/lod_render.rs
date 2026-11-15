@@ -245,6 +245,11 @@ impl LodView {
         ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, ..self.stats }
     }
 
+    /// The resident sections (what `stats().resident` says, without walking the plan).
+    pub fn resident_count(&self) -> usize {
+        self.layers.len()
+    }
+
     /// Changes whenever [`LodView::column_ready`] may answer differently.
     pub fn ready_generation(&self) -> u64 {
         self.ready_gen
@@ -509,8 +514,16 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
     let mut nodes = Vec::new();
     let mut have = Vec::new();
     for n in pyramid(&leaves, sp.top_level) {
-        let keys: Vec<SectionKey> = column_y_range(n.level).map(|y| SectionKey::new(dim, n.level, n.x, y, n.z)).filter(|&k| store.contains(k)).collect();
-        let parts: Vec<(i32, u32)> = keys.iter().filter_map(|k| store.meta(*k).map(|m| (k.y(), m.version))).collect();
+        // (one header lookup, one store lock, per candidate section)
+        let mut keys: Vec<SectionKey> = Vec::new();
+        let mut parts: Vec<(i32, u32)> = Vec::new();
+        for y in column_y_range(n.level) {
+            let k = SectionKey::new(dim, n.level, n.x, y, n.z);
+            if let Some(m) = store.meta(k) {
+                keys.push(k);
+                parts.push((y, m.version));
+            }
+        }
         have.push(mc_lod::column::column_version(&parts));
         nodes.push((n, keys));
     }
@@ -993,11 +1006,20 @@ mod tests {
             let t = Instant::now();
             for _ in 0..2000 {
                 view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+                std::hint::black_box(view.resident_count());
+            }
+            best = best.min(t.elapsed().as_nanos() / 2000);
+        }
+        eprintln!("[lodbench] idle tick (update + resident_count()): {best} ns");
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for _ in 0..2000 {
                 std::hint::black_box(view.stats().resident);
             }
             best = best.min(t.elapsed().as_nanos() / 2000);
         }
-        eprintln!("[lodbench] idle tick (update + stats().resident): {best} ns");
+        eprintln!("[lodbench] stats().resident (the old per-tick read): {best} ns");
         // a camera flight: 1 block a tick east, a plan every 16 blocks
         let mut best_per_plan = u128::MAX;
         for round in 0..3 {
