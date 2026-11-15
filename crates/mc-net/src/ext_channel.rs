@@ -20,6 +20,11 @@ pub const FLAG_MODERN_TRAPDOORS: u8 = 1;
 /// Bit 1: the server moves a shift-click of an inventory stack into a crafting table's grid when the client asks for it (window click mode 1,
 /// button 2; `craft_shift_into_grid`). A client asks only when this bit came.
 pub const FLAG_CRAFT_SHIFT_GRID: u8 = 2;
+/// Bit 2: the server runs `sonar-block` (the Sonar block is craftable and listed in the creative tabs).
+pub const FLAG_SONAR: u8 = 4;
+/// Bit 3: the server runs `illumination-enchant` (the Illumination books are listed in the creative tabs; the helmet cones show).
+/// An older client ignores bits it does not know.
+pub const FLAG_ILLUMINATION: u8 = 8;
 /// The payload format of the announcement that carries the backports' bits.
 pub const VERSION_2: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
@@ -76,6 +81,16 @@ pub fn craft_shift_grid(flags: u8) -> bool {
     flags & FLAG_CRAFT_SHIFT_GRID != 0
 }
 
+/// Whether the flags say the server runs `sonar-block` (`FLAG_SONAR`).
+pub fn sonar(flags: u8) -> bool {
+    flags & FLAG_SONAR != 0
+}
+
+/// Whether the flags say the server runs `illumination-enchant` (`FLAG_ILLUMINATION`).
+pub fn illumination(flags: u8) -> bool {
+    flags & FLAG_ILLUMINATION != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +126,15 @@ mod tests {
         assert!(craft_shift_grid(f) && modern_trapdoors(f));
         assert!(!craft_shift_grid(FLAG_MODERN_TRAPDOORS) && !craft_shift_grid(0));
         assert_eq!(decode(&encode(FLAG_CRAFT_SHIFT_GRID)), Some(FLAG_CRAFT_SHIFT_GRID));
+    }
+
+    #[test]
+    fn the_sonar_and_illumination_bits_are_their_own_flags() {
+        let f = FLAG_SONAR | FLAG_CRAFT_SHIFT_GRID;
+        assert!(sonar(f) && craft_shift_grid(f) && !illumination(f) && !modern_trapdoors(f));
+        assert!(illumination(FLAG_ILLUMINATION) && !sonar(FLAG_ILLUMINATION));
+        assert_eq!(decode(&encode(FLAG_SONAR | FLAG_ILLUMINATION)), Some(12));
+        assert_eq!(announcement(FLAG_ILLUMINATION, 0), Some(vec![1, 8]));
     }
 
     #[test]
