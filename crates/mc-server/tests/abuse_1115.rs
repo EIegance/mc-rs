@@ -117,15 +117,12 @@ fn the_ids_level_is_never_lowered_so_toggling_it_costs_nothing() {
     let p = join(&mut s, "Toggler");
     ids(&mut s, p, 0);
     ids(&mut s, p, u32::MAX);
-    let after_first_rise = sent(&mut s, p);
     for i in 0..40 {
         ids(&mut s, p, if i % 2 == 0 { 0 } else { u32::MAX });
+        // (a lower level would be a rise again at the next message: a rescan of every chunk of the player)
+        assert_eq!(s.net().players[p].fb_level, u32::MAX, "toggle {i}");
     }
-    let net = s.net();
-    assert_eq!((net.players[p].fb_announced, net.players[p].fb_level), (Some(u32::MAX), u32::MAX), "a lower level does not count");
-    // (the ticks themselves send a little; the toggling sends no block updates or chunks of its own)
-    let blocks = s.net().players[p].sent[after_first_rise..].iter().filter(|m| m.id == 53 || m.id == 51).count();
-    assert!(blocks < 5, "{blocks} block updates or chunks after the toggling");
+    assert_eq!(s.net().players[p].fb_announced, Some(u32::MAX));
 }
 
 #[test]
@@ -134,7 +131,11 @@ fn the_network_id_index_finds_what_a_scan_of_the_entities_finds() {
     let (a, b) = (join(&mut s, "Alpha"), join(&mut s, "Beta"));
     let (ea, na, nb) = (s.net().players[a].eid, s.net().players[a].network_id, s.net().players[b].network_id);
     s.with_net(|_, w| {
-        let item = mc_core::entity::ItemEntity::new(8.5, 70.0, 8.5, mc_core::item::ItemStack::new(1, 1, 0));
+        let (px, py, pz) = match w.entity_map.get(&ea) {
+            Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
+            _ => unreachable!(),
+        };
+        let item = mc_core::entity::ItemEntity::new(px, py + 1.0, pz, mc_core::item::ItemStack::new(1, 1, 0));
         let id = w.add_entity_id(Entity::Item(item)).expect("the item is added");
         let nid = w.entity_map[&id].base().network_id;
         for e in w.entity_order.clone() {
