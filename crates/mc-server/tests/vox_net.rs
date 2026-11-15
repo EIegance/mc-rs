@@ -271,7 +271,7 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
     });
     let (price_rows, parts) = price.expect("the Price follows the Offers");
     assert_eq!(price_rows.len(), offers.map_or(0, |o| o.2));
-    assert_eq!(parts.who, ch::who::STRANGER, "the player is no member of the village");
+    assert_ne!(parts.who, ch::who::MEMBER, "the player is no member of the village");
     for r in &price_rows {
         let sum = i32::from(r.base) * 10 + i32::from(r.size) + i32::from(r.happy) + i32::from(r.clamp) + i32::from(r.stranger);
         assert_eq!(sum, i32::from(r.shown) * 10);

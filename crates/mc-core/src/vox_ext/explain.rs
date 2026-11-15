@@ -203,12 +203,18 @@ mod tests {
 
     #[test]
     fn the_clamp_shows_when_the_limits_held_the_price() {
-        let c = cfg();
-        // a huge unhappy village is held at price.max
+        // (the defaults never reach their limits: size x happiness tops out at exactly price.max; a tighter config does)
+        let c = VoxConfig { price_max: 1.3, price_min: 0.9, ..cfg() };
         let f = price_factors(500, 0, Who::Member, &c);
-        assert!(f.clamp < 1.0 && (f.member_mult() - c.price_max).abs() < 1e-9);
+        assert!(f.clamp < 1.0 && (f.member_mult() - 1.3).abs() < 1e-9);
         let b = breakdown(&sell(20, 1), &f);
         assert!(b.steps[2] < 0, "the cap takes money off the product: {b:?}");
+        assert_eq!(b.total_tenths(), b.shown * 10);
+        // a happy tiny village is held at price.min
+        let low = price_factors(0, 100, Who::Member, &c);
+        assert!(low.clamp > 1.0 && (low.member_mult() - 0.9).abs() < 1e-9);
+        let b = breakdown(&sell(20, 1), &low);
+        assert!(b.steps[2] > 0, "{b:?}");
         assert_eq!(b.total_tenths(), b.shown * 10);
     }
 
