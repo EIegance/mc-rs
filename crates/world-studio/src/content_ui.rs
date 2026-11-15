@@ -591,8 +591,7 @@ mod tests {
         q.rows = vec![studio_row("minecraftu", true), studio_row("hand_made", false)];
         q.adopt(None);
         assert_eq!(q.id, "minecraftu");
-        let mut r = PackPage::default();
-        r.rows = vec![studio_row("a", true), studio_row("b", true)];
+        let mut r = PackPage { rows: vec![studio_row("a", true), studio_row("b", true)], ..PackPage::default() };
         r.adopt(None);
         assert!(r.id.is_empty());
     }

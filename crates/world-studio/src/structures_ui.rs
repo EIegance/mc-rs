@@ -48,6 +48,9 @@ pub struct Env<'a> {
     pub pack_id: &'a str,
 }
 
+/// A region capture in flight: its answer channel and the file it goes to (none = into the list).
+type Capture = (std::sync::mpsc::Receiver<Result<Schematic, String>>, Option<PathBuf>);
+
 pub struct StructuresPage {
     pub items: Vec<Item>,
     sel: Option<usize>,
@@ -73,7 +76,7 @@ pub struct StructuresPage {
     /// The pack id the placed set's keys carry (`<id>:<name>`, as the server names them: the decay and the grid are salted by the key).
     key_id: String,
     /// A region capture on a worker thread (up to thousands of chunks): the answer, and where the schematic goes.
-    capture: Option<(std::sync::mpsc::Receiver<Result<Schematic, String>>, Option<PathBuf>)>,
+    capture: Option<Capture>,
 }
 
 impl Default for StructuresPage {
