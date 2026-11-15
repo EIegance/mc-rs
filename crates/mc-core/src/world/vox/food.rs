@@ -334,6 +334,7 @@ impl World {
         }
         self.vox_spawn_baby(e.x, e.y, e.z, child_vox);
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 12 });
+        self.vox_moment_birth(e, ax, pid);
     }
 
     /// A newborn villager (age -24000) carrying a `Vox` record.

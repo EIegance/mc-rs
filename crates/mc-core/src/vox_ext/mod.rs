@@ -4,6 +4,7 @@
 
 pub mod beats;
 pub mod books;
+pub mod chronicle;
 pub mod cleric;
 pub mod config;
 pub mod events;
@@ -123,6 +124,8 @@ pub struct VoxRuntime {
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
     pub spawn_saved: std::collections::HashSet<[i32; 3]>,
     pub spawn_at: Option<i64>,
+    /// A4-2: the weddings' pairs and the birth visits.
+    pub moments: chronicle::MomentRt,
 }
 
 impl VoxRuntime {

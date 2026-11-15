@@ -10,6 +10,7 @@ pub enum Major {
     None,
     Funeral,
     Promotion,
+    Wedding,
     Feast,
     Festival,
 }
@@ -23,6 +24,8 @@ pub mod show_kind {
     pub const ALARM: u8 = 5;
     /// A gather a player called by ringing a bell by day (`world/vox/bell.rs`).
     pub const CALL: u8 = 6;
+    /// A4-2: the wedding of the pair that bred (at the village square, at the gather).
+    pub const WEDDING: u8 = 7;
 }
 
 impl Major {
@@ -32,6 +35,7 @@ impl Major {
             Major::None => 0,
             Major::Funeral => show_kind::FUNERAL,
             Major::Promotion => show_kind::PROMOTION,
+            Major::Wedding => show_kind::WEDDING,
             Major::Feast => show_kind::FEAST,
             Major::Festival => show_kind::FESTIVAL,
         }
@@ -43,16 +47,19 @@ impl Major {
 pub struct DirectorInput {
     pub funeral_due: bool,
     pub rank_changed: bool,
+    pub wedding_due: bool,
     pub feast_ok: bool,
     pub festival_ok: bool,
 }
 
-/// Funeral > promotion > feast > festival, at most one per day.
+/// Funeral > promotion > wedding > feast > festival, at most one per day.
 pub fn pick_major(i: DirectorInput) -> Major {
     if i.funeral_due {
         Major::Funeral
     } else if i.rank_changed {
         Major::Promotion
+    } else if i.wedding_due {
+        Major::Wedding
     } else if i.feast_ok {
         Major::Feast
     } else if i.festival_ok {
@@ -90,7 +97,7 @@ pub fn feast_take(total_points: i32, cfg: &VoxConfig) -> i32 {
 /// the long gather to a little after dusk (its fireworks).
 pub fn window(kind: u8, cfg: &VoxConfig) -> (i32, i32) {
     match kind {
-        show_kind::FUNERAL | show_kind::PROMOTION => (cfg.schedule_gather_start, cfg.schedule_meal_start),
+        show_kind::FUNERAL | show_kind::PROMOTION | show_kind::WEDDING => (cfg.schedule_gather_start, cfg.schedule_meal_start),
         show_kind::FEAST => (cfg.schedule_meal_start, 13_500),
         show_kind::FESTIVAL => (5_500, 11_500),
         show_kind::CALL => (0, 13_000),
@@ -227,11 +234,12 @@ mod tests {
 
     #[test]
     fn the_director_picks_by_priority() {
-        let all = DirectorInput { funeral_due: true, rank_changed: true, feast_ok: true, festival_ok: true };
+        let all = DirectorInput { funeral_due: true, rank_changed: true, wedding_due: true, feast_ok: true, festival_ok: true };
         assert_eq!(pick_major(all), Major::Funeral);
         assert_eq!(pick_major(DirectorInput { funeral_due: false, ..all }), Major::Promotion);
-        assert_eq!(pick_major(DirectorInput { funeral_due: false, rank_changed: false, ..all }), Major::Feast);
-        assert_eq!(pick_major(DirectorInput { feast_ok: false, funeral_due: false, rank_changed: false, festival_ok: true }), Major::Festival);
+        assert_eq!(pick_major(DirectorInput { funeral_due: false, rank_changed: false, ..all }), Major::Wedding);
+        assert_eq!(pick_major(DirectorInput { funeral_due: false, rank_changed: false, wedding_due: false, ..all }), Major::Feast);
+        assert_eq!(pick_major(DirectorInput { feast_ok: false, funeral_due: false, rank_changed: false, wedding_due: false, festival_ok: true }), Major::Festival);
         assert_eq!(pick_major(DirectorInput::default()), Major::None);
     }
 

@@ -8,12 +8,16 @@
 use super::super::ai::Navigation;
 use super::*;
 use crate::block_entity::BlockEntity;
+use crate::vox_ext::chronicle;
 use crate::vox_ext::events as ev;
 use crate::vox_ext::events::show_kind;
 use crate::vox_ext::types::{act, flag};
 
 /// The bell's ring (A3-1 ships `sound/bp/bell/ring.ogg` with the bell block).
 pub(in crate::world) const BELL_RING: &str = "bp.bell.ring";
+
+/// The sound of the wedding's rings, and the one place to change it (the village heart has no settled look or name yet; the tolls and the alarm use `BELL_RING`).
+const WEDDING_RING: &str = BELL_RING;
 
 const K_STEPS: i32 = 0;
 const K_SCAN: i32 = 1;
@@ -59,6 +63,116 @@ impl World {
         Some(ev::steps_done(n))
     }
 
+    /// (A4-2) A row of the chronicle of village `vi` (record index); nothing with `events.chronicle` off. `make` gets today's day number.
+    pub(in crate::world) fn vox_chron(&mut self, vi: Option<usize>, make: impl FnOnce(i64) -> Option<chronicle::Row>) {
+        let day = self.day_time / 24_000;
+        let Some(vox) = self.vox.as_mut() else { return };
+        if !vox.cfg.events_chronicle {
+            return;
+        }
+        if let Some(rec) = vi.and_then(|i| vox.villages.get_mut(i)) {
+            if let Some(row) = make(day) {
+                chronicle::push(&mut rec.chronicle, row);
+            }
+        }
+    }
+
+    /// (A4-2) A villager died (before `vox_villager_died` takes its snapshot): a row with its profession, level and what killed it. A bandit has none.
+    pub(in crate::world) fn vox_chron_death(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<super::super::mobs::Attacker>) {
+        let Some(vox) = self.vox.as_ref() else { return };
+        if !vox.cfg.events_chronicle {
+            return;
+        }
+        let snap = vox.snap.get(&e.network_id).cloned();
+        if snap.as_ref().is_some_and(|s| s.bandit) {
+            return;
+        }
+        let cause = match attacker {
+            Some(a) if a.player => chronicle::cause::PLAYER,
+            Some(a) if matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(o)) if o.kind == MobKind::Zombie) => chronicle::cause::ZOMBIE,
+            Some(_) => chronicle::cause::OTHER,
+            None if e.on_fire_timer > 0 => chronicle::cause::FIRE,
+            None if e.air < -10 => chronicle::cause::DROWNING,
+            None if e.fall_distance > 3.0 => chronicle::cause::FALL,
+            None => chronicle::cause::OTHER,
+        };
+        let vi = l.village.and_then(|a| self.vox_rec_of_arena(a));
+        let (prof, level) = snap.map_or((Prof::Unemployed.id(), 0), |s| (s.prof.id(), s.level));
+        self.vox_chron(vi, |day| Some(chronicle::death_row(day, prof, level, cause)));
+    }
+
+    /// (A4-2) Two villagers bred (called by `vox_try_breed`): a birth row, and with `events.moments` a wedding for the next gather (the pair stands in front) and
+    /// the neighbours' visit to the home of the parents (their bed, else where they stood).
+    pub(in crate::world) fn vox_moment_birth(&mut self, e: &EntityBase, ax: &AnimalCtx, partner: u64) {
+        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return };
+        let home = ax.vil.vox.as_deref().and_then(|v| v.bed).unwrap_or([e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32]);
+        self.vox_birth_moment(ri, e.id, partner, home);
+    }
+
+    /// [`Self::vox_moment_birth`] for the village record `ri`, the pair (entity ids) and the parents' home.
+    fn vox_birth_moment(&mut self, ri: usize, id: u64, partner: u64, home: [i32; 3]) {
+        self.vox_chron(Some(ri), |day| Some(chronicle::plain_row(day, chronicle::kind::BIRTH)));
+        let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
+        let Some(vox) = self.vox.as_mut() else { return };
+        if !vox.cfg.events_moments {
+            return;
+        }
+        let vid = vox.villages[ri].id;
+        vox.villages[ri].wedding_due = true;
+        vox.rt.moments.pairs.insert(vid, [id, partner]);
+        let (from, until) = chronicle::visit_window(now, tod, &vox.cfg);
+        vox.rt.moments.add_birth(chronicle::Birth { vid, home, from, until });
+    }
+
+    /// (A4-2) The neighbours of a newborn walk to the parents' home in the gather window, when a player is near it: a `PHASE_EVENT` pick to the home.
+    fn vox_birth_pick(&self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, vid: i32, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let home = self.vox_birth_home(cfg, v, ax.age, vid, tod)?;
+        self.vox_player_near(home, cfg.events_show_range).then_some((super::schedule::PHASE_EVENT, (home[0], home[1], home[2])))
+    }
+
+    /// The home a villager of village `vid` visits now: a newborn's, in the gather window, for an adult non-guard whose bed is near it.
+    fn vox_birth_home(&self, cfg: &VoxConfig, v: &VoxVillager, age: i32, vid: i32, tod: i32) -> Option<[i32; 3]> {
+        if !cfg.events_moments || age < 0 || matches!(v.prof, Prof::Guard | Prof::Bandit) || tod < cfg.schedule_gather_start || tod >= cfg.schedule_meal_start {
+            return None;
+        }
+        let home = self.vox.as_ref()?.rt.moments.visit_home(vid, self.time)?;
+        v.bed.is_some_and(|b| chronicle::is_neighbour(b, home)).then_some(home)
+    }
+
+    /// (A4-2) A visitor that reached the home of a newborn: it celebrates and now and then a happy puff rises. True when `target` is a visit's home.
+    fn vox_birth_stand(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx, vid: i32, target: (i32, i32, i32)) -> bool {
+        if !cfg.events_moments {
+            return false;
+        }
+        let now = self.time;
+        let Some(home) = self.vox.as_ref().and_then(|w| w.rt.moments.visit_home(vid, now)) else { return false };
+        if home != [target.0, target.1, target.2] {
+            return false;
+        }
+        super::show::set_event_activity(ax, act::CELEBRATE);
+        if (now + e.id as i64) % 40 == 0 {
+            self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 14 });
+        }
+        true
+    }
+
+    /// (A4-2) The show of a level change, from the villager's tick: a villager that reached a level today gets a happy burst and a quiet chime, one that lost a level a
+    /// frown and a "no", the first time a player is within 24 blocks that day (the flag is cleared at the next dawn evaluation).
+    pub(in crate::world) fn vox_moment_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx) {
+        let Some(v) = ax.vil.vox.as_deref() else { return };
+        let up = v.flags & flag::LEVEL_UP_SHOW != 0;
+        let down = v.flags & flag::LEVEL_DOWN_SHOW != 0;
+        if !(up || down) || !cfg.events_moments || (self.time + e.id as i64) % 20 != 0 || self.nearest_player(e.x, e.y, e.z, 24.0).is_none() {
+            return;
+        }
+        super::schedule::vox_mut(ax).flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
+        let (status, sound, volume) = if up { (14, "random.orb", 0.5) } else { (13, "mob.villager.no", 1.0) };
+        for _ in 0..3 {
+            self.entity_notify(EntityEvent::Status { entity: e.network_id, status });
+        }
+        self.vox_sound_at((e.x.floor() as i32, e.y.floor() as i32, e.z.floor() as i32), sound, volume, 1.0);
+    }
+
     /// The village dawn slot (E4; runs when `vox_village_life` is on): picks at most one major event per day (funeral > promotion > feast > festival), sets the
     /// effect flags (`feast_until`, `extra_rare`, `last_feast`, ...).
     pub(in crate::world) fn vox_events_dawn(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize, day: i64) {
@@ -78,6 +192,12 @@ impl World {
             }
         }
         rec.h_streak = ev::next_streak(rec.happiness, rec.h_streak, cfg);
+        // (A4-2) a wedding waits for the pair that bred; with both of them gone there is nothing to marry
+        let wedding_due = rec.wedding_due && cfg.events_moments && rt.moments.pairs.get(&vid).is_none_or(|p| p.iter().any(|id| self.entity_map.contains_key(id)));
+        if rec.wedding_due && !wedding_due {
+            rec.wedding_due = false;
+        }
+        rt.moments.prune(now);
         // a funeral is due for a death of the last day (the half entry of a guard counts): once per death
         if let Some(start) = ev::funeral_start(&rec.mourning, now, cfg) {
             let stamp = (start / 20) as i32;
@@ -90,19 +210,36 @@ impl World {
         let major = ev::pick_major(ev::DirectorInput {
             funeral_due: rec.funeral_due,
             rank_changed: rec.rank_changed,
+            wedding_due,
             feast_ok: ev::feast_ok(rec.tier, rec.bell_food, rec.bell_food_kinds, day, rec.last_feast, cfg),
             festival_ok: ev::festival_ok(rec.tier, rec.h_streak, day, rec.last_festival, cfg),
         });
         let (center, radius) = (rec.center, rec.radius);
         let kind = major.show();
+        if major != ev::Major::Wedding && !rec.wedding_due {
+            rt.moments.pairs.remove(&vid);
+        }
         if kind == 0 {
             return;
+        }
+        // (A4-2) the chronicle: a wedding, a feast and a festival are rows (a funeral is told by the death, a promotion is the guards' own)
+        if cfg.events_chronicle {
+            let row = match major {
+                ev::Major::Wedding => Some(chronicle::kind::WEDDING),
+                ev::Major::Feast => Some(chronicle::kind::FEAST),
+                ev::Major::Festival => Some(chronicle::kind::FESTIVAL),
+                _ => None,
+            };
+            if let Some(k) = row {
+                chronicle::push(&mut rec.chronicle, chronicle::plain_row(day, k));
+            }
         }
         let (_, to) = ev::window(kind, cfg);
         rt.show.insert(vid, (kind, now + (to - tod).max(0) as i64));
         match major {
             ev::Major::Funeral => rec.funeral_due = false,
             ev::Major::Promotion => rec.rank_changed = false,
+            ev::Major::Wedding => rec.wedding_due = false,
             ev::Major::Feast => {
                 rec.last_feast = day;
                 rec.feast_until = now + (12_500 - tod).max(0) as i64 + cfg.events_feast_leisure_days as i64 * 24_000;
@@ -263,7 +400,7 @@ impl World {
     pub(in crate::world) fn vox_events_night_look(&mut self, cfg: &VoxConfig, ax: &AnimalCtx, tod: i32) -> Option<usize> {
         let vox = self.vox.as_ref()?;
         let dark = night(tod);
-        if vox.rt.show.is_empty() && vox.rt.alarm.is_empty() && !dark {
+        if vox.rt.show.is_empty() && vox.rt.alarm.is_empty() && !dark && !vox.rt.moments.has_visits() {
             return None;
         }
         let ri = self.vox_rec_of_arena(ax.vil.village?)?;
@@ -300,8 +437,8 @@ impl World {
             // everyone else is in bed early
             return v.bed.map(|b| (super::schedule::PHASE_SLEEP, pos(b)));
         }
-        let (kind, end) = vox.rt.show.get(&vid).copied()?;
-        let bell = v.bell?;
+        let Some((kind, end)) = vox.rt.show.get(&vid).copied() else { return self.vox_birth_pick(cfg, v, ax, vid, tod) };
+        let Some(bell) = v.bell else { return self.vox_birth_pick(cfg, v, ax, vid, tod) };
         // (a gather a player called with a bell: only the villagers of that bell, `bell.rs`)
         if kind == show_kind::CALL && !self.vox_call_covers(vid, bell) {
             return None;
@@ -310,7 +447,7 @@ impl World {
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
             return Some((super::schedule::PHASE_EVENT, pos(bell)));
         }
-        None
+        self.vox_birth_pick(cfg, v, ax, vid, tod)
     }
 
     /// The guards' part of an event, called first in `vox_guard_pick` (E1's pick): while the alarm rings the garrison guards, and the billeted guards in their sleep
@@ -375,9 +512,25 @@ impl World {
             }
             return;
         }
+        if self.vox_birth_stand(cfg, e, ax, vid, target) {
+            return;
+        }
         let Some((kind, _)) = show else { return };
         let steps_key = key(vid, K_STEPS);
         match kind {
+            show_kind::WEDDING => {
+                // (A4-2) the pair gets the hearts, the cleric or the Consul stands before them, the rest celebrate; two rings
+                let prof = ax.vil.vox.as_deref().map(|v| v.prof);
+                let pair = self.vox.as_ref().and_then(|w| w.rt.moments.pairs.get(&vid).copied());
+                let act_now = if matches!(prof, Some(Prof::Cleric | Prof::Consul)) { act::GATHER } else { act::CELEBRATE };
+                super::show::set_event_activity(ax, act_now);
+                if pair.is_some_and(|p| p.contains(&e.id)) && (now + e.id as i64) % 40 == 0 {
+                    self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 12 });
+                }
+                if self.vox_step(steps_key, now, 40, 2).is_some() {
+                    self.vox_sound_at(target, WEDDING_RING, 3.0, 1.0);
+                }
+            }
             show_kind::FUNERAL => {
                 super::show::set_event_activity(ax, act::MOURN);
                 // a cleric at the bell: the newest mourning ends a day earlier (once)
@@ -415,7 +568,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::vox_ext::types::tier;
-    use crate::vox_ext::{VoxVillage, VoxWorld};
+    use crate::vox_ext::{VoxVillage, VoxVillager, VoxWorld};
     use std::sync::Arc;
 
     fn world_with(rec: VoxVillage) -> (World, Arc<VoxConfig>) {
@@ -536,6 +689,135 @@ mod tests {
         w.day_time = w.time;
         w.vox_events_dawn(&cfg, 0, 11);
         assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
+    }
+
+    fn wedding_world(rec: VoxVillage) -> (World, Arc<VoxConfig>) {
+        let (mut w, cfg) = world_with(rec);
+        w.time = 10 * 24_000 + 100;
+        w.day_time = w.time;
+        (w, cfg)
+    }
+
+    #[test]
+    fn a_wedding_ranks_below_a_funeral_and_a_promotion_and_above_a_feast() {
+        let (mut w, cfg) = wedding_world(VoxVillage { wedding_due: true, rank_changed: true, bell_food: 80, bell_food_kinds: 4, ..town() });
+        w.vox_events_dawn(&cfg, 0, 10);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.show.get(&1).map(|s| s.0), Some(show_kind::PROMOTION));
+        assert!(rec(&w).wedding_due, "the wedding waits a day");
+        w.vox_events_dawn(&cfg, 0, 11);
+        let vox = w.vox.as_ref().expect("VOX");
+        assert_eq!(vox.rt.show.get(&1).map(|s| s.0), Some(show_kind::WEDDING));
+        assert!(!vox.villages[0].wedding_due && vox.villages[0].last_feast == 0, "a wedding day holds no feast");
+        assert_eq!(vox.villages[0].chronicle.iter().map(|r| (r.day, r.kind)).collect::<Vec<_>>(), vec![(11, chronicle::kind::WEDDING)]);
+        w.vox_events_dawn(&cfg, 0, 12);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.show.get(&1).map(|s| s.0), Some(show_kind::FEAST));
+        assert_eq!(rec(&w).chronicle.last().map(|r| r.kind), Some(chronicle::kind::FEAST));
+    }
+
+    #[test]
+    fn with_both_of_the_pair_gone_there_is_no_wedding_and_with_moments_off_none_either() {
+        let (mut w, cfg) = wedding_world(VoxVillage { wedding_due: true, ..town() });
+        w.vox.as_mut().expect("VOX").rt.moments.pairs.insert(1, [900, 901]);
+        w.vox_events_dawn(&cfg, 0, 10);
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1) && !rec(&w).wedding_due);
+        assert!(rec(&w).chronicle.is_empty());
+        assert!(!w.vox.as_ref().expect("VOX").rt.moments.pairs.contains_key(&1), "the pair is forgotten");
+        let off = Arc::new(VoxConfig { events_moments: false, ..VoxConfig::default() });
+        let (mut w, _) = wedding_world(VoxVillage { wedding_due: true, ..town() });
+        w.vox_events_dawn(&off, 0, 10);
+        assert!(!w.vox.as_ref().expect("VOX").rt.show.contains_key(&1));
+        // a reload forgot the pair: the wedding still happens
+        let (mut w, cfg) = wedding_world(VoxVillage { wedding_due: true, ..town() });
+        w.vox_events_dawn(&cfg, 0, 10);
+        assert_eq!(w.vox.as_ref().expect("VOX").rt.show.get(&1).map(|s| s.0), Some(show_kind::WEDDING));
+    }
+
+    #[test]
+    fn a_birth_makes_a_row_a_wedding_and_a_visit_the_neighbours_walk_to_in_the_gather_window() {
+        let (mut w, cfg) = wedding_world(town());
+        w.vox_birth_moment(0, 5, 6, [10, 61, 10]);
+        let vox = w.vox.as_ref().expect("VOX");
+        assert!(vox.villages[0].wedding_due);
+        assert_eq!(vox.rt.moments.pairs.get(&1), Some(&[5, 6]));
+        assert_eq!(vox.villages[0].chronicle.iter().map(|r| r.kind).collect::<Vec<_>>(), vec![chronicle::kind::BIRTH]);
+        let mut near = VoxVillager::fresh(-1);
+        near.bed = Some([4, 61, 6]);
+        let mut far = VoxVillager::fresh(-1);
+        far.bed = Some([50, 61, 6]);
+        let gather = cfg.schedule_gather_start + 10;
+        // born in the morning (day 10, tick 100): the visit is today's gather
+        w.time = 10 * 24_000 + i64::from(gather);
+        assert_eq!(w.vox_birth_home(&cfg, &near, 0, 1, gather), Some([10, 61, 10]));
+        assert_eq!(w.vox_birth_home(&cfg, &far, 0, 1, gather), None, "beds within 16 only");
+        assert_eq!(w.vox_birth_home(&cfg, &near, -1000, 1, gather), None, "no children");
+        assert_eq!(w.vox_birth_home(&cfg, &near, 0, 2, gather), None, "another village's newborn");
+        assert_eq!(w.vox_birth_home(&cfg, &near, 0, 1, cfg.schedule_meal_start), None, "after the gather");
+        let mut guard = near.clone();
+        guard.prof = Prof::Guard;
+        assert_eq!(w.vox_birth_home(&cfg, &guard, 0, 1, gather), None, "guards keep their post");
+        // nobody asks for the visit with nobody near it (no player in this world)
+        assert!(!w.vox_player_near([10, 61, 10], cfg.events_show_range));
+        // the dawn drops a visit that is over
+        w.time = 11 * 24_000;
+        w.day_time = w.time;
+        w.vox_events_dawn(&cfg, 0, 11);
+        assert!(!w.vox.as_ref().expect("VOX").rt.moments.has_visits());
+        // with moments off a birth only makes its row
+        let off = VoxConfig { events_moments: false, ..VoxConfig::default() };
+        let (mut w, _) = world_with(town());
+        w.vox.as_mut().expect("VOX").cfg = Arc::new(off);
+        w.vox_birth_moment(0, 5, 6, [10, 61, 10]);
+        assert!(!rec(&w).wedding_due && !w.vox.as_ref().expect("VOX").rt.moments.has_visits());
+        assert_eq!(rec(&w).chronicle.len(), 1);
+    }
+
+    #[test]
+    fn a_death_is_a_row_with_the_profession_the_level_and_the_cause_and_a_bandit_has_none() {
+        let (mut w, _cfg) = wedding_world(town());
+        let a = w.villages.new_village();
+        w.villages.arena[a].center = (0, 64, 0);
+        w.villages.arena[a].radius = 32;
+        let mut v = w.new_villager(0, 1.5, 64.0, 1.5);
+        v.living.village = Some(a);
+        let mut rec1 = VoxVillager::fresh(-1);
+        rec1.prof = Prof::Farmer;
+        rec1.level = 3;
+        w.vox.as_mut().expect("VOX").snap.insert(v.base.network_id, crate::world::vox::share(rec1));
+        let by_player = super::super::mobs::Attacker { id: 99, x: 0.0, y: 0.0, z: 0.0, player: true, living: true, looting: 0 };
+        w.vox_chron_death(&v.base, &v.living, Some(by_player));
+        v.base.on_fire_timer = 40;
+        w.vox_chron_death(&v.base, &v.living, None);
+        let rows = rec(&w).chronicle.clone();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].kind, rows[0].arg, chronicle::death_level(&rows[0]), chronicle::death_cause(&rows[0])), (chronicle::kind::DEATH, Prof::Farmer.id(), 3, chronicle::cause::PLAYER));
+        assert_eq!((chronicle::death_cause(&rows[1]), rows[1].day), (chronicle::cause::FIRE, 10));
+        // a bandit is not mourned and not remembered
+        let mut b = VoxVillager::fresh(-1);
+        b.bandit = true;
+        w.vox.as_mut().expect("VOX").snap.insert(v.base.network_id, crate::world::vox::share(b));
+        w.vox_chron_death(&v.base, &v.living, None);
+        assert_eq!(rec(&w).chronicle.len(), 2);
+        // no village: no row, no crash
+        v.living.village = None;
+        w.vox_chron_death(&v.base, &v.living, None);
+        assert_eq!(rec(&w).chronicle.len(), 2);
+    }
+
+    #[test]
+    fn a_tier_change_is_a_row_either_way_and_the_chronicle_switch_stops_the_rows() {
+        let (mut w, cfg) = world_with(VoxVillage { tier: tier::VILLAGE, ..town() });
+        w.vox_tiers_dawn(&cfg, 0, 5);
+        assert_eq!(rec(&w).chronicle.iter().map(|r| (r.day, r.kind, r.arg)).collect::<Vec<_>>(), vec![(5, chronicle::kind::TIER, tier::TOWN)]);
+        let off = Arc::new(VoxConfig { events_chronicle: false, ..VoxConfig::default() });
+        let (mut w, _) = world_with(VoxVillage { tier: tier::VILLAGE, ..town() });
+        w.vox_tiers_dawn(&off, 0, 5);
+        assert!(rec(&w).chronicle.is_empty());
+        w.vox_chron(Some(0), |d| Some(chronicle::plain_row(d, chronicle::kind::FEAST)));
+        w.vox.as_mut().expect("VOX").cfg = off;
+        w.vox_chron(Some(0), |d| Some(chronicle::plain_row(d, chronicle::kind::FEAST)));
+        assert_eq!(rec(&w).chronicle.len(), 1, "only the row made with the switch on");
+        w.vox_chron(Some(9), |d| Some(chronicle::plain_row(d, chronicle::kind::FEAST)));
+        w.vox_chron(None, |d| Some(chronicle::plain_row(d, chronicle::kind::FEAST)));
     }
 
     #[test]
