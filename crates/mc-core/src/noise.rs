@@ -43,9 +43,8 @@ pub struct Region {
 /// The implementation `add` uses: `MC_NOISE_SIMD=scalar|sse2|avx2` forces one (A/B runs, a safety valve), else the
 /// best the CPU has.
 pub fn simd_mode() -> NoiseSimd {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static MODE: AtomicU8 = AtomicU8::new(0);
-    match MODE.load(Ordering::Relaxed) {
+    use std::sync::atomic::Ordering;
+    match SIMD_MODE.load(Ordering::Relaxed) {
         1 => return NoiseSimd::Scalar,
         2 => return NoiseSimd::Sse2,
         3 => return NoiseSimd::Avx2,
@@ -63,8 +62,22 @@ pub fn simd_mode() -> NoiseSimd {
         NoiseSimd::Sse2 => 2,
         NoiseSimd::Avx2 => 3,
     };
-    MODE.store(code, Ordering::Relaxed);
+    SIMD_MODE.store(code, Ordering::Relaxed);
     mode
+}
+
+/// 0 = not decided yet, else 1 scalar / 2 sse2 / 3 avx2.
+static SIMD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Forces the implementation `add` uses (A/B benches; `Avx2` needs the CPU feature).
+#[doc(hidden)]
+pub fn set_simd_mode(mode: NoiseSimd) {
+    let code = match mode {
+        NoiseSimd::Scalar => 1,
+        NoiseSimd::Sse2 => 2,
+        NoiseSimd::Avx2 => 3,
+    };
+    SIMD_MODE.store(code, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The implementation to use by default: AVX2 where the CPU has it (1.4x to 1.8x faster than scalar on the VM), else
