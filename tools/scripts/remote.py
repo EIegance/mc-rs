@@ -334,6 +334,88 @@ def job_id(kind):
     return f"{kind}-{time.strftime('%m%d-%H%M%S')}-{secrets.token_hex(3)}"
 
 
+# ---------------------------------------------------------------- stale artifacts: swept before each job
+# Every rebuild after a merge leaves the previous hash's artifacts in <target>/<profile>/deps (8 copies of one test binary
+# were seen; agent targets reached 100-275 GB). Before a job, the deps dirs of this checkout's own target dirs keep the
+# SWEEP_KEEP newest hashes per artifact stem (by mtime) and delete the older ones. Other targets are never touched.
+SWEEP_KEEP = 2
+ARTIFACT_RE = re.compile(r"^(.+?)-([0-9a-f]{16})(\..*)?$")  # <stem>-<16-hex metadata hash>[.ext]
+SWEEP_LIST_SH = r"""
+cd "$HOME/mcwt" 2>/dev/null || exit 0
+for t in TARGETS; do
+  [ -d "$t" ] || continue
+  for d in "$t"/*/deps "$t"/*/*/deps; do
+    [ -d "$d" ] && find "$d" -maxdepth 1 -type f -printf '%p\t%T@\t%s\n'
+  done
+done
+"""
+
+
+def stale_hashes(entries, keep=SWEEP_KEEP):
+    """{(stem, hash)} to delete from one deps dir. `entries`: (file name, mtime) pairs of its files; a hash's mtime is its
+    newest file's. Per stem the `keep` newest hashes stay; names without a hash (libfoo.rlib, foo-fingerprint) never match.
+    >>> sorted(stale_hashes([("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
+    ...                       ("foo-bbbbbbbbbbbbbbbb.rlib", 5), ("bar-cccccccccccccccc", 1), ("libx.rlib", 99)], keep=2))
+    [('foo', '0123456789abcdef'), ('foo', 'bbbbbbbbbbbbbbbb')]
+    """
+    newest = {}
+    for name, mtime in entries:
+        m = ARTIFACT_RE.match(name)
+        if m:
+            key = (m.group(1), m.group(2))
+            newest[key] = max(newest.get(key, mtime), mtime)
+    by_stem = {}
+    for (stem, h), t in newest.items():
+        by_stem.setdefault(stem, []).append((t, h))
+    out = set()
+    for stem, hs in by_stem.items():
+        for _, h in sorted(hs, reverse=True)[keep:]:
+            out.add((stem, h))
+    return out
+
+
+def sweep_plan(text):
+    """(paths, bytes) of the stale artifacts in a SWEEP_LIST_SH listing ("<path>\\t<mtime>\\t<bytes>" lines, paths relative to
+    ~/mcwt). Each deps dir is decided on its own: the same stem in debug and release keeps its own two hashes.
+    >>> sweep_plan("t/debug/deps/foo-0123456789abcdef\\t10\\t100\\nt/debug/deps/foo-fedcba9876543210\\t30\\t200\\n"
+    ...            "t/debug/deps/foo-aaaaaaaaaaaaaaaa\\t20\\t300\\nt/release/deps/foo-0123456789abcdef\\t10\\t1000\\n"
+    ...            "t/release/deps/foo-fedcba9876543210\\t30\\t2000\\ngarbage\\n")
+    (['t/debug/deps/foo-0123456789abcdef'], 100)
+    """
+    dirs = {}
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3 or "/" not in parts[0]:
+            continue
+        d, base = parts[0].rsplit("/", 1)
+        dirs.setdefault(d, []).append((base, float(parts[1]), int(parts[2])))
+    paths, total = [], 0
+    for d, files in dirs.items():
+        stale = stale_hashes([(b, t) for b, t, _ in files])
+        for b, _, size in files:
+            m = ARTIFACT_RE.match(b)
+            if m and (m.group(1), m.group(2)) in stale:
+                paths.append(f"{d}/{b}")
+                total += size
+    return paths, total
+
+
+def sweep_target(vm, name):
+    """Before a job of checkout `name` on `vm`: deletes the stale artifacts of this checkout's own target dirs (sweep_plan).
+    A target that does not exist is skipped (nothing printed); otherwise prints "[sweep] freed N GB"."""
+    targets = [f"target-{name}", f"target-{name}-clippy", f"target-{name}-clippy-perf", f"target-{name}-perf"]
+    script = SWEEP_LIST_SH.replace("TARGETS", " ".join(shlex.quote(t) for t in targets))
+    rc, out, _ = ssh(vm, "bash -s", stdin=script.encode(), check=False)
+    if rc != 0 or not out.strip():
+        return
+    paths, total = sweep_plan(out.decode(errors="replace"))
+    if paths:
+        rc, _, _ = ssh(vm, 'cd "$HOME/mcwt" && xargs -0 rm -f', stdin=b"\0".join(p.encode() for p in paths), check=False)
+        if rc != 0:
+            total = 0
+    print(f"[sweep] freed {total / GB:.1f} GB", flush=True)
+
+
 def start_job(vm, kind, snapname, sha, body, env=None):
     """Starts `body` (bash) detached in snapshot ~/mcwt/<snapname> at <sha>; returns the job id. `env` (name -> value, the
     value may use $HOME) is exported first; MCR_GOLDEN_OVERLAY (see overlay_mode) always is. The job dir is made with a
@@ -530,6 +612,7 @@ def follow(vm, job, max_wait=None, dead_grace=None):
 
 
 def run(vm, kind, snapname, sha, body, env=None):
+    sweep_target(vm, snapname)  # stale artifacts of this checkout's target dirs go before the job starts
     job = start_job(vm, kind, snapname, sha, body, env)
     print(f"[remote] {vm} job {job} ({sha[:8]})", flush=True)
     return job, follow(vm, job)

@@ -1099,5 +1099,40 @@ class CacheLockContention(unittest.TestCase):
         self.assertEqual(remote.load_cache()["n"], 16)
 
 
+class SweepStaleArtifacts(unittest.TestCase):
+    """The pure selection of the pre-job sweep (stale_hashes, sweep_plan); nothing here touches a VM."""
+
+    def test_keeps_two_newest_hashes_per_stem(self):
+        entries = [("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
+                   ("foo-bbbbbbbbbbbbbbbb.rlib", 5)]
+        self.assertEqual(remote.stale_hashes(entries), {("foo", "0123456789abcdef"), ("foo", "bbbbbbbbbbbbbbbb")})
+
+    def test_hash_mtime_is_its_newest_file(self):
+        entries = [("foo-1111111111111111.d", 1), ("foo-1111111111111111.rlib", 40), ("foo-2222222222222222", 30),
+                   ("foo-3333333333333333", 20)]
+        self.assertEqual(remote.stale_hashes(entries), {("foo", "3333333333333333")})
+
+    def test_unhashed_names_and_other_stems_untouched(self):
+        entries = [("libx.rlib", 1), ("foo-fingerprint", 2), ("bar-0123456789abcdef", 1), ("bar-fedcba9876543210", 2),
+                   ("bar-aaaaaaaaaaaaaaaa", 3), ("baz-cccccccccccccccc", 0)]
+        self.assertEqual(remote.stale_hashes(entries), {("bar", "0123456789abcdef")})
+
+    def test_stem_with_hyphens(self):
+        entries = [("my-crate-0123456789abcdef", 1), ("my-crate-fedcba9876543210", 2), ("my-crate-aaaaaaaaaaaaaaaa", 3)]
+        self.assertEqual(remote.stale_hashes(entries), {("my-crate", "0123456789abcdef")})
+
+    def test_sweep_plan_groups_by_deps_dir(self):
+        text = ("t/debug/deps/foo-0123456789abcdef\t10\t100\nt/debug/deps/foo-fedcba9876543210\t30\t200\n"
+                "t/debug/deps/foo-aaaaaaaaaaaaaaaa\t20\t300\nt/release/deps/foo-0123456789abcdef\t10\t1000\n"
+                "t/release/deps/foo-fedcba9876543210\t30\t2000\ngarbage\n")
+        self.assertEqual(remote.sweep_plan(text), (["t/debug/deps/foo-0123456789abcdef"], 100))
+        self.assertEqual(remote.sweep_plan(""), ([], 0))
+
+    def test_missing_target_deletes_nothing(self):
+        with mock.patch.object(remote, "ssh", return_value=(0, b"", b"")) as ssh:
+            remote.sweep_target("gcp", "s-x")
+        self.assertEqual(ssh.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
