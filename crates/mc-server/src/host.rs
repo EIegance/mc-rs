@@ -457,6 +457,7 @@ impl Host {
         let loot = loot_of(content.as_ref());
         // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
         let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
+        let mut fresh_world = false;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
                 // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
@@ -550,6 +551,7 @@ impl Host {
             }
             LevelLoad::Crash(e) => panic!("{e}"),
             _ => {
+                fresh_world = true;
                 crate::slog!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
                 let type_key = cfg.level_type.as_str();
                 let started = if type_key == "flat" {
@@ -693,6 +695,10 @@ impl Host {
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
         server.set_villager_overhaul(cfg.villagers.clone());
         load_vox_villages(&mut server.world, &dir);
+        server.with_nether(|w| load_vox_villages_file(w, &dir.join("DIM-1").join("mcrs_villages.dat")));
+        server.with_end(|w| load_vox_villages_file(w, &dir.join("DIM1").join("mcrs_villages.dat")));
+        // (audit 1115 #1: the spawn area was loaded or generated before the overhaul was installed: its villagers get their records now)
+        server.world.vox_adopt_loaded(fresh_world);
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -1012,9 +1018,18 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
 
 /// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone.
 fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
-    let Some(root) = server.world.vox_villages_nbt() else { return };
-    let path = dir.join("data").join("mcrs_villages.dat");
-    if let Ok(bytes) = std::fs::read(&path) {
+    write_vox_villages(&server.world, &dir.join("data").join("mcrs_villages.dat"), true);
+    // (audit 1115 #8: the Nether's and the End's villages are saved next to their regions, `DIM-1/` and `DIM1/`; nothing when a dimension has none)
+    server.with_nether(|w| write_vox_villages(w, &dir.join("DIM-1").join("mcrs_villages.dat"), false));
+    server.with_end(|w| write_vox_villages(w, &dir.join("DIM1").join("mcrs_villages.dat"), false));
+}
+
+fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
+    let Some(root) = world.vox_villages_nbt() else { return };
+    if !always && !path.exists() && world.vox.as_ref().is_none_or(|v| v.villages.is_empty() && v.kingdoms.is_empty()) {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(path) {
         if let Ok(old) = mc_core::nbt::read_compressed(&bytes) {
             if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
                 return;
@@ -1029,9 +1044,9 @@ fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
         }
     };
     let gz = mc_core::compression::gzip_compress(&raw);
-    let data = dir.join("data");
+    let Some(data) = path.parent() else { return };
     let tmp = data.join("mcrs_villages.dat.tmp");
-    if let Err(e) = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, &path)) {
+    if let Err(e) = std::fs::create_dir_all(data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, path)) {
         crate::slog!("Saving mcrs_villages.dat failed: {e}");
     }
 }
@@ -1041,7 +1056,14 @@ fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
     if world.vox.is_none() {
         return;
     }
-    if let Ok(bytes) = std::fs::read(dir.join("data").join("mcrs_villages.dat")) {
+    load_vox_villages_file(world, &dir.join("data").join("mcrs_villages.dat"));
+}
+
+fn load_vox_villages_file(world: &mut World, file: &std::path::Path) {
+    if world.vox.is_none() {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(file) {
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if !world.vox_villages_load(&root.compound) {

@@ -169,6 +169,7 @@ impl World {
                 break;
             }
             let Some(BlockEntity::Chest(ch)) = self.get_block_entity(c.x, c.y, c.z) else { continue };
+            let taken_before = taken;
             for slot in ch.inventory.iter_mut().rev() {
                 while want > 0 {
                     let Some(s) = slot.as_mut() else { break };
@@ -183,6 +184,9 @@ impl World {
                         *slot = None;
                     }
                 }
+            }
+            if taken > taken_before {
+                self.vox_chest_changed(c.x, c.y, c.z);
             }
         }
         if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {

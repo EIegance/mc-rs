@@ -52,6 +52,8 @@ impl World {
         // sleeping through the night (or /time set): the clock jumps from the evening to the morning
         if dt - prev > 1000 && dt % 24000 < 3000 && prev % 24000 >= 12000 || (dt / 24000 > prev / 24000 && dt - prev > 1000 && dt % 24000 < 3000) {
             vox.skipped_night_day = dt / 24000;
+            // (audit 1115 #11: the night is over, also where no dawn slot runs and where the clock did not pass `guard.patrol-end`)
+            vox.rt.clear_covered();
         }
         // (A3-3) the villages' dawn walks are only read by the dawn queue: they go when the dawn window is over
         if dt % 24000 >= 3000 && !(vox.rt.dawn.walks.is_empty() && vox.rt.dawn.builds.is_empty()) {
@@ -123,6 +125,7 @@ impl World {
         if self.vox.as_ref().is_some_and(|v| v.last_pass_day == day) {
             return;
         }
+        self.vox_ledgers_check();
         struct Row {
             pos: (i32, i32, i32),
             child: bool,
@@ -223,6 +226,10 @@ impl World {
         let now = self.time;
         let mut touched = Vec::new();
         for (i, a) in accs {
+            // (audit 1115 #3: the pass of this day already ran for this village before a save and reload: `last_pass_day` is runtime only)
+            if self.vox.as_ref().is_some_and(|v| v.villages[i].last_day == day) {
+                continue;
+            }
             let (golems, attacks) = {
                 let rec = &self.vox.as_ref().expect("VOX").villages[i];
                 let arena = self.villages.nearest_village(rec.center.0, rec.center.1, rec.center.2, 0);
@@ -276,6 +283,8 @@ impl World {
             let alive: std::collections::HashSet<i32> = rows.iter().map(|r| r.nid).collect();
             vox.snap.retain(|nid, _| alive.contains(nid));
             vox.chests.retain(|_, (d, _)| *d == day);
+            // (audit 1115 #9: the kills of a killer that is gone, a golem or a wolf that never reads them, are dropped)
+            vox.kills.retain(|id, _| self.entity_map.contains_key(id));
             // the runtime caches of the packages: what has run out is dropped (a missing entry means the same as an expired one)
             let now = self.time;
             vox.rt.cleric_cd.retain(|_, t| *t > now);
