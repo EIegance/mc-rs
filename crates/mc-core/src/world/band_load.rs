@@ -123,17 +123,13 @@ impl World {
         self.deep_generator_for_pin(stamp.as_ref(), pinned.as_deref())
     }
 
-    /// [`deep_generator_for`](Self::deep_generator_for) for a column with this stamp. An UNSTAMPED column of a world that has stamps is an old one,
+    /// The deep generator for a column with this stamp and pin. An UNSTAMPED column of a world that has stamps is an old one,
     /// made before the first custom config (typically before a content pack was added). Its deep band was never made by any config (the world was
     /// shallow, or upgraded to deep & tall after the column was generated), so it is made, when first needed, from the ACTIVE config's `deep`
     /// section: the pack the world uses is what the player finds underground, not the default deep (pack-deep bug, 2026-11-04). Sections the
     /// player changed are stored and win; the pristine rest follows the active config.
-    fn deep_generator_for_stamp(&mut self, stamp: Option<&crate::chunk::GenStamp>) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {
-        self.deep_generator_for_pin(stamp, None)
-    }
-
-    /// [`deep_generator_for_stamp`](Self::deep_generator_for_stamp) for a column that may carry a pin (`Chunk::deep_cfg`, AUDIT-1115 #5a): an
-    /// unstamped column whose Deep config was pinned (the version active when it was first loaded) keeps making its pristine Deep from that
+    ///
+    /// AUDIT-1115 #5a: a column may carry a pin (`Chunk::deep_cfg`): an unstamped column whose Deep config was pinned (the version active when it was first loaded) keeps making its pristine Deep from that
     /// config, so a pack swap never re-rolls the Deep under an old chunk. The configs come from the stamp's version (the world's stored
     /// versions, also while chunk blending has no frontier); the active config is only the answer for a column nothing pins.
     fn deep_generator_for_pin(&mut self, stamp: Option<&crate::chunk::GenStamp>, pinned: Option<&str>) -> Option<std::sync::Arc<crate::deep_gen::DeepGenerator>> {

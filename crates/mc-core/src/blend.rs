@@ -921,14 +921,10 @@ mod tests {
         let h = 512;
         let mut blocks = vec![0u8; 256 * h];
         // column (x 0, z 0): stone to 300, grass 301 with tall grass above; column (1, 0): stone to 200
-        for y in 0..=300 {
-            blocks[y] = 1;
-        }
+        blocks[..=300].fill(1);
         blocks[301] = 2;
         blocks[302] = 31;
-        for y in 0..=200 {
-            blocks[(1 * 16) * h + y] = 1;
-        }
+        blocks[16 * h..16 * h + 201].fill(1);
         let mut c = Chunk::from_tall_blocks(&blocks, 0, 0, true);
         c.populate_height_map(true);
         let s = BlendSummary::from_chunk(&c);
