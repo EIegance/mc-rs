@@ -3250,7 +3250,10 @@ mod tests {
 
     /// A sink that keeps the slot table and records, per opaque pass, the handles it drew: from the list (`draw_pass`) or from the bitmap (`draw_pass_bits`).
     #[derive(Clone, Default)]
-    struct BitsRec(std::rc::Rc<std::cell::RefCell<(Vec<[u32; 2]>, Vec<(bool, Vec<u32>)>, u32)>>);
+    struct BitsRec(std::rc::Rc<std::cell::RefCell<BitsLog>>);
+
+    /// The sink's slot table, the passes it drew (from bits, handles) and how often it was told the table.
+    type BitsLog = (Vec<[u32; 2]>, Vec<(bool, Vec<u32>)>, u32);
 
     impl TerrainSink for BitsRec {
         fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
@@ -3369,10 +3372,9 @@ mod tests {
         let mut r = headless_with(WINDOW_CUSTOM + 2, Box::new(rec.clone()));
         r.sort_chunks(8, 70, 8);
         let n = r.slots.len();
-        let mut touched = vec![false; n];
+        let touched: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
         for i in 0..r.slots.len() {
             r.refresh_slot_to(i, [i as u32 + 1, 0], None);
-            touched[i] = i % 3 == 0;
             // every fifth slot spills towards +x
             r.slots[i].graph.spill = u8::from(i % 5 == 0);
             let spills = r.slots[i].graph.spill != 0;
