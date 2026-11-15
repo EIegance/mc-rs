@@ -65,7 +65,7 @@ impl Net {
     /// A kept spectator is put on the highest block of its column (`world` is the world it logs in to); a column with nothing in it
     /// leaves the player where it was saved.
     pub(crate) fn relocate_kept_spectator(&self, world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
-        if !self.kept_spectators.iter().any(|n| *n == p.name) {
+        if !self.kept_spectators.contains(&p.name) {
             return;
         }
         let (x, z) = (p.base.x.floor() as i32, p.base.z.floor() as i32);

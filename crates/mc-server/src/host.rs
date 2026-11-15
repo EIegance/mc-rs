@@ -1431,7 +1431,7 @@ mod tests {
         save_vox_villages(&mut host.server, &cfg.dir);
         assert_eq!(std::fs::read(&path).unwrap(), marked, "not replaced while the load failed");
         load_vox_villages(&mut host.server.world, &cfg.dir);
-        assert!(!VOX_LOAD_FAILED.lock().unwrap().iter().any(|d| *d == cfg.dir), "a load that reads clears the mark");
+        assert!(!VOX_LOAD_FAILED.lock().unwrap().contains(&cfg.dir), "a load that reads clears the mark");
         host.shutdown();
     }
 
