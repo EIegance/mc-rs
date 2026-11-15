@@ -116,6 +116,44 @@ pub struct ViewStats {
     pub mesh_ns: u64,
 }
 
+/// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
+/// the drop runs on a thread of its own, so the game thread that drops it (a dimension change, LOD off) does not hold a frame. Reads through `Deref`.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub struct OffThread<T: Send + 'static>(Option<T>);
+
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+impl<T: Send + 'static> OffThread<T> {
+    pub fn new(t: T) -> Self {
+        OffThread(Some(t))
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for OffThread<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("present until drop")
+    }
+}
+
+impl<T: Send + 'static> std::ops::DerefMut for OffThread<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("present until drop")
+    }
+}
+
+impl<T: Send + 'static> Drop for OffThread<T> {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            // (no thread to be had: dropped here, as before)
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(t)));
+            let s2 = slot.clone();
+            if std::thread::Builder::new().name("lod-view-close".into()).spawn(move || drop(s2.lock().unwrap_or_else(|e| e.into_inner()).take())).is_err() {
+                drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+            }
+        }
+    }
+}
+
 pub struct LodView {
     store: StoreHandle,
     plans: JobPool<PlanResult>,
@@ -452,6 +490,12 @@ impl LodView {
         self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
         self.leaves = r.leaves.iter().copied().collect();
         self.wanted = r.nodes;
+        // (SESSION-AUDIT 1115: an answer is kept only for the nodes of the plan, or that landed after it started; the store's budget may delete the
+        // files of a node that left the plan, and a node that comes back must be asked for again, not drawn empty. The server answers `Same` when it is still there)
+        let (wanted_set, landed) = (&self.wanted_set, &self.landed);
+        self.answered.retain(|n| wanted_set.contains(n) || landed.contains_key(n));
+        let answered = &self.answered;
+        self.stale_nodes.retain(|n| answered.contains(n));
         target.plan(&r.info);
         // out of range, under the real chunks, or below a leaf: gone
         for k in self.layers.unwanted_pyramid(&r.leaves) {
@@ -784,6 +828,47 @@ mod tests {
         assert!(rec.ready.contains(&origin));
         view.node_landed(origin);
         assert!(view.asks(&|_| false, 10).is_empty());
+    }
+
+    #[test]
+    fn an_off_thread_value_is_dropped_on_another_thread_without_holding_the_caller() {
+        struct Slow(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let v = OffThread::new(Slow(tx));
+        let t = Instant::now();
+        drop(v);
+        assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
+        assert_ne!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), std::thread::current().id());
+    }
+
+    #[test]
+    fn a_node_that_left_the_plan_is_asked_for_again_when_it_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0);
+        let nodes = view.plan_nodes();
+        for n in &nodes {
+            view.node_landed(*n);
+        }
+        let plans = view.stats().plans;
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().plans > plans);
+        assert!(view.asks(&|_| false, 10_000).is_empty(), "answered");
+        // far away: the old nodes leave the plan and their answers go with them (the set does not grow with the explored area)
+        drive(&mut view, &mut rec, (50_000.0, 0.0), &p, &[], |v, _| !v.plan_nodes().iter().any(|n| nodes.contains(n)));
+        // back: the nodes are asked for again (the store may have evicted their files meanwhile)
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.plan_nodes().iter().any(|n| nodes.contains(n)));
+        let asks = view.asks(&|_| false, 10_000);
+        assert!(asks.iter().any(|(n, _)| nodes.contains(n)), "a node that came back is not still 'answered'");
     }
 
     #[test]

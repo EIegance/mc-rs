@@ -19,7 +19,7 @@ mod real {
     use mc_lod::SectionKey;
     use render_vk::lod::{self, LodRenderer};
 
-    use crate::lod_render::{LodTarget, LodView, PlanInfo, ViewParams};
+    use crate::lod_render::{LodTarget, LodView, OffThread, PlanInfo, ViewParams};
     use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
     use crate::lod_tint::{TintShared, TintWorker};
@@ -131,7 +131,7 @@ mod real {
 
     pub struct LodDraw {
         renderer: Arc<LodRenderer>,
-        view: LodView,
+        view: OffThread<LodView>,
         target: VkTarget,
         tables_for: usize,
         tables_rx: Option<Receiver<(LodTables, Arc<crate::atlas::Atlas>)>>,
@@ -150,7 +150,7 @@ mod real {
         /// LK-5: the ambient occlusion flag last sent to the renderer (the Smooth Lighting option; sent when it changes).
         ao_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
-        tint: TintWorker,
+        tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
     }
 
@@ -205,10 +205,10 @@ mod real {
             let tint = TintWorker::spawn();
             Some(LodDraw {
                 target: VkTarget(renderer.clone(), tint.shared().clone()),
-                tint,
+                tint: OffThread::new(tint),
                 tint_dim: None,
                 renderer,
-                view: LodView::new(store),
+                view: OffThread::new(LodView::new(store)),
                 tables_for: 0,
                 tables_rx: None,
                 age: 0,
