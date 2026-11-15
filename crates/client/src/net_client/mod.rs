@@ -1386,10 +1386,11 @@ impl Remote {
                     self.started = false;
                     self.entities.map.clear();
                     self.entities.own_hook = None;
-                    self.entities.local_ride = None;
-                    self.entities.vehicle_out = None;
-                    self.entities.ride_turn = None;
                 }
+                // (the new player of every respawn rides nothing: `EntityClientPlayerMP` is made fresh)
+                self.entities.local_ride = None;
+                self.entities.vehicle_out = None;
+                self.entities.ride_turn = None;
                 // respawnPlayer: the new player goes to the end of the world's entities (P7-12: the draw order)
                 self.entities.own_joined();
                 ev.push(Event::Respawn { dimension: p.dimension, difficulty: p.difficulty, game_mode: p.gameMode.map_or(0, |g| g.id()) });

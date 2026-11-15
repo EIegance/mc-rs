@@ -325,6 +325,47 @@ fn the_ring_is_pulled_in_while_ticks_run_long_and_lets_out_after() {
     assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent >= want), "the full ring after the brake is released");
 }
 
+/// Audit 1115 #3: a column the far ring keeps loses its Deep / High sections by `BandUnload` before the server forgets them.
+#[test]
+fn a_demoted_column_unloads_its_band_sections() {
+    let tmp = Temp::new("bands");
+    save_world(&tmp.0, 22);
+    let mut s = stage(&tmp.0, 10, 10, true);
+    let want = cells(s.center, 10);
+    assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= want.len()));
+    let new_center = (s.center.0 + 6, s.center.1);
+    let col = (-VIEW..=VIEW)
+        .flat_map(|dx| (-VIEW..=VIEW).map(move |dz| (s.center.0 + dx, s.center.1 + dz)))
+        .find(|&(x, z)| fr::distance(new_center, x, z) > VIEW && fr::distance(new_center, x, z) <= 10)
+        .expect("a column that is demoted");
+    // the client holds the sections -1 and 16 of it (bit `sy + 8`)
+    let idx = s.idx;
+    s.server.net().players[idx].v2.sent.insert(col, (1u64 << 7) | (1u64 << 24));
+    let mark = sent_len(&mut s);
+    let eid = s.server.net().players[idx].eid;
+    s.server.with_net(|net, world| {
+        if let Some(mc_core::entity::Entity::Player(p)) = world.entity_map.get_mut(&eid) {
+            p.base.x += 6.0 * 16.0;
+        }
+        net.chunk_map_move_player(world, eid);
+    });
+    let unloads: Vec<mc_net::proto2::BandUnload> = s.server.net().players[idx]
+        .sent
+        .iter()
+        .skip(mark)
+        .filter(|p| p.id == 241)
+        .map(|p| {
+            let mut u = mc_net::proto2::BandUnload::default();
+            u.read(&mut In::new(p.bytes.as_deref().unwrap())).unwrap();
+            u
+        })
+        .filter(|u| (u.chunk_x, u.chunk_z) == col)
+        .collect();
+    assert_eq!(unloads.len(), 1, "one BandUnload for the demoted column");
+    assert_eq!(unloads[0].sections, vec![-1i8, 16]);
+    assert!(!s.server.net().players[idx].v2.sent.contains_key(&col), "forgotten after the unload");
+}
+
 #[test]
 fn a_chunk_leaving_the_view_stays_as_a_far_chunk_and_one_entering_it_is_sent_real() {
     let tmp = Temp::new("move");

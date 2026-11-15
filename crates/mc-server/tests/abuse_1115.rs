@@ -187,3 +187,42 @@ fn a_strangers_edit_from_afar_is_answered_by_a_line_only_and_edits_come_once_per
     assert!(info_role(&messages(&mut s, steve, from)).is_none(), "a second edit within 5 ticks is dropped");
     assert_ne!(village(&mut s).name, "Quick");
 }
+
+/// Desync audit 1115 #2: a chunk resent whole when the client's level rises is followed by its block entity packets (the client's full-chunk apply wipes them).
+#[test]
+fn a_chunk_resent_on_a_level_rise_brings_its_sign_again() {
+    let mut s = server(false);
+    let p = s.login("Joiner");
+    for _ in 0..200 {
+        s.tick();
+        if s.net().players[p].pending_chunks.is_empty() {
+            break;
+        }
+    }
+    assert!(s.net().players[p].pending_chunks.is_empty(), "the chunks went out");
+    let foreign = 241;
+    assert_ne!(mc_core::fallback::block_for(foreign, 0, 0), (foreign, 0), "a stand-in at level 0");
+    let eid = s.net().players[p].eid;
+    let (cx, cz) = s.with_net(|_, w| match w.entity_map.get(&eid) {
+        Some(Entity::Player(e)) => ((e.base.x.floor() as i32) >> 4, (e.base.z.floor() as i32) >> 4),
+        _ => unreachable!(),
+    });
+    let t = s.net().ticks + 1;
+    s.world_edit_at(t, |w| {
+        for y in 100..102 {
+            for dx in 0..16 {
+                for dz in 0..16 {
+                    w.set_block_with_metadata(cx * 16 + dx, y, cz * 16 + dz, foreign, 0, 2);
+                }
+            }
+        }
+        w.set_block_with_metadata(cx * 16 + 3, 70, cz * 16 + 3, 63, 4, 3);
+    });
+    s.tick();
+    let before = sent(&mut s, p);
+    assert_eq!(s.net().players[p].fb_level, mc_core::fallback::VANILLA_LEVEL, "a client that announced nothing");
+    ids(&mut s, p, u32::MAX);
+    let got: Vec<u8> = s.net().players[p].sent.iter().skip(before).map(|x| x.id).collect();
+    let chunk = got.iter().position(|&id| id == 51).expect("the chunk goes whole (more than 256 stand-ins)");
+    assert!(got[chunk..].contains(&130), "the sign's packet follows the resent chunk: {got:?}");
+}

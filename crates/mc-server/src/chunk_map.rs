@@ -173,7 +173,8 @@ impl Net {
         let tick = self.ticks;
         // (SRV-RD: a chunk that stays inside the player's far ring is kept by the client as a far chunk)
         let pending = self.players[idx].pending_chunks.contains(&key);
-        if !self.far_keeps_left_chunk(idx, key, pending) {
+        let kept = self.far_keeps_left_chunk(idx, key, pending);
+        if !kept {
             let pkt = data::chunk_packet(world, key.0, key.1, true, 0);
             self.send(idx, tick, &pkt);
         }
@@ -182,8 +183,12 @@ impl Net {
         if let Some(i) = self.players[idx].pending_chunks.iter().position(|&c| c == key) {
             self.players[idx].pending_chunks.remove(i);
         }
-        // (the client drops the whole chunk with the packet above, band sections included)
-        self.proto2_forget_column(idx, key);
+        // (the client drops the whole chunk with the packet above, band sections included; a chunk the far ring keeps loses its bands by BandUnload)
+        if kept {
+            self.proto2_unload_column(idx, key);
+        } else {
+            self.proto2_forget_column(idx, key);
+        }
         if self.chunk_map.holders[&key].players.is_empty() {
             self.update_inhabited_time(world, key);
             let h = self.chunk_map.holders.remove(&key).unwrap();

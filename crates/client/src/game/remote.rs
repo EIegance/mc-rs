@@ -77,6 +77,15 @@ pub(super) struct RemoteGame {
 }
 
 impl RemoteGame {
+    /// A respawn makes a fresh `EntityClientPlayerMP`, which rides nothing (the server sends no Attach -1 on a death): the stored vehicle and the ride state go
+    /// (audit 1115 #1; else the vehicle, tracked again, seats the new body and the player cannot walk).
+    pub(super) fn forget_ride(&mut self) {
+        self.vehicle = None;
+        self.net.entities.local_ride = None;
+        self.net.entities.vehicle_out = None;
+        self.net.entities.ride_turn = None;
+    }
+
     /// A game on a connection that has logged in.
     pub(super) fn new(net: Box<Remote>, info: LoginInfo) -> Self {
         // (the purple levels belong to the rework's servers: this connection's Config has not come yet)
@@ -2445,6 +2454,7 @@ impl Game {
                     w.spawn_point = (8, 64, 8);
                 }
                 r.respawned = true;
+                r.forget_ride();
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();
@@ -5141,6 +5151,24 @@ mod tests {
             assert_eq!(b.base.vehicle, None);
             // a vehicle the server never told about (or has removed) is no vehicle
             r.vehicle = Some(99);
+            assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            assert_eq!(b.base.vehicle, None);
+        }
+
+        /// Audit 1115 #1: a respawn clears the ride, so the vehicle that comes back into range does not seat the new body.
+        #[test]
+        fn a_respawn_forgets_the_vehicle_and_the_ride_state() {
+            let (mut r, _peer, mut w, mut b) = game();
+            let keys = WalkKeys::default();
+            r.vehicle = Some(8);
+            assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            r.net.entities.local_ride = Some((0.98, 10.0));
+            r.net.entities.ride_turn = Some((1.0, 2.0));
+            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0 });
+            r.forget_ride();
+            assert_eq!(r.vehicle, None);
+            assert!(r.net.entities.local_ride.is_none() && r.net.entities.ride_turn.is_none() && r.net.entities.vehicle_out.is_none());
+            // the cart is tracked again (it is still in the table): the new body walks
             assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
             assert_eq!(b.base.vehicle, None);
         }
