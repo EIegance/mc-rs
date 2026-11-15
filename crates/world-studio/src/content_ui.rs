@@ -372,7 +372,7 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String
     let mut text = format!("{} {} ({}).", if report.replaced { "Updated" } else { "Added" }, report.name, report.summary.describe());
     let mut c = mc_content::world::open(folder)?.ok_or("the content folder vanished")?;
     if let Some(src) = c.worldgen_pending() {
-        let (sha, pack) = (src.sha256.clone(), src.pack.clone());
+        let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
         match mc_worldgen_config::WorldGenStore::open(folder).map_err(|e| e.to_string())? {
             None => text.push_str(" Its world gen is taken over when the world is opened next (single-player, or a server start): the game makes a backup of the world and turns custom world gen on for it at its own height first."),
             Some(store) => match mc_content::world::plan_worldgen(&pack, store.registry()).map_err(|e| e.to_string())? {

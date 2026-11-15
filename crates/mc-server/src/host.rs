@@ -222,7 +222,7 @@ pub fn loot_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::
 pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
     let (Some(w), Some(c)) = (worldgen, content) else { return };
     let Some(src) = c.worldgen_pending() else { return };
-    let (file, sha, pack) = (src.file.clone(), src.sha256.clone(), src.pack.clone());
+    let (file, sha, pack) = (src.file.clone(), src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
     let started = std::time::Instant::now();
     match mc_content::world::plan_worldgen(&pack, w.store.registry()) {
         Ok(Some(plan)) => match w.publish(&plan.config) {
@@ -252,7 +252,7 @@ fn take_frontier_after_pack(w: &mc_core::worldgen_ext::WorldGenSetup, started: s
 /// says what the state is ("Blending: on (N chunks ...)" / "off (no frontier ...)").
 pub fn log_blend_status(w: &mc_core::worldgen_ext::WorldGenSetup) {
     let s = w.store.blend_status();
-    if s.state != mc_worldgen_config::BlendState::FirstVersion {
+    if !matches!(s.state, mc_worldgen_config::BlendState::FirstVersion | mc_worldgen_config::BlendState::NothingOlder) {
         crate::slog!("(worldgen) {}", s.line());
     }
 }
@@ -303,7 +303,7 @@ impl Host {
     pub fn publish_worldgen(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<(), String> {
         let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
         // a new active version takes the frontier from the region files: the loaded chunks go to disk first (chunk blending, WG-C1)
-        if cfg.content_hash() != setup.stamp.config || !setup.store.blend_status().is_fine() {
+        if !cfg.matches_stored_hash(&setup.stamp.config) || !setup.store.blend_status().is_fine() {
             self.server.world.save_all_chunks().map_err(|e| format!("saving the chunks before the switch failed: {e}"))?;
         }
         setup.publish(cfg)?;
@@ -323,7 +323,7 @@ impl Host {
         let mut notes = Vec::new();
         let mut worldgen_applied = None;
         if let Some(src) = c.worldgen_pending() {
-            let (sha, pack) = (src.sha256.clone(), src.pack.clone());
+            let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
             match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
                 None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
                 Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),

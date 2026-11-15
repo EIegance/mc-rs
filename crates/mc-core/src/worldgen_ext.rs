@@ -218,6 +218,7 @@ impl WorldGenSetup {
         if let Some(source) = world.source.as_mut() {
             if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
                 source.set_blend(self.blend.clone());
+                source.set_config_loader(Some(self.store.config_loader()));
             }
         }
     }
@@ -229,6 +230,7 @@ impl WorldGenSetup {
             if source.nether.is_none() && source.end.is_none() && source.flat.is_none() {
                 source.switch_config(self.config.clone(), Some(self.stamp.clone()));
                 source.set_blend(self.blend.clone());
+                source.set_config_loader(Some(self.store.config_loader()));
             }
         }
     }

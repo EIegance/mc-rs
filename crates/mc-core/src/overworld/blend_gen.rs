@@ -264,13 +264,66 @@ impl OverworldGenerator {
         plan
     }
 
+    /// Blocks per column the raw chunk (cx, cz) needs: [`column_height`](Self::column_height), or more where an old chunk's config (or a
+    /// blended old chunk's ground) is taller, so the old terrain can continue above the new config's own height and fade out there instead of
+    /// ending in a wall at the frontier. Capped by the world's top. Without a blend it is `column_height`.
+    pub(super) fn blend_extent(&mut self, cx: i32, cz: i32) -> usize {
+        let own = self.column_height();
+        let Some(mut bg) = self.blend.take() else { return own };
+        let n = self.extent_with(&mut bg, cx, cz, own);
+        self.blend = Some(bg);
+        n
+    }
+
+    fn extent_with(&mut self, bg: &mut BlendGen, cx: i32, cz: i32, own: usize) -> usize {
+        let ctx = bg.link.ctx.clone();
+        let Some(field) = ctx.field(cx, cz) else { return own };
+        let cap = (self.top.max(0) as usize / 16 * 16).max(own);
+        let mut need = own;
+        let mut seen: HashMap<Option<GenStamp>, usize> = HashMap::new();
+        for p in field.points.iter() {
+            if p.nearest.is_none() || p.old_height < 0 {
+                continue;
+            }
+            let Some(summary) = ctx.summary(p.nearest.chunk.0, p.nearest.chunk.1) else { continue };
+            // (a proxy's density is a slope through its height: the rows must reach a little above it)
+            let proxy = ((p.old_height as usize + 24) / 16 + 1) * 16;
+            let h = if summary.blended {
+                proxy
+            } else {
+                match seen.get(&summary.stamp) {
+                    Some(&h) => h,
+                    None => {
+                        let h = self.old_generator(bg, &summary.stamp).map_or(proxy, |o| o.column_height());
+                        seen.insert(summary.stamp.clone(), h);
+                        h
+                    }
+                }
+            };
+            need = need.max(h.min(cap));
+        }
+        need
+    }
+
     fn plan_with(&mut self, bg: &mut BlendGen, cx: i32, cz: i32, rows: i32) -> Option<BlendPlan> {
         let ctx = bg.link.ctx.clone();
         let field = ctx.field(cx, cz)?;
         let new_sea = self.config.terrain.sea_level;
         let (top_blend, top_value) = (self.config.terrain.top_blend, self.config.terrain.top_value);
         // (a blended chunk evaluates the whole grid: the mix of two densities is not a function of the early-out rows)
-        let mut grid = self.density_grid_rows(cx, cz, rows, false).0;
+        // (the new config's own rows; a chunk taller than it, because an old config there is taller, continues the last row upwards: air,
+        // as the plain chunk has nothing above its column height either)
+        let own_rows = rows.min(rows_for(self.column_height()));
+        let mut grid = self.density_grid_rows(cx, cz, own_rows, false).0;
+        if own_rows < rows {
+            let (r0, r1) = (own_rows as usize, rows as usize);
+            let mut tall = Vec::with_capacity(GRID * GRID * r1);
+            for col in grid.chunks_exact(r0) {
+                tall.extend_from_slice(col);
+                tall.resize(tall.len() + (r1 - r0), col[r0 - 1]);
+            }
+            grid = tall;
+        }
         // (rows of the new grid: 17, or more for a tall config; an old config's grid can have another count, then the rows above its
         // top continue its last one, which is air)
         let sy = grid.len() / (GRID * GRID);

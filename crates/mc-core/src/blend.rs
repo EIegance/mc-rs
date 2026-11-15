@@ -76,10 +76,14 @@ impl BlendSummary {
     /// The summary of a chunk (any chunk: the generator's own or one read from disk).
     pub fn from_chunk(chunk: &Chunk) -> Self {
         let mut s = Self { cx: chunk.x, cz: chunk.z, stamp: chunk.gen_stamp.clone(), blended: chunk.gen_blended, height: [-1; 256], water: [-1; 256], top_block: [0; 256], biome: [255; 256] };
-        let top = (chunk.highest_section_offset() + 15).min(255);
+        let core_top = (chunk.highest_section_offset() + 15).min(255);
+        // (a chunk with bands, e.g. a tall world's: the ground can stand above 255, so the walk down starts above the real height map
+        // (`MCRS.Heights`), which the covers (trees, plants, snow) can only top by a block or so; the high band must be parsed to be read)
+        let max_y = if chunk.ext.is_some() { chunk.bounds().max_y } else { 256 };
         for z in 0..16 {
             for x in 0..16 {
                 let i = (z * 16 + x) as usize;
+                let top = if max_y > 256 { core_top.max((chunk.get_height(x, z) + 1).min(max_y - 1)) } else { core_top };
                 if let Some(&b) = chunk.biomes.get(i) {
                     s.biome[i] = b;
                 }
@@ -184,7 +188,7 @@ impl<'a> Reader<'a> {
 }
 
 const SIDE_MAGIC: &[u8; 4] = b"MCBS";
-const SIDE_FORMAT: u32 = 2;
+const SIDE_FORMAT: u32 = 3;
 
 /// One region's summaries as `blend/r.X.Z.bin`: magic, format, count, then `u16 index (x + 32 z within the region)` + the summary.
 fn encode_side_file(sums: &HashMap<u16, Option<Arc<BlendSummary>>>) -> Vec<u8> {
@@ -321,7 +325,10 @@ pub fn read_chunk_from_disk(world_dir: &Path, cx: i32, cz: i32) -> Option<Chunk>
     }
     let mut region = RegionFile::open(DiskFile::new(file, len), Box::new(|| 0)).ok()?;
     let root = region.chunk_stream(cx & 31, cz & 31)?.read_nbt().ok()?.compound;
-    Chunk::load_nbt_view_only(&root, cx, cz, true).ok().flatten()
+    let mut chunk = Chunk::load_nbt_view_only(&root, cx, cz, true).ok().flatten()?;
+    // (the summary reads the ground of a tall world: its high band is a blob until parsed)
+    let _ = chunk.ensure_band(crate::chunk_bands::Band::High, true);
+    Some(chunk)
 }
 
 // --- the distance field ---------------------------------------------------------------------------------------------------------
@@ -906,6 +913,24 @@ mod tests {
         // chunk (-32, -1) lies directly north (z = -16..-1): point (x=-512.., z=0) is 1 away
         assert_eq!(field[0].distance, 1.0);
         assert_eq!(field[0].chunk, (-32, -1));
+    }
+
+    /// AUDIT-1115 #2: the ground of a tall world's chunk above y 255 is the summary's height (it was capped at 255).
+    #[test]
+    fn summary_of_a_tall_chunk_reads_the_high_band() {
+        let h = 512;
+        let mut blocks = vec![0u8; 256 * h];
+        // column (x 0, z 0): stone to 300, grass 301 with tall grass above; column (1, 0): stone to 200
+        blocks[..=300].fill(1);
+        blocks[301] = 2;
+        blocks[302] = 31;
+        blocks[16 * h..16 * h + 201].fill(1);
+        let mut c = Chunk::from_tall_blocks(&blocks, 0, 0, true);
+        c.populate_height_map(true);
+        let s = BlendSummary::from_chunk(&c);
+        assert_eq!(s.height[0], 301);
+        assert_eq!(s.top_block[0], 2);
+        assert_eq!(s.height[1], 200);
     }
 
     #[test]
