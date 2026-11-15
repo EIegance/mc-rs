@@ -130,7 +130,7 @@ fn the_network_id_index_finds_what_a_scan_of_the_entities_finds() {
     let mut s = server(false);
     let (a, b) = (join(&mut s, "Alpha"), join(&mut s, "Beta"));
     let (ea, na, nb) = (s.net().players[a].eid, s.net().players[a].network_id, s.net().players[b].network_id);
-    s.with_net(|_, w| {
+    let item_nid = s.with_net(|_, w| {
         let (px, py, pz) = match w.entity_map.get(&ea) {
             Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
             _ => unreachable!(),
@@ -147,9 +147,12 @@ fn the_network_id_index_finds_what_a_scan_of_the_entities_finds() {
         assert_eq!(w.entity_by_network_id(nid), Some(id));
         assert_eq!(w.entity_by_network_id(1_000_000), None, "an id that does not exist");
         assert_ne!(na, nb);
-        w.remove_entity_now(id);
-        assert_eq!(w.entity_by_network_id(nid), None, "a removed entity is gone from the index");
+        w.entity_map.get_mut(&id).expect("the item").base_mut().removed = true;
+        nid
     });
+    // (the tick takes a removed entity out of the world, the tracker included)
+    s.tick();
+    s.with_net(|_, w| assert_eq!(w.entity_by_network_id(item_nid), None, "a removed entity is gone from the index"));
 }
 
 #[test]
