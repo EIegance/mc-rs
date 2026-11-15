@@ -966,6 +966,8 @@ impl Inner {
         let Some(tex) = gpu.textures.get_mut(&name) else { return };
         let sets: Vec<vk::DescriptorSet> = tex.sets.drain(..).map(|(_, s)| s).collect();
         let old = tex.image.take();
+        // (sampled by a draw this frame: that draw is recorded, so the image must still get its queued copies)
+        let used = self.frame.as_ref().is_some_and(|f| tex.last_used == f.ctx.serial);
         tex.last_used = 0;
         if delete {
             gpu.textures.remove(&name);
@@ -974,8 +976,9 @@ impl Inner {
             gpu.retire(serial, Dead::Sets(sets));
         }
         if let Some(i) = old {
-            // (IGPU-5: the copies this frame queued for the image are pointless now)
-            if let Some(f) = self.frame.as_mut() {
+            // (IGPU-5: the copies this frame queued for the image are pointless now, unless a draw of this frame already samples it:
+            // the frame's upload command runs before its draws, and dropping them left that draw an image that was never written)
+            if let (false, Some(f)) = (used, self.frame.as_mut()) {
                 f.upload_queue.retain(|q| q.image != i.target.image);
             }
             gpu.retire(serial, Dead::Target(i.target));
