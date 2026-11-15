@@ -512,7 +512,7 @@ impl World {
         true
     }
 
-    /// Two friends standing together talk (A4-4, `life.chatter`): the lead of the pair (the lower uuid hash) makes the villager's haggle sound when its friend is
+    /// Two friends standing together talk (A4-4, `life.chatter`): the lead of the pair (the lower uuid hash, then id) makes the villager's haggle sound when its friend is
     /// within 3.5 blocks; no `Random` draw (the pitch is the pair hash's).
     fn beat_chatter(&mut self, e: &EntityBase, day: i64) {
         let Some(p) = self.vox.as_ref().and_then(|w| w.rt.beats.pairs.get(&e.id)).copied().filter(|p| p.day == day && p.lead) else { return };
@@ -526,8 +526,8 @@ impl World {
     fn beat_find_friend(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<[i32; 3]> {
         built();
         let uh = b::uuid_hash(e.uuid);
-        // the best pair: its hash, the friend's uuid hash and bed
-        let mut best: Option<(u64, u64, Option<[i32; 3]>)> = None;
+        // the best pair: its hash, the friend's uuid hash, id and bed
+        let mut best: Option<(u64, u64, u64, Option<[i32; 3]>)> = None;
         for id in self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0) {
             if id == e.id {
                 continue;
@@ -540,15 +540,15 @@ impl World {
             let ouh = b::uuid_hash(m.base.uuid);
             let ph = b::pair_hash(uh, ouh);
             if best.is_none_or(|x| ph < x.0) {
-                best = Some((ph, ouh, o.bed));
+                best = Some((ph, ouh, id, o.bed));
             }
         }
         let mut pair = None;
         let spot = match best {
-            Some((ph, ouh, obed)) => {
+            Some((ph, ouh, oid, obed)) => {
                 let ph = b::mix(ph, day as u64);
                 if (ph >> 7) % 100 < cfg.beats_friend_chance as u64 {
-                    let lead = uh < ouh;
+                    let lead = (uh, e.id) < (ouh, oid);
                     pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
                     self.beat_ring_spot(bell, ph, 2, 3)
                 } else {
