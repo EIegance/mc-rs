@@ -1038,5 +1038,24 @@ mod tests {
             best = best.min(t.elapsed().as_nanos() / keys.len() as u128);
         }
         eprintln!("[lodbench] mesh_job: {best} ns a job");
+        // a fill while the camera flies (plans churn while meshes are queued and running): jobs submitted for the sections that end up resident
+        let mut view = LodView::new(h.clone());
+        let mut rec = Rec::default();
+        let t = Instant::now();
+        let mut i = 0u32;
+        loop {
+            let cam = (f64::from(i.min(400)) * 0.5, 0.0);
+            rec.per_call = 0;
+            view.update(Instant::now(), cam, &p, &[], &mut rec);
+            i += 1;
+            let s = view.stats();
+            if i > 400 && s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0 {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(60), "stats {s:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let s = view.stats();
+        eprintln!("[lodbench] flying fill: {} ms, {} plans, {} mesh jobs for {} resident sections ({} meshed again), mesh_ns {}", t.elapsed().as_millis(), s.plans, s.mesh_jobs, s.resident, s.mesh_jobs as i64 - s.resident as i64, s.mesh_ns);
     }
 }
