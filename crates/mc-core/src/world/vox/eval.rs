@@ -18,6 +18,9 @@ mod dawn_bench;
 #[path = "town_bench.rs"]
 mod town_bench;
 
+/// Dawn evaluations a tick starts at most (A4-5): each is billed this share of the dawn read budget for its villager scans.
+const DAWN_EVALS_PER_TICK: u64 = 8;
+
 /// The villagers a claim pass asks about (A4-5, `vox_claimed`): the centre and reach of the pass and, once the first question was asked, one row per villager
 /// of that reach.
 struct ClaimView {
@@ -94,6 +97,11 @@ impl World {
                     let r0 = self.vox_reads();
                     self.vox_dawn_eval(&cfg, e, l, ax, day);
                     self.vox_dawn_charge(r0);
+                    // (A4-5: an evaluation also scans the villagers around it three times, which no block read counts: in a dense town 100 of them in one tick
+                    // were 5 ms; each is billed an eighth of the tick's budget on top, so at most 8 a tick start)
+                    if let Some(v) = self.vox.as_mut() {
+                        v.rt.dawn.spent += cfg.dawn_read_budget.max(1) as u64 / DAWN_EVALS_PER_TICK;
+                    }
                 }
             } else {
                 vox_mut(ax).eval_day = day;
