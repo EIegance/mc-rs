@@ -1685,6 +1685,34 @@ fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
 mod tests {
     use super::*;
 
+    /// Crash audit 1115 #6: a head whose `SkullOwner` is not a string (the modern compound form, an int) or a written book whose `title` /
+    /// `author` is not a string panicked when its name showed. A compound owner is read through `Name`; a wrong type is absent.
+    #[test]
+    fn item_tags_of_the_wrong_type_do_not_panic() {
+        use mc_core::nbt::{Nbt, NbtCompound};
+        let lang = Lang::load(b"item.skull.player.name=%s's Head
+book.byAuthor=by %s
+");
+        let with = |id: i32, meta: i32, key: &str, v: Nbt| {
+            let mut s = ItemStack::new(id, 1, meta);
+            let mut tag = NbtCompound::new();
+            tag.put(key, v);
+            s.nbt = Some(tag);
+            s
+        };
+        let mut owner = NbtCompound::new();
+        owner.put("Name", Nbt::String("Steve".into()));
+        let head = with(397, 3, "SkullOwner", Nbt::Compound(owner));
+        assert_eq!(skull_owner_name(&head, &lang).as_deref(), Some("Steve's Head"));
+        assert_eq!(skull_owner_name(&with(397, 3, "SkullOwner", Nbt::Compound(NbtCompound::new())), &lang), None);
+        assert_eq!(skull_owner_name(&with(397, 3, "SkullOwner", Nbt::Int(5)), &lang), None);
+        let book = with(387, 0, "title", Nbt::Int(5));
+        assert_eq!(written_book_title(&book), None);
+        assert_eq!(written_book_author_line(&with(387, 0, "author", Nbt::Int(5)), &lang), None);
+        let _ = hover_name(&head, &lang);
+        let _ = tooltip(&book, false, &lang);
+    }
+
     /// HUD-FADE: the chest (the block-entity item path, `render_chest`) takes the hotbar's alpha like the other item parts: at 50 % its white
     /// is drawn with alpha 0.5, at 100 % the vanilla white with alpha 1.0; a tinted part keeps its colour and takes the alpha too.
     #[test]
