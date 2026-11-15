@@ -281,14 +281,14 @@ pub fn opacity(id: i32) -> i32 {
     match OPACITY_BYTES.get(id as usize) {
         Some(&v) if v != 0 => v as i32,
         // (a placeholder, an id above vanilla this build lacks, is the opaque unknown block: FALLBACKS F2, audit 1115 #6)
-        _ if id > MAX_VANILLA_BLOCK_ID && registered(id).is_none() => crate::fallback::unknown_block_for(id).map_or(0, |b| b.opacity),
+        _ if id > MAX_VANILLA_BLOCK_ID && !crate::fallback::oracle_vanilla() && registered(id).is_none() => crate::fallback::unknown_block_for(id).map_or(0, |b| b.opacity),
         _ => 0,
     }
 }
 
 /// A flag of a placeholder (an id above vanilla this build does not register), for the lookups that answer from `registered` alone.
 fn placeholder_flag(id: i32, f: fn(&BlockProps) -> bool) -> bool {
-    id > MAX_VANILLA_BLOCK_ID && crate::fallback::unknown_block_for(id).is_some_and(f)
+    id > MAX_VANILLA_BLOCK_ID && !crate::fallback::oracle_vanilla() && crate::fallback::unknown_block_for(id).is_some_and(f)
 }
 
 /// `Block.LIGHT[id]`.
