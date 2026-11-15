@@ -14,6 +14,83 @@ const GRAD_V2: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 1];
 /// `grad3`'s `v` as an index into `[x, y, z]`: y below 4, x for 12 and 14, else z.
 const GRAD_V3: [u8; 16] = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 0, 2];
 
+/// Which implementation of `ImprovedNoise::add` runs: all give identical bits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoiseSimd {
+    /// One column at a time (the original code).
+    Scalar,
+    /// Two columns per step (SSE2, part of the x86-64 baseline).
+    Sse2,
+    /// Four columns per step (AVX2, runtime-detected; no FMA).
+    Avx2,
+}
+
+/// The arguments of `ImprovedNoise::add` after the values.
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub sx: i32,
+    pub sy: i32,
+    pub sz: i32,
+    pub scx: f64,
+    pub scy: f64,
+    pub scz: f64,
+    pub noise_scale: f64,
+}
+
+/// The implementation `add` uses: `MC_NOISE_SIMD=scalar|sse2|avx2` forces one (A/B runs, a safety valve), else the
+/// best the CPU has.
+pub fn simd_mode() -> NoiseSimd {
+    use std::sync::atomic::Ordering;
+    match SIMD_MODE.load(Ordering::Relaxed) {
+        1 => return NoiseSimd::Scalar,
+        2 => return NoiseSimd::Sse2,
+        3 => return NoiseSimd::Avx2,
+        _ => {}
+    }
+    let best = detect_best();
+    let mode = match std::env::var("MC_NOISE_SIMD").as_deref() {
+        Ok("scalar") => NoiseSimd::Scalar,
+        Ok("sse2") if cfg!(target_arch = "x86_64") => NoiseSimd::Sse2,
+        Ok("avx2") if best == NoiseSimd::Avx2 => NoiseSimd::Avx2,
+        _ => best,
+    };
+    let code = match mode {
+        NoiseSimd::Scalar => 1,
+        NoiseSimd::Sse2 => 2,
+        NoiseSimd::Avx2 => 3,
+    };
+    SIMD_MODE.store(code, Ordering::Relaxed);
+    mode
+}
+
+/// 0 = not decided yet, else 1 scalar / 2 sse2 / 3 avx2.
+static SIMD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Forces the implementation `add` uses (A/B benches; `Avx2` needs the CPU feature).
+#[doc(hidden)]
+pub fn set_simd_mode(mode: NoiseSimd) {
+    let code = match mode {
+        NoiseSimd::Scalar => 1,
+        NoiseSimd::Sse2 => 2,
+        NoiseSimd::Avx2 => 3,
+    };
+    SIMD_MODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The implementation to use by default: AVX2 where the CPU has it (1.4x to 1.8x faster than scalar on the VM), else
+/// scalar. The 2-wide SSE2 kernel is selectable but measured SLOWER than scalar (no blend / 64-bit compare in SSE2: 1.2x
+/// to 1.5x slower), so it is never the default.
+pub fn detect_best() -> NoiseSimd {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        return NoiseSimd::Avx2;
+    }
+    NoiseSimd::Scalar
+}
+
 pub struct ImprovedNoise {
     permutations: [i32; 512],
     pub offset_x: f64,
@@ -84,6 +161,8 @@ impl ImprovedNoise {
         if d < i as f64 { i.wrapping_sub(1) } else { i }
     }
 
+    /// Adds this octave's noise over the region to `values`. Dispatches on [`simd_mode`]: every mode gives the same
+    /// bits (same operations per element in the same order, no FMA, no reassociation; `simd_matches_scalar_bits`).
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
@@ -99,6 +178,37 @@ impl ImprovedNoise {
         scale_z: f64,
         noise_scale: f64,
     ) {
+        let r = Region { x, y, z, sx: size_x, sy: size_y, sz: size_z, scx: scale_x, scy: scale_y, scz: scale_z, noise_scale };
+        self.add_with(simd_mode(), values, &r);
+    }
+
+    /// `add` with an explicit implementation (tests, benches). `Avx2` needs the CPU feature.
+    #[doc(hidden)]
+    pub fn add_with(&self, mode: NoiseSimd, values: &mut [f64], r: &Region) {
+        match mode {
+            NoiseSimd::Scalar => self.add_scalar(values, r),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Sse2 => self.add_lanes::<2>(values, r),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Avx2 => {
+                assert!(std::arch::is_x86_feature_detected!("avx2"), "AVX2 not available");
+                // SAFETY: the feature was checked just above.
+                unsafe { self.add_avx2(values, r) }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            _ => self.add_scalar(values, r),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn add_avx2(&self, values: &mut [f64], r: &Region) {
+        self.add_lanes::<4>(values, r)
+    }
+
+    /// The scalar implementation, the reference of the lane kernels.
+    fn add_scalar(&self, values: &mut [f64], r: &Region) {
+        let Region { x, y, z, sx: size_x, sy: size_y, sz: size_z, scx: scale_x, scy: scale_y, scz: scale_z, noise_scale } = *r;
         let mut idx = 0usize;
         if size_y == 1 {
             let amp = 1.0 / noise_scale;
@@ -193,6 +303,188 @@ impl ImprovedNoise {
             }
         }
     }
+
+    /// `add` over `N` columns (x, z positions) at a time. The y sequence (`dy`, the lattice cell, the fade) does not
+    /// depend on the column, so every lane follows the same `iy` loop and the same recompute decisions as the scalar
+    /// code; per lane every float operation is the scalar one in the scalar order (no FMA, no reassociation), and
+    /// the table lookups stay scalar. Lanes past the last column recompute the last column and are not stored.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)]
+    fn add_lanes<const N: usize>(&self, values: &mut [f64], r: &Region) {
+        if r.sx <= 0 || r.sz <= 0 || r.sy <= 0 {
+            return;
+        }
+        let (sz, sy) = (r.sz as usize, r.sy as usize);
+        let ncols = r.sx as usize * sz;
+        let amp = 1.0 / r.noise_scale;
+        let mut c0 = 0usize;
+        while c0 < ncols {
+            let mut col = [0usize; N];
+            let (mut dx, mut dz) = ([0.0f64; N], [0.0f64; N]);
+            let (mut px, mut pz) = ([0i32; N], [0i32; N]);
+            for l in 0..N {
+                let c = (c0 + l).min(ncols - 1);
+                col[l] = c;
+                let (ix, iz) = ((c / sz) as i32, (c % sz) as i32);
+                let mut ddx = r.x + ix as f64 * r.scx + self.offset_x;
+                let fx = Self::floor(ddx);
+                px[l] = fx & 0xFF;
+                ddx -= fx as f64;
+                dx[l] = ddx;
+                let mut ddz = r.z + iz as f64 * r.scz + self.offset_z;
+                let fz = Self::floor(ddz);
+                pz[l] = fz & 0xFF;
+                ddz -= fz as f64;
+                dz[l] = ddz;
+            }
+            let u = fade_l(dx);
+            let w = fade_l(dz);
+            let dx1 = sub_l(dx, 1.0);
+            let dz1 = sub_l(dz, 1.0);
+            let live = N.min(ncols - c0);
+            if r.sy == 1 {
+                let zero = [0.0f64; N];
+                let mut h = [[0u64; N]; 4];
+                for l in 0..N {
+                    let a = self.perm(px[l]);
+                    let aa = self.perm(a) + pz[l];
+                    let b = self.perm(px[l] + 1);
+                    let ba = self.perm(b) + pz[l];
+                    h[0][l] = self.perm(aa) as u64;
+                    h[1][l] = self.perm(ba) as u64;
+                    h[2][l] = self.perm(aa + 1) as u64;
+                    h[3][l] = self.perm(ba + 1) as u64;
+                }
+                let l1 = lerp_l(u, grad2_l(h[0], dx, dz), grad3_l(h[1], dx1, zero, dz));
+                let l2 = lerp_l(u, grad3_l(h[2], dx, zero, dz1), grad3_l(h[3], dx1, zero, dz1));
+                let res = lerp_l(w, l1, l2);
+                for l in 0..live {
+                    values[col[l]] += res[l] * amp;
+                }
+            } else {
+                let mut last_py = -1;
+                let (mut l1, mut l2, mut l3, mut l4) = ([0.0f64; N], [0.0f64; N], [0.0f64; N], [0.0f64; N]);
+                for iy in 0..r.sy {
+                    let mut dy = r.y + iy as f64 * r.scy + self.offset_y;
+                    let fy = Self::floor(dy);
+                    let py = fy & 0xFF;
+                    dy -= fy as f64;
+                    let v = Self::fade(dy);
+                    // Vanilla only recomputes the corner gradients when the y lattice cell changes.
+                    if iy == 0 || py != last_py {
+                        last_py = py;
+                        let mut h = [[0u64; N]; 8];
+                        for l in 0..N {
+                            let a = self.perm(px[l]) + py;
+                            let aa = self.perm(a) + pz[l];
+                            let ab = self.perm(a + 1) + pz[l];
+                            let b = self.perm(px[l] + 1) + py;
+                            let ba = self.perm(b) + pz[l];
+                            let bb = self.perm(b + 1) + pz[l];
+                            h[0][l] = self.perm(aa) as u64;
+                            h[1][l] = self.perm(ba) as u64;
+                            h[2][l] = self.perm(ab) as u64;
+                            h[3][l] = self.perm(bb) as u64;
+                            h[4][l] = self.perm(aa + 1) as u64;
+                            h[5][l] = self.perm(ba + 1) as u64;
+                            h[6][l] = self.perm(ab + 1) as u64;
+                            h[7][l] = self.perm(bb + 1) as u64;
+                        }
+                        let (vy, vy1) = ([dy; N], [dy - 1.0; N]);
+                        l1 = lerp_l(u, grad3_l(h[0], dx, vy, dz), grad3_l(h[1], dx1, vy, dz));
+                        l2 = lerp_l(u, grad3_l(h[2], dx, vy1, dz), grad3_l(h[3], dx1, vy1, dz));
+                        l3 = lerp_l(u, grad3_l(h[4], dx, vy, dz1), grad3_l(h[5], dx1, vy, dz1));
+                        l4 = lerp_l(u, grad3_l(h[6], dx, vy1, dz1), grad3_l(h[7], dx1, vy1, dz1));
+                    }
+                    let vv = [v; N];
+                    let m1 = lerp_l(vv, l1, l2);
+                    let m2 = lerp_l(vv, l3, l4);
+                    let res = lerp_l(w, m1, m2);
+                    for l in 0..live {
+                        values[col[l] * sy + iy as usize] += res[l] * amp;
+                    }
+                }
+            }
+            c0 += N;
+        }
+    }
+}
+
+// Lane helpers: per lane exactly the scalar expression of `ImprovedNoise::{fade, lerp, grad2, grad3}`.
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)]
+fn fade_l<const N: usize>(t: [f64; N]) -> [f64; N] {
+    let mut o = [0.0; N];
+    for l in 0..N {
+        o[l] = t[l] * t[l] * t[l] * (t[l] * (t[l] * 6.0 - 15.0) + 10.0);
+    }
+    o
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)]
+fn sub_l<const N: usize>(t: [f64; N], d: f64) -> [f64; N] {
+    let mut o = [0.0; N];
+    for l in 0..N {
+        o[l] = t[l] - d;
+    }
+    o
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)]
+fn lerp_l<const N: usize>(delta: [f64; N], min: [f64; N], max: [f64; N]) -> [f64; N] {
+    let mut o = [0.0; N];
+    for l in 0..N {
+        o[l] = min[l] + delta[l] * (max[l] - min[l]);
+    }
+    o
+}
+
+/// All ones when `b`.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn mask(b: bool) -> u64 {
+    0u64.wrapping_sub(b as u64)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)]
+fn grad2_l<const N: usize>(hash: [u64; N], x: [f64; N], z: [f64; N]) -> [f64; N] {
+    let mut o = [0.0; N];
+    for l in 0..N {
+        let h = hash[l] & 15;
+        let u = (if h < 8 { 1.0 } else { 0.0 }) * x[l];
+        let mx = mask(h >= 12 && h & 1 == 0);
+        let mz = !(mask(h < 4) | mx);
+        let vb = (x[l].to_bits() & mx) | (z[l].to_bits() & mz);
+        o[l] = f64::from_bits(u.to_bits() ^ ((h & 1) << 63)) + f64::from_bits(vb ^ ((h & 2) << 62));
+    }
+    o
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::needless_range_loop)]
+fn grad3_l<const N: usize>(hash: [u64; N], x: [f64; N], y: [f64; N], z: [f64; N]) -> [f64; N] {
+    let mut o = [0.0; N];
+    for l in 0..N {
+        let h = hash[l] & 15;
+        let mu = mask(h >= 8);
+        let ub = (x[l].to_bits() & !mu) | (y[l].to_bits() & mu);
+        let my = mask(h < 4);
+        let mx = mask(h >= 12 && h & 1 == 0);
+        let mz = !(my | mx);
+        let vb = (y[l].to_bits() & my) | (x[l].to_bits() & mx) | (z[l].to_bits() & mz);
+        o[l] = f64::from_bits(ub ^ ((h & 1) << 63)) + f64::from_bits(vb ^ ((h & 2) << 62));
+    }
+    o
 }
 
 #[cfg(test)]
