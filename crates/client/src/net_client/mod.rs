@@ -454,6 +454,7 @@ fn http_like_name(s: &str) -> String {
 /// (Illumination's switch, the load flags of the backports; `Remote::new` resets the backports' own flags and Custom Art).
 fn forget_local_world_flags() {
     mc_core::illum::set_active(false);
+    mc_core::sonar::set_active(false);
     mc_core::bp_ext::blocks::set_keep_on_load(false);
     mc_core::bp_ext::blocks::set_stamped_on_load(std::iter::empty());
 }
@@ -934,6 +935,9 @@ impl Remote {
         self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
         world.modern_trapdoors = self.modern_trapdoors;
         mc_core::menu::set_craft_shift_announced(mc_net::ext_channel::craft_shift_grid(flags));
+        // (the Sonar and Illumination: the creative tabs, the crafting preview and the helmet cones follow what the server announced)
+        mc_core::sonar::set_active(mc_net::ext_channel::sonar(flags));
+        mc_core::illum::set_active(mc_net::ext_channel::illumination(flags));
         // (BP-1: the backports the server runs and this client predicts: tool speeds, the placement of the mushroom items; version 1 has none)
         self.backports = mc_backports::Backports::from_flags(backports);
         world.backports = self.backports;
@@ -2963,6 +2967,31 @@ mod tests {
             server.step();
             server.shutdown();
         }
+    }
+
+    /// The Sonar and Illumination switches of a network join (extension switch audit 1115): a join drops what an earlier single-player world set, and
+    /// `MCRS|Ext`'s bits are the only thing that raises them again, each on its own.
+    #[test]
+    fn a_join_clears_the_sonar_and_illumination_and_the_announcement_sets_them() {
+        use mc_net::ext_channel as ch;
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut world = live_client_world();
+        for (bits, sonar, illum) in [(ch::FLAG_SONAR, true, false), (ch::FLAG_ILLUMINATION, false, true), (0, false, false), (ch::FLAG_SONAR | ch::FLAG_ILLUMINATION, true, true)] {
+            forget_local_world_flags();
+            assert!(!mc_core::sonar::active() && !mc_core::illum::active(), "a join starts without both");
+            remote.ext_message(Some(&ch::encode(bits)), &mut world);
+            assert_eq!((mc_core::sonar::active(), mc_core::illum::active()), (sonar, illum), "bits {bits}");
+        }
+        forget_local_world_flags();
+        remote.disconnect();
+        server.step();
+        server.step();
+        server.shutdown();
     }
 
     /// "Open to LAN" (`IntegratedServer.publish`): the listener on a free port (the loopback here), a second player joining it through the

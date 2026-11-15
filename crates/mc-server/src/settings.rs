@@ -228,7 +228,7 @@ pub struct DedicatedSettings {
     /// The parts under the master switch (`vox-levels`, `vox-economy`, `vox-happiness`, `vox-guards`, and alpha 2's `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default true, read only when the file has them).
     pub vox_parts: mc_core::vox_ext::VoxParts,
     /// The extension `illumination-enchant` (LIGHT-HELMET; not a vanilla property): the helmet enchantment Illumination (id 8) is offered at the
-    /// enchanting table, in books and by `/enchant`. Default TRUE (the registry's); read (and never written back) only when the file has it.
+    /// enchanting table, in books and by `/enchant`. Default FALSE (the registry's; user 2026-11-13: off until SN-3); read (and never written back) only when the file has it.
     pub illumination_enchant: bool,
     /// The extension `worldgen` (WG-A4; not a vanilla property): a NEW world gets a `worldgen/` folder with its own generator config
     /// (the preset in `worldgen-preset`, default `vanilla`); a world that exists keeps generating as before unless it has the folder.
@@ -244,7 +244,7 @@ pub struct DedicatedSettings {
     /// The extension `ca-enabled` (CUSTOM-ART; not a vanilla property): the Easel and Disc Lathe blocks (recipes, creative entries). Default TRUE (the
     /// registry's); read (and never written back) only when the file has it.
     pub ca_enabled: bool,
-    /// The extension `sonar-block` (SPAWN-SONAR; not a vanilla property): the craftable Sonar block (recipe, creative entry, the ping). Default TRUE (the registry's); read
+    /// The extension `sonar-block` (SPAWN-SONAR; not a vanilla property): the craftable Sonar block (recipe, creative entry, the ping). Default FALSE (the registry's; user 2026-11-13: off until SN-3); read
     /// (and never written back) only when the file has it.
     pub sonar: bool,
     /// The extensions `ca-uploads` (everyone / ops / nobody), `ca-quota-mb` (8..=1024) and `ca-rate-kbps` (64..=4096) (CUSTOM-ART A2; not vanilla properties):
@@ -484,7 +484,7 @@ impl DedicatedSettings {
         let worldgen_height = if p.contains("worldgen-height") { p.get_string("worldgen-height", "vanilla") } else { "vanilla".to_string() };
         let content_packs = if p.contains("content-packs") { p.get_bool("content-packs", true) } else { true };
         let ca_enabled = if p.contains("ca-enabled") { p.get_bool("ca-enabled", true) } else { true };
-        let sonar = if p.contains("sonar-block") { p.get_bool("sonar-block", true) } else { true };
+        let sonar = if p.contains("sonar-block") { p.get_bool("sonar-block", false) } else { false };
         let art = art_config(p);
         let max_players = p.get_int("max-players", 20);
         let white_list = p.get_bool("white-list", false);
@@ -955,9 +955,10 @@ ca-trash-days=9999
     }
 
     #[test]
-    fn sonar_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
+    fn sonar_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+        // (user 2026-11-13: the Sonar stays off until SN-3; the registry's default is off, so a file without the key is off too)
         let (s, file) = read_text(b"");
-        assert!(s.sonar && !file.contains("sonar-block"), "{file}");
+        assert!(!s.sonar && !file.contains("sonar-block"), "{file}");
         assert!(!read_text(b"sonar-block=false\n").0.sonar);
         assert!(read_text(b"sonar-block=true\n").0.sonar);
     }

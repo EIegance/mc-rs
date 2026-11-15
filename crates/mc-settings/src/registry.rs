@@ -234,7 +234,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings.")
+        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings. In single player the world sends that many chunks from the next world on.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -438,7 +438,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_TOROIDAL_WINDOW"])
         .hint("Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
-    tog("chunk_prep_thread", Optimisations, "Chunk Prep Thread", "on", NextWorld)
+    tog("chunk_prep_thread", Optimisations, "Chunk Prep Thread", "on", Live)
         .env(&["MC_CHUNK_PREP_THREAD"])
         .hint("What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
@@ -1036,11 +1036,12 @@ pub static SETTINGS: &[Setting] = &[
     choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
-    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", NextWorld)
         .integrated("craft-shift-into-grid")
         .hint("Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it.")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
+        .needs("craft_shift_into_grid")
         .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
         .at(U::Gameplay, "Controls"),
     Setting::new("inv_sort_editor", InventorySorting, "Edit Layouts...", Control::Editor("inv_sort"), Fixed(""), Live)
