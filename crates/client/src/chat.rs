@@ -459,6 +459,8 @@ impl ChatScreen {
 
     /// CMD-SUGGEST: a Tab's edit of the line (the cursor is at the end of the characters it replaces).
     fn apply_edit(&mut self, ctx: &Ctx, e: crate::chat_suggest::Edit) {
+        // (with a selection, erase_chars would delete the whole selection and the command with it)
+        self.field.collapse_selection();
         self.field.erase_chars(&ctx.font, -((e.to - e.from) as i32));
         self.field.write(&ctx.font, &e.text);
         let text = self.field.text();

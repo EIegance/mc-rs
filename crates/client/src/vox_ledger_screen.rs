@@ -533,7 +533,12 @@ impl Screen for VoxLedgerScreen {
                     }
                 }
                 RENAME => vox_ui::edit(v.village, ch::EDIT_RENAME, &text_of(&self.rename)),
-                SET_KINGDOM => vox_ui::edit(v.village, ch::EDIT_SET_KINGDOM, &text_of(&self.kingdom)),
+                SET_KINGDOM => {
+                    let name = text_of(&self.kingdom);
+                    if may_set_kingdom(&name) {
+                        vox_ui::edit(v.village, ch::EDIT_SET_KINGDOM, &name);
+                    }
+                }
                 LEAVE_KINGDOM => vox_ui::edit(v.village, ch::EDIT_SET_KINGDOM, ""),
                 ADD_KING => vox_ui::edit(v.village, ch::EDIT_ADD_KING, &text_of(&self.player)),
                 ADD_MEMBER => vox_ui::edit(v.village, ch::EDIT_ADD_MEMBER, &text_of(&self.player)),
@@ -608,9 +613,22 @@ impl Screen for VoxLedgerScreen {
     }
 }
 
+/// Whether "Set" may send a kingdom name: an empty (or blank) field would send an empty name, which the server reads as leaving the kingdom
+/// (only "Leave kingdom" leaves it).
+fn may_set_kingdom(name: &str) -> bool {
+    !name.trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_kingdom_never_sends_an_empty_name() {
+        assert!(!may_set_kingdom(""));
+        assert!(!may_set_kingdom("   "));
+        assert!(may_set_kingdom("Westmark"));
+    }
 
     fn village(role: u8) -> VillageInfo {
         VillageInfo { village: 1, role, name: "Oakvale".into(), kingdom: "Westmark".into(), ledger: Some([1, 64, 2]), happiness: 72, population: 14, size_pct: 8, mourn_pct: 30, mourn_days: 5, guard_morale: 41, ..Default::default() }

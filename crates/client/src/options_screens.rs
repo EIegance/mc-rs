@@ -351,6 +351,21 @@ mod controls_rows_tests {
     const OFF: ExtKeys = ExtKeys { zoom: false, orbit: false, voice: false, sort: false };
 
     #[test]
+    fn every_page_and_done_fit_a_240_pixel_screen() {
+        let total = crate::ragdoll::KEY_INDEX + 1;
+        let all = listed_keys(total, false, ExtKeys { zoom: true, orbit: true, voice: true, sort: true });
+        assert_eq!(ControlsScreen::pages(all.len()), 2);
+        assert_eq!(ControlsScreen::pages(14), 1);
+        for len in [14, 16, all.len()] {
+            let (top, pitch, done) = (ControlsScreen::top(len, 240), ControlsScreen::pitch(len), ControlsScreen::done_y(len, 240));
+            let per_page = ControlsScreen::PAGE.min(len);
+            let last_line = (per_page as i32 - 1) / 2;
+            assert!(top + pitch * last_line + 20 <= done, "the rows run into Done with {len} keys");
+            assert!(done + 20 <= 240, "Done is off a 240 px screen with {len} keys");
+        }
+    }
+
+    #[test]
     fn a_key_of_an_extension_that_is_off_is_not_listed() {
         let total = crate::ragdoll::KEY_INDEX + 1;
         // everything off: vanilla's fourteen, the light overlay key (it turns the overlay on, so it is always of use) and the ragdoll key
@@ -376,11 +391,26 @@ pub struct ControlsScreen {
     base: Base,
     title: String,
     selected: i32,
+    page: usize,
 }
 
 impl ControlsScreen {
+    /// The key rows per page: sixteen (eight rows of two). More keys than that are paged (Previous / Next beside Done), so the rows and Done stay
+    /// inside a 240 px screen (GUI scale 2 at 854x480). Vanilla's fourteen and the sixteen of the default extension keys fit on one page.
+    const PAGE: usize = 16;
+
     pub fn new() -> Self {
-        Self { base: Base::default(), title: "Controls".into(), selected: -1 }
+        Self { base: Base::default(), title: "Controls".into(), selected: -1, page: 0 }
+    }
+
+    fn pages(len: usize) -> usize {
+        len.div_ceil(Self::PAGE).max(1)
+    }
+
+    /// The rows of page `page` (the last page may be short).
+    fn page_rows(rows: &[usize], page: usize) -> &[usize] {
+        let start = (page * Self::PAGE).min(rows.len());
+        &rows[start..(start + Self::PAGE).min(rows.len())]
     }
 
     /// The key bindings listed, as indexes into `options.keys`: vanilla's fourteen, then (not in the parity mode, `options::vanilla_menus`) the Rust client's own
@@ -399,16 +429,23 @@ impl ControlsScreen {
         )
     }
 
-    /// The rows' vertical pitch: vanilla's 24, or 21 with more than sixteen rows (nine rows of two from `height / 6 - 12` would put Done past 240 px).
-    fn pitch(ctx: &Ctx) -> i32 {
-        if Self::rows(ctx).len() > 16 { 21 } else { 24 }
+    /// The rows' vertical pitch: vanilla's 24, or 21 on a paged list (eight rows of two at 24 would put Done past 240 px).
+    fn pitch(len: usize) -> i32 {
+        if len > 16 { 21 } else { 24 }
     }
 
-    /// The rows' vertical pitch: vanilla's 24 (kept for all keys). The top of the rows is vanilla's `height / 6`; with the zoom and light overlay
-    /// keys (sixteen rows, eight of two) that puts Done at 252 px, past a 240 px screen (GUI scale 2 at 854x480), so those rows start 12 px
-    /// higher (Options' `height / 6 - 12`): Done ends at 240. Vanilla's own fourteen keys keep vanilla's top.
-    fn top(ctx: &Ctx, height: i32) -> i32 {
-        if Self::rows(ctx).len() > 14 { height / 6 - 12 } else { height / 6 }
+    /// The top of the rows: vanilla's `height / 6`; with the zoom and light overlay keys (sixteen rows, eight of two) that puts Done at 252 px,
+    /// past a 240 px screen (GUI scale 2 at 854x480), so those rows start 12 px higher (Options' `height / 6 - 12`): Done ends at 240.
+    /// Vanilla's own fourteen keys keep vanilla's top.
+    fn top(len: usize, height: i32) -> i32 {
+        if len > 14 { height / 6 - 12 } else { height / 6 }
+    }
+
+    /// The y of Done: the row after the last one (vanilla: 168 past the top with fourteen keys), or after a full page of eight rows when paged,
+    /// so Done does not move between pages.
+    fn done_y(len: usize, height: i32) -> i32 {
+        let lines = if len > 16 { 8 } else { (len as i32 + 1) / 2 };
+        Self::top(len, height) + Self::pitch(len) * lines
     }
 
     /// The label of key `i`: its name translated ("Zoom" and "Light Overlay" for the Rust client's own keys, which no language file knows).
@@ -434,13 +471,36 @@ impl ControlsScreen {
 
     /// The message of every key button (a button's id is its key's index, its place in `buttons` is its row).
     fn refresh(&mut self, ctx: &Ctx) {
-        for b in self.base.buttons.iter_mut().filter(|b| b.id != 200) {
+        for b in self.base.buttons.iter_mut().filter(|b| b.id < 200) {
             b.message = Self::bound_name(ctx, b.id as usize);
         }
     }
 
     fn button_of(&mut self, key: usize) -> Option<&mut Button> {
         self.base.buttons.iter_mut().find(|b| b.id == key as i32)
+    }
+
+    /// The buttons of the page shown: its key rows, Done, and Previous / Next when the list is paged.
+    fn build(&mut self, ctx: &Ctx) {
+        let rows = Self::rows(ctx);
+        let len = rows.len();
+        self.page = self.page.min(Self::pages(len) - 1);
+        let (width, height) = (self.base.width, self.base.height);
+        let x = width / 2 - 155;
+        let top = Self::top(len, height);
+        let pitch = Self::pitch(len);
+        self.base.buttons.clear();
+        for (row, &i) in Self::page_rows(&rows, self.page).iter().enumerate() {
+            let n = row as i32;
+            let name = Self::bound_name(ctx, i);
+            self.base.buttons.push(Button::sized(i as i32, x + n % 2 * 160, top + pitch * (n >> 1), 70, 20, &name));
+        }
+        let done = Self::done_y(len, height);
+        self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
+        if Self::pages(len) > 1 {
+            self.base.buttons.push(Button::sized(201, x, done, 20, 20, "<"));
+            self.base.buttons.push(Button::sized(202, x + 290, done, 20, 20, ">"));
+        }
     }
 
     fn bind(&mut self, ctx: &mut Ctx, code: i32) {
@@ -457,18 +517,8 @@ impl ControlsScreen {
 impl Screen for ControlsScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
-        let x = width / 2 - 155;
-        let top = Self::top(ctx, height);
-        let rows = Self::rows(ctx);
-        for (row, &i) in rows.iter().enumerate() {
-            let n = row as i32;
-            let name = Self::bound_name(ctx, i);
-            self.base.buttons.push(Button::sized(i as i32, x + n % 2 * 160, top + Self::pitch(ctx) * (n >> 1), 70, 20, &name));
-        }
-        // (the rows of the keys, two a row: Done is the row after the last one, 168 with vanilla's fourteen)
-        let done = top + Self::pitch(ctx) * ((rows.len() as i32 + 1) / 2);
-        self.base.buttons.push(Button::new(200, width / 2 - 100, done, &ctx.lang.translate("gui.done")));
         self.title = ctx.lang.translate("controls.title");
+        self.build(ctx);
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
@@ -476,7 +526,8 @@ impl Screen for ControlsScreen {
         gui::draw_centered_string(ctx, &self.title.clone(), self.base.width / 2, 20, 16777215);
         let x = self.base.width / 2 - 155;
         let rows = Self::rows(ctx);
-        for (row, &i) in rows.iter().enumerate() {
+        let len = rows.len();
+        for (row, &i) in Self::page_rows(&rows, self.page).iter().enumerate() {
             let code = ctx.options.keys[i].code;
             // (a key with no binding, code 0, clashes with nothing; a key of an extension that is off is not listed and clashes with nothing)
             let clash = code != crate::voice::NO_KEY && rows.iter().any(|&j| j != i && ctx.options.keys[j].code == code);
@@ -492,7 +543,7 @@ impl Screen for ControlsScreen {
             }
             let k = row as i32;
             let label = Self::label(ctx, i);
-            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, Self::top(ctx, self.base.height) + Self::pitch(ctx) * (k >> 1) + 7, -1);
+            gui::draw_string(ctx, &label, x + k % 2 * 160 + 70 + 6, Self::top(len, self.base.height) + Self::pitch(len) * (k >> 1) + 7, -1);
         }
         self.base.render_buttons(ctx, mouse_x, mouse_y);
     }
@@ -506,6 +557,12 @@ impl Screen for ControlsScreen {
             self.refresh(ctx);
             if id == 200 {
                 return Action::Back;
+            }
+            if id == 201 || id == 202 {
+                let pages = Self::pages(Self::rows(ctx).len());
+                self.page = if id == 201 { self.page.saturating_sub(1) } else { (self.page + 1).min(pages - 1) };
+                self.build(ctx);
+                return Action::None;
             }
             self.selected = id;
             if let Some(b) = self.button_of(id as usize) {
