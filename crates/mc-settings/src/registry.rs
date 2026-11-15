@@ -234,7 +234,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings. In single player the world sends that many chunks from the next world on.")
+        .hint("Chunks Vulkan draws (past 32: Extended View Distance); leftmost = Video Settings; single player sends more next world.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
