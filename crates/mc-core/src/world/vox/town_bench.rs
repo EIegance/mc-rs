@@ -158,3 +158,42 @@ fn town_bench_one_town_of_200() {
 fn town_bench_four_villages_of_50() {
     phases("4x50", &|| layout(4, 50, 6, 28), 200);
 }
+
+/// A4-5: the claim view of a pass answers like `vox_claimed_by_other` for every job and bed position of a town (taken, free, near and far), for every asker.
+#[test]
+fn the_claim_view_answers_like_the_box_scan() {
+    let mut w = build_with(1, 24, 6, 28, true);
+    let ids: Vec<u64> = w.entity_map.keys().copied().collect();
+    let mut taken = Vec::new();
+    for (k, id) in ids.iter().enumerate() {
+        let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) else { continue };
+        let (x, z) = (m.base.x as i32, m.base.z as i32);
+        let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().expect("a VOX villager"));
+        v.bed = (k % 3 != 0).then_some([x - 1, 61, z]);
+        if k % 4 == 1 {
+            v.job = Some([x + 2, 61, z + 1]);
+        }
+        taken.push((v.bed, v.job));
+    }
+    let mut probes: Vec<[i32; 3]> = Vec::new();
+    for (b, j) in &taken {
+        for p in [b, j].into_iter().flatten() {
+            probes.push(*p);
+            probes.push([p[0] + 1, p[1], p[2]]);
+            probes.push([p[0] + 70, p[1], p[2]]);
+            probes.push([p[0], p[1] + 30, p[2]]);
+        }
+    }
+    let mut asked = 0;
+    for me in [0u64, ids[0], ids[5]] {
+        let mut view = ClaimView { at: (0, 61, 0), rh: 48, rv: 16, rows: None };
+        for p in &probes {
+            for job in [false, true] {
+                assert_eq!(w.vox_claimed(&mut view, job, *p, me), w.vox_claimed_by_other(job, *p, me), "job {job} at {p:?} asked by {me}");
+                asked += 1;
+            }
+        }
+    }
+    assert!(asked > 100);
+    assert!(probes.iter().any(|p| w.vox_claimed_by_other(false, *p, 0)), "some position is taken");
+}
