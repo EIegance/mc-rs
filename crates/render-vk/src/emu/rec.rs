@@ -804,6 +804,8 @@ impl Inner {
         }
         frame.end_rendering(&dev);
         prof.totals_mut().pass_breaks += 1;
+        // (the blit is recorded on `cmd`: a later upload to this texture in the frame must follow it there, not run first from the IGPU-5 queue)
+        tex.mark_used(frame.ctx.serial);
         Gpu::record_copy_from_frame(&dev, frame.ctx.cmd, frame.ctx.color_image, ext.height as i32, img, r);
     }
 

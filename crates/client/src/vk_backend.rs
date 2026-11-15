@@ -106,6 +106,16 @@ mod real {
         }
     }
 
+    /// Runs `f` on the terrain where the emulator's command stream is ordered (a frame boundary for the worker, which may be a frame behind the
+    /// game thread), at once when there is no emulator.
+    fn in_stream_or_now(t: &Arc<Terrain>, f: impl FnOnce(&Terrain) + Send + 'static) {
+        let t = Arc::clone(t);
+        match render_vk::emu::active() {
+            Some(emu) => emu.in_stream(move |_| f(&t)),
+            None => f(&t),
+        }
+    }
+
     /// `glGetFloatv(GL_CURRENT_NORMAL)` for a later [`pop_current_normal`], queued for the emulator's worker (no sync point) when there is
     /// one: true then, and the caller does not read the normal.
     pub fn push_current_normal() -> bool {
@@ -832,17 +842,22 @@ mod real {
             if now.gpu_culling != was.gpu_culling {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if std::env::var_os("MC_VK_TERRAIN_GPU").is_none() {
-                        t.set_gpu_culling(now.gpu_culling);
-                    }
-                    if now.gpu_culling && !t.gpu_culling_active() {
-                        eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+                        let on = now.gpu_culling;
+                        // (through the emulator's stream: the worker, up to a frame behind, must finish the frames the game built under the old mode first)
+                        in_stream_or_now(&t, move |t| {
+                            t.set_gpu_culling(on);
+                            if on && !t.gpu_culling_active() {
+                                eprintln!("[client] gpu_culling is on but the device lacks drawIndirectCount: the CPU draw lists are used");
+                            }
+                        });
                     }
                 }
             }
             if now.vk_gpu_translucent != was.vk_gpu_translucent {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     if std::env::var_os("MC_VK_TERRAIN_GPU_TRANSLUCENT").is_none() {
-                        t.set_gpu_translucent(now.vk_gpu_translucent);
+                        let on = now.vk_gpu_translucent;
+                        in_stream_or_now(&t, move |t| t.set_gpu_translucent(on));
                     }
                 }
             }
