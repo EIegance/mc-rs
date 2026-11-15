@@ -106,7 +106,7 @@ impl World {
         const OFF: [(i32, i32); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
         let meta = (self.chunks.get(&(head[0] >> 4, head[2] >> 4)))
             .and_then(|c| c.sections.get((head[1] >> 4) as usize)?.as_ref())
-            .map_or(0, |s| s.get_metadata((head[0] & 15) as usize, (head[1] & 15) as usize, (head[2] & 15) as usize));
+            .map_or(0, |s| s.get_metadata(head[0] & 15, head[1] & 15, head[2] & 15));
         let (dx, dz) = OFF[(meta & 3) as usize];
         let foot = [head[0] - dx, head[1], head[2] - dz];
         a.contains(&head) || b.contains(&head) || a.contains(&foot) || b.contains(&foot)
