@@ -87,6 +87,82 @@ pub struct SectionMesh {
     pub water: Vec<Quad>,
     /// LK-4: the biome of the columns whose surface is in this section (see [`Surface`]); None when no column of it has its top here.
     pub surface: Option<Box<Surface>>,
+    /// LK-5: the occupancy of the section and its one-voxel apron (see [`occupancy`]), for the renderer's ambient occlusion. The client's mesh job fills it for the
+    /// levels that draw it ([`AO_MAX_LEVEL`]); `None` = no occlusion data (an empty section, nothing opaque in reach, or a level beyond).
+    pub occupancy: Option<Box<[u32; OCC_WORDS]>>,
+}
+
+/// LK-5: the finest levels (0..=this) whose sections get occupancy data: beyond them one voxel is 8+ blocks and the corner rule would darken whole hills.
+pub const AO_MAX_LEVEL: u8 = 2;
+/// LK-5: edge of the occupancy cube: the section's 32 voxels and a one-voxel apron on every side.
+pub const OCC_DIM: usize = SECTION_DIM + 2;
+/// LK-5: words of the occupancy bits (`OCC_DIM`^3 bits).
+pub const OCC_WORDS: usize = (OCC_DIM * OCC_DIM * OCC_DIM).div_ceil(32);
+
+/// LK-5: the index of the occupancy bit of the voxel `(x, y, z)` (each -1..=32, relative to the section's minimum corner).
+#[inline]
+pub const fn occ_index(x: i32, y: i32, z: i32) -> usize {
+    (x + 1) as usize + OCC_DIM * ((z + 1) as usize + OCC_DIM * (y + 1) as usize)
+}
+
+/// LK-5: bit `occ_index(x, y, z)` of an occupancy block.
+#[inline]
+pub fn occ_get(words: &[u32; OCC_WORDS], x: i32, y: i32, z: i32) -> bool {
+    let i = occ_index(x, y, z);
+    words[i >> 5] >> (i & 31) & 1 == 1
+}
+
+/// LK-5: which voxels of `s` and its one-voxel apron are opaque (`Class::Opaque`: leaves and glass do not occlude, as `ao_light` of the block renderer counts only
+/// solid blocks), for the ambient occlusion of the distant terrain. The apron comes from the six face neighbours the mesher already holds; an apron voxel on an
+/// edge or a corner of the cube copies the nearest face-apron voxel (no further sections are read: terrain is continuous, the error is a faint AO change at the
+/// 12 edges of a section). An absent neighbour is open (not opaque), as the mesher reads it. `None` when no voxel is opaque.
+pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<Box<[u32; OCC_WORDS]>> {
+    let mut out = Box::new([0u32; OCC_WORDS]);
+    let mut any = false;
+    let dim = SECTION_DIM as i32;
+    for y in -1..=dim {
+        for z in -1..=dim {
+            for x in -1..=dim {
+                let c = [x, y, z];
+                // the first axis (x, y, z) that is outside names the neighbour; the other outside axes clamp to the nearest voxel of it
+                let out_axis = (0..3).find(|&a| c[a] < 0 || c[a] >= dim);
+                let v = match out_axis {
+                    None => s.get(x as usize, y as usize, z as usize),
+                    Some(a) => {
+                        // (vanilla's face order: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X)
+                        let face = match (a, c[a] < 0) {
+                            (1, true) => FACE_DOWN,
+                            (1, false) => FACE_UP,
+                            (2, true) => FACE_NORTH,
+                            (2, false) => FACE_SOUTH,
+                            (_, true) => FACE_WEST,
+                            (_, false) => FACE_EAST,
+                        };
+                        let Some(o) = n.sides[face as usize] else { continue };
+                        let mut q = [0usize; 3];
+                        for (b, qb) in q.iter_mut().enumerate() {
+                            *qb = if b == a {
+                                if c[a] < 0 {
+                                    SECTION_DIM - 1
+                                } else {
+                                    0
+                                }
+                            } else {
+                                c[b].clamp(0, dim - 1) as usize
+                            };
+                        }
+                        o.get(q[0], q[1], q[2])
+                    }
+                };
+                if table.class(v) == Class::Opaque {
+                    let i = occ_index(x, y, z);
+                    out[i >> 5] |= 1 << (i & 31);
+                    any = true;
+                }
+            }
+        }
+    }
+    any.then_some(out)
 }
 
 /// LK-4: the biome of every column of a section whose highest block lies in it (the column's top: a block with air above it, inside the section or in
@@ -382,6 +458,81 @@ mod tests {
         let mut v: Vec<_> = m.iter().map(|&q| unpack_quad(q)).map(|(x, y, z, w, h, f, ..)| (x, y, z, w, h, f)).collect();
         v.sort();
         v
+    }
+
+    fn occ(s: &Section, n: &Neighbors<'_>) -> Option<Box<[u32; OCC_WORDS]>> {
+        occupancy(s, n, &table())
+    }
+
+    #[test]
+    fn the_occupancy_marks_opaque_voxels_only() {
+        let s = section(|x, y, z| match (x, y, z) {
+            (3, 4, 5) => v(STONE),
+            (4, 4, 5) => v(LEAVES),
+            (5, 4, 5) => v(GLASS),
+            (6, 4, 5) => v(WATER),
+            (7, 4, 5) => v(TALLGRASS),
+            _ => 0,
+        });
+        let o = occ(&s, &Neighbors::default()).unwrap();
+        assert!(occ_get(&o, 3, 4, 5));
+        for x in 4..8 {
+            assert!(!occ_get(&o, x, 4, 5), "x {x}");
+        }
+        assert_eq!(o.iter().map(|w| w.count_ones()).sum::<u32>(), 1);
+        // nothing opaque at all: no data
+        assert!(occ(&section(|_, _, _| 0), &Neighbors::default()).is_none());
+        assert!(occ(&section(|x, _, _| if x == 0 { v(LEAVES) } else { 0 }), &Neighbors::default()).is_none());
+    }
+
+    #[test]
+    fn the_occupancy_apron_comes_from_the_six_neighbours() {
+        let air = section(|_, _, _| 0);
+        // each neighbour holds one stone voxel on the face that touches the section
+        let stone_at = |p: (usize, usize, usize)| section(move |x, y, z| if (x, y, z) == p { v(STONE) } else { 0 });
+        let n: [Section; 6] = [stone_at((7, 31, 9)), stone_at((7, 0, 9)), stone_at((7, 9, 31)), stone_at((7, 9, 0)), stone_at((31, 9, 7)), stone_at((0, 9, 7))];
+        let nb = Neighbors { sides: [Some(&n[0]), Some(&n[1]), Some(&n[2]), Some(&n[3]), Some(&n[4]), Some(&n[5])] };
+        let o = occ(&air, &nb).unwrap();
+        assert!(occ_get(&o, 7, -1, 9), "-Y");
+        assert!(occ_get(&o, 7, 32, 9), "+Y");
+        assert!(occ_get(&o, 7, 9, -1), "-Z");
+        assert!(occ_get(&o, 7, 9, 32), "+Z");
+        assert!(occ_get(&o, -1, 9, 7), "-X");
+        assert!(occ_get(&o, 32, 9, 7), "+X");
+        // the section's own voxels are air; and the six stones are all there is (edges and corners copy a face voxel, here air)
+        assert_eq!(o.iter().map(|w| w.count_ones()).sum::<u32>(), 6);
+    }
+
+    #[test]
+    fn an_edge_apron_voxel_copies_the_nearest_face_apron_voxel() {
+        let air = section(|_, _, _| 0);
+        // the east neighbour is solid along its whole bottom row (y = 0): the apron voxels of x = 32 at y = -1 and y = 0 copy it as far as it goes
+        let east = section(|x, y, _| if x == 0 && y == 0 { v(STONE) } else { 0 });
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&east)] };
+        let o = occ(&air, &nb).unwrap();
+        assert!(occ_get(&o, 32, 0, 5), "the face apron voxel");
+        // (32, -1, 5): the x axis names the neighbour, y clamps to 0 inside it: stone
+        assert!(occ_get(&o, 32, -1, 5), "the edge copies (32, 0, 5)");
+        assert!(occ_get(&o, 32, -1, -1), "the corner copies (32, 0, 0)");
+        assert!(!occ_get(&o, 32, 1, 5));
+        // an absent neighbour is open
+        assert!(!occ_get(&o, -1, 0, 5));
+    }
+
+    #[test]
+    fn a_flat_plane_across_two_sections_has_the_same_occupancy_at_the_seam() {
+        // a plane of stone at y = 10 across the whole of two sections side by side in x: the apron of the left one on its +X side is stone at y = 10 too
+        let plane = section(|_, y, _| if y <= 10 { v(STONE) } else { 0 });
+        let nb = Neighbors { sides: [None, None, None, None, Some(&plane), Some(&plane)] };
+        let o = occ(&plane, &nb).unwrap();
+        for z in -1..=32 {
+            for y in -1..=32 {
+                // (an edge voxel at y = -1 copies the face apron voxel at y = 0)
+                let want = y.clamp(0, 31) <= 10;
+                assert_eq!(occ_get(&o, 32, y, z), want, "y {y} z {z}");
+                assert_eq!(occ_get(&o, -1, y, z), want, "y {y} z {z}");
+            }
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! | C2S | 6 Inspect | `[entity i32]`: the Ledger UI asks for the Needs of one villager of its list (the server answers with a Needs message) |
 //! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][sectors u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
 //! | C2S | 8 PatrolEdit | `[village i32][op u8][entity i32][patrol u8][sector i8][name str]`: op 0 move the guard `entity` to `patrol`, 1 pin `patrol` to `sector` (-1 unpin), 2 garrison on (`patrol` 1) or off (0) for the guard `entity`, 3 rename `patrol` to `name`; Kings only; the server answers with a fresh Guards |
-//! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest)][tier u8][name str]` |
+//! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest, 2 enter)][tier u8][name str]`; kind 2 only to a client that listed [`ENTER_CHANNEL`] |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
 
@@ -24,6 +24,8 @@
 pub const CHANNEL: &str = "MCRS|Vox";
 /// The channel a client uses to announce the channels it listens on.
 pub const REGISTER: &str = "REGISTER";
+/// The feature channel a client lists in its `REGISTER` (besides [`CHANNEL`]) when it understands Title kind 2; a client without it is never sent one.
+pub const ENTER_CHANNEL: &str = "MCRS|Vox.Enter";
 /// The payload format.
 pub const VERSION: u8 = 1;
 /// A payload over this is refused before it is looked at.
@@ -54,6 +56,8 @@ pub const PATROL_RENAME: u8 = 3;
 /// The Title kinds.
 pub const TITLE_TIER_UP: u8 = 0;
 pub const TITLE_CONQUEST: u8 = 1;
+/// A3-4: a player entered a village (the name and the tier); sent only to a client that listed [`ENTER_CHANNEL`] (an older client would read it as a tier-up).
+pub const TITLE_ENTER: u8 = 2;
 
 pub const MAX_GUARDS: usize = 128;
 pub const MAX_PATROLS: usize = 32;
@@ -98,6 +102,8 @@ pub mod hint {
     pub const BARRACKS: u8 = 14;
     pub const FORGE: u8 = 15;
     pub const BELL_CHEST: u8 = 16;
+    /// Alpha 3: the villager gave up the walk to its bed.
+    pub const COULD_NOT_REACH_BED: u8 = 17;
 }
 
 /// The `REGISTER` message that announces this channel alone.
@@ -108,6 +114,11 @@ pub fn register_payload() -> Vec<u8> {
 /// Whether a `REGISTER` message lists this channel.
 pub fn registers(data: &[u8]) -> bool {
     data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// Whether a `REGISTER` message lists [`ENTER_CHANNEL`] (the client understands Title kind 2).
+pub fn lists_enter(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == ENTER_CHANNEL.as_bytes())
 }
 
 /// An item stack on the wire.
@@ -811,6 +822,19 @@ mod tests {
         assert!(registers(&register_payload()));
         assert!(registers(b"MCRS|Ench\0MCRS|Vox"));
         assert!(!registers(b"MCRS|Ench"));
+        // the enter feature is a channel of its own: an older client never lists it
+        assert!(ENTER_CHANNEL.len() <= 20);
+        assert!(lists_enter(b"MCRS|Vox MCRS|Vox.Enter") && !lists_enter(&register_payload()) && !lists_enter(b"MCRS|Vox.EnterX"));
+    }
+
+    #[test]
+    fn title_kind_2_round_trips() {
+        let m = Message::Title { kind: TITLE_ENTER, tier: 3, name: "Oakham".into() };
+        let bytes = encode(&m).expect("encodes");
+        assert_eq!(&bytes[..3], &[VERSION, KIND_TITLE, TITLE_ENTER]);
+        assert_eq!(decode(&bytes), Ok(m));
+        let unnamed = Message::Title { kind: TITLE_ENTER, tier: 0, name: String::new() };
+        assert_eq!(decode(&encode(&unnamed).expect("encodes")), Ok(unnamed));
     }
 
     #[test]

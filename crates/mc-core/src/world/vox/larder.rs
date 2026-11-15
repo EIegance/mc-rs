@@ -21,6 +21,19 @@ fn has_food_to_split(cfg: &VoxConfig, inv: &[ItemStack]) -> bool {
     inv.iter().any(|s| points_of(cfg, s.id) > 0) || super::schedule::count_item(inv, 296) >= cfg.food_wheat_per_bread.max(1)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test counter: how often the pick ran the (allocating) deposit split.
+    pub(super) static SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the deposit split gives anything (the allocating part of the pick; it runs only for a chest with room).
+fn split_has_deposit(cfg: &VoxConfig, prof: Prof, inv: &[ItemStack]) -> bool {
+    #[cfg(test)]
+    SPLITS.with(|c| c.set(c.get() + 1));
+    !deposit_split(cfg, prof, inv).1.is_empty()
+}
+
 impl World {
     /// The village dawn slot (E3; runs when `vox_village_life` is on): finds up to `chest.max` bell chests (a 17x7x17 scan around the bell), stores them in
     /// `bell_chests`, counts `bell_food` / `bell_food_kinds`, and seeds the bell's chest cache for the day.
@@ -79,13 +92,17 @@ impl World {
             && v.flags & flag::ATE == 0
             && v.meal_day != day
             && inventory_points(cfg, &v.inventory) < rules::ration(cfg, v.prof == Prof::Nitwit, ax.age < 0);
-        let deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && has_food_to_split(cfg, &v.inventory)
-            && !deposit_split(cfg, v.prof, &v.inventory).1.is_empty();
-        if !hungry && !deposit {
+        let may_deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && has_food_to_split(cfg, &v.inventory);
+        if !hungry && !may_deposit {
             return None;
         }
         let chest = self.vox_bell_chest((bell[0], bell[1], bell[2]))?;
-        if deposit && !self.vox_chest_room(chest) {
+        // (a full chest first: the split below allocates, and a full chest is the common case once the food roles stocked it)
+        if may_deposit && !self.vox_chest_room(chest) {
+            return None;
+        }
+        let deposit = may_deposit && split_has_deposit(cfg, v.prof, &v.inventory);
+        if !hungry && !deposit {
             return None;
         }
         if hungry && !self.vox_chest_has_food(cfg, chest) {
@@ -156,7 +173,7 @@ impl World {
             }
             if nav.is_done() || *timer % 40 == 1 {
                 let (x, y, z) = spot.unwrap_or(target);
-                self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), 0.6, ax.safe_fall);
             }
             return;
         }
@@ -374,6 +391,34 @@ mod tests {
         assert!(w.vox_chest_pick(&cfg, &f, &ax, 11500).is_some());
         f.flags |= flag::ATE;
         assert!(w.vox_chest_pick(&cfg, &f, &ax, 11500).is_none());
+    }
+
+    #[test]
+    fn a_full_bell_chest_costs_no_deposit_split_per_pick() {
+        let mut w = flat();
+        let cfg = VoxConfig::default();
+        let c = [5, 61, 5];
+        put(&mut w, 5, 61, 5, 54, 0);
+        for slot in 0..27 {
+            fill(&mut w, c, slot, ItemStack::new(1, 64, 0));
+        }
+        let id = villager(&mut w, 4.5, 4.5);
+        let mut f = VoxVillager::fresh(0);
+        f.prof = Prof::Farmer;
+        f.bell = Some([4, 61, 4]);
+        f.inventory = vec![ItemStack::new(297, 20, 0)];
+        let ax = ctx(&w, id, f.clone());
+        SPLITS.with(|s| s.set(0));
+        for _ in 0..100 {
+            assert!(w.vox_chest_pick(&cfg, &f, &ax, 9500).is_none());
+        }
+        assert_eq!(SPLITS.with(|s| s.get()), 0, "a full chest is checked before the split");
+        // a slot freed: the split runs and the farmer walks to the chest
+        if let Some(BlockEntity::Chest(ch)) = w.get_block_entity(c[0], c[1], c[2]) {
+            ch.inventory[1] = None;
+        }
+        assert!(w.vox_chest_pick(&cfg, &f, &ax, 9500).is_some());
+        assert_eq!(SPLITS.with(|s| s.get()), 1);
     }
 
     fn rep_unmet(n: Need) -> NeedReport {

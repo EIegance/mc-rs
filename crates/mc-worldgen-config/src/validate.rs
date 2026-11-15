@@ -52,7 +52,7 @@ struct Validator<'a> {
 
 /// The backport ids (200..=231) that are registered blocks: `World::can_place_id` places them. A test in mc-core pins this list to the
 /// registry (a new backport block joins it there).
-pub const PLACEABLE_BACKPORT_IDS: [i32; 17] = [200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 214, 215, 217, 218];
+pub const PLACEABLE_BACKPORT_IDS: [i32; 18] = [200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 214, 215, 216, 217, 218];
 
 /// The block ids world generation can place: `1..=159` and `170..=173` (the 1.6.4 blocks, hay bale, carpet, hardened clay, coal block; 0 is
 /// air, the "none" of the fields that name a block) and [`PLACEABLE_BACKPORT_IDS`]. Any other id is refused by the validator with the list.

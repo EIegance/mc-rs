@@ -14,6 +14,10 @@
 // LK-4 biome tint: the quads carry no biome. The grass, foliage and water tint (kinds 1..3) is read per fragment from the tint clipmap (binding 8, lod_tint.rs in the
 // client): six levels of 256 x 256 texels of 1 .. 32 blocks, toroidal. Level 0 is point sampled per block (vanilla's blended colour), the others are sampled
 // bilinearly (the blend across texels is the far-away biome blend); a fragment reads its quad's level, or the first coarser one whose window holds it.
+// LK-5 ambient occlusion (frame.ao.x = 1 with Smooth Lighting on; binding 9, the side data, `lod/mod.rs` SIDE_*): vanilla's corner rule on the occupancy bits of the
+// section and a one-voxel apron (opaque blocks only, 34^3 bits per section, word 0 of a section's side data = flags): for each corner of the voxel face the two
+// side voxels and the diagonal one in the layer in front of the face give k = s1 + s2 + (s1 && s2 ? 1 : c) and an AO of 1 - 0.2 k, interpolated bilinearly over the
+// voxel face (vanilla's per-vertex AO); a voxel of 2^L blocks keeps the gradient one block wide. The factor multiplies the colour before the lightmap. Water gets none.
 // Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
 
 struct Frame {
@@ -33,6 +37,8 @@ struct Frame {
     win: vec4<i32>,
     // LK-2: x the terrain's mip levels (0 = vanilla point sampling), y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias
     look: vec4<f32>,
+    // LK-5: x the ambient occlusion strength (0 off, 1 on), yzw spare
+    ao: vec4<f32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
     // bit (cz * edge + cx) of the window set: the exact renderer draws that chunk column
@@ -61,6 +67,9 @@ struct Pc {
 @group(0) @binding(7) var s_tri: sampler;
 // LK-4: words 0..11 the origins (x, z) of the six windows in texels, from word 16 18 layers (level * 3 + kind - 1) of 256 x 256 texels 0xAARRGGBB, row z & 255, column x & 255
 @group(0) @binding(8) var<storage, read> tint_clip: array<u32>;
+// LK-5: per section (offset = word 13 of its table entry, 0xFFFFFFFF = none): word 0 flags (bit 0: the occupancy follows), then the occupancy, bit
+// (x + 1) + 34 * ((z + 1) + 34 * (y + 1)) of section-local voxel (x, y, z), -1..32 on each axis
+@group(0) @binding(9) var<storage, read> side: array<u32>;
 
 const NOISE_P0: f32 = 3.0;
 const NOISE_P1: f32 = 1.5;
@@ -72,6 +81,10 @@ const LEAF_LAYERS_MAX: f32 = 8.0;
 const CLIP_LEVELS: u32 = 6u;
 const CLIP_EDGE: i32 = 256;
 const CLIP_HALF_VALID: i32 = 120;
+// LK-5: the AO a solid neighbour takes off a corner (vanilla's ao_light 0.2 against 1.0, averaged over four samples), the edge of the occupancy cube, no side data
+const AO_STEP: f32 = 0.2;
+const OCC_EDGE: i32 = 34;
+const NO_SIDE: u32 = 0xFFFFFFFFu;
 
 var<immediate> pc: Pc;
 
@@ -89,11 +102,14 @@ struct VsOut {
     // LK-3: the quad's leaf depth - 1, and its minimum corner in world blocks along the face's two axes (the hashed alpha's world texels)
     @location(7) @interpolate(flat) leaf: u32,
     @location(8) @interpolate(flat) anchor: vec2<i32>,
+    // LK-5: the quad's word 0 (its owner voxel x, y, z) and the section's side data offset
+    @location(9) @interpolate(flat) qx: u32,
+    @location(10) @interpolate(flat) side_off: u32,
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
-    return place(vi, q, pc.origin.xyz, pc.origin.w);
+    return place(vi, q, pc.origin.xyz, pc.origin.w, pc.info.z);
 }
 
 // The indirect path: `firstVertex` of the draw is the section's table slot * 16 (16 words an entry), so the vertex index is slot * 16 + the corner (0..5).
@@ -104,10 +120,10 @@ fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsO
     let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
     let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
     let scale = f32(1u << (sections[h + 3u] & 15u));
-    return place(vi & 15u, q, origin, scale);
+    return place(vi & 15u, q, origin, scale, sections[h + 13u]);
 }
 
-fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
+fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) -> VsOut {
     var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let c = corner_of[vi];
     let face = (q.x >> 25u) & 7u;
@@ -169,6 +185,8 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32) -> VsOut {
     out.qd = vec3<f32>(w * scale, h * scale, scale);
     out.rel = rel;
     out.leaf = q.x >> 30u;
+    out.qx = q.x;
+    out.side_off = side_off;
     let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
@@ -199,8 +217,8 @@ fn lm_color(light: u32) -> vec3<f32> {
     return vec3<f32>(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
 }
 
-// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (none
-// yet: white), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
+// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (the raw
+// factor, whatever the option says), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
 // of the metrics (magenta-blue with the class and band in green).
 fn level_color(l: u32) -> vec3<f32> {
     var c = array<vec3<f32>, 8>(
@@ -317,6 +335,64 @@ fn clip_tint(blk: vec2<i32>, rel: vec2<f32>, kind: u32, lvl: u32) -> vec3<f32> {
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
+fn occ_bit(base: u32, v: vec3<i32>) -> f32 {
+    let c = clamp(v, vec3<i32>(-1), vec3<i32>(OCC_EDGE - 2));
+    let i = u32((c.x + 1) + OCC_EDGE * ((c.z + 1) + OCC_EDGE * (c.y + 1)));
+    return f32((side[base + 1u + (i >> 5u)] >> (i & 31u)) & 1u);
+}
+
+// vanilla's corner rule: the two side voxels s1, s2 and the diagonal c (1 = opaque): both sides solid darken as three
+fn ao_corner(s1: f32, s2: f32, c: f32) -> f32 {
+    return 1.0 - AO_STEP * (s1 + s2 + select(c, 1.0, s1 + s2 > 1.5));
+}
+
+// the gradient of one axis over a voxel of `s` blocks: vanilla's one-block-wide ramp at each edge, the middle flat (f in 0..1 over the voxel)
+fn ao_ramp(f: f32, s: f32) -> f32 {
+    return select(1.0 - min((1.0 - f) * s, 0.5), min(f * s, 0.5), f < 0.5);
+}
+
+fn unit_axis(a: u32) -> vec3<i32> {
+    return vec3<i32>(i32(a == 0u), i32(a == 1u), i32(a == 2u));
+}
+
+// The occlusion factor of the fragment's voxel face, 1 when the section has no occupancy. `uvb / scale` is the position in voxel units from the quad's corner
+// along the face's two axes (the same whichever way the corners are mirrored); the owner voxel is the quad's own plus that, and the layer in front of the face
+// is one step along the normal.
+fn ao_raw(in: VsOut) -> f32 {
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u) {
+        return 1.0;
+    }
+    var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
+    var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
+    var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
+    let au = au_of[in.face];
+    let av = av_of[in.face];
+    let an = an_of[in.face];
+    let scale = in.qd.z;
+    let wh = in.qd.xy / scale;
+    let pu = clamp(in.uvb / scale, vec2<f32>(0.0), wh);
+    let iu = min(floor(pu), wh - vec2<f32>(1.0));
+    let fr = pu - iu;
+    let eu = unit_axis(au);
+    let ev = unit_axis(av);
+    let en = unit_axis(an);
+    let q0 = vec3<i32>(i32(in.qx & 31u), i32((in.qx >> 5u) & 31u), i32((in.qx >> 10u) & 31u));
+    let positive = (in.face & 1u) == 1u;
+    let front = q0 + eu * i32(iu.x) + ev * i32(iu.y) + en * select(-1, 1, positive);
+    let b = in.side_off;
+    let su0 = occ_bit(b, front - eu);
+    let su1 = occ_bit(b, front + eu);
+    let sv0 = occ_bit(b, front - ev);
+    let sv1 = occ_bit(b, front + ev);
+    let c00 = ao_corner(su0, sv0, occ_bit(b, front - eu - ev));
+    let c10 = ao_corner(su1, sv0, occ_bit(b, front + eu - ev));
+    let c01 = ao_corner(su0, sv1, occ_bit(b, front - eu + ev));
+    let c11 = ao_corner(su1, sv1, occ_bit(b, front + eu + ev));
+    let u2 = ao_ramp(fr.x, scale);
+    let v2 = ao_ramp(fr.y, scale);
+    return mix(mix(c00, c10, u2), mix(c01, c11, u2), v2);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return frag(in, false);
@@ -373,7 +449,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             return vec4<f32>(select(level_color(u32(round(log2(in.qd.z)))) * shade_of(in.face), vec3<f32>(0.0), on_edge), 1.0);
         }
         if (dbg == 5u) {
-            return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+            return vec4<f32>(vec3<f32>(ao_raw(in)), 1.0);
         }
         if (dbg == 6u) {
             let v = u32(clamp(in.fog_coord, 0.0, 1023.0) * 64.0);
@@ -500,6 +576,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     var rgb = col.rgb * lm_color(light) * shade[in.face];
+    if (frame.ao.x > 0.5 && frame.misc.w < 0.5) {
+        rgb = rgb * ao_raw(in);
+    }
     var a = col.a;
     if (frame.misc.w < 0.5) {
         if (leaf_hashed) {

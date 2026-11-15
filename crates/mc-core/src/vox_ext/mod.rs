@@ -2,6 +2,7 @@
 //! `docs/extensions/villagers/PLAN.md`. Pure data and rules here (the config, the types; the rules of WP-A follow); `world/vox/` applies them to
 //! a world. With the extension off `World.vox` is `None` and nothing in here is reached.
 
+pub mod beats;
 pub mod books;
 pub mod cleric;
 pub mod config;
@@ -68,6 +69,19 @@ pub struct VoxWorld {
 /// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
 pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
 
+/// A3-2a: the progress of one villager's walk (never saved): the target cell, the closest it got (squared), the world time of its last progress and of the last
+/// call, and whether it gave up (`walk.giveup` ticks without getting closer).
+#[derive(Clone, Debug, Default)]
+pub struct VoxWalk {
+    pub to: (i32, i32, i32),
+    pub best: f64,
+    pub since: i64,
+    pub seen: i64,
+    /// No new path search before this world time (a failed search backs off 20 ticks).
+    pub retry: i64,
+    pub gave_up: bool,
+}
+
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
 #[derive(Clone, Debug, Default)]
 pub struct VoxRuntime {
@@ -86,8 +100,23 @@ pub struct VoxRuntime {
     pub surrender_pending: std::collections::HashMap<i32, i32>,
     /// A3-0: the patrol assignments, member (entity id) -> target (entity id of the hostile it was sent after). Empty with `vox_patrols` off.
     pub assign: std::collections::HashMap<u64, u64>,
+    /// The leader (entity id) that made each assignment of `assign` (member -> leader): a leader's scan prunes only its own. A member without an entry
+    /// belongs to whoever scans next.
+    pub assign_owner: std::collections::HashMap<u64, u64>,
+    /// The target (entity id) the leash check last passed for a patrol member (member -> hostile): a target that is new to the member is checked at once.
+    /// The tick each bell (position) last ran the alarm look of a ring: a ring runs it at most every 10 ticks per bell.
+    pub bell_look: std::collections::HashMap<(i32, i32, i32), i64>,
+    pub leash_ok: std::collections::HashMap<u64, u64>,
+    /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
+    pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// The tick `walks` was last pruned.
+    pub walks_pruned: i64,
+    /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
+    pub beats: beats::BeatRt,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
     pub titles: Vec<VoxTitle>,
+    /// A3-3: the dawn queue (read budget, the villages' dawn walks).
+    pub dawn: crate::world::vox::scan::DawnState,
 }
 
 impl VoxRuntime {

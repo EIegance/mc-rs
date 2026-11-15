@@ -8,6 +8,8 @@
 #![allow(clippy::arc_with_non_send_sync)]
 
 pub mod barracks;
+pub mod beats;
+pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod eval;
@@ -26,6 +28,7 @@ pub mod rules;
 pub mod scan;
 pub mod schedule;
 pub mod show;
+pub mod sleep;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;
@@ -33,6 +36,10 @@ pub mod walk;
 mod soak_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod walk_tests;
+#[cfg(test)]
+mod beats_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

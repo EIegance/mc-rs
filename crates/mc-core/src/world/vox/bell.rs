@@ -1,0 +1,159 @@
+//! The VOX bell block (A3-1, `crate::bp_ext::vox_blocks::BELL`, id 216): what a player ringing it does. Hitting it (the start of a dig) or right-clicking it
+//! rings it: the sound `bp.bell.ring` at the bell, and - with the overhaul on (`vox_village_life`) - the village hears it (user decision Q3 of the alpha-3 audit,
+//! recommended option (a), pending the user's answer, `docs/decisions/pending/vox-a3-1-bell.md`):
+//!
+//! - with a hostile in the village (any time of day) the alarm starts, as when the village's own night look finds one ([`World::vox_alarm_look`]);
+//! - else by day it calls a gather: the villagers whose bell is this one walk to it for `bell.call-ticks` (a show of kind [`show_kind::CALL`], whose window is the
+//!   whole day; a director's show that is still running is not replaced);
+//! - else (night, no hostile) it is only the sound.
+//!
+//! No vanilla Random draw anywhere (a fixed pitch); a world without the overhaul only plays the sound.
+
+use super::*;
+use crate::bp_ext::vox_blocks::BELL_RING_SOUND;
+use crate::vox_ext::events::show_kind;
+
+/// The key (`VoxRuntime::show_step`) of a village's called gather: which bell was rung (a hash of its position, so a villager with another bell stays put).
+const K_CALL: i32 = 5;
+
+fn call_key(vid: i32) -> i32 {
+    vid.wrapping_mul(8).wrapping_add(K_CALL)
+}
+
+fn bell_hash(b: [i32; 3]) -> i32 {
+    b[0].wrapping_mul(73_856_093) ^ b[1].wrapping_mul(19_349_663) ^ b[2].wrapping_mul(83_492_791)
+}
+
+impl World {
+    /// A player rang the bell at (x, y, z): the sound, then the village's answer (see the module doc). Does nothing if there is no bell there.
+    pub(in crate::world) fn bell_ring(&mut self, x: i32, y: i32, z: i32) {
+        if self.get_block(x, y, z) != i32::from(mc_backports::ids::BELL) {
+            return;
+        }
+        if !self.is_multiplayer {
+            self.vox_sound_at((x, y, z), BELL_RING_SOUND, 2.0, 1.0);
+        }
+        let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
+        if !cfg.parts.village_life {
+            return;
+        }
+        let Some(ri) = self.vox_rec_near_bell([x, y, z]) else { return };
+        // a hostile in the village: the alarm (the look rings it only while a player is near the bell, which the ringer is)
+        let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
+        let vid = self.vox.as_ref().map_or(0, |v| v.villages[ri].id);
+        // (a quick clicker costs one look per 10 ticks per bell, not one per click)
+        let look = self.vox.as_ref().is_none_or(|v| v.rt.bell_look.get(&(x, y, z)).is_none_or(|&t| now.saturating_sub(t) >= 10 || t > now));
+        if look {
+            if let Some(v) = self.vox.as_mut() {
+                if v.rt.bell_look.len() > 64 {
+                    v.rt.bell_look.retain(|_, t| now.saturating_sub(*t) < 10);
+                }
+                v.rt.bell_look.insert((x, y, z), now);
+            }
+            self.vox_alarm_look(&cfg, ri);
+        }
+        let alarm = self.vox.as_ref().is_some_and(|v| ev_alarm_active(v.rt.alarm.get(&vid).copied(), now));
+        if alarm || (13_000..23_500).contains(&tod) {
+            return;
+        }
+        // by day: the gather
+        let Some(vox) = self.vox.as_mut() else { return };
+        if vox.rt.show.get(&vid).is_some_and(|&(kind, end)| kind != show_kind::CALL && now < end) {
+            return;
+        }
+        vox.rt.show.insert(vid, (show_kind::CALL, now + i64::from(cfg.bell_call_ticks)));
+        vox.rt.show_step.insert(call_key(vid), bell_hash([x, y, z]));
+    }
+
+    /// The record of the village a bell at `bell` belongs to: the nearest centre within the village's radius (and a margin of 16).
+    fn vox_rec_near_bell(&self, bell: [i32; 3]) -> Option<usize> {
+        let vox = self.vox.as_ref()?;
+        let d2 = |c: (i32, i32, i32)| (c.0 - bell[0]) as i64 * (c.0 - bell[0]) as i64 + (c.2 - bell[2]) as i64 * (c.2 - bell[2]) as i64;
+        vox.villages
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| d2(r.center) <= (r.radius.max(16) as i64 + 16).pow(2))
+            .min_by_key(|(_, r)| d2(r.center))
+            .map(|(i, _)| i)
+    }
+
+    /// Whether the gather a player called at village `vid` covers a villager whose bell is `bell` (called from `vox_events_pick` for a show of kind CALL).
+    pub(in crate::world) fn vox_call_covers(&self, vid: i32, bell: [i32; 3]) -> bool {
+        self.vox.as_ref().and_then(|v| v.rt.show_step.get(&call_key(vid)).copied()) == Some(bell_hash(bell))
+    }
+}
+
+fn ev_alarm_active(state: Option<(i64, i64)>, now: i64) -> bool {
+    crate::vox_ext::events::alarm_active(state, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vox_ext::{VoxVillage, VoxWorld};
+    use std::sync::Arc;
+
+    const BELL: i32 = 216;
+
+    fn flat_world() -> World {
+        let mut w = World::new(true);
+        let mut blocks = vec![0u8; 16 * 16 * 256];
+        for bx in 0..16 {
+            for bz in 0..16 {
+                for y in 0..64 {
+                    blocks[bx << 11 | bz << 7 | y] = 1;
+                }
+            }
+        }
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                w.insert_chunk(crate::chunk::Chunk::from_blocks(&blocks, cx, cz, true));
+            }
+        }
+        w
+    }
+
+    fn village_with_bell(day: bool) -> World {
+        let mut w = flat_world();
+        let cfg = Arc::new(VoxConfig::default());
+        let mut vox = VoxWorld::new(cfg);
+        vox.villages.push(VoxVillage { id: 4, center: (8, 64, 8), radius: 32, ..Default::default() });
+        w.vox = Some(Box::new(vox));
+        w.time = 1_000;
+        w.day_time = if day { 4_000 } else { 16_000 };
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        w
+    }
+
+    #[test]
+    fn ringing_by_day_calls_a_gather_that_covers_only_the_villagers_of_that_bell() {
+        let mut w = village_with_bell(true);
+        w.bell_ring(10, 64, 10);
+        let vox = w.vox.as_ref().unwrap();
+        assert_eq!(vox.rt.show.get(&4), Some(&(show_kind::CALL, 1_600)));
+        assert!(w.vox_call_covers(4, [10, 64, 10]) && !w.vox_call_covers(4, [11, 64, 10]) && !w.vox_call_covers(5, [10, 64, 10]));
+    }
+
+    #[test]
+    fn a_running_director_show_is_not_replaced_and_a_night_ring_without_a_hostile_is_only_the_sound() {
+        let mut w = village_with_bell(true);
+        w.vox.as_mut().unwrap().rt.show.insert(4, (show_kind::FEAST, 5_000));
+        w.bell_ring(10, 64, 10);
+        assert_eq!(w.vox.as_ref().unwrap().rt.show.get(&4), Some(&(show_kind::FEAST, 5_000)));
+        let mut n = village_with_bell(false);
+        n.bell_ring(10, 64, 10);
+        let vox = n.vox.as_ref().unwrap();
+        assert!(vox.rt.show.is_empty() && vox.rt.alarm.is_empty());
+    }
+
+    #[test]
+    fn ringing_where_there_is_no_bell_or_no_overhaul_does_nothing_but_the_sound() {
+        let mut w = village_with_bell(true);
+        w.bell_ring(11, 64, 11);
+        assert!(w.vox.as_ref().unwrap().rt.show.is_empty());
+        let mut plain = flat_world();
+        plain.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        plain.bell_ring(10, 64, 10);
+        assert!(plain.vox.is_none());
+    }
+}

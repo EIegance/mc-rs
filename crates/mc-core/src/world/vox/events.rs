@@ -12,6 +12,9 @@ use crate::vox_ext::events as ev;
 use crate::vox_ext::events::show_kind;
 use crate::vox_ext::types::{act, flag};
 
+/// The bell's ring (A3-1 ships `sound/bp/bell/ring.ogg` with the bell block).
+pub(in crate::world) const BELL_RING: &str = "bp.bell.ring";
+
 const K_STEPS: i32 = 0;
 const K_SCAN: i32 = 1;
 const K_RING: i32 = 2;
@@ -200,7 +203,7 @@ impl World {
 
     /// Looks for a hostile within the village radius (only with a player near the bell) and rings the alarm: the nearest awake villager with a bed within
     /// `events.alarm-range` of the bell is the ringer.
-    fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
+    pub(in crate::world) fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
         let now = self.time;
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(ri)) else { return };
         let (vid, center, radius) = (rec.id, rec.center, rec.radius.max(16));
@@ -251,8 +254,9 @@ impl World {
         }
     }
 
-    /// The schedule override of an event (the alarm: bed early, run to the bell; the gather shows): `Some((PHASE_EVENT, bell))`. Called first in `vox_override_pick`.
-    pub(in crate::world) fn vox_events_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+    /// The night look of the alarm, once per village and every 20th tick (every villager of the village passes here, in its pick or, between two picks, in its goal's
+    /// continue check). Returns the village's record index; `None` when no event can run (nothing showing, no alarm, daylight) or the villager has no village.
+    pub(in crate::world) fn vox_events_night_look(&mut self, cfg: &VoxConfig, ax: &AnimalCtx, tod: i32) -> Option<usize> {
         let vox = self.vox.as_ref()?;
         let dark = night(tod);
         if vox.rt.show.is_empty() && vox.rt.alarm.is_empty() && !dark {
@@ -261,13 +265,24 @@ impl World {
         let ri = self.vox_rec_of_arena(ax.vil.village?)?;
         let now = self.time;
         if dark && now % 20 == 0 {
-            // the night look, once per village and tick (every villager passes here)
             let k = key(vox.villages[ri].id, K_SCAN);
             if vox.rt.show_step.get(&k) != Some(&(now as i32)) {
                 self.vox.as_mut()?.rt.show_step.insert(k, now as i32);
                 self.vox_alarm_look(cfg, ri);
             }
         }
+        Some(ri)
+    }
+
+    /// Whether any village's alarm is ringing now (a goal then re-picks every tick: the ringer and the sleepers change at once).
+    pub(in crate::world) fn vox_alarm_any(&self) -> bool {
+        self.vox.as_ref().is_some_and(|v| v.rt.alarm.values().any(|s| ev::alarm_active(Some(*s), self.time)))
+    }
+
+    /// The schedule override of an event (the alarm: bed early, run to the bell; the gather shows): `Some((PHASE_EVENT, bell))`. Called first in `vox_override_pick`.
+    pub(in crate::world) fn vox_events_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let ri = self.vox_events_night_look(cfg, ax, tod)?;
+        let now = self.time;
         let vox = self.vox.as_ref()?;
         let vid = vox.villages[ri].id;
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
@@ -283,6 +298,10 @@ impl World {
         }
         let (kind, end) = vox.rt.show.get(&vid).copied()?;
         let bell = v.bell?;
+        // (a gather a player called with a bell: only the villagers of that bell, `bell.rs`)
+        if kind == show_kind::CALL && !self.vox_call_covers(vid, bell) {
+            return None;
+        }
         let (from, to) = ev::window(kind, cfg);
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
             return Some((super::schedule::PHASE_EVENT, pos(bell)));
@@ -340,7 +359,7 @@ impl World {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
-                self.nav_move_to(e, l, nav, bx as f64 + 0.5, by as f64, bz as f64 + 0.5, 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (bx as f64 + 0.5, by as f64, bz as f64 + 0.5), 0.6, ax.safe_fall);
             }
             super::show::set_event_activity(ax, act::IDLE);
             return;
@@ -348,7 +367,7 @@ impl World {
         if ringing {
             super::show::set_event_activity(ax, act::RING);
             if self.vox_step(key(vid, K_RING), now, 20, cfg.events_alarm_rings).is_some() {
-                self.vox_sound_at(target, "note.pling", 3.0, 0.9);
+                self.vox_sound_at(target, BELL_RING, 3.0, 0.9);
             }
             return;
         }
@@ -368,7 +387,7 @@ impl World {
                     }
                 }
                 if self.vox_step(steps_key, now, 40, cfg.events_funeral_tolls).is_some() {
-                    self.vox_sound_at(target, "note.pling", 3.0, 0.5);
+                    self.vox_sound_at(target, BELL_RING, 3.0, 0.5);
                 }
             }
             show_kind::PROMOTION | show_kind::FEAST | show_kind::FESTIVAL => {

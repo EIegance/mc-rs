@@ -40,6 +40,16 @@ pub fn keys() -> Vec<ExtKey> {
 add("Schedule", "schedule.offset", int(0, 6000), "600", &["Ticks either side of each schedule time over which villagers' departures are spread (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
 add("Schedule", "walk.giveup", int(60, 24000), "600", &["Ticks without progress before a villager gives up a walk for the day (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
 add("Schedule", "bell.call-ticks", int(20, 24000), "600", &["Ticks a bell call keeps the villagers gathering after it rings (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
+add("Schedule", "beats.player-range", int(0, 256), "64", &["Blocks within which a player must be for villagers to act out beats (work visits, nitwit life, children's play and bed, friends at the bell); 0 turns every beat off. With no player near the plain schedule runs and nothing extra is computed (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.slot-ticks", int(200, 6000), "1200", &["Length of one beat slot: the day's work window is cut into slots and each slot may hold one beat (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.min-ticks", int(20, 12000), "400", &["Shortest beat (a visit to another workstation, a sit at the bell), in ticks (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.max-ticks", int(20, 12000), "1200", &["Longest beat in ticks; never longer than the slot (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.work-chance", int(0, 100), "40", &["Percent of work slots in which a villager that has worked today walks to another workstation (fisherman, shepherd, librarian, cartographer, mason, toolsmith) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.nitwit-chance", int(0, 100), "70", &["Percent of day slots in which a nitwit sits at the bell or watches others work (else it wanders as in 1.6.4) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.friend-chance", int(0, 100), "70", &["Percent of villagers that meet a friend at the bell in the gather window (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.child-hop-ticks", int(20, 2400), "200", &["Ticks between the running targets of the children's play (tag near the bell or the homes) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.family-bed-radius", int(4, 128), "24", &["Blocks around a child in which it looks for the bed of an adult to sleep with (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.points-radius", int(8, 128), "32", &["Blocks around the bell whose workstations a village's beats may visit (looked up once a day from the POI index) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
     add("Needs: home, food, social, freedom", "needs.home.min-space", float(1.0, 256.0), "12.0", &["Effective floor cells per bed a room needs (12 is a 3x4 room, 3 high).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.flood-cap", int(16, 4096), "256", &["Cells of the room flood; a larger area is \"not in a room\".", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.cover-height", int(1, 32), "8", &["Every room cell must have a block within this many blocks above it.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -218,6 +228,7 @@ add("Schedule", "bell.call-ticks", int(20, 24000), "600", &["Ticks a bell call k
     add("Patrols and ranks", "merit.night", int(0, 100), "1", &["Merit for a night patrolled and returned alive.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "morale.group-kill", int(0, 100), "5", &["Morale a patrol member gains from a kill of another member within merit.group-radius.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "morale.night-cap", int(0, 1000), "30", &["Most morale a guard can gain in one night.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "morale.dry-nights", int(1, 30), "2", &["A guard loses morale.dawn-loss after this many dawns in a row without a kill (a kill starts the count again; 1 = at every dawn).", "Part of the villager overhaul alpha 3 (the user's decision); see docs/decisions/pending/vox-a3-2b-patrols.md."]);
     add("Cleric magic", "cleric.day-range", int(1, 64), "10", &["Blocks around a cleric in which it defends the village by day.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-min-level", int(1, 5), "2", &["Cleric level from which the day magic works.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Cleric magic", "cleric.day-cooldown", int(1, 24000), "200", &["Ticks between two day splashes on a hostile mob (before the level discount).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
@@ -375,7 +386,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 294);
+        assert_eq!(keys.len(), 305);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

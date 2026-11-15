@@ -75,6 +75,23 @@ pub fn pose(activity: u8, time: f32) -> VoxPose {
     }
 }
 
+/// Whether a villager is drawn lying in its bed: the sleeping flag of metadata 17 (the server sets it in a bed), or the sleep activity of metadata 18.
+pub fn is_sleeping(v: &VoxVillager) -> bool {
+    v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0 || v.activity == act::SLEEP
+}
+
+/// How a sleeping villager lies in its bed: flat on its back (face up, head behind it), not the dying mob's roll onto its side. Applied after the body yaw,
+/// in the model's frame (blocks and degrees): move `lift` up (the back rests on the mattress) and `along` back (the body's middle, not its feet, is at the
+/// villager's position), then pitch by `pitch` degrees about the x axis (-90: the face turns up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LieFlat {
+    pub lift: f32,
+    pub along: f32,
+    pub pitch: f32,
+}
+
+pub const LIE_FLAT: LieFlat = LieFlat { lift: 0.3, along: 0.9, pitch: -90.0 };
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // the rank badge (GUARDS-DESIGN: a crest on the head and a band on the tunic, two tinted boxes)
 
@@ -136,13 +153,19 @@ pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
     let mut fx = Fx::default();
     match activity {
         act::WORK => {
-            if t % 10 == 0 {
+            // (the farmer's sparkle once per 60 ticks, every other trade's every 10)
+            let every = if prof == Prof::Farmer { 60 } else { 10 };
+            if ticks.wrapping_add(salt.wrapping_mul(7)).rem_euclid(every) == 0 {
                 let name = match prof {
                     Prof::Farmer => Some("happyVillager"),
-                    Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith => Some("crit"),
-                    Prof::Librarian | Prof::Cartographer => Some("enchantmenttable"),
+                    Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith | Prof::Fletcher => Some("crit"),
+                    Prof::Librarian | Prof::Cartographer | Prof::Consul => Some("enchantmenttable"),
                     Prof::Cleric => Some("witchMagic"),
                     Prof::Butcher => Some("iconcrack_319"),
+                    Prof::Fisherman => Some("splash"),
+                    Prof::Leatherworker => Some("iconcrack_334"),
+                    Prof::Shepherd => Some("tilecrack_35"),
+                    Prof::Mason => Some("tilecrack_1"),
                     _ => None,
                 };
                 fx.particle = name.map(|n| (n.to_string(), 1.6, 0.0));
@@ -152,6 +175,7 @@ pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
                     Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith => Some(("random.anvil_use", 0.12, 1.0)),
                     Prof::Shepherd => Some(("mob.sheep.shear", 0.4, 1.0)),
                     Prof::Mason => Some(("dig.stone", 0.5, 0.8)),
+                    Prof::Fisherman => Some(("random.splash", 0.08, 1.2)),
                     _ => None,
                 };
             }
@@ -173,6 +197,7 @@ pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
 pub fn title_text(kind: u8, tier_code: u8, name: &str) -> String {
     match kind {
         mc_net::vox_channel::TITLE_CONQUEST => "Village conquered".to_string(),
+        mc_net::vox_channel::TITLE_ENTER => format!("{} - {}", if name.is_empty() { "Unnamed village" } else { name }, tier::name(tier_code)),
         _ => {
             let who = if name.is_empty() { "The village".to_string() } else { name.to_string() };
             let word = tier::name(tier_code);
@@ -268,10 +293,58 @@ mod tests {
     }
 
     #[test]
+    fn the_new_trades_have_their_effects() {
+        let names = |prof: Prof| -> Vec<String> { (0..100).filter_map(|t| work_effect(prof, act::WORK, t, 0).particle.map(|p| p.0)).collect() };
+        let sound = |prof: Prof| (0..100).filter_map(|t| work_effect(prof, act::WORK, t, 0).sound).collect::<Vec<_>>();
+        for (prof, name) in [
+            (Prof::Fisherman, "splash"),
+            (Prof::Fletcher, "crit"),
+            (Prof::Leatherworker, "iconcrack_334"),
+            (Prof::Shepherd, "tilecrack_35"),
+            (Prof::Mason, "tilecrack_1"),
+            (Prof::Consul, "enchantmenttable"),
+        ] {
+            let n = names(prof);
+            assert_eq!(n.len(), 10, "{prof:?}: every 10 ticks");
+            assert!(n.iter().all(|x| x == name), "{prof:?}");
+        }
+        // the farmer's sparkle once per 60 ticks
+        assert_eq!(names(Prof::Farmer).len(), 2, "two in 100 ticks");
+        let times: Vec<i32> = (0..300).filter(|t| work_effect(Prof::Farmer, act::WORK, *t, 5).particle.is_some()).collect();
+        assert!(times.windows(2).all(|w| w[1] - w[0] == 60) && times.len() == 5, "{times:?}");
+        // the fisherman's splash is quiet, one per 100 ticks; the fletcher and the leatherworker make no sound
+        let s = sound(Prof::Fisherman);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "random.splash");
+        assert!(s[0].1 <= 0.1);
+        assert!(sound(Prof::Fletcher).is_empty() && sound(Prof::Leatherworker).is_empty() && sound(Prof::Consul).is_empty());
+        // not at work: nothing (the table has no entry for a sleeper or an idle fisherman)
+        assert_eq!(work_effect(Prof::Fisherman, act::SLEEP, 0, 0), Fx::default());
+        assert_eq!(work_effect(Prof::Mason, act::IDLE, 0, 0), Fx::default());
+    }
+
+    #[test]
+    fn a_sleeper_lies_flat_on_its_back() {
+        let mut v = VoxVillager::fresh(0);
+        assert!(!is_sleeping(&v));
+        v.flags |= mc_core::vox_ext::types::flag::SLEEPING_NOW;
+        assert!(is_sleeping(&v));
+        let mut w = VoxVillager::fresh(0);
+        w.activity = act::SLEEP;
+        assert!(is_sleeping(&w));
+        // face up (a quarter turn about x), not the side roll of a dying mob (z)
+        assert_eq!(LIE_FLAT.pitch, -90.0);
+        let lie = std::hint::black_box(LIE_FLAT);
+        assert!(lie.lift > 0.0 && lie.along > 0.0);
+    }
+
+    #[test]
     fn titles_read_like_the_game() {
         assert_eq!(title_text(0, 2, "Oakham"), "Oakham is now a Town");
         assert_eq!(title_text(0, 3, ""), "The village is now a City");
         assert_eq!(title_text(0, 1, "Oakham"), "Oakham is now a Village");
         assert_eq!(title_text(1, 0, "Oakham"), "Village conquered");
+        assert_eq!(title_text(mc_net::vox_channel::TITLE_ENTER, 2, "Oakham"), "Oakham - Town");
+        assert_eq!(title_text(mc_net::vox_channel::TITLE_ENTER, 0, ""), "Unnamed village - Hamlet");
     }
 }

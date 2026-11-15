@@ -173,6 +173,8 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
         c.put("Patrol", Nbt::Byte(g.patrol as i8));
         c.put("Garrison", Nbt::Byte(g.garrison as i8));
         c.put("Hired", Nbt::Long(g.hired));
+        c.put("Dry", Nbt::Byte(g.dry as i8));
+        c.put("Killed", Nbt::Byte(g.killed as i8));
         if let Some(b) = g.billet {
             c.put("Billet", Nbt::IntArray(b.to_vec()));
         }
@@ -203,7 +205,7 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.bed = ga(n, "Bed");
     v.bell = ga(n, "Bell");
     v.inventory = stacks_from_list(n, "Inv");
-    v.flags = gi(n, "Flags").unwrap_or(0);
+    v.flags = gi(n, "Flags").unwrap_or(0) & !crate::vox_ext::types::flag::SLEEPING_NOW;
     v.flags_prev = gi(n, "Prev").unwrap_or(0);
     v.cycle = gi(n, "Cycle").unwrap_or(-1);
     v.need_bits = gi(n, "Need").unwrap_or(0);
@@ -246,6 +248,8 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
             garrison: gi(c, "Garrison").unwrap_or(0) != 0,
             hired: gl(c, "Hired").unwrap_or(0),
             billet: ga(c, "Billet"),
+            dry: gi(c, "Dry").unwrap_or(0).clamp(0, 255) as u8,
+            killed: gi(c, "Killed").unwrap_or(0) != 0,
         });
     }
     Some(v)
@@ -450,7 +454,7 @@ mod tests {
         v.eval_day = 12;
         v.origin_uuid = (-5, 9);
         v.offers.push(VoxOffer { a: ItemStack::new(388, 3, 0), b: None, r: ItemStack::new(265, 2, 0), uses: 1, max: 4, tier: 2 });
-        v.guard = Some(VoxGuardState { morale: 50, armour_tier: 1, weapon_tier: 2, loot: vec!["bone".into()], rank: 2, merit: 300, form: [1, 0, 4], patrol: 2, garrison: true, hired: 9, billet: Some([5, 64, 6]) });
+        v.guard = Some(VoxGuardState { morale: 50, armour_tier: 1, weapon_tier: 2, loot: vec!["bone".into()], rank: 2, merit: 300, form: [1, 0, 4], patrol: 2, garrison: true, hired: 9, billet: Some([5, 64, 6]), dry: 1, killed: true });
         v.bandit = true;
         v.moved_day = 11;
         let back = vox_from_nbt(&vox_to_nbt(&v)).expect("reads");

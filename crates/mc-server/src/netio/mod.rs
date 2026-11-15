@@ -1,12 +1,15 @@
 //! The sockets: the handshake / key exchange / login of `ServerLoginNetworkHandler` and the framing and AES/CFB8 of
 //! `RemoteConnection`, so the original client can join this server. Non-blocking; polled once per server tick.
 
+pub mod codec;
+
 use crate::{Net, Server};
+use codec::{ConnCodec, Control, Event, Phase, RsaResult};
 use mc_net::packets::{ClientReply, Key, PingHost};
 use mc_net::packets_gen::{ClientStatus, Disconnect, Handshake};
-use mc_net::{In, JString, NetError, Out, Packet};
+use mc_net::{In, JString, Out, Packet};
 use rsa::pkcs8::EncodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use rsa::RsaPrivateKey;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -27,9 +30,8 @@ struct Conn {
     /// The peer's address (`max-connections-per-ip`).
     peer: Option<std::net::IpAddr>,
     state: State,
-    /// Decrypted bytes read and not yet parsed.
-    rbuf: Vec<u8>,
-    dec: Option<Cfb8>,
+    /// The framing half (NIO-1): the read buffer, the decryptor, the packet ids of the phase.
+    codec: ConnCodec,
     enc: Option<Cfb8>,
     name: Option<String>,
     nonce: [u8; 4],
@@ -41,8 +43,6 @@ struct Conn {
     close_after_flush: bool,
     /// The player's connection number once logged in.
     player: Option<u32>,
-    /// When bytes last arrived (`RemoteConnection`'s read timeout is 30 s; a ping packet that stops in the middle is given up after 1.5 s).
-    last_data: Instant,
     /// The server tick whose login tick this connection has had (`ListenThread.tick` runs once per server tick; the sockets are polled
     /// before and after it).
     counted_tick: i32,
@@ -77,6 +77,27 @@ pub struct Listener {
     pub login_timeout: Duration,
     /// Whether loopback addresses count for `max_connections_per_ip` as well (false: they never do; a test sets it).
     pub limit_loopback: bool,
+    /// A record of what the ticks applied (poll, connection, event, id, hash of the packet, tick tag): None (the default) records nothing.
+    pub trace: Option<Vec<TraceRow>>,
+    polls: u64,
+}
+
+/// One applied [`Event`] of [`Listener::trace`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceRow {
+    pub poll: u64,
+    pub conn: usize,
+    /// "frame", "unparsed", "fail" or "updater".
+    pub kind: &'static str,
+    pub id: u8,
+    /// FNV-1a of the packet (`raw`), 0 for an event without one.
+    pub hash: u64,
+    /// The tick the packet is queued for.
+    pub tag: i32,
+}
+
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf29ce484222325u64, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x100000001b3))
 }
 
 fn frame(p: &dyn Packet) -> Vec<u8> {
@@ -179,7 +200,7 @@ impl Listener {
         listener.set_nonblocking(true)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
-        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false })
+        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, polls: 0 })
     }
 
     /// The connections the listener holds now (those that ended are gone after the poll that saw them end).
@@ -189,7 +210,7 @@ impl Listener {
 
     /// The decrypted bytes the connections have read and not parsed (bounded: [`MAX_READ_BUFFER`]).
     pub fn read_buffered(&self) -> usize {
-        self.conns.iter().map(|c| c.rbuf.len()).sum()
+        self.conns.iter().map(|c| c.codec.buffered()).sum()
     }
 
     /// The port the listener is bound to (the one the OS gave for port 0).
@@ -241,6 +262,7 @@ impl Listener {
     pub fn poll_at(&mut self, server: &mut Server, next_tick: i32) {
         // VOICE: the relay's frames for listeners on the TCP fallback go to their outboxes before the sockets are written (nothing with voice off)
         server.net().voice_pump();
+        self.polls += 1;
         while let Ok((mut stream, a)) = self.listener.accept() {
             let _ = stream.set_nonblocking(true);
             let _ = stream.set_nodelay(true);
@@ -255,8 +277,7 @@ impl Listener {
                 stream,
                 addr: a.to_string(),
                 state: State::Login,
-                rbuf: Vec::new(),
-                dec: None,
+                codec: ConnCodec::new(Instant::now()),
                 enc: None,
                 name: None,
                 nonce: [0; 4],
@@ -266,7 +287,6 @@ impl Listener {
                 wbuf: Vec::new(),
                 close_after_flush: false,
                 player: None,
-                last_data: Instant::now(),
                 counted_tick: -1,
                 close_at: None,
                 accepted_at: Instant::now(),
@@ -276,9 +296,11 @@ impl Listener {
             });
         }
         let mut conns = std::mem::take(&mut self.conns);
-        for c in conns.iter_mut() {
-            self.service(c, server, next_tick);
+        let mut trace = self.trace.take();
+        for (i, c) in conns.iter_mut().enumerate() {
+            self.service(c, (i, self.polls), server, next_tick, &mut trace);
         }
+        self.trace = trace;
         self.conns = conns;
         self.reap(server);
     }
@@ -327,7 +349,7 @@ impl Listener {
         c.state = State::Closed;
     }
 
-    fn service(&self, c: &mut Conn, server: &mut Server, next_tick: i32) {
+    fn service(&self, c: &mut Conn, at: (usize, u64), server: &mut Server, next_tick: i32, trace: &mut Option<Vec<TraceRow>>) {
         let mut buf = [0u8; 8192];
         let mut read_now = 0usize;
         // ROBUST-NET: a closing connection reads no more into its buffer (what arrives is thrown away, so the client's socket does not reset
@@ -344,12 +366,7 @@ impl Listener {
                 }
                 Ok(n) => {
                     read_now += n;
-                    c.last_data = Instant::now();
-                    let mut chunk = buf[..n].to_vec();
-                    if let Some(d) = &mut c.dec {
-                        d.decrypt(&mut chunk);
-                    }
-                    c.rbuf.extend_from_slice(&chunk);
+                    c.codec.feed(&buf[..n], Instant::now());
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => {
@@ -360,62 +377,25 @@ impl Listener {
             }
         }
         // (`socket.setSoTimeout(30000)`: a connection that sends nothing for 30 s is dropped)
-        if c.last_data.elapsed() > Duration::from_secs(30) && !c.close_after_flush {
+        if c.codec.last_data().elapsed() > Duration::from_secs(30) && !c.close_after_flush {
             Self::fail(c, "java.net.SocketTimeoutException: Read timed out");
             return;
         }
-        while !c.rbuf.is_empty() && !c.close_after_flush && c.state != State::Closed {
-            let id = c.rbuf[0];
-            // (the original's reader blocks for the rest of a ping that arrived in pieces, 1.5 s at most (`setSoTimeout(1500)`), then
-            // reads what it has: `PingHostPacket.read` swallows the failure)
-            if id == 254 && !ping_complete(&c.rbuf[1..]) && c.last_data.elapsed() < Duration::from_millis(1500) {
-                break;
-            }
-            // SRV-UPDATE: a client that wants the server's update asks for it before any handshake; the connection goes to the download thread
-            if id == mc_update::proto::PACKET_ID && c.state == State::Login && c.name.is_none() && c.dec.is_none() {
-                if let Some(updates) = &self.updates {
-                    if c.rbuf.len() < mc_update::proto::REQUEST_LEN {
-                        break;
-                    }
-                    let request = c.rbuf[..mc_update::proto::REQUEST_LEN].to_vec();
-                    if let (Ok(clone), Ok(peer)) = (c.stream.try_clone(), c.stream.peer_addr()) {
-                        updates.spawn(clone, request, peer.ip());
-                    }
-                    // (this end is dropped: the clone keeps the socket open for the download thread)
-                    c.rbuf.clear();
-                    c.state = State::Closed;
-                    break;
+        // the inline transport applies each event of the codec as it comes (a gate is answered before the next packet is framed)
+        let now = Instant::now();
+        while !c.close_after_flush && c.state != State::Closed {
+            let Some(ev) = c.codec.next(now, &self.key, self.updates.is_some()) else { break };
+            self.apply(c, at, server, next_tick, ev, trace);
+            if c.codec.is_gated() {
+                if c.close_after_flush || c.state == State::Closed {
+                    c.codec.resume(Control::Stop);
+                } else {
+                    c.codec.resume(Control::Resume { phase: if c.state == State::Play { Phase::Play } else { Phase::Login }, decrypt: None });
                 }
             }
-            if !C2S.contains(&id) {
-                Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
-                break;
-            }
-            // (a state's unknown id is `handleUnknownPacket`: the login state does not parse what it will not use)
-            if c.state == State::Login && !LOGIN_IDS.contains(&id) {
-                Self::disconnect(c, "Protocol error");
-                break;
-            }
-            let Some(mut p) = mc_net::create(id) else {
-                Self::fail(c, &format!("java.io.IOException: Bad packet id {id}"));
-                break;
-            };
-            let mut r = In::new(&c.rbuf[1..]);
-            match p.read(&mut r) {
-                Err(NetError::Eof) => break,
-                Err(e) => {
-                    Self::fail(c, &format!("{e:?}"));
-                    break;
-                }
-                Ok(()) => {}
-            }
-            let used = c.rbuf.len() - r.remaining();
-            let raw: Vec<u8> = c.rbuf[..used].to_vec();
-            c.rbuf.drain(..used);
-            self.handle(c, server, next_tick, id, &raw);
         }
         // ROBUST-NET: bytes that wait unparsed past the limit are no packet a client sends
-        if c.rbuf.len() > MAX_READ_BUFFER && c.state != State::Closed && !c.close_after_flush {
+        if c.codec.buffered() > MAX_READ_BUFFER && c.state != State::Closed && !c.close_after_flush {
             Self::fail(c, "java.io.IOException: receive buffer overflow");
             return;
         }
@@ -450,6 +430,7 @@ impl Listener {
                     server.net().players[idx].ip = Some(ip);
                     c.player = Some(server.net().players[idx].conn);
                     c.state = State::Play;
+                    c.codec.set_phase(Phase::Play);
                 }
             } else if (c.ticks > 600 && first) || (!self.login_timeout.is_zero() && c.accepted_at.elapsed() > self.login_timeout) {
                 // (`login-timeout` is wall-clock time: the 600 ticks stretch when the server lags, and a client that sends a byte now and then
@@ -557,7 +538,33 @@ impl Listener {
         }
     }
 
-    fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8]) {
+    /// One event of the codec on the tick: what `service` did inline before the split.
+    fn apply(&self, c: &mut Conn, at: (usize, u64), server: &mut Server, next_tick: i32, ev: Event, trace: &mut Option<Vec<TraceRow>>) {
+        if let Some(t) = trace {
+            let (kind, id, hash) = match &ev {
+                Event::Frame { id, raw, .. } => ("frame", *id, fnv(raw)),
+                Event::Unparsed { id } => ("unparsed", *id, 0),
+                Event::Fail(_) => ("fail", 0, 0),
+                Event::ToUpdater(_) => ("updater", mc_update::proto::PACKET_ID, 0),
+            };
+            t.push(TraceRow { poll: at.1, conn: at.0, kind, id, hash, tag: next_tick });
+        }
+        match ev {
+            Event::Frame { id, raw, at, rsa } => self.handle(c, server, next_tick, id, &raw, at, rsa),
+            Event::Unparsed { .. } => Self::disconnect(c, "Protocol error"),
+            Event::Fail(why) => Self::fail(c, &why),
+            Event::ToUpdater(request) => {
+                if let (Some(updates), Ok(clone), Ok(peer)) = (&self.updates, c.stream.try_clone(), c.stream.peer_addr()) {
+                    updates.spawn(clone, request, peer.ip());
+                }
+                // (this end is dropped: the clone keeps the socket open for the download thread)
+                c.state = State::Closed;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle(&self, c: &mut Conn, server: &mut Server, next_tick: i32, id: u8, raw: &[u8], at: Instant, rsa: Option<RsaResult>) {
         match c.state {
             State::Play => match id {
                 // the keep-alive answer is stamped as it is read (not queued for the tick: `Net::keepalive_answered`)
@@ -565,7 +572,7 @@ impl Listener {
                     if let Some(eid) = c.player {
                         if let Some(idx) = server.net().players.iter().position(|p| p.conn == eid) {
                             let k: mc_net::packets_gen::KeepAlive = parse(raw);
-                            server.net().keepalive_answered(idx, k.timeMillis, Instant::now());
+                            server.net().keepalive_answered(idx, k.timeMillis, at);
                         }
                     }
                 }
@@ -635,15 +642,12 @@ impl Listener {
                     if c.enc.is_some() {
                         return Self::disconnect(c, "Protocol error");
                     }
-                    let r: ClientReply = parse(raw);
-                    // (the reader thread decrypts the secret as the packet comes in: a block that is no RSA block, or a secret that is no
-                    // AES key, is an exception that closes the connection)
-                    let secret = match self.key.decrypt(Pkcs1v15Encrypt, &r.reply) {
-                        Ok(s) if s.len() == 16 => s,
-                        _ => return Self::fail(c, "javax.crypto.BadPaddingException"),
-                    };
+                    // (the codec decrypted both RSA blocks where it framed the packet: the reader thread decrypts the secret as the packet comes
+                    // in; a block that is no RSA block, or a secret that is no AES key, is an exception that closes the connection)
+                    let Some(rsa) = rsa else { return Self::disconnect(c, "Protocol error") };
+                    let Ok(secret) = rsa.secret else { return Self::fail(c, "javax.crypto.BadPaddingException") };
                     // (the handler then reads the nonce: an exception there is the listener's "Internal server error")
-                    let Ok(n) = self.key.decrypt(Pkcs1v15Encrypt, &r.nonce) else {
+                    let Some(Ok(n)) = rsa.nonce else {
                         crate::slog!("Failed to handle packet for {}: javax.crypto.BadPaddingException", who(c));
                         return Self::disconnect(c, "Internal server error");
                     };
@@ -654,9 +658,7 @@ impl Listener {
                     // in the clear: it is decrypted now)
                     Self::send(c, &ClientReply::default());
                     c.enc = Some(Cfb8::new(&secret));
-                    let mut d = Cfb8::new(&secret);
-                    d.decrypt(&mut c.rbuf);
-                    c.dec = Some(d);
+                    c.codec.resume(Control::Resume { phase: Phase::Login, decrypt: Some(secret) });
                 }
                 205 => {
                     let s: ClientStatus = parse(raw);
@@ -717,26 +719,10 @@ pub fn ping_reply(legacy: bool, motd: &str, count: usize, max: i32) -> String {
     out
 }
 
-/// Whether `PingHost.read` has all the bytes it reads (`body`: after the id): a short buffer is the original blocking for more.
-fn ping_complete(body: &[u8]) -> bool {
-    let mut r = In::new(body);
-    let mut all = || -> Result<(), NetError> {
-        r.byte()?;
-        r.byte()?;
-        r.string(255)?;
-        r.short()?;
-        if r.byte()? >= 73 {
-            r.string(255)?;
-            r.int()?;
-        }
-        Ok(())
-    };
-    !matches!(all(), Err(NetError::Eof))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{is_queued, ping_complete, ping_reply};
+    use super::codec::ping_complete;
+    use super::{is_queued, ping_reply};
     use mc_net::packets::PingHost;
     use mc_net::{JString, Out, Packet};
 

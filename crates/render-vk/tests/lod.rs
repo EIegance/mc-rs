@@ -1182,3 +1182,74 @@ fn the_pictures_of_a_fixed_scene_are_pinned_on_host_and_device_local_arenas() {
     assert_eq!(dev, PINNED, "device-local arenas (actual: {dev:x?})");
     e.finish();
 }
+
+/// LK-5: a floor with a wall on its far side: the inner corner where the wall meets the floor darkens with the ambient occlusion (the corner rule on the
+/// occupancy bits), nothing else changes, and a section uploaded without occupancy (or the option off) draws as it always did.
+#[test]
+fn the_inner_corner_of_an_l_wall_darkens_with_ambient_occlusion() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let key = SectionKey::new(0, 0, 0, 0, 0);
+    // floor: y < 8 everywhere; wall: x >= 20, y < 14
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..14 {
+        for z in 0..32 {
+            for x in 0..32 {
+                if y < 8 || x >= 20 {
+                    v[voxel::index(x, y, z)] = voxel::pack(STONE << 4, 1, 0xF0);
+                }
+            }
+        }
+    }
+    let s = Section::from_voxels(key, Source::Real, 1, v, &table());
+    let nb = Neighbors::default();
+    let mut m = mesh_section(&s, &nb, &table(), &|_, _| false);
+    m.occupancy = mc_lod::mesh::occupancy(&s, &nb, &table());
+    assert!(m.occupancy.is_some());
+    // the camera is above the floor, left of the wall, looking at the corner line (x = 20, y = 8) from the side
+    let p = params((6.0, 14.0, 16.0), [1.0, -0.55, 0.0], &lm);
+    // 1. no occupancy uploaded: the option makes no difference
+    assert!(r.lod.upload_with_occupancy(key.raw(), key.origin(), 0, &m.solid, &m.water, None));
+    r.lod.set_ambient_occlusion(false);
+    let (plain, _) = r.render(SKY, &p).unwrap();
+    r.lod.set_ambient_occlusion(true);
+    let (no_data, _) = r.render(SKY, &p).unwrap();
+    assert_eq!(plain.rgba, no_data.rgba, "a section without occupancy has no AO");
+    // 2. with occupancy but the option off: the same again
+    assert!(r.lod.upload_with_occupancy(key.raw(), key.origin(), 0, &m.solid, &m.water, m.occupancy.as_deref()));
+    r.lod.set_ambient_occlusion(false);
+    let (off, _) = r.render(SKY, &p).unwrap();
+    assert_eq!(plain.rgba, off.rgba, "the option off draws as before");
+    // 3. on: only darker, a strip of the floor along the wall and of the wall along the floor changes
+    r.lod.set_ambient_occlusion(true);
+    let (on, _) = r.render(SKY, &p).unwrap();
+    save("ao_off.png", &off);
+    save("ao_on.png", &on);
+    let (mut darker, mut brighter, mut darkest) = (0, 0, 1.0f32);
+    for y in 0..H {
+        for x in 0..W {
+            let (a, b) = (px(&off, x, y), px(&on, x, y));
+            let (la, lb) = (a[0] as f32 + a[1] as f32 + a[2] as f32, b[0] as f32 + b[1] as f32 + b[2] as f32);
+            if lb > la + 1.0 {
+                brighter += 1;
+            } else if lb < la * 0.95 && la > 30.0 {
+                darker += 1;
+                darkest = darkest.min(lb / la);
+            }
+        }
+    }
+    assert_eq!(brighter, 0, "AO never brightens");
+    assert!(darker > 150, "the corner strip darkens: {darker} pixels");
+    // the darkest pixels sit at the corner (the rule's 0.8 / 0.6 steps and the interpolation: well under 0.8)
+    assert!(darkest < 0.8, "the corner reaches {darkest}");
+    // the floor near the camera (the bottom rows) is untouched
+    for y in H * 3 / 4..H {
+        for x in 0..W {
+            assert_eq!(px(&off, x, y), px(&on, x, y), "x {x} y {y}");
+        }
+    }
+    r.lod.remove(key.raw());
+    drop(r);
+    e.finish();
+}
