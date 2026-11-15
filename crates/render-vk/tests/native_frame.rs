@@ -497,7 +497,7 @@ fn terrain_calls_queued_in_the_stream_draw_what_the_gl_threads_calls_draw() {
         let pass_bits = |slots: Vec<usize>| {
             e.snapshot_camera();
             let tt = Arc::clone(t);
-            let mut words = vec![0u64; 2];
+            let mut words = [0u64; 2];
             for s in slots {
                 words[s >> 6] |= 1 << (s & 63);
             }
