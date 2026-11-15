@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(hint_text(&row(200, 0, 0)), "Not met");
     }
 
-    fn happy() -> HappyInfo {
+    fn sample_happy() -> HappyInfo {
         HappyInfo {
             village: 3,
             needs: 38,
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn the_happiness_line_names_its_three_parts_and_they_add_up() {
-        let h = happy();
+        let h = sample_happy();
         assert_eq!(h.total(), 62);
         assert_eq!(happy_line(&h), "Happiness 62: Needs 38/50, Safety 15/25, Leisure 9/25");
         let tip = happy_tooltip(&h);
