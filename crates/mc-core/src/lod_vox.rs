@@ -362,7 +362,11 @@ mod tests {
         let mut dug = Chunk::empty(0, 0);
         dug.set_block(0, 0, 0, STONE, 0, true);
         commit_columns(&st, &[voxelize_chunk(&mut dug, 0, true, 12)], DEFAULT_TOP_LEVEL).unwrap();
-        assert!(st.get(k).unwrap().is_none(), "row 1 held only chunk (0,0)'s blocks: the section is gone");
+        // (the row is real air now, known: the mips above must not take seed terrain there)
+        let gone = st.get(k).unwrap().expect("row 1 holds known air, not nothing");
+        assert!(gone.is_all_air() && !gone.is_no_data(), "row 1 held only chunk (0,0)'s blocks: it is air now");
+        assert_eq!(gone.get(5, 7, 5), voxel::KNOWN_AIR, "the dug chunk's quarter");
+        assert_eq!(gone.get(5, 7, 16 + 5), voxel::OPEN_AIR, "a quarter no chunk wrote is still no data");
         let row0 = st.get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
         assert_eq!(voxel::block_id(at(&row0, 0, 0, 0)), STONE as u16);
         assert!(voxel::is_air(at(&row0, 5, 5, 5)), "the old floor of chunk (0,0) is gone");
@@ -509,8 +513,10 @@ mod tests {
         let mut empty = Chunk::empty(-3, 7);
         let col = voxelize_chunk(&mut empty, 0, true, 1);
         assert_eq!(col.solid_rows(), 0);
-        assert!(commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap().is_empty());
-        assert_eq!(st.section_count(), 0);
+        // (an empty chunk is real air: every row is stored as known air, so the mips above and the seed fill leave the column empty)
+        assert!(!commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap().is_empty());
+        assert!(st.section_count() >= 8);
+        assert!(st.get(SectionKey::new(0, 0, -2, 3, 3)).unwrap().is_some_and(|s| s.is_all_air() && !s.is_no_data()));
         assert!(commit_columns(&st, &[], DEFAULT_TOP_LEVEL).unwrap().is_empty());
         // a chunk without sky light (the Nether) and one with short arrays
         let mut dark = Chunk::empty(0, 0);
