@@ -98,7 +98,7 @@ fn explicit(key: &str) -> Option<&'static str> {
     Some(match key {
         // Server: the basics of a server
         "motd" | "server-port" | "server-ip" | "max-players" | "white-list" | "online-mode" | "gamemode" | "force-gamemode" | "difficulty" | "pvp"
-        | "view-distance" | "player-idle-timeout" | "op-permission-level" | "texture-pack" | "simulation-distance" | "tick-limit-to-view" | "server-relight" | "extended-view-distance" => "server",
+        | "view-distance" | "player-idle-timeout" | "op-permission-level" | "texture-pack" | "simulation-distance" | "tick-limit-to-view" | "server-relight" | "network-io-threads" | "extended-view-distance" => "server",
         // World: the vanilla world keys
         "level-name" | "level-seed" | "level-type" | "generator-settings" | "generate-structures" | "hardcore" | "allow-nether" | "max-build-height"
         | "spawn-protection" => "world",

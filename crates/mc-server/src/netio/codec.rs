@@ -47,6 +47,9 @@ pub enum Control {
     Resume { phase: Phase, decrypt: Option<[u8; 16]> },
     /// The connection is closing: nothing more is framed (what is read is only thrown away by the transport).
     Stop,
+    /// NIO-2 (threaded transport): the tick moved the connection to `phase` (the login finished) while the codec runs ahead of it on a reader thread.
+    /// Not an answer to a gate: a gated codec stays gated.
+    SetPhase(Phase),
 }
 
 pub struct ConnCodec {
@@ -60,12 +63,14 @@ pub struct ConnCodec {
     last_data: Instant,
     /// Framing waits for a [`Control`].
     gated: bool,
+    /// The gate is an [`Event::Unparsed`] (the id was not framed: it can be framed again in another phase).
+    gate_unparsed: bool,
     stopped: bool,
 }
 
 impl ConnCodec {
     pub fn new(now: Instant) -> Self {
-        Self { rbuf: Vec::new(), dec: None, phase: Phase::Login, saw_handshake: false, last_data: now, gated: false, stopped: false }
+        Self { rbuf: Vec::new(), dec: None, phase: Phase::Login, saw_handshake: false, last_data: now, gated: false, gate_unparsed: false, stopped: false }
     }
 
     /// The decrypted bytes that wait unframed.
@@ -106,9 +111,26 @@ impl ConnCodec {
                     self.dec = Some(d);
                 }
                 self.gated = false;
+                self.gate_unparsed = false;
             }
             Control::Stop => self.stopped = true,
+            Control::SetPhase(phase) => {
+                self.phase = phase;
+                // (an id the login state did not handle is framed again by the play state: the login that moved the phase answers that gate)
+                if phase == Phase::Play && self.gate_unparsed {
+                    self.gated = false;
+                    self.gate_unparsed = false;
+                }
+            }
         }
+    }
+
+    /// How much longer a ping that arrived in pieces is waited for (None: nothing waits; the threaded reader's read timeout).
+    pub fn ping_wait(&self, now: Instant) -> Option<Duration> {
+        if self.gated || self.stopped || self.rbuf.first() != Some(&254) || ping_complete(&self.rbuf[1..]) {
+            return None;
+        }
+        Duration::from_millis(1500).checked_sub(now.saturating_duration_since(self.last_data))
     }
 
     /// The next event of the buffered bytes, or None when more bytes (or the tick's [`Control`]) are needed. `key` is the RSA key of the
@@ -139,6 +161,7 @@ impl ConnCodec {
         // (a state's unknown id is `handleUnknownPacket`: the login state does not parse what it will not use)
         if self.phase == Phase::Login && !LOGIN_IDS.contains(&id) {
             self.gated = true;
+            self.gate_unparsed = true;
             return Some(Event::Unparsed { id });
         }
         let Some(mut p) = mc_net::create(id) else {

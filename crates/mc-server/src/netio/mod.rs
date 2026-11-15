@@ -2,6 +2,7 @@
 //! `RemoteConnection`, so the original client can join this server. Non-blocking; polled once per server tick.
 
 pub mod codec;
+pub mod threaded;
 
 use crate::{Net, Server};
 use codec::{ConnCodec, Control, Event, Phase, RsaResult};
@@ -12,6 +13,8 @@ use rsa::pkcs8::EncodePublicKey;
 use rsa::RsaPrivateKey;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// AES/CFB8/NoPadding, the key doubling as the IV (`EncryptionUtils`).
@@ -33,6 +36,10 @@ struct Conn {
     /// The framing half (NIO-1): the read buffer, the decryptor, the packet ids of the phase.
     codec: ConnCodec,
     enc: Option<Cfb8>,
+    /// The stream is encrypted (inline: `enc` is set; threaded: the writer and the reader were told).
+    enc_on: bool,
+    /// NIO-2: the threaded transport's half (None: the inline transport, which reads and writes `stream` itself).
+    th: Option<threaded::ThConn>,
     name: Option<String>,
     nonce: [u8; 4],
     accepted: bool,
@@ -62,7 +69,7 @@ struct Conn {
 pub struct Listener {
     listener: TcpListener,
     conns: Vec<Conn>,
-    key: RsaPrivateKey,
+    key: Arc<RsaPrivateKey>,
     public_der: Vec<u8>,
     pub motd: String,
     /// Count a login tick on every poll instead of once per server tick (a test that polls without ticking the server).
@@ -79,7 +86,58 @@ pub struct Listener {
     pub limit_loopback: bool,
     /// A record of what the ticks applied (poll, connection, event, id, hash of the packet, tick tag): None (the default) records nothing.
     pub trace: Option<Vec<TraceRow>>,
+    /// Audit #6 (threaded transport): the milliseconds a non-loopback address must wait between two connections (0: no throttle).
+    pub throttle_ms: u64,
+    /// `max-pending-logins`: connections in the login phase the listener holds in all (0: no cap; loopback is exempt unless `limit_loopback`).
+    pub max_pending_logins: usize,
+    /// `max-pending-per-ip`: connections in the login phase one address (IPv6: one /64) may hold (0: no cap).
+    pub max_pending_per_ip: usize,
+    /// [`WRITE_STALL`]: how long a client may read nothing of its queue (threaded transport; connections made after the change; a test shortens it).
+    pub write_stall: Duration,
+    /// NIO-2: the threaded transport (None: inline).
+    th: Option<threaded::ThListener>,
     polls: u64,
+}
+
+/// How the sockets are served (NIO-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoMode {
+    /// Every read, decode, encode and write happens inside [`Listener::poll_at`] on the calling thread: the behaviour of the port before NIO-2
+    /// (the default of [`Listener::bind`]; the goldens and the parity tests run on it).
+    Inline,
+    /// I/O threads read, decode, encode and write; the tick only drains what was decoded (`docs/decisions/pending/net-io-off-tick.md`).
+    Threaded,
+}
+
+impl IoMode {
+    /// `MC_NETIO` overrides the setting: `threaded` / `inline` (any case); anything else (or unset) leaves the choice to the setting.
+    pub fn env_override() -> Option<Self> {
+        Self::parse_override(std::env::var("MC_NETIO").ok().as_deref())
+    }
+
+    /// [`Self::env_override`] of a given value of `MC_NETIO` (None: unset).
+    pub fn parse_override(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some(v) if v.eq_ignore_ascii_case("threaded") => Some(IoMode::Threaded),
+            Some(v) if v.eq_ignore_ascii_case("inline") => Some(IoMode::Inline),
+            _ => None,
+        }
+    }
+
+    /// The transport for the setting `threads` and a given `MC_NETIO` value: the override wins, else the setting.
+    pub fn choose(threads: bool, env: Option<&str>) -> Self {
+        Self::parse_override(env).unwrap_or(if threads { IoMode::Threaded } else { IoMode::Inline })
+    }
+
+    /// The transport of a server whose `network-io-threads` setting is `threads` (NIO-3): `MC_NETIO` first, else the setting.
+    pub fn for_setting(threads: bool) -> Self {
+        Self::choose(threads, std::env::var("MC_NETIO").ok().as_deref())
+    }
+
+    /// `MC_NETIO=threaded` selects the threaded transport, anything else the inline one (what [`Listener::bind`] uses: tests and the goldens stay inline).
+    pub fn from_env() -> Self {
+        Self::env_override().unwrap_or(IoMode::Inline)
+    }
 }
 
 /// One applied [`Event`] of [`Listener::trace`].
@@ -147,6 +205,12 @@ pub const MAX_VOICE_FRAMES_PER_SEC: u32 = 200;
 /// The defaults of `max-connections-per-ip` and `login-timeout` (generous: a LAN behind one address, a slow modem).
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 32;
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 60;
+/// The defaults of `max-pending-logins` and `max-pending-per-ip`: connections that have not finished their login (a ping counts until it closes), in all and
+/// per address (an IPv6 address by its /64, see [`threaded::addr_key`]); 0 is no cap. Both transports apply them; loopback is exempt like for
+/// `max-connections-per-ip`. The per-address cap leaves room for a classroom or a household behind one address logging in together; the total is
+/// well above what a slowloris from a few addresses can hold, and a slot is freed by `login-timeout` (60 s).
+pub const DEFAULT_MAX_PENDING_LOGINS: usize = 256;
+pub const DEFAULT_MAX_PENDING_PER_ADDR: usize = 16;
 /// The capacity a player's outbox keeps after a write (a chunk burst's larger buffer is let go).
 const OUTBOX_KEEP: usize = 256 * 1024;
 
@@ -154,6 +218,8 @@ const OUTBOX_KEEP: usize = 256 * 1024;
 /// handler reads is "disconnect.overflow" (a valid client sends a few dozen a tick).
 pub const MAX_QUEUED_PACKETS: usize = 4096;
 pub const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+/// Threaded transport: the events of one connection the tick applies in one poll (the rest waits for the next).
+pub const MAX_DRAIN_PER_POLL: usize = 4096;
 
 /// `StringUtils.stripFormatting`: every `\u00A7` followed by one of `0-9 a-f k-o r` (any case) is cut out.
 pub fn strip_formatting(s: &str) -> String {
@@ -196,11 +262,35 @@ fn who(c: &Conn) -> &str {
 
 impl Listener {
     pub fn bind(host: &str, port: u16, motd: &str) -> std::io::Result<Self> {
+        Self::bind_with(host, port, motd, IoMode::from_env())
+    }
+
+    pub fn bind_with(host: &str, port: u16, motd: &str, mode: IoMode) -> std::io::Result<Self> {
         let listener = TcpListener::bind((host, port))?;
-        listener.set_nonblocking(true)?;
+        listener.set_nonblocking(mode == IoMode::Inline)?;
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
-        Ok(Self { listener, conns: Vec::new(), key, public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, polls: 0 })
+        let th = if mode == IoMode::Threaded { Some(threaded::ThListener::start(&listener)?) } else { None };
+        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0 })
+    }
+
+    /// Sets `max-pending-logins` and `max-pending-per-ip` (0: no cap) at once, also on the threaded accept thread (which would otherwise learn them at the
+    /// next poll).
+    pub fn set_pending_caps(&mut self, total: usize, per_ip: usize) {
+        self.max_pending_logins = total;
+        self.max_pending_per_ip = per_ip;
+        if let Some(th) = &self.th {
+            th.acc.max_pending.store(total, Release);
+            th.acc.max_pending_per_ip.store(per_ip, Release);
+        }
+    }
+
+    pub fn mode(&self) -> IoMode {
+        if self.th.is_some() {
+            IoMode::Threaded
+        } else {
+            IoMode::Inline
+        }
     }
 
     /// The connections the listener holds now (those that ended are gone after the poll that saw them end).
@@ -223,6 +313,9 @@ impl Listener {
     }
 
     fn send_raw(c: &mut Conn, mut bytes: Vec<u8>) {
+        if let Some(th) = &c.th {
+            return th.out(bytes);
+        }
         if let Some(e) = &mut c.enc {
             e.encrypt(&mut bytes);
         }
@@ -253,7 +346,12 @@ impl Listener {
             if now >= until {
                 return;
             }
-            std::thread::sleep((until - now).min(Duration::from_millis(1)));
+            let d = (until - now).min(Duration::from_millis(1));
+            match &self.th {
+                // (the I/O threads ring the doorbell when a packet is waiting)
+                Some(th) => th.wake.wait(d),
+                None => std::thread::sleep(d),
+            }
         }
     }
 
@@ -263,37 +361,16 @@ impl Listener {
         // VOICE: the relay's frames for listeners on the TCP fallback go to their outboxes before the sockets are written (nothing with voice off)
         server.net().voice_pump();
         self.polls += 1;
+        if self.th.is_some() {
+            return self.poll_threaded(server, next_tick);
+        }
         while let Ok((mut stream, a)) = self.listener.accept() {
             let _ = stream.set_nonblocking(true);
             let _ = stream.set_nodelay(true);
-            if self.max_connections_per_ip > 0 && (self.limit_loopback || !a.ip().is_loopback()) && self.conns.iter().filter(|c| c.peer == Some(a.ip()) && c.state != State::Closed).count() >= self.max_connections_per_ip {
-                // (best effort: the 255 in the clear, then the socket is dropped; no `Conn` is made for it)
-                eprintln!("{a} refused: too many connections from this address");
-                let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
+            if self.refuse_for_limit(&mut stream, a.ip()) {
                 continue;
             }
-            self.conns.push(Conn {
-                peer: Some(a.ip()),
-                stream,
-                addr: a.to_string(),
-                state: State::Login,
-                codec: ConnCodec::new(Instant::now()),
-                enc: None,
-                name: None,
-                nonce: [0; 4],
-                accepted: false,
-                authenticating: false,
-                ticks: 0,
-                wbuf: Vec::new(),
-                close_after_flush: false,
-                player: None,
-                counted_tick: -1,
-                close_at: None,
-                accepted_at: Instant::now(),
-                closing_since: None,
-                stalled_since: None,
-                voice_window: (Instant::now(), 0),
-            });
+            self.conns.push(Self::new_conn(stream, a, None));
         }
         let mut conns = std::mem::take(&mut self.conns);
         let mut trace = self.trace.take();
@@ -303,6 +380,181 @@ impl Listener {
         self.trace = trace;
         self.conns = conns;
         self.reap(server);
+    }
+
+    /// `max-connections-per-ip`: the connection past the limit is refused with "Too many connections" (best effort: the 255 in the clear, then the
+    /// socket is dropped; no `Conn` is made for it).
+    fn refuse_for_limit(&self, stream: &mut TcpStream, ip: std::net::IpAddr) -> bool {
+        // (inline: the pending-login caps; the threaded transport's accept thread has applied them already, counting from the accept)
+        if self.th.is_none() && (self.limit_loopback || !ip.is_loopback()) {
+            let key = threaded::addr_key(ip);
+            let pending = |c: &&Conn| c.state == State::Login;
+            let total = self.conns.iter().filter(pending).count();
+            let mine = self.conns.iter().filter(pending).filter(|c| c.peer.map(threaded::addr_key) == Some(key)).count();
+            if (self.max_pending_per_ip > 0 && mine >= self.max_pending_per_ip) || (self.max_pending_logins > 0 && total >= self.max_pending_logins) {
+                eprintln!("{ip} refused: too many connections that have not logged in");
+                let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
+                return true;
+            }
+        }
+        if self.max_connections_per_ip > 0 && (self.limit_loopback || !ip.is_loopback()) && self.conns.iter().filter(|c| c.peer == Some(ip) && c.state != State::Closed).count() >= self.max_connections_per_ip {
+            eprintln!("{ip} refused: too many connections from this address");
+            let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
+            return true;
+        }
+        false
+    }
+
+    fn new_conn(stream: TcpStream, a: std::net::SocketAddr, th: Option<threaded::ThConn>) -> Conn {
+        Conn {
+            peer: Some(a.ip()),
+            stream,
+            addr: a.to_string(),
+            state: State::Login,
+            codec: ConnCodec::new(Instant::now()),
+            enc: None,
+            enc_on: false,
+            th,
+            name: None,
+            nonce: [0; 4],
+            accepted: false,
+            authenticating: false,
+            ticks: 0,
+            wbuf: Vec::new(),
+            close_after_flush: false,
+            player: None,
+            counted_tick: -1,
+            close_at: None,
+            accepted_at: Instant::now(),
+            closing_since: None,
+            stalled_since: None,
+            voice_window: (Instant::now(), 0),
+        }
+    }
+
+    /// The threaded transport's poll: the connections the accept thread queued join the list (in accept order), then each connection's queue is
+    /// drained in list order, then the login tick and the hand-off of what the players were sent, as `service` does inline.
+    fn poll_threaded(&mut self, server: &mut Server, next_tick: i32) {
+        self.intake();
+        let mut conns = std::mem::take(&mut self.conns);
+        let mut trace = self.trace.take();
+        for (i, c) in conns.iter_mut().enumerate() {
+            self.service_threaded(c, (i, self.polls), server, next_tick, &mut trace);
+        }
+        self.trace = trace;
+        self.conns = conns;
+        self.reap(server);
+    }
+
+    /// Takes the connections the accept thread queued: the per-address limit, then the connection's threads.
+    fn intake(&mut self) {
+        let Some(th) = &self.th else { return };
+        th.acc.throttle_ms.store(self.throttle_ms, Release);
+        th.acc.limit_loopback.store(self.limit_loopback, Release);
+        th.acc.max_pending.store(self.max_pending_logins, Release);
+        th.acc.max_pending_per_ip.store(self.max_pending_per_ip, Release);
+        th.acc.stall_ms.store(self.write_stall.as_millis() as u64, Release);
+        for (mut stream, a, counted) in th.acc.take_new() {
+            if self.refuse_for_limit(&mut stream, a.ip()) {
+                if counted {
+                    th.acc.release(a.ip());
+                }
+                continue;
+            }
+            match threaded::spawn_conn(&stream, &a.to_string(), th, self.key.clone(), self.updates.is_some(), counted.then(|| a.ip())) {
+                Ok(tc) => self.conns.push(Self::new_conn(stream, a, Some(tc))),
+                Err(e) => {
+                    eprintln!("{a} refused: no threads for the connection ({e})");
+                    if counted {
+                        th.acc.release(a.ip());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Test hook (threaded transport): takes the queued connections and returns when the accept thread and every reader are idle (blocked in a
+    /// read with nothing left to frame, or at a gate), checked twice. A test that knows how many bytes it sent also waits for
+    /// [`Listener::bytes_read`]. Inline: returns at once.
+    pub fn settle(&mut self, timeout: Duration) -> bool {
+        if self.th.is_none() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut rounds = 0;
+        loop {
+            self.intake();
+            let quiet = self.th.as_ref().is_some_and(|t| t.acc.is_empty()) && self.conns.iter().all(|c| c.th.as_ref().is_none_or(|t| t.sh.idle.load(Acquire) || t.sh.eof.load(Acquire)));
+            rounds = if quiet { rounds + 1 } else { 0 };
+            if rounds >= 2 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Test hook (threaded transport): the raw bytes the reader of connection `idx` (list order) has read and framed.
+    pub fn bytes_read(&self, idx: usize) -> u64 {
+        self.conns.get(idx).and_then(|c| c.th.as_ref()).map_or(0, |t| t.sh.read_total.load(Acquire))
+    }
+
+    /// Test hook (threaded transport): the writer's view of connection `idx`: bytes handed and not written, the state it reported, whether its
+    /// reader is idle.
+    pub fn debug_state(&self, idx: usize) -> String {
+        match self.conns.get(idx).and_then(|c| c.th.as_ref()) {
+            Some(t) => format!("pending {} w_state {} idle {} eof {} queued {}", t.sh.pending.load(Acquire), t.sh.w_state.load(Acquire), t.sh.idle.load(Acquire), t.sh.eof.load(Acquire), t.sh.queued()),
+            None => "no such threaded connection".to_string(),
+        }
+    }
+
+    /// Test hook (threaded transport): the accept thread panics at the next connection it takes (and must go on accepting).
+    pub fn test_panic_accept_thread(&self) {
+        if let Some(th) = &self.th {
+            th.acc.fail_next.store(true, Release);
+        }
+    }
+
+    /// Test hook: how many times the accept thread panicked and was restarted.
+    pub fn accept_panics(&self) -> usize {
+        self.th.as_ref().map_or(0, |t| t.acc.panics.load(Acquire))
+    }
+
+    /// Test hook: the I/O threads alive (readers, writers).
+    pub fn io_threads(&self) -> usize {
+        self.th.as_ref().map_or(0, |t| t.live_threads())
+    }
+
+    /// Test hook: the events waiting in the queue of connection `idx`.
+    pub fn queued_events(&self, idx: usize) -> usize {
+        self.conns.get(idx).and_then(|c| c.th.as_ref()).map_or(0, |t| t.sh.queued())
+    }
+
+    /// The end of the server (threaded transport): no more connections are accepted, every connection is told to close, and the writers get
+    /// `timeout` to send what is queued (the "Server closed" kicks). Returns whether every I/O thread ended.
+    pub fn shutdown(&mut self, timeout: Duration) -> bool {
+        let Some(th) = &mut self.th else { return true };
+        th.stop();
+        for c in self.conns.iter_mut() {
+            if let Some(t) = &mut c.th {
+                t.close();
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        while self.th.as_ref().is_some_and(|t| t.live_threads() > 0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for c in self.conns.iter() {
+            Self::abort(c);
+        }
+        self.conns.clear();
+        let end = Instant::now() + Duration::from_millis(500);
+        while self.th.as_ref().is_some_and(|t| t.live_threads() > 0) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.th.as_ref().is_none_or(|t| t.live_threads() == 0)
     }
 
     /// Writes what the players were sent since the last poll (the integrated server calls it at the end of its tick: the packets the
@@ -347,6 +599,14 @@ impl Listener {
     fn fail(c: &mut Conn, why: &str) {
         crate::slog!("{} lost connection: Internal exception: {why}", who(c));
         c.state = State::Closed;
+        Self::abort(c);
+    }
+
+    /// The connection ends at once when the tick lets go of it (threaded transport: the socket is shut down, not left to its writer).
+    fn abort(c: &Conn) {
+        if let Some(th) = &c.th {
+            th.sh.abort.store(true, Release);
+        }
     }
 
     fn service(&self, c: &mut Conn, at: (usize, u64), server: &mut Server, next_tick: i32, trace: &mut Option<Vec<TraceRow>>) {
@@ -399,6 +659,144 @@ impl Listener {
             Self::fail(c, "java.io.IOException: receive buffer overflow");
             return;
         }
+        self.login_tick(c, server);
+        Self::write_out(c, server);
+    }
+
+    /// The threaded transport's end of [`Listener::write_out_net`]: what the writer thread reported, what the tick sees of a writer that is stuck inside a
+    /// send call (a client that reads nothing: there is no send timeout, so the tick decides and shuts the socket down), and the close once the tick asked
+    /// for it. Returns true when the connection ended.
+    fn th_flush(c: &mut Conn) -> bool {
+        use threaded::{W_DONE, W_ERROR, W_OVERFLOW, W_STALLED};
+        let Some(th) = &mut c.th else { return false };
+        let mut state = th.sh.w_state.load(Acquire);
+        if state == threaded::W_OK {
+            // (what the writer cannot report itself because it is blocked in `write`)
+            if let Some(blocked) = th.sh.writing_for() {
+                if blocked >= th.sh.stall {
+                    state = W_STALLED;
+                } else if !c.close_after_flush && blocked >= threaded::WRITE_BLOCKED && th.sh.pending.load(Acquire) > MAX_PENDING_SEND {
+                    state = W_OVERFLOW;
+                }
+            }
+            if state == threaded::W_OK && c.close_after_flush {
+                // (a close does not wait for a client that never reads what is left)
+                let since = *c.closing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= CLOSE_DEADLINE && th.sh.pending.load(Acquire) > 0 {
+                    state = W_DONE;
+                }
+            }
+        }
+        match state {
+            W_OVERFLOW => {
+                // `RemoteConnection.send`: a queue past 2 MB is "disconnect.overflow"; the client does not read, so nothing more is sent to it
+                crate::slog!("{} lost connection: disconnect.overflow", who(c));
+                c.state = State::Closed;
+                Self::abort(c);
+            }
+            W_STALLED => {
+                eprintln!("{} lost connection: the client stopped reading", who(c));
+                c.state = State::Closed;
+                Self::abort(c);
+            }
+            W_ERROR => {
+                c.state = State::Closed;
+                Self::abort(c);
+            }
+            // (`close()`: the writer sent the queue and waited for the client or 2 s)
+            W_DONE => {
+                c.state = State::Closed;
+                // (the deadline passed with bytes unsent: the socket must be shut down, the writer may be blocked)
+                Self::abort(c);
+            }
+            _ => {
+                if c.close_after_flush {
+                    th.close();
+                }
+            }
+        }
+        c.state == State::Closed
+    }
+
+    /// Moves the codec's phase (inline: here; threaded: the reader thread applies it when it next looks at its mailbox).
+    fn set_phase(c: &mut Conn, phase: Phase) {
+        match &mut c.th {
+            Some(th) => th.ctrl(Control::SetPhase(phase)),
+            None => c.codec.set_phase(phase),
+        }
+    }
+
+    /// The tick's answer at a gate (or the decryptor switch).
+    fn resume(c: &mut Conn, ctrl: Control) {
+        match &mut c.th {
+            Some(th) => th.ctrl(ctrl),
+            None => c.codec.resume(ctrl),
+        }
+    }
+
+    /// One poll of one connection on the threaded transport: its queue is drained (what the inline `service` did as it read), then the login tick
+    /// and the hand-off of its outbox.
+    fn service_threaded(&self, c: &mut Conn, at: (usize, u64), server: &mut Server, next_tick: i32, trace: &mut Option<Vec<TraceRow>>) {
+        use threaded::Item;
+        // (the writer's own verdict first: when it cut a client off ("disconnect.overflow", "stopped reading") the reader's end of the stream that follows
+        // must not be what the log says)
+        if c.state != State::Closed && c.th.as_ref().is_some_and(|t| matches!(t.sh.w_state.load(Acquire), threaded::W_OVERFLOW | threaded::W_STALLED)) && Self::th_flush(c) {
+            return;
+        }
+        if let Some(th) = &c.th {
+            th.wake_reader_if_due();
+        }
+        let mut applied = 0usize;
+        while applied < MAX_DRAIN_PER_POLL && c.state != State::Closed {
+            let Some(item) = c.th.as_ref().and_then(|t| t.sh.pop(applied == 0)) else { break };
+            applied += 1;
+            match item {
+                Item::Ev { ev, gate } => {
+                    if c.close_after_flush {
+                        // (a closing connection handles nothing more: the rest is thrown away)
+                        continue;
+                    }
+                    if let Some(th) = &mut c.th {
+                        th.gate_answered = false;
+                    }
+                    // (a login-phase gate the connection has outlived: the codec ran ahead of the login the tick did meanwhile; bytes that came
+                    // after the login are the play state's, which the codec frames on `Resume`)
+                    let stale = matches!(ev, Event::Unparsed { .. }) && c.state == State::Play;
+                    if stale {
+                        // (the login's `SetPhase` already let the reader frame the id again: no answer to this gate)
+                        if let Some(th) = &mut c.th {
+                            th.gate_answered = true;
+                        }
+                    } else {
+                        self.apply(c, at, server, next_tick, ev, trace);
+                    }
+                    if gate && !c.th.as_ref().is_some_and(|t| t.gate_answered) {
+                        let ctrl = if c.close_after_flush || c.state == State::Closed { Control::Stop } else { Control::Resume { phase: if c.state == State::Play { Phase::Play } else { Phase::Login }, decrypt: None } };
+                        Self::resume(c, ctrl);
+                    }
+                }
+                // (no `abort` for the end of the stream or a socket error: what was handed to the writer is still written for a moment, as the inline
+                // transport wrote it at once; a pinger that half-closes after its request still gets the answer)
+                Item::Eof => {
+                    crate::slog!("{} lost connection", who(c));
+                    c.state = State::Closed;
+                }
+                Item::Io(e) => {
+                    crate::slog!("{} lost connection: {e}", who(c));
+                    c.state = State::Closed;
+                }
+                Item::Timeout => Self::fail(c, "java.net.SocketTimeoutException: Read timed out"),
+            }
+        }
+        if c.state == State::Closed {
+            return;
+        }
+        self.login_tick(c, server);
+        Self::write_out(c, server);
+    }
+
+    /// The login clock and the acceptance of a connection in the login state (`ListenThread.tick`), after its packets were handled.
+    fn login_tick(&self, c: &mut Conn, server: &mut Server) {
         // (a handler that disconnected is off the listener's list: it is not ticked again)
         if c.state == State::Login && !c.close_after_flush {
             // (`ListenThread.tick`: once per server tick)
@@ -416,7 +814,6 @@ impl Listener {
                     // a client status before any handshake: `canLogin(address, null)` throws, `ListenThread.tick` disconnects
                     crate::slog!("Failed to handle packet for {}: java.lang.NullPointerException", c.addr);
                     Self::disconnect(c, "Internal server error");
-                    Self::write_out(c, server);
                     return;
                 };
                 if let Some(reason) = net.can_login(&ip, &name) {
@@ -430,7 +827,10 @@ impl Listener {
                     server.net().players[idx].ip = Some(ip);
                     c.player = Some(server.net().players[idx].conn);
                     c.state = State::Play;
-                    c.codec.set_phase(Phase::Play);
+                    Self::set_phase(c, Phase::Play);
+                    if let Some(th) = &mut c.th {
+                        th.release_pending();
+                    }
                 }
             } else if (c.ticks > 600 && first) || (!self.login_timeout.is_zero() && c.accepted_at.elapsed() > self.login_timeout) {
                 // (`login-timeout` is wall-clock time: the 600 ticks stretch when the server lags, and a client that sends a byte now and then
@@ -438,7 +838,6 @@ impl Listener {
                 Self::disconnect(c, "Took too long to log in");
             }
         }
-        Self::write_out(c, server);
     }
 
     /// The outbox of the connection's player (or, for one the server let go of, its last packets and the close) into the socket.
@@ -455,6 +854,7 @@ impl Listener {
                     p.outbox.clear();
                     c.wbuf.clear();
                     c.state = State::Closed;
+                    Self::abort(c);
                     return;
                 }
                 // the keep-alive leaves now: its send time is the write, not the tick that queued it (tick work after it is not wire time)
@@ -464,7 +864,13 @@ impl Listener {
                 }
                 // (SP3-SEND: the outbox is copied to the end of the write buffer and encrypted there, and keeps its capacity for the next
                 // tick: it was taken out whole, encrypted in a `Vec` and copied again, and grown from zero every tick)
-                if !p.outbox.is_empty() {
+                if let (Some(th), false) = (&c.th, p.outbox.is_empty()) {
+                    // (NIO-2: the writer thread encrypts and writes; the tick hands the outbox over and keeps an empty buffer)
+                    th.hand(&mut p.outbox);
+                    if p.outbox.capacity() > OUTBOX_KEEP {
+                        p.outbox.shrink_to(OUTBOX_KEEP);
+                    }
+                } else if !p.outbox.is_empty() {
                     let n = c.wbuf.len();
                     c.wbuf.extend_from_slice(&p.outbox);
                     p.outbox.clear();
@@ -490,6 +896,10 @@ impl Listener {
                     Self::send_raw(c, p.outbox);
                 }
             }
+        }
+        if c.th.is_some() {
+            Self::th_flush(c);
+            return;
         }
         let mut written = 0;
         while written < c.wbuf.len() {
@@ -555,6 +965,10 @@ impl Listener {
             Event::Fail(why) => Self::fail(c, &why),
             Event::ToUpdater(request) => {
                 if let (Some(updates), Ok(clone), Ok(peer)) = (&self.updates, c.stream.try_clone(), c.stream.peer_addr()) {
+                    if let Some(th) = &c.th {
+                        // (the reader ended with the request; the socket must not be shut down with the connection)
+                        th.sh.handed_off.store(true, Release);
+                    }
                     updates.spawn(clone, request, peer.ip());
                 }
                 // (this end is dropped: the clone keeps the socket open for the download thread)
@@ -639,7 +1053,7 @@ impl Listener {
                 }
                 252 => {
                     // ROBUST-NET: the secret is answered once; each further reply would cost two RSA private-key decryptions on the tick thread
-                    if c.enc.is_some() {
+                    if c.enc_on {
                         return Self::disconnect(c, "Protocol error");
                     }
                     // (the codec decrypted both RSA blocks where it framed the packet: the reader thread decrypts the secret as the packet comes
@@ -657,8 +1071,13 @@ impl Listener {
                     // the empty reply goes out in the clear, then both directions are encrypted (what follows in the read buffer was read
                     // in the clear: it is decrypted now)
                     Self::send(c, &ClientReply::default());
-                    c.enc = Some(Cfb8::new(&secret));
-                    c.codec.resume(Control::Resume { phase: Phase::Login, decrypt: Some(secret) });
+                    match &c.th {
+                        // (the writer encrypts what follows this packet; the reader decrypts what follows the key reply)
+                        Some(th) => th.encrypt_from(secret),
+                        None => c.enc = Some(Cfb8::new(&secret)),
+                    }
+                    c.enc_on = true;
+                    Self::resume(c, Control::Resume { phase: Phase::Login, decrypt: Some(secret) });
                 }
                 205 => {
                     let s: ClientStatus = parse(raw);
@@ -701,6 +1120,15 @@ impl Listener {
                 _ => Self::disconnect(c, "Protocol error"),
             },
             State::Closed => {}
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // (the accept thread ends and releases the port; the connections' threads end with their connections)
+        if let Some(th) = &mut self.th {
+            th.stop();
         }
     }
 }
