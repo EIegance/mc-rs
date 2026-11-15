@@ -756,7 +756,7 @@ fn a_players_spawn_bed_is_never_claimed_online_or_saved() {
     run(&mut w, 3250, 300);
     assert_eq!(vox_of(&w, id).bed, None);
     // the player leaves, the saved file's spawn point keeps the bed (and the foot cell names the same bed)
-    w.entity_map.remove(&pid);
+    w.remove_entity_now(pid);
     w.player_ids.retain(|&p| p != pid);
     w.vox_set_saved_spawns([(8, 61, 7)]);
     run(&mut w, 3550, 300);
