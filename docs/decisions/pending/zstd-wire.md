@@ -13,7 +13,7 @@ Branch work of the builder; no oracle or goldens touched (library default stays 
 3. **Region**: compression type **5** = zstd level 9 (not 3 / 4: the modern game uses those for none / LZ4). `write_chunk` picks the type
    from the data (frame magic), readers accept 1, 2, 5 in one file; the oversize side file takes either. **Downgrade hazard**: an older
    build reads type 5 as "no chunk" and regenerates it, so a world saved by this build must not be opened by an older one (rule 3
-   allows; `MC_CHUNK_CODEC=zlib` before saving avoids it). Old worlds load forever.
+   allows; `MC_CHUNK_CODEC=zlib` before saving avoids it). Old worlds load forever. `tools/scripts/check_world_export.py` (verify.py --export) runs mc_serve with `MC_CHUNK_CODEC=zlib`: the vanilla export = zlib mode (zstd region type 5 is unreadable by the original server and the script).
 4. **LOD store**: flag bit 3 of the section header = zstd frame (level 3); `codec::FORMAT` stays 2 so no store is rebuilt. A store holds
    both kinds. `lod_channel::VERSION` 2 -> 3 (the sections go out as stored bytes): a v2 peer neither sends nor is sent LOD data.
 5. `mc_update::COMPAT` 30 -> 31 (new channel, new region type, LOD wire version).
