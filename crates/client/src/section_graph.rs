@@ -1694,7 +1694,7 @@ mod tests {
         // (a 16:9 view is no circle: a ray off the top edge by twice the margin is outside, one as far off the side edge too)
         assert!(!cone.holds([0.0, 0.62, 1.0]) && cone.holds([0.0, 0.45, 1.0]));
         let sources: Vec<[i32; 3]> = (-2..=1).flat_map(|x| (-2..=1).flat_map(move |y| (-2..=1).map(move |z| [x, y, z]))).collect();
-        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], touched_bits: vec![!0u64 & !2], sources, ok: true, visited: 0, reached: vec![], starts: vec![], vis: vec![] };
+        let d = Done { seq: 5, epoch: 2, eye: [0.0, 0.0, 0.0], radius: 1.2, cone, touched: vec![true, false], touched_bits: vec![!2u64], sources, ok: true, visited: 0, reached: vec![], starts: vec![], vis: vec![] };
         assert!(d.holds(2, [0.5, 0.0, -0.5], 0.2, &corners, &[]));
         // another window, an eye too far for its near reach, a view turned too far
         assert!(!d.holds(3, [0.0; 3], 0.2, &corners, &[]));
