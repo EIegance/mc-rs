@@ -124,6 +124,8 @@ pub struct LodView {
     layers: Layers,
     /// Mesh jobs submitted and not yet taken.
     queued: FxSet<SectionKey>,
+    /// The keys of `queued` that were running when the last plan dropped the queue.
+    carried: FxSet<SectionKey>,
     /// Resident sections whose data changed after their mesh was made.
     stale: FxSet<SectionKey>,
     versions: FxMap<SectionKey, u32>,
@@ -166,6 +168,7 @@ impl LodView {
             meshes: JobPool::new("lod-mesh", 2),
             layers: Layers::default(),
             queued: FxSet::default(),
+            carried: FxSet::default(),
             stale: FxSet::default(),
             versions: FxMap::default(),
             wanted: Vec::new(),
@@ -331,7 +334,7 @@ impl LodView {
         }
         self.stats.mesh_jobs += 1;
         let store = self.store.clone();
-        self.meshes.submit(prio, move || mesh_job(&store, key));
+        self.meshes.submit_tagged(prio, key.raw(), move || mesh_job(&store, key));
     }
 
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
@@ -381,6 +384,7 @@ impl LodView {
         while taken < MAX_UPLOADS && bytes < MAX_UPLOAD_BYTES {
             let Some(r) = self.meshes.poll() else { break };
             self.queued.remove(&r.key);
+            self.carried.remove(&r.key);
             self.stats.mesh_ns += r.ns;
             self.mesh_threads.insert(r.thread);
             let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
@@ -449,8 +453,16 @@ impl LodView {
     }
 
     fn apply_plan(&mut self, r: PlanResult, cam: (f64, f64), target: &mut dyn LodTarget) {
-        self.meshes.cancel_queued();
-        self.queued.clear();
+        // (a plan drops the jobs that have not started; the ones running finish and are taken like any other, so they stay in `queued` and are not asked for again.
+        // Not those whose section changed meanwhile, which may have been read before the change, nor one that was already carried over a plan and never came back:
+        // a job that panicked is lost, and the key would never be asked for again)
+        for tag in self.meshes.cancel_queued_tags() {
+            self.queued.remove(&SectionKey::from_raw(tag));
+        }
+        let stale = &self.stale;
+        let carried = std::mem::take(&mut self.carried);
+        self.queued.retain(|k| !stale.contains(k) && !carried.contains(k));
+        self.carried = self.queued.clone();
         // (the nodes answered before this plan started are in its key lists now)
         self.landed.retain(|_, s| *s > r.seq);
         self.have = r.nodes.iter().zip(r.have.iter()).map(|((n, _), v)| (*n, *v)).collect();

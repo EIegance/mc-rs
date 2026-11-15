@@ -14,6 +14,8 @@ type Work<R> = Box<dyn FnOnce() -> R + Send + 'static>;
 struct Job<R> {
     prio: u64,
     seq: u64,
+    /// What the caller wants back about a job it cancels (a key); 0 for an untagged one.
+    tag: u64,
     work: Work<R>,
 }
 impl<R> PartialEq for Job<R> {
@@ -68,10 +70,15 @@ impl<R: Send + 'static> JobPool<R> {
 
     /// Queues a job; returns immediately. Lower `prio` runs first.
     pub fn submit(&self, prio: u64, work: impl FnOnce() -> R + Send + 'static) {
+        self.submit_tagged(prio, 0, work);
+    }
+
+    /// [`submit`](JobPool::submit) with a tag that [`cancel_queued_tags`](JobPool::cancel_queued_tags) hands back if the job is dropped before it started.
+    pub fn submit_tagged(&self, prio: u64, tag: u64, work: impl FnOnce() -> R + Send + 'static) {
         let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let seq = st.seq;
         st.seq += 1;
-        st.heap.push(Job { prio, seq, work: Box::new(work) });
+        st.heap.push(Job { prio, seq, tag, work: Box::new(work) });
         drop(st);
         self.shared.cv.notify_one();
     }
@@ -82,6 +89,14 @@ impl<R: Send + 'static> JobPool<R> {
         let n = st.heap.len();
         st.heap.clear();
         n
+    }
+
+    /// [`cancel_queued`](JobPool::cancel_queued), returning the tags of the dropped jobs (the ones that did not start): what is not among them runs on.
+    pub fn cancel_queued_tags(&self) -> Vec<u64> {
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tags = st.heap.iter().map(|j| j.tag).collect();
+        st.heap.clear();
+        tags
     }
 
     /// Jobs queued or running.
@@ -245,5 +260,26 @@ mod tests {
             p.submit(i, || 1);
         }
         drop(p); // must return (running jobs finish, queued ones are dropped)
+    }
+
+    #[test]
+    fn cancelling_returns_the_tags_of_the_jobs_that_had_not_started() {
+        let p: JobPool<u32> = JobPool::new("lod-test", 1);
+        let (release_tx, release_rx) = sync_channel::<()>(0);
+        let (started_tx, started_rx) = sync_channel::<()>(1);
+        p.submit_tagged(0, 7, move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            1
+        });
+        started_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        p.submit_tagged(5, 8, || 2);
+        p.submit_tagged(6, 9, || 3);
+        let mut dropped = p.cancel_queued_tags();
+        dropped.sort_unstable();
+        assert_eq!(dropped, vec![8, 9], "the running job (tag 7) is not dropped");
+        release_tx.send(()).unwrap();
+        assert_eq!(wait_for(&p, 1), vec![1]);
+        assert!(p.cancel_queued_tags().is_empty());
     }
 }
