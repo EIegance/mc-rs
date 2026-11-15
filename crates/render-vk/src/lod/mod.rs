@@ -1370,7 +1370,28 @@ impl Inner {
         Ok(copies)
     }
 
+    /// SESSION-AUDIT 1115: with no section left (LOD off, the Nether, a clear) the quad arenas that nothing holds any more (no live range, no free held back
+    /// for a frame in flight) go: up to 320 MiB stay otherwise until the game quits. Only the trailing ones, so the indices of the others hold; the buffers are
+    /// retired (freed once the frames that may read them are done). The next section makes a new arena, sized from the first again.
+    fn trim_idle_arenas(&mut self) {
+        if !self.sections.is_empty() {
+            return;
+        }
+        for l in &mut self.layers {
+            while l.live.last() == Some(&0) && l.arenas.last().is_some_and(|a| a.alloc.is_idle()) {
+                let (Some(a), Some(_)) = (l.arenas.pop(), l.live.pop()) else { break };
+                l.capacity = l.capacity.saturating_sub(a.alloc.capacity() as u64);
+                let buf = a.buf;
+                self.device.retire(move |_| drop(buf));
+            }
+        }
+    }
+
     fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
+        if self.sections.is_empty() && self.layers.iter().any(|l| !l.arenas.is_empty()) {
+            self.release(serial);
+            self.trim_idle_arenas();
+        }
         self.apply_pending_layers(cmd, slot);
         self.apply_pending_quads(cmd, slot, serial);
         if !self.gpu_active() {
@@ -1481,7 +1502,7 @@ impl Inner {
             stats.quads_all = quads_all as u64;
             stats.hiz_candidates = cand;
             stats.hiz_hidden = cand.saturating_sub(cand_drawn);
-            if plan.serial != serial || plan.parts.is_empty() {
+            if plan.serial != serial || plan.parts.is_empty() || plan.parts.iter().any(|&(a, ..)| a as usize >= self.layers[layer].arenas.len()) {
                 return Ok(stats);
             }
             let two_phase = plan.hiz && scope.is_some();

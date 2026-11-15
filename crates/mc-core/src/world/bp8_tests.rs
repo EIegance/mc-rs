@@ -235,6 +235,20 @@ fn the_server_takes_a_drivers_move_within_limits_only() {
 }
 
 #[test]
+fn a_huge_driver_velocity_is_refused_and_the_tick_stays_short() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    let pid = drive(&mut w, p, b, 0.0, 0.98);
+    for v in [(1.0e9, 0.0, 1.0e9), (0.0, 1.0e9, 0.0), (5.0, 0.0, 0.0), (0.0, 0.0, f64::INFINITY)] {
+        assert!(!w.boat_accept_drive(pid, DriveMove { x: 8.6, y: 63.6, z: 8.5, yaw: 0.0, velocity: v, on_ground: false }), "{v:?}");
+    }
+    assert!(w.boat_accept_drive(pid, DriveMove { x: 8.6, y: 63.6, z: 8.5, yaw: 0.0, velocity: (0.4, -3.9, 0.4), on_ground: false }));
+    let t = std::time::Instant::now();
+    tick(&mut w, b, 8);
+    assert!(t.elapsed().as_millis() < 2000, "{:?}", t.elapsed());
+}
+
+#[test]
 fn a_driven_boat_is_left_to_its_client_for_a_few_ticks() {
     let (mut w, p) = lake(modern());
     let b = boat_at(&mut w, 8.5, 64.0, 8.5);

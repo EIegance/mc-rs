@@ -62,12 +62,36 @@ pub(crate) fn forget(hidden: &mut HashSet<i32>, body: &[u8]) {
     }
 }
 
-/// Whether a chunk holds a block id above vanilla (what the rewrite would act on): the check that lets a chunk of vanilla ids go through the deferred (worker) compression
-/// for a client below the ceiling too, without inflating its packet to look.
+/// Whether a chunk holds a block id above vanilla (what the rewrite could act on, whatever the level): the check the far ring's worker makes, so that its packets that hold
+/// nothing of it are not inflated and scanned again on the tick thread.
+pub(crate) fn chunk_has_foreign_any(c: &mc_core::chunk::Chunk) -> bool {
+    c.sections.iter().flatten().any(|s| s.add.as_deref().is_some_and(|a| a.iter().any(|b| *b != 0)) || s.blocks.iter().any(|b| i32::from(*b) > mc_core::block::MAX_VANILLA_BLOCK_ID))
+}
+
+/// Whether the rewrite would change a block of the chunk for a client of `level`: the check that lets a chunk go through the deferred (worker) compression for a client below the
+/// ceiling too, without inflating its packet to look (a level 30 / 31 client that knows the stained glass and the observers is sent such a chunk as it is). The ids are looked
+/// up once each (the metadata does not decide whether a row applies).
 /// (Its only callers are the deferred-compression checks in `deferred.rs`, built with the `perf-layer` feature.)
 #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
-pub(crate) fn chunk_has_foreign(c: &mc_core::chunk::Chunk) -> bool {
-    c.sections.iter().flatten().any(|s| s.add.as_deref().is_some_and(|a| a.iter().any(|b| *b != 0)) || s.blocks.iter().any(|b| i32::from(*b) > mc_core::block::MAX_VANILLA_BLOCK_ID))
+pub(crate) fn chunk_has_foreign(c: &mc_core::chunk::Chunk, level: u32) -> bool {
+    let mut memo = vec![0u8; 4096];
+    for s in c.sections.iter().flatten() {
+        for (i, lo) in s.blocks.iter().enumerate().take(4096) {
+            let hi = s.add.as_deref().map_or(0, |a| i32::from(a[i >> 1] >> ((i & 1) * 4) & 15));
+            let id = i32::from(*lo) | hi << 8;
+            if id <= mc_core::block::MAX_VANILLA_BLOCK_ID {
+                continue;
+            }
+            let m = &mut memo[id as usize];
+            if *m == 0 {
+                *m = if fallback::block_for(id, 0, level).0 != id { 2 } else { 1 };
+            }
+            if *m == 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What a client of `level` is sent for packet `id` with this body.

@@ -80,6 +80,10 @@ impl World {
                 vox_mut(ax).eval_day = day;
             }
         }
+        // (A4-2) the show of a level reached or lost today
+        if cfg.events_moments {
+            self.vox_moment_tick(&cfg, e, ax);
+        }
         // the record the death hook hands to a zombie villager
         if let (Some(vox), Some(arc)) = (self.vox.as_mut(), ax.vil.vox.as_ref()) {
             match vox.snap.get(&e.network_id) {
@@ -212,6 +216,7 @@ impl World {
     fn vox_dawn_eval(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, day: i64) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
         v.eval_day = day;
+        v.flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
         if ax.age < 0 {
             ax.vil.vox = Some(Arc::new(v));
             return;
@@ -338,6 +343,13 @@ impl World {
             if matches!(out, Outcome::LevelUp | Outcome::LevelDown) {
                 v.offers.clear();
                 v.cycle = -1;
+                // (A4-2) the show waits for a player to be near; the chronicle keeps the high levels
+                let up = out == Outcome::LevelUp;
+                if cfg.events_moments {
+                    v.flags |= if up { flag::LEVEL_UP_SHOW } else { flag::LEVEL_DOWN_SHOW };
+                }
+                let (prof, level) = (v.prof.id(), if up { v.level } else { v.level + 1 });
+                self.vox_chron(vidx, |d| crate::vox_ext::chronicle::level_row(d, up, prof, level));
             }
             if v.level >= 2 {
                 v.locked = true;

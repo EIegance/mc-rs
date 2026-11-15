@@ -97,6 +97,8 @@ pub struct Env<'a> {
     pub biomes: &'a [(i32, String)],
     /// The names of the biomes whose definition has a `mobs` block (WG-G2 modifiers; they stack with variants).
     pub modified_biomes: &'a [String],
+    /// The id of the pack this Studio session builds (the pack page's): "load from this world" takes this pack's entries only.
+    pub pack_id: &'a str,
 }
 
 #[derive(Default)]
@@ -112,6 +114,11 @@ pub struct EntityContent {
     biome_edit: Option<usize>,
     /// The turntable of the selected variant's model.
     turn: crate::model3d::Turntable,
+    /// What the page held when it was last saved (exported, applied, published) or loaded from a pack: see [`Self::dirty`].
+    base_fp: u64,
+    /// The page's variants, textures and rules were loaded from the pack with the Pack page's id: a publish then takes the page's list as the whole
+    /// (what was removed here is removed from the pack); a page that was not loaded only adds to the pack.
+    pub from_pack: bool,
 }
 
 fn unique(taken: impl Fn(&str) -> bool, wanted: &str) -> String {
@@ -147,11 +154,27 @@ impl EntityContent {
         Ok(out)
     }
 
-    /// Add what a world's packs hold (the variants, textures and rules the page does not have yet).
-    pub fn load_from_world(&mut self, folder: &Path) -> Result<String, String> {
+    /// What the page would write into a pack, as one number (0: nothing).
+    pub fn fingerprint(&self) -> u64 {
+        crate::content_ui::fingerprint(self.pack_entries())
+    }
+
+    /// Edits since the page was last saved or loaded from a pack.
+    pub fn dirty(&self) -> bool {
+        self.fingerprint() != self.base_fp
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.base_fp = self.fingerprint();
+    }
+
+    /// Add what the world's pack `pack_id` holds (the variants, textures and rules the page does not have yet).
+    pub fn load_from_world(&mut self, folder: &Path, pack_id: &str) -> Result<String, String> {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };
+        crate::content_ui::pack_in(&c, pack_id)?;
+        let clean = !self.dirty();
         let (mut v, mut t, mut r) = (0, 0, 0);
-        for lp in c.active() {
+        for lp in c.active().filter(|p| p.pack.manifest.id == pack_id) {
             let id = lp.pack.manifest.id.clone();
             let (list, _) = ce::read_pack(&lp.pack);
             for e in list {
@@ -182,6 +205,10 @@ impl EntityContent {
         }
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
+        }
+        self.from_pack = true;
+        if clean {
+            self.mark_saved();
         }
         Ok(format!("Loaded {v} variant{}, {t} texture{} and {r} spawn rule{} from the world's packs.", plural(v), plural(t), plural(r)))
     }
@@ -234,8 +261,8 @@ impl EntityContent {
                 }
             });
             if let Some(folder) = env.world {
-                if ui.button("Load from this world's packs").on_hover_text("Add the variants, textures and spawn rules of the packs the opened world uses, to change them").clicked() {
-                    self.msg = Some(match self.load_from_world(folder) {
+                if ui.button("Load from this world's packs").on_hover_text("Add the variants, textures and spawn rules of the world's pack with this pack's id (the Pack page), to change them").clicked() {
+                    self.msg = Some(match self.load_from_world(folder, env.pack_id) {
                         Ok(t) => (true, t),
                         Err(e) => (false, e),
                     });
@@ -820,7 +847,7 @@ mod tests {
         let mut c = content();
         assert_eq!(c.texture_users("cave_zombie"), vec!["cave_zombie"]);
         let ctx = egui::Context::default();
-        let env = Env { read_only: false, world: None, biomes: &[(1, "Plains".into())], modified_biomes: &[] };
+        let env = Env { read_only: false, world: None, biomes: &[(1, "Plains".into())], modified_biomes: &[], pack_id: "" };
         // draw each page headless once, with content
         for page in 0..3 {
             crate::ui_pages::test_frame(&ctx, |ui| match page {
@@ -839,7 +866,7 @@ mod tests {
         let mut c = EntityContent::default();
         assert!(c.items.is_empty() && c.textures.is_empty() && c.rules.is_empty());
         let ctx = egui::Context::default();
-        let env = Env { read_only: true, world: None, biomes: &[], modified_biomes: &["Deep".into()] };
+        let env = Env { read_only: true, world: None, biomes: &[], modified_biomes: &["Deep".into()], pack_id: "" };
         for page in 0..3 {
             crate::ui_pages::test_frame(&ctx, |ui| match page {
                 0 => c.show_entities(ui, &env),
@@ -859,11 +886,19 @@ mod tests {
         std::fs::create_dir_all(mc_content::world::packs_dir(&world)).unwrap();
         mc_content::pack::write_file(&mc_content::world::packs_dir(&world).join("10-deep.mcsp"), &pack).unwrap();
         let mut c = EntityContent::default();
-        let text = c.load_from_world(&world).unwrap();
+        assert!(c.load_from_world(&world, "other_pack").unwrap_err().contains("deep_mobs"), "a pack of another id is not taken in");
+        assert!(c.items.is_empty());
+        let text = c.load_from_world(&world, "deep_mobs").unwrap();
         assert!(text.contains("1 variant") && text.contains("1 texture") && text.contains("1 spawn rule"), "{text}");
         assert_eq!((c.items[0].name.as_str(), c.rules[0].mob.as_str()), ("cave_zombie", "cave_zombie"));
         // loading twice does not duplicate the variants
-        c.load_from_world(&world).unwrap();
+        c.load_from_world(&world, "deep_mobs").unwrap();
         assert_eq!(c.items.len(), 1);
+        assert!(c.from_pack && !c.dirty(), "loaded, not edited");
+        c.items[0].def.scale = 2.0;
+        assert!(c.dirty(), "an edit makes the page dirty");
+        c.mark_saved();
+        assert!(!c.dirty());
+        assert!(!EntityContent::default().dirty());
     }
 }

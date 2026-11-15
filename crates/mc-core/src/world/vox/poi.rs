@@ -47,16 +47,27 @@ impl World {
 
     /// Builds the list of a loaded chunk that has none (a scan of its sections).
     fn vox_poi_build(&mut self, cx: i32, cz: i32) {
+        if !self.chunks.contains_key(&(cx, cz)) {
+            return;
+        }
+        // (audit 1115 #4: the deep and high bands of an extended world are scanned too; reading a cell of a band parses it)
+        let bounds = self.bounds;
+        if bounds.min_y < 0 {
+            self.get_block(cx * 16, bounds.min_y, cz * 16);
+        }
+        if bounds.max_y > 256 {
+            self.get_block(cx * 16, 256, cz * 16);
+        }
         let Some(chunk) = self.chunks.get(&(cx, cz)) else { return };
         let mut list = Vec::new();
-        for (si, sec) in chunk.sections.iter().enumerate() {
-            let Some(s) = sec.as_ref() else { continue };
+        for si in (bounds.min_y >> 4)..((bounds.max_y + 15) >> 4) {
+            let Some(s) = chunk.section_at(si * 16) else { continue };
             for ly in 0..16 {
                 for lz in 0..16 {
                     for lx in 0..16 {
                         let id = s.get_block(lx, ly, lz);
                         if id != 0 && is_poi_id(id) && (id != 26 || s.get_metadata(lx, ly, lz) & 8 != 0) {
-                            list.push(Poi { x: cx * 16 + lx, y: si as i32 * 16 + ly, z: cz * 16 + lz, id: id as u16 });
+                            list.push(Poi { x: cx * 16 + lx, y: si * 16 + ly, z: cz * 16 + lz, id: id as u16 });
                         }
                     }
                 }

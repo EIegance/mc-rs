@@ -101,6 +101,24 @@ impl WorldgenConfig {
         canonical::pretty(&self.to_value())
     }
 
+    /// SAVE-AUDIT 1115 (4): the text a world's `versions/*.json` file holds: [`pretty_json`](Self::pretty_json) with the keys that hold the
+    /// value an older file implies left out (the strips the hash uses, the graph editor positions kept). A build that adds a key therefore
+    /// writes it into a version only when the config really sets it, and an older build still opens every world that does not use the key
+    /// (the types refuse unknown keys). The strip is kept only when the text reads back as this very config (a base preset whose value
+    /// differs from the default would not); otherwise the whole document is written.
+    pub fn version_file_json(&self) -> String {
+        let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
+        strip_defaults(&mut map, true);
+        map.insert("format".into(), Value::from(FORMAT_VERSION));
+        map.insert("name".into(), Value::from(self.name.clone()));
+        map.insert("base".into(), Value::from(self.base.name()));
+        if Self::from_value(Value::Object(map.clone())).is_ok_and(|back| back == *self) {
+            canonical::pretty(&Value::Object(map))
+        } else {
+            self.pretty_json()
+        }
+    }
+
     /// What the content hash covers: the format and the generation keys. The `name` and the `base` do not change a
     /// single generated block (the document is fully expanded), so renaming a config keeps its hash.
     pub fn hash_input(&self) -> String {
@@ -111,13 +129,7 @@ impl WorldgenConfig {
     /// (`deep.ruins: false` inside a non-default `deep` section was part of the hash then).
     fn hash_input_with(&self, strip_ruins: bool) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
-        if strip_ruins {
-            strip_default_ruins(&mut map);
-        }
-        strip_default_additions(&mut map);
-        strip_default_cave_builder(&mut map);
-        strip_default_deep(&mut map, strip_ruins);
-        strip_empty_bands(&mut map);
+        strip_defaults(&mut map, strip_ruins);
         strip_graph_ui(&mut map);
         map.insert("format".into(), Value::from(FORMAT_VERSION));
         canonical::canonical(&Value::Object(map))
@@ -221,6 +233,17 @@ impl WorldgenConfig {
         let gen: GenConfig = serde_json::from_value(merged).map_err(|e| ConfigError::Structure(e.to_string()))?;
         Ok(Self { name, base, gen })
     }
+}
+
+/// The keys that hold what an older file implies are removed (all the strips of the hash but the graph editor positions).
+fn strip_defaults(map: &mut Map<String, Value>, strip_ruins: bool) {
+    if strip_ruins {
+        strip_default_ruins(map);
+    }
+    strip_default_additions(map);
+    strip_default_cave_builder(map);
+    strip_default_deep(map, strip_ruins);
+    strip_empty_bands(map);
 }
 
 /// Keys added after the first released config format (the tall-terrain numbers of WG-D7). A document that holds their default

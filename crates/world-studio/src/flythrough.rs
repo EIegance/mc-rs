@@ -83,6 +83,8 @@ pub struct Draft<'a> {
     pub cfg: &'a WorldgenConfig,
     pub seed: i64,
     pub spawn: (i32, i32),
+    /// The 3D preview shows the deep layer: the world reaches down to -128, as the server's would with deep bounds.
+    pub deep: bool,
 }
 
 impl TempWorld {
@@ -104,8 +106,12 @@ impl TempWorld {
         for d in [&self.world, &self.files, &self.stats] {
             std::fs::create_dir_all(d).map_err(|e| io(d, e))?;
         }
+        // the world is as tall (and as deep) as the preview makes it, as the server would make it for this config (a vanilla-bounds world would cut the
+        // peaks at 256 and have no deep band)
+        let bounds = mc_worldgen_config::WorldBounds { min_y: if draft.deep { -128 } else { 0 }, max_y: crate::gen3d::preview_top(&draft.cfg.gen) };
         // the draft is the world's one version, active from the first chunk
         mc_worldgen_config::store::WorldGenStore::create(&self.world, draft.cfg).map_err(|e| e.to_string())?;
+        bounds.save(&self.world).map_err(|e| e.to_string())?;
         // level.dat: the preview's seed, the spawn at the picked point (the server puts the player on the surface within a few blocks)
         let name = generator_name(draft.cfg.base);
         let level = NewLevel {
@@ -596,10 +602,22 @@ mod tests {
     }
 
     #[test]
+    fn the_temp_world_is_as_tall_and_deep_as_the_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = draft_cfg();
+        let flat = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap();
+        assert_eq!(mc_worldgen_config::WorldBounds::load(&flat.world).unwrap(), mc_worldgen_config::WorldBounds::VANILLA);
+        cfg.gen.terrain.max_height = 384;
+        let tall = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: true }, 2).unwrap();
+        let setup = WorldGenSetup::open(&tall.world).unwrap().expect("a worldgen folder");
+        assert_eq!(setup.bounds, mc_worldgen_config::WorldBounds { min_y: -128, max_y: 384 });
+    }
+
+    #[test]
     fn the_temp_world_has_the_draft_active_the_seed_and_the_spawn() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = draft_cfg();
-        let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: -987654321, spawn: (-1200, 345) }, 25599).unwrap();
+        let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: -987654321, spawn: (-1200, 345), deep: false }, 25599).unwrap();
         // the worldgen folder: the draft is the one version and the active one
         let setup = WorldGenSetup::open(&w.world).unwrap().expect("a worldgen folder");
         assert_eq!(setup.store.versions().len(), 1);
@@ -626,7 +644,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for (base, key) in [(BaseKind::VanillaDefault, "default"), (BaseKind::VanillaLargeBiomes, "largeBiomes"), (BaseKind::Vanilla11, "default_1_1")] {
             let cfg = WorldgenConfig::new("b", base, GenConfig::vanilla(base));
-            let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, 1).unwrap();
+            let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap();
             let bytes = std::fs::read(w.world.join("level.dat")).unwrap();
             let LevelLoad::Loaded { data, .. } = load_level(Some(&bytes), None) else { panic!() };
             assert_eq!(data.generator_key(), key);
@@ -640,7 +658,7 @@ mod tests {
         let mut cfg = draft_cfg();
         cfg.gen.terrain.sea_level = 100_000;
         assert!(!cfg.validate().is_empty(), "the test needs an invalid config");
-        let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, 1).unwrap_err();
+        let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "the half-written folder is removed");
     }
@@ -735,7 +753,7 @@ mod tests {
         let cfg = draft_cfg();
         let log = stubs.log.clone();
         let seen = stubs.world_seen.clone();
-        let session = Session::start(Box::new(stubs), tmp.path(), &Draft { cfg: &cfg, seed: 5, spawn: (10, 20) }, keep, quick()).unwrap();
+        let session = Session::start(Box::new(stubs), tmp.path(), &Draft { cfg: &cfg, seed: 5, spawn: (10, 20), deep: false }, keep, quick()).unwrap();
         if let Some(ms) = cancel_after_ms {
             std::thread::sleep(Duration::from_millis(ms));
             session.stop();
@@ -834,7 +852,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let cfg = draft_cfg();
-        let session = Session::start(Box::new(Missing), tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0) }, false, quick()).unwrap();
+        let session = Session::start(Box::new(Missing), tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, false, quick()).unwrap();
         while !session.finished() {
             std::thread::sleep(Duration::from_millis(5));
         }

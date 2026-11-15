@@ -438,10 +438,15 @@ impl World {
             return;
         }
         let Some(crate::block_entity::BlockEntity::Sonar(s)) = self.get_block_entity(x, y, z) else { return };
-        let ok = s.burn > 0 || s.light();
+        let was_burning = s.burn > 0;
+        let ok = was_burning || s.light();
         if !ok {
             self.sonar_sound(x, y, z, "random.click", 0.3, 0.5);
             return;
+        }
+        if !was_burning {
+            // SAVE-AUDIT 1115 (6): the dust is gone from the fuel slot: the chunk is saved with it
+            self.block_entity_mark_dirty(x, y, z);
         }
         if let Some(crate::block_entity::BlockEntity::Sonar(s)) = self.get_block_entity(x, y, z) {
             s.reping = REPING_TICKS;

@@ -188,7 +188,15 @@ impl Net {
             return;
         }
         let now = v.started.elapsed().as_millis() as u64;
-        match data.and_then(control::decode) {
+        let msg = data.and_then(control::decode);
+        // `server-hardening` (audit 1115 #9): a state toggle or a group create / leave is broadcast to every voice player: one per second per player
+        if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupLeave)) {
+            if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::VOICE_GAP {
+                return;
+            }
+            self.players[idx].voice_change_tick = self.ticks;
+        }
+        match msg {
             Some(Message::Ready { .. }) => v.host.set_ready(conn),
             Some(Message::Transport { tcp }) => v.host.set_tcp(conn, tcp),
             Some(Message::State { disabled }) => {

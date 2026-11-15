@@ -16,12 +16,20 @@ impl Net {
         if data.is_some_and(ext_channel::registers) {
             self.players[idx].fb_ext = true;
         }
+        if data.is_some_and(mc_net::vox_channel::registers) {
+            self.players[idx].fb_vox = true;
+        }
         self.ids_refresh(world, idx);
     }
 
     /// The `MCRS|Ids` message: the level the client announces. A payload of another version or length is ignored.
     pub(crate) fn ids_message(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
         let Some(level) = data.and_then(ids_channel::decode) else { return };
+        // only rises count: a client that toggled the level (0, MAX, 0, MAX ...) made every rise rescan all its chunks (audit 1115 #2); with the level never lowered
+        // it costs at most one resend per step up to the ceiling
+        if self.players[idx].fb_announced.is_some_and(|a| level <= a) {
+            return;
+        }
         self.players[idx].fb_announced = Some(level);
         self.ids_refresh(world, idx);
     }
@@ -29,7 +37,7 @@ impl Net {
     /// The level from what is known; when it rose, what the client was sent before is sent again.
     fn ids_refresh(&mut self, world: &mut World, idx: usize) {
         let p = &mut self.players[idx];
-        let (old, new) = (p.fb_level, fallback::client_level(p.fb_announced, p.fb_ext, p.sonar_registered));
+        let (old, new) = (p.fb_level, fallback::client_level(p.fb_announced, p.fb_ext, p.fb_vox, p.sonar_registered));
         p.fb_level = new;
         if new > old && old < fallback::sub_ceiling() && self.in_world(world, idx) {
             self.ids_resend(world, idx, old, new);
@@ -50,6 +58,7 @@ impl Net {
             .map(|(k, _)| *k)
             .collect();
         keys.sort_unstable();
+        let keys_held = keys.clone();
         for (cx, cz) in keys {
             let mut spots: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
             if let Some(chunk) = world.chunk(cx, cz) {
@@ -77,6 +86,48 @@ impl Net {
                 }
             }
         }
+        self.ids_resend_bands(world, idx, &keys_held);
+        self.ids_resend_entities(world, idx);
         self.send_menu_contents(world, idx);
+    }
+
+    /// The band sections (the Deep and the High, protocol v2) the client holds of the chunks it holds: sent again whole (the packets are rewritten for its new level).
+    fn ids_resend_bands(&mut self, world: &mut World, idx: usize, keys: &[(i32, i32)]) {
+        let bounds = world.bounds();
+        if !self.players[idx].v2.is_active_for(bounds) {
+            return;
+        }
+        for &key in keys {
+            let list: Vec<i32> = (bounds.min_section()..0)
+                .chain(16..bounds.max_section())
+                .filter(|&sy| self.players[idx].v2.has_section(key, sy) && world.chunk(key.0, key.1).is_some_and(|c| c.section_at(sy << 4).is_some()))
+                .collect();
+            for part in list.chunks(mc_net::proto2::MAX_SECTIONS) {
+                self.send_band_sections(world, idx, key, part);
+            }
+        }
+    }
+
+    /// The entities the client tracks (item frames, dropped items, mobs and players with their equipment) were sent with the stand-ins of the old level: each is removed and
+    /// tracked again, so its spawn, metadata and equipment are built for the new one.
+    fn ids_resend_entities(&mut self, world: &mut World, idx: usize) {
+        let (tick, nid) = (self.ticks, self.players[idx].network_id);
+        let mut gone: Vec<i32> = Vec::new();
+        for k in self.entity_map.entities.key_list() {
+            if k == nid {
+                continue;
+            }
+            if let Some(Some(t)) = self.entity_map.entities.get_mut(&k) {
+                if t.players.remove(&nid).is_some() {
+                    gone.push(k);
+                }
+            }
+        }
+        for part in gone.chunks(127) {
+            self.send(idx, tick, &mc_net::packets::RemoveEntities { ids: Some(part.to_vec()) });
+        }
+        for k in gone {
+            self.tracker_update_player(world, k, nid);
+        }
     }
 }

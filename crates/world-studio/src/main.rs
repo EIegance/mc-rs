@@ -417,7 +417,7 @@ impl App {
         tools.screenshot = self.fly_shot.clone();
         // the preview's seed and the picked spot of the map (else its centre)
         let (x, z) = self.map.picked().unwrap_or_else(|| self.map.centre_block());
-        let draft = flythrough::Draft { cfg: self.editor.cfg(), seed: self.map.seed(), spawn: (x, z) };
+        let draft = flythrough::Draft { cfg: self.editor.cfg(), seed: self.map.seed(), spawn: (x, z), deep: self.view3d.deep() };
         let spawner = Box::new(flythrough::RealSpawner { tools });
         match flythrough::Session::start(spawner, &std::env::temp_dir(), &draft, self.fly_keep, flythrough::Timing::default()) {
             Ok(s) => {
@@ -735,29 +735,39 @@ impl App {
             Source::World(w) => Some(w.folder.clone()),
             _ => None,
         };
-        let build = |this: &Self| -> Result<mc_content::ContentPack, String> {
+        let (built, with_worldgen) = (matches!(action, A::Export | A::Apply | A::Publish | A::PublishContent), !matches!(action, A::PublishContent));
+        let replace = self.replace_sections();
+        let replace_keys: Vec<String> = replace.iter().map(|s| s.label().to_string()).collect();
+        let pack_id = self.pack_page.effective_id();
+        let build = |this: &Self, worldgen: bool| -> Result<mc_content::ContentPack, String> {
             let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
             let mut structures = this.structs.pack_entries()?;
             structures.extend(this.ents.pack_entries()?);
             structures.extend(this.loot.pack_entries()?);
-            content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures)
+            content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures, worldgen)
         };
         let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
         let result: Result<String, String> = match action {
-            A::Export => build(self).and_then(|pack| {
+            A::Export => build(self, true).and_then(|pack| {
                 let stem = mc_content::pack::slugify(&pack.manifest.name);
                 match rfd::FileDialog::new().set_title("Export the pack").add_filter("Content pack", &[mc_content::EXTENSION]).set_file_name(format!("{stem}.{}", mc_content::EXTENSION)).save_file() {
                     Some(path) => mc_content::pack::write_file(&path, &pack).map(|()| format!("Exported {} ({}).", path.display(), pack.summary().describe())).map_err(|e| e.to_string()),
                     None => Ok("Export cancelled.".to_string()),
                 }
             }),
-            A::Apply => match (&world, build(self)) {
-                (Some(w), Ok(pack)) => pack.to_bytes().map_err(|e| e.to_string()).and_then(|b| content_ui::apply_pack_to_world(w, &b)),
+            A::Apply => match (&world, build(self, true)) {
+                (Some(w), Ok(pack)) => pack.to_bytes().map_err(|e| e.to_string()).map(|b| {
+                    self.pack_page.start_apply(w.clone(), b, Some(replace.clone()), true);
+                    "Applying the pack to the world ...".to_string()
+                }),
                 (_, Err(e)) => Err(e),
                 (None, _) => Err("Open a world folder first.".into()),
             },
             A::AddFile => match (&world, pick_pack()) {
-                (Some(w), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| content_ui::apply_pack_to_world(w, &b)),
+                (Some(w), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).map(|b| {
+                    self.pack_page.start_apply(w.clone(), b, None, false);
+                    "Adding the pack to the world ...".to_string()
+                }),
                 (None, _) => Err("Open a world folder first.".into()),
                 _ => Ok("Nothing picked.".into()),
             },
@@ -777,16 +787,17 @@ impl App {
                 Some(w) => content_ui::ensure_closed(w).and_then(|()| mc_content::world::restore_latest(w)).map(|b| format!("Restored the backup {b}.")),
                 None => Err("Open a world folder first.".into()),
             },
-            A::Publish => build(self).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {
+            A::Publish | A::PublishContent => build(self, with_worldgen).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {
                 Some(l) => {
-                    l.send(live::Cmd::PublishContent(bytes));
+                    // laid over the server's pack with this id: what this Studio does not define stays there
+                    l.send(live::Cmd::PublishContent(bytes, Some(replace_keys)));
                     Ok("Publishing the pack to the server ...".to_string())
                 }
                 None => Err("Not connected to a server.".into()),
             }),
             A::PublishFile => match (self.live.as_mut(), pick_pack()) {
                 (Some(l), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).map(|b| {
-                    l.send(live::Cmd::PublishContent(b));
+                    l.send(live::Cmd::PublishContent(b, None));
                     "Publishing the pack to the server ...".to_string()
                 }),
                 (None, _) => Err("Not connected to a server.".into()),
@@ -800,6 +811,17 @@ impl App {
                 None => Err("Not connected to a server.".into()),
             },
         };
+        // what was built is now in a file / the world / on its way to the server: the pack keeps its id from here on, and the pages are saved
+        // (an apply saves the pages when its worker thread answers: `poll_apply`)
+        if built && result.as_ref().is_ok_and(|t| t != "Export cancelled." && !t.starts_with("Applying")) {
+            if self.pack_page.id.trim().is_empty() {
+                self.pack_page.id = pack_id;
+            }
+            self.pack_page.mark_saved();
+            self.ents.mark_saved();
+            self.loot.mark_saved();
+            self.structs.mark_saved();
+        }
         self.message = Some(match result {
             Ok(t) => (true, t),
             Err(e) => (false, e),
@@ -808,6 +830,79 @@ impl App {
         if let Some(w) = &world {
             self.wg = WorldWg::read(w);
             self.refresh_summary(w);
+        }
+    }
+
+    /// The sections of the pack the pages own as a whole (they were loaded from the pack, so what they lack was removed on purpose); a page that
+    /// was not loaded only adds to the pack.
+    fn replace_sections(&self) -> Vec<mc_content::pack::Section> {
+        use mc_content::pack::Section;
+        let mut v = Vec::new();
+        if self.ents.from_pack {
+            v.extend([Section::Entities, Section::Textures, Section::Spawns]);
+        }
+        if self.loot.from_pack {
+            v.push(Section::Loot);
+        }
+        if self.structs.from_pack {
+            v.push(Section::Structures);
+        }
+        v
+    }
+
+    /// What the person has made that no file, world or server holds yet (the world gen draft is the editor's; the pages' content and the pack
+    /// details and a stamp being sculpted are not part of it). Empty: nothing would be lost by closing.
+    fn unsaved_parts(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.editor.dirty() {
+            v.push("the world gen");
+        }
+        if self.ents.dirty() {
+            v.push("entities, spawns or textures");
+        }
+        if self.loot.dirty() {
+            v.push("loot tables");
+        }
+        if self.structs.dirty() {
+            v.push("structures");
+        }
+        if self.pack_page.dirty() {
+            v.push("the pack details");
+        }
+        if self.stamps.sculpt_dirty() {
+            v.push("a stamp being sculpted");
+        }
+        v
+    }
+
+    fn has_unsaved(&self) -> bool {
+        !self.unsaved_parts().is_empty()
+    }
+
+    /// The answer of an apply / add to the world that ran on a worker thread: the status line, the world's lists, and the pages are saved.
+    fn poll_apply(&mut self, ctx: &egui::Context) {
+        if self.pack_page.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let Some((result, saves)) = self.pack_page.poll_task() else { return };
+        if saves && result.is_ok() {
+            if self.pack_page.id.trim().is_empty() {
+                self.pack_page.id = self.pack_page.effective_id();
+            }
+            self.pack_page.mark_saved();
+            self.ents.mark_saved();
+            self.loot.mark_saved();
+            self.structs.mark_saved();
+        }
+        self.message = Some(match result {
+            Ok(t) => (true, t),
+            Err(e) => (false, e),
+        });
+        if let Source::World(w) = &self.source {
+            let folder = w.folder.clone();
+            self.pack_page.refresh(Some(&folder));
+            self.wg = WorldWg::read(&folder);
+            self.refresh_summary(&folder);
         }
     }
 
@@ -840,7 +935,7 @@ impl App {
     }
 
     fn request(&mut self, ctx: &egui::Context, action: Action) {
-        if self.editor.dirty() {
+        if self.has_unsaved() {
             self.confirm = Some(action);
         } else {
             self.perform(ctx, action);
@@ -1319,15 +1414,42 @@ impl App {
         let now = ctx.input(|i| i.time);
 
         // closing with unsaved changes asks first
-        if ctx.input(|i| i.viewport().close_requested()) && self.editor.dirty() && !self.allow_close {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.has_unsaved() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Action::Close);
         }
-        let title = format!("World Studio - {}{} - {}", self.editor.cfg().name, if self.editor.dirty() { " *" } else { "" }, VERSION);
+        // (the pages' content is hashed to know whether it changed: twice a second is enough for the title)
+        let pages_dirty = {
+            let id = egui::Id::new("studio-pages-dirty");
+            let (at, last): (f64, bool) = ctx.data(|d| d.get_temp(id)).unwrap_or((-10.0, false));
+            if now - at > 2.0 {
+                let v = self.ents.dirty() || self.loot.dirty() || self.structs.dirty();
+                ctx.data_mut(|d| d.insert_temp(id, (now, v)));
+                v
+            } else {
+                last
+            }
+        };
+        let unsaved = self.editor.dirty() || pages_dirty || self.pack_page.dirty() || self.stamps.sculpt_dirty();
+        let title = format!("World Studio - {}{} - {}", self.editor.cfg().name, if unsaved { " *" } else { "" }, VERSION);
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
+        // the pack page's name and id follow the config / the world's pack even when the page is not shown (the Loot page publishes through it)
+        {
+            let world = match &self.source {
+                Source::World(w) => Some(w.folder.clone()),
+                _ => None,
+            };
+            self.pack_page.sync_name(&self.editor.cfg().name.clone());
+            self.pack_page.ensure_rows(world.as_deref());
+            let content = self.live.as_ref().filter(|l| l.status == live::Status::Connected).and_then(|l| l.content.as_ref());
+            self.pack_page.adopt(content);
+            let id = self.pack_page.effective_id();
+            self.structs.set_pack_id(&id);
+        }
+        self.poll_apply(ctx);
         self.shortcuts(ctx);
         self.poll_live(ctx);
         self.poll_fly(ctx);
@@ -1476,6 +1598,7 @@ impl App {
                         pack_actions.push(a);
                     }
                 } else if matches!(i, shell::ENTITIES_ENTRY | shell::SPAWNS_ENTRY | shell::TEXTURES_ENTRY) {
+                    let pack_id = self.pack_page.effective_id();
                     let biomes = Self::spawn_biomes(self.editor.cfg());
                     let modified = Self::modified_biomes(self.editor.cfg());
                     let env = entities_ui::Env {
@@ -1486,6 +1609,7 @@ impl App {
                         },
                         biomes: &biomes,
                         modified_biomes: &modified,
+                        pack_id: &pack_id,
                     };
                     let ents = &mut self.ents;
                     egui::ScrollArea::vertical().id_salt("entities-page").auto_shrink([false, false]).show(ui, |ui| match i {
@@ -1506,12 +1630,12 @@ impl App {
                             _ => None,
                         },
                         connected: self.live.is_some(),
-                        pack_id: mc_content::pack::slugify(&self.pack_page.name),
+                        pack_id: self.pack_page.effective_id(),
                     };
                     let loot = &mut self.loot;
                     if let Some(a) = egui::ScrollArea::vertical().id_salt("loot-page").auto_shrink([false, false]).show(ui, |ui| loot.show(ui, &env)).inner {
                         match a {
-                            loot_ui::Action::Publish => pack_actions.push(content_ui::PackAction::Publish),
+                            loot_ui::Action::Publish => pack_actions.push(content_ui::PackAction::PublishContent),
                         }
                     }
                 } else if i == shell::STRUCTURES_ENTRY {
@@ -1519,7 +1643,8 @@ impl App {
                         Source::World(w) => Some((w.folder.as_path(), w.seed, w.generator.as_str())),
                         _ => None,
                     };
-                    let env = structures_ui::Env { world, read_only };
+                    let pack_id = self.pack_page.effective_id();
+                    let env = structures_ui::Env { world, read_only, pack_id: &pack_id };
                     let want = egui::ScrollArea::vertical().id_salt("structures-page").auto_shrink([false, false]).show(ui, |ui| self.structs.show(ui, &env)).inner;
                     if want {
                         self.tab = PreviewTab::Structures;
@@ -2454,7 +2579,8 @@ impl App {
         let Some(action) = self.confirm.clone() else { return };
         let mut done = None;
         egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(format!("'{}' has changes that are not saved. Discard them?", self.editor.cfg().name));
+            let parts = self.unsaved_parts();
+            ui.label(format!("'{}' has changes that are not saved: {}. Discard them?", self.editor.cfg().name, if parts.is_empty() { "the world gen".to_string() } else { parts.join(", ") }));
             ui.horizontal(|ui| {
                 if ui.button("Discard").clicked() {
                     done = Some(true);
@@ -2814,6 +2940,31 @@ mod tests {
         // Disconnect keeps the document
         app.live = None;
         assert_eq!(app.editor.cfg().gen.terrain.sea_level, 70);
+    }
+
+    #[test]
+    fn content_pages_and_pack_details_count_as_unsaved_changes() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        assert!(!app.has_unsaved(), "a fresh Studio has nothing to lose");
+        app.loot.items.push(loot_ui::LootItem { name: "t".into(), table: Default::default() });
+        assert_eq!(app.unsaved_parts(), vec!["loot tables"]);
+        app.request(&ctx, Action::NewPreset("wild-caves".into()));
+        assert_eq!(app.confirm, Some(Action::NewPreset("wild-caves".into())), "the loot page's tables ask before a new document");
+        app.confirm = None;
+        app.loot.mark_saved();
+        assert!(!app.has_unsaved());
+        app.ents.items.push(entities_ui::VariantItem { name: "a".into(), def: mc_content::entities::EntityDef { base: "zombie".into(), ..Default::default() } });
+        assert_eq!(app.unsaved_parts(), vec!["entities, spawns or textures"]);
+        app.ents.mark_saved();
+        app.pack_page.author = "me".into();
+        assert_eq!(app.unsaved_parts(), vec!["the pack details"]);
+        app.pack_page.mark_saved();
+        assert!(!app.has_unsaved());
+        // the sections a publish owns as a whole are the ones loaded from the pack
+        assert!(app.replace_sections().is_empty());
+        app.loot.from_pack = true;
+        assert_eq!(app.replace_sections(), vec![mc_content::pack::Section::Loot]);
     }
 
     #[test]

@@ -26,6 +26,8 @@ fn opt_text(r: &Record, n: usize) -> Option<String> {
 
 #[test]
 fn blocks_match_oracle() {
+    // (the static arrays of an unregistered id are the original's here: a placeholder's opaque answer is the extension's, F2)
+    mc_core::fallback::set_oracle_vanilla(true);
     let records = load("blocks.golden");
     let mut materials = 0;
     let mut blocks = 0;

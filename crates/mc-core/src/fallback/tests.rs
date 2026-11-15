@@ -144,12 +144,14 @@ fn world_rows_declare_stand_ins_for_unknown_ids() {
 
 #[test]
 fn client_level_inference() {
-    assert_eq!(client_level(Some(FLOOR_LEVEL), false, false), FLOOR_LEVEL);
-    assert_eq!(client_level(Some(5), true, true), 5, "what a client announces wins");
-    assert_eq!(client_level(None, false, false), VANILLA_LEVEL);
-    assert_eq!(client_level(None, true, false), LEGACY_LEVEL);
-    assert_eq!(client_level(None, true, true), SONAR_LEVEL);
-    assert_eq!(client_level(None, false, true), SONAR_LEVEL);
+    assert_eq!(client_level(Some(FLOOR_LEVEL), false, false, false), FLOOR_LEVEL);
+    assert_eq!(client_level(Some(5), true, true, true), 5, "what a client announces wins");
+    assert_eq!(client_level(None, false, false, false), VANILLA_LEVEL);
+    assert_eq!(client_level(None, true, true, false), LEGACY_LEVEL);
+    assert_eq!(client_level(None, true, false, false), VANILLA_LEVEL, "audit 1115 #3: Ext without Vox lacks the VOX blocks");
+    assert_eq!(client_level(None, false, true, false), VANILLA_LEVEL);
+    assert_eq!(client_level(None, true, true, true), SONAR_LEVEL);
+    assert_eq!(client_level(None, false, false, true), SONAR_LEVEL);
 }
 
 #[test]

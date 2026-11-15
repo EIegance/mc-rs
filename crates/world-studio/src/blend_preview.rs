@@ -218,6 +218,15 @@ fn make_worldgen(tmp: &Path, saved: &Saved) -> Result<WorldGenSetup, String> {
             std::fs::copy(src.join(name), dst.join(name)).map_err(|e| format!("{}: {e}", src.join(name).display()))?;
         }
         copy_dir_files(&src.join("versions"), &dst.join("versions"), Some("json"))?;
+        // (AUDIT-1115 #8: the stamps a version refers to, or it fails the stamp check; the world's vertical bounds, or a tall / deep world
+        // previews with the vanilla ones and shows terrain cut where the server's is not)
+        if src.join("stamps").is_dir() {
+            copy_dir_files(&src.join("stamps"), &dst.join("stamps"), None)?;
+        }
+        let bounds = src.join(mc_worldgen_config::bounds::BOUNDS_FILE);
+        if bounds.is_file() {
+            std::fs::copy(&bounds, dst.join(mc_worldgen_config::bounds::BOUNDS_FILE)).map_err(|e| format!("{}: {e}", bounds.display()))?;
+        }
         return WorldGenSetup::open(tmp)?.ok_or_else(|| "the world's worldgen folder cannot be used".to_string());
     }
     if let Some(first) = saved.versions.first() {
@@ -299,6 +308,8 @@ pub fn generate(req: &BlendRequest, live: &dyn Fn() -> bool, stage: &mut dyn FnM
     }
     world.source = Some(Box::new(source));
     world.storage = Some(RegionStorage::new(&tmp.0));
+    // (the world's bounds, as the server sets them before its chunks load; this also gives the generator its top)
+    world.set_bounds(setup.bounds);
     world.seed_unpinned(saved.seed);
 
     let full = req.rect();
