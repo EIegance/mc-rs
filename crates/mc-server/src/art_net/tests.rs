@@ -270,8 +270,10 @@ fn a_hash_mismatch_is_rejected_and_nothing_is_stored() {
     let w = who("Alice", 1);
     let b = Begin { total: other.len() as u32, ..begin_of(&good, PAINTING) };
     assert_eq!(only_result(a.begin(&w, b, 1)).0, Code::Continue);
-    let r = a.upload_chunk(&w, ch::sha256(&good), 0, &other, 1);
-    assert_eq!(only_result(r).0, Code::Mismatch);
+    // (the hash is checked by the check thread, not on the tick: the answer comes with the finished checks)
+    assert!(a.upload_chunk(&w, ch::sha256(&good), 0, &other, 1).is_empty());
+    let done = finish(&mut a);
+    assert_eq!((done.len(), done[0].code), (1, Code::Mismatch));
     assert_eq!(a.validating(), 0);
     assert_eq!(a.partials(), 0);
     assert!(a.store().unwrap().is_empty());
@@ -1313,4 +1315,31 @@ fn art_mine_opens_the_screen_for_a_client_that_has_it_and_prints_the_text_list_f
     let mut off = net(&["Alice"], None);
     off.art_mine(&Source::Player(1));
     assert!(!off.players[0].outbox.is_empty());
+}
+
+/// MEDIA audit 1115 #6: the hash is checked off the tick, and a file the server got meanwhile is claimed only by bytes that really are that file.
+#[test]
+fn a_mismatching_upload_of_a_file_the_server_has_by_now_claims_nothing() {
+    let t = Tmp::new("claim_mismatch");
+    let mut a = state(&t, ArtConfig::default());
+    let p = png(11);
+    let hash = ch::sha256(&p);
+    let (alice, bob, mallory) = (who("Alice", 1), who("Bob", 2), who("Mallory", 3));
+    // Bob and Mallory both begin the upload before the server has the file
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+    let junk = vec![7u8; p.len()];
+    assert_eq!(only_result(a.begin(&mallory, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+    // Alice stores the file meanwhile
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    // Mallory sends garbage under that hash: refused, and she owns nothing
+    assert!(a.upload_chunk(&mallory, hash, 0, &junk, 5).is_empty());
+    let done = finish(&mut a);
+    assert_eq!(done[0].code, Code::Mismatch);
+    assert!(!a.store().unwrap().row(&ch::hex(&hash)).unwrap().owned_by("Mallory"));
+    // Bob sends the real bytes: he co-owns it, and there is still one copy
+    assert!(a.upload_chunk(&bob, hash, 0, &p, 5).is_empty());
+    let done = finish(&mut a);
+    assert_eq!(done[0].code, Code::Ok);
+    assert!(a.store().unwrap().row(&ch::hex(&hash)).unwrap().owned_by("Bob"));
+    assert_eq!(a.store().unwrap().len(), 1);
 }
