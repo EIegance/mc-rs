@@ -1404,6 +1404,29 @@ impl Game {
         if self.lod.as_ref().is_some_and(|l| l.dimension() != dimension) {
             self.lod = None; // (its chunks left with the old world; it starts again below, from the new one's)
         }
+        if self.lod_opening.as_ref().is_some_and(|o| o.dimension() != dimension) {
+            self.lod_opening = None; // (the thread ends the cache it opens by itself)
+        }
+        // (SESSION-AUDIT 1115: the cache opens on a thread; the client starts on the tick it is there)
+        if let Some(o) = self.lod_opening.as_mut() {
+            match o.poll() {
+                crate::lod_client::OpenPoll::Waiting => {}
+                crate::lod_client::OpenPoll::Failed => self.lod_opening = None,
+                crate::lod_client::OpenPoll::Ready(mut l) => {
+                    self.lod_opening = None;
+                    let p = crate::lod_cfg::params();
+                    if let Some(w) = self.world.as_deref() {
+                        l.adopt_world(w, std::time::Instant::now());
+                    }
+                    if let Some(site) = self.lod_site.as_ref() {
+                        // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
+                        l.set_seed_save(site.save_dir.clone());
+                        l.apply_seed(p.seed, p.seed_threads);
+                    }
+                    self.lod = Some(*l);
+                }
+            }
+        }
         self.lod_age = self.lod_age.wrapping_add(1);
         // (the server's messages: capabilities, sections, answers)
         for data in net.take_lod_inbox() {
@@ -1420,6 +1443,7 @@ impl Game {
             let covered = dimension == 0 || dimension == 1;
             if p.enabled && covered && crate::gfx_options::vulkan_running() {
                 match (self.lod.as_mut(), self.lod_site.as_ref(), server.as_ref()) {
+                    (None, _, _) if self.lod_opening.is_some() => {}
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
@@ -1433,15 +1457,7 @@ impl Game {
                     (None, Some(site), _) => {
                         let has_sky = self.world.as_ref().is_none_or(|w| w.has_sky_light);
                         // (a dimension LOD does not cover, or a cache that cannot be opened: no ingest, asked again next second only for the first)
-                        if let Some(mut l) = crate::lod_client::LodClient::start(site, dimension, has_sky, p.distance_chunks, p.cache_mb) {
-                            if let Some(w) = self.world.as_deref() {
-                                l.adopt_world(w, std::time::Instant::now());
-                            }
-                            // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
-                            l.set_seed_save(site.save_dir.clone());
-                            l.apply_seed(p.seed, p.seed_threads);
-                            self.lod = Some(l);
-                        }
+                        self.lod_opening = crate::lod_client::LodClient::open(site, dimension, has_sky, p.distance_chunks, p.cache_mb);
                     }
                     (None, None, Some((game_dir, key))) => {
                         let now = std::time::Instant::now();
@@ -1456,8 +1472,9 @@ impl Game {
                         }
                         let waited = self.lod_hello.is_some_and(|h| now.duration_since(h.0) >= crate::lod_remote::CAPS_WAIT);
                         if self.lod_caps.is_some() || waited {
-                            let started = match self.lod_caps {
-                                Some(c) => crate::lod_client::LodClient::start_remote(crate::lod_client::RemoteStart {
+                            let wipe = !self.lod_wiped;
+                            let opening = match self.lod_caps {
+                                Some(c) => crate::lod_client::LodClient::open_remote(crate::lod_client::RemoteStart {
                                     game_dir,
                                     server_key: key,
                                     world_key: &format!("{:016x}", c.world_uid),
@@ -1466,8 +1483,9 @@ impl Game {
                                     distance_chunks: p.distance_for(Some(c.max_distance_chunks as u32)),
                                     cache_mb: p.cache_mb,
                                     caps: Some(c),
+                                    wipe: false,
                                 }),
-                                None => crate::lod_client::LodClient::start_remote(crate::lod_client::RemoteStart {
+                                None => crate::lod_client::LodClient::open_remote(crate::lod_client::RemoteStart {
                                     game_dir,
                                     server_key: key,
                                     world_key: "client-built",
@@ -1476,20 +1494,21 @@ impl Game {
                                     distance_chunks: p.distance_chunks,
                                     cache_mb: p.cache_mb,
                                     caps: None,
+                                    wipe,
                                 }),
                             };
-                            if let Some(mut l) = started {
-                                if let Some(w) = self.world.as_deref() {
-                                    l.adopt_world(w, now);
-                                }
-                                self.lod = Some(l);
+                            // (the client-built cache is started empty once per connection: a dimension round trip or LOD off and on keeps it)
+                            if opening.is_some() && self.lod_caps.is_none() {
+                                self.lod_wiped = true;
                             }
+                            self.lod_opening = opening;
                         }
                     }
                     (None, None, None) => {}
                 }
             } else {
                 self.lod = None;
+                self.lod_opening = None;
                 self.lod_hello = None;
             }
         }

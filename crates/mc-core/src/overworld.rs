@@ -341,8 +341,29 @@ impl OverworldGenerator {
                 return raw;
             }
         }
-        let mut blocks = vec![0u8; 256 * self.column_height()];
+        let own = self.column_height();
+        // chunk blending: next to a taller old config the raw chunk is as tall as the old terrain needs (see `blend_extent`)
+        let height = if self.blend.is_some() { self.blend_extent(chunk_x, chunk_z) } else { own };
+        let mut blocks = vec![0u8; 256 * height];
         let biomes = self.generate_stages(chunk_x, chunk_z, &mut blocks, &mut |_, _| {});
+        if height > own && !self.last_blended() {
+            // (nothing of the old terrain reached the chunk: it is the plain one, with its own height)
+            let mut plain = Vec::with_capacity(256 * own);
+            for col in blocks.chunks_exact(height) {
+                plain.extend_from_slice(&col[..own]);
+            }
+            blocks = plain;
+            // (the meta plane: one nibble per block, indexed like the blocks)
+            if let Some(meta) = self.last_meta.take() {
+                let nibble = |i: usize| (meta.get(i / 2).copied().unwrap_or(0) >> ((i & 1) * 4)) & 15;
+                let mut packed = vec![0u8; 256 * own / 2];
+                for i in 0..256 * own {
+                    let m = nibble((i / own) * height + i % own);
+                    packed[i / 2] |= m << ((i & 1) * 4);
+                }
+                self.last_meta = Some(packed);
+            }
+        }
         let mut ids = [0u8; 256];
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
             *o = *b as u8;

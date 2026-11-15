@@ -228,6 +228,21 @@ pub fn happy_message(world: &World, vi: usize) -> Option<Message> {
     happy_message_of(vox.villages.get(vi)?, &vox.cfg)
 }
 
+/// The History message of a village record (alpha 4, A4-2): its chronicle, oldest first, as the wire rows. `None` with `events.chronicle` off (the client then has no History tab).
+pub fn history_message_of(rec: &mc_core::vox_ext::VoxVillage, cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
+    if !cfg.events_chronicle {
+        return None;
+    }
+    let rows = rec.chronicle.iter().rev().take(ch::MAX_HISTORY).rev().map(|r| ch::HistoryRow { day: r.day, kind: r.kind, arg: r.arg, arg2: r.arg2 }).collect();
+    Some(Message::History { village: rec.id, rows })
+}
+
+/// The History message of village `vi`.
+pub fn history_message(world: &World, vi: usize) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    history_message_of(vox.villages.get(vi)?, &vox.cfg)
+}
+
 /// The Price message of a trade window: the factors and one breakdown per offer (the order of the Offers message). `None` when `ui.price-breakdown` is off.
 pub fn price_message_of(window: i32, network_id: i32, f: &PriceFactors, rows: &[Breakdown], cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
     if !cfg.ui_price_breakdown {
@@ -381,6 +396,21 @@ impl Net {
         }
     }
 
+    /// A trade went through (audit 1115 #7): the 1.14 trading screen is sent the offers again (their uses) and the price rows, so a sold-out row shows at once.
+    pub(crate) fn vox_trade_refresh(&mut self, world: &mut World, idx: usize, villager: u64) {
+        if !self.players[idx].vox_registered || world.vox.is_none() {
+            return;
+        }
+        let window = self.players[idx].open_id;
+        let offers = world.villager_get_offers(villager);
+        let (Some(vox), Some(nid)) = (world.vox_villager(villager), world.entity_map.get(&villager).map(|e| e.base().network_id)) else { return };
+        let m = offers_message(window, nid, vox, &offers);
+        self.vox_send(idx, &m);
+        if let Some(m) = price_message(world, villager, window, nid) {
+            self.vox_send(idx, &m);
+        }
+    }
+
     /// A right-click on a Consul: with the channel, the Ledger UI of its village opens instead of a trading window. True when it did.
     pub(crate) fn vox_consul_opens(&mut self, world: &World, idx: usize, villager: u64) -> bool {
         if !self.players[idx].vox_registered || world.vox_villager(villager).is_none_or(|v| v.prof != Prof::Consul) {
@@ -411,6 +441,10 @@ impl Net {
         }
         // alpha 4 (A4-1): the happiness split (the Overview line and its tooltip)
         if let Some(m) = happy_message(world, vi) {
+            self.vox_send(idx, &m);
+        }
+        // alpha 4 (A4-2): the chronicle (the History tab)
+        if let Some(m) = history_message(world, vi) {
             self.vox_send(idx, &m);
         }
         // alpha 2: the Guards tab's rows (E1; nothing without patrols)
@@ -483,6 +517,12 @@ impl Net {
         match m {
             Message::Pick { window, offer } => self.vox_pick(world, idx, window, offer),
             Message::Inspect { entity } => {
+                // (audit 1115 #10: each Inspect scans the world's entities: at most one per 5 ticks per player)
+                let now = world.time;
+                if now.saturating_sub(self.players[idx].vox_inspect_at) < 5 {
+                    return;
+                }
+                self.players[idx].vox_inspect_at = now;
                 if let Some(eid) = world.vox_villager_by_network_id(entity) {
                     if self.vox_near(world, idx, eid) {
                         if let Some(n) = needs_message(world, eid, entity) {
@@ -639,6 +679,27 @@ mod tests {
         assert_eq!(village_at(&vs, 200.0, 0.0), None, "outside");
         // an unset radius still reaches 32 blocks
         assert_eq!(village_at(&[mk(3, 0, 0, 0)], 30.0, 0.0), Some(0));
+    }
+
+    #[test]
+    fn the_history_message_carries_the_chronicle_and_its_kinds_match_the_wire_codes() {
+        use mc_core::vox_ext::chronicle as c;
+        assert_eq!(
+            [c::kind::DEATH, c::kind::TIER, c::kind::WEDDING, c::kind::BIRTH, c::kind::LEVEL_UP, c::kind::LEVEL_DOWN, c::kind::FUNERAL, c::kind::FEAST, c::kind::FESTIVAL, c::kind::CONQUEST],
+            [ch::history::DEATH, ch::history::TIER, ch::history::WEDDING, ch::history::BIRTH, ch::history::LEVEL_UP, ch::history::LEVEL_DOWN, ch::history::FUNERAL, ch::history::FEAST, ch::history::FESTIVAL, ch::history::CONQUEST]
+        );
+        let cfg = mc_core::vox_ext::VoxConfig::default();
+        let mut rec = mc_core::vox_ext::VoxVillage { id: 7, ..Default::default() };
+        assert_eq!(history_message_of(&rec, &cfg), Some(Message::History { village: 7, rows: vec![] }), "an empty chronicle still shows the tab");
+        for d in 0..70 {
+            c::push(&mut rec.chronicle, c::plain_row(d, c::kind::FEAST));
+        }
+        rec.chronicle.push(c::death_row(70, 1, 3, c::cause::ZOMBIE));
+        let Some(Message::History { village, rows }) = history_message_of(&rec, &cfg) else { panic!("a History message") };
+        assert_eq!((village, rows.len(), rows.last().map(|r| (r.day, r.kind, r.arg2))), (7, ch::MAX_HISTORY, Some((70, ch::history::DEATH, 1 | (3 << 4)))));
+        assert!(ch::encode(&Message::History { village, rows }).is_ok());
+        let off = mc_core::vox_ext::VoxConfig { events_chronicle: false, ..cfg };
+        assert!(history_message_of(&rec, &off).is_none());
     }
 
     #[test]

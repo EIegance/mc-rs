@@ -222,7 +222,7 @@ pub fn loot_of(content: Option<&mc_content::WorldContent>) -> Option<std::sync::
 pub fn apply_content_worldgen(worldgen: Option<&mut mc_core::worldgen_ext::WorldGenSetup>, content: Option<&mut mc_content::WorldContent>) {
     let (Some(w), Some(c)) = (worldgen, content) else { return };
     let Some(src) = c.worldgen_pending() else { return };
-    let (file, sha, pack) = (src.file.clone(), src.sha256.clone(), src.pack.clone());
+    let (file, sha, pack) = (src.file.clone(), src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
     let started = std::time::Instant::now();
     match mc_content::world::plan_worldgen(&pack, w.store.registry()) {
         Ok(Some(plan)) => match w.publish(&plan.config) {
@@ -252,7 +252,7 @@ fn take_frontier_after_pack(w: &mc_core::worldgen_ext::WorldGenSetup, started: s
 /// says what the state is ("Blending: on (N chunks ...)" / "off (no frontier ...)").
 pub fn log_blend_status(w: &mc_core::worldgen_ext::WorldGenSetup) {
     let s = w.store.blend_status();
-    if s.state != mc_worldgen_config::BlendState::FirstVersion {
+    if !matches!(s.state, mc_worldgen_config::BlendState::FirstVersion | mc_worldgen_config::BlendState::NothingOlder) {
         crate::slog!("(worldgen) {}", s.line());
     }
 }
@@ -303,7 +303,7 @@ impl Host {
     pub fn publish_worldgen(&mut self, cfg: &mc_core::worldgen_ext::WorldgenConfig) -> Result<(), String> {
         let setup = self.worldgen.as_mut().ok_or("this world has no worldgen folder (the extension is off, or the world predates it)")?;
         // a new active version takes the frontier from the region files: the loaded chunks go to disk first (chunk blending, WG-C1)
-        if cfg.content_hash() != setup.stamp.config || !setup.store.blend_status().is_fine() {
+        if !cfg.matches_stored_hash(&setup.stamp.config) || !setup.store.blend_status().is_fine() {
             self.server.world.save_all_chunks().map_err(|e| format!("saving the chunks before the switch failed: {e}"))?;
         }
         setup.publish(cfg)?;
@@ -315,15 +315,24 @@ impl Host {
     /// parts that are live (the world gen part becomes the active config for new chunks) and offer the new set to the clients that join from now on.
     /// What a client draws shows after it rejoins / the server restarts (`pending_restart` in `lock.json`).
     pub fn publish_content(&mut self, bytes: &[u8]) -> Result<ContentPublish, String> {
+        self.publish_content_merging(bytes, None)
+    }
+
+    /// [`publish_content`](Self::publish_content); with `merge` (World Studio's publish) a pack with the id of one the world has is laid over it
+    /// instead of replacing it: what the new pack does not define stays, and the sections listed are the new pack's alone (Studio audit 1115).
+    pub fn publish_content_merging(&mut self, bytes: &[u8], merge: Option<&[mc_content::pack::Section]>) -> Result<ContentPublish, String> {
         if !self.content_enabled {
             return Err("content packs are off on this server (content-packs=false)".into());
         }
-        let report = mc_content::world::add_pack(&self.dir, bytes)?;
+        let report = match merge {
+            Some(replace) => mc_content::world::add_pack_merging(&self.dir, bytes, replace)?,
+            None => mc_content::world::add_pack(&self.dir, bytes)?,
+        };
         let mut c = mc_content::world::open(&self.dir)?.ok_or("the content folder vanished")?;
         let mut notes = Vec::new();
         let mut worldgen_applied = None;
         if let Some(src) = c.worldgen_pending() {
-            let (sha, pack) = (src.sha256.clone(), src.pack.clone());
+            let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
             match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
                 None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
                 Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
@@ -457,6 +466,7 @@ impl Host {
         let loot = loot_of(content.as_ref());
         // (a pack's world gen part switches the world's custom generator on for this world, like the World Generation setting)
         let content_worldgen = content.as_ref().is_some_and(|c| c.worldgen_source().is_some());
+        let mut fresh_world = false;
         let (mut world, level) = match mc_core::level::load_level(dat.as_deref(), old.as_deref()) {
             LevelLoad::Loaded { data, .. } => {
                 // (`MinecraftServer.convertWorld`: a level.dat whose `version` is not 19133 - an Alpha or McRegion world, or a file with
@@ -550,6 +560,7 @@ impl Host {
             }
             LevelLoad::Crash(e) => panic!("{e}"),
             _ => {
+                fresh_world = true;
                 crate::slog!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
                 let type_key = cfg.level_type.as_str();
                 let started = if type_key == "flat" {
@@ -693,6 +704,10 @@ impl Host {
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
         server.set_villager_overhaul(cfg.villagers.clone());
         load_vox_villages(&mut server.world, &dir);
+        server.with_nether(|w| load_vox_villages_file(w, &dir.join("DIM-1").join("mcrs_villages.dat")));
+        server.with_end(|w| load_vox_villages_file(w, &dir.join("DIM1").join("mcrs_villages.dat")));
+        // (audit 1115 #1: the spawn area was loaded or generated before the overhaul was installed: its villagers get their records now)
+        server.world.vox_adopt_loaded(fresh_world);
         server.net().nether_allowed = cfg.allow_nether;
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
@@ -1012,15 +1027,51 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     }
 }
 
-/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone.
+/// SAVE-AUDIT 1115 (5): the `mcrs_villages.dat` files (of every dimension) that could not be read at the load (a sharing violation of a scanner
+/// or a backup tool): VOX started with no records there, and a save must not replace the file with that empty set.
+static VOX_LOAD_FAILED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps a copy of an undecodable `mcrs_villages.dat` beside it (`.corrupt`, as the player files do) before it is replaced.
+fn keep_corrupt_vox_villages(path: &std::path::Path, bytes: &[u8]) {
+    let bad = path.with_extension("dat.corrupt");
+    if !bad.exists() {
+        match std::fs::write(&bad, bytes) {
+            Ok(()) => crate::slog!("(the unreadable mcrs_villages.dat is kept as {})", bad.display()),
+            Err(e) => crate::slog!("(the unreadable mcrs_villages.dat could not be kept: {e})"),
+        }
+    }
+}
+
+/// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone, and so is
+/// one that could not be read (the records in memory are not the file's); an undecodable one is kept as `.corrupt` first.
 fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
-    let Some(root) = server.world.vox_villages_nbt() else { return };
-    let path = dir.join("data").join("mcrs_villages.dat");
-    if let Ok(bytes) = std::fs::read(&path) {
-        if let Ok(old) = mc_core::nbt::read_compressed(&bytes) {
-            if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
-                return;
+    write_vox_villages(&server.world, &dir.join("data").join("mcrs_villages.dat"), true);
+    // (audit 1115 #8: the Nether's and the End's villages are saved next to their regions, `DIM-1/` and `DIM1/`; nothing when a dimension has none)
+    server.with_nether(|w| write_vox_villages(w, &dir.join("DIM-1").join("mcrs_villages.dat"), false));
+    server.with_end(|w| write_vox_villages(w, &dir.join("DIM1").join("mcrs_villages.dat"), false));
+}
+
+fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
+    let Some(root) = world.vox_villages_nbt() else { return };
+    if !always && !path.exists() && world.vox.as_ref().is_none_or(|v| v.villages.is_empty() && v.kingdoms.is_empty()) {
+        return;
+    }
+    if VOX_LOAD_FAILED.lock().is_ok_and(|v| v.iter().any(|p| p == path)) {
+        return;
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => match mc_core::nbt::read_compressed(&bytes) {
+            Ok(old) => {
+                if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
+                    return;
+                }
             }
+            Err(_) => keep_corrupt_vox_villages(path, &bytes),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::slog!("Saving mcrs_villages.dat skipped: the existing file cannot be read ({e})");
+            return;
         }
     }
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
@@ -1031,26 +1082,45 @@ fn save_vox_villages(server: &mut Server, dir: &std::path::Path) {
         }
     };
     let gz = mc_core::compression::gzip_compress(&raw);
-    let data = dir.join("data");
-    let tmp = data.join("mcrs_villages.dat.tmp");
-    if let Err(e) = std::fs::create_dir_all(&data).and_then(|_| std::fs::write(&tmp, gz)).and_then(|_| std::fs::rename(&tmp, &path)) {
+    let Some(data) = path.parent() else { return };
+    let result = std::fs::create_dir_all(data)
+        .and_then(|_| mc_core::session_lock::guard_file(path))
+        .and_then(|_| mc_core::atomic_io::write_atomic(path, &gz));
+    if let Err(e) = result {
         crate::slog!("Saving mcrs_villages.dat failed: {e}");
     }
 }
 
 /// VOX: loads `data/mcrs_villages.dat` (nothing when the extension is off or the file is missing).
 fn load_vox_villages(world: &mut World, dir: &std::path::Path) {
+    load_vox_villages_file(world, &dir.join("data").join("mcrs_villages.dat"));
+}
+
+fn load_vox_villages_file(world: &mut World, path: &std::path::Path) {
     if world.vox.is_none() {
         return;
     }
-    if let Ok(bytes) = std::fs::read(dir.join("data").join("mcrs_villages.dat")) {
-        match mc_core::nbt::read_compressed(&bytes) {
+    if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+        failed.retain(|p| p != path);
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if !world.vox_villages_load(&root.compound) {
                     crate::slog!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
                 }
             }
-            Err(e) => crate::slog!("Failed to load mcrs_villages.dat: {e:?}"),
+            Err(e) => {
+                crate::slog!("Failed to load mcrs_villages.dat: {e:?}");
+                keep_corrupt_vox_villages(path, &bytes);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::slog!("Failed to read mcrs_villages.dat: {e} (it is left as it is)");
+            if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+                failed.push(path.to_path_buf());
+            }
         }
     }
 }
@@ -1362,6 +1432,36 @@ mod tests {
         assert_ne!(std::fs::read(&dat).unwrap(), before, "the newest owner saves");
         second.shutdown();
         assert!(mc_core::worldgen_upgrade::world_in_use(&tmp.0.join("world"), std::time::SystemTime::now()).is_none(), "released at the clean close");
+    }
+
+    /// SAVE-AUDIT 1115 (5): an `mcrs_villages.dat` that does not decode is kept as `.corrupt` before the next save replaces it, and one that
+    /// could not be read at the load is not replaced by the empty set VOX started with.
+    #[test]
+    fn the_vox_village_file_survives_a_failed_load() {
+        let tmp = Temp::new("voxfile");
+        let mut cfg = config(&tmp.0);
+        cfg.villagers = Some(std::sync::Arc::new(mc_core::vox_ext::VoxConfig::default()));
+        let mut host = Host::open(cfg.clone(), |_, _| {}).expect("the world opens");
+        assert!(host.server.world.vox.is_some(), "VOX is on");
+        let data = cfg.dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let path = data.join("mcrs_villages.dat");
+        // undecodable: kept as .corrupt, then replaced by a file that reads
+        std::fs::write(&path, b"not gzip at all").unwrap();
+        load_vox_villages(&mut host.server.world, &cfg.dir);
+        save_vox_villages(&mut host.server, &cfg.dir);
+        assert_eq!(std::fs::read(data.join("mcrs_villages.dat.corrupt")).unwrap(), b"not gzip at all");
+        assert!(mc_core::nbt::read_compressed(&std::fs::read(&path).unwrap()).is_ok(), "the file is replaced by a readable one");
+        // unreadable at the load: the save leaves the file alone
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, [&before[..], &[0u8][..]].concat()).unwrap();
+        let marked = std::fs::read(&path).unwrap();
+        VOX_LOAD_FAILED.lock().unwrap().push(path.clone());
+        save_vox_villages(&mut host.server, &cfg.dir);
+        assert_eq!(std::fs::read(&path).unwrap(), marked, "not replaced while the load failed");
+        load_vox_villages(&mut host.server.world, &cfg.dir);
+        assert!(!VOX_LOAD_FAILED.lock().unwrap().contains(&path), "a load that reads clears the mark");
+        host.shutdown();
     }
 
     #[test]

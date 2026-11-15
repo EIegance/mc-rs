@@ -625,3 +625,46 @@ fn a_scan_that_outlives_the_server_ends_quietly() {
     drop(s);
     std::thread::sleep(std::time::Duration::from_millis(50));
 }
+
+// ------------------------------------------------------------------------------------------------ audit 1115: the deep / tall bands
+
+/// A band blob as a chunk writes it (MCRS.Deep / MCRS.High): a zlib NBT with its own TileEntities and Entities.
+fn band_blob(entities: Vec<NbtCompound>, tiles: Vec<NbtCompound>) -> Vec<u8> {
+    let mut root = NbtCompound::new();
+    root.put("Sections", list(vec![]));
+    root.put("TileEntities", list(tiles));
+    root.put("Entities", list(entities));
+    let bytes = nbt::write_ref(&JString::from(""), &root).unwrap();
+    mc_core::compression::zlib_compress(&bytes)
+}
+
+fn with_bands(deep: Vec<u8>, high: Option<Vec<u8>>) -> NbtCompound {
+    let mut level = NbtCompound::new();
+    level.put("MCRS.Deep", Nbt::ByteArray(deep));
+    if let Some(h) = high {
+        level.put("MCRS.High", Nbt::ByteArray(h));
+    }
+    let mut root = NbtCompound::new();
+    root.put("Level", Nbt::Compound(level));
+    root
+}
+
+#[test]
+fn art_in_the_deep_and_tall_bands_counts_and_a_broken_blob_is_unreadable() {
+    let mut chest = tile("Chest", 4, -10, 4);
+    chest.put("Items", list(vec![slotted(stack(PAINTING_ITEM, &h(7), None), 0)]));
+    let mut painting = entity("Painting", 8.0, 300.0, 8.0);
+    let mut art = NbtCompound::new();
+    art.put("Hash", text(&h(8)));
+    painting.put("CustomArt", Nbt::Compound(art));
+    let root = with_bands(band_blob(vec![], vec![chest]), Some(band_blob(vec![painting], vec![])));
+    let mut u = Uses::default();
+    scan::scan_chunk_root(&root, 0, 0, 0, &mut u);
+    assert_eq!(u.count(&h(7)), 1, "the chest at y -10");
+    assert_eq!(u.count(&h(8)), 1, "the painting at y 300");
+    assert_eq!(u.unreadable, 0);
+    // a blob that does not inflate is counted, so a prune refuses
+    let mut u2 = Uses::default();
+    scan::scan_chunk_root(&with_bands(vec![1, 2, 3, 4], None), 0, 0, 0, &mut u2);
+    assert_eq!(u2.unreadable, 1);
+}

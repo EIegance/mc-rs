@@ -130,6 +130,7 @@ impl Net {
         let dim = self.players[idx].dim;
         self.in_dim(world, dim, |net, world| {
             let mode = net.clamp_game_mode(mode);
+            net.drop_kept_spectator(&net.players[idx].name.clone());
             let eid = net.players[idx].eid;
             if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
                 p.game_mode = mode;

@@ -23,14 +23,13 @@ pub const PALETTE: [i32; 14] = [0, 8368696, 16247203, 10987431, 16711680, 105269
 /// faint black chequer (alpha 16 and 24), else the palette colour of `value / 4` scaled by the shade `value & 3`
 /// (180, 220, 255, 220 of 255).
 pub fn pixel(index: usize, value: u8) -> u32 {
-    // (the colours are Java bytes: a negative one gives a negative id, an ArrayIndexOutOfBoundsException)
+    // (the colours are Java bytes: a negative one gives a negative id, an ArrayIndexOutOfBoundsException; an id past the palette is a null
+    // `MapColor`: both throw in the original; a server's bad colour byte must not crash the client, the cell is drawn unpainted)
     let v = value as i8 as i32;
     let id = v / 4;
-    if id == 0 {
+    if id == 0 || !(0..PALETTE.len() as i32).contains(&id) {
         return ((((index + index / 128) & 1) * 8 + 16) << 24) as u32;
     }
-    assert!((0..16).contains(&id), "ArrayIndexOutOfBoundsException: the map colour {v} is not ported");
-    assert!((id as usize) < PALETTE.len(), "NullPointerException: the map colour {v} has no MapColor");
     let color = PALETTE[id as usize];
     let shade = v & 3;
     let mut m = 220;
@@ -596,11 +595,13 @@ mod tests {
         assert_eq!(rgb(pixel(0, 13 * 4 + 2)), (0x68, 0x53, 0x32));
     }
 
-    /// A colour byte past the palette is an `ArrayIndexOutOfBoundsException` (or a null `MapColor`), not a colour.
+    /// A colour byte past the palette (an `ArrayIndexOutOfBoundsException` or a null `MapColor` in the original) is drawn as an unpainted
+    /// cell, not a crash (crash audit 1115 #5).
     #[test]
-    #[should_panic(expected = "NullPointerException")]
-    fn an_unknown_colour_panics() {
-        pixel(0, 14 * 4);
+    fn an_unknown_colour_is_drawn_unpainted() {
+        for v in [14 * 4, 15 * 4 + 1, 100, 127, 0x80, 0xFF] {
+            assert_eq!(pixel(0, v), pixel(0, 0), "colour byte {v}");
+        }
     }
 
     /// The icon sheet is 4 x 4: type 0 is the white arrow, 1 the green frame marker, 6 the "off the edge" marker.
