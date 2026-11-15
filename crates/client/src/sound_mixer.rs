@@ -30,11 +30,92 @@ pub fn decode_ogg(bytes: &[u8]) -> Result<Decoded, String> {
     Ok(Decoded { rate, channels: channels.max(1), data })
 }
 
+/// The samples of a voice: decoded whole (sound effects, music) or the window of a streamed record ([`crate::sound_stream`]).
+pub enum Pcm {
+    Mem(Arc<Decoded>),
+    Stream(crate::sound_stream::RecordStream),
+}
+
+impl From<Arc<Decoded>> for Pcm {
+    fn from(d: Arc<Decoded>) -> Pcm {
+        Pcm::Mem(d)
+    }
+}
+
+impl From<crate::sound_stream::RecordStream> for Pcm {
+    fn from(s: crate::sound_stream::RecordStream) -> Pcm {
+        Pcm::Stream(s)
+    }
+}
+
+/// What the mix loop reads of a [`Pcm`] for one callback.
+enum View<'a> {
+    Mem(&'a Decoded),
+    Win(std::sync::MutexGuard<'a, crate::sound_stream::Window>, usize),
+}
+
+impl View<'_> {
+    /// `(the frame after the last one that can be read now, the file ends there)`.
+    fn extent(&self) -> (usize, bool) {
+        match self {
+            View::Mem(d) => (d.data.len() / d.channels.max(1), true),
+            View::Win(w, ch) => (w.base + w.data.len() / ch, w.done),
+        }
+    }
+
+    /// The first frame that can be read.
+    fn base(&self) -> usize {
+        match self {
+            View::Mem(_) => 0,
+            View::Win(w, _) => w.base,
+        }
+    }
+
+    fn at(&self, frame: usize, c: usize) -> f32 {
+        let s = match self {
+            View::Mem(d) => d.data[frame * d.channels + c.min(d.channels - 1)],
+            View::Win(w, ch) => w.data[(frame - w.base) * ch + c.min(ch - 1)],
+        };
+        s as f32 * (1.0 / 32768.0)
+    }
+}
+
+impl Pcm {
+    fn rate(&self) -> u32 {
+        match self {
+            Pcm::Mem(d) => d.rate,
+            Pcm::Stream(s) => s.rate(),
+        }
+    }
+
+    fn channels(&self) -> usize {
+        match self {
+            Pcm::Mem(d) => d.channels,
+            Pcm::Stream(s) => s.channels(),
+        }
+    }
+
+    /// The length in frames, when it is known (a streamed file's is not until it has been decoded).
+    fn known_frames(&self) -> Option<usize> {
+        match self {
+            Pcm::Mem(d) => Some(d.data.len() / d.channels.max(1)),
+            Pcm::Stream(_) => None,
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        match self {
+            Pcm::Mem(d) => View::Mem(d),
+            Pcm::Stream(s) => View::Win(s.lock(), s.channels()),
+        }
+    }
+}
+
 struct Voice {
     /// A looping source of an entity: its key, and it starts over at its end.
     key: Option<i32>,
     kind: Kind,
-    data: Arc<Decoded>,
+    data: Pcm,
     /// The position in source frames.
     pos: f64,
     pitch: f32,
@@ -52,8 +133,8 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(key: Option<i32>, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> Self {
-        Self { key, kind, data, pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false, rec: None, muted: false }
+    fn new(key: Option<i32>, kind: Kind, data: impl Into<Pcm>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> Self {
+        Self { key, kind, data: data.into(), pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false, rec: None, muted: false }
     }
 }
 
@@ -96,7 +177,8 @@ struct State {
 /// The shared mixer: the audio callback and the game thread both reach it.
 pub struct Mixer {
     state: Mutex<State>,
-    rate: u32,
+    /// The output device's sample rate (a device that was lost and opened again can have another one: [`Mixer::set_rate`]).
+    rate: std::sync::atomic::AtomicU32,
     /// Counters for the flight recorder (see [`crate::audio_stats`]).
     pub stats: crate::audio_stats::MixerStats,
 }
@@ -198,7 +280,19 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate, stats: Default::default() })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
+    }
+
+    /// The device the mixer plays to has another sample rate now (the default output was opened again): what depends on the rate is rebuilt.
+    pub(crate) fn set_rate(&self, rate: u32) {
+        if self.rate.swap(rate, Relaxed) != rate {
+            let mut s = self.st();
+            s.reverb = None;
+            s.reverb_left = 0;
+            for v in s.streams.iter_mut() {
+                v.frac = 0.0;
+            }
+        }
     }
 
     /// The mixer's state. THREADS-AUDIT 9: a panic in the audio callback (or any holder) poisons the lock; the next sound call must not
@@ -215,16 +309,16 @@ impl Mixer {
 
     /// A stream that finished decoding: played from `start` seconds in (nothing when past its end), unless its kind was stopped since `gen`.
     #[allow(clippy::too_many_arguments)]
-    fn add_stream(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, gen: u32) {
+    fn add_stream(&self, kind: Kind, data: impl Into<Pcm>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, gen: u32) {
         let mut s = self.st();
         let k = kind_index(kind);
         if s.stopped[k] != gen {
             return;
         }
         s.pending[k] = false;
-        let frames = data.data.len() / data.channels.max(1);
-        let pos = start * data.rate as f64;
-        if pos >= frames as f64 {
+        let data = data.into();
+        let pos = start * data.rate() as f64;
+        if data.known_frames().is_some_and(|f| pos >= f as f64) {
             return;
         }
         let mut v = Voice::new(None, kind, data, pitch, gain, spatial);
@@ -246,15 +340,15 @@ impl Mixer {
 
     /// JUKEBOX-MULTI: a record that finished decoding, played from `start` seconds in unless its request was replaced or stopped since.
     #[allow(clippy::too_many_arguments)]
-    fn add_record_at(&self, key: RecKey, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, request: u32) {
+    fn add_record_at(&self, key: RecKey, data: impl Into<Pcm>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, start: f64, request: u32) {
         let mut s = self.st();
         if s.rec_pending.get(&key) != Some(&request) {
             return;
         }
         s.rec_pending.remove(&key);
-        let frames = data.data.len() / data.channels.max(1);
-        let pos = start * data.rate as f64;
-        if pos >= frames as f64 {
+        let data = data.into();
+        let pos = start * data.rate() as f64;
+        if data.known_frames().is_some_and(|f| pos >= f as f64) {
             return;
         }
         let mut v = Voice::new(None, Kind::Record, data, pitch, gain, spatial);
@@ -372,7 +466,7 @@ impl Mixer {
     /// The sample rate of the output device.
     #[allow(dead_code)]
     pub fn rate(&self) -> u32 {
-        self.rate
+        self.rate.load(Relaxed)
     }
 
     #[allow(clippy::chunks_exact_to_as_chunks)]
@@ -383,8 +477,8 @@ impl Mixer {
             return;
         }
         let l = st.listener;
-        let rate = self.rate as f32;
-        let step = mc_voice::SAMPLE_RATE as f64 / self.rate as f64;
+        let rate = self.rate() as f32;
+        let step = mc_voice::SAMPLE_RATE as f64 / rate as f64;
         let env_up = 1.0 / (STREAM_FADE_IN_SECONDS * rate).max(1.0);
         let env_down = 1.0 / (STREAM_FADE_OUT_SECONDS * rate).max(1.0);
         let frames = out.len() / 2;
@@ -483,10 +577,10 @@ impl Mixer {
             true
         });
         if any_send {
-            st.reverb_left = self.rate * 3;
+            st.reverb_left = self.rate() * 3;
         }
         if st.reverb_left > 0 {
-            let rv = st.reverb.get_or_insert_with(|| mc_voice::reverb::Reverb::new(self.rate, 0.72));
+            let rv = st.reverb.get_or_insert_with(|| mc_voice::reverb::Reverb::new(self.rate(), 0.72));
             for (f, x) in out.chunks_exact_mut(2).zip(wet.iter()) {
                 let y = rv.process(*x);
                 f[0] += y;
@@ -535,25 +629,27 @@ impl Mixer {
         }
         let st = &mut *s;
         let l = st.listener;
-        let dev = self.rate as f64;
+        let dev = self.rate() as f64;
         let loops_paused = st.loops_paused;
         let directional = st.directional_records;
-        let max_move = 1.0 / (RAMP_SECONDS * self.rate as f32).max(1.0);
+        let max_move = 1.0 / (RAMP_SECONDS * self.rate() as f32).max(1.0);
         st.voices.retain_mut(|v| {
             if v.key.is_some() && loops_paused {
                 return true;
             }
             // (DIRECTIONAL-MUSIC: a placed stereo record is one mono source at the jukebox)
-            let downmix = directional && v.kind == Kind::Record && v.spatial.is_some() && v.data.channels >= 2;
-            let (gl, gr) = voice_gains(v.spatial, v.gain, v.data.channels, downmix, &l);
+            let downmix = directional && v.kind == Kind::Record && v.spatial.is_some() && v.data.channels() >= 2;
+            let (gl, gr) = voice_gains(v.spatial, v.gain, v.data.channels(), downmix, &l);
             let (gl, gr) = if v.stopping || v.muted { (0.0, 0.0) } else { (gl, gr) };
             if v.fresh {
                 v.cur = (gl, gr);
                 v.fresh = false;
             }
-            let ch = v.data.channels;
-            let frames = v.data.data.len() / ch;
-            let step = v.pitch as f64 * v.data.rate as f64 / dev;
+            // (a streamed record: `frames` is what is decoded so far, `done` whether that is all of it)
+            let view = v.data.view();
+            let (frames, done) = view.extent();
+            let base = view.base();
+            let step = v.pitch as f64 * v.data.rate() as f64 / dev;
             #[allow(clippy::chunks_exact_to_as_chunks)]
             for f in out.chunks_exact_mut(2) {
                 // the gains move toward their targets by at most 1 / ramp frames a frame
@@ -566,24 +662,31 @@ impl Mixer {
                     // (a muted record: only its place in the song moves on)
                     v.pos += step;
                     if v.pos as usize + 1 >= frames {
-                        return false;
+                        if done {
+                            return false;
+                        }
+                        // (not decoded that far yet: it waits at the end of what is)
+                        v.pos = (frames as f64 - 1.0).max(base as f64);
                     }
                     continue;
                 }
                 if v.key.is_some() && frames > 1 && v.pos >= (frames - 1) as f64 {
                     v.pos -= (frames - 1) as f64;
                 }
-                let i = v.pos as usize;
+                let i = (v.pos as usize).max(base);
                 if i + 1 >= frames {
-                    return false;
+                    if done {
+                        return false;
+                    }
+                    // (the decoding has not got there: silence, and the place in the song stays)
+                    break;
                 }
                 let t = (v.pos - i as f64) as f32;
-                let at = |frame: usize, c: usize| v.data.data[frame * ch + c.min(ch - 1)] as f32 * (1.0 / 32768.0);
                 let (sl, sr) = {
-                    let l0 = at(i, 0);
-                    let l1 = at(i + 1, 0);
-                    let r0 = at(i, 1);
-                    let r1 = at(i + 1, 1);
+                    let l0 = view.at(i, 0);
+                    let l1 = view.at(i + 1, 0);
+                    let r0 = view.at(i, 1);
+                    let r1 = view.at(i + 1, 1);
                     (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
                 };
                 let (sl, sr) = if downmix {
@@ -595,6 +698,9 @@ impl Mixer {
                 f[0] += sl * v.cur.0;
                 f[1] += sr * v.cur.1;
                 v.pos += step;
+            }
+            if let Pcm::Stream(r) = &v.data {
+                r.release(v.pos as usize);
             }
             true
         });
@@ -653,14 +759,16 @@ impl MixerOutput {
         }
     }
 
-    /// Opens the default output device; the stream lives on its own thread (it is not `Send`).
+    /// Opens the default output device; the stream lives on its own thread (it is not `Send`), which also opens the default device again when the
+    /// stream fails (headphones unplugged, a dock left): the same [`Mixer`] plays on, so nothing that holds it (the voice engine) must be told.
     pub fn open(root: &Path) -> Result<Self, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Mixer>, String>>();
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
                 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-                let setup = || -> Result<(Arc<Mixer>, cpal::Stream), String> {
+                let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let setup = |existing: Option<&Arc<Mixer>>| -> Result<(Arc<Mixer>, cpal::Stream), String> {
                     let host = cpal::default_host();
                     let device = host.default_output_device().ok_or("no audio output device")?;
                     let cfg = device.default_output_config().map_err(|e| e.to_string())?;
@@ -668,11 +776,19 @@ impl MixerOutput {
                     let channels = cfg.channels() as usize;
                     let format = cfg.sample_format();
                     let config: cpal::StreamConfig = cfg.into();
-                    let mixer = Mixer::new(rate);
+                    let mixer = match existing {
+                        Some(m) => {
+                            m.set_rate(rate);
+                            m.clone()
+                        }
+                        None => Mixer::new(rate),
+                    };
                     let m = mixer.clone();
-                    let err = |e| {
+                    let dead2 = dead.clone();
+                    let err = move |e| {
                         crate::audio_stats::global().out_errors.fetch_add(1, Relaxed);
                         eprintln!("audio stream error: {e}");
+                        dead2.store(true, Relaxed);
                     };
                     let stream = match format {
                         cpal::SampleFormat::F32 => device.build_output_stream(&config, callback::<f32>(m, channels), err, None),
@@ -686,12 +802,42 @@ impl MixerOutput {
                     mixer.stats.rate.store(rate, Relaxed);
                     Ok((mixer, stream))
                 };
-                match setup() {
+                match setup(None) {
                     Ok((mixer, stream)) => {
-                        let _ = tx.send(Ok(mixer));
-                        let _keep = stream;
+                        let _ = tx.send(Ok(mixer.clone()));
+                        let mut stream = Some(stream);
+                        let mut watch = OutputWatch::new();
+                        let mut drain = Drain::new();
                         loop {
-                            std::thread::park();
+                            let now = std::time::Instant::now();
+                            if stream.is_some() && dead.load(Relaxed) {
+                                eprintln!("audio output lost: opening the default device again");
+                                crate::flight::event("audio", format_args!("output lost"));
+                                stream = None;
+                                watch.lost(now);
+                                drain = Drain::new();
+                            }
+                            if stream.is_none() {
+                                // (the game's sounds go on in time without a device: songs end, voices finish, nothing piles up)
+                                drain.run(&mixer);
+                                if watch.due(now) {
+                                    dead.store(false, Relaxed);
+                                    match setup(Some(&mixer)) {
+                                        Ok((_, s)) => {
+                                            crate::flight::event("audio", format_args!("output opened again"));
+                                            watch.opened();
+                                            stream = Some(s);
+                                        }
+                                        Err(e) => {
+                                            eprintln!("audio output: {e}");
+                                            watch.failed(now);
+                                        }
+                                    }
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            } else {
+                                std::thread::park_timeout(std::time::Duration::from_millis(250));
+                            }
                         }
                     }
                     Err(e) => {
@@ -703,6 +849,70 @@ impl MixerOutput {
         // THREADS-AUDIT 4: a driver that never answers must not keep the first frame away; the caller falls back to the silent output
         let mixer = recv_open_answer(&rx, OPEN_TIMEOUT)?;
         Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: HashMap::new() })
+    }
+}
+
+/// When the audio thread opens the output device again after it was lost (a fake clock in the tests).
+pub(crate) struct OutputWatch {
+    next_try: Option<std::time::Instant>,
+    delay: std::time::Duration,
+}
+
+impl OutputWatch {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+    const MAX: std::time::Duration = std::time::Duration::from_secs(15);
+
+    pub(crate) fn new() -> OutputWatch {
+        OutputWatch { next_try: None, delay: Self::FIRST }
+    }
+
+    /// The stream failed: the first try is [`Self::FIRST`] later.
+    pub(crate) fn lost(&mut self, now: std::time::Instant) {
+        self.delay = Self::FIRST;
+        self.next_try = Some(now + self.delay);
+    }
+
+    pub(crate) fn due(&self, now: std::time::Instant) -> bool {
+        self.next_try.is_none_or(|t| now >= t)
+    }
+
+    pub(crate) fn failed(&mut self, now: std::time::Instant) {
+        self.delay = (self.delay * 2).min(Self::MAX);
+        self.next_try = Some(now + self.delay);
+    }
+
+    pub(crate) fn opened(&mut self) {
+        self.delay = Self::FIRST;
+        self.next_try = None;
+    }
+}
+
+/// Plays the mixer into nothing at the pace of the clock while there is no output device.
+struct Drain {
+    last: std::time::Instant,
+    scratch: Vec<f32>,
+}
+
+impl Drain {
+    fn new() -> Drain {
+        Drain { last: std::time::Instant::now(), scratch: Vec::new() }
+    }
+
+    fn run(&mut self, mixer: &Mixer) {
+        let now = std::time::Instant::now();
+        let frames = (now.duration_since(self.last).as_secs_f64() * mixer.rate() as f64) as usize;
+        if frames < 256 {
+            return;
+        }
+        self.last = now;
+        let mut left = frames.min(mixer.rate() as usize / 2);
+        while left > 0 {
+            let n = left.min(2048);
+            self.scratch.clear();
+            self.scratch.resize(n * 2, 0.0);
+            mixer.fill(&mut self.scratch);
+            left -= n;
+        }
     }
 }
 
@@ -727,7 +937,7 @@ fn callback<T: cpal::SizedSample + cpal::FromSample<f32>>(mixer: Arc<Mixer>, cha
             }
         }
         // (the counters: how long this callback took, and how long after the one before it came, against the buffer's duration)
-        let budget_us = (frames as u64 * 1_000_000 / mixer.rate.max(1) as u64) as u32;
+        let budget_us = (frames as u64 * 1_000_000 / mixer.rate().max(1) as u64) as u32;
         let took_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
         let ms = &mixer.stats;
         ms.callbacks.fetch_add(1, Relaxed);
@@ -789,7 +999,26 @@ impl Output for MixerOutput {
                 };
                 self.mixer.add(v.kind, data, v.pitch, v.gain, v.spatial);
             }
-            Kind::Music | Kind::Record => {
+            Kind::Record => {
+                // a record: decoded in the background, a window of it at a time ([`crate::sound_stream`]), started when the first of it is ready
+                let gen = {
+                    let mut s = self.mixer.st();
+                    s.pending[kind_index(v.kind)] = true;
+                    s.stopped[kind_index(v.kind)]
+                };
+                let mixer = self.mixer.clone();
+                let (root, packs, rel) = (self.root.clone(), self.packs.clone(), v.file.clone());
+                let asked = std::time::Instant::now();
+                std::thread::spawn(move || {
+                    let r = read_sound(&root, &packs, &rel)
+                        .and_then(|b| crate::sound_stream::run(b, v.start, asked, |stream, start| mixer.add_stream(v.kind, stream, v.pitch, v.gain, v.spatial, start, gen)));
+                    if let Err(e) = r {
+                        eprintln!("music {}: {e}", path.display());
+                        mixer.st().pending[kind_index(v.kind)] = false;
+                    }
+                });
+            }
+            Kind::Music => {
                 // a stream: decoded in the background, started when ready
                 let gen = {
                     let mut s = self.mixer.st();
@@ -851,12 +1080,10 @@ impl Output for MixerOutput {
         let mixer = self.mixer.clone();
         let (root, packs, rel) = (self.root.clone(), self.packs.clone(), v.file.clone());
         let asked = std::time::Instant::now();
-        std::thread::spawn(move || match read_sound(&root, &packs, &rel).and_then(|b| decode_ogg(&b)) {
-            Ok(d) => {
-                let start = if v.start > 0.0 { v.start + asked.elapsed().as_secs_f64() } else { 0.0 };
-                mixer.add_record_at(key, Arc::new(d), v.pitch, v.gain, v.spatial, start, request)
-            }
-            Err(e) => {
+        std::thread::spawn(move || {
+            let r = read_sound(&root, &packs, &rel)
+                .and_then(|b| crate::sound_stream::run(b, v.start, asked, |stream, start| mixer.add_record_at(key, stream, v.pitch, v.gain, v.spatial, start, request)));
+            if let Err(e) = r {
                 eprintln!("record {rel}: {e}");
                 mixer.stop_record_at(key);
             }
@@ -1648,5 +1875,130 @@ mod audit_tests {
         let mut buf = vec![0.0f32; 64];
         m.fill(&mut buf);
         assert!(m.st().voices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod record_stream_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const KEY: RecKey = (0, 64, 0);
+
+    fn voices(m: &Mixer) -> usize {
+        m.st().voices.len()
+    }
+
+    /// MEDIA audit 1115 #5: a record streamed from a window mixes to exactly what the same record decoded whole does, to the last sample.
+    #[test]
+    fn a_streamed_record_mixes_the_same_as_a_decoded_one() {
+        let bytes = crate::sound_stream::tests::test_ogg(44_100, 2, 3.0);
+        let full = decode_ogg(&bytes).unwrap();
+        let a = Mixer::new(44_100);
+        let req = a.request_record(KEY);
+        a.add_record_at(KEY, Arc::new(full), 1.0, 1.0, None, 0.0, req);
+        let b = Mixer::new(44_100);
+        let req = b.request_record(KEY);
+        let (stream, mut prod) = crate::sound_stream::open(bytes, 0).unwrap();
+        b.add_record_at(KEY, stream, 1.0, 1.0, None, 0.0, req);
+        let (mut oa, mut ob) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        let mut played = 0usize;
+        let mut blocks = 0;
+        while voices(&a) > 0 || voices(&b) > 0 {
+            // (the producer stays a block ahead of the player, as the worker thread does)
+            loop {
+                let (end, done) = prod.extent();
+                if done || end >= played + 2200 {
+                    break;
+                }
+                prod.step(false);
+            }
+            a.fill(&mut oa);
+            b.fill(&mut ob);
+            assert!(oa == ob, "block {blocks} differs");
+            played += 1024;
+            blocks += 1;
+            assert!(blocks < 400, "the record ends");
+        }
+        assert!(played > 2 * 44_100, "it played for its length ({played} frames)");
+        assert_eq!(voices(&a), voices(&b));
+    }
+
+    /// A record whose decoding has not reached the playing position is silent there and holds its place (no skip), then goes on.
+    #[test]
+    fn a_streamed_record_waits_for_its_decoding() {
+        let bytes = crate::sound_stream::tests::test_ogg(44_100, 1, 2.0);
+        let m = Mixer::new(44_100);
+        let req = m.request_record(KEY);
+        let (stream, mut prod) = crate::sound_stream::open(bytes, 0).unwrap();
+        m.add_record_at(KEY, stream, 1.0, 1.0, None, 0.0, req);
+        let mut out = vec![0.0f32; 1024];
+        m.fill(&mut out);
+        assert!(out.iter().all(|x| *x == 0.0), "nothing decoded yet: silence");
+        assert_eq!(voices(&m), 1, "the record waits");
+        assert!(m.st().voices[0].pos < 1.0, "and stays at its start");
+        while prod.step(false) {}
+        m.fill(&mut out);
+        assert!(out.iter().any(|x| x.abs() > 0.01), "decoded: it sounds");
+    }
+
+    /// A record that ended is gone from the mixer and lets its worker thread end.
+    #[test]
+    fn a_finished_record_closes_its_stream() {
+        let bytes = crate::sound_stream::tests::test_ogg(44_100, 1, 1.0);
+        let m = Mixer::new(44_100);
+        let req = m.request_record(KEY);
+        let (stream, mut prod) = crate::sound_stream::open(bytes, 0).unwrap();
+        m.add_record_at(KEY, stream, 1.0, 1.0, None, 0.0, req);
+        let mut out = vec![0.0f32; 2048];
+        for _ in 0..40 {
+            while prod.extent().0 < 3000 && !prod.extent().1 {
+                prod.step(false);
+            }
+            m.fill(&mut out);
+        }
+        while prod.step(false) {}
+        for _ in 0..40 {
+            m.fill(&mut out);
+        }
+        assert_eq!(voices(&m), 0, "the record ended");
+        assert!(!prod.step(true), "nothing more to decode");
+    }
+
+    /// MEDIA audit 1115 #2: the schedule of opening a lost output device again.
+    #[test]
+    fn a_lost_output_is_opened_again_after_a_second_and_backs_off_while_there_is_no_device() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut w = OutputWatch::new();
+        w.lost(at(0));
+        assert!(!w.due(at(900)) && w.due(at(1000)));
+        w.failed(at(1000));
+        assert!(!w.due(at(2900)) && w.due(at(3000)), "2 s after the first failed try");
+        let mut now = 3000;
+        for _ in 0..6 {
+            w.failed(at(now));
+            now += 15_000;
+        }
+        assert!(w.due(at(now)) && !w.due(at(now - 14_000)), "the wait is capped at 15 s");
+        w.opened();
+        w.lost(at(100_000));
+        assert!(!w.due(at(100_500)) && w.due(at(101_000)), "a second loss starts over at one second");
+    }
+
+    /// A device that comes back with another sample rate: the mixer keeps its streams and voices and plays on at the new rate.
+    #[test]
+    fn a_new_device_rate_keeps_the_voice_streams_and_records() {
+        let m = Mixer::new(48_000);
+        let ring = mc_voice::ring::Ring::new(4800);
+        m.open_stream(7, ring, StreamParams { gain: 1.0, pos: None, range: Default::default() });
+        let req = m.request_record(KEY);
+        m.add_record_at(KEY, Arc::new(Decoded { rate: 48_000, channels: 1, data: vec![1000; 48_000] }), 1.0, 1.0, None, 0.0, req);
+        m.set_rate(44_100);
+        assert_eq!(m.rate(), 44_100);
+        assert_eq!((m.stream_count(), voices(&m)), (1, 1));
+        let mut out = vec![0.0f32; 1024];
+        m.fill(&mut out);
+        assert!(out.iter().any(|x| *x != 0.0), "the record plays at the new rate");
     }
 }

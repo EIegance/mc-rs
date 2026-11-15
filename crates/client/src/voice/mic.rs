@@ -23,6 +23,38 @@ pub fn input_device_names() -> Vec<String> {
     names
 }
 
+/// Which microphone the player chose: the system default, a position in [`input_device_names`] (a saved word with no name beside it), or a device
+/// by its name (the stable choice: a webcam or a driver update reorders the positions, not the names).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum DeviceSel {
+    #[default]
+    Default,
+    /// 1 is the first device of the list.
+    Index(usize),
+    Named(String),
+}
+
+/// What a [`DeviceSel`] means for the devices the system lists now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    /// The system default was asked for.
+    Default,
+    /// The device at this (0-based) position of the list.
+    At(usize),
+    /// The chosen device is not there (unplugged, position past the end): the default is used meanwhile and the choice is retried.
+    Missing,
+}
+
+/// Resolves `sel` against `names` (the list as [`input_device_names`] gives it).
+pub fn resolve_device(sel: &DeviceSel, names: &[String]) -> Resolved {
+    match sel {
+        DeviceSel::Default => Resolved::Default,
+        DeviceSel::Index(n) if (1..=names.len()).contains(n) => Resolved::At(n - 1),
+        DeviceSel::Index(_) => Resolved::Missing,
+        DeviceSel::Named(name) => names.iter().position(|n| n == name).map_or(Resolved::Missing, Resolved::At),
+    }
+}
+
 /// A microphone that is not one (headless runs and tests): the voice thread reads it like a device, in real time at 48 kHz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NullMic {
@@ -57,13 +89,17 @@ pub struct MicInput {
     pub rate: u32,
     pub ring: Arc<Ring>,
     pub name: String,
-    /// The device this was opened for (the `voice_mic_device` index, `None` = the default).
-    pub device: Option<usize>,
+    /// The device this was opened for.
+    pub device: DeviceSel,
+    /// The chosen device was not in the system's list and the default was opened instead: the engine looks for it again now and then.
+    pub fell_back: bool,
+    /// The stream reported an error (the device was unplugged or its driver went away): the engine drops this microphone and opens again.
+    dead: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-fn build<T>(device: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<Ring>) -> Result<cpal::Stream, String>
+fn build<T>(device: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<Ring>, dead: Arc<AtomicBool>) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + Send + 'static,
     f32: cpal::FromSample<T>,
@@ -78,9 +114,10 @@ where
                 mono.extend(data.chunks_exact(channels).map(|f| f.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32));
                 ring.push(&mono);
             },
-            |e| {
+            move |e| {
                 crate::audio_stats::global().mic_errors.fetch_add(1, Ordering::Relaxed);
                 eprintln!("[voice] microphone stream error: {e}");
+                dead.store(true, Ordering::Relaxed);
             },
             None,
         )
@@ -91,9 +128,20 @@ where
 static OPENER_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl MicInput {
-    /// Opens input device number `device` (1 is the first of [`input_device_names`]) or the system default.
-    pub fn open(device: Option<usize>) -> Result<MicInput, String> {
-        let r = Self::open_inner(device);
+    /// Whether the stream failed (the device went away).
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed)
+    }
+
+    /// Marks the stream failed, as its error callback does (tests).
+    #[allow(dead_code)] // (tests)
+    pub fn mark_dead(&self) {
+        self.dead.store(true, Ordering::Relaxed);
+    }
+
+    /// Opens the chosen input device (or the system default).
+    pub fn open(device: &DeviceSel) -> Result<MicInput, String> {
+        let r = Self::open_inner(device.clone());
         let g = crate::audio_stats::global();
         match &r {
             Ok(_) => g.mic_opens.fetch_add(1, Ordering::Relaxed),
@@ -102,7 +150,7 @@ impl MicInput {
         r
     }
 
-    fn open_null(kind: NullMic, device: Option<usize>) -> Result<MicInput, String> {
+    fn open_null(kind: NullMic, device: DeviceSel) -> Result<MicInput, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let ring = Ring::new(48_000);
         let (r2, stop2) = (ring.clone(), stop.clone());
@@ -131,10 +179,10 @@ impl MicInput {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(MicInput { rate: 48_000, ring, name: "null microphone".into(), device, stop, thread: Some(thread) })
+        Ok(MicInput { rate: 48_000, ring, name: "null microphone".into(), device, fell_back: false, dead: Arc::new(AtomicBool::new(false)), stop, thread: Some(thread) })
     }
 
-    fn open_inner(device: Option<usize>) -> Result<MicInput, String> {
+    fn open_inner(device: DeviceSel) -> Result<MicInput, String> {
         if let Some(kind) = null_mic() {
             return Self::open_null(kind, device);
         }
@@ -143,18 +191,27 @@ impl MicInput {
             return Err("an earlier microphone open has not returned yet".into());
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, String, Arc<Ring>), String>>();
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(u32, String, Arc<Ring>, bool), String>>();
         let stop2 = stop.clone();
+        let dead = Arc::new(AtomicBool::new(false));
+        let (dead2, device2) = (dead.clone(), device.clone());
         let thread = std::thread::Builder::new()
             .name("voice-mic".into())
             .spawn(move || {
-                let setup = || -> Result<(u32, String, Arc<Ring>, cpal::Stream), String> {
+                let setup = || -> Result<(u32, String, Arc<Ring>, bool, cpal::Stream), String> {
                     let host = cpal::default_host();
-                    let dev = match device {
-                        Some(n) => host.input_devices().map_err(|e| e.to_string())?.nth(n - 1).or_else(|| host.default_input_device()),
-                        None => host.default_input_device(),
-                    }
-                    .ok_or("no microphone found")?;
+                    let (picked, fell_back) = if device2 == DeviceSel::Default {
+                        (None, false)
+                    } else {
+                        // (the same list, in the same order, as `input_device_names`)
+                        let list: Vec<(cpal::Device, String)> = host.input_devices().map_err(|e| e.to_string())?.filter_map(|d| d.name().ok().map(|n| (d, n))).collect();
+                        let names: Vec<String> = list.iter().map(|(_, n)| n.clone()).collect();
+                        match resolve_device(&device2, &names) {
+                            Resolved::At(i) => (list.into_iter().nth(i).map(|(d, _)| d), false),
+                            _ => (None, true),
+                        }
+                    };
+                    let dev = picked.or_else(|| host.default_input_device()).ok_or("no microphone found")?;
                     let name = dev.name().unwrap_or_else(|_| "microphone".into());
                     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
                     let rate = cfg.sample_rate().0;
@@ -163,13 +220,13 @@ impl MicInput {
                     // one second of room: the voice thread drains it every 20 ms
                     let ring = Ring::new(rate as usize);
                     let stream = match format {
-                        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, ring.clone()),
-                        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, ring.clone()),
-                        cpal::SampleFormat::U16 => build::<u16>(&dev, &config, ring.clone()),
+                        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, ring.clone(), dead2.clone()),
+                        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, ring.clone(), dead2.clone()),
+                        cpal::SampleFormat::U16 => build::<u16>(&dev, &config, ring.clone(), dead2.clone()),
                         other => Err(format!("unsupported sample format {other:?}")),
                     }?;
                     stream.play().map_err(|e| e.to_string())?;
-                    Ok((rate, name, ring, stream))
+                    Ok((rate, name, ring, fell_back, stream))
                 };
                 // (a panic inside the driver's setup must not leave the flag set for good: the guard clears it on the way out)
                 struct BusyGuard;
@@ -182,8 +239,8 @@ impl MicInput {
                 let done = setup();
                 drop(guard);
                 match done {
-                    Ok((rate, name, ring, stream)) => {
-                        let _ = tx.send(Ok((rate, name, ring)));
+                    Ok((rate, name, ring, fell_back, stream)) => {
+                        let _ = tx.send(Ok((rate, name, ring, fell_back)));
                         while !stop2.load(Ordering::Relaxed) {
                             std::thread::park_timeout(Duration::from_millis(100));
                         }
@@ -199,7 +256,7 @@ impl MicInput {
                 e.to_string()
             })?;
         match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok((rate, name, ring))) => Ok(MicInput { rate, ring, name, device, stop, thread: Some(thread) }),
+            Ok(Ok((rate, name, ring, fell_back))) => Ok(MicInput { rate, ring, name, device, fell_back, dead, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -220,5 +277,44 @@ impl Drop for MicInput {
             t.thread().unpark();
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_name_finds_its_device_after_the_list_is_reordered() {
+        let before = names(&["Speakers Mic", "USB Headset", "Webcam"]);
+        let after = names(&["Webcam", "Speakers Mic", "USB Headset"]);
+        let sel = DeviceSel::Named("USB Headset".into());
+        assert_eq!(resolve_device(&sel, &before), Resolved::At(1));
+        assert_eq!(resolve_device(&sel, &after), Resolved::At(2));
+        // the position the old word meant now opens another microphone: the name is what keeps the choice
+        assert_eq!(resolve_device(&DeviceSel::Index(2), &after), Resolved::At(1));
+    }
+
+    #[test]
+    fn a_missing_device_is_missing_not_another_one() {
+        let list = names(&["A", "B"]);
+        assert_eq!(resolve_device(&DeviceSel::Named("C".into()), &list), Resolved::Missing);
+        assert_eq!(resolve_device(&DeviceSel::Index(3), &list), Resolved::Missing);
+        assert_eq!(resolve_device(&DeviceSel::Index(1), &[]), Resolved::Missing);
+        assert_eq!(resolve_device(&DeviceSel::Default, &[]), Resolved::Default);
+        // plugged back in: found again by name
+        assert_eq!(resolve_device(&DeviceSel::Named("C".into()), &names(&["A", "C"])), Resolved::At(1));
+    }
+
+    #[test]
+    fn a_dead_stream_is_reported_dead() {
+        let m = MicInput::open_null(NullMic::Silence, DeviceSel::Default).expect("a null microphone opens");
+        assert!(!m.is_dead());
+        m.mark_dead();
+        assert!(m.is_dead());
     }
 }

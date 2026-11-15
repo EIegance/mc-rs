@@ -138,9 +138,9 @@ pub fn meter_color(db: f32) -> i32 {
     }
 }
 
-/// The word of `voice_mic_device` after `current` when the system has `count` input devices: default, 1 to count (at most 8, the registry's list), default.
+/// The word of `voice_mic_device` after `current` when the system has `count` input devices: default, 1 to count (at most 16, the registry's list), default.
 pub fn next_device_word(current: Option<&str>, count: usize) -> String {
-    let count = count.min(8);
+    let count = count.min(16);
     let at = match current {
         Some("default") | None => 0,
         Some(w) => w.parse::<usize>().ok().filter(|n| (1..=count).contains(n)).unwrap_or(0),
@@ -469,6 +469,8 @@ impl VoiceScreen {
             self.slider_moved(ctx, i);
         } else if s.key == "voice_mic_device" {
             let word = next_device_word(self.values.get(s.key), super::mic::input_device_names().len());
+            // (the device's name is kept beside the position, so a reordered list does not change the choice)
+            super::remember_mic_choice(&word);
             settings_screens::apply(ctx, &[(s, Edit::Set(word))], self.env);
             self.refresh();
         } else if let Some((t, edit)) = model::click(s, self.env, &self.values) {
@@ -842,12 +844,12 @@ mod tests {
         // no device, or a stored number beyond the list: back to default
         assert_eq!(next_device_word(Some("default"), 0), "default");
         assert_eq!(next_device_word(Some("7"), 2), "1");
-        // the registry lists 8 devices at most
-        assert_eq!(next_device_word(Some("8"), 20), "default");
-        assert_eq!(next_device_word(Some("7"), 20), "8");
+        // the registry lists 16 devices at most
+        assert_eq!(next_device_word(Some("16"), 20), "default");
+        assert_eq!(next_device_word(Some("15"), 20), "16");
         for n in 0..=10 {
             let mut w = "default".to_string();
-            for _ in 0..12 {
+            for _ in 0..20 {
                 w = next_device_word(Some(&w), n);
                 assert!(setting("voice_mic_device").unwrap().accepts(&w), "{w} with {n} devices");
             }

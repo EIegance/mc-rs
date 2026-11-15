@@ -4,7 +4,7 @@
 //! speaker's place. Nothing audio-related runs on the render thread; the game thread only hands over the settings, the key, the volume and the places of
 //! the players once a frame.
 
-use super::mic::MicInput;
+use super::mic::{resolve_device, DeviceSel, MicInput, Resolved};
 use super::net::BRIDGE;
 use super::players::Pref;
 use super::Settings;
@@ -223,6 +223,76 @@ pub fn next_open_delay(current: Duration) -> Duration {
 
 const FIRST_OPEN_DELAY: Duration = Duration::from_secs(2);
 const MAX_OPEN_DELAY: Duration = Duration::from_secs(60);
+/// How often the list of input devices is looked at while the microphone is missing or a stand-in for the chosen one.
+const DEVICE_POLL: Duration = Duration::from_secs(5);
+
+/// When the voice thread (re)opens the microphone: the backoff after failed opens, and the events that cut it short (another device chosen,
+/// the stream died, the list of devices changed). No clock and no device of its own: the engine passes the time, so the rules are testable.
+pub(crate) struct MicWatch {
+    last_try: Option<Instant>,
+    delay: Duration,
+    /// The device of the last attempt.
+    tried: Option<DeviceSel>,
+    last_poll: Option<Instant>,
+    known_devices: Option<Vec<String>>,
+}
+
+impl MicWatch {
+    pub(crate) fn new() -> MicWatch {
+        MicWatch { last_try: None, delay: FIRST_OPEN_DELAY, tried: None, last_poll: None, known_devices: None }
+    }
+
+    /// The device the settings ask for now: a different one than the last attempt's is tried at once, not after a minute of backoff.
+    pub(crate) fn want(&mut self, device: &DeviceSel) {
+        if self.tried.as_ref().is_some_and(|t| t != device) {
+            self.last_try = None;
+            self.delay = FIRST_OPEN_DELAY;
+        }
+    }
+
+    /// Whether to open now: there is no microphone for the wanted device and the backoff has run out.
+    pub(crate) fn due(&self, have_wanted_mic: bool, now: Instant) -> bool {
+        !have_wanted_mic && self.last_try.is_none_or(|t| now.saturating_duration_since(t) > self.delay)
+    }
+
+    pub(crate) fn attempt(&mut self, device: &DeviceSel, now: Instant) {
+        self.last_try = Some(now);
+        self.tried = Some(device.clone());
+    }
+
+    pub(crate) fn failed(&mut self) {
+        self.delay = next_open_delay(self.delay);
+    }
+
+    pub(crate) fn opened(&mut self) {
+        self.delay = FIRST_OPEN_DELAY;
+    }
+
+    /// The open microphone's stream died (unplugged): the next open comes after the first delay, then backs off like any failed one.
+    pub(crate) fn died(&mut self, now: Instant) {
+        self.last_try = Some(now);
+        self.delay = FIRST_OPEN_DELAY;
+    }
+
+    /// Whether it is time to look at the device list again (every [`DEVICE_POLL`]).
+    pub(crate) fn poll_due(&mut self, now: Instant) -> bool {
+        if self.last_poll.is_none_or(|t| now.saturating_duration_since(t) >= DEVICE_POLL) {
+            self.last_poll = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The device list as it is now: a change (a headset plugged in) ends the backoff, a missing microphone is tried at once.
+    pub(crate) fn devices_seen(&mut self, names: Vec<String>) {
+        if self.known_devices.as_ref().is_some_and(|k| *k != names) {
+            self.last_try = None;
+            self.delay = FIRST_OPEN_DELAY;
+        }
+        self.known_devices = Some(names);
+    }
+}
 
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -283,8 +353,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let t0 = Instant::now();
     let mut mic: Option<MicInput> = None;
     let mut capture: Option<Capture> = None;
-    let mut last_open_try: Option<Instant> = None;
-    let mut open_delay = FIRST_OPEN_DELAY;
+    let mut watch_mic = MicWatch::new();
     let mut stream = match SpeakerStream::new() {
         Ok(s) => s,
         Err(e) => {
@@ -355,15 +424,36 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             s.bitrate = s.bitrate.min(l.hello.max_bitrate_kbps as i32 * 1000);
         }
 
-        // (re)open the microphone when there is none or the device changed
-        if mic.as_ref().is_none_or(|m| m.device != s.device) && last_open_try.is_none_or(|t| t.elapsed() > open_delay) {
-            last_open_try = Some(Instant::now());
+        // a microphone whose stream failed (unplugged, its driver went away) is dropped, and opened again after the first delay
+        if mic.as_ref().is_some_and(|m| m.is_dead()) {
+            eprintln!("[voice] the microphone stream failed: reopening");
+            crate::flight::event("voice", format_args!("microphone lost"));
             mic = None;
             capture = None;
-            match MicInput::open(s.device) {
+            shared.mic_state.store(2, Ordering::Relaxed);
+            watch_mic.died(Instant::now());
+        }
+        // (the list of devices, now and then, while the microphone is missing or only a stand-in for the chosen one: a plugged-in headset is
+        // used at once, not after the backoff)
+        let now_i = Instant::now();
+        if mic.as_ref().is_none_or(|m| m.fell_back) && watch_mic.poll_due(now_i) {
+            let names = super::mic::input_device_names();
+            if mic.as_ref().is_some_and(|m| m.fell_back && resolve_device(&s.device, &names) != Resolved::Missing) {
+                mic = None;
+                capture = None;
+            }
+            watch_mic.devices_seen(names);
+        }
+        // (re)open the microphone when there is none or the device changed
+        watch_mic.want(&s.device);
+        if watch_mic.due(mic.as_ref().is_some_and(|m| m.device == s.device), now_i) {
+            watch_mic.attempt(&s.device, now_i);
+            mic = None;
+            capture = None;
+            match MicInput::open(&s.device) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
-                    open_delay = FIRST_OPEN_DELAY;
+                    watch_mic.opened();
                     shared.mic_state.store(1, Ordering::Relaxed);
                     shared.stats.mic_opens.fetch_add(1, Ordering::Relaxed);
                     crate::flight::event("voice", format_args!("microphone opened: {} ({} Hz)", m.name, m.rate));
@@ -372,7 +462,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 }
                 Err(e) => {
                     eprintln!("[voice] cannot open the microphone: {e}");
-                    open_delay = next_open_delay(open_delay);
+                    watch_mic.failed();
                     shared.mic_state.store(2, Ordering::Relaxed);
                 }
             }
@@ -857,6 +947,99 @@ mod ptt_tests {
 #[cfg(test)]
 mod open_delay_tests {
     use super::*;
+
+    /// A fake clock: the engine's passes at `t0 + ms`.
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    /// Runs the open policy over a fake backend: `open` says whether an attempt at that time succeeds; returns the times of the attempts.
+    fn attempts(watch: &mut MicWatch, t0: Instant, device: &DeviceSel, until_ms: u64, mut open: impl FnMut(u64) -> bool, have: &mut bool) -> Vec<u64> {
+        let mut tried = Vec::new();
+        for ms in (0..until_ms).step_by(20) {
+            let now = at(t0, ms);
+            watch.want(device);
+            if watch.due(*have, now) {
+                watch.attempt(device, now);
+                tried.push(ms);
+                if open(ms) {
+                    watch.opened();
+                    *have = true;
+                } else {
+                    watch.failed();
+                }
+            }
+        }
+        tried
+    }
+
+    #[test]
+    fn a_dead_stream_is_reopened_after_the_first_delay_and_backs_off_while_the_device_is_gone() {
+        let t0 = Instant::now();
+        let mut w = MicWatch::new();
+        let dev = DeviceSel::Default;
+        let mut have = false;
+        // opens fine at the start
+        assert_eq!(attempts(&mut w, t0, &dev, 100, |_| true, &mut have), [0]);
+        // the headset goes away at 1 s: the engine drops the mic and starts the clock
+        have = false;
+        w.died(at(t0, 1000));
+        // gone until 20 s: attempts 2 s after the death, then 4 s and 8 s later
+        let mut tried = Vec::new();
+        for ms in (1000..20_000).step_by(20) {
+            let now = at(t0, ms);
+            w.want(&dev);
+            if w.due(have, now) {
+                w.attempt(&dev, now);
+                tried.push(ms);
+                w.failed();
+            }
+        }
+        assert_eq!(tried.len(), 3, "{tried:?}");
+        assert!(tried[0] >= 3000 && tried[0] < 3100, "{tried:?}");
+        assert!(tried.windows(2).all(|p| p[1] - p[0] >= 2000), "{tried:?}");
+        // plugged in again: found by the next attempt
+        let tried = attempts(&mut w, t0, &dev, 120_000, |ms| ms > 30_000, &mut have);
+        assert!(have && !tried.is_empty());
+    }
+
+    #[test]
+    fn choosing_another_device_or_plugging_one_in_ends_the_backoff() {
+        let t0 = Instant::now();
+        let mut w = MicWatch::new();
+        let (a, b) = (DeviceSel::Named("A".into()), DeviceSel::Named("B".into()));
+        // ten failed opens: the delay is at its 60 s cap
+        for i in 0..10u64 {
+            let now = at(t0, i * 100_000);
+            w.want(&a);
+            assert!(w.due(false, now));
+            w.attempt(&a, now);
+            w.failed();
+        }
+        let now = at(t0, 901_000);
+        assert!(!w.due(false, now), "inside the 60 s backoff");
+        // another device is chosen on the Voice screen: tried at once
+        w.want(&b);
+        assert!(w.due(false, now));
+        w.attempt(&b, now);
+        w.failed();
+        // a changed device list also ends it
+        let later = at(t0, 902_000);
+        assert!(!w.due(false, later));
+        w.devices_seen(vec!["X".into()]);
+        assert!(!w.due(false, later), "the first list is only remembered");
+        w.devices_seen(vec!["X".into(), "B".into()]);
+        assert!(w.due(false, later));
+    }
+
+    #[test]
+    fn the_device_list_is_looked_at_every_few_seconds() {
+        let t0 = Instant::now();
+        let mut w = MicWatch::new();
+        assert!(w.poll_due(t0));
+        assert!(!w.poll_due(at(t0, 4000)));
+        assert!(w.poll_due(at(t0, 5000)));
+    }
 
     #[test]
     fn a_failing_microphone_is_retried_ever_more_slowly_up_to_a_minute() {
