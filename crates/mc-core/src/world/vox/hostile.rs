@@ -599,6 +599,7 @@ impl World {
         for (i, s) in loot.into_iter().enumerate() {
             ch.inventory[i] = s;
         }
+        self.vox_chest_changed(at.x, at.y, at.z);
         true
     }
 }

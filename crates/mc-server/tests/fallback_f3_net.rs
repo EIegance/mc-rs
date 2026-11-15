@@ -47,6 +47,10 @@ fn custom(server: &mut Server, idx: usize, channel: &str, data: Vec<u8>) {
 /// A Rust client of this level: its `REGISTER` (the Sonar and `MCRS|Ids` listed when `level` knows them) and, from the floor on, the `MCRS|Ids` announcement.
 fn register(server: &mut Server, idx: usize, level: u32) {
     let mut channels = vec![mc_net::ext_channel::CHANNEL];
+    if level >= fallback::LEGACY_LEVEL {
+        // (a client with the VOX blocks registers the channel; `MCRS|Ext` alone is a client from before them, level 0)
+        channels.push(mc_net::vox_channel::CHANNEL);
+    }
     if level >= fallback::SONAR_LEVEL {
         channels.push(mc_net::sonar_channel::CHANNEL);
     }

@@ -679,6 +679,29 @@ fn an_empty_renderer_and_a_cleared_one_draw_nothing_and_do_not_fail() {
 }
 
 #[test]
+fn a_cleared_renderer_gives_its_quad_arenas_back_and_a_later_section_makes_a_new_one() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let p = params((0.0, 40.0, 0.0), [0.0, -0.3, 1.0], &lm);
+    upload(&r, &ground_section(SectionKey::new(0, 0, 0, 0, 2), 8, 8));
+    r.render(SKY, &p).unwrap();
+    assert!(r.lod.stats().arenas > 0);
+    r.lod.clear();
+    // the frees are held back for the frames in flight: a few frames later the arenas are gone
+    for _ in 0..8 {
+        r.render(SKY, &p).unwrap();
+    }
+    assert_eq!(r.lod.stats().arenas, 0, "LOD off frees its quad memory");
+    // and the renderer still works
+    upload(&r, &ground_section(SectionKey::new(0, 0, 0, 0, 2), 8, 8));
+    let (_, stats) = r.render(SKY, &p).unwrap();
+    assert!(r.lod.stats().arenas > 0 && stats[0].drawn > 0);
+    drop(r);
+    e.finish();
+}
+
+#[test]
 fn face_culling_draws_fewer_quads_and_changes_no_pixel_on_either_path() {
     let Some(e) = env() else { return };
     let mut r = rig(&e);

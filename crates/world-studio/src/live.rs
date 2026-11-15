@@ -23,8 +23,9 @@ pub enum Cmd {
     Activate(u32),
     /// Read a stored version (to open it in the editor).
     Fetch(u32),
-    /// ST-3: store a content pack (`.mcsp` bytes) in the server's world.
-    PublishContent(Vec<u8>),
+    /// ST-3: store a content pack (`.mcsp` bytes) in the server's world. With `Some(sections)` the server lays it over its pack with the same id
+    /// instead of replacing it (the sections are the pack's alone; see `mc_content::pack::merge_over`).
+    PublishContent(Vec<u8>, Option<Vec<String>>),
     /// ST-3: remove a pack file from the server's world.
     RemoveContent(String),
     Stop,
@@ -347,10 +348,28 @@ fn run(file: &Path, commands: &Receiver<Cmd>, out: &Sender<Msg>, ctx: &egui::Con
     }
 }
 
+/// `client.publish`, with the sculpted stamps the config names sent along: a stamp new to the server would otherwise refuse the config
+/// ("the stamp X is not available: import it first"). A server that does not know the field ignores it.
+pub fn publish_with_stamps(client: &mut AdminClient, cfg: &WorldgenConfig) -> Result<mc_worldgen_config::admin::PublishResult, AdminError> {
+    let config: Value = serde_json::from_str(&cfg.pretty_json()).map_err(|e| AdminError::new("protocol", e.to_string()))?;
+    let mut stamps = serde_json::Map::new();
+    for r in mc_worldgen_config::stamps::referenced(&cfg.gen) {
+        if let Some(bytes) = mc_worldgen_config::stamps::raw(&r.sha) {
+            stamps.insert(r.sha.clone(), Value::String(mc_content::b64::encode(&bytes)));
+        }
+    }
+    let mut request = json!({"config": config});
+    if !stamps.is_empty() {
+        request["stamps"] = Value::Object(stamps);
+    }
+    let reply = client.call("publish", request)?;
+    serde_json::from_value(reply.json).map_err(|e| AdminError::new("protocol", e.to_string()))
+}
+
 fn command(client: &mut AdminClient, cmd: Cmd) -> Result<Msg, AdminError> {
     match cmd {
         Cmd::Publish { cfg, activate } => {
-            let p = client.publish(&cfg)?;
+            let p = publish_with_stamps(client, &cfg)?;
             let stored = if p.created { format!("Published as version {}", p.number) } else { format!("Version {} holds this config already", p.number) };
             if activate {
                 client.activate(p.number)?;
@@ -364,12 +383,16 @@ fn command(client: &mut AdminClient, cmd: Cmd) -> Result<Msg, AdminError> {
             Ok(Msg::Done(format!("Version {n} is active: new chunks use it now.")))
         }
         Cmd::Fetch(n) => Ok(Msg::Fetched(n, Box::new(client.version(n)?))),
-        Cmd::PublishContent(bytes) => {
+        Cmd::PublishContent(bytes, merge) => {
             let text = mc_content::b64::encode(&bytes);
             if text.len() + 1024 > mc_worldgen_config::admin::MAX_LINE {
                 return Ok(Msg::Failed(format!("the pack is {} bytes: too big to publish live (about 12 MiB at most); put it in the server's world content folder instead", bytes.len())));
             }
-            let r = client.call("content_publish", json!({"data": text}))?.json;
+            let mut request = json!({"data": text});
+            if let Some(replace) = merge {
+                request["merge"] = json!({"replace": replace});
+            }
+            let r = client.call("content_publish", request)?.json;
             let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let mut msg = format!("{} {} ({}).", if r.get("replaced").and_then(Value::as_bool) == Some(true) { "Updated" } else { "Published" }, s("name"), s("summary"));
             if let Some(h) = r.get("worldgen_applied").and_then(Value::as_str) {

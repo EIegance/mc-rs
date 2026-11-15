@@ -368,7 +368,7 @@ impl World {
                         for dy in 0..=3 {
                             let (bx, by, bz) = (fx + dx, fy + dy, fz + dz);
                             let id = self.get_block(bx, by, bz);
-                            if id > 0 && id != 7 && id != 119 && id != 120 {
+                            if id > 0 && id != 7 && id != 119 && id != 120 && !crate::fallback::is_placeholder_block(id) {
                                 let b = self.wither_break_block(bx, by, bz);
                                 broke = b || broke;
                             }

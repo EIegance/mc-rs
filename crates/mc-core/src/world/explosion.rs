@@ -297,7 +297,7 @@ impl World {
         let c = (id > 0).then(|| {
             let mut res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
             // WitherSkullEntity.getBlastResistance: a charged skull caps it at 0.8F but for bedrock and the end blocks
-            if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 {
+            if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 && !crate::fallback::is_placeholder_block(id) {
                 res = res.min(0.8f32);
             }
             (res + 0.3f32) * step
@@ -421,7 +421,7 @@ impl World {
                                 let c = (id > 0).then(|| {
                                     let mut res = if rail_cover { 0.0f32 } else { block::by_id(id).expect("registered").blast_resistance / 5.0f32 };
                                     // WitherSkullEntity.getBlastResistance: a charged skull caps it at 0.8F but for bedrock and the end blocks
-                                    if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 {
+                                    if self.explosion_charged_skull && id != 7 && id != 119 && id != 120 && !crate::fallback::is_placeholder_block(id) {
                                         res = res.min(0.8f32);
                                     }
                                     (res + 0.3f32) * step

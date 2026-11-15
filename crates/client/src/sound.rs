@@ -818,6 +818,7 @@ impl SoundEngine {
             self.out.stop_loop(key);
         }
         self.loop_cat.remove(&key);
+        self.loop_started.remove(&key);
     }
 
     /// `setVolume(entity, volume)`: scaled by the sound slider; nothing while the slider is 0 or the source does not play.

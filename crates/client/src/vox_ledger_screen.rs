@@ -17,6 +17,7 @@ const TAB_OVERVIEW: i32 = 1;
 const TAB_VILLAGERS: i32 = 2;
 const TAB_PEOPLE: i32 = 3;
 const TAB_GUARDS: i32 = 5;
+const TAB_HISTORY: i32 = 6;
 const DONE: i32 = 4;
 const RENAME: i32 = 10;
 const SET_KINGDOM: i32 = 11;
@@ -30,6 +31,7 @@ const LEAVE: i32 = 25;
 
 const ROW_H: i32 = 26;
 const LIST_TOP: i32 = 44;
+const HIST_H: i32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -38,6 +40,8 @@ enum Tab {
     People,
     /// Alpha 2: the guards, their ranks and patrols (`container_screens::ledger_guards`).
     Guards,
+    /// Alpha 4 (A4-2): the village chronicle, newest first.
+    History,
 }
 
 /// A name of the people lists, as selected.
@@ -51,6 +55,8 @@ pub struct VoxLedgerScreen {
     base: Base,
     tab: Tab,
     list: ListWidget,
+    /// The History tab's list (a line high rows).
+    hist: ListWidget,
     rename: Option<TextField>,
     kingdom: Option<TextField>,
     player: Option<TextField>,
@@ -65,7 +71,7 @@ pub struct VoxLedgerScreen {
 
 impl VoxLedgerScreen {
     pub fn new() -> Self {
-        Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new(), gsel: None, garrison: Default::default() }
+        Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), hist: ListWidget::new(0, 0, 0, 0, HIST_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new(), gsel: None, garrison: Default::default() }
     }
 
     fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
@@ -78,7 +84,7 @@ impl VoxLedgerScreen {
         match self.tab {
             Tab::Overview => [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten().find(|f| f.is_focused()),
             Tab::People | Tab::Guards => self.player.as_mut().filter(|f| f.is_focused()),
-            Tab::Villagers => None,
+            Tab::Villagers | Tab::History => None,
         }
     }
 
@@ -237,8 +243,8 @@ impl Screen for VoxLedgerScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
         let cx = width / 2;
-        for (i, (id, label)) in [(TAB_OVERVIEW, "Overview"), (TAB_VILLAGERS, "Villagers"), (TAB_PEOPLE, "People"), (TAB_GUARDS, "Guards")].into_iter().enumerate() {
-            self.base.buttons.push(Button::sized(id, cx - 114 + i as i32 * 58, 22, 56, 18, label));
+        for (i, (id, label)) in [(TAB_OVERVIEW, "Overview"), (TAB_VILLAGERS, "Villagers"), (TAB_PEOPLE, "People"), (TAB_GUARDS, "Guards"), (TAB_HISTORY, "History")].into_iter().enumerate() {
+            self.base.buttons.push(Button::sized(id, cx - 142 + i as i32 * 57, 22, 56, 18, label));
         }
         self.base.buttons.push(Button::sized(DONE, cx - 100, height - 26, 200, 20, &ctx.lang.translate("gui.done")));
         // the overview: rename and kingdom
@@ -271,6 +277,7 @@ impl Screen for VoxLedgerScreen {
         self.base.buttons.push(Button::sized(JOIN, cx - 110, 44, 105, 18, "Join village"));
         self.base.buttons.push(Button::sized(LEAVE, cx + 5, 44, 105, 18, "Leave village"));
         self.list = ListWidget::new(width, height, LIST_TOP + 20, height - 34 - 54, ROW_H);
+        self.hist = ListWidget::new(width, height, LIST_TOP + 12, height - 32, HIST_H);
     }
 
     fn tick(&mut self, _ctx: &mut Ctx) {
@@ -295,8 +302,14 @@ impl Screen for VoxLedgerScreen {
         let king = v.is_king();
         // what each button says and does now
         {
-            for (id, tab) in [(TAB_OVERVIEW, Tab::Overview), (TAB_VILLAGERS, Tab::Villagers), (TAB_PEOPLE, Tab::People), (TAB_GUARDS, Tab::Guards)] {
+            for (id, tab) in [(TAB_OVERVIEW, Tab::Overview), (TAB_VILLAGERS, Tab::Villagers), (TAB_PEOPLE, Tab::People), (TAB_GUARDS, Tab::Guards), (TAB_HISTORY, Tab::History)] {
                 self.base.button(id).active = self.tab != tab;
+            }
+            // (alpha 4, A4-2: no tab from a server that sends no chronicle)
+            let has_history = vox_ui::history(v.village).is_some();
+            self.base.button(TAB_HISTORY).visible = has_history;
+            if !has_history && self.tab == Tab::History {
+                self.tab = Tab::Overview;
             }
             let on_people = self.tab == Tab::People;
             let on_overview = self.tab == Tab::Overview;
@@ -399,6 +412,20 @@ impl Screen for VoxLedgerScreen {
                     }
                 }
             }
+            Tab::History => {
+                // the chronicle, newest first, a line each
+                let rows = vox_ui::history(v.village).unwrap_or_default();
+                self.hist.set_bounds(width, height, LIST_TOP + 12, height - 32);
+                let content = rows.len() as i32 * HIST_H;
+                self.hist.input(ctx, mouse_x, mouse_y, rows.len(), content);
+                if rows.is_empty() {
+                    gui::draw_string(ctx, "Nothing has happened here yet", cx - 110, LIST_TOP + 12, 0xA0A0A0);
+                }
+                self.hist.draw(ctx, rows.len(), content, None, &mut |ctx, i, x, y, _h| {
+                    let text = vox_ui::history_text(&rows[rows.len() - 1 - i]);
+                    gui::draw_string(ctx, &cut(&ctx.font, &text, 236), x + 2, y + 1, 0xFFFFFF);
+                });
+            }
             Tab::Guards => {
                 let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) else {
                     gui::draw_centered_string(ctx, "Loading the guards...", cx, height / 2, 0xA0A0A0);
@@ -497,6 +524,7 @@ impl Screen for VoxLedgerScreen {
                 TAB_VILLAGERS => self.tab = Tab::Villagers,
                 TAB_PEOPLE => self.tab = Tab::People,
                 TAB_GUARDS => self.tab = Tab::Guards,
+                TAB_HISTORY => self.tab = Tab::History,
                 lg::MOVE | lg::PIN | lg::GARRISON | lg::RENAME => {
                     if let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) {
                         if let Some(m) = lg::edit_for(id, v.village, &info, self.gsel, &text_of(&self.player), &mut self.garrison) {
@@ -526,6 +554,7 @@ impl Screen for VoxLedgerScreen {
                     f.mouse_clicked(ctx, mouse_x, mouse_y, button);
                 }
             }
+            Tab::History => {}
             Tab::Guards => {
                 if v.is_king() {
                     if let Some(f) = self.player.as_mut() {

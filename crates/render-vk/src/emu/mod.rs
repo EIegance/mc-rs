@@ -53,6 +53,9 @@ mod api;
 #[cfg(feature = "gl-stub")]
 pub use api::register;
 
+/// TAAU switched off: its two history images (about 59 MB at 1440p) are freed after this many frames without a TAAU frame.
+pub const TAAU_IDLE_FRAMES: u32 = 120;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -192,6 +195,8 @@ pub struct Inner {
     pub taau: Option<Box<crate::post::taau::Taau>>,
     /// What the client said about the current TAAU frame (`Emu::taau_camera`); taken by the frame's `world_end`.
     pub taau_in: Option<taau::TaauFrame>,
+    /// SESSION-AUDIT 1115: frames in a row the TAAU history was not used (past [`TAAU_IDLE_FRAMES`] it is freed).
+    pub taau_idle: u32,
     /// The mover rectangles of the current TAAU frame (`Emu::taau_dynamic`); taken by its `world_end`.
     pub taau_rects: Vec<crate::post::taau::Mover>,
     /// P-0: the render thread's clock per subsystem (`rt_stats`).
@@ -227,6 +232,7 @@ impl Inner {
             post: None,
             taau: None,
             taau_in: None,
+            taau_idle: 0,
             taau_rects: Vec::new(),
             rt: rt_stats::WorkerClock::default(),
         }
@@ -341,6 +347,7 @@ impl Inner {
         self.post = None;
         self.taau = None;
         self.taau_in = None;
+        self.taau_idle = 0;
         self.taau_rects.clear();
         self.pending.clear();
         self.comp = None;

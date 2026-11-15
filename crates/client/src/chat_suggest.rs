@@ -134,6 +134,11 @@ impl Popup {
         if a.seq != self.seq || self.seen.is_none() {
             return None;
         }
+        // an answer that starts past the end of the line it answers cannot be applied (`to - from` underflowed in `Chat::apply_edit`)
+        if a.start > chars(&self.sent_line) {
+            self.in_flight = false;
+            return None;
+        }
         self.in_flight = false;
         self.cycle = None;
         self.selected = 0;
@@ -449,6 +454,19 @@ mod tests {
             n += 1;
             assert!(n < 10, "the request never went out");
         }
+    }
+
+    /// Crash audit 1115 #9: an answer whose `start` is past the end of the typed line is dropped (its Tab edit would underflow).
+    #[test]
+    fn an_answer_starting_past_the_line_is_dropped() {
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/g");
+        assert_eq!(p.answer(answer(r.seq, 9, "", &["x"])), None);
+        assert!(p.shown.is_none());
+        // an answer inside the line still shows
+        let r = type_line(&mut p, "/ga");
+        p.answer(answer(r.seq, 1, "", &["gamemode"]));
+        assert!(p.shown.is_some());
     }
 
     #[test]

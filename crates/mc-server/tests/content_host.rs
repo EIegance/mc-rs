@@ -70,6 +70,9 @@ fn a_world_with_packs_offers_them_and_takes_over_the_world_gen_once() {
         assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(rare.clone()), "the pack's world gen is the world's config");
         let lock = mc_content::world::open(&world).unwrap().unwrap().lock;
         assert!(lock.applied_worldgen.is_some());
+        // (AUDIT-1115 #7: a new world with a pack has nothing older to blend with: not a problem to report)
+        let status = host.worldgen.as_ref().unwrap().store.blend_status();
+        assert!(status.is_fine(), "{}", status.line());
         host.save(true);
     }
     let versions = |w: &Path| mc_worldgen_config::WorldGenStore::open(w).unwrap().unwrap().versions().len();
@@ -78,6 +81,37 @@ fn a_world_with_packs_offers_them_and_takes_over_the_world_gen_once() {
     let host = open(&tmp.0, true);
     assert_eq!(versions(&world), 2);
     assert_eq!(host.worldgen.as_ref().map(|w| w.stamp.config.clone()), Some(rare));
+}
+
+/// AUDIT-1115 #4: removing the pack that won, or updating a pack in something other than its world gen, never makes an older config the active
+/// one again at the next start.
+#[test]
+fn removing_or_updating_a_pack_does_not_reactivate_an_old_world_gen() {
+    let tmp = Temp::new("reactivate");
+    let world = tmp.0.join("world");
+    mc_content::world::add_pack(&world, &pack("Dig", Some("rare-diamonds"))).unwrap();
+    let hills = mc_content::world::add_pack(&world, &pack("Hills", Some("more-mountains"))).unwrap().file;
+    let hills_hash = mc_worldgen_config::preset("more-mountains").unwrap().content_hash();
+    let versions = |w: &Path| mc_worldgen_config::WorldGenStore::open(w).unwrap().unwrap().versions().len();
+    let active = |h: &Host| h.worldgen.as_ref().map(|w| w.stamp.config.clone());
+    {
+        let mut host = open(&tmp.0, true);
+        assert_eq!(active(&host), Some(hills_hash.clone()), "the later pack's world gen wins");
+        // (b) the same pack again with other entities: its world gen is unchanged and stays what it is
+        let meta = Meta { name: "Hills".into(), ..Meta::default() };
+        let extra = BTreeMap::from([("entities/y.json".to_string(), b"{}".to_vec())]);
+        let cfg = mc_worldgen_config::preset("more-mountains").unwrap();
+        let bytes = ContentPack::build(&meta, "test", Some(&cfg), extra).unwrap().to_bytes().unwrap();
+        let r = host.publish_content(&bytes).unwrap();
+        assert!(r.report.replaced && r.worldgen_applied.is_none(), "{r:?}");
+        // (a) the pack that won is removed: nothing changes live, and nothing at the restart either
+        host.remove_content(&hills).unwrap();
+        assert_eq!(active(&host), Some(hills_hash.clone()));
+        host.save(true);
+    }
+    let host = open(&tmp.0, true);
+    assert_eq!(active(&host), Some(hills_hash), "the removed pack's config is still the active one, the first pack's is not taken again");
+    assert_eq!(versions(&world), 2, "vanilla and the winning pack's: no third version");
 }
 
 #[test]
