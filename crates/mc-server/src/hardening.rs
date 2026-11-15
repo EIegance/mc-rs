@@ -14,6 +14,17 @@ pub const MAX_USE_DIST_SQ: f64 = 256.0;
 /// A book and quill or written book of more pages is refused (the vanilla client stops at 50).
 pub const MAX_BOOK_PAGES: usize = 50;
 
+/// A player's village edits (`MCRS|Vox` VillageEdit) are taken at most once per this many ticks; each answers with the village's whole state.
+pub const VOX_EDIT_GAP: i32 = 5;
+/// A player's voice state toggles and group changes (`MCRS|Voice`) are taken at most once per this many ticks (one second): each is broadcast to every voice player.
+pub const VOICE_GAP: i32 = 20;
+/// A Proto2 deep-view toggle is taken at most once per this many ticks (each resets the pass throttle: a window pass every tick).
+pub const DEEP_TOGGLE_GAP: i32 = 20;
+/// Tab completions (packet 203) answered per player and tick.
+pub const TAB_PER_TICK: u8 = 4;
+/// A player's art Delete / Restore (`MCRS|Art`) is taken at most once per this many ticks.
+pub const ART_ACTION_GAP: i32 = 10;
+
 /// Whether a move packet's position is outside what a player can be at (not a number, or a `y` out of the world).
 pub fn illegal_position(x: f64, y: f64, z: f64) -> bool {
     !(x.is_finite() && z.is_finite() && (MIN_MOVE_Y..=MAX_MOVE_Y).contains(&y))

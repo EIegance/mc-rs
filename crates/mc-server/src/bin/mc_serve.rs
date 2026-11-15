@@ -346,6 +346,10 @@ fn main() {
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
         net.hardening = s.server_hardening;
+        if s.server_hardening {
+            // (audit 11-13 row 8: an item's NBT is inflated and parsed up to this size per packet)
+            mc_core::nbt::set_net_bytes_cap(mc_core::nbt::NET_HARDENED_BYTES);
+        }
         net.network_io_threads = s.network_io_threads;
         net.modern_commands = s.modern_commands;
         net.content_packs = s.content_packs;
@@ -369,6 +373,7 @@ fn main() {
         l.max_connections_per_ip = s.max_connections_per_ip.max(0) as usize;
         l.login_timeout = std::time::Duration::from_secs(s.login_timeout.max(0) as u64);
         // (`max-pending-logins`, `max-pending-per-ip`: connections that have not logged in, in all and per address (IPv6: per /64); 0 = no cap)
+        l.cap_loopback_pending = s.server_hardening;
         l.set_pending_caps(s.max_pending_logins.max(0) as usize, s.max_pending_per_ip.max(0) as usize);
     }
     // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)

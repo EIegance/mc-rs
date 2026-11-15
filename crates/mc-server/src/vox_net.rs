@@ -521,6 +521,14 @@ impl Net {
     /// VillageEdit: the permission is checked by `ledger::apply_edit`; the answer is a fresh VillageInfo, and a chat line when the edit was refused.
     fn vox_edit(&mut self, world: &mut World, idx: usize, village: i32, op: u8, text: &str) {
         let Some(edit) = edit_of(op, text) else { return };
+        let hardening = self.hardening;
+        if hardening {
+            // (audit 1115 #4: every edit, refused ones too, answered with the village's whole state)
+            if self.ticks.wrapping_sub(self.players[idx].vox_edit_tick) < crate::hardening::VOX_EDIT_GAP {
+                return;
+            }
+            self.players[idx].vox_edit_tick = self.ticks;
+        }
         let Some(vox) = world.vox.as_mut() else { return };
         let Some(vi) = vox.villages.iter().position(|v| v.id == village) else { return };
         let name = self.players[idx].name.clone();
@@ -532,15 +540,19 @@ impl Net {
                 });
                 if near {
                     let vox = world.vox.as_mut().expect("the overhaul is on");
-                    ledger::apply_edit(vox, vi, &name, &edit)
+                    ledger::apply_edit_with(vox, vi, &name, &edit, hardening)
                 } else {
                     Err(EditError::TooFar)
                 }
             }
-            None => ledger::apply_edit(vox, vi, &name, &edit),
+            None => ledger::apply_edit_with(vox, vi, &name, &edit, hardening),
         };
         if let Err(e) = result {
             self.vox_chat(idx, e.text());
+            // a refused edit of a stranger or from too far is answered by the line alone
+            if hardening && matches!(e, EditError::TooFar | EditError::NotKing) {
+                return;
+            }
         }
         self.vox_show_village(world, idx, vi);
     }

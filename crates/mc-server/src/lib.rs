@@ -262,6 +262,15 @@ pub struct ServerPlayer {
     pub ench_capable: bool,
     /// `MCRS|Vox` (the Balanced Villager Overhaul, extension): the client registered the channel and was sent the Hello.
     pub vox_registered: bool,
+    /// `server-hardening` (audit 1115): the tick of the player's last village edit, and of its last voice state / group change (at most one each per
+    /// [`hardening::VOX_EDIT_GAP`] / [`hardening::VOICE_GAP`] ticks).
+    pub vox_edit_tick: i32,
+    pub voice_change_tick: i32,
+    pub art_action_tick: i32,
+    /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
+    pub deep_toggle_tick: i32,
+    pub tab_tick: i32,
+    pub tab_count: u8,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
@@ -367,6 +376,12 @@ impl ServerPlayer {
             skin_channel: false,
             ench_registered: false,
             vox_registered: false,
+            vox_edit_tick: i32::MIN / 2,
+            voice_change_tick: i32::MIN / 2,
+            art_action_tick: i32::MIN / 2,
+            deep_toggle_tick: i32::MIN / 2,
+            tab_tick: i32::MIN / 2,
+            tab_count: 0,
             vox_enter: None,
             ench_capable: false,
             sort_registered: false,

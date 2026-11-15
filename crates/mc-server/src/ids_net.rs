@@ -22,6 +22,11 @@ impl Net {
     /// The `MCRS|Ids` message: the level the client announces. A payload of another version or length is ignored.
     pub(crate) fn ids_message(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
         let Some(level) = data.and_then(ids_channel::decode) else { return };
+        // only rises count: a client that toggled the level (0, MAX, 0, MAX ...) made every rise rescan all its chunks (audit 1115 #2); with the level never lowered
+        // it costs at most one resend per step up to the ceiling
+        if self.players[idx].fb_announced.is_some_and(|a| level <= a) {
+            return;
+        }
         self.players[idx].fb_announced = Some(level);
         self.ids_refresh(world, idx);
     }

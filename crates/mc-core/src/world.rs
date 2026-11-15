@@ -607,6 +607,9 @@ pub struct World {
     /// The ticking entities: `World.entities` as an order of ids plus the entities by id (only the kinds ported so
     /// far - see `world::entities`).
     pub entity_order: Vec<u64>,
+    /// The network id of each entity in `entity_order` -> its id (`ServerWorld.entityIdMap.lookup`, O(1): a packet naming a network id used to scan the list;
+    /// audit 1115 #3). Kept by `index_entity` / `unindex_entity` where the order changes; read through `entity_by_network_id`.
+    pub(crate) network_index: std::collections::HashMap<i32, u64>,
     /// (the fast deterministic hasher: with std's RandomState the iteration order was already random per run, so
     /// nothing observable can depend on it; the order lives in `entity_order`. PERF.md 10.3)
     pub entity_map: crate::pos_hash::PosMap<u64, crate::entity::Entity>,
@@ -1225,6 +1228,7 @@ impl World {
             shuffle_random: mc_jvm::JavaRandom::new(0),
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
+            network_index: Default::default(),
             entity_map: Default::default(),
             entity_sections: Default::default(),
             player_slots: Vec::new(),

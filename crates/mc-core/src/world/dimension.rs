@@ -195,6 +195,7 @@ impl World {
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
+        self.index_entity(id);
         self.entity_notify(EntityEvent::Added(id));
         id
     }

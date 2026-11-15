@@ -333,3 +333,28 @@ fn a_mcwg_with_stamps_converts_to_a_pack_that_keeps_them() {
     assert!(p.entries.contains_key("worldgen/stamps/tunnel.stamp"));
     assert!(mc_worldgen_config::stamps::lookup(&sha).is_some());
 }
+
+/// Audit 1115 #7: a session limited to twice the packs stops serving a client that asks for every pack again after each download.
+#[test]
+fn a_limited_session_stops_serving_a_client_that_keeps_asking() {
+    let data = std::sync::Arc::new(vec![5u8; 100_000]);
+    let item = wire::OfferItem { sha: [1; 32], size: data.len() as u32, name: "big".into() };
+    let offer = std::sync::Arc::new(ServerOffer { items: vec![(item, data)] });
+    let sent = |limited: bool| {
+        let mut s = ServerSession::new(offer.clone());
+        if limited {
+            s.limit_to_twice_the_packs();
+        }
+        for _ in 0..50 {
+            s.on_need(&[0]);
+            while s.pending() {
+                if s.next_payloads(4).is_empty() {
+                    break;
+                }
+            }
+        }
+        s.sent_bytes
+    };
+    assert_eq!(sent(false), 50 * 100_000, "unlimited: the pack again and again");
+    assert!((200_000..=200_000 + 100_000).contains(&sent(true)), "limited: about twice the pack, got {}", sent(true));
+}

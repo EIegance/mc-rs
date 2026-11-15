@@ -30,10 +30,9 @@ impl World {
 
     /// The entity of a network id (the Ledger UI names villagers by it), if it is a villager.
     pub fn vox_villager_by_network_id(&self, nid: i32) -> Option<u64> {
-        self.entity_map.iter().find_map(|(&id, e)| match e {
-            Entity::PathMob(m) if m.kind == MobKind::Villager && m.base.network_id == nid => Some(id),
-            _ => None,
-        })
+        // (the index of the ticking entities: a scan of the map per packet was a flood's cost, audit 1115 #3)
+        let id = self.entity_by_network_id(nid)?;
+        matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == MobKind::Villager).then_some(id)
     }
 
     /// The village (an index of `World.vox.villages`) whose Ledger is nearest to the point, within the reach.

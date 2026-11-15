@@ -188,6 +188,31 @@ impl World {
         }
     }
 
+    /// Records the entity `id` (just pushed to `entity_order`) under its network id.
+    pub(super) fn index_entity(&mut self, id: u64) {
+        if let Some(e) = self.entity_map.get(&id) {
+            // (the first of two with one network id is the one the old scan found)
+            self.network_index.entry(e.base().network_id).or_insert(id);
+        }
+    }
+
+    /// Drops the entity `id` (just taken out of `entity_order`) from the index; with a twin of the same network id the next one in the order takes its place.
+    pub(super) fn unindex_entity(&mut self, id: u64) {
+        let Some(nid) = self.entity_map.get(&id).map(|e| e.base().network_id) else { return };
+        if self.network_index.get(&nid) == Some(&id) {
+            self.network_index.remove(&nid);
+            if let Some(twin) = self.entity_order.iter().copied().find(|t| self.entity_map.get(t).is_some_and(|e| e.base().network_id == nid)) {
+                self.network_index.insert(nid, twin);
+            }
+        }
+    }
+
+    /// The entity of a network id among the world's ticking entities (the first of `entity_order` with it): what a scan of the order finds, in O(1).
+    pub fn entity_by_network_id(&self, nid: i32) -> Option<u64> {
+        let id = *self.network_index.get(&nid)?;
+        self.entity_map.get(&id).is_some_and(|e| e.base().network_id == nid).then_some(id)
+    }
+
     /// Before the server handles an event: a mob added while a packet handler ran and initialized at once is shown to the
     /// tracker as it was when it was added (vanilla's tracker handles the addition inside `addEntity`).
     pub fn begin_entity_event(&mut self, ev: EntityEvent) -> Option<(u64, Entity)> {
@@ -511,6 +536,7 @@ impl World {
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
+        self.index_entity(id);
         // the listeners run in order: the server's (entity tracker) sees the constructor's values; the oracle's
         // ItemPinner (registered after it) then pins the unseeded randomness
         self.entity_notify(EntityEvent::Added(id));
@@ -620,6 +646,7 @@ impl World {
         }
         self.entity_order.push(id);
         self.entity_map.insert(id, e);
+        self.index_entity(id);
         self.entity_notify(EntityEvent::Added(id));
         let serial = self.reserve_pin(id);
         self.apply_pin(id, unpinned, serial);
@@ -663,6 +690,7 @@ impl World {
         }
         if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
             self.entity_order.remove(p);
+            self.unindex_entity(id);
         }
         let gone = self.entity_map.remove(&id);
         if let Some(g) = &gone {
@@ -748,6 +776,7 @@ impl World {
         for id in std::mem::take(&mut self.entities_to_remove) {
             if let Some(p) = self.entity_order.iter().position(|&e| e == id) {
                 self.entity_order.remove(p);
+                self.unindex_entity(id);
             }
             // A player in a chunk that unloaded (`World.tickEntities`: `entities.removeAll(entitiesToRemove)`, then
             // `notifyEntityRemoved`) leaves the world's entity list and the tracker, but is still in the world's player list and
@@ -801,6 +830,7 @@ impl World {
                     self.section_remove(id, cx, cy, cz);
                 }
                 self.entity_order.remove(i);
+                self.unindex_entity(id);
                 // a player whose body is removed (`LivingEntity.tickPostDeath`: `remove()`, 20 ticks after its death) leaves the
                 // world's entity list and the tracker, but stays in the world's player list and on the server's: its client is
                 // still connected (move packets, a later respawn request, the tracker's `updatePlayer` reads its position). Its
