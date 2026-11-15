@@ -66,8 +66,6 @@ pub fn exe_in_use(path: &Path) -> bool {
     mc_update::swap::exe_in_use(path)
 }
 
-pub use mc_update::swap::is_busy_error;
-
 /// The apps of this install that are running now (the names to show). `in_use` tells whether an executable file is running.
 pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'static str> {
     APPS.iter().filter(|(_, stem)| in_use(&install.join(exe_file(stem)))).map(|(name, _)| *name).collect()

@@ -487,15 +487,15 @@ fn the_elevated_step_installs_only_the_manifest_the_user_approved() {
 fn only_a_sharing_violation_means_the_program_runs() {
     #[cfg(windows)]
     {
-        assert!(is_busy_error(&std::io::Error::from_raw_os_error(32)), "ERROR_SHARING_VIOLATION");
-        assert!(!is_busy_error(&std::io::Error::from_raw_os_error(5)), "ERROR_ACCESS_DENIED says nothing");
+        assert!(mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(32)), "ERROR_SHARING_VIOLATION");
+        assert!(!mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(5)), "ERROR_ACCESS_DENIED says nothing");
     }
     #[cfg(not(windows))]
     {
-        assert!(is_busy_error(&std::io::Error::from_raw_os_error(26)), "ETXTBSY");
-        assert!(!is_busy_error(&std::io::Error::from_raw_os_error(13)), "EACCES says nothing");
+        assert!(mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(26)), "ETXTBSY");
+        assert!(!mc_update::swap::is_busy_error(&std::io::Error::from_raw_os_error(13)), "EACCES says nothing");
     }
-    assert!(!is_busy_error(&std::io::Error::other("x")));
+    assert!(!mc_update::swap::is_busy_error(&std::io::Error::other("x")));
     let d = tempfile::tempdir().unwrap();
     assert!(!exe_in_use(&d.path().join("missing.exe")));
     std::fs::write(d.path().join("idle.exe"), b"x").unwrap();
