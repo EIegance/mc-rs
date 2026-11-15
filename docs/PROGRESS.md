@@ -7,13 +7,12 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-13 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`; main = dbe0dc50f).
-- Builds: v0.7.9 (7e2a7a21, gate OK, 414/414 screens), v0.7.10 (976710c3, villager alpha 1, 422/422 screens). VERSION 0.7.11 next.
-- Landed 2026-11-11..13: big integration 2521db388 (14 branches: MAP-TEX, unloaded-chunk, save, desync, state reset, drops, LK-2, MouseTweaks, Deep fixes, Vulkan lifetimes, merged test binaries); batch 2 + villager alpha 1 (COMPAT 30) + crash/parity batch 3a (976710c30; x87 sin/cos soft model on every host; wall-snap, boats, textures, determinism, ragdoll, ATM-2, protocol without version kick).
-- Tooling landed: dedicated land lane (18f473328), load-aware VM choice + per-VM booking (001e7bb11), verify takes the land lane (01093e9ed), lock-contention waits (3a4a6445c), oracle out of `--vm auto` (193 GB disk), IBM VM `ibm` in AUTO_VMS (delete ~Nov 20). Rule: goldens only on AMD VMs (gcp/oracle), never ibm; <= 8 VM agents.
-- In flight: batch 3b (12 branches, COMPAT 31: client perf 4, cmd UI, DMD AI, registry hints, Studio presets, ruins, LK-3, seedgen S1, iGPU, settings answers, sonar, sort) retrying after a clippy fix, plus review fixes (sonar default OFF).
-- Batch 4 candidates: parity 3a gaps, map-frame / decoration / tick-order / explosion / animal parity fixes, LK-4, client perf 5, server perf. Perf: PGO/LTO, GPU draw lists, stress suite, RD 80 (extended view option).
-- Villager alpha 2 (E0 done, E1-E6 running): integration + build after the user tests alpha 1. See `docs/QUEUE.md` top section.
+Updated 2026-11-14 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`; main = 02e3f7f4f).
+- Builds: v0.7.9 (gate OK), v0.7.10 (villager alpha 1), v0.7.11 (on the user's PC; playtest 2026-11-13 rows below).
+- v0.7.12 in progress: batches 4b, 5, 6, Early-Z one-time reset and per-vertex illumination are on main. The first gate failed (bisect: the Early-Z + illum land, a render-vk image-replace test with the perf layer); fixed by 3b2600cb2 (IGPU-5 upload queue). Gate 0712b running, then `package_personal.py`.
+- Landed since 0.7.11: batch 5 (fallbacks F1-F6 + zstd, 4ba1a9647); batch 6 (c721d56e8: playtest fixes, worldgen hash fix, auto blend frontier, jobless villagers, modern trade UI, barrel, workstation blocks, parity bundle, A3-0, A3-5, uniform sections, flight columns).
+- Ready, not landed: batch 7 (villager alpha 3, COMPAT 34) + review fixes + NIO-3/5; land after the 0.7.12 build. Shelved: hybrid-CPU placement. Waiting on the user: AF snow-line clamp (+15-25 % GPU).
+- Open user items: bell look and name (brainstorm); rename MinecraftU worldgen 0005 back at the 0.7.12 install.
 - Rules (memory): no spawning during a land; graphics features off / lossless perf on; LODs client-side; no version kick; Fable only for quick tasks.
 
 ## Areas (open the detail file only when the task needs it)
