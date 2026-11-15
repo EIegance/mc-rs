@@ -183,7 +183,7 @@ mod tests {
             w.log_sounds = true;
             w.bell_ring(10, 64, 10, Some(who));
             let vox = w.vox.as_ref().unwrap();
-            assert_eq!(vox.rt.show.get(&4).is_some(), calls, "{who}");
+            assert_eq!(vox.rt.show.contains_key(&4), calls, "{who}");
             assert!(vox.rt.bell_look.is_empty() == !calls, "the stranger's ring runs no alarm look: {who}");
         }
         // a night ring of a stranger with a hostile about is no alarm either (no look is run)
