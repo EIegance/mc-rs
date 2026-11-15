@@ -37,6 +37,32 @@ pub struct Trader {
     pub prof: u8,
     pub level: u8,
     pub offers: Vec<Offer>,
+    /// Alpha 4 (A4-1): how each offer's price is made up (the Price message; one row per offer, same order); `None` when the server sent none.
+    pub price: Option<PriceInfo>,
+}
+
+/// The Price message of the open trade window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceInfo {
+    pub parts: ch::PriceParts,
+    pub rows: Vec<ch::PriceRow>,
+}
+
+/// The Happy message: the happiness split and the inputs behind it (alpha 4, A4-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HappyInfo {
+    pub village: i32,
+    pub needs: u8,
+    pub needs_max: u8,
+    pub safety: u8,
+    pub leisure: u8,
+    pub rows: Vec<ch::HappyRow>,
+}
+
+impl HappyInfo {
+    pub fn total(&self) -> i32 {
+        i32::from(self.needs) + i32::from(self.safety) + i32::from(self.leisure)
+    }
 }
 
 /// The needs panel of a villager and the village's numbers (the Needs message).
@@ -103,12 +129,14 @@ struct State {
     active: bool,
     trader: Option<Trader>,
     needs: Option<NeedsInfo>,
+    happy: Option<HappyInfo>,
+    ui_flags: u8,
     village: Option<VillageInfo>,
     open_ledger: bool,
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, village: None, open_ledger: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, ui_flags: 0, village: None, open_ledger: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -140,7 +168,18 @@ pub fn clear_trade() {
     with(|s| {
         s.trader = None;
         s.needs = None;
+        s.happy = None;
     });
+}
+
+/// Whether the server has the need tooltips on (its `Ui` message; none from an older server).
+pub fn need_hints_on() -> bool {
+    with(|s| s.ui_flags & ch::ui::NEED_HINTS != 0)
+}
+
+/// The last Happy message (the happiness split of the village the last Ledger or trade window was about).
+pub fn happy() -> Option<HappyInfo> {
+    with(|s| s.happy.clone())
 }
 
 /// The last VillageInfo.
@@ -222,7 +261,7 @@ pub fn on_message(data: &[u8]) {
                 .iter()
                 .filter_map(|o| Some(Offer { a: stack_of(&o.a)?, b: stack_of(&o.b), r: stack_of(&o.r)?, uses: i32::from(o.uses), max: i32::from(o.max), tier: o.tier }))
                 .collect();
-            s.trader = Some(Trader { window: i32::from(window), entity, prof, level, offers });
+            s.trader = Some(Trader { window: i32::from(window), entity, prof, level, offers, price: None });
         }
         ch::Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond } => {
             s.needs = Some(NeedsInfo { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond });
@@ -232,13 +271,21 @@ pub fn on_message(data: &[u8]) {
             s.open_ledger = true;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
+        ch::Message::Ui { flags } => s.ui_flags = flags,
+        ch::Message::Happy { village, needs, needs_max, safety, leisure, rows } => s.happy = Some(HappyInfo { village, needs, needs_max, safety, leisure, rows }),
+        ch::Message::Price { window, entity, parts, rows } => {
+            // (only for the window it was sent for, and only when it has one row for each offer the screen shows)
+            if let Some(t) = s.trader.as_mut().filter(|t| t.window == i32::from(window) && t.entity == entity && t.offers.len() == rows.len()) {
+                t.price = Some(PriceInfo { parts, rows });
+            }
+        }
         ch::Message::Guards { village, coverage, tier, sectors, patrols, guards } => s.guards = Some(GuardsInfo { village, coverage, tier, sectors, patrols, guards }),
         ch::Message::Title { kind, tier, name } => {
             if s.titles.len() < 8 {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));
             }
         }
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } => {}
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::History { .. } => {}
     });
 }
 
@@ -288,6 +335,134 @@ pub fn hint_text(row: &ch::NeedRow) -> String {
         ch::hint::COULD_NOT_REACH_BED => "Couldn't reach its bed".to_string(),
         _ => "Not met".to_string(),
     }
+}
+
+/// What to do about a need that is not met, in vanilla's plain wording (the tooltip's second line; the exact numbers come from the hint).
+pub fn need_fix(code: u8) -> &'static str {
+    match code {
+        0 => "Give it a bed of its own: place a free bed in a roofed room.",
+        1 => "Give its home more floor: about 12 floor cells per bed (3 by 4, 3 high).",
+        2 => "Decorate its home: carpets, pots, paintings, windows, lights, furniture, a jukebox.",
+        3 => "Put more food in its reach: bread, meat, fish, vegetables or a chest at the bell.",
+        4 => "Let it meet others: other villagers near the bell at gathering time, and other beds close by.",
+        5 => "Open a way between its bed, workstation and the bell: no walled-in house.",
+        6 => "Give it a workstation within reach and what its job wants in the work area.",
+        7 => "Improve its work area: more of what the job needs, and a better workstation.",
+        8 => "Keep the guards fed and safe: kill hostile mobs near the village at night.",
+        9 => "Leave a way out of the village for the patrol.",
+        10 => "Add spare beds in the village so the families can grow.",
+        _ => "",
+    }
+}
+
+/// The tooltip of a need mark: the need's name with its state, what is missing (the villager's own hint when the server has told it) and how to fix it.
+/// `row` is the villager's Needs row, when the Needs message of that villager is here; `met` is what the mark shows. Colours are vanilla's text codes.
+pub fn need_tooltip(code: u8, met: bool, row: Option<&ch::NeedRow>) -> Vec<String> {
+    let name = need_name(code);
+    let warn = row.is_some_and(|r| r.state == 3);
+    let mut lines = vec![if met && !warn {
+        format!("\u{a7}a{name}: met")
+    } else if warn {
+        format!("\u{a7}6{name}: at risk")
+    } else {
+        format!("\u{a7}c{name}: missing")
+    }];
+    if let Some(r) = row {
+        let hint = hint_text(r);
+        if !hint.is_empty() {
+            lines.push(format!("\u{a7}7{hint}"));
+        }
+    }
+    if !met || warn {
+        let fix = need_fix(code);
+        if !fix.is_empty() {
+            lines.push(format!("\u{a7}7{fix}"));
+        }
+    }
+    lines
+}
+
+/// The one-line split of the happiness ("Happiness 62: Needs 38/50, Safety 15/25, Leisure 9/25").
+pub fn happy_line(h: &HappyInfo) -> String {
+    format!("Happiness {}: Needs {}/{}, Safety {}/25, Leisure {}/25", h.total(), h.needs, h.needs_max, h.safety, h.leisure)
+}
+
+/// The text of one input of the happiness and whether it is where it should be.
+pub fn happy_row_text(r: &ch::HappyRow) -> (String, bool) {
+    use ch::happy_input as i;
+    let yes = |b: i16| if b > 0 { "yes" } else { "no" };
+    let (have, want) = (r.have, r.want);
+    match r.input {
+        i::NEEDS_MET => (format!("Needs met: {have} %"), have >= want),
+        i::GUARDS => (format!("Guards: {have} of {want} wanted"), have >= want),
+        i::GUARD_MORALE => (format!("Guard morale: {have} ({want} wanted)"), have >= want),
+        i::GOLEM => (format!("Iron golem (no guards): {}", yes(have)), have >= want),
+        i::COVERAGE => (format!("Patrol coverage: {have} %"), have >= want),
+        i::ATTACKS => (format!("Attacks on villagers: {have}"), have == 0),
+        i::MOURNING => (format!("Mourning: {have}"), have == 0),
+        i::BELL => (format!("Bell reachable: {}", yes(have)), have >= want),
+        i::DECORATED_HOMES => (format!("Well-decorated homes: {have} %"), have >= want),
+        i::JUKEBOX => (format!("Jukebox played: {}", yes(have)), have >= want),
+        i::GARDEN => (format!("Flowers by the bell: {have} of {want}"), have >= want),
+        i::FAMILIES => (format!("Families: {have} of {want}"), have >= want),
+        i::NITWITS => (format!("Nitwits at the bell: {have} of {want}"), have >= want),
+        i::CLOTHING => (format!("Leatherworker level: {have} of {want}"), have >= want),
+        i::FEAST => (format!("Feast: {}", yes(have)), have >= want),
+        _ => ("?".to_string(), true),
+    }
+}
+
+/// The tooltip of the happiness line: each part with its points, under it the inputs (green where they are as wanted, red where they are not).
+pub fn happy_tooltip(h: &HappyInfo) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (part, name, points, max) in [(ch::part::NEEDS, "Needs", h.needs, h.needs_max), (ch::part::SAFETY, "Safety", h.safety, 25), (ch::part::LEISURE, "Leisure", h.leisure, 25)] {
+        lines.push(format!("\u{a7}e{name} {points}/{max}"));
+        for r in h.rows.iter().filter(|r| r.part == part) {
+            let (text, ok) = happy_row_text(r);
+            lines.push(format!("{}{text}", if ok { "\u{a7}a" } else { "\u{a7}c" }));
+        }
+    }
+    lines
+}
+
+/// The steps of a price as `(label, tenths)`: the base, then every factor that changed it, so the tenths add up to the price the offer asks (x10).
+pub fn price_steps(parts: &ch::PriceParts, r: &ch::PriceRow) -> Vec<(String, i32)> {
+    let mut v = vec![("Base".to_string(), i32::from(r.base) * 10)];
+    let pay_fee = parts.who != ch::who::MEMBER;
+    let fee_label = match parts.who {
+        ch::who::NO_LEDGER => format!("Stranger fee, no Ledger ({:+} %)", parts.stranger_pct),
+        ch::who::NO_VILLAGE => format!("Stranger fee, no village ({:+} %)", parts.stranger_pct),
+        _ => format!("Stranger fee ({:+} %)", parts.stranger_pct),
+    };
+    let steps = [
+        (format!("Village size ({:+} %)", parts.size_pct), i32::from(r.size)),
+        (format!("Happiness ({:+} %)", parts.happy_pct), i32::from(r.happy)),
+        ("Price limit".to_string(), i32::from(r.clamp)),
+        (if pay_fee { fee_label } else { "Rounding".to_string() }, i32::from(r.stranger)),
+    ];
+    v.extend(steps.into_iter().filter(|(_, t)| *t != 0));
+    v
+}
+
+/// A tenth value as "12" or "1.2" (signed when `signed`).
+fn tenths(t: i32, signed: bool) -> String {
+    let sign = if t < 0 { "-" } else if signed { "+" } else { "" };
+    let a = t.abs();
+    if a % 10 == 0 { format!("{sign}{}", a / 10) } else { format!("{sign}{}.{}", a / 10, a % 10) }
+}
+
+/// The price tooltip lines of an offer: what the player pays (or gets), then the steps and the total.
+pub fn price_lines(parts: &ch::PriceParts, r: &ch::PriceRow) -> Vec<String> {
+    let head = match r.mode {
+        ch::price_mode::BUY => format!("\u{a7}7You give {} for 1 emerald", r.shown),
+        ch::price_mode::SCALED => format!("\u{a7}7You get {}", r.shown),
+        _ => format!("\u{a7}7Price: {}", r.shown),
+    };
+    let mut lines = vec![head];
+    for (i, (label, t)) in price_steps(parts, r).iter().enumerate() {
+        lines.push(format!("\u{a7}8  {} {label}", tenths(*t, i > 0)));
+    }
+    lines
 }
 
 /// The tier word of the Ledger's header ("Town"); empty when the Guards message of this village has not arrived.
@@ -349,6 +524,115 @@ mod tests {
         assert_eq!(hint_text(&row(ch::hint::LEVEL_WARNING, 2, 0)), "Warning: 2 days before losing a level");
         assert_eq!(hint_text(&row(ch::hint::NONE, 0, 0)), "");
         assert_eq!(hint_text(&row(200, 0, 0)), "Not met");
+    }
+
+    fn happy() -> HappyInfo {
+        HappyInfo {
+            village: 3,
+            needs: 38,
+            needs_max: 50,
+            safety: 15,
+            leisure: 9,
+            rows: vec![
+                ch::HappyRow { part: ch::part::NEEDS, input: ch::happy_input::NEEDS_MET, have: 76, want: 100 },
+                ch::HappyRow { part: ch::part::SAFETY, input: ch::happy_input::GUARDS, have: 2, want: 3 },
+                ch::HappyRow { part: ch::part::SAFETY, input: ch::happy_input::ATTACKS, have: 0, want: 0 },
+                ch::HappyRow { part: ch::part::LEISURE, input: ch::happy_input::JUKEBOX, have: 0, want: 1 },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_happiness_line_names_its_three_parts_and_they_add_up() {
+        let h = happy();
+        assert_eq!(h.total(), 62);
+        assert_eq!(happy_line(&h), "Happiness 62: Needs 38/50, Safety 15/25, Leisure 9/25");
+        let tip = happy_tooltip(&h);
+        assert_eq!(tip[0], "\u{a7}eNeeds 38/50");
+        assert!(tip.contains(&"\u{a7}cGuards: 2 of 3 wanted".to_string()), "{tip:?}");
+        assert!(tip.contains(&"\u{a7}aAttacks on villagers: 0".to_string()));
+        assert!(tip.contains(&"\u{a7}cJukebox played: no".to_string()));
+        assert!(tip.contains(&"\u{a7}eLeisure 9/25".to_string()));
+        // every input code has a text
+        for code in 0..=14u8 {
+            assert_ne!(happy_row_text(&ch::HappyRow { part: 0, input: code, have: 1, want: 1 }).0, "?", "{code}");
+        }
+    }
+
+    #[test]
+    fn a_need_tooltip_says_the_state_what_is_missing_and_how_to_fix_it() {
+        // met: one line
+        assert_eq!(need_tooltip(0, true, None), vec!["\u{a7}aBed: met".to_string()]);
+        // missing, no hint known (a villager of the list): the name and the fix
+        let t = need_tooltip(3, false, None);
+        assert_eq!(t[0], "\u{a7}cFood: missing");
+        assert!(t[1].contains("more food"), "{t:?}");
+        assert_eq!(t.len(), 2);
+        // missing with the villager's own hint: state, hint, fix
+        let r = ch::NeedRow { need: 1, state: 1, hint: ch::hint::HOME_TOO_SMALL, have: 9, want: 12 };
+        let t = need_tooltip(1, false, Some(&r));
+        assert_eq!(&t[..2], &["\u{a7}cSpace: missing".to_string(), "\u{a7}7Home too small: 9/12".to_string()]);
+        assert_eq!(t.len(), 3);
+        // a warning is "at risk" even though the need still counts as met
+        let w = ch::NeedRow { need: 3, state: 3, hint: ch::hint::LEVEL_WARNING, have: 2, want: 0 };
+        let t = need_tooltip(3, true, Some(&w));
+        assert_eq!(t[0], "\u{a7}6Food: at risk");
+        assert!(t[1].contains("2 days before losing a level"));
+        // every need has a fix text
+        for code in 0..=10u8 {
+            assert!(!need_fix(code).is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_price_steps_add_up_to_the_price() {
+        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50 };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, shown: 17 };
+        let steps = price_steps(&parts, &r);
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), i32::from(r.shown) * 10);
+        let lines = price_lines(&parts, &r);
+        assert_eq!(lines[0], "\u{a7}7Price: 17");
+        assert_eq!(lines[1], "\u{a7}8  10 Base");
+        assert_eq!(lines[2], "\u{a7}8  +2 Village size (+20 %)");
+        assert_eq!(lines[3], "\u{a7}8  -0.6 Happiness (-5 %)");
+        assert_eq!(lines[4], "\u{a7}8  +5.6 Stranger fee (+50 %)");
+        // a member pays no fee: the last step is the rounding, and only when there is one
+        let m = ch::PriceParts { who: ch::who::MEMBER, size_pct: 0, happy_pct: -10, clamp_pct: 0, stranger_pct: 0 };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 4, size: 0, happy: -4, clamp: 0, stranger: 4, shown: 4 };
+        let steps = price_steps(&m, &r);
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), 40);
+        assert_eq!(steps.last().map(|s| s.0.as_str()), Some("Rounding"));
+        assert!(!steps.iter().any(|s| s.0.contains("Stranger")));
+        let none = ch::PriceRow { mode: ch::price_mode::BUY, base: 12, size: 0, happy: 0, clamp: 0, stranger: 0, shown: 12 };
+        assert_eq!(price_lines(&m, &none), vec!["\u{a7}7You give 12 for 1 emerald".to_string(), "\u{a7}8  12 Base".to_string()]);
+    }
+
+    #[test]
+    fn a_price_message_attaches_to_its_window_only() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        new_connection();
+        let slot = |id| ch::WireSlot::new(id, 1, 0);
+        let offers = |n: usize| (0..n).map(|_| ch::OfferRow { a: slot(388), b: ch::WireSlot::empty(), r: slot(297), uses: 0, max: 4, tier: 1 }).collect::<Vec<_>>();
+        on_message(&ch::encode(&ch::Message::Offers { window: 4, entity: 9, prof: 1, level: 1, offers: offers(2) }).unwrap());
+        let parts = ch::PriceParts::default();
+        let row = ch::PriceRow { base: 1, shown: 1, ..Default::default() };
+        // a Price for another window, or with a wrong number of rows, is dropped
+        on_message(&ch::encode(&ch::Message::Price { window: 5, entity: 9, parts, rows: vec![row; 2] }).unwrap());
+        on_message(&ch::encode(&ch::Message::Price { window: 4, entity: 9, parts, rows: vec![row; 3] }).unwrap());
+        assert!(trader().unwrap().price.is_none());
+        on_message(&ch::encode(&ch::Message::Price { window: 4, entity: 9, parts, rows: vec![row; 2] }).unwrap());
+        assert_eq!(trader().unwrap().price.unwrap().rows.len(), 2);
+        // new Offers forget the old breakdown; closing the window forgets the happiness split
+        on_message(&ch::encode(&ch::Message::Offers { window: 4, entity: 9, prof: 1, level: 1, offers: offers(2) }).unwrap());
+        assert!(trader().unwrap().price.is_none());
+        assert!(!need_hints_on(), "an older server sends no Ui message: no tooltips");
+        on_message(&ch::encode(&ch::Message::Ui { flags: ch::ui::NEED_HINTS }).unwrap());
+        assert!(need_hints_on());
+        on_message(&ch::encode(&ch::Message::Happy { village: 1, needs: 1, needs_max: 50, safety: 2, leisure: 3, rows: vec![] }).unwrap());
+        assert_eq!(happy().unwrap().total(), 6);
+        clear_trade();
+        assert!(happy().is_none() && trader().is_none());
+        new_connection();
     }
 
     #[test]

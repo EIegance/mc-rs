@@ -8,7 +8,7 @@
 use crate::container::{item_tooltip_lines, render_tooltip, ContainerState};
 use crate::gui;
 use crate::player::SharedPlayer;
-use crate::vox_ui::{self, NeedsInfo, Trader};
+use crate::vox_ui::{self, HappyInfo, NeedsInfo, Trader};
 use crate::Ctx;
 use mc_core::item::ItemStack;
 use mc_core::vox_ext::types::LEVEL_NAMES;
@@ -337,7 +337,7 @@ fn render_head(ctx: &mut Ctx, st: &ContainerState, trader: &Trader, needs: Optio
 }
 
 /// The needs tab: one row per need with its mark; the hint of the row under the mouse goes under the slots.
-fn render_needs(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, mouse_x: i32, mouse_y: i32) {
+fn render_needs(ctx: &mut Ctx, st: &mut ContainerState, needs: Option<&NeedsInfo>, mouse_x: i32, mouse_y: i32) {
     let (x, y) = (st.x, st.y);
     gui::fill(&mut ctx.tess, x + LIST_X, y + LIST_Y, x + LIST_X + ROW_W + 8, y + LIST_Y + BAR_H, 0xFF8B8B8Bu32 as i32);
     let Some(n) = needs else {
@@ -345,6 +345,7 @@ fn render_needs(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, m
         return;
     };
     let mut hovered_hint: Option<String> = None;
+    let mut hovered_tip: Vec<String> = Vec::new();
     let mut first_unmet: Option<String> = None;
     for (i, r) in n.needs.iter().enumerate() {
         let ry = y + LIST_Y + 3 + i as i32 * 12;
@@ -358,6 +359,7 @@ fn render_needs(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, m
         let hovered = mouse_x >= x + LIST_X && mouse_x < x + LIST_X + ROW_W + 8 && mouse_y >= ry - 1 && mouse_y < ry + 11;
         if hovered {
             hovered_hint = Some(vox_ui::hint_text(r));
+            hovered_tip = vox_ui::need_tooltip(r.need, r.state != 1, Some(r));
         }
         if r.state != 0 && first_unmet.is_none() {
             first_unmet = Some(vox_ui::hint_text(r));
@@ -376,6 +378,28 @@ fn render_needs(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, m
             y2 += 10;
         }
     }
+    // alpha 4 (A4-1): the mark under the mouse says what is missing and how to fix it (`ui.need-hints`: the server sends the hints only then)
+    if !hovered_tip.is_empty() && vox_ui::need_hints_on() {
+        let lines: Vec<String> = hovered_tip.iter().flat_map(|l| wrap_coloured(ctx, l, 170)).collect();
+        render_tooltip(ctx, st, &lines, mouse_x, mouse_y);
+        unsafe {
+            gl::Enable(gl::DEPTH_TEST);
+            gl::Enable(gl::LIGHTING);
+            crate::item_render::lighting::turn_on();
+        }
+    }
+}
+
+/// A tooltip line cut to `w` pixels; every piece keeps the line's leading colour code.
+pub fn wrap_coloured(ctx: &Ctx, text: &str, w: i32) -> Vec<String> {
+    let (code, body) = match text.strip_prefix('\u{a7}') {
+        Some(rest) if rest.chars().next().is_some() => {
+            let c = rest.chars().next().unwrap_or('7');
+            (format!("\u{a7}{c}"), &rest[c.len_utf8()..])
+        }
+        _ => (String::new(), text),
+    };
+    wrap(ctx, body, w).into_iter().map(|l| format!("{code}{l}")).collect()
 }
 
 /// Text cut into lines of at most `w` pixels, at spaces.
@@ -398,26 +422,34 @@ pub fn wrap(ctx: &Ctx, text: &str, w: i32) -> Vec<String> {
 }
 
 /// The village tab.
-fn render_village(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>) {
+fn render_village(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>) {
     let (x, y) = (st.x, st.y);
     gui::fill(&mut ctx.tess, x + LIST_X, y + LIST_Y, x + LIST_X + ROW_W + 8, y + LIST_Y + BAR_H, 0xFF8B8B8Bu32 as i32);
-    let lines = village_lines(needs);
+    let lines = village_lines(needs, happy);
     for (i, (text, colour)) in lines.iter().enumerate() {
         gui::draw_string(ctx, text, x + LIST_X + 4, y + LIST_Y + 4 + i as i32 * 10, *colour);
     }
 }
 
 /// The lines of the village tab (text, colour).
-pub fn village_lines(needs: Option<&NeedsInfo>) -> Vec<(String, i32)> {
+pub fn village_lines(needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>) -> Vec<(String, i32)> {
     let Some(n) = needs.filter(|n| n.happiness != 255) else { return vec![("No village".to_string(), 0x404040)] };
     let signed = |p: i16| if p >= 0 { format!("+{p} %") } else { format!("{p} %") };
     let total = i32::from(n.size_pct) + i32::from(n.happy_pct);
     let mut v = vec![
         (format!("Happiness {}", n.happiness), 0x205020),
+    ];
+    // alpha 4 (A4-1): the three parts of the happiness (only when they are the ones of this happiness: the Happy message follows the Needs message)
+    if let Some(h) = happy.filter(|h| h.total() == i32::from(n.happiness)) {
+        v.push((format!("  Needs {}/{}", h.needs, h.needs_max), 0x505050));
+        v.push((format!("  Safety {}/25", h.safety), 0x505050));
+        v.push((format!("  Leisure {}/25", h.leisure), 0x505050));
+    }
+    v.extend([
         (format!("Prices {}", signed(total as i16)), 0x202020),
         (format!("  size {}", signed(n.size_pct)), 0x505050),
         (format!("  mood {}", signed(n.happy_pct)), 0x505050),
-    ];
+    ]);
     if n.mourn_pct > 0 {
         v.push((format!("Mourning -{} %", n.mourn_pct), 0x802020));
         v.push((format!("  {} day{} left", n.mourn_days, if n.mourn_days == 1 { "" } else { "s" }), 0x505050));
@@ -466,7 +498,7 @@ pub fn render_overlay(ctx: &mut Ctx, st: &mut ContainerState, player: &SharedPla
             }
         }
         Tab::Needs => render_needs(ctx, st, needs.as_ref(), mouse_x, mouse_y),
-        Tab::Village => render_village(ctx, st, needs.as_ref()),
+        Tab::Village => render_village(ctx, st, needs.as_ref(), vox_ui::happy().as_ref()),
     }
     if trader.offers.is_empty() && s.tab == Tab::Trades {
         gui::draw_string(ctx, "No trades", st.x + LIST_X + 4, st.y + LIST_Y + 4, 0x404040);
@@ -483,15 +515,24 @@ fn selected_index(player: &SharedPlayer) -> usize {
     }
 }
 
+/// The lines under a hovered offer's item: the stock, the tier, and (alpha 4, A4-1: the server sent the Price message) how the price is made up.
+pub fn offer_lines(o: &vox_ui::Offer, price: Option<(&mc_net::vox_channel::PriceParts, &mc_net::vox_channel::PriceRow)>) -> Vec<String> {
+    let mut stock = vec![format!("\u{a7}7Stock {}/{}", o.stock_left(), o.max)];
+    if let Some(name) = o.tier.checked_sub(1).and_then(|t| LEVEL_NAMES.get(usize::from(t))) {
+        stock.push(format!("\u{a7}7{name} offer"));
+    }
+    if let Some((parts, row)) = price {
+        stock.extend(vox_ui::price_lines(parts, row));
+    }
+    stock
+}
+
 /// The stack of the row item under the mouse and the stock line.
 fn hovered_row_stack<'a>(st: &ContainerState, trader: &'a Trader, s: &State, mouse_x: i32, mouse_y: i32) -> Option<(&'a ItemStack, Vec<String>)> {
     let (px, py) = (mouse_x - st.x, mouse_y - st.y);
     let i = row_at(px, py, s.start, trader.offers.len())?;
     let o = &trader.offers[i];
-    let mut stock = vec![format!("\u{a7}7Stock {}/{}", o.stock_left(), o.max)];
-    if let Some(name) = o.tier.checked_sub(1).and_then(|t| LEVEL_NAMES.get(usize::from(t))) {
-        stock.push(format!("\u{a7}7{name} offer"));
-    }
+    let stock = offer_lines(o, trader.price.as_ref().and_then(|p| p.rows.get(i).map(|r| (&p.parts, r))));
     match part_at(px)? {
         Part::CostA => Some((&o.a, stock)),
         Part::CostB => o.b.as_ref().map(|b| (b, stock)),
@@ -641,19 +682,49 @@ mod tests {
     }
 
     #[test]
+    fn the_village_tab_splits_the_happiness_when_the_parts_are_its_own() {
+        let n = NeedsInfo { entity: 1, progress: 0.0, days_next: 2, bad_days: 0, needs: vec![], happiness: 62, size_pct: 20, happy_pct: -5, mourn_pct: 0, mourn_days: 0, days_to_reroll: 1, supply_iron: 0, supply_diamond: 0 };
+        let h = HappyInfo { village: 1, needs: 38, needs_max: 50, safety: 15, leisure: 9, rows: vec![] };
+        let lines = village_lines(Some(&n), Some(&h));
+        assert_eq!(lines[0].0, "Happiness 62");
+        assert_eq!((lines[1].0.as_str(), lines[2].0.as_str(), lines[3].0.as_str()), ("  Needs 38/50", "  Safety 15/25", "  Leisure 9/25"));
+        assert_eq!(lines[4].0, "Prices +15 %");
+        // parts of another happiness (a message of another village) are not shown
+        let other = HappyInfo { needs: 10, ..h };
+        assert_eq!(village_lines(Some(&n), Some(&other))[1].0, "Prices +15 %");
+        // without the Happy message (the setting is off, or an older server) the tab is the alpha 3 one
+        assert_eq!(village_lines(Some(&n), None)[1].0, "Prices +15 %");
+    }
+
+    #[test]
+    fn an_offer_tooltip_adds_the_price_only_when_the_server_sent_it() {
+        use mc_net::vox_channel as ch;
+        let o = vox_ui::Offer { a: ItemStack::new(388, 10, 0), b: None, r: ItemStack::new(297, 1, 0), uses: 1, max: 5, tier: 2 };
+        let plain = offer_lines(&o, None);
+        assert_eq!(plain, vec!["\u{a7}7Stock 4/5".to_string(), "\u{a7}7Apprentice offer".to_string()]);
+        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50 };
+        let row = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, shown: 17 };
+        let with = offer_lines(&o, Some((&parts, &row)));
+        assert_eq!(&with[..2], &plain[..]);
+        assert_eq!(with[2], "\u{a7}7Price: 17");
+        // the lines after the head carry the base and the steps
+        assert_eq!(with.len(), 2 + 1 + 4);
+    }
+
+    #[test]
     fn the_village_tab_says_what_it_knows() {
-        assert_eq!(village_lines(None)[0].0, "No village");
+        assert_eq!(village_lines(None, None)[0].0, "No village");
         let mut n = NeedsInfo { entity: 1, progress: 0.0, days_next: 2, bad_days: 0, needs: vec![], happiness: 72, size_pct: 20, happy_pct: -5, mourn_pct: 0, mourn_days: 0, days_to_reroll: 1, supply_iron: 0, supply_diamond: 0 };
-        let lines = village_lines(Some(&n));
+        let lines = village_lines(Some(&n), None);
         assert_eq!(lines[1].0, "Prices +15 %");
         assert!(lines.iter().any(|l| l.0 == "New offers in 1 day"));
         assert!(!lines.iter().any(|l| l.0.starts_with("Mourning")));
         n.mourn_pct = 30;
         n.mourn_days = 5;
         n.supply_iron = 24;
-        let lines = village_lines(Some(&n));
+        let lines = village_lines(Some(&n), None);
         assert!(lines.iter().any(|l| l.0 == "Mourning -30 %") && lines.iter().any(|l| l.0 == "  5 days left") && lines.iter().any(|l| l.0 == "Supply: 24 iron"));
         n.happiness = 255;
-        assert_eq!(village_lines(Some(&n))[0].0, "No village");
+        assert_eq!(village_lines(Some(&n), None)[0].0, "No village");
     }
 }

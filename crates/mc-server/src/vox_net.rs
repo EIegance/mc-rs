@@ -6,6 +6,8 @@
 
 use mc_core::item::ItemStack;
 use mc_core::village::TradeOffer;
+use mc_core::vox_ext::explain::{self, Breakdown, Mode, PriceFactors, Who};
+use mc_core::vox_ext::happiness::{self as happy, HappyItem, HappyPart};
 use mc_core::vox_ext::ledger::{self, Edit, EditError, Role};
 use mc_core::vox_ext::types::{Need, NeedState, Prof};
 use mc_core::vox_ext::{view, VoxVillager};
@@ -147,6 +149,105 @@ pub fn needs_message(world: &World, eid: u64, network_id: i32) -> Option<Message
     })
 }
 
+/// The `Ui` flags of a server's alpha 4 explanation switches.
+pub fn ui_flags(cfg: &mc_core::vox_ext::VoxConfig) -> u8 {
+    (if cfg.ui_need_hints { ch::ui::NEED_HINTS } else { 0 }) | (if cfg.ui_happy_parts { ch::ui::HAPPY_PARTS } else { 0 }) | (if cfg.ui_price_breakdown { ch::ui::PRICE } else { 0 })
+}
+
+/// The wire code of a happiness part.
+fn part_code(p: HappyPart) -> u8 {
+    match p {
+        HappyPart::Needs => ch::part::NEEDS,
+        HappyPart::Safety => ch::part::SAFETY,
+        HappyPart::Leisure => ch::part::LEISURE,
+    }
+}
+
+/// The wire code of a happiness input.
+fn item_code(i: HappyItem) -> u8 {
+    use ch::happy_input as h;
+    match i {
+        HappyItem::NeedsMet => h::NEEDS_MET,
+        HappyItem::Guards => h::GUARDS,
+        HappyItem::GuardMorale => h::GUARD_MORALE,
+        HappyItem::Golem => h::GOLEM,
+        HappyItem::Coverage => h::COVERAGE,
+        HappyItem::Attacks => h::ATTACKS,
+        HappyItem::Mourning => h::MOURNING,
+        HappyItem::Bell => h::BELL,
+        HappyItem::DecoratedHomes => h::DECORATED_HOMES,
+        HappyItem::Jukebox => h::JUKEBOX,
+        HappyItem::Garden => h::GARDEN,
+        HappyItem::Families => h::FAMILIES,
+        HappyItem::Nitwits => h::NITWITS,
+        HappyItem::Clothing => h::CLOTHING,
+        HappyItem::Feast => h::FEAST,
+    }
+}
+
+/// The Happy message of a village record: the happiness split into its three whole-number parts (they add up to the record's happiness) and the inputs
+/// behind them. `None` when the last dawn has not counted yet (a freshly loaded world), or `ui.happy-parts` is off.
+pub fn happy_message_of(rec: &mc_core::vox_ext::VoxVillage, cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
+    if !cfg.ui_happy_parts {
+        return None;
+    }
+    let input = rec.happy_input.as_ref()?;
+    let (parts, lines) = happy::breakdown(input, cfg);
+    let (needs, safety, leisure) = parts.rounded();
+    let rows = lines
+        .iter()
+        .take(ch::MAX_HAPPY_ROWS)
+        .map(|l| ch::HappyRow { part: part_code(l.part), input: item_code(l.item), have: l.have.clamp(0, i32::from(i16::MAX)) as i16, want: l.want.clamp(0, i32::from(i16::MAX)) as i16 })
+        .collect();
+    Some(Message::Happy { village: rec.id, needs: needs as u8, needs_max: cfg.happy_needs_max.clamp(0, 100) as u8, safety: safety as u8, leisure: leisure as u8, rows })
+}
+
+/// The Happy message of village `vi`.
+pub fn happy_message(world: &World, vi: usize) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    happy_message_of(vox.villages.get(vi)?, &vox.cfg)
+}
+
+/// The Price message of a trade window: the factors and one breakdown per offer (the order of the Offers message). `None` when `ui.price-breakdown` is off.
+pub fn price_message_of(window: i32, network_id: i32, f: &PriceFactors, rows: &[Breakdown], cfg: &mc_core::vox_ext::VoxConfig) -> Option<Message> {
+    if !cfg.ui_price_breakdown {
+        return None;
+    }
+    let who = match f.who {
+        Who::Member => ch::who::MEMBER,
+        Who::Stranger => ch::who::STRANGER,
+        Who::NoLedger => ch::who::NO_LEDGER,
+        Who::NoVillage => ch::who::NO_VILLAGE,
+    };
+    let parts = ch::PriceParts { who, size_pct: explain::pct(f.size) as i16, happy_pct: explain::pct(f.happy) as i16, clamp_pct: explain::pct(f.clamp) as i16, stranger_pct: explain::pct(f.stranger) as i16 };
+    let n = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let rows = rows
+        .iter()
+        .take(ch::MAX_OFFERS)
+        .map(|b| ch::PriceRow {
+            mode: match b.mode {
+                Mode::Sell => ch::price_mode::SELL,
+                Mode::Buy => ch::price_mode::BUY,
+                Mode::Scaled => ch::price_mode::SCALED,
+            },
+            base: n(b.base),
+            size: n(b.steps[0]),
+            happy: n(b.steps[1]),
+            clamp: n(b.steps[2]),
+            stranger: n(b.steps[3]),
+            shown: n(b.shown),
+        })
+        .collect();
+    Some(Message::Price { window: window as i8, entity: network_id, parts, rows })
+}
+
+/// The Price message of the villager `eid`'s open trade window.
+pub fn price_message(world: &World, eid: u64, window: i32, network_id: i32) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    let (f, rows) = world.vox_price_breakdown(eid)?;
+    price_message_of(window, network_id, &f, &rows, &vox.cfg)
+}
+
 /// The VillageInfo message of village `vi` for a player of that name.
 pub fn village_info_message(world: &World, vi: usize, player: &str) -> Option<Message> {
     let vox = world.vox.as_ref()?;
@@ -237,6 +338,7 @@ impl Net {
             self.players[idx].vox_enter = Some(EnterTracker::default());
         }
         self.vox_send(idx, &Message::Hello { parts: parts_bits(vox.cfg.parts) });
+        self.vox_send(idx, &Message::Ui { flags: ui_flags(&vox.cfg) });
     }
 
     /// A trader menu was opened by player `idx` (window `window`): the Offers and the Needs of the villager, for a client that registered the channel.
@@ -249,6 +351,13 @@ impl Net {
         self.vox_send(idx, &offers);
         if let Some(n) = needs_message(world, villager, nid) {
             self.vox_send(idx, &n);
+        }
+        // alpha 4 (A4-1): the price breakdown of the offers and the happiness split of the village on the Village tab
+        if let Some(m) = price_message(world, villager, window, nid) {
+            self.vox_send(idx, &m);
+        }
+        if let Some(m) = world.vox_village_of_villager(villager).and_then(|vi| happy_message(world, vi)) {
+            self.vox_send(idx, &m);
         }
     }
 
@@ -278,6 +387,10 @@ impl Net {
     fn vox_show_village(&mut self, world: &World, idx: usize, vi: usize) {
         let name = self.players[idx].name.clone();
         if let Some(m) = village_info_message(world, vi, &name) {
+            self.vox_send(idx, &m);
+        }
+        // alpha 4 (A4-1): the happiness split (the Overview line and its tooltip)
+        if let Some(m) = happy_message(world, vi) {
             self.vox_send(idx, &m);
         }
         // alpha 2: the Guards tab's rows (E1; nothing without patrols)
@@ -471,6 +584,60 @@ mod tests {
         assert_eq!(village_at(&vs, 200.0, 0.0), None, "outside");
         // an unset radius still reaches 32 blocks
         assert_eq!(village_at(&[mk(3, 0, 0, 0)], 30.0, 0.0), Some(0));
+    }
+
+    #[test]
+    fn the_happy_message_splits_the_happiness_and_adds_up() {
+        use mc_core::vox_ext::{VoxConfig, VoxVillage};
+        let cfg = VoxConfig::default();
+        let input = happy::HappyInput { needs_avg: 0.76, adults: 17, guards: 2, guard_morale_avg: 41, mournings: 1, bell_reachable: true, garden_flowers: 5, families: 2, ..Default::default() };
+        let total = happy::happiness(&input, &cfg).total_u8();
+        let rec = VoxVillage { id: 6, happiness: total, happy_input: Some(input), ..Default::default() };
+        let Some(Message::Happy { village, needs, needs_max, safety, leisure, rows }) = happy_message_of(&rec, &cfg) else { panic!("a Happy message") };
+        assert_eq!(village, 6);
+        assert_eq!(i32::from(needs) + i32::from(safety) + i32::from(leisure), total, "the three parts are the shown happiness");
+        assert!(needs <= needs_max && safety <= 25 && leisure <= 25);
+        assert!(rows.iter().any(|r| r.input == ch::happy_input::GUARDS && (r.have, r.want) == (2, 3)));
+        assert!(rows.len() <= ch::MAX_HAPPY_ROWS && ch::encode(&Message::Happy { village, needs, needs_max, safety, leisure, rows }).is_ok());
+        // no count yet (a loaded world before its first dawn): no message; switched off: none either
+        assert!(happy_message_of(&VoxVillage { id: 1, ..Default::default() }, &cfg).is_none());
+        let off = VoxConfig { ui_happy_parts: false, ..VoxConfig::default() };
+        assert!(happy_message_of(&rec, &off).is_none());
+    }
+
+    #[test]
+    fn the_ui_flags_follow_the_three_switches() {
+        let mut c = mc_core::vox_ext::VoxConfig::default();
+        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE);
+        c.ui_need_hints = false;
+        c.ui_price_breakdown = false;
+        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS);
+        c.ui_happy_parts = false;
+        assert_eq!(ui_flags(&c), 0);
+    }
+
+    #[test]
+    fn the_price_message_carries_the_breakdown_rows_in_order() {
+        use mc_core::vox_ext::types::VoxOffer;
+        let cfg = mc_core::vox_ext::VoxConfig::default();
+        let f = explain::price_factors(20, 50, Who::Stranger, &cfg);
+        let offers = [
+            VoxOffer { a: ItemStack::new(388, 10, 0), b: None, r: ItemStack::new(297, 1, 0), uses: 0, max: 5, tier: 1 },
+            VoxOffer { a: ItemStack::new(296, 20, 0), b: None, r: ItemStack::new(388, 1, 0), uses: 0, max: 5, tier: 1 },
+        ];
+        let rows = explain::breakdowns(&offers, &f);
+        let Some(Message::Price { window, entity, parts, rows: out }) = price_message_of(3, 77, &f, &rows, &cfg) else { panic!("a Price message") };
+        assert_eq!((window, entity, parts.who, parts.stranger_pct), (3, 77, ch::who::STRANGER, 50));
+        assert_eq!((parts.size_pct, parts.happy_pct), (20, -5));
+        assert_eq!(out.len(), 2);
+        for (o, b) in out.iter().zip(&rows) {
+            let sum = i32::from(o.base) * 10 + i32::from(o.size) + i32::from(o.happy) + i32::from(o.clamp) + i32::from(o.stranger);
+            assert_eq!(sum, i32::from(o.shown) * 10, "the wire row adds up");
+            assert_eq!(i32::from(o.shown), b.shown);
+        }
+        assert_eq!((out[0].mode, out[1].mode), (ch::price_mode::SELL, ch::price_mode::BUY));
+        let off = mc_core::vox_ext::VoxConfig { ui_price_breakdown: false, ..Default::default() };
+        assert!(price_message_of(3, 77, &f, &rows, &off).is_none());
     }
 
     #[test]

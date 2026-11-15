@@ -249,6 +249,7 @@ impl World {
                 feast: rec.feast_until > now,
             };
             rec.happiness = happy::happiness(&input, &cfg).total_u8();
+            rec.happy_input = Some(input);
             rec.professions = a.profs.count_ones() as i32;
             rec.clothing_level = a.leather;
             touched.push(i);

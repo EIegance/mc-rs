@@ -67,7 +67,7 @@ pub fn cure_mourning(entries: &mut Vec<Mourning>, uuid: (i64, i64)) -> bool {
 }
 
 /// The inputs of the happiness total, counted by the dawn job.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HappyInput {
     /// Average over the adult villagers of (needs met / needs required for the next level, or for the current one at level 5), 0..=1.
     pub needs_avg: f64,
@@ -112,6 +112,94 @@ impl HappyParts {
     pub fn total_u8(&self) -> i32 {
         self.total().round() as i32
     }
+
+    /// The three parts as whole numbers that add up to exactly [`total_u8`](Self::total_u8) (what the Ledger shows: "62 = 38 + 15 + 9"): each part
+    /// rounded down, then the points that are left go to the parts with the largest fractions (the order needs, safety, leisure breaks a tie); a total
+    /// that the clamp to 100 pulled below the sum takes the points back from the largest part.
+    pub fn rounded(&self) -> (i32, i32, i32) {
+        let raw = [self.needs.max(0.0), self.safety.max(0.0), self.leisure.max(0.0)];
+        let mut v = raw.map(|x| x.floor() as i32);
+        let target = self.total_u8();
+        let mut left = target - v.iter().sum::<i32>();
+        while left > 0 {
+            let i = (0..3).max_by(|&a, &b| (raw[a] - v[a] as f64).partial_cmp(&(raw[b] - v[b] as f64)).unwrap_or(std::cmp::Ordering::Equal).then(b.cmp(&a))).unwrap_or(0);
+            v[i] += 1;
+            left -= 1;
+        }
+        while left < 0 {
+            let i = (0..3).max_by_key(|&a| v[a]).unwrap_or(0);
+            v[i] -= 1;
+            left += 1;
+        }
+        (v[0], v[1], v[2])
+    }
+}
+
+/// Which part of the happiness an input belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HappyPart {
+    Needs,
+    Safety,
+    Leisure,
+}
+
+/// One input of the happiness (the Ledger lists them under the split).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HappyItem {
+    NeedsMet,
+    Guards,
+    GuardMorale,
+    Golem,
+    Coverage,
+    Attacks,
+    Mourning,
+    Bell,
+    DecoratedHomes,
+    Jukebox,
+    Garden,
+    Families,
+    Nitwits,
+    Clothing,
+    Feast,
+}
+
+/// One input with what the village has and what it wants (percent for the shares, a count for the rest, 0 or 1 for a yes / no).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HappyLine {
+    pub part: HappyPart,
+    pub item: HappyItem,
+    pub have: i32,
+    pub want: i32,
+}
+
+/// The happiness with the inputs behind it: the parts, and one line per input that counts in this village (the morale line only with guards, the
+/// golem line only without).
+pub fn breakdown(i: &HappyInput, cfg: &VoxConfig) -> (HappyParts, Vec<HappyLine>) {
+    let line = |part, item, have: i32, want: i32| HappyLine { part, item, have, want };
+    let pct = |x: f64| (x.clamp(0.0, 1.0) * 100.0).round() as i32;
+    let cap_count = |cap: i32, per: i32| if per > 0 { (cap + per - 1) / per } else { 0 };
+    use HappyItem as It;
+    use HappyPart as P;
+    let mut v = vec![line(P::Needs, It::NeedsMet, pct(i.needs_avg), 100)];
+    let want_guards = (i.adults.max(1) + cfg.happy_guards_per_villagers - 1) / cfg.happy_guards_per_villagers.max(1);
+    v.push(line(P::Safety, It::Guards, i.guards, want_guards));
+    if i.guards > 0 {
+        v.push(line(P::Safety, It::GuardMorale, i.guard_morale_avg, cfg.happy_guard_morale_min));
+    } else {
+        v.push(line(P::Safety, It::Golem, i32::from(i.has_golem), 1));
+    }
+    v.push(line(P::Safety, It::Coverage, pct(i.patrol_coverage), 100));
+    v.push(line(P::Safety, It::Attacks, i.attacks, 0));
+    v.push(line(P::Safety, It::Mourning, i.mournings, 0));
+    v.push(line(P::Leisure, It::Bell, i32::from(i.bell_reachable), 1));
+    v.push(line(P::Leisure, It::DecoratedHomes, pct(i.well_decorated_share), 100));
+    v.push(line(P::Leisure, It::Jukebox, i32::from(i.jukebox_played), 1));
+    v.push(line(P::Leisure, It::Garden, i.garden_flowers, cfg.happy_garden_flowers));
+    v.push(line(P::Leisure, It::Families, i.families, cap_count(cfg.happy_leisure_family_cap, cfg.happy_leisure_family)));
+    v.push(line(P::Leisure, It::Nitwits, i.nitwits_at_bell, cap_count(cfg.happy_leisure_nitwit_cap, cfg.happy_leisure_nitwit)));
+    v.push(line(P::Leisure, It::Clothing, i.clothing_level, cap_count(cfg.happy_leisure_clothing_cap, cfg.happy_leisure_clothing)));
+    v.push(line(P::Leisure, It::Feast, i32::from(i.feast), 1));
+    (happiness(i, cfg), v)
 }
 
 /// The safety part: base 10; guards +10 at >= 1 per 8 villagers (pro rata below), +5 for an average morale >= 40; no guards but a golem +5;
@@ -182,6 +270,55 @@ mod tests {
             assert!(close(stock_mult(h, &c), stock), "stock {h}");
             assert!(close(rare_chance(h, &c), rare), "rare {h}");
         }
+    }
+
+    #[test]
+    fn the_rounded_parts_add_up_to_the_shown_total() {
+        let c = cfg();
+        // 37.6 + 14.6 + 9.6 = 61.8 -> 62; floors 37 + 14 + 9 = 60, the two points go to the largest fractions
+        let p = HappyParts { needs: 37.6, safety: 14.6, leisure: 9.6 };
+        let (n, s, l) = p.rounded();
+        assert_eq!(n + s + l, p.total_u8());
+        assert_eq!((n, s, l), (38, 15, 9));
+        // a sweep of inputs: the rounded parts always add up to the total
+        for needs in 0..=10 {
+            for guards in 0..4 {
+                for flowers in [0, 8] {
+                    let i = HappyInput { needs_avg: needs as f64 / 10.0 + 0.037, adults: 10 + needs, guards, guard_morale_avg: 30 + needs * 3, bell_reachable: needs % 2 == 0, well_decorated_share: needs as f64 / 7.0, garden_flowers: flowers, families: needs % 4, patrol_coverage: needs as f64 / 9.0, ..Default::default() };
+                    let (parts, lines) = breakdown(&i, &c);
+                    let (a, b, d) = parts.rounded();
+                    assert_eq!(a + b + d, parts.total_u8(), "{i:?}");
+                    assert!(a <= c.happy_needs_max && b <= 25 && d <= 25);
+                    assert!(lines.len() <= 24);
+                }
+            }
+        }
+        // a total clamped to 100 (a config that lets the parts add up to more) is still met
+        let big = HappyParts { needs: 70.0, safety: 25.0, leisure: 25.0 };
+        let (a, b, d) = big.rounded();
+        assert_eq!(a + b + d, 100);
+    }
+
+    #[test]
+    fn the_breakdown_lists_the_inputs_with_have_and_want() {
+        let c = cfg();
+        let i = HappyInput { needs_avg: 0.76, adults: 17, guards: 2, guard_morale_avg: 41, attacks: 1, mournings: 1, bell_reachable: true, garden_flowers: 5, families: 2, ..Default::default() };
+        let (parts, lines) = breakdown(&i, &c);
+        assert_eq!(parts, happiness(&i, &c));
+        let get = |item| lines.iter().find(|l| l.item == item).copied().unwrap();
+        assert_eq!((get(HappyItem::NeedsMet).have, get(HappyItem::NeedsMet).want), (76, 100));
+        // 17 adults at one guard per 8: 3 wanted
+        assert_eq!((get(HappyItem::Guards).have, get(HappyItem::Guards).want), (2, 3));
+        assert_eq!(get(HappyItem::GuardMorale).want, c.happy_guard_morale_min);
+        assert!(lines.iter().all(|l| l.item != HappyItem::Golem), "guards present: no golem line");
+        assert_eq!(get(HappyItem::Attacks).have, 1);
+        assert_eq!(get(HappyItem::Garden).have, 5);
+        // no guards: the golem line instead of the morale line
+        let (_, none) = breakdown(&HappyInput { adults: 4, ..Default::default() }, &c);
+        assert!(none.iter().any(|l| l.item == HappyItem::Golem) && none.iter().all(|l| l.item != HappyItem::GuardMorale));
+        // an empty village does not divide by zero
+        let (_, empty) = breakdown(&HappyInput::default(), &c);
+        assert!(!empty.is_empty());
     }
 
     #[test]

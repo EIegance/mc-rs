@@ -465,6 +465,9 @@ pub struct VoxVillage {
     pub clothing_level: i32,
     pub bell_food: i32,
     pub bell_food_kinds: i32,
+    /// Alpha 4 (A4-1): what the last dawn counted for the happiness (runtime, never saved; `None` until the first dawn after a load): the Ledger splits the
+    /// happiness into its parts and inputs from it.
+    pub happy_input: Option<super::happiness::HappyInput>,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.
