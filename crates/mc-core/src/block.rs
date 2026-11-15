@@ -278,7 +278,17 @@ fn bit(m: &[u64; 4], id: i32) -> bool {
 #[inline]
 pub fn opacity(id: i32) -> i32 {
     check(id);
-    OPACITY_BYTES.get(id as usize).map_or(0, |&v| v as i32)
+    match OPACITY_BYTES.get(id as usize) {
+        Some(&v) if v != 0 => v as i32,
+        // (a placeholder, an id above vanilla this build lacks, is the opaque unknown block: FALLBACKS F2, audit 1115 #6)
+        _ if id > MAX_VANILLA_BLOCK_ID && registered(id).is_none() => crate::fallback::unknown_block_for(id).map_or(0, |b| b.opacity),
+        _ => 0,
+    }
+}
+
+/// A flag of a placeholder (an id above vanilla this build does not register), for the lookups that answer from `registered` alone.
+fn placeholder_flag(id: i32, f: fn(&BlockProps) -> bool) -> bool {
+    id > MAX_VANILLA_BLOCK_ID && crate::fallback::unknown_block_for(id).is_some_and(f)
 }
 
 /// `Block.LIGHT[id]`.
@@ -296,18 +306,18 @@ pub fn has_block_entity(id: i32) -> bool {
 
 /// `Block.IS_SOLID_RENDER[id]`.
 pub fn is_solid_render(id: i32) -> bool {
-    registered(id).is_some_and(|b| b.solid_render)
+    registered(id).map_or_else(|| placeholder_flag(id, |b| b.solid_render), |b| b.solid_render)
 }
 
 /// `Block.IS_TRANSLUCENT[id]`: `Block.<clinit>` ends with `IS_TRANSLUCENT[0] = true` although air is unregistered.
 pub fn is_translucent(id: i32) -> bool {
     check(id);
-    id == 0 || registered(id).is_some_and(|b| b.translucent)
+    id == 0 || registered(id).map_or_else(|| placeholder_flag(id, |b| b.translucent), |b| b.translucent)
 }
 
 /// `Block.USES_NEIGHBOR_LIGHT[id]`.
 pub fn uses_neighbor_light(id: i32) -> bool {
-    registered(id).is_some_and(|b| b.uses_neighbor_light)
+    registered(id).map_or_else(|| placeholder_flag(id, |b| b.uses_neighbor_light), |b| b.uses_neighbor_light)
 }
 
 /// `Block.isSolid(id)`.

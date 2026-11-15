@@ -188,6 +188,11 @@ pub fn is_newer_version(n: &NbtCompound) -> bool {
     gi(n, "V").is_some_and(|v| v > VERSION)
 }
 
+/// A record a newer build wrote that this one cannot read although its `V` is not newer: a profession this build lacks (SPEC 5: kept verbatim, like a newer `V`).
+pub fn has_unknown_profession(n: &NbtCompound) -> bool {
+    gi(n, "Prof").is_some_and(|p| Prof::from_id(p as u8).is_none())
+}
+
 /// Reads a `Vox` compound; None for an unknown version or a broken one (the villager is then seen as new, unless the version is newer: see [`is_newer_version`]).
 pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     let version = gi(n, "V")?;

@@ -38,7 +38,7 @@ pub fn decode(data: &[u8]) -> Option<u32> {
 
 /// The level of a client from its `REGISTER` channel list and what it announced (`announced`: the last decoded `MCRS|Ids` payload, if any).
 pub fn level(register_data: &[u8], announced: Option<u32>) -> u32 {
-    mc_core::fallback::client_level(announced, ext_channel::registers(register_data), sonar_channel::registers(register_data))
+    mc_core::fallback::client_level(announced, ext_channel::registers(register_data), crate::vox_channel::registers(register_data), sonar_channel::registers(register_data))
 }
 
 #[cfg(test)]
@@ -73,7 +73,8 @@ mod tests {
     #[test]
     fn level_inference_from_register() {
         assert_eq!(level(b"MCRS|Ext\0MCRS|Sonar", None), fallback::SONAR_LEVEL);
-        assert_eq!(level(b"MCRS|Ext", None), fallback::LEGACY_LEVEL);
+        assert_eq!(level(b"MCRS|Ext", None), fallback::VANILLA_LEVEL, "an early Rust client: no VOX blocks");
+        assert_eq!(level(b"MCRS|Ext\0MCRS|Vox", None), fallback::LEGACY_LEVEL);
         assert_eq!(level(b"", None), fallback::VANILLA_LEVEL);
         assert_eq!(level(b"MCRS|Ext\0MCRS|Ids", Some(fallback::FLOOR_LEVEL)), fallback::FLOOR_LEVEL);
     }

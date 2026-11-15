@@ -343,9 +343,12 @@ impl Net {
         let throw = pk.slot < 0;
         let item = pk.item.as_ref();
         let in_menu = pk.slot >= 1 && pk.slot < 36 + 9;
-        let known = item.is_none_or(|i| i.id >= 0 && i.id < 32000 && mc_core::item::registered(i.id).is_some());
+        // (an item of a newer build, a placeholder, is accepted for a slot move: a rolled-back server keeps what a creative player moves around; audit 1115 #5)
+        let known = item.is_none_or(|i| {
+            i.id >= 0 && i.id < 32000 && (mc_core::item::registered(i.id).is_some() || (in_menu && mc_core::fallback::is_placeholder_item(i.id)))
+        });
         let sane = item.is_none_or(|i| i.metadata >= 0 && i.size <= 64 && i.size > 0);
-        let stack = item.map(|i| {
+        let mut stack = item.map(|i| {
             let mut s = ItemStack::new(i.id, i.size, i.metadata);
             s.metadata = i.metadata;
             s.nbt = i.nbt.as_ref().map(|n| {
@@ -357,12 +360,33 @@ impl Net {
         });
         // (a stack whose enchantment or attribute tags would throw in the tick that reads them is dropped like one of an unknown id: see `tag_is_safe`)
         let sane = sane && stack.as_ref().is_none_or(mc_core::item_attrs::tag_is_safe);
+        // audit 1115 #4: a client that was sent stand-ins moves them in its creative inventory and sends them back: the real stack that slot held (cleared a packet ago) is put
+        // back instead of the stand-in (the tag and the damage the stand-in lost come back too)
+        let level = self.players[idx].fb_level;
+        let subbed = self.fallback_sub_for(idx);
+        let back = if subbed { stack.as_ref().and_then(|s| self.players[idx].fb_creative_cleared.iter().position(|o| stands_in(o, s, level))) } else { None };
+        if let Some(k) = back {
+            stack = Some(self.players[idx].fb_creative_cleared.remove(k));
+        }
         if in_menu && known && sane {
             let slot = pk.slot as usize;
+            let cleared = subbed && stack.is_none();
+            let mut was = None;
             with_player(world, eid, |w, p| {
+                if cleared {
+                    was = mc_core::menu::slot_of(&p.inventory, &p.menu, slot).cloned();
+                }
                 let mut m = Menu { inv: &mut p.inventory, menu: &mut p.menu, creative: true, events: Vec::new(), world: Some(&mut *w) };
                 m.set_item(slot, stack);
             });
+            // (the real stack of a slot a stand-in-holding client cleared, if it has a stand-in: the next packet may set it somewhere else)
+            if let Some(o) = was.filter(|o| !matches!(mc_core::fallback::item_for(o.id, o.metadata, level), mc_core::fallback::ItemFor::Same)) {
+                let kept = &mut self.players[idx].fb_creative_cleared;
+                kept.push(o);
+                if kept.len() > 8 {
+                    kept.remove(0);
+                }
+            }
             // playerMenu.setSynced(player, true): window 0's flag (the current menu's when no container is open)
             let sp = &mut self.players[idx];
             if sp.open_id == 0 {
@@ -1392,5 +1416,13 @@ impl Net {
             }),
             _ => true,
         }
+    }
+}
+
+/// Whether `sent` is what a client of `level` was sent for the server's stack `real` (its stand-in: the same count, the stand-in's id and damage).
+fn stands_in(real: &ItemStack, sent: &ItemStack, level: u32) -> bool {
+    match mc_core::fallback::item_for(real.id, real.metadata, level) {
+        mc_core::fallback::ItemFor::As { id, damage, .. } => sent.id == id && sent.metadata == damage && sent.size == real.size,
+        _ => false,
     }
 }

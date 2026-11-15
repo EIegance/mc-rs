@@ -1914,6 +1914,8 @@ impl World {
             // every other item above the block ids has the default `Item.useOn`: false (the buckets, tools, food, ...
             // act through `startUsing` / `onItemRightClick`)
             256.. => return false,
+            // an item id of a newer build (a placeholder block item, 174..=255): nothing to place, never a panic
+            _ if crate::fallback::is_placeholder_item(block) => return false,
             _ => {}
         }
         let b = match crate::block::by_id(block) {
@@ -2530,6 +2532,7 @@ pub fn food(id: i32) -> Option<(i32, f32, i32, f32, bool)> {
 /// Everything else (the other overrides) panics.
 pub fn use_not_ported(id: i32) -> bool {
     id >= 256
+        && !crate::fallback::is_placeholder_item(id)
         && food(id).is_none()
         && !matches!(
             id,

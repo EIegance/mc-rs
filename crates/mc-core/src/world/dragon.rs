@@ -186,7 +186,7 @@ impl World {
                 for z in z0..=z1 {
                     let id = self.get_block(x, y, z);
                     if id != 0 {
-                        if id != 49 && id != 121 && id != 7 && self.mob_griefing {
+                        if id != 49 && id != 121 && id != 7 && !crate::fallback::is_placeholder_block(id) && self.mob_griefing {
                             removed = self.set_block_with_metadata(x, y, z, 0, 0, 3) || removed;
                         } else {
                             blocked = true;
