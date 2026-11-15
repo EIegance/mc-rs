@@ -1276,7 +1276,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
-        .hint("Connections are read and written on their own threads (shorter worst ticks); read at server start or Open to LAN; off is vanilla.")
+        .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
         .at(U::World, "Simulation"),
     tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")

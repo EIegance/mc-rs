@@ -348,7 +348,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections are read and written on their own threads (shorter worst ticks); read at server start or Open to LAN; off is vanilla. |
+| `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla. |
 | `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth. |
 
 ## Backports
