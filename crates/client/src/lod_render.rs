@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::mesh::{mesh_section, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
+use mc_lod::hash::{FxMap, FxSet};
 use mc_lod::{JobPool, SectionKey};
 
 /// Meshes taken from the workers and handed to the target in one [`LodView::update`].
@@ -122,24 +123,24 @@ pub struct LodView {
     meshes: JobPool<MeshResult>,
     layers: Layers,
     /// Mesh jobs submitted and not yet taken.
-    queued: HashSet<SectionKey>,
+    queued: FxSet<SectionKey>,
     /// Resident sections whose data changed after their mesh was made.
-    stale: HashSet<SectionKey>,
-    versions: HashMap<SectionKey, u32>,
+    stale: FxSet<SectionKey>,
+    versions: FxMap<SectionKey, u32>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
-    wanted_set: HashSet<Node>,
+    wanted_set: FxSet<Node>,
     /// The leaves of the plan (the nodes the selection draws when everything is there).
-    leaves: HashSet<Node>,
+    leaves: FxSet<Node>,
     /// The nodes the target was told are ready.
-    ready_nodes: HashSet<Node>,
+    ready_nodes: FxSet<Node>,
     /// Index of each wanted node in `wanted`.
-    node_index: HashMap<Node, usize>,
+    node_index: FxMap<Node, usize>,
     epoch: u64,
     plan_in_flight: bool,
     last_plan: Option<(Instant, f64, f64, PlanKey)>,
     dirty: bool,
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
-    touched: HashSet<Node>,
+    touched: FxSet<Node>,
     check_all: bool,
     /// Counts every change of the plan's leaves or of the ready nodes (`column_ready` answers differently only after one).
     ready_gen: u64,
@@ -149,12 +150,12 @@ pub struct LodView {
     /// LOD-SERVER-CACHE: the cache is filled by a server, node by node. A node counts as ready only after the server answered for it and a plan made after
     /// the answer listed its sections (an unanswered node looks empty, and the GPU walk would draw the empty node instead of its coarser ancestor).
     gated: bool,
-    answered: HashSet<Node>,
+    answered: FxSet<Node>,
     /// Answered nodes the server announced as changed: asked again (they stay ready meanwhile).
-    stale_nodes: HashSet<Node>,
-    landed: HashMap<Node, u64>,
+    stale_nodes: FxSet<Node>,
+    landed: FxMap<Node, u64>,
     land_seq: u64,
-    have: HashMap<Node, u32>,
+    have: FxMap<Node, u32>,
 }
 
 impl LodView {
@@ -164,29 +165,29 @@ impl LodView {
             plans: JobPool::new("lod-plan", 1),
             meshes: JobPool::new("lod-mesh", 2),
             layers: Layers::default(),
-            queued: HashSet::new(),
-            stale: HashSet::new(),
-            versions: HashMap::new(),
+            queued: FxSet::default(),
+            stale: FxSet::default(),
+            versions: FxMap::default(),
             wanted: Vec::new(),
-            wanted_set: HashSet::new(),
-            leaves: HashSet::new(),
-            ready_nodes: HashSet::new(),
-            node_index: HashMap::new(),
+            wanted_set: FxSet::default(),
+            leaves: FxSet::default(),
+            ready_nodes: FxSet::default(),
+            node_index: FxMap::default(),
             epoch: 0,
             plan_in_flight: false,
             last_plan: None,
             dirty: true,
-            touched: HashSet::new(),
+            touched: FxSet::default(),
             check_all: false,
             ready_gen: 0,
             mesh_threads: HashSet::new(),
             stats: ViewStats::default(),
             gated: false,
-            answered: HashSet::new(),
-            stale_nodes: HashSet::new(),
-            landed: HashMap::new(),
+            answered: FxSet::default(),
+            stale_nodes: FxSet::default(),
+            landed: FxMap::default(),
             land_seq: 0,
-            have: HashMap::new(),
+            have: FxMap::default(),
         }
     }
 
