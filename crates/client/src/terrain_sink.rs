@@ -118,6 +118,24 @@ pub struct PassDraw<'a> {
     pub sorted: bool,
 }
 
+/// Resident pass lists: one pass given as a bitmap over the window's slots (bit `i` of word `i / 64`), for a sink that keeps the slots' handles
+/// ([`TerrainSink::set_slot_lists`]) itself. The sections are the ones the game's own list holds for the pass (visible, not left out by the section
+/// graph, with a mesh in the layer), without a defined order: the sink draws them as it draws a list.
+pub struct PassBits<'a> {
+    pub layer: usize,
+    pub depth_only: bool,
+    pub view: Option<&'a ViewState>,
+    pub cam: (f64, f64, f64),
+    pub bits: &'a [u64],
+}
+
+/// A change of the window's slot table for [`TerrainSink::set_slot_lists`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotLists {
+    pub slot: u32,
+    pub lists: [u32; 2],
+}
+
 pub trait TerrainSink {
     /// Makes the section's per-layer content drawable (`RenderChunk.compile`'s `glNewList` .. `glEndList`).
     fn upload_section(&mut self, up: &SectionUpload) -> SectionHandle;
@@ -125,6 +143,17 @@ pub trait TerrainSink {
     fn remove_section(&mut self, key: SectionKey, handle: SectionHandle);
     /// Draws one pass with the GL state the caller set up (`WorldRenderer.render` / `renderChunks`). Binds the atlas first.
     fn draw_pass(&mut self, pass: &PassDraw);
+
+    /// Resident pass lists: whether the sink keeps the window's slot table ([`set_slot_lists`](Self::set_slot_lists)) and draws the opaque pass from a
+    /// bitmap of slots ([`draw_pass_bits`](Self::draw_pass_bits)) instead of a list of handles. Only used when the pass leaves the ghosts out
+    /// ([`wants_ghosts`](Self::wants_ghosts) false), so the order of the list does not matter, and no ring or fog culling applies (the game checks).
+    fn wants_slot_table(&self) -> bool {
+        false
+    }
+    /// The window was made again with `reset` slots (all without lists), then these slots got other handles (`changes`, in order).
+    fn set_slot_lists(&mut self, _reset: Option<usize>, _changes: &[SlotLists]) {}
+    /// Draws the pass of the slots in its bitmap ([`PassBits`]); only called for a sink that wants the slot table.
+    fn draw_pass_bits(&mut self, _pass: &PassBits) {}
 
     /// The translucent sort: the translucent layer of the uploaded section `key` (`handle`) is now `buf` (the same quads in another order; `prepared`:
     /// what the sink's converter made of it on the sort worker). Returns the section's handle from now on.

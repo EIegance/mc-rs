@@ -494,6 +494,10 @@ struct Inner {
     id_keys: Vec<SectionKey>,
     /// The handles of a pass of client ids, translated (kept between passes to spare the allocation).
     id_scratch: Vec<u32>,
+    /// Resident pass lists: the client ids of each slot of the game's window (`Terrain::set_slot_ids`), the ids a bitmap pass names are read from here.
+    slot_ids: Vec<[u32; LAYERS]>,
+    /// The ids of a bitmap pass (kept between passes to spare the allocation).
+    bits_scratch: Vec<u32>,
     warned: bool,
     /// The audit's findings, shared with the [`Terrain`] (`take_audit`) so the client reads them without this lock.
     audit: Arc<Mutex<audit::Shared>>,
@@ -555,6 +559,27 @@ fn variant(layer: usize, depth_only: bool, solid: bool) -> u8 {
 /// `Terrain::ghost_mask` bits: `gpu_pass` (opaque and depth-only passes) / `ordered_pass` (the translucent passes) are in use.
 const GHOST_FREE_CULL: u8 = 1;
 const GHOST_FREE_ORDERED: u8 = 2;
+
+/// The ids of the slots whose bits are set (`bits`: little-endian 64-bit words) for `layer`, in the order of the slots; a slot without a table entry or
+/// without an id in the layer is left out. `out` is cleared first.
+pub fn ids_of_bits(bits: &[u8], table: &[[u32; LAYERS]], layer: usize, out: &mut Vec<u32>) {
+    out.clear();
+    for (w, word) in bits.chunks(8).enumerate() {
+        let mut v = 0u64;
+        for (i, b) in word.iter().enumerate() {
+            v |= u64::from(*b) << (i * 8);
+        }
+        while v != 0 {
+            let slot = w * 64 + v.trailing_zeros() as usize;
+            v &= v - 1;
+            if let Some(&id) = table.get(slot).map(|t| &t[layer]) {
+                if id != 0 {
+                    out.push(id);
+                }
+            }
+        }
+    }
+}
 
 /// A native terrain: share it between the sink (`upload_section`, `queue_pass`) and the renderer (`Renderer::set_world_pass`).
 pub struct Terrain {
@@ -817,6 +842,37 @@ impl Terrain {
         if let Err(e) = g.record_pass_in_frame(nf) {
             eprintln!("[render-vk] terrain: the pass could not be recorded: {e}");
         }
+    }
+
+    /// Resident pass lists: the game's window was made again with `reset` slots (none has a section), then the slots `changes` got these client ids (one per
+    /// layer, 0 for none), in order. Call it where the uploads are ordered (the emulator's command stream), before the passes that read it.
+    pub fn set_slot_ids(&self, reset: Option<usize>, changes: &[(u32, [u32; LAYERS])]) {
+        let mut g = self.lock();
+        if let Some(n) = reset {
+            g.slot_ids.clear();
+            g.slot_ids.resize(n, [0; LAYERS]);
+        }
+        for &(slot, ids) in changes {
+            let i = slot as usize;
+            if g.slot_ids.len() <= i {
+                g.slot_ids.resize(i + 1, [0; LAYERS]);
+            }
+            g.slot_ids[i] = ids;
+        }
+    }
+
+    /// [`Terrain::draw_pass_ids_in_frame`] of the slots whose bits are set in `bits` (little-endian 64-bit words, bit `i` of word `i / 64` for slot `i`): the
+    /// ids [`Terrain::set_slot_ids`] gave them for the pass' layer, in the order of the slots. A slot that was never given an id draws nothing.
+    pub fn draw_pass_bits_in_frame(&self, nf: &crate::emu::NativeFrame<'_>, params: PassParams, bits: &[u8]) {
+        let mut ids = {
+            let mut g = self.lock();
+            let mut ids = std::mem::take(&mut g.bits_scratch);
+            ids_of_bits(bits, &g.slot_ids, params.layer, &mut ids);
+            ids
+        };
+        self.draw_pass_ids_in_frame(nf, params, ids.iter().copied());
+        ids.clear();
+        self.lock().bits_scratch = ids;
     }
 
     /// [`Terrain::draw_pass_in_frame`] of the sections named by client ids ([`Terrain::upload_section_id`]); an id with nothing in the pass'
@@ -1261,6 +1317,8 @@ impl Inner {
             ids: vec![[0; LAYERS]],
             id_keys: vec![SectionKey::default()],
             id_scratch: Vec::new(),
+            slot_ids: Vec::new(),
+            bits_scratch: Vec::new(),
             warned: false,
             audit: Arc::default(),
             audit_quiet_until: 0,
@@ -3452,6 +3510,30 @@ impl WorldPass for Terrain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ids_of_a_bitmap_are_those_of_its_set_slots_in_slot_order() {
+        let table: Vec<[u32; 2]> = (0..150u32).map(|i| [if i % 7 == 0 { 0 } else { i + 1 }, if i % 2 == 0 { i + 1000 } else { 0 }]).collect();
+        let mut words = [0u64; 3];
+        let set = [0usize, 1, 7, 63, 64, 65, 100, 127, 128, 149, 400];
+        for &s in &set {
+            if s < 192 {
+                words[s >> 6] |= 1 << (s & 63);
+            }
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut out = vec![99];
+        for layer in 0..2 {
+            super::ids_of_bits(&bytes, &table, layer, &mut out);
+            let want: Vec<u32> = set.iter().filter_map(|&s| table.get(s).map(|t| t[layer])).filter(|&id| id != 0).collect();
+            assert_eq!(out, want, "layer {layer}: slots without a table entry or an id are left out");
+        }
+        // a bitmap that is not a whole number of words, and an empty one
+        super::ids_of_bits(&bytes[..9], &table, 0, &mut out);
+        assert_eq!(out, vec![2, 65, 66]);
+        super::ids_of_bits(&[], &table, 0, &mut out);
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn the_mipped_atlas_sampler_is_nearest_up_close_linear_between_levels_and_has_no_hardware_anisotropy() {
         use super::mipped_atlas_sampler;
