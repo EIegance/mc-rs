@@ -67,12 +67,55 @@ impl World {
         }
     }
 
+    /// A4-6: rebuilds the online players' spawn points of this world when 100 ticks have passed since the last time.
+    pub(in crate::world) fn vox_spawn_beds_refresh(&mut self) {
+        let now = self.time;
+        let Some(v) = self.vox.as_ref() else { return };
+        if v.rt.spawn_at.is_some_and(|t| now >= t && now - t < 100) {
+            return;
+        }
+        let set: std::collections::HashSet<[i32; 3]> =
+            self.entity_map.values().filter_map(|e| if let Entity::Player(p) = e { p.spawn_point.map(|(x, y, z)| [x, y, z]) } else { None }).collect();
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.spawn_online = set;
+            v.rt.spawn_at = Some(now);
+        }
+    }
+
+    /// A4-6: a player slept in a bed at `at` and set the spawn point there (called from the wake-up; nothing without the overhaul).
+    pub(in crate::world) fn vox_note_spawn_bed(&mut self, at: (i32, i32, i32)) {
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.spawn_online.insert([at.0, at.1, at.2]);
+        }
+    }
+
+    /// A4-6: the server's list of the saved players' spawn points (replaces the last one).
+    pub fn vox_set_saved_spawns(&mut self, spawns: impl IntoIterator<Item = (i32, i32, i32)>) {
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.spawn_saved = spawns.into_iter().map(|(x, y, z)| [x, y, z]).collect();
+        }
+    }
+
+    /// A4-6: whether the bed whose head block is at `head` is the spawn point of a player (online or saved; the foot cell counts too).
+    pub(in crate::world) fn vox_is_spawn_bed(&self, head: [i32; 3]) -> bool {
+        let Some(v) = self.vox.as_ref() else { return false };
+        let (a, b) = (&v.rt.spawn_online, &v.rt.spawn_saved);
+        if a.is_empty() && b.is_empty() {
+            return false;
+        }
+        const OFF: [(i32, i32); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+        let (dx, dz) = OFF[(self.get_block_metadata(head[0], head[1], head[2]) & 3) as usize];
+        let foot = [head[0] - dx, head[1], head[2] - dz];
+        a.contains(&head) || b.contains(&head) || a.contains(&foot) || b.contains(&foot)
+    }
+
     /// Every POI within `r` blocks horizontally of `(x, z)` and `dy` vertically of `y` that `keep` accepts, nearest first. Chunks that are not
     /// loaded are skipped.
     pub(in crate::world) fn vox_poi_near(&mut self, x: i32, y: i32, z: i32, r: i32, dy: i32, keep: impl Fn(u16) -> bool) -> Vec<Poi> {
         if self.vox.is_none() {
             return Vec::new();
         }
+        self.vox_spawn_beds_refresh();
         let mut out = Vec::new();
         for cx in ((x - r) >> 4)..=((x + r) >> 4) {
             for cz in ((z - r) >> 4)..=((z + r) >> 4) {
@@ -87,6 +130,8 @@ impl World {
                 }
             }
         }
+        // A4-6: a bed a player set the spawn point in is never offered
+        out.retain(|p| p.id != 26 || !self.vox_is_spawn_bed([p.x, p.y, p.z]));
         out.sort_by_key(|p| ((p.x - x).pow(2) + (p.y - y).pow(2) + (p.z - z).pow(2), p.x, p.y, p.z));
         out
     }

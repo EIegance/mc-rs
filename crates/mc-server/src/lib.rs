@@ -2294,6 +2294,7 @@ impl Server {
         self.with_net(|net, world| net.sonar_tick(world));
         self.with_net(|net, world| net.vox_flush_titles(world));
         self.with_net(|net, world| net.vox_enter_titles(world));
+        self.with_net(|net, world| net.vox_saved_spawns(world));
         for dim in [-1, 1] {
             let exists = self.with_net(|net, world| net.has_dimension(world, dim));
             // (`MinecraftServer.tickWorlds`: `var1 == 0 || isNetherAllowed()`)

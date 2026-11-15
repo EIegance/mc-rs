@@ -7,6 +7,10 @@
 //!   whole day; a director's show that is still running is not replaced);
 //! - else (night, no hostile) it is only the sound.
 //!
+//! A4-6: in a village with a Ledger only its members and Kings ([`crate::vox_ext::ledger::role_of`]) make the village answer; a stranger's ring is only the sound
+//! (no alarm look, no gather). A village without a Ledger answers anyone, and a ring without a known ringer counts as a member's
+//! (`docs/decisions/pending/vox-a4-6-fairness.md`).
+//!
 //! No vanilla Random draw anywhere (a fixed pitch); a world without the overhaul only plays the sound.
 
 use super::*;
@@ -25,8 +29,9 @@ fn bell_hash(b: [i32; 3]) -> i32 {
 }
 
 impl World {
-    /// A player rang the bell at (x, y, z): the sound, then the village's answer (see the module doc). Does nothing if there is no bell there.
-    pub(in crate::world) fn bell_ring(&mut self, x: i32, y: i32, z: i32) {
+    /// A player (`ringer`, by name; `None` when not known) rang the bell at (x, y, z): the sound, then the village's answer (see the module doc). Does nothing if
+    /// there is no bell there.
+    pub(in crate::world) fn bell_ring(&mut self, x: i32, y: i32, z: i32, ringer: Option<&str>) {
         if self.get_block(x, y, z) != i32::from(mc_backports::ids::BELL) {
             return;
         }
@@ -38,6 +43,12 @@ impl World {
             return;
         }
         let Some(ri) = self.vox_rec_near_bell([x, y, z]) else { return };
+        // A4-6: a stranger of a village with a Ledger only makes the sound
+        if let (Some(name), Some(v)) = (ringer, self.vox.as_ref().and_then(|v| v.villages.get(ri))) {
+            if crate::vox_ext::ledger::role_of(v, name) == crate::vox_ext::ledger::Role::Stranger && v.ledger.is_some() {
+                return;
+            }
+        }
         // a hostile in the village: the alarm (the look rings it only while a player is near the bell, which the ringer is)
         let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
         let vid = self.vox.as_ref().map_or(0, |v| v.villages[ri].id);
@@ -128,7 +139,7 @@ mod tests {
     #[test]
     fn ringing_by_day_calls_a_gather_that_covers_only_the_villagers_of_that_bell() {
         let mut w = village_with_bell(true);
-        w.bell_ring(10, 64, 10);
+        w.bell_ring(10, 64, 10, None);
         let vox = w.vox.as_ref().unwrap();
         assert_eq!(vox.rt.show.get(&4), Some(&(show_kind::CALL, 1_600)));
         assert!(w.vox_call_covers(4, [10, 64, 10]) && !w.vox_call_covers(4, [11, 64, 10]) && !w.vox_call_covers(5, [10, 64, 10]));
@@ -138,10 +149,10 @@ mod tests {
     fn a_running_director_show_is_not_replaced_and_a_night_ring_without_a_hostile_is_only_the_sound() {
         let mut w = village_with_bell(true);
         w.vox.as_mut().unwrap().rt.show.insert(4, (show_kind::FEAST, 5_000));
-        w.bell_ring(10, 64, 10);
+        w.bell_ring(10, 64, 10, None);
         assert_eq!(w.vox.as_ref().unwrap().rt.show.get(&4), Some(&(show_kind::FEAST, 5_000)));
         let mut n = village_with_bell(false);
-        n.bell_ring(10, 64, 10);
+        n.bell_ring(10, 64, 10, None);
         let vox = n.vox.as_ref().unwrap();
         assert!(vox.rt.show.is_empty() && vox.rt.alarm.is_empty());
     }
@@ -149,11 +160,42 @@ mod tests {
     #[test]
     fn ringing_where_there_is_no_bell_or_no_overhaul_does_nothing_but_the_sound() {
         let mut w = village_with_bell(true);
-        w.bell_ring(11, 64, 11);
+        w.bell_ring(11, 64, 11, None);
         assert!(w.vox.as_ref().unwrap().rt.show.is_empty());
         let mut plain = flat_world();
         plain.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
-        plain.bell_ring(10, 64, 10);
+        plain.bell_ring(10, 64, 10, None);
         assert!(plain.vox.is_none());
+    }
+
+    fn with_ledger(mut w: World) -> World {
+        let v = &mut w.vox.as_mut().unwrap().villages[0];
+        v.ledger = Some(crate::chunk::BlockPos { x: 9, y: 64, z: 9 });
+        v.kings = vec!["King".to_string()];
+        v.members = vec!["Mem".to_string()];
+        w
+    }
+
+    #[test]
+    fn a_strangers_ring_is_only_the_sound_while_members_and_kings_call_the_gather() {
+        for (who, calls) in [("Stranger", false), ("stranger2", false), ("Mem", true), ("mem", true), ("King", true)] {
+            let mut w = with_ledger(village_with_bell(true));
+            w.log_sounds = true;
+            w.bell_ring(10, 64, 10, Some(who));
+            let vox = w.vox.as_ref().unwrap();
+            assert_eq!(vox.rt.show.get(&4).is_some(), calls, "{who}");
+            assert!(vox.rt.bell_look.is_empty() == !calls, "the stranger's ring runs no alarm look: {who}");
+        }
+        // a night ring of a stranger with a hostile about is no alarm either (no look is run)
+        let mut n = with_ledger(village_with_bell(false));
+        n.bell_ring(10, 64, 10, Some("Stranger"));
+        assert!(n.vox.as_ref().unwrap().rt.alarm.is_empty() && n.vox.as_ref().unwrap().rt.bell_look.is_empty());
+    }
+
+    #[test]
+    fn a_village_without_a_ledger_answers_anyone() {
+        let mut w = village_with_bell(true);
+        w.bell_ring(10, 64, 10, Some("Whoever"));
+        assert_eq!(w.vox.as_ref().unwrap().rt.show.get(&4), Some(&(show_kind::CALL, 1_600)));
     }
 }

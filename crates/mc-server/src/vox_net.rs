@@ -27,6 +27,26 @@ const EDIT_REACH: f64 = 48.0;
 pub const ENTER_COOLDOWN: i32 = 6000;
 /// How often (ticks) the players' positions are matched to the villages.
 const ENTER_PERIOD: i32 = 20;
+/// Ticks between two reads of the saved players' spawn points (A4-6).
+const SAVED_SPAWN_PERIOD: i32 = 1200;
+
+/// The spawn points (`SpawnX/Y/Z`) of the player files in `dir`; a file that does not read is skipped.
+pub(crate) fn read_saved_spawns(dir: &std::path::Path) -> Vec<(i32, i32, i32)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "dat") {
+            continue;
+        }
+        let Some(root) = std::fs::read(&path).ok().and_then(|b| mc_core::nbt::read_compressed(&b).ok()) else { continue };
+        let c = &root.compound;
+        if let (Some(x), Some(y), Some(z)) = (c.get_int("SpawnX"), c.get_int("SpawnY"), c.get_int("SpawnZ")) {
+            out.push((x, y, z));
+        }
+    }
+    out
+}
 
 /// Per player (that listed `MCRS|Vox.Enter`): the village record it stood in at the last look and the tick each village's title was last shown.
 #[derive(Clone, Debug, Default)]
@@ -443,6 +463,16 @@ impl Net {
         }
     }
 
+    /// A4-6: the spawn points of the saved players (`players/*.dat`, `SpawnX/Y/Z`) go to the world, so a villager never claims a bed a player who is away set
+    /// the spawn point in. Read at the first tick and every minute; the online players are read by the world itself. Nothing with the overhaul off.
+    pub(crate) fn vox_saved_spawns(&mut self, world: &mut World) {
+        if world.vox.is_none() || self.ticks.rem_euclid(SAVED_SPAWN_PERIOD) != 0 {
+            return;
+        }
+        let Some(dir) = self.player_dir.clone() else { return };
+        world.vox_set_saved_spawns(read_saved_spawns(&dir));
+    }
+
     /// `MCRS|Vox` from player `idx`: a Pick, a VillageEdit or an Inspect. Anything that does not decode, comes from a player the Hello was never sent to, or
     /// from a world with the overhaul off is ignored.
     pub(crate) fn vox_message(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
@@ -519,6 +549,31 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A4-6: the spawn points of the player files are read; a file without them, a broken file and other files are skipped.
+    #[test]
+    fn the_saved_spawns_are_read_from_the_player_files() {
+        let dir = std::env::temp_dir().join(format!("vox-a46-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, spawn: Option<(i32, i32, i32)>| {
+            let mut n = mc_core::nbt::NbtCompound::new();
+            if let Some((x, y, z)) = spawn {
+                n.put("SpawnX", mc_core::nbt::Nbt::Int(x));
+                n.put("SpawnY", mc_core::nbt::Nbt::Int(y));
+                n.put("SpawnZ", mc_core::nbt::Nbt::Int(z));
+            }
+            let raw = mc_core::nbt::write_ref(&JString::new(), &n).unwrap();
+            std::fs::write(dir.join(name), mc_core::compression::gzip_compress(&raw)).unwrap();
+        };
+        write("steve.dat", Some((8, 61, 8)));
+        write("alex.dat", None);
+        std::fs::write(dir.join("bad.dat"), b"nope").unwrap();
+        std::fs::write(dir.join("steve.achievements"), b"1").unwrap();
+        assert_eq!(read_saved_spawns(&dir), vec![(8, 61, 8)]);
+        assert!(read_saved_spawns(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_stack_goes_over_the_wire_and_back() {

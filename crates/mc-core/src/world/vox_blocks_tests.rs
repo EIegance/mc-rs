@@ -347,7 +347,7 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
     assert_eq!(w.get_block(12, 64, 12), 0);
     // ringing a cell that is no bell (it was just broken) does nothing and does not panic
-    w.bell_ring(12, 64, 12);
+    w.bell_ring(12, 64, 12, None);
     assert!(sounds(&mut w).is_empty());
 }
 

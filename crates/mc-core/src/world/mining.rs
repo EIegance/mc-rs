@@ -321,7 +321,7 @@ impl World {
             "CakeBlock" => self.cake_use(x, y, z, p),
             "DragonEggBlock" => self.dragon_egg_teleport(x, y, z),
             // the VOX bell (A3-1): a hit rings it
-            "BellBlock" => self.bell_ring(x, y, z),
+            "BellBlock" => self.bell_ring(x, y, z, Some(p.name.as_str())),
             "NoteBlock" => {
                 let note = match self.get_block_entity(x, y, z) {
                     Some(crate::block_entity::BlockEntity::Note { note, .. }) => Some(*note),
@@ -752,7 +752,7 @@ impl World {
                 }
                 // the VOX bell (A3-1): a right-click rings it
                 "BellBlock" => {
-                    self.bell_ring(x, y, z);
+                    self.bell_ring(x, y, z, player.as_deref().map(|p| p.name.as_str()));
                     return BlockUse::Used;
                 }
                 // SPAWN-SONAR: dust in hand loads the fuel, else a ping

@@ -339,6 +339,10 @@ impl World {
 
     /// Whether another villager (not the one with `me`) holds a claim on a bed or a job block.
     pub(in crate::world) fn vox_claimed_by_other(&self, job: bool, pos: [i32; 3], me: u64) -> bool {
+        // A4-6: a player's spawn bed counts as claimed for good (a villager that held it lets it go in the claim pass)
+        if !job && self.vox_is_spawn_bed(pos) {
+            return true;
+        }
         let ids = self.vox_villagers_near(pos[0] as f64, pos[1] as f64, pos[2] as f64, 64.0, 24.0);
         for id in ids {
             let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };

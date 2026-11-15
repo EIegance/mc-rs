@@ -118,6 +118,11 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
+    /// A4-6: the spawn points of the online players of this world (rebuilt every 100 ticks; a bed slept in is added at once), the spawn points of the saved
+    /// players (pushed by the server from `players/*.dat`), and the tick of the last rebuild. A villager never claims a bed that is one of them.
+    pub spawn_online: std::collections::HashSet<[i32; 3]>,
+    pub spawn_saved: std::collections::HashSet<[i32; 3]>,
+    pub spawn_at: Option<i64>,
 }
 
 impl VoxRuntime {
