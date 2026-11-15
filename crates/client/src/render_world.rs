@@ -3396,6 +3396,7 @@ mod tests {
         r.vis.bits = vec![!0u64; n.div_ceil(64)];
         r.vis.ready = true;
         r.vis.stamp = Some((0, r.walk.epoch, r.sy_min, r.sy_count, r.count_x, r.count_z));
+        r.flush_slot_log();
         let listed = r.render_pass_bits((8.0, 70.0, 8.0), true);
         assert_eq!(listed as usize, n);
         let log = rec.0.borrow();
