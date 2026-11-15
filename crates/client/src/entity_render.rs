@@ -801,11 +801,11 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
                 // (alpha 2: a bandit is drawn as the guard's humanoid too, tinted dark red; a guard carries its rank's badge)
                 MobKind::Villager if m.vil.vox.as_deref().is_some_and(crate::vox_show::is_humanoid) => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
                     (Kind::ZombieVillager { converting: false, vox }, m.age < 0)
                 }
                 MobKind::Villager => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
                     (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(crate::vox_show::is_sleeping), vox }, m.age < 0)
                 }
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
@@ -1733,7 +1733,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
-        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose(vox.activity, vox.time)),
+        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
         Kind::SnowGolem => r.snow_golem.render(a, SCALE),

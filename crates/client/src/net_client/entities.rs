@@ -1730,7 +1730,9 @@ impl Entities {
         // VOX alpha 2: the work particles and the sounds of a villager at work or celebrating (`vox_show::work_effect`)
         if let Entity::PathMob(m) = &r.entity {
             if m.kind == mc_core::entity::MobKind::Villager {
-                if let Some(v) = m.vil.vox.as_deref().filter(|v| v.activity != 0) {
+                // (only for a villager within 32 blocks of the player: farther ones are neither seen nor heard)
+                let near = self.own_pos.is_some_and(|p| (p.0 - m.base.x).powi(2) + (p.1 - m.base.y).powi(2) + (p.2 - m.base.z).powi(2) < 32.0 * 32.0);
+                if let Some(v) = m.vil.vox.as_deref().filter(|v| near && v.activity != 0) {
                     let fx = crate::vox_show::work_effect(v.prof, v.activity, m.base.ticks, m.base.id as i32);
                     if let Some((name, dy, vx)) = fx.particle {
                         particles.push(ClientParticle { name: name.into(), pos: (m.base.x, m.base.y + dy, m.base.z), vel: (vx, 0.0, 0.0) });
