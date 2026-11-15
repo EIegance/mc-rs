@@ -13,13 +13,15 @@
 //! a node splits when its voxels are too big and its children are ready, else the ancestor stays. No hole while the camera moves or while a finer level
 //! loads, no overlap. A section out of range, under the real chunks' square, or below a leaf goes with the next plan.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
+use mc_lod::section::Section;
 use mc_lod::mesh::{mesh_section, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
+use mc_lod::hash::{FxMap, FxSet};
 use mc_lod::{JobPool, SectionKey};
 
 /// Meshes taken from the workers and handed to the target in one [`LodView::update`].
@@ -122,24 +124,26 @@ pub struct LodView {
     meshes: JobPool<MeshResult>,
     layers: Layers,
     /// Mesh jobs submitted and not yet taken.
-    queued: HashSet<SectionKey>,
+    queued: FxSet<SectionKey>,
+    /// The sections the mesh jobs read lately.
+    sections: Arc<SectionCache>,
     /// Resident sections whose data changed after their mesh was made.
-    stale: HashSet<SectionKey>,
-    versions: HashMap<SectionKey, u32>,
+    stale: FxSet<SectionKey>,
+    versions: FxMap<SectionKey, u32>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
-    wanted_set: HashSet<Node>,
+    wanted_set: FxSet<Node>,
     /// The leaves of the plan (the nodes the selection draws when everything is there).
-    leaves: HashSet<Node>,
+    leaves: FxSet<Node>,
     /// The nodes the target was told are ready.
-    ready_nodes: HashSet<Node>,
+    ready_nodes: FxSet<Node>,
     /// Index of each wanted node in `wanted`.
-    node_index: HashMap<Node, usize>,
+    node_index: FxMap<Node, usize>,
     epoch: u64,
     plan_in_flight: bool,
     last_plan: Option<(Instant, f64, f64, PlanKey)>,
     dirty: bool,
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
-    touched: HashSet<Node>,
+    touched: FxSet<Node>,
     check_all: bool,
     /// Counts every change of the plan's leaves or of the ready nodes (`column_ready` answers differently only after one).
     ready_gen: u64,
@@ -149,12 +153,12 @@ pub struct LodView {
     /// LOD-SERVER-CACHE: the cache is filled by a server, node by node. A node counts as ready only after the server answered for it and a plan made after
     /// the answer listed its sections (an unanswered node looks empty, and the GPU walk would draw the empty node instead of its coarser ancestor).
     gated: bool,
-    answered: HashSet<Node>,
+    answered: FxSet<Node>,
     /// Answered nodes the server announced as changed: asked again (they stay ready meanwhile).
-    stale_nodes: HashSet<Node>,
-    landed: HashMap<Node, u64>,
+    stale_nodes: FxSet<Node>,
+    landed: FxMap<Node, u64>,
     land_seq: u64,
-    have: HashMap<Node, u32>,
+    have: FxMap<Node, u32>,
 }
 
 impl LodView {
@@ -164,29 +168,30 @@ impl LodView {
             plans: JobPool::new("lod-plan", 1),
             meshes: JobPool::new("lod-mesh", 2),
             layers: Layers::default(),
-            queued: HashSet::new(),
-            stale: HashSet::new(),
-            versions: HashMap::new(),
+            queued: FxSet::default(),
+            sections: Arc::new(SectionCache::default()),
+            stale: FxSet::default(),
+            versions: FxMap::default(),
             wanted: Vec::new(),
-            wanted_set: HashSet::new(),
-            leaves: HashSet::new(),
-            ready_nodes: HashSet::new(),
-            node_index: HashMap::new(),
+            wanted_set: FxSet::default(),
+            leaves: FxSet::default(),
+            ready_nodes: FxSet::default(),
+            node_index: FxMap::default(),
             epoch: 0,
             plan_in_flight: false,
             last_plan: None,
             dirty: true,
-            touched: HashSet::new(),
+            touched: FxSet::default(),
             check_all: false,
             ready_gen: 0,
             mesh_threads: HashSet::new(),
             stats: ViewStats::default(),
             gated: false,
-            answered: HashSet::new(),
-            stale_nodes: HashSet::new(),
-            landed: HashMap::new(),
+            answered: FxSet::default(),
+            stale_nodes: FxSet::default(),
+            landed: FxMap::default(),
             land_seq: 0,
-            have: HashMap::new(),
+            have: FxMap::default(),
         }
     }
 
@@ -243,6 +248,11 @@ impl LodView {
     pub fn stats(&self) -> ViewStats {
         let waiting = self.wanted.iter().filter(|(_, keys)| !keys.iter().all(|k| self.layers.contains(*k))).count();
         ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, ..self.stats }
+    }
+
+    /// The resident sections (what `stats().resident` says, without walking the plan).
+    pub fn resident_count(&self) -> usize {
+        self.layers.len()
     }
 
     /// Changes whenever [`LodView::column_ready`] may answer differently.
@@ -324,8 +334,8 @@ impl LodView {
             return;
         }
         self.stats.mesh_jobs += 1;
-        let store = self.store.clone();
-        self.meshes.submit(prio, move || mesh_job(&store, key));
+        let (store, cache) = (self.store.clone(), self.sections.clone());
+        self.meshes.submit(prio, move || mesh_job(&store, &cache, key));
     }
 
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
@@ -509,8 +519,16 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
     let mut nodes = Vec::new();
     let mut have = Vec::new();
     for n in pyramid(&leaves, sp.top_level) {
-        let keys: Vec<SectionKey> = column_y_range(n.level).map(|y| SectionKey::new(dim, n.level, n.x, y, n.z)).filter(|&k| store.contains(k)).collect();
-        let parts: Vec<(i32, u32)> = keys.iter().filter_map(|k| store.meta(*k).map(|m| (k.y(), m.version))).collect();
+        // (one header lookup, one store lock, per candidate section)
+        let mut keys: Vec<SectionKey> = Vec::new();
+        let mut parts: Vec<(i32, u32)> = Vec::new();
+        for y in column_y_range(n.level) {
+            let k = SectionKey::new(dim, n.level, n.x, y, n.z);
+            if let Some(m) = store.meta(k) {
+                keys.push(k);
+                parts.push((y, m.version));
+            }
+        }
         have.push(mc_lod::column::column_version(&parts));
         nodes.push((n, keys));
     }
@@ -518,24 +536,74 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
     PlanResult { epoch, seq, have, nodes, leaves, info }
 }
 
-fn mesh_job(store: &StoreHandle, key: SectionKey) -> MeshResult {
+/// Sections the mesh jobs read lately (the section itself and its neighbours): the jobs run nearest first, so a job's neighbours were mostly read by the one
+/// before it. An entry is used only while the store still holds that version (the header lookup is cheap, the file read and the decode are not).
+pub struct SectionCache {
+    inner: Mutex<CacheInner>,
+}
+
+struct CacheInner {
+    map: FxMap<SectionKey, (u64, Arc<Section>)>,
+    clock: u64,
+}
+
+/// Entries kept (a dense section is 128 KiB; a uniform one has no allocation).
+const CACHE_ENTRIES: usize = 96;
+
+impl Default for SectionCache {
+    fn default() -> Self {
+        SectionCache { inner: Mutex::new(CacheInner { map: FxMap::default(), clock: 0 }) }
+    }
+}
+
+impl SectionCache {
+    /// The stored section: from the cache when the store holds the version it has, else read (and kept).
+    fn get(&self, store: &StoreHandle, key: SectionKey) -> Option<Arc<Section>> {
+        let version = store.meta(key)?.version;
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.clock += 1;
+            let clock = g.clock;
+            if let Some((used, s)) = g.map.get_mut(&key) {
+                if s.version() == version {
+                    *used = clock;
+                    return Some(s.clone());
+                }
+            }
+        }
+        let s = Arc::new(store.get(key).ok().flatten()?);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.clock += 1;
+        let clock = g.clock;
+        if g.map.len() >= CACHE_ENTRIES && !g.map.contains_key(&key) {
+            // (the older half goes)
+            let mut ages: Vec<u64> = g.map.values().map(|(u, _)| *u).collect();
+            ages.sort_unstable();
+            let cut = ages[ages.len() / 2];
+            g.map.retain(|_, (u, _)| *u > cut);
+        }
+        g.map.insert(key, (clock, s.clone()));
+        Some(s)
+    }
+}
+
+fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
-    let section = match store.get(key) {
-        Ok(Some(s)) => s,
-        _ => return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 },
+    let Some(section) = cache.get(store, key) else {
+        return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 };
     };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let mut owned = [None, None, None, None, None, None];
     for (i, d) in NEIGHBORS.iter().enumerate() {
         let y = key.y() + d.1;
         if (-256..256).contains(&y) {
-            owned[i] = store.get(SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2)).ok().flatten();
+            owned[i] = cache.get(store, SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2));
         }
     }
     let mut sides = [None; 6];
     for (i, o) in owned.iter().enumerate() {
-        sides[i] = o.as_ref();
+        sides[i] = o.as_deref();
     }
     let nb = Neighbors { sides };
     let mut mesh = mesh_section(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
@@ -632,12 +700,12 @@ mod tests {
         }
         let h = ing.store_handle();
         for (level, want) in [(0u8, true), (AO_MAX_LEVEL, true), (AO_MAX_LEVEL + 1, false)] {
-            let m = mesh_job(&h, SectionKey::new(0, level, 0, 0, 0)).mesh.expect("a mesh");
+            let m = mesh_job(&h, &SectionCache::default(), SectionKey::new(0, level, 0, 0, 0)).mesh.expect("a mesh");
             assert!(!m.solid.is_empty(), "level {level}");
             assert_eq!(m.occupancy.is_some(), want, "level {level}");
         }
         // a section that is not stored: no mesh, no occupancy, no crash
-        assert!(mesh_job(&h, SectionKey::new(0, 0, 40, 0, 40)).mesh.is_none());
+        assert!(mesh_job(&h, &SectionCache::default(), SectionKey::new(0, 0, 40, 0, 40)).mesh.is_none());
     }
 
     fn params(max: f64, cover: Option<(i64, i64, i64, i64)>) -> ViewParams {
@@ -962,5 +1030,137 @@ mod tests {
         assert!(!view.column_ready(0, 0));
         // the next plan asks for it again, and it comes back
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| v.is_resident(k) && r.ready.contains(&node) && r.uploads.iter().filter(|u| **u == k).count() > uploads);
+    }
+
+    /// LOD quick-wins bench (`MC_LOD_BENCH=1`, release on the VM): `python -I tools/scripts/remote.py test --vm gcp -- --profile release --env MC_LOD_BENCH=1 -k lod_view_bench`.
+    /// Prints the best of several rounds: the frame thread's ns per update tick (idle), per plan (camera flight), `plan_job` and `mesh_job` ns.
+    #[test]
+    fn lod_view_bench() {
+        if std::env::var("MC_LOD_BENCH").ok().as_deref() != Some("1") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        for level in 0..=4u8 {
+            put_ground(&ing, level, -16, 15, -16, 15, 8);
+        }
+        let h = ing.store_handle();
+        let mut view = LodView::new(h.clone());
+        let mut rec = Rec::default();
+        let p = params(1800.0, None);
+        let t = Instant::now();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        });
+        let s = view.stats();
+        eprintln!("[lodbench] fill {} ms: {} resident, {} wanted nodes, {} mesh jobs", t.elapsed().as_millis(), s.resident, s.wanted_nodes, s.mesh_jobs);
+        // idle ticks (nothing due): update + what lod_draw's tick reads
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for _ in 0..2000 {
+                view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+                std::hint::black_box(view.resident_count());
+            }
+            best = best.min(t.elapsed().as_nanos() / 2000);
+        }
+        eprintln!("[lodbench] idle tick (update + resident_count()): {best} ns");
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for _ in 0..2000 {
+                std::hint::black_box(view.stats().resident);
+            }
+            best = best.min(t.elapsed().as_nanos() / 2000);
+        }
+        eprintln!("[lodbench] stats().resident (the old per-tick read): {best} ns");
+        // a camera flight: 1 block a tick east, a plan every 16 blocks
+        let mut best_per_plan = u128::MAX;
+        for round in 0..3 {
+            let plans0 = view.stats().plans;
+            let mut spent = 0u128;
+            for i in 0..640 {
+                let cam = ((round * 640 + i) as f64 + 1.0, 0.0);
+                let t = Instant::now();
+                view.update(Instant::now(), cam, &p, &[], &mut rec);
+                spent += t.elapsed().as_nanos();
+                if i % 4 == 3 {
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            }
+            let plans = (view.stats().plans - plans0).max(1) as u128;
+            best_per_plan = best_per_plan.min(spent / plans);
+        }
+        eprintln!("[lodbench] flight: frame thread ns per plan (all ticks of the flight): {best_per_plan}");
+        // the plan job
+        let sp = SelectParams::new(0.0, 0.0, None, 1800.0, 2.0);
+        let mut best = u128::MAX;
+        let mut nodes = 0;
+        for _ in 0..10 {
+            let t = Instant::now();
+            let r = plan_job(&h, 0, 0, &sp, 2.0, 0);
+            best = best.min(t.elapsed().as_nanos());
+            nodes = r.nodes.len();
+        }
+        eprintln!("[lodbench] plan_job: {best} ns ({nodes} nodes)");
+        // mesh jobs of the level-0 sections, in order
+        let keys: Vec<SectionKey> = (-12..12).flat_map(|z| (-12..12).map(move |x| SectionKey::new(0, 0, x, 0, z))).collect();
+        let mut best = u128::MAX;
+        for _ in 0..3 {
+            let cache = SectionCache::default();
+            let t = Instant::now();
+            for &k in &keys {
+                std::hint::black_box(mesh_job(&h, &cache, k));
+            }
+            best = best.min(t.elapsed().as_nanos() / keys.len() as u128);
+        }
+        eprintln!("[lodbench] mesh_job: {best} ns a job");
+        // a fill while the camera flies (plans churn while meshes are queued and running): jobs submitted for the sections that end up resident
+        let mut view = LodView::new(h.clone());
+        let mut rec = Rec::default();
+        let t = Instant::now();
+        let mut i = 0u32;
+        loop {
+            let cam = (f64::from(i.min(400)) * 0.5, 0.0);
+            rec.per_call = 0;
+            view.update(Instant::now(), cam, &p, &[], &mut rec);
+            i += 1;
+            let s = view.stats();
+            if i > 400 && s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0 {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(60), "stats {s:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let s = view.stats();
+        eprintln!("[lodbench] flying fill: {} ms, {} plans, {} mesh jobs for {} resident sections ({} meshed again), mesh_ns {}", t.elapsed().as_millis(), s.plans, s.mesh_jobs, s.resident, s.mesh_jobs as i64 - s.resident as i64, s.mesh_ns);
+    }
+
+    #[test]
+    fn the_section_cache_follows_the_store_and_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        ing.store().put(&ground(k, 8)).unwrap();
+        let h = ing.store_handle();
+        let cache = SectionCache::default();
+        let a = cache.get(&h, k).expect("stored");
+        assert!(Arc::ptr_eq(&a, &cache.get(&h, k).unwrap()), "the same version comes from the cache");
+        // the content changes: the cache serves the new section
+        ing.store().put(&ground(k, 12)).unwrap();
+        let b = cache.get(&h, k).unwrap();
+        assert_ne!(a.version(), b.version());
+        assert_eq!(b.version(), h.meta(k).unwrap().version);
+        // removed from the store: gone for the cache too
+        ing.store().remove(k).unwrap();
+        assert!(cache.get(&h, k).is_none());
+        // many sections: the cache never grows past its cap
+        for x in 0..(CACHE_ENTRIES as i32 * 3) {
+            let key = SectionKey::new(0, 0, x, 0, 5);
+            ing.store().put(&ground(key, 1 + (x as usize % 30))).unwrap();
+            assert!(cache.get(&h, key).is_some());
+            assert!(cache.inner.lock().unwrap().map.len() <= CACHE_ENTRIES);
+        }
     }
 }

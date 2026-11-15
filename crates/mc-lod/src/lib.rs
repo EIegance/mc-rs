@@ -13,6 +13,7 @@
 
 pub mod codec;
 pub mod column;
+pub mod hash;
 pub mod key;
 pub mod mesh;
 pub mod mip;
