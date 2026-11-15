@@ -36,6 +36,8 @@ pub mod walk;
 #[cfg(test)]
 mod audit1115_tests;
 #[cfg(test)]
+mod balance_report;
+#[cfg(test)]
 mod soak_tests;
 #[cfg(test)]
 mod tests;
