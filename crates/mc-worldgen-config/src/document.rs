@@ -240,6 +240,7 @@ fn strip_defaults(map: &mut Map<String, Value>, strip_ruins: bool) {
     if strip_ruins {
         strip_default_ruins(map);
     }
+    strip_default_surface_ruins(map);
     strip_default_additions(map);
     strip_default_cave_builder(map);
     strip_default_deep(map, strip_ruins);
@@ -268,6 +269,15 @@ fn strip_default_ruins(map: &mut Map<String, Value>) {
     if let Some(Value::Object(d)) = map.get_mut("deep") {
         if d.get("ruins") == Some(&Value::Bool(false)) {
             d.remove("ruins");
+        }
+    }
+}
+
+/// `structures.surface_ruins` (STRUCTURES-1) is left out of the hash and of the version files while it is false (what every older file implies).
+fn strip_default_surface_ruins(map: &mut Map<String, Value>) {
+    if let Some(Value::Object(s)) = map.get_mut("structures") {
+        if s.get("surface_ruins") == Some(&Value::Bool(false)) {
+            s.remove("surface_ruins");
         }
     }
 }

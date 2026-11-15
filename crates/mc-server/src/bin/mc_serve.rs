@@ -277,8 +277,6 @@ fn main() {
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,
-        surface_ruins: s.surface_ruins,
-        deep_ruins: s.deep_ruins,
         announce_achievements: s.announce_achievements,
         world_stamp: s.world_newer_warning,
         stats_survival_only: s.stats_survival_only,

@@ -134,10 +134,6 @@ pub struct DedicatedSettings {
     /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS; not vanilla properties): hostile mobs below y 0 hunt the players in the
     /// Deep; no Nether portal below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
     pub deep_rules: mc_core::world::DeepRules,
-    /// STRUCTURES-1 (`surface-ruins`, `deep-ruins`; not vanilla properties): the game's built-in ruins on the surface, and (at a NEW deep world's
-    /// creation) below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
-    pub surface_ruins: bool,
-    pub deep_ruins: bool,
     /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
@@ -414,8 +410,6 @@ impl DedicatedSettings {
             hunt: !p.contains("deep-hunt") || p.get_bool("deep-hunt", true),
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
-        let surface_ruins = !p.contains("surface-ruins") || p.get_bool("surface-ruins", true);
-        let deep_ruins = !p.contains("deep-ruins") || p.get_bool("deep-ruins", true);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
@@ -536,8 +530,6 @@ impl DedicatedSettings {
             snow_golem_damage,
             mob_perf,
             deep_rules,
-            surface_ruins,
-            deep_ruins,
             max_lod_render_distance,
             lod_server_cache,
             simulation_distance,
@@ -676,6 +668,15 @@ impl DedicatedSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ruins are World Studio worldgen options (2026-11-15), not server settings: a file that still has the old keys loads without a notice or an error.
+    #[test]
+    fn the_old_ruins_keys_of_a_server_properties_file_are_ignored() {
+        let mut p = ServerProperties::from_text(b"surface-ruins=true\ndeep-ruins=false\nmotd=hi\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert!(s.notices().iter().all(|n| !n.contains("ruins")), "{:?}", s.notices());
+        assert!(p.store_text(0).contains("motd=hi"));
+    }
 
     #[test]
     fn monster_spawn_block_light_limit_is_read_only_when_present_and_clamped_to_0_15() {

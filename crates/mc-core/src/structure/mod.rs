@@ -871,6 +871,9 @@ pub struct StructureFeature {
     custom_structs: Option<std::sync::Arc<custom::CustomStructures>>,
     /// ST-4: the standalone structure the start being made is for.
     pending_custom: Option<std::sync::Arc<custom::PreparedStructure>>,
+    /// STRUCTURES-1: standalone structures (by key) that make no NEW starts (the active config has the built-in ruins off); the starts already
+    /// saved keep placing their pieces.
+    no_start_keys: Vec<String>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -973,7 +976,13 @@ impl StructureFeature {
             blend: None,
             custom_structs: None,
             pending_custom: None,
+            no_start_keys: Vec::new(),
         }
+    }
+
+    /// STRUCTURES-1: the standalone structures that make no new starts (see `no_start_keys`).
+    pub fn set_no_start_keys(&mut self, keys: Vec<String>) {
+        self.no_start_keys = keys;
     }
 
     /// ST-4: the world's custom structures (`None` = vanilla). The pieces of the starts already made are bound to them again.
@@ -1322,7 +1331,7 @@ impl StructureFeature {
             let (key, at) = bed.standalone_at.as_ref()?;
             return if (sx, sz) == *at { cs.get(key).cloned() } else { None };
         }
-        cs.items.iter().find(|p| !p.is_village() && custom::is_start_chunk(p, sx, sz, ctx)).cloned()
+        cs.items.iter().find(|p| !p.is_village() && !self.no_start_keys.contains(&p.key) && custom::is_start_chunk(p, sx, sz, ctx)).cloned()
     }
 
     fn create_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> StructureStart {

@@ -1174,14 +1174,6 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
-    tog("surface_ruins", Structures, "Surface Ruins", "on", NextWorld)
-        .integrated("surface-ruins")
-        .hint("Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla.")
-        .at(U::World, "World Generation"),
-    tog("deep_ruins", Structures, "Deep Ruins", "on", NextWorld)
-        .integrated("deep-ruins")
-        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
-        .at(U::World, "World Generation"),
     tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
         .integrated("world-newer-warning")
         .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")

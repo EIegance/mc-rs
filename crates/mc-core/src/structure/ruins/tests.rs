@@ -260,3 +260,71 @@ fn the_doc_seed_has_every_ruin_near_the_origin() {
     println!("{report}");
     assert!(std::env::var_os("RUINS_SITES").is_none(), "the sites (RUINS_SITES is set):\n{report}");
 }
+
+// ------------------------------------------------------------------------------------------------------------------------------ the config's switches
+
+fn ruins_config(surface: bool) -> Arc<crate::gen_config::GenConfig> {
+    let mut cfg = crate::gen_config::GenConfig::vanilla(WorldGeneratorType::Default);
+    cfg.structures.surface_ruins = surface;
+    // (plains everywhere, so the grassy-land ruins can start)
+    cfg.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome: 1, cx: 0, cz: 0, radius: 1 << 24 });
+    Arc::new(cfg)
+}
+
+/// Only the start scan (no terrain) of the chunks around (`ox`, `oz`), 8 steps of 17 chunks each way.
+fn scan_from(src: &mut ChunkSource, seed: i64, ox: i32, oz: i32) {
+    let wr = JavaRandom::new(0);
+    let ChunkSource { structures, generator, .. } = src;
+    for f in structures.iter_mut().flatten() {
+        for i in 0..8 {
+            for j in 0..8 {
+                let mut ctx = StartContext { seed, biome_source: &mut generator.biome_source, world_random: &wr };
+                f.generate(seed, ox + i * 17, oz + j * 17, &mut ctx);
+            }
+        }
+    }
+}
+
+fn ruin_starts(src: &ChunkSource) -> usize {
+    src.structures.iter().flatten().filter(|f| f.kind == crate::structure::StartKind::Custom).map(|f| f.starts.len()).sum()
+}
+
+#[test]
+fn a_config_without_surface_ruins_makes_none_and_one_with_them_does() {
+    let seed = DOC_SEED;
+    // the default config: no Custom feature at all (vanilla), whatever the packs' set is (none)
+    let mut off = ChunkSource::with_config(seed, WorldGeneratorType::Default, true, ruins_config(false));
+    off.set_custom_structures(None);
+    assert!(off.structures.iter().flatten().all(|f| f.kind != crate::structure::StartKind::Custom));
+    scan_from(&mut off, seed, 0, 0);
+    assert_eq!(ruin_starts(&off), 0);
+    // a config that enables them
+    let mut on = ChunkSource::with_config(seed, WorldGeneratorType::Default, true, ruins_config(true));
+    on.set_custom_structures(None);
+    scan_from(&mut on, seed, 0, 0);
+    let n = ruin_starts(&on);
+    assert!(n > 0, "a 136 x 136 chunk area holds several ruins");
+    // the active version changes live: off keeps the starts it has and makes none in new ground; on again makes them
+    on.switch_config(ruins_config(false), None);
+    assert_eq!(ruin_starts(&on), n);
+    scan_from(&mut on, seed, 200, 200);
+    assert_eq!(ruin_starts(&on), n, "no new ruin start under a config without ruins");
+    on.switch_config(ruins_config(true), None);
+    scan_from(&mut on, seed, 200, 200);
+    assert!(ruin_starts(&on) > n, "new ground gets ruins again once a version enables them");
+    // a source that starts plain and swaps to a ruins config gets the feature
+    off.switch_config(ruins_config(true), None);
+    scan_from(&mut off, seed, 0, 0);
+    assert_eq!(ruin_starts(&off), n, "the same seed and place: the same ruins");
+}
+
+#[test]
+fn deep_ruins_follow_the_deep_section_of_the_config() {
+    // (the Deep's own switch is `deep.ruins`; a plain config has none: the old band)
+    let seed = DOC_SEED;
+    let plain = DeepGenerator::new(seed, &DeepConfig::default(), -128);
+    let on = DeepGenerator::new(seed, &deep_cfg(true), -128);
+    let (cx, cz) = deep_start_of(seed, "builtin:deep_crypt");
+    assert!(plain.ruin_tiles(cx, cz).is_empty());
+    assert!(!on.ruin_tiles(cx, cz).is_empty());
+}
