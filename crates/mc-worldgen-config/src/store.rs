@@ -376,7 +376,7 @@ impl WorldGenStore {
             // a file a crash or a full disk left damaged is written again (atomically) before its number is handed out: the version is
             // immutable, so the config in hand is exactly what the file should hold
             if !self.read_version(&v).is_ok_and(|(_, ok)| ok) {
-                write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.pretty_json())?;
+                write_atomic(&self.root.join("versions").join(v.file_name()), &cfg.version_file_json())?;
                 self.log("repaired", &v, &cfg.name);
             }
             return Ok(v.number);
@@ -391,7 +391,7 @@ impl WorldGenStore {
         if path.exists() {
             return Err(StoreError(format!("{}: exists already but is not one of the world's versions", path.display())));
         }
-        write_atomic(&path, &cfg.pretty_json())?;
+        write_atomic(&path, &cfg.version_file_json())?;
         self.log("created", &info, &cfg.name);
         self.versions.push(info);
         Ok(number)

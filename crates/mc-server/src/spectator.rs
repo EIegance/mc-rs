@@ -37,6 +37,49 @@ impl Net {
         }
     }
 
+    /// SAVE-AUDIT 1115 (3): a player saved in mode 3 while the switch is off (or the server forces its own mode): the mode stays 3 in the
+    /// player file (`kept_spectators`, see `spectator_kept_nbt`) and the player logs in at the top block of its column, not inside stone or
+    /// over the void as the survival body it now is. Returns whether the player was one.
+    pub(crate) fn keep_saved_spectator(&mut self, name: &str, nbt: &mc_core::nbt::NbtCompound) -> bool {
+        if self.spectator_mode || self.force_game_mode || !matches!(nbt.get("playerGameType"), Some(mc_core::nbt::Nbt::Int(3))) {
+            return false;
+        }
+        if !self.kept_spectators.iter().any(|n| n == name) {
+            self.kept_spectators.push(name.to_string());
+        }
+        true
+    }
+
+    /// The player is no longer a kept spectator (a mode was set, or it left).
+    pub(crate) fn drop_kept_spectator(&mut self, name: &str) {
+        self.kept_spectators.retain(|n| n != name);
+    }
+
+    /// The player file of a kept spectator that is still in the mode the load made of it (survival) says 3 again.
+    pub(crate) fn spectator_kept_nbt(&self, name: &str, game_mode: i32, nbt: &mut mc_core::nbt::NbtCompound) {
+        if game_mode == 0 && self.kept_spectators.iter().any(|n| n == name) {
+            nbt.put("playerGameType", mc_core::nbt::Nbt::Int(SPECTATOR));
+        }
+    }
+
+    /// A kept spectator is put on the highest block of its column (`world` is the world it logs in to); a column with nothing in it
+    /// leaves the player where it was saved.
+    pub(crate) fn relocate_kept_spectator(&self, world: &mut World, p: &mut mc_core::entity::PlayerEntity) {
+        if !self.kept_spectators.iter().any(|n| *n == p.name) {
+            return;
+        }
+        let (x, z) = (p.base.x.floor() as i32, p.base.z.floor() as i32);
+        let mut y = world.max_y() - 1;
+        while y >= world.min_y() {
+            if world.get_block(x, y, z) != 0 {
+                let (px, pz, yaw, pitch) = (p.base.x, p.base.z, p.base.yaw, p.living.pitch);
+                World::set_position_and_angles(&mut p.base, &mut p.living, px, (y + 1) as f64, pz, yaw, pitch);
+                return;
+            }
+            y -= 1;
+        }
+    }
+
     /// Whether the packet `id` of player `idx` is dropped: a spectator breaks, places, uses, attacks and clicks nothing.
     pub(crate) fn spectator_drops(&self, world: &World, idx: usize, id: u8) -> bool {
         self.spectator_mode

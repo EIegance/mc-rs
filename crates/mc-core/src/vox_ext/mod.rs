@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn a_fresh_villager_is_an_unemployed_novice() {
         let v = VoxVillager::fresh(1);
-        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, 2));
+        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, crate::world::vox::nbt::VERSION as u8));
         assert!(v.offers.is_empty() && v.job.is_none());
     }
 }

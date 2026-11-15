@@ -9,7 +9,9 @@ use crate::vox_ext::{Kingdom, Prof, VoxOffer, VoxVillage, VoxVillager};
 use mc_jvm::JString;
 
 /// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
-pub const VERSION: i32 = 2;
+/// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
+/// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
+pub const VERSION: i32 = 3;
 
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
@@ -466,7 +468,7 @@ mod tests {
         assert_eq!(back.offers[0].r.id, 265);
         assert_eq!(back.guard.as_ref().map(|g| g.loot.len()), Some(1));
         assert_eq!(back.guard, v.guard);
-        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, 2));
+        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, VERSION as u8));
         assert!((back.progress - 1.5).abs() < 1e-6);
     }
 
