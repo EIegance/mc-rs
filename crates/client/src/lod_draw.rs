@@ -301,7 +301,7 @@ mod real {
                     });
                 }
             }
-            let id = Arc::as_ptr(a.atlas) as usize ^ (Arc::as_ptr(a.colors) as usize).rotate_left(7) ^ usize::from(a.fancy);
+            let id = Arc::as_ptr(a.atlas) as usize ^ (Arc::as_ptr(a.colors) as usize).rotate_left(7) ^ usize::from(a.fancy) ^ (mc_core::client_bands::generation() as usize).rotate_left(21);
             if self.tables_for != id && self.tables_rx.is_none() {
                 self.tables_for = id;
                 let (atlas, colors, fancy) = (a.atlas.clone(), a.colors.clone(), a.fancy);

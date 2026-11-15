@@ -201,8 +201,9 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
                     let dst = voxel::index(ox, y, oz + z);
                     match &c.slabs[si] {
                         Some(v) => dense[dst..dst + 16].copy_from_slice(&v[(y << 8) | (z << 4)..][..16]),
-                        // (a chunk column with no block in this row: open air)
-                        None => dense[dst..dst + 16].fill(voxel::OPEN_AIR),
+                        // (a chunk column with no block in this row: air the real chunk reported, "known empty", not "no data": a mip above and the seed fill leave
+                        // it empty: LOD data audit H1)
+                        None => dense[dst..dst + 16].fill(voxel::KNOWN_AIR),
                     }
                 }
             }
@@ -215,7 +216,7 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
         let fresh = Section::from_voxels(key, source, stamp, dense, table);
         match &old {
             Some(o) if o.version() == fresh.version() && o.source == source => continue,
-            None if fresh.is_all_air() => continue,
+            None if fresh.is_no_data() => continue,
             _ => {}
         }
         store.put(&fresh)?;
@@ -537,5 +538,58 @@ mod tests {
         assert!(voxel::is_air(at(&s, 3, 10, 3)), "chunk (-2,-2)'s quarter was never ingested");
         assert_eq!((s.source, s.stamp), (Source::Real, 77));
         assert!(st.get(k.parent().unwrap()).unwrap().is_some(), "and its mips");
+    }
+
+    /// LOD data audit H1: a real chunk with an empty row stores that row as known air: the seed hills of the level-1 node over it are gone, and a pillar
+    /// removed later leaves no seed behind; the unexplored quarters keep the seed.
+    #[test]
+    fn real_empty_rows_replace_the_seed_terrain_in_the_mips() {
+        let (_d, st) = store();
+        let t = class_table();
+        // a seed node at level 1: stone in row 1 (L1 y 1 = world 64..127) over the chunk's quarter (voxels x, z < 8) and over unexplored land (x, z >= 32)
+        let seed_key = SectionKey::new(0, 1, 0, 1, 0);
+        let mut seed = Section::empty(seed_key, Source::Seed, 9);
+        seed.set(2, 3, 2, voxel::pack((STONE << 4) as u16, 1, 0xF0));
+        seed.set(20, 3, 20, voxel::pack((STONE << 4) as u16, 1, 0xF0));
+        seed.refresh(t);
+        st.put(&seed).unwrap();
+        // the real chunk (0, 0): floor to y = 39, rows 2 and 3 (y 64..127) hold no block
+        let col = voxelize_chunk(&mut floor_chunk(0, 0, 39), 0, true, 5);
+        let keys = commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap();
+        let l0_row2 = st.get(SectionKey::new(0, 0, 0, 2, 0)).unwrap().expect("known air is stored");
+        assert!(l0_row2.is_all_air() && !l0_row2.is_no_data());
+        assert!(keys.contains(&SectionKey::new(0, 0, 0, 2, 0)));
+        let l1 = st.get(seed_key).unwrap().expect("the level-1 node stays: unexplored land has seed terrain");
+        assert!(voxel::is_air(l1.get(2, 3, 2)), "the seed hill over the explored chunk is gone: {:#x}", l1.get(2, 3, 2));
+        assert_eq!(voxel::block_id(l1.get(20, 3, 20)), STONE as u16, "the unexplored quarter keeps its seed terrain");
+        // a pillar in the chunk (row 2), then removed again
+        let mut c = floor_chunk(0, 0, 39);
+        for y in 64..80 {
+            c.set_block(2, y, 2, STONE, 0, true);
+        }
+        commit_columns(&st, &[voxelize_chunk(&mut c, 0, true, 6)], DEFAULT_TOP_LEVEL).unwrap();
+        let l1 = st.get(seed_key).unwrap().unwrap();
+        assert_eq!(voxel::block_id(l1.get(1, 0, 1)), STONE as u16, "the pillar shows at level 1");
+        commit_columns(&st, &[voxelize_chunk(&mut floor_chunk(0, 0, 39), 0, true, 7)], DEFAULT_TOP_LEVEL).unwrap();
+        let l1 = st.get(seed_key).unwrap().unwrap();
+        assert!(voxel::is_air(l1.get(1, 0, 1)), "the removed pillar is gone from the mip");
+        assert_eq!(voxel::block_id(l1.get(20, 3, 20)), STONE as u16);
+    }
+
+    /// LOD data audit M3: a drained ocean (real air with biome 0, sky 15) is not "no data".
+    #[test]
+    fn real_air_over_an_ocean_column_is_not_no_data() {
+        let mut c = floor_chunk(0, 0, 39);
+        c.biomes = vec![0; 256];
+        let col = voxelize_chunk(&mut c, 0, true, 1);
+        let row2 = col.slabs[2].as_ref();
+        // the row holds no block: None; committed it is KNOWN_AIR, never OPEN_AIR
+        assert!(row2.is_none());
+        let (_d, st) = store();
+        commit_columns(&st, &[col], DEFAULT_TOP_LEVEL).unwrap();
+        let s = st.get(SectionKey::new(0, 0, 0, 2, 0)).unwrap().unwrap();
+        assert_eq!(s.get(3, 3, 3), voxel::KNOWN_AIR);
+        assert_ne!(s.get(3, 3, 3), voxel::OPEN_AIR);
+        assert_eq!(s.get(20, 3, 20), voxel::OPEN_AIR, "the quarter no chunk wrote stays no data");
     }
 }

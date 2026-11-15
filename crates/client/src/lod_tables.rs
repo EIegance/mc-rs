@@ -173,6 +173,17 @@ pub fn clip_tinted(state: u16, face: u8) -> bool {
 
 /// The tint colour of a kind in a biome (`0x00RRGGBB`).
 fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
+    // LOD data audit M5: a custom surface biome (an id past the vanilla 22) tints with the colours its definition carries, as the real chunks' renderer does
+    if biome > 22 {
+        if let Some(band) = u8::try_from(biome).ok().and_then(mc_core::client_bands::get) {
+            match kind {
+                TINT_GRASS => return band.grass as u32 & 0xFF_FFFF,
+                TINT_FOLIAGE => return band.foliage as u32 & 0xFF_FFFF,
+                TINT_WATER => return band.water as u32 & 0xFF_FFFF,
+                _ => {}
+            }
+        }
+    }
     let b = mc_core::biome::Biome::by_id(biome).or_else(|| mc_core::biome::Biome::by_id(1));
     match (kind, b) {
         (TINT_GRASS, Some(b)) => colors.grass_color(b) as u32 & 0xFF_FFFF,
@@ -404,6 +415,16 @@ mod tests {
         assert_eq!(tint_color(&c, 1, TINT_WATER), 0xFF_FFFF);
         assert_eq!(tint_color(&c, 1, TINT_SPRUCE), 0x619961);
         assert_eq!(tint_color(&c, 200, TINT_GRASS), 0x30_8040, "an unknown biome reads as plains");
+        // M5: a custom biome's own colours
+        let _g = mc_core::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let band = mc_core::client_bands::ClientBand { biome: mc_core::biome::Biome::by_id(1).unwrap(), grass: 0x11_2233, foliage: 0x44_5566, water: 0x77_8899, sky: 0, fog: 0 };
+        mc_core::client_bands::set(vec![(200, band)]);
+        assert_eq!(tint_color(&c, 200, TINT_GRASS), 0x11_2233);
+        assert_eq!(tint_color(&c, 200, TINT_FOLIAGE), 0x44_5566);
+        assert_eq!(tint_color(&c, 200, TINT_WATER), 0x77_8899);
+        assert_eq!(tint_color(&c, 200, TINT_SPRUCE), 0x619961);
+        mc_core::client_bands::clear();
+        assert_eq!(tint_color(&c, 200, TINT_GRASS), 0x30_8040, "cleared: plains again");
     }
 
     #[test]

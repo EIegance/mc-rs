@@ -63,6 +63,11 @@ impl Debounce {
         self.due.len()
     }
 
+    /// The chunks waiting.
+    pub fn keys(&self) -> Vec<(i32, i32)> {
+        self.due.keys().copied().collect()
+    }
+
     /// Up to `max` chunks whose moment has come, nearest to `center` first; they leave the set.
     pub fn take_due(&mut self, now: Instant, max: usize, center: (i32, i32)) -> Vec<(i32, i32)> {
         let mut ready: Vec<(i64, (i32, i32))> =
@@ -620,6 +625,7 @@ impl LodClient {
             i.mark_live(cx, cz);
         }
         self.pending.touch((cx, cz), now + LOAD_QUIET);
+        crate::net_client::chunks::tap_watch(cx, cz);
     }
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
@@ -629,6 +635,7 @@ impl LodClient {
         }
         let quiet = self.edit_quiet(cx, cz);
         self.pending.touch((cx, cz), now + quiet);
+        crate::net_client::chunks::tap_watch(cx, cz);
     }
 
     /// A block change at block column (x, z).
@@ -641,6 +648,15 @@ impl LodClient {
             i.unmark_live(cx, cz);
         }
         self.pending.forget((cx, cz));
+        // LOD data audit L6: a chunk that left with its edit or load still waiting was snapshotted as it went: the cache gets it
+        let taken = crate::net_client::chunks::tap_take();
+        if let Some(ingest) = self.ingest.as_ref() {
+            for snap in taken {
+                let prio = dist2((snap.x, snap.z), self.center) as u64;
+                ingest.submit_chunks(self.dim as i8, self.has_sky, prio, vec![snap]);
+                self.submitted += 1;
+            }
+        }
     }
 
     /// Notes every chunk the world holds as just loaded (the cache was opened with chunks already there).
@@ -668,6 +684,7 @@ impl LodClient {
         #[cfg(not(feature = "vulkan"))]
         let _ = ingest.take_changed();
         for chunk_key in self.pending.take_due(now, SNAPSHOTS_PER_TICK, center) {
+            crate::net_client::chunks::tap_unwatch(chunk_key.0, chunk_key.1);
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
             let prio = dist2(chunk_key, center) as u64;
@@ -735,6 +752,10 @@ impl LodClient {
 impl Drop for LodClient {
     /// Ends the workers on a thread of their own: the service waits for the job that runs and rebuilds the mips, which must not hold a frame.
     fn drop(&mut self) {
+        // (the chunks this client waited for are not watched any more)
+        for k in self.pending.keys() {
+            crate::net_client::chunks::tap_unwatch(k.0, k.1);
+        }
         let seed = self.seed.take();
         // (the retired sources and a start under way write to the cache too: the close waits for their threads)
         let mut waits = std::mem::take(&mut self.seed_async.retiring);
@@ -800,6 +821,34 @@ mod tests {
         d.forget((2, 2));
         d.forget((7, 7));
         assert!(d.take_due(t0() + Duration::from_secs(60), 10, (0, 0)).is_empty());
+    }
+
+    /// LOD data audit L6: a chunk that unloads (a teleport, a portal) before its quiet time is over is still ingested, from the snapshot taken as it went.
+    #[test]
+    fn a_chunk_that_unloads_with_its_edit_still_waiting_reaches_the_cache() {
+        let game = tempfile::tempdir().unwrap();
+        let save = game.path().join("saves").join("w");
+        std::fs::create_dir_all(&save).unwrap();
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: save };
+        let mut world = world_with(&[(70, 70), (71, 71)]);
+        let mut lod = LodClient::start(&site, 0, true, 80, 256).expect("the cache opens");
+        let now = t0();
+        lod.chunk_loaded(70, 70, now);
+        lod.block_changed(70 * 16, 70 * 16, now);
+        // the chunk the LOD does not wait for goes without a snapshot
+        assert!(matches!(crate::net_client::chunks::unload(&mut world, 71, 71), crate::net_client::chunks::ChunkEvent::Unloaded(71, 71)));
+        // the waiting one is snapshotted before it leaves
+        assert!(matches!(crate::net_client::chunks::unload(&mut world, 70, 70), crate::net_client::chunks::ChunkEvent::Unloaded(70, 70)));
+        lod.chunk_unloaded(70, 70);
+        assert_eq!(lod.waiting(), 0);
+        assert_eq!(lod.submitted, 1, "the snapshot went to the cache");
+        let key = mc_lod::SectionKey::new(0, 0, 70 >> 1, 0, 70 >> 1);
+        let t = Instant::now();
+        while !lod.ingest.as_ref().unwrap().store().contains(key) && t.elapsed() < Duration::from_secs(20) {
+            lod.tick(&world, (0, 0), now);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(lod.ingest.as_ref().unwrap().store().contains(key), "the chunk's rows are in the store");
     }
 
     #[test]

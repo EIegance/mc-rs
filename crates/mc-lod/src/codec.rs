@@ -22,8 +22,10 @@ use crate::voxel::Voxel;
 use crate::SECTION_VOLUME;
 
 /// (2: LK-1 stores a water voxel's fill height in its meta nibble at levels >= 1: caches and server stores of format 1 are rebuilt;
-/// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1)
-pub const FORMAT: u8 = 3;
+/// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1;
+/// 4: LOD data audit 1115: "no data" air has biome 255 and real air a chunk reported is stored as known air, all-air sections of it are stored; import state
+/// mtimes are nanoseconds)
+pub const FORMAT: u8 = 4;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;
@@ -347,7 +349,7 @@ mod tests {
         let z = encode_with(&s, false);
         let zs = encode_with(&s, true);
         assert_eq!(z[0], FORMAT);
-        assert_eq!(zs[0], FORMAT, "the format number did not move: older stores are not rebuilt");
+        assert_eq!(zs[0], FORMAT, "the format number is the same for both codecs");
         assert_eq!(z[1] & (FLAG_DEFLATE | FLAG_ZSTD), FLAG_DEFLATE);
         assert_eq!(zs[1] & (FLAG_DEFLATE | FLAG_ZSTD), FLAG_ZSTD);
         assert_eq!(decode_meta(&z).unwrap(), decode_meta(&zs).unwrap());
