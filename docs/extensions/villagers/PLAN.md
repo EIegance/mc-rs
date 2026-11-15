@@ -400,6 +400,7 @@ The kit is placed after vanilla post-processing, without any extra draw from the
   | 217 | guard post | claim only | iron sword over an oak log, iron ingots left and right; placeholder texture |
 
   - **Bell look/name (user 2026-11-14, open):** the bell model "didn't really fit 1.6.4; still deserves brainstorming". The block works as a placeholder (small standing bell, gold-block stand-in for older clients); ringing = gather by day, alarm at night (user confirmed).
+  - **User 2026-11-15:** still undecided; it may not be a bell at all. Keep the gold stand-in and its current name; build the behaviour (gather, alarm, fairness) where relevant, and no new player-visible text, sounds or looks that assume a bell. A4-8 (look) waits.
   - The stonecutter (200) is craftable while VOX or `bp_stonecutter` is on.
   - Block textures come from the 1.21.7 jar, with fallbacks in `assets.tsv` (`backport_assets.py`).
 
