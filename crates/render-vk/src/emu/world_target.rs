@@ -349,6 +349,8 @@ impl WorldTargets {
             let _ = d.device_wait_idle();
         }
         self.free_images();
+        // (the new views may carry the handle values of the freed ones: the post passes' descriptor caches must not trust them)
+        crate::post::bump_world_generation();
         self.size = (0, 0);
         self.has_post = false;
         self.depth_sampled = false;
