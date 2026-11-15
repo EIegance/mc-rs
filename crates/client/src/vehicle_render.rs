@@ -706,7 +706,8 @@ mod tests {
         assert!(note_undrawn_display_block(55, 0));
         assert!(!note_undrawn_display_block(55, 0), "logged once");
         for meta in 10..16 {
-            let b = rails(&[((5, 64, 5), 66, meta)]);
+            let cells = [((5, 64, 5), 66, meta)];
+            let b = rails(&cells);
             assert!(snap_position_to_rail(&b, 5.8, 64.3, 5.2).is_none());
             assert!(snap_with_offset(&b, 5.8, 64.3, 5.2, 0.3).is_none());
         }
