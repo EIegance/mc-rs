@@ -67,16 +67,14 @@ pub fn simd_mode() -> NoiseSimd {
     mode
 }
 
-/// The best implementation this CPU can run.
+/// The implementation to use by default: AVX2 where the CPU has it (1.4x to 1.8x faster than scalar on the VM), else
+/// scalar. The 2-wide SSE2 kernel is selectable but measured SLOWER than scalar (no blend / 64-bit compare in SSE2: 1.2x
+/// to 1.5x slower), so it is never the default.
 pub fn detect_best() -> NoiseSimd {
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return NoiseSimd::Avx2;
-        }
-        NoiseSimd::Sse2
+    if std::arch::is_x86_feature_detected!("avx2") {
+        return NoiseSimd::Avx2;
     }
-    #[cfg(not(target_arch = "x86_64"))]
     NoiseSimd::Scalar
 }
 

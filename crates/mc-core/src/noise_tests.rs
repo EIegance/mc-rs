@@ -241,6 +241,11 @@ fn compare_modes(n: &ImprovedNoise, r: &Region, init: &[f64], what: &str) -> usi
         let mut got = init.to_vec();
         n.add_with(m, &mut got, r);
         for (i, (p, q)) in got.iter().zip(&want).enumerate() {
+            // A NaN's sign / payload depends on which operand of a commutative op the compiler puts first (x86 keeps
+            // the first one), so two NaNs count as equal: worldgen never sees one (`(int)NaN` is 0 for both).
+            if p.is_nan() && q.is_nan() {
+                continue;
+            }
             assert_eq!(p.to_bits(), q.to_bits(), "{what} {m:?} sample {i} of {r:?}");
         }
     }
