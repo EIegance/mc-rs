@@ -1148,4 +1148,31 @@ mod tests {
         let s = view.stats();
         eprintln!("[lodbench] flying fill: {} ms, {} plans, {} mesh jobs for {} resident sections ({} meshed again), mesh_ns {}", t.elapsed().as_millis(), s.plans, s.mesh_jobs, s.resident, s.mesh_jobs as i64 - s.resident as i64, s.mesh_ns);
     }
+
+    #[test]
+    fn the_section_cache_follows_the_store_and_stays_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        ing.store().put(&ground(k, 8)).unwrap();
+        let h = ing.store_handle();
+        let cache = SectionCache::default();
+        let a = cache.get(&h, k).expect("stored");
+        assert!(Arc::ptr_eq(&a, &cache.get(&h, k).unwrap()), "the same version comes from the cache");
+        // the content changes: the cache serves the new section
+        ing.store().put(&ground(k, 12)).unwrap();
+        let b = cache.get(&h, k).unwrap();
+        assert_ne!(a.version(), b.version());
+        assert_eq!(b.version(), h.meta(k).unwrap().version);
+        // removed from the store: gone for the cache too
+        ing.store().remove(k).unwrap();
+        assert!(cache.get(&h, k).is_none());
+        // many sections: the cache never grows past its cap
+        for x in 0..(CACHE_ENTRIES as i32 * 3) {
+            let key = SectionKey::new(0, 0, x, 0, 5);
+            ing.store().put(&ground(key, 1 + (x as usize % 30))).unwrap();
+            assert!(cache.get(&h, key).is_some());
+            assert!(cache.inner.lock().unwrap().map.len() <= CACHE_ENTRIES);
+        }
+    }
 }
