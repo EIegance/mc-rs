@@ -3,6 +3,10 @@ every chunk must come back identical except LastUpdate (the original's clock mov
 pending block ticks, what the one tick the original runs before it handles "stop" changes (Entities, TileTicks,
 Sections).
 
+mc_serve runs with MC_CHUNK_CODEC=zlib (zstd-wire.md): region chunks are zlib (type 2), the only kind the original 1.6.4 server and
+this script read. The game's default (zstd, region type 5) is not vanilla-readable by design (hard rule 3); this check is
+"vanilla export = zlib mode".
+
 Run: cargo build --release -p mc-server && python -I tools/scripts/check_world_export.py [--seed N] [--exe PATH]
 --exe: the mc_serve to test (default: this checkout's target/release; verify.py --export passes its snapshot's build).
 Needs vendor-private/1.6.4/server.jar (tools/scripts/setup_reference.py fetch). Works in a gitignored run/ folder.
@@ -62,9 +66,9 @@ def chunks(path):
     return out
 
 
-def stop_after(cmd, marker, cwd=None, extra_wait=0.0):
+def stop_after(cmd, marker, cwd=None, extra_wait=0.0, env=None):
     """Runs cmd, types "stop" once a line containing marker appears; returns the output."""
-    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     out = []
     for line in p.stdout:
         out.append(line)
@@ -105,7 +109,8 @@ def main():
     exe = Path(a.exe) if a.exe else ROOT / "target" / "release" / ("mc_serve.exe" if os.name == "nt" else "mc_serve")
     if not exe.exists():
         sys.exit(f"{exe} is not built (cargo build --release -p mc-server)")
-    out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", str(free_port())], "Done.")
+    out = stop_after([str(exe), "--world", str(work / "ours"), "--seed", str(a.seed), "--port", str(free_port())], "Done.",
+                     env={**os.environ, "MC_CHUNK_CODEC": "zlib"})
     assert "Stopping the server" in out, out
     shutil.copytree(work / "ours", work / "orig" / "world")
     (work / "orig" / "server.properties").write_text(f"online-mode=false\nserver-port={free_port()}\nlevel-name=world\n")
