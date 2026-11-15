@@ -358,6 +358,8 @@ fn main() {
         let mut l = listener.borrow_mut();
         l.max_connections_per_ip = s.max_connections_per_ip.max(0) as usize;
         l.login_timeout = std::time::Duration::from_secs(s.login_timeout.max(0) as u64);
+        // (`max-pending-logins`, `max-pending-per-ip`: connections that have not logged in, in all and per address (IPv6: per /64); 0 = no cap)
+        l.set_pending_caps(s.max_pending_logins.max(0) as usize, s.max_pending_per_ip.max(0) as usize);
     }
     // the extension `voice-enabled` (VOICE): the voice relay's UDP socket beside the game port (the game goes on without voice if it cannot bind)
     match host.server.net().start_voice(&bind_ip, port, &s.voice) {

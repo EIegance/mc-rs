@@ -1276,7 +1276,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::World, "Rules"),
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
-        .hint("Connections are read and written on their own threads, not the tick; read at server start or Open to LAN; off is vanilla.")
+        .hint("Connections are read and written on their own threads, not the tick (shorter worst ticks); read at server start or Open to LAN; off is vanilla.")
         .at(U::World, "Simulation"),
     tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
         .integrated("extended-view-distance")
@@ -1510,6 +1510,14 @@ pub static SETTINGS: &[Setting] = &[
     slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
         .dedicated()
         .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
+        .at(U::Server, "Server"),
+    slider("max-pending-logins", Server, "Pending Logins", 0, 1000, 10, "", "256", Restart)
+        .dedicated()
+        .hint("The most connections that have not finished logging in (a list ping counts until it closes) the server holds in all, 0 for no limit; loopback is exempt.")
+        .at(U::Server, "Server"),
+    slider("max-pending-per-ip", Server, "Pending per IP", 0, 100, 1, "", "16", Restart)
+        .dedicated()
+        .hint("The same limit for one address; an IPv6 address counts by its /64, which one machine or subscriber holds whole. 0 for no limit.")
         .at(U::Server, "Server"),
     tog("server-log-times", Server, "Log Time Stamps", "true", Restart)
         .dedicated()

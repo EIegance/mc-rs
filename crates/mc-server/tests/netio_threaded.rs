@@ -620,6 +620,7 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     let (mut server, mut l) = new_server(IoMode::Threaded);
     l.limit_loopback = true;
     l.throttle_ms = 0;
+    l.set_pending_caps(64, 4);
     // (the accept thread learns the settings at the next intake)
     assert!(l.settle(Duration::from_secs(5)));
     let mut bots = Vec::new();
@@ -668,6 +669,120 @@ fn the_accept_thread_caps_pending_logins_and_throttles_reconnects() {
     }
     // (the first connection of the window may itself be the throttled one when a previous accept is still inside it: one of the two is turned away)
     assert!(first.closed || second.closed, "the reconnect inside the throttle was turned away");
+}
+
+/// NIO review (MED): the pending-login caps are settings (`max-pending-logins`, `max-pending-per-ip`, 0 = no cap) and both transports apply them.
+#[test]
+fn the_pending_login_caps_are_settings_both_transports_apply() {
+    for mode in [IoMode::Inline, IoMode::Threaded] {
+        let (mut server, mut l) = new_server(mode);
+        l.limit_loopback = true;
+        // per address: two pending logins, the third is turned away
+        l.set_pending_caps(100, 2);
+        assert!(l.settle(Duration::from_secs(5)));
+        let mut bots = Vec::new();
+        connect(&mut server, &mut l, &mut bots);
+        connect(&mut server, &mut l, &mut bots);
+        let refused = |server: &mut Server, l: &mut Listener, bots: &mut Vec<Bot>| {
+            let mut extra = Bot::connect(l.local_port());
+            let started = Instant::now();
+            while !extra.closed && started.elapsed() < Duration::from_secs(10) {
+                pump(server, l, bots);
+                extra.read_available();
+            }
+            extra.closed && extra.frames().iter().any(|(id, b)| *id == 255 && reason_of(b) == "Too many connections")
+        };
+        assert!(refused(&mut server, &mut l, &mut bots), "{mode:?}: the third pending login of one address");
+        assert_eq!(l.connection_count(), 2);
+        // in all: three pending logins (no per-address cap), the fourth is turned away
+        l.set_pending_caps(3, 0);
+        assert!(l.settle(Duration::from_secs(5)));
+        connect(&mut server, &mut l, &mut bots);
+        assert!(refused(&mut server, &mut l, &mut bots), "{mode:?}: the fourth pending login in all");
+        assert_eq!(l.connection_count(), 3);
+        // a login frees its slot
+        log_in(&mut server, &mut l, &mut bots, 0, "slot");
+        connect(&mut server, &mut l, &mut bots);
+        assert_eq!(l.connection_count(), 4);
+        // 0 is no cap at all
+        l.set_pending_caps(0, 0);
+        assert!(l.settle(Duration::from_secs(5)));
+        for _ in 0..4 {
+            connect(&mut server, &mut l, &mut bots);
+        }
+        assert_eq!(l.connection_count(), 8, "{mode:?}");
+    }
+}
+
+/// NIO review (LOW 5): a panic in the accept thread is logged and the thread accepts again (it used to end, and with it every new connection).
+#[test]
+fn a_panic_in_the_accept_thread_is_survived() {
+    let (mut server, mut l) = new_server(IoMode::Threaded);
+    l.test_panic_accept_thread();
+    let mut victim = Bot::connect(l.local_port());
+    let started = Instant::now();
+    while l.accept_panics() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10), "the accept thread never panicked");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // (the connection that was being taken is dropped)
+    let t = Instant::now();
+    while !victim.closed && t.elapsed() < Duration::from_secs(5) {
+        victim.read_available();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(victim.closed);
+    let mut bots = Vec::new();
+    connect(&mut server, &mut l, &mut bots);
+    log_in(&mut server, &mut l, &mut bots, 0, "after");
+    assert_eq!(l.accept_panics(), 1);
+    assert!(server.net().players.iter().any(|p| p.name == "after"));
+}
+
+/// NIO review (LOW 4): a pinger that half-closes right after its request still gets the answer (the end of its stream does not discard what the writer holds).
+#[test]
+fn a_pinger_that_half_closes_after_its_request_still_gets_the_answer() {
+    for mode in [IoMode::Inline, IoMode::Threaded] {
+        let (mut server, mut l) = new_server(mode);
+        let mut bots = Vec::new();
+        connect(&mut server, &mut l, &mut bots);
+        let mut ping = Out::new();
+        PingHost { protocol: 78, address: Some(JString::from("localhost")), port: 25565 }.write(&mut ping).unwrap();
+        let mut bytes = vec![254u8];
+        bytes.extend_from_slice(&ping.buf);
+        bots[0].send_raw(bytes);
+        bots[0].stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let started = Instant::now();
+        let mut answer = None;
+        while answer.is_none() && started.elapsed() < Duration::from_secs(10) {
+            pump_free(&mut server, &mut l, &mut bots);
+            answer = bots[0].frames().into_iter().find(|(id, _)| *id == 255).map(|(_, b)| reason_of(&b));
+        }
+        assert!(answer.is_some_and(|a| a.starts_with('\u{a7}')), "{mode:?}: the ping answer arrived");
+    }
+}
+
+/// NIO review (LOW 8 and the shutdown time): a client that reads nothing does not hold the server's shutdown up (the writers blocked in `write` are woken).
+#[test]
+fn the_shutdown_does_not_wait_for_a_client_that_reads_nothing() {
+    let (mut server, mut l) = new_server(IoMode::Threaded);
+    let mut bots = Vec::new();
+    for i in 0..3 {
+        connect(&mut server, &mut l, &mut bots);
+        log_in(&mut server, &mut l, &mut bots, i, &format!("d{i}"));
+    }
+    // (1.5 MB each: under the 2 MB overflow limit, more than the client reads)
+    for p in server.net().players.iter_mut() {
+        p.outbox.extend_from_slice(&vec![0u8; 1_500_000]);
+    }
+    l.flush(&mut server);
+    std::thread::sleep(Duration::from_millis(100));
+    server.close_connections("Server closed");
+    l.poll(&mut server);
+    let t = Instant::now();
+    assert!(l.shutdown(Duration::from_millis(300)), "every I/O thread ended");
+    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    assert_eq!(l.io_threads(), 0);
 }
 
 /// NIO-3: the `network-io-threads` setting picks the transport and `MC_NETIO` overrides it (`Listener::bind`, used by the tests and goldens, stays inline).

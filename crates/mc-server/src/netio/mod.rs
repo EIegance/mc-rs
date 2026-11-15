@@ -88,6 +88,12 @@ pub struct Listener {
     pub trace: Option<Vec<TraceRow>>,
     /// Audit #6 (threaded transport): the milliseconds a non-loopback address must wait between two connections (0: no throttle).
     pub throttle_ms: u64,
+    /// `max-pending-logins`: connections in the login phase the listener holds in all (0: no cap; loopback is exempt unless `limit_loopback`).
+    pub max_pending_logins: usize,
+    /// `max-pending-per-ip`: connections in the login phase one address (IPv6: one /64) may hold (0: no cap).
+    pub max_pending_per_ip: usize,
+    /// [`WRITE_STALL`]: how long a client may read nothing of its queue (threaded transport; connections made after the change; a test shortens it).
+    pub write_stall: Duration,
     /// NIO-2: the threaded transport (None: inline).
     th: Option<threaded::ThListener>,
     polls: u64,
@@ -199,6 +205,12 @@ pub const MAX_VOICE_FRAMES_PER_SEC: u32 = 200;
 /// The defaults of `max-connections-per-ip` and `login-timeout` (generous: a LAN behind one address, a slow modem).
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 32;
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 60;
+/// The defaults of `max-pending-logins` and `max-pending-per-ip`: connections that have not finished their login (a ping counts until it closes), in all and
+/// per address (an IPv6 address by its /64, see [`threaded::addr_key`]); 0 is no cap. Both transports apply them; loopback is exempt like for
+/// `max-connections-per-ip`. The per-address cap leaves room for a classroom or a household behind one address logging in together; the total is
+/// well above what a slowloris from a few addresses can hold, and a slot is freed by `login-timeout` (60 s).
+pub const DEFAULT_MAX_PENDING_LOGINS: usize = 256;
+pub const DEFAULT_MAX_PENDING_PER_ADDR: usize = 16;
 /// The capacity a player's outbox keeps after a write (a chunk burst's larger buffer is let go).
 const OUTBOX_KEEP: usize = 256 * 1024;
 
@@ -259,7 +271,18 @@ impl Listener {
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
         let th = if mode == IoMode::Threaded { Some(threaded::ThListener::start(&listener)?) } else { None };
-        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, throttle_ms: 0, th, polls: 0 })
+        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0 })
+    }
+
+    /// Sets `max-pending-logins` and `max-pending-per-ip` (0: no cap) at once, also on the threaded accept thread (which would otherwise learn them at the
+    /// next poll).
+    pub fn set_pending_caps(&mut self, total: usize, per_ip: usize) {
+        self.max_pending_logins = total;
+        self.max_pending_per_ip = per_ip;
+        if let Some(th) = &self.th {
+            th.acc.max_pending.store(total, Release);
+            th.acc.max_pending_per_ip.store(per_ip, Release);
+        }
     }
 
     pub fn mode(&self) -> IoMode {
@@ -362,6 +385,18 @@ impl Listener {
     /// `max-connections-per-ip`: the connection past the limit is refused with "Too many connections" (best effort: the 255 in the clear, then the
     /// socket is dropped; no `Conn` is made for it).
     fn refuse_for_limit(&self, stream: &mut TcpStream, ip: std::net::IpAddr) -> bool {
+        // (inline: the pending-login caps; the threaded transport's accept thread has applied them already, counting from the accept)
+        if self.th.is_none() && (self.limit_loopback || !ip.is_loopback()) {
+            let key = threaded::addr_key(ip);
+            let pending = |c: &&Conn| c.state == State::Login;
+            let total = self.conns.iter().filter(pending).count();
+            let mine = self.conns.iter().filter(pending).filter(|c| c.peer.map(threaded::addr_key) == Some(key)).count();
+            if (self.max_pending_per_ip > 0 && mine >= self.max_pending_per_ip) || (self.max_pending_logins > 0 && total >= self.max_pending_logins) {
+                eprintln!("{ip} refused: too many connections that have not logged in");
+                let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
+                return true;
+            }
+        }
         if self.max_connections_per_ip > 0 && (self.limit_loopback || !ip.is_loopback()) && self.conns.iter().filter(|c| c.peer == Some(ip) && c.state != State::Closed).count() >= self.max_connections_per_ip {
             eprintln!("{ip} refused: too many connections from this address");
             let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
@@ -416,6 +451,9 @@ impl Listener {
         let Some(th) = &self.th else { return };
         th.acc.throttle_ms.store(self.throttle_ms, Release);
         th.acc.limit_loopback.store(self.limit_loopback, Release);
+        th.acc.max_pending.store(self.max_pending_logins, Release);
+        th.acc.max_pending_per_ip.store(self.max_pending_per_ip, Release);
+        th.acc.stall_ms.store(self.write_stall.as_millis() as u64, Release);
         for (mut stream, a, counted) in th.acc.take_new() {
             if self.refuse_for_limit(&mut stream, a.ip()) {
                 if counted {
@@ -470,6 +508,18 @@ impl Listener {
             Some(t) => format!("pending {} w_state {} idle {} eof {} queued {}", t.sh.pending.load(Acquire), t.sh.w_state.load(Acquire), t.sh.idle.load(Acquire), t.sh.eof.load(Acquire), t.sh.queued()),
             None => "no such threaded connection".to_string(),
         }
+    }
+
+    /// Test hook (threaded transport): the accept thread panics at the next connection it takes (and must go on accepting).
+    pub fn test_panic_accept_thread(&self) {
+        if let Some(th) = &self.th {
+            th.acc.fail_next.store(true, Release);
+        }
+    }
+
+    /// Test hook: how many times the accept thread panicked and was restarted.
+    pub fn accept_panics(&self) -> usize {
+        self.th.as_ref().map_or(0, |t| t.acc.panics.load(Acquire))
     }
 
     /// Test hook: the I/O threads alive (readers, writers).
@@ -613,11 +663,31 @@ impl Listener {
         Self::write_out(c, server);
     }
 
-    /// The threaded transport's end of [`Listener::write_out_net`]: what the writer thread reported, and the close once the tick asked for it.
-    fn th_flush(c: &mut Conn) {
+    /// The threaded transport's end of [`Listener::write_out_net`]: what the writer thread reported, what the tick sees of a writer that is stuck inside a
+    /// send call (a client that reads nothing: there is no send timeout, so the tick decides and shuts the socket down), and the close once the tick asked
+    /// for it. Returns true when the connection ended.
+    fn th_flush(c: &mut Conn) -> bool {
         use threaded::{W_DONE, W_ERROR, W_OVERFLOW, W_STALLED};
-        let Some(th) = &mut c.th else { return };
-        match th.sh.w_state.load(Acquire) {
+        let Some(th) = &mut c.th else { return false };
+        let mut state = th.sh.w_state.load(Acquire);
+        if state == threaded::W_OK {
+            // (what the writer cannot report itself because it is blocked in `write`)
+            if let Some(blocked) = th.sh.writing_for() {
+                if blocked >= th.sh.stall {
+                    state = W_STALLED;
+                } else if !c.close_after_flush && blocked >= threaded::WRITE_BLOCKED && th.sh.pending.load(Acquire) > MAX_PENDING_SEND {
+                    state = W_OVERFLOW;
+                }
+            }
+            if state == threaded::W_OK && c.close_after_flush {
+                // (a close does not wait for a client that never reads what is left)
+                let since = *c.closing_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= CLOSE_DEADLINE && th.sh.pending.load(Acquire) > 0 {
+                    state = W_DONE;
+                }
+            }
+        }
+        match state {
             W_OVERFLOW => {
                 // `RemoteConnection.send`: a queue past 2 MB is "disconnect.overflow"; the client does not read, so nothing more is sent to it
                 crate::slog!("{} lost connection: disconnect.overflow", who(c));
@@ -634,13 +704,18 @@ impl Listener {
                 Self::abort(c);
             }
             // (`close()`: the writer sent the queue and waited for the client or 2 s)
-            W_DONE => c.state = State::Closed,
+            W_DONE => {
+                c.state = State::Closed;
+                // (the deadline passed with bytes unsent: the socket must be shut down, the writer may be blocked)
+                Self::abort(c);
+            }
             _ => {
                 if c.close_after_flush {
                     th.close();
                 }
             }
         }
+        c.state == State::Closed
     }
 
     /// Moves the codec's phase (inline: here; threaded: the reader thread applies it when it next looks at its mailbox).
@@ -663,6 +738,14 @@ impl Listener {
     /// and the hand-off of its outbox.
     fn service_threaded(&self, c: &mut Conn, at: (usize, u64), server: &mut Server, next_tick: i32, trace: &mut Option<Vec<TraceRow>>) {
         use threaded::Item;
+        // (the writer's own verdict first: when it cut a client off ("disconnect.overflow", "stopped reading") the reader's end of the stream that follows
+        // must not be what the log says)
+        if c.state != State::Closed && c.th.as_ref().is_some_and(|t| matches!(t.sh.w_state.load(Acquire), threaded::W_OVERFLOW | threaded::W_STALLED)) && Self::th_flush(c) {
+            return;
+        }
+        if let Some(th) = &c.th {
+            th.wake_reader_if_due();
+        }
         let mut applied = 0usize;
         while applied < MAX_DRAIN_PER_POLL && c.state != State::Closed {
             let Some(item) = c.th.as_ref().and_then(|t| t.sh.pop(applied == 0)) else { break };
@@ -692,15 +775,15 @@ impl Listener {
                         Self::resume(c, ctrl);
                     }
                 }
+                // (no `abort` for the end of the stream or a socket error: what was handed to the writer is still written for a moment, as the inline
+                // transport wrote it at once; a pinger that half-closes after its request still gets the answer)
                 Item::Eof => {
                     crate::slog!("{} lost connection", who(c));
                     c.state = State::Closed;
-                    Self::abort(c);
                 }
                 Item::Io(e) => {
                     crate::slog!("{} lost connection: {e}", who(c));
                     c.state = State::Closed;
-                    Self::abort(c);
                 }
                 Item::Timeout => Self::fail(c, "java.net.SocketTimeoutException: Read timed out"),
             }
@@ -815,7 +898,8 @@ impl Listener {
             }
         }
         if c.th.is_some() {
-            return Self::th_flush(c);
+            Self::th_flush(c);
+            return;
         }
         let mut written = 0;
         while written < c.wbuf.len() {

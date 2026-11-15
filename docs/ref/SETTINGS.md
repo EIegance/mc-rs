@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 339 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 341 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -348,7 +348,7 @@ Every key of the settings registry: 339 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
-| `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections are read and written on their own threads, not the tick; read at server start or Open to LAN; off is vanilla. |
+| `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections are read and written on their own threads, not the tick (shorter worst ticks); read at server start or Open to LAN; off is vanilla. |
 | `extended_view_distance` | Extended View Distance | `off` | on / off | - | Next world | - | Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth. |
 
 ## Backports
@@ -414,6 +414,8 @@ Every key of the settings registry: 339 rows on 9 pages, in registry order, one 
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
 | `max-connections-per-ip` | Connections per IP | `32` | 0..100 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
 | `login-timeout` | Login Timeout | `60` | 0..600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
+| `max-pending-logins` | Pending Logins | `256` | 0..1000 step 10 | - | Restart | - | The most connections that have not finished logging in (a list ping counts until it closes) the server holds in all, 0 for no limit; loopback is exempt. |
+| `max-pending-per-ip` | Pending per IP | `16` | 0..100 step 1 | - | Restart | - | The same limit for one address; an IPv6 address counts by its /64, which one machine or subscriber holds whole. 0 for no limit. |
 | `server-log-times` | Log Time Stamps | `true` | on / off | - | Restart | - | Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file. |
 | `refuse-newer-world` | Refuse Newer World | `false` | on / off | - | Restart | - | The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on. |
 | **World Generation** | | | | | | | |
