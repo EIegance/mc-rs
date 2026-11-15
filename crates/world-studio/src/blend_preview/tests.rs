@@ -381,3 +381,18 @@ fn demo_world() {
         std::fs::write(dir.join("level.dat"), world.level_dat(&level)).unwrap();
     });
 }
+
+/// AUDIT-1115 #8: the mirror of a tall / deep world has the world's vertical bounds (it used to preview with the vanilla ones, cutting terrain
+/// the server does not cut).
+#[test]
+fn the_mirror_of_a_tall_world_has_its_bounds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().join("real");
+    let made = WorldGenSetup::create_with_bounds(&real, "vanilla", WorldGeneratorType::Default, mc_worldgen_config::WorldBounds::TALL).unwrap();
+    assert_eq!(made.bounds, mc_worldgen_config::WorldBounds::TALL);
+    let saved = Saved { seed: SEED, generator: WorldGeneratorType::Default, chunks: Vec::new(), worldgen_dir: Some(WorldGenStore::folder(&real)), versions: Vec::new(), active_hash: None, data_dir: None };
+    let mirror = tmp.path().join("mirror");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let setup = make_worldgen(&mirror, &saved).unwrap();
+    assert_eq!(setup.bounds, mc_worldgen_config::WorldBounds::TALL);
+}

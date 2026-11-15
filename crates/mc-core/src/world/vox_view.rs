@@ -85,7 +85,7 @@ impl World {
             .filter_map(|(&id, e)| match e {
                 Entity::PathMob(m) if m.kind == MobKind::Villager => {
                     let vox = m.vil.vox.as_deref()?;
-                    (self.vox_village_near(m.base.x, m.base.z) == Some(vi)).then(|| VillagerInfo { eid: id, network_id: m.base.network_id, vox: vox.clone(), adult: m.age >= 0 })
+                    (self.vox_village_of_villager(id) == Some(vi)).then(|| VillagerInfo { eid: id, network_id: m.base.network_id, vox: vox.clone(), adult: m.age >= 0 })
                 }
                 _ => None,
             })

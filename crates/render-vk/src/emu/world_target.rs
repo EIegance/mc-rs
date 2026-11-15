@@ -658,7 +658,7 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, taau, taau_in, taau_rects, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
@@ -738,6 +738,7 @@ impl Inner {
             unsafe { device.raw().cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
             match taau_in.take() {
                 Some(tf) => {
+                    *taau_idle = 0;
                     if taau.is_none() {
                         match crate::post::taau::Taau::new(&device) {
                             Ok(z) => *taau = Some(Box::new(z)),
@@ -774,6 +775,15 @@ impl Inner {
                     if let Some(z) = taau.as_mut() {
                         z.forget();
                     }
+                }
+            }
+        } else if taau.is_some() {
+            // (SESSION-AUDIT 1115: TAAU switched off: its history (two images of the frame's size) is freed after a while, once the frames that may read it are done)
+            *taau_idle += 1;
+            if *taau_idle >= crate::emu::TAAU_IDLE_FRAMES {
+                *taau_idle = 0;
+                if let Some(z) = taau.take() {
+                    device.retire(move |_| drop(z));
                 }
             }
         }

@@ -146,3 +146,24 @@ fn a_content_pack_config_published_onto_the_old_world_loads_after_a_restart() {
         again.config_for_hash(&v.hash).unwrap().unwrap();
     }
 }
+
+/// AUDIT-1115 #3: a version named in the short-lived `deep.ruins: false` hash form is the same config as today's: publishing it again keeps its
+/// number (a duplicate would make a new frontier and every chunk since the last switch "foreign" to an identical generator).
+#[test]
+fn a_window_form_version_published_again_keeps_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = deep_changed();
+    let name = WorldGenStore::create(dir.path(), &cfg).unwrap().active_version().hash.clone();
+    let Ok(mut input) = serde_json::from_str::<serde_json::Value>(&cfg.hash_input()) else { panic!("hash input is JSON") };
+    input["deep"].as_object_mut().unwrap().insert("ruins".into(), false.into());
+    let legacy = canonical::sha256_hex(canonical::canonical(&input).as_bytes())[..16].to_string();
+    let versions = dir.path().join("worldgen/versions");
+    std::fs::rename(versions.join(format!("0000-{name}.json")), versions.join(format!("0000-{legacy}.json"))).unwrap();
+    std::fs::write(dir.path().join("worldgen/active.txt"), format!("0000-{legacy}\n")).unwrap();
+    let mut store = WorldGenStore::open(dir.path()).unwrap().expect("opens");
+    assert_eq!(store.active_version().hash, legacy);
+    assert_eq!(store.add_version(&cfg).unwrap(), 0, "the same config: the same version");
+    assert_eq!(store.publish(&cfg).unwrap(), 0);
+    assert_eq!(store.versions().len(), 1, "no duplicate version");
+    assert_eq!(store.active_stamp().config, legacy);
+}

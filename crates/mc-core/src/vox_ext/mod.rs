@@ -4,6 +4,7 @@
 
 pub mod beats;
 pub mod books;
+pub mod chronicle;
 pub mod cleric;
 pub mod config;
 pub mod events;
@@ -70,6 +71,9 @@ pub struct VoxWorld {
 /// A title to send: (kind 0 tier-up / 1 conquest, tier, village name, bell position).
 pub type VoxTitle = (u8, u8, String, (i32, i32, i32));
 
+/// A4-5: the monsters of the world at one tick: (tick, entity count, positions).
+pub type HostileList = (i64, usize, Vec<(f64, f64, f64)>);
+
 /// A3-2a: the progress of one villager's walk (never saved): the target cell, the closest it got (squared), the world time of its last progress and of the last
 /// call, and whether it gave up (`walk.giveup` ticks without getting closer).
 #[derive(Clone, Debug, Default)]
@@ -110,6 +114,10 @@ pub struct VoxRuntime {
     pub leash_ok: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// A4-5: the path budget of each village (`world/vox/walk.rs`).
+    pub path_budget: crate::world::vox::walk::PathBudgets,
+    /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.
+    pub hostiles: Option<HostileList>,
     /// The tick `walks` was last pruned.
     pub walks_pruned: i64,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
@@ -123,6 +131,8 @@ pub struct VoxRuntime {
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
     pub spawn_saved: std::collections::HashSet<[i32; 3]>,
     pub spawn_at: Option<i64>,
+    /// A4-2: the weddings' pairs and the birth visits.
+    pub moments: chronicle::MomentRt,
 }
 
 impl VoxRuntime {
@@ -193,7 +203,7 @@ mod tests {
     #[test]
     fn a_fresh_villager_is_an_unemployed_novice() {
         let v = VoxVillager::fresh(1);
-        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, 2));
+        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, crate::world::vox::nbt::VERSION as u8));
         assert!(v.offers.is_empty() && v.job.is_none());
     }
 }

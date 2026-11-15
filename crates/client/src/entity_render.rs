@@ -801,11 +801,11 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
                 // (alpha 2: a bandit is drawn as the guard's humanoid too, tinted dark red; a guard carries its rank's badge)
                 MobKind::Villager if m.vil.vox.as_deref().is_some_and(crate::vox_show::is_humanoid) => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
                     (Kind::ZombieVillager { converting: false, vox }, m.age < 0)
                 }
                 MobKind::Villager => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial));
+                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
                     (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(crate::vox_show::is_sleeping), vox }, m.age < 0)
                 }
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
@@ -1617,16 +1617,24 @@ fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32)
         grass: [f32; 2],
         angry: [f32; 2],
         eating: [f32; 2],
+        /// When the horse was last drawn (SESSION-AUDIT 1115: tracks of horses unseen for a minute are dropped; the progresses settle within a second, so the
+        /// track a horse seen again gets, started at its limits, is the one it would have had).
+        seen: Option<std::time::Instant>,
     }
     thread_local! {
         static TRACKS: RefCell<std::collections::HashMap<u64, Track>> = RefCell::new(std::collections::HashMap::new());
     }
     TRACKS.with(|cell| {
         let mut map = cell.borrow_mut();
+        let now = std::time::Instant::now();
+        if map.len() > 128 {
+            map.retain(|_, t| t.seen.is_none_or(|s| now.duration_since(s) < std::time::Duration::from_secs(60)));
+        }
         // (an entity first seen long after it began has been in this state for a while: the progresses are at their limits)
         let tr = map.entry(id).or_insert(Track { ticks: if ticks >= 40 { ticks - 30 } else { ticks - 1 }, ..Default::default() });
         let steps = if ticks == tr.ticks { 0 } else { (ticks - tr.ticks).clamp(1, 30) };
         tr.ticks = ticks;
+        tr.seen = Some(now);
         for _ in 0..steps {
             tr.grass[0] = tr.grass[1];
             let g = &mut tr.grass[1];
@@ -1675,6 +1683,16 @@ fn horse_progress(id: u64, ticks: i32, hs: &mc_core::entity::HorseState, t: f32)
     })
 }
 
+/// Layer indices (coat 0..7, markings 0..5, armour 0..4) of a horse's synced variant / armour. The original indexes its arrays
+/// directly and throws on a value outside them (a server `/summon horse {Variant:7}`); an out-of-range part is drawn as 0 here
+/// (white coat, no markings, no armour) so a bad value from the server cannot crash the client every frame.
+fn horse_layer_indices(variant: i32, armor: i32) -> (usize, usize, usize) {
+    let coat = (variant & 0xFF) as usize;
+    let marking = ((variant & 0xFF00) >> 8) as usize;
+    let armor = armor as usize;
+    (if coat < 7 { coat } else { 0 }, if marking < 5 { marking } else { 0 }, if armor < 4 { armor } else { 0 })
+}
+
 /// `HorseRenderer.getTextureLocation`: a horse (type 0) or any armoured one is a `LayeredTexture` of the coat, the
 /// markings and the armour; the other types have their own texture.
 fn bind_horse(ctx: &mut Ctx, h: &HorseKind) {
@@ -1702,9 +1720,7 @@ fn bind_horse(ctx: &mut Ctx, h: &HorseKind) {
     ];
     let t = h.anim.htype;
     if t == 0 {
-        let coat = (h.variant & 0xFF) as usize;
-        let marking = ((h.variant & 0xFF00) >> 8) as usize;
-        let armor = h.armor as usize;
+        let (coat, marking, armor) = horse_layer_indices(h.variant, h.armor);
         let key = format!("#horse/{coat}/{marking}/{armor}");
         ctx.bind_layered(&key, &[Some(COATS[coat]), MARKINGS[marking], ARMOR[armor]]);
         return;
@@ -1733,7 +1749,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
-        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose(vox.activity, vox.time)),
+        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
         Kind::SnowGolem => r.snow_golem.render(a, SCALE),
@@ -4166,6 +4182,16 @@ fn fireball_scale(small: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// Crash audit 1115 #3: a horse variant or armour outside the texture tables (`/summon horse {Variant:7}`) indexed past them.
+    #[test]
+    fn horse_layers_stay_inside_their_tables() {
+        assert_eq!(horse_layer_indices(0x0204, 3), (4, 2, 3));
+        assert_eq!(horse_layer_indices(7, 0), (0, 0, 0));
+        assert_eq!(horse_layer_indices(0x0500, 9), (0, 0, 0));
+        assert_eq!(horse_layer_indices(-1, -5), (0, 0, 0));
+        assert_eq!(horse_layer_indices(0x7FFF_FFFF, i32::MAX), (0, 0, 0));
+    }
+
     use super::*;
 
     fn mob_with(name: &str, visible: bool) -> (mc_core::entity::Entity, u64) {

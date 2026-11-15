@@ -251,6 +251,9 @@ pub mod flag {
     pub const UNREACH_BED: i32 = 1 << 23;
     pub const UNREACH_JOB: i32 = 1 << 24;
     pub const UNREACH_BELL: i32 = 1 << 25;
+    /// Alpha 4 (A4-2): the villager reached / lost a level at today's dawn and the show waits for a player within 24 blocks (cleared at the next dawn evaluation).
+    pub const LEVEL_UP_SHOW: i32 = 1 << 26;
+    pub const LEVEL_DOWN_SHOW: i32 = 1 << 27;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.
@@ -468,6 +471,9 @@ pub struct VoxVillage {
     /// Alpha 4 (A4-1): what the last dawn counted for the happiness (runtime, never saved; `None` until the first dawn after a load): the Ledger splits the
     /// happiness into its parts and inputs from it.
     pub happy_input: Option<super::happiness::HappyInput>,
+    /// Alpha 4 (A4-2): the chronicle (the last 64 events, oldest first; saved) and a wedding waiting for the next gather (saved).
+    pub chronicle: Vec<super::chronicle::Row>,
+    pub wedding_due: bool,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.

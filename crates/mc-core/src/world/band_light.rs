@@ -119,6 +119,10 @@ impl World {
             }
         }
         let Some(s) = c.section_at_light_mut(y) else { return false };
+        // (a section made by a band packet of another sky setting has no sky array: nothing to write)
+        if t == LightType::Sky && s.sky_light.is_none() {
+            return false;
+        }
         let (lx, lz) = (x & 15, z & 15);
         let changed = match t {
             LightType::Sky => {

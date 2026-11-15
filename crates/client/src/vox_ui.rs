@@ -130,13 +130,15 @@ struct State {
     trader: Option<Trader>,
     needs: Option<NeedsInfo>,
     happy: Option<HappyInfo>,
+    /// The last History message: (village, the chronicle, oldest first).
+    history: Option<(i32, Vec<ch::HistoryRow>)>,
     ui_flags: u8,
     village: Option<VillageInfo>,
     open_ledger: bool,
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, ui_flags: 0, village: None, open_ledger: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -180,6 +182,51 @@ pub fn need_hints_on() -> bool {
 /// The last Happy message (the happiness split of the village the last Ledger or trade window was about).
 pub fn happy() -> Option<HappyInfo> {
     with(|s| s.happy.clone())
+}
+
+/// The last History message of the village `village` (its chronicle, oldest first); `None` when the server sent none for it (older server, `events.chronicle` off).
+pub fn history(village: i32) -> Option<Vec<ch::HistoryRow>> {
+    with(|s| s.history.as_ref().filter(|(v, _)| *v == village).map(|(_, r)| r.clone()))
+}
+
+/// The line of a chronicle row: "Day 41: a Journeyman Farmer died (zombie)". Never names the village's heart or a villager.
+pub fn history_text(r: &ch::HistoryRow) -> String {
+    use ch::history as h;
+    use mc_core::vox_ext::chronicle as c;
+    use mc_core::vox_ext::types::{tier, LEVEL_NAMES};
+    let article = |s: &str| if s.starts_with(['A', 'E', 'I', 'O', 'U']) { format!("an {s}") } else { format!("a {s}") };
+    let prof = Prof::from_id(r.arg).filter(|p| *p != Prof::Unemployed).map(|p| p.name());
+    let level = |l: u8| LEVEL_NAMES.get(usize::from(l).wrapping_sub(1)).copied().unwrap_or("Novice");
+    let what = match r.kind {
+        h::DEATH => {
+            let row = c::Row { day: r.day, kind: r.kind, arg: r.arg, arg2: r.arg2 };
+            let who = match (prof, c::death_level(&row)) {
+                (Some(p), l @ 1..=5) => format!("{} {p}", level(l)),
+                (Some(p), _) => p.to_string(),
+                _ => "villager".to_string(),
+            };
+            let by = match c::death_cause(&row) {
+                c::cause::ZOMBIE => " (zombie)",
+                c::cause::PLAYER => " (a player)",
+                c::cause::FALL => " (a fall)",
+                c::cause::FIRE => " (fire)",
+                c::cause::DROWNING => " (drowning)",
+                _ => "",
+            };
+            format!("{} died{by}", article(&who))
+        }
+        h::TIER => format!("now {}", article(tier::name(r.arg))),
+        h::WEDDING => "a wedding".to_string(),
+        h::BIRTH => "a child was born".to_string(),
+        h::LEVEL_UP => format!("{} reached {}", article(prof.unwrap_or("villager")), level(r.arg2)),
+        h::LEVEL_DOWN => format!("{} fell back to {}", article(prof.unwrap_or("villager")), level(r.arg2.saturating_sub(1).max(1))),
+        h::FUNERAL => "a funeral".to_string(),
+        h::FEAST => "a feast".to_string(),
+        h::FESTIVAL => "a festival".to_string(),
+        h::CONQUEST => "a hostile village was conquered".to_string(),
+        _ => "something happened".to_string(),
+    };
+    format!("Day {}: {what}", r.day)
 }
 
 /// The last VillageInfo.
@@ -272,6 +319,7 @@ pub fn on_message(data: &[u8]) {
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
         ch::Message::Ui { flags } => s.ui_flags = flags,
+        ch::Message::History { village, rows } => s.history = Some((village, rows)),
         ch::Message::Happy { village, needs, needs_max, safety, leisure, rows } => s.happy = Some(HappyInfo { village, needs, needs_max, safety, leisure, rows }),
         ch::Message::Price { window, entity, parts, rows } => {
             // (only for the window it was sent for, and only when it has one row for each offer the screen shows)
@@ -285,7 +333,7 @@ pub fn on_message(data: &[u8]) {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));
             }
         }
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::History { .. } => {}
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } => {}
     });
 }
 
@@ -524,6 +572,24 @@ mod tests {
         assert_eq!(hint_text(&row(ch::hint::LEVEL_WARNING, 2, 0)), "Warning: 2 days before losing a level");
         assert_eq!(hint_text(&row(ch::hint::NONE, 0, 0)), "");
         assert_eq!(hint_text(&row(200, 0, 0)), "Not met");
+    }
+
+    #[test]
+    fn the_chronicle_reads_like_the_proposal_and_never_names_the_heart() {
+        use ch::history as h;
+        let row = |kind, arg, arg2| ch::HistoryRow { day: 41, kind, arg, arg2 };
+        assert_eq!(history_text(&row(h::DEATH, 1, 1 | (3 << 4))), "Day 41: a Journeyman Farmer died (zombie)");
+        assert_eq!(history_text(&row(h::DEATH, 5, 0)), "Day 41: a Librarian died");
+        assert_eq!(history_text(&row(h::DEATH, 0, 0)), "Day 41: a villager died");
+        assert_eq!(history_text(&row(h::TIER, 2, 0)), "Day 41: now a Town");
+        assert_eq!(history_text(&row(h::TIER, 0, 0)), "Day 41: now a Hamlet");
+        assert_eq!(history_text(&row(h::WEDDING, 0, 0)), "Day 41: a wedding");
+        assert_eq!(history_text(&row(h::LEVEL_UP, 1, 4)), "Day 41: a Farmer reached Expert");
+        assert_eq!(history_text(&row(h::LEVEL_DOWN, 8, 3)), "Day 41: an Armorer fell back to Apprentice");
+        for k in 0..=12u8 {
+            let t = history_text(&row(k, 1, 0)).to_lowercase();
+            assert!(t.starts_with("day 41: ") && !t.contains("bell"), "{t}");
+        }
     }
 
     fn sample_happy() -> HappyInfo {

@@ -47,13 +47,16 @@ pub const SONAR_STAND_IN: i32 = 25;
 pub const PLACEHOLDER_STAND_IN: i32 = 7;
 
 /// The level of a client: what it announced on `MCRS|Ids`, else inferred from the channels it registered (never a kick, user 2026-11-11).
-pub fn client_level(announced: Option<u32>, registered_ext: bool, registered_sonar: bool) -> u32 {
+///
+/// `MCRS|Ext` alone is not enough for [`LEGACY_LEVEL`]: the Rust clients of COMPAT 2..27 register it but lack the VOX blocks (206..=218, COMPAT 27, which also registered
+/// `MCRS|Vox`), so `Ext` without `Vox` is treated as vanilla (everything substituted, nothing crashes).
+pub fn client_level(announced: Option<u32>, registered_ext: bool, registered_vox: bool, registered_sonar: bool) -> u32 {
     if let Some(l) = announced {
         return l;
     }
     if registered_sonar {
         SONAR_LEVEL
-    } else if registered_ext {
+    } else if registered_ext && registered_vox {
         LEGACY_LEVEL
     } else {
         VANILLA_LEVEL
