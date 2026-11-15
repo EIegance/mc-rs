@@ -24,6 +24,8 @@ pub struct Row {
     pub size: u64,
     /// What removing it does (shown before).
     pub removal: Vec<String>,
+    /// Made by World Studio (its `created_by`): the pack this Studio updates when it has no id of its own yet.
+    pub studio: bool,
 }
 
 /// What the page asks the app to do.
@@ -32,6 +34,9 @@ pub enum PackAction {
     Export,
     /// Build the pack from the page and add it to the opened world (and take over its world gen).
     Apply,
+    /// Build the pack from the page's content only (the world gen of the editor is left out) and publish it to the connected server: the Loot page's
+    /// button.
+    PublishContent,
     /// Add a pack file to the opened world.
     AddFile,
     Remove(String),
@@ -47,6 +52,15 @@ pub enum PackAction {
 
 pub struct PackPage {
     pub name: String,
+    /// The pack's id; empty = made from the name until a build fixes it. Stays when the name changes: a renamed config updates the pack.
+    pub id: String,
+    /// The world / server the id was last looked for in (see [`PackPage::adopt`]).
+    adopt_key: String,
+    /// What the texts were when the page was last saved (see [`PackPage::dirty`]).
+    base_fp: u64,
+    /// An apply to a world that runs on a worker thread (a backup of every pack and a world gen takeover take seconds): its answer, and whether
+    /// a good answer means the pages are saved.
+    task: Option<(std::sync::mpsc::Receiver<Result<String, String>>, bool)>,
     pub author: String,
     pub version: String,
     pub description: String,
@@ -64,8 +78,12 @@ pub struct PackPage {
 
 impl Default for PackPage {
     fn default() -> Self {
-        Self {
+        let mut p = Self {
             name: String::new(),
+            id: String::new(),
+            adopt_key: String::new(),
+            base_fp: 0,
+            task: None,
             author: String::new(),
             version: "1".into(),
             description: String::new(),
@@ -77,7 +95,9 @@ impl Default for PackPage {
             warnings: Vec::new(),
             backups: 0,
             confirm_remove: None,
-        }
+        };
+        p.base_fp = p.fingerprint();
+        p
     }
 }
 
@@ -111,6 +131,7 @@ pub fn world_rows(world: &Path) -> (Vec<Row>, Vec<String>, usize) {
                     pending_restart: p.pending_restart,
                     size: p.bytes.len() as u64,
                     removal: c.removal_notes(&p.file),
+                    studio: p.pack.manifest.created_by.starts_with("World Studio"),
                 })
                 .collect();
             let backups = mc_content::world::backup_names(world).len();
@@ -139,6 +160,7 @@ pub fn live_rows(info: &Value) -> Vec<Row> {
                     pending_restart: p.get("pending_restart").and_then(Value::as_bool).unwrap_or(false),
                     size: p.get("size").and_then(Value::as_u64).unwrap_or(0),
                     removal: Vec::new(),
+                    studio: s(p, "created_by").starts_with("World Studio"),
                 })
                 .collect()
         })
@@ -157,12 +179,112 @@ impl PackPage {
     /// The texts as the manifest takes them.
     pub fn meta(&self) -> mc_content::Meta {
         mc_content::Meta {
-            id: String::new(),
+            id: self.id.trim().to_string(),
             name: self.name.trim().to_string(),
             author: self.author.trim().to_string(),
             description: self.description.trim().to_string(),
             version: self.version.trim().to_string(),
             needs: Vec::new(),
+        }
+    }
+
+    /// Run an apply to the world `folder` on a worker thread; [`poll_task`](Self::poll_task) brings the answer.
+    pub fn start_apply(&mut self, folder: PathBuf, bytes: Vec<u8>, merge: Option<Vec<mc_content::pack::Section>>, saves: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(apply_pack_to_world(&folder, &bytes, merge.as_deref()));
+        });
+        self.task = Some((rx, saves));
+    }
+
+    pub fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// The answer of the apply that was running, once (and whether it saved the pages).
+    pub fn poll_task(&mut self) -> Option<(Result<String, String>, bool)> {
+        let (rx, saves) = self.task.as_ref()?;
+        let saves = *saves;
+        match rx.try_recv() {
+            Ok(r) => {
+                self.task = None;
+                Some((r, saves))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.task = None;
+                Some((Err("the apply stopped without an answer".into()), saves))
+            }
+        }
+    }
+
+    /// The id the pack gets: the one fixed or typed, else the name's.
+    pub fn effective_id(&self) -> String {
+        if self.id.trim().is_empty() {
+            mc_content::pack::slugify(&self.name)
+        } else {
+            self.id.trim().to_string()
+        }
+    }
+
+    fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&self.name, &self.author, &self.version, &self.description, self.include_worldgen, self.include_preview, &self.id).hash(&mut h);
+        h.finish()
+    }
+
+    /// The texts were changed since the page was last saved (exported, applied, published).
+    pub fn dirty(&self) -> bool {
+        self.fingerprint() != self.base_fp
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.base_fp = self.fingerprint();
+    }
+
+    /// The name follows the config's name until the person types another (done every frame, not only while the page is shown: the Loot page's
+    /// publish builds from this page too).
+    pub fn sync_name(&mut self, cfg_name: &str) {
+        if self.name.trim().is_empty() || self.name == self.named_for {
+            let clean = !self.dirty();
+            self.name = cfg_name.to_string();
+            self.named_for = cfg_name.to_string();
+            if clean {
+                self.mark_saved();
+            }
+        }
+    }
+
+    /// Read the world's packs when another world opened.
+    pub fn ensure_rows(&mut self, world: Option<&Path>) {
+        if self.rows_for.as_deref() != world {
+            self.refresh(world);
+        }
+    }
+
+    /// A pack with no id of its own yet takes the id of the pack World Studio made earlier in the opened world or on the connected server, when
+    /// there is exactly one: the Studio then updates it, whatever the config is called today (Studio audit 1115: a renamed config added a second
+    /// pack). Looks once per world / server.
+    pub fn adopt(&mut self, live: Option<&Value>) {
+        let key = format!("{:?}|{}", self.rows_for, live.is_some_and(|v| v.get("packs").is_some()));
+        if key == self.adopt_key {
+            return;
+        }
+        self.adopt_key = key;
+        if !self.id.trim().is_empty() {
+            return;
+        }
+        let on_server = live.map(live_rows).unwrap_or_default();
+        let mut ids: Vec<String> = self.rows.iter().chain(on_server.iter()).filter(|r| r.studio).map(|r| r.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        if let [only] = ids.as_slice() {
+            let clean = !self.dirty();
+            self.id = only.clone();
+            if clean {
+                self.mark_saved();
+            }
         }
     }
 
@@ -188,13 +310,8 @@ impl PackPage {
     /// The page. Returns what the person clicked.
     pub fn show(&mut self, ui: &mut egui::Ui, env: &Env) -> Option<PackAction> {
         let mut out = None;
-        if self.rows_for.as_deref() != env.world {
-            self.refresh(env.world);
-        }
-        if self.name.trim().is_empty() || self.name == self.named_for {
-            self.name = env.cfg_name.to_string();
-            self.named_for = env.cfg_name.to_string();
-        }
+        self.ensure_rows(env.world);
+        self.sync_name(env.cfg_name);
         let dark = ui.visuals().dark_mode;
         let p = crate::theme::palette(dark);
         crate::theme::heading(ui, "Pack");
@@ -204,7 +321,10 @@ impl PackPage {
         crate::theme::section(ui, p, "This pack");
         egui::Grid::new("pack-meta").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(300.0).char_limit(mc_content::pack::MAX_NAME)).on_hover_text("Also the pack's id (lower case letters, digits and underscores): content gets names like villages_plus:tower");
+            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(300.0).char_limit(mc_content::pack::MAX_NAME)).on_hover_text("What the pack is called in lists. Its id (below) is made from it the first time");
+            ui.end_row();
+            ui.label("Pack id");
+            ui.add(egui::TextEdit::singleline(&mut self.id).desired_width(300.0).char_limit(32).hint_text(mc_content::pack::slugify(&self.name))).on_hover_text("What the pack is known by: its content gets names like id:tower. It stays when you rename the config, so publishing again updates the same pack. Type the id of a pack in the world to update that one; empty = made from the name");
             ui.end_row();
             ui.label("Author");
             ui.add(egui::TextEdit::singleline(&mut self.author).desired_width(300.0).char_limit(mc_content::pack::MAX_AUTHOR));
@@ -218,7 +338,10 @@ impl PackPage {
         });
         ui.checkbox(&mut self.include_worldgen, format!("Include the world gen of the editor (config {})", env.cfg_hash)).on_hover_text("The pack's world gen part: the whole config and its custom biomes. Switch off for a pack of other content only");
         ui.checkbox(&mut self.include_preview, "Include a picture of the map").on_hover_text("The 2D map as it is now, shown to whoever looks at the pack");
-        let can_build = !self.name.trim().is_empty() && (env.valid || !self.include_worldgen);
+        let can_build = !self.name.trim().is_empty() && (env.valid || !self.include_worldgen) && self.task.is_none();
+        if self.task.is_some() {
+            ui.weak("Working on the world ...");
+        }
         if !env.valid && self.include_worldgen {
             ui.colored_label(ui.visuals().error_fg_color, "The config has problems: fix them first, or leave the world gen out of the pack.");
         }
@@ -246,7 +369,7 @@ impl PackPage {
             ui.weak(format!("{}  (applied in this order, a later pack wins on the same id)", mc_content::world::folder(world).display()));
             self.list(ui, env.read_only, false, &mut out);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!env.read_only, egui::Button::new("Add a pack file ...")).on_hover_text("Add an .mcsp (or an old .mcwg) to this world; a backup is made first").clicked() {
+                if ui.add_enabled(!env.read_only && self.task.is_none(), egui::Button::new("Add a pack file ...")).on_hover_text("Add an .mcsp (or an old .mcwg) to this world; a backup is made first").clicked() {
                     out = Some(PackAction::AddFile);
                 }
                 let tip = format!("Put the content folder back as it was before the last change ({} backup{} kept)", self.backups, if self.backups == 1 { "" } else { "s" });
@@ -366,9 +489,12 @@ pub fn ensure_closed(folder: &Path) -> Result<(), String> {
 /// Add a pack (bytes) to a CLOSED world and take over its world gen part: the pack goes into `content/packs/` (backup first, lock updated), and
 /// when the world has a `worldgen/` folder the pack's config becomes a new active version (the same store path as the server's, so chunks made
 /// later blend into the existing ones). The line for the status bar.
-pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String> {
+pub fn apply_pack_to_world(folder: &Path, bytes: &[u8], merge: Option<&[mc_content::pack::Section]>) -> Result<String, String> {
     ensure_closed(folder)?;
-    let report = mc_content::world::add_pack(folder, bytes)?;
+    let report = match merge {
+        Some(replace) => mc_content::world::add_pack_merging(folder, bytes, replace)?,
+        None => mc_content::world::add_pack(folder, bytes)?,
+    };
     let mut text = format!("{} {} ({}).", if report.replaced { "Updated" } else { "Added" }, report.name, report.summary.describe());
     let mut c = mc_content::world::open(folder)?.ok_or("the content folder vanished")?;
     if let Some(src) = c.worldgen_pending() {
@@ -393,18 +519,93 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8]) -> Result<String, String
     Ok(text)
 }
 
+/// The pack of an opened world with this id, or why there is none (the pages' "load from this world" take one pack's entries only: the entries of
+/// another pack would be copied into this one and made twice).
+pub fn pack_in(c: &mc_content::WorldContent, id: &str) -> Result<(), String> {
+    if c.active().any(|p| p.pack.manifest.id == id) {
+        return Ok(());
+    }
+    let ids: Vec<String> = c.active().map(|p| format!("\"{}\"", p.pack.manifest.id)).collect();
+    Err(if ids.is_empty() {
+        "This world has no content packs.".into()
+    } else {
+        format!("This world has no pack with the id \"{id}\" (it has {}). Type one of those ids as the Pack id on the Pack page, then load.", ids.join(", "))
+    })
+}
+
+/// What a page's pack entries are, as one number for "changed since saved": 0 for nothing, else a hash of the names and bytes (an error counts by
+/// its text, so a page that cannot build is not "clean").
+pub fn fingerprint(entries: Result<std::collections::BTreeMap<String, Vec<u8>>, String>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match entries {
+        Ok(m) if m.is_empty() => return 0,
+        Ok(m) => {
+            for (k, v) in &m {
+                k.hash(&mut h);
+                v.hash(&mut h);
+            }
+        }
+        Err(e) => e.hash(&mut h),
+    }
+    h.finish().max(1)
+}
+
 /// The bytes of the page's pack: the draft's world gen (when included), the preview picture (when given) and the texts.
-pub fn build_pack(page: &PackPage, cfg: &mc_worldgen_config::WorldgenConfig, preview: Option<Vec<u8>>, structures: std::collections::BTreeMap<String, Vec<u8>>) -> Result<mc_content::ContentPack, String> {
+///
+/// `worldgen`: false leaves the world gen out whatever the page's checkbox says (the Loot page's publish must not make the editor's draft the
+/// server's active world gen).
+pub fn build_pack(page: &PackPage, cfg: &mc_worldgen_config::WorldgenConfig, preview: Option<Vec<u8>>, structures: std::collections::BTreeMap<String, Vec<u8>>, worldgen: bool) -> Result<mc_content::ContentPack, String> {
     let mut extra = structures;
     if let (true, Some(png)) = (page.include_preview, preview) {
         extra.insert(mc_content::pack::PREVIEW.to_string(), png);
     }
-    mc_content::ContentPack::build(&page.meta(), &format!("World Studio {}", crate::VERSION), page.include_worldgen.then_some(cfg), extra).map_err(|e| e.to_string())
+    mc_content::ContentPack::build(&page.meta(), &format!("World Studio {}", crate::VERSION), (page.include_worldgen && worldgen).then_some(cfg), extra).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn studio_row(id: &str, studio: bool) -> Row {
+        Row { file: format!("10-{id}.mcsp"), id: id.into(), name: id.into(), version: "1".into(), summary: String::new(), enabled: true, active: true, pending_restart: false, size: 1, removal: Vec::new(), studio }
+    }
+
+    #[test]
+    fn the_pack_id_stays_when_the_config_is_renamed_and_is_adopted_from_the_worlds_studio_pack() {
+        let mut p = PackPage::default();
+        p.sync_name("MinecraftU");
+        assert_eq!(p.effective_id(), "minecraftu");
+        assert!(!p.dirty(), "the name following the config is not an edit");
+        // a build fixes the id (the app stores it); a renamed config then updates the same pack
+        p.id = p.effective_id();
+        p.mark_saved();
+        p.sync_name("test");
+        assert_eq!(p.name, "test");
+        let pack = build_pack(&p, &mc_worldgen_config::WorldgenConfig::vanilla(), None, Default::default(), false).unwrap();
+        assert_eq!(pack.manifest.id, "minecraftu");
+        assert!(!pack.summary().worldgen, "the loot page's publish leaves the editor's world gen out");
+        // a fresh Studio session: the world's one Studio pack gives its id; two of them (or none) do not
+        let mut q = PackPage::default();
+        q.sync_name("Another");
+        q.rows = vec![studio_row("minecraftu", true), studio_row("hand_made", false)];
+        q.adopt(None);
+        assert_eq!(q.id, "minecraftu");
+        let mut r = PackPage { rows: vec![studio_row("a", true), studio_row("b", true)], ..PackPage::default() };
+        r.adopt(None);
+        assert!(r.id.is_empty());
+    }
+
+    #[test]
+    fn a_page_with_edits_is_not_a_clean_page() {
+        assert_eq!(fingerprint(Ok(Default::default())), 0);
+        let one = std::collections::BTreeMap::from([("loot/a.json".to_string(), b"{}".to_vec())]);
+        let two = std::collections::BTreeMap::from([("loot/a.json".to_string(), b"{\"x\":1}".to_vec())]);
+        assert_ne!(fingerprint(Ok(one.clone())), 0);
+        assert_ne!(fingerprint(Ok(one.clone())), fingerprint(Ok(two)));
+        assert_eq!(fingerprint(Ok(one.clone())), fingerprint(Ok(one)));
+        assert_ne!(fingerprint(Err("bad".into())), 0);
+    }
 
     #[test]
     fn an_open_world_is_not_touched_by_a_content_action() {
@@ -412,7 +613,7 @@ mod tests {
         let world = tmp.path().join("w");
         std::fs::create_dir_all(&world).unwrap();
         mc_core::worldgen_upgrade::touch_session_lock(&world);
-        let e = apply_pack_to_world(&world, b"not even a pack").unwrap_err();
+        let e = apply_pack_to_world(&world, b"not even a pack", None).unwrap_err();
         assert!(e.contains("close it first"), "{e}");
         assert!(ensure_closed(&world).is_err());
         assert!(!world.join("content").exists(), "nothing was written");
@@ -442,8 +643,8 @@ mod tests {
         let mut page = PackPage::default();
         let cfg = mc_worldgen_config::preset("rare-diamonds").unwrap();
         page.name = cfg.name.clone();
-        let pack = build_pack(&page, &cfg, None, Default::default()).unwrap();
-        let text = apply_pack_to_world(&world, &pack.to_bytes().unwrap()).unwrap();
+        let pack = build_pack(&page, &cfg, None, Default::default(), true).unwrap();
+        let text = apply_pack_to_world(&world, &pack.to_bytes().unwrap(), None).unwrap();
         assert!(text.starts_with("Added") && text.contains("Version 1 is active"), "{text}");
         let store = mc_worldgen_config::WorldGenStore::open(&world).unwrap().unwrap();
         assert_eq!(store.active_stamp().config, cfg.content_hash());
@@ -451,7 +652,7 @@ mod tests {
         assert_eq!((rows.len(), warnings.len(), backups), (1, 0, 0));
         assert!(rows[0].summary.contains("world gen") && rows[0].active);
         // applying it again changes nothing (the same pack, the same config)
-        let again = apply_pack_to_world(&world, &pack.to_bytes().unwrap()).unwrap();
+        let again = apply_pack_to_world(&world, &pack.to_bytes().unwrap(), None).unwrap();
         assert!(again.starts_with("Updated"), "{again}");
         assert_eq!(mc_worldgen_config::WorldGenStore::open(&world).unwrap().unwrap().versions().len(), 2);
     }
