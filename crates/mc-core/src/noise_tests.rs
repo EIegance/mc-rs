@@ -217,3 +217,162 @@ fn bench_add() {
         println!("round {round}: new {new:?} reference {:?} ({})", t.elapsed(), v[7]);
     }
 }
+
+/// The implementations the CPU can run, besides the scalar one.
+#[cfg(target_arch = "x86_64")]
+fn simd_modes() -> Vec<NoiseSimd> {
+    let mut v = vec![NoiseSimd::Sse2];
+    if std::arch::is_x86_feature_detected!("avx2") {
+        v.push(NoiseSimd::Avx2);
+    }
+    v
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn simd_modes() -> Vec<NoiseSimd> {
+    Vec::new()
+}
+
+fn compare_modes(n: &ImprovedNoise, r: &Region, init: &[f64], what: &str) -> usize {
+    let mut want = init.to_vec();
+    n.add_scalar(&mut want, r);
+    let modes = simd_modes();
+    for &m in &modes {
+        let mut got = init.to_vec();
+        n.add_with(m, &mut got, r);
+        for (i, (p, q)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(p.to_bits(), q.to_bits(), "{what} {m:?} sample {i} of {r:?}");
+        }
+    }
+    want.len() * modes.len()
+}
+
+/// SSE2 (2 columns) and AVX2 (4 columns) against the scalar code: bit-identical sums over many seeds, positions,
+/// sizes (column counts that do and do not fill the lanes, one-wide, empty) and scales; the 2D and the 3D path.
+#[test]
+fn simd_matches_scalar_bits() {
+    let r = JavaRandom::new(0xFEED5);
+    let mut samples = 0usize;
+    for case in 0..4000u32 {
+        let n = ImprovedNoise::new(&JavaRandom::new(case as i64 * 104729 + 11));
+        let (sx, sy, sz) = match case % 6 {
+            0 => (5, 33, 5),
+            1 => (16, 1, 16),
+            2 => (5, 17, 5),
+            3 => (2 + r.next_int_bounded(4), 1, 2 + r.next_int_bounded(20)),
+            4 => (r.next_int_bounded(4), r.next_int_bounded(5), r.next_int_bounded(4)), // includes empty regions
+            _ => (1 + r.next_int_bounded(9), 1 + r.next_int_bounded(40), 1 + r.next_int_bounded(9)),
+        };
+        let (x, y, z) = (rnd(&r, -3e6, 3e6), rnd(&r, -300.0, 300.0), rnd(&r, -3e6, 3e6));
+        let (scx, scy, scz) = match case % 3 {
+            0 => (684.412 / 2f64.powi(r.next_int_bounded(16)), 684.412 / 2f64.powi(r.next_int_bounded(16)), 684.412),
+            1 => (rnd(&r, 0.0001, 3.0), rnd(&r, 0.0001, 3.0), rnd(&r, 0.0001, 3.0)),
+            _ => (8.55, 4.275, 8.55),
+        };
+        let noise_scale = 2f64.powi(r.next_int_bounded(16) - 15);
+        let len = (sx.max(0) * sy.max(0) * sz.max(0)) as usize;
+        let init: Vec<f64> = (0..len).map(|_| rnd(&r, -2.0, 2.0)).collect();
+        let region = Region { x, y, z, sx, sy, sz, scx, scy, scz, noise_scale };
+        samples += compare_modes(&n, &region, &init, &format!("case {case}"));
+    }
+    assert!(samples > 1_000_000, "{samples}");
+}
+
+/// Extreme operands (non-finite, huge, negative zero) go through the same operations in every implementation.
+#[test]
+fn simd_matches_scalar_bits_on_extreme_inputs() {
+    let n = ImprovedNoise::new(&JavaRandom::new(77));
+    let specials = [0.0, -0.0, 1.0, -1.0, 1e18, -1e18, 3e9, -3e9, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e-310];
+    for &x in &specials {
+        for &z in &specials {
+            for &sc in &[0.0, 1.0, -684.412, f64::NAN] {
+                for (sx, sy, sz) in [(3, 1, 3), (3, 4, 3), (5, 2, 1)] {
+                    let region = Region { x, y: x, z, sx, sy, sz, scx: sc, scy: sc, scz: sc, noise_scale: 0.5 };
+                    let init = vec![0.25; (sx * sy * sz) as usize];
+                    compare_modes(&n, &region, &init, "extreme");
+                }
+            }
+        }
+    }
+}
+
+/// A whole octave stack (`PerlinNoise`) gives the same bits whichever mode `add` picked: the scalar code against the
+/// dispatching `get_region`, on the real call shape.
+#[test]
+fn perlin_get_region_matches_scalar_octaves() {
+    let p = PerlinNoise::new(&JavaRandom::new(12345), 16);
+    let got = p.get_region(None, -320, 0, 64, 5, 33, 5, 684.412, 684.412, 684.412);
+    let mut want = vec![0.0; 5 * 33 * 5];
+    let mut frequency = 1.0f64;
+    for level in &p.levels {
+        let mut dx = -320.0 * frequency * 684.412;
+        let dy = 0.0 * frequency * 684.412;
+        let mut dz = 64.0 * frequency * 684.412;
+        let mut ix = math_helper::lfloor(dx);
+        let mut iz = math_helper::lfloor(dz);
+        dx -= ix as f64;
+        dz -= iz as f64;
+        ix = ix.wrapping_rem(16_777_216);
+        iz = iz.wrapping_rem(16_777_216);
+        dx += ix as f64;
+        dz += iz as f64;
+        let region = Region {
+            x: dx,
+            y: dy,
+            z: dz,
+            sx: 5,
+            sy: 33,
+            sz: 5,
+            scx: 684.412 * frequency,
+            scy: 684.412 * frequency,
+            scz: 684.412 * frequency,
+            noise_scale: frequency,
+        };
+        level.add_scalar(&mut want, &region);
+        frequency /= 2.0;
+    }
+    for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "sample {i}");
+    }
+}
+
+/// Timing of the implementations on the terrain generator's call shapes: `--env NOISE_BENCH=1 -k noise_modes_bench`.
+#[test]
+fn noise_modes_bench() {
+    if std::env::var_os("NOISE_BENCH").is_none() {
+        return;
+    }
+    let n = ImprovedNoise::new(&JavaRandom::new(5));
+    let shapes: [(&str, i32, i32, i32); 3] = [("5x33x5", 5, 33, 5), ("5x17x5", 5, 17, 5), ("16x1x16", 16, 1, 16)];
+    let mut modes = vec![NoiseSimd::Scalar];
+    modes.extend(simd_modes());
+    for (name, sx, sy, sz) in shapes {
+        let mut v = vec![0.0; (sx * sy * sz) as usize];
+        for round in 0..3 {
+            let mut line = format!("{name} round {round}:");
+            for &m in &modes {
+                let t = std::time::Instant::now();
+                for i in 0..20000 {
+                    for o in 0..16 {
+                        let f = 2f64.powi(-o);
+                        let r = Region {
+                            x: i as f64 * 1.37 * f,
+                            y: 0.0,
+                            z: 5.0 * f,
+                            sx,
+                            sy,
+                            sz,
+                            scx: 684.412 * f,
+                            scy: 684.412 * f,
+                            scz: 684.412 * f,
+                            noise_scale: f,
+                        };
+                        n.add_with(m, &mut v, &r);
+                    }
+                }
+                line += &format!(" {m:?} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{line} ({})", v[7]);
+        }
+    }
+}
