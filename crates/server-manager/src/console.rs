@@ -140,7 +140,12 @@ pub struct Console {
     pub ready: bool,
     /// Lines ever added (the UI repaints when it grows).
     pub total: u64,
+    /// Lines of [`SAVE_DONE`] seen: how many `save-all` the server has finished writing (a backup waits for it).
+    pub saves_done: u64,
 }
+
+/// What `mc_serve` prints when a `save-all` has written the world (the console's `Saved the game` comes before the save, not after).
+pub const SAVE_DONE: &str = "[save-all] the world is written";
 
 impl Console {
     pub fn push(&mut self, text: &str, level: Option<Level>) {
@@ -169,12 +174,30 @@ impl Console {
             if text.contains("Done. Listening on") {
                 self.ready = true;
             }
+            if text.contains(SAVE_DONE) {
+                self.saves_done += 1;
+            }
         }
         self.lines.push_back(Line { text, level, time });
         self.total += 1;
         while self.lines.len() > MAX_LINES {
             self.lines.pop_front();
         }
+    }
+}
+
+/// Waits until the server has printed [`SAVE_DONE`] more often than `before` (`Console::saves_done` when the `save-all` was sent) or `timeout` has
+/// passed; true when the save finished.
+pub fn wait_saved(console: &Mutex<Console>, before: u64, timeout: Duration) -> bool {
+    let end = Instant::now() + timeout;
+    loop {
+        if console.lock().unwrap().saves_done > before {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -279,6 +302,9 @@ impl ServerProcess {
     pub fn request_stop(&mut self) {
         if self.stopping_since.is_none() {
             self.stopping_since = Some(Instant::now());
+            // a backup that is running has `save-off` on the world: a server that stops under it writes nothing (vanilla's rule), so saving is
+            // switched on first (harmless when it is on already)
+            self.sender.send("save-on");
             if !self.sender.send("stop") {
                 self.kill();
             }
@@ -389,6 +415,29 @@ mod tests {
         wait_for(&p, |c| has(c, "Saved the world"));
         assert!(p.exit_text().is_some_and(|t| t.ends_with(": 0")));
         assert!(!p.send("say late"), "a stopped server takes no commands");
+    }
+
+    #[test]
+    fn stopping_switches_saving_on_first_so_a_running_backup_cannot_lose_the_world() {
+        let mut p = ServerProcess::spawn(stub_command(), || {}).unwrap();
+        wait_for(&p, |c| c.ready);
+        p.request_stop();
+        wait_for(&p, |c| has(c, "Saved the world"));
+        let c = p.console.lock().unwrap();
+        let save_on = c.lines.iter().position(|l| l.text == "got: save-on").expect("save-on was sent");
+        let saved = c.lines.iter().position(|l| l.text.contains("Saved the world")).unwrap();
+        assert!(save_on < saved);
+    }
+
+    #[test]
+    fn a_backup_waits_for_the_line_the_server_prints_after_its_save() {
+        let c = Mutex::new(Console::default());
+        let before = c.lock().unwrap().saves_done;
+        c.lock().unwrap().push("Saved the game", None);
+        assert!(!wait_saved(&c, before, Duration::from_millis(100)), "the answer of save-all is not the end of the save");
+        c.lock().unwrap().push(&format!("2026-11-13 16:24:05 [INFO] {SAVE_DONE}"), None);
+        assert!(wait_saved(&c, before, Duration::from_millis(100)));
+        assert!(!wait_saved(&c, before + 1, Duration::from_millis(100)), "an older save does not count");
     }
 
     #[test]

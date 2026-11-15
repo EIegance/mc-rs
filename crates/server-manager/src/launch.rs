@@ -40,7 +40,8 @@ pub fn server_command(layout: &Layout, profile_dir: &Path, settings: &ProfileSet
         .as_ref()
         .ok_or("mc_serve was not found: it belongs in the same folder as the manager (mc_serve.exe).")?;
     let mut cmd = Command::new(exe);
-    cmd.current_dir(profile_dir);
+    // `--managed`: the server stops (and saves) when the manager's pipe closes, so a crashed manager leaves no invisible server behind
+    cmd.current_dir(profile_dir).arg("--managed");
     let host = settings.host.trim();
     if !host.is_empty() {
         cmd.args(["--host", host]);
@@ -204,9 +205,9 @@ mod tests {
         assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_current_dir(), Some(profile.as_path()));
         let args: Vec<&OsStr> = cmd.get_args().collect();
-        assert_eq!(args[..2], [OsStr::new("--host"), OsStr::new("0.0.0.0")]);
-        assert_eq!(args[2], OsStr::new("--jar"));
-        assert_eq!(args[4..], [OsStr::new("--op"), OsStr::new("Bob")]);
+        assert_eq!(args[..3], [OsStr::new("--managed"), OsStr::new("--host"), OsStr::new("0.0.0.0")]);
+        assert_eq!(args[3], OsStr::new("--jar"));
+        assert_eq!(args[5..], [OsStr::new("--op"), OsStr::new("Bob")]);
         let env: Vec<_> = cmd.get_envs().filter(|(k, _)| *k == "MC_PERF_LAYER").map(|(_, v)| v.map(|v| v.to_owned())).collect();
         assert_eq!(env, vec![Some(std::ffi::OsString::from("0"))]);
         layout.mc_serve = None;

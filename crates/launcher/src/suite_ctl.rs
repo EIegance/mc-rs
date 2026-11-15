@@ -63,8 +63,10 @@ pub fn is_suite_install(install: &Path) -> bool {
 /// Whether the file at `path` is a running program. A running executable cannot be opened for writing (Windows: sharing violation; Linux:
 /// "text file busy"), which tells this install's processes apart from same-named ones elsewhere without listing processes.
 pub fn exe_in_use(path: &Path) -> bool {
-    path.is_file() && std::fs::OpenOptions::new().write(true).open(path).is_err()
+    mc_update::swap::exe_in_use(path)
 }
+
+pub use mc_update::swap::is_busy_error;
 
 /// The apps of this install that are running now (the names to show). `in_use` tells whether an executable file is running.
 pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'static str> {
@@ -124,8 +126,14 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
             }
         }
     }
-    let plan = suite_update::plan(install, &v.manifest, key);
+    let mut plan = suite_update::plan(install, &v.manifest, key);
     let fresh = record.as_ref().map(|r| suite::freshness(&v.manifest, &r.manifest));
+    if fresh == Some(suite::Freshness::Same) {
+        // (an executable that a server-offered bundle replaced is newer than the suite's, not damaged: putting the suite's back would be a downgrade)
+        let before = plan.changed.len();
+        plan.changed.retain(|f| !mc_update::swap::applied_bundle_matches(install, &f.path));
+        plan.unchanged += before - plan.changed.len();
+    }
     // (an old signed manifest, replayed: never an update. Only a build that is newer than the record, or the same one repairing damaged files, is.)
     let older = fresh == Some(suite::Freshness::Older);
     let newer = fresh.is_none_or(|f| f == suite::Freshness::Newer);

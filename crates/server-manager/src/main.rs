@@ -101,6 +101,8 @@ enum Outcome {
 
 struct Task {
     label: String,
+    /// The profile whose world folder the task works on (restore, upgrade, backup, copy): its server must not start meanwhile.
+    profile: Option<String>,
     rx: Receiver<Outcome>,
 }
 
@@ -236,8 +238,17 @@ impl App {
         self.procs.get(name).map(|p| Arc::clone(&p.console)).or_else(|| self.finished.get(name).cloned())
     }
 
+    /// True while a task works on the world folders of the profile `name` (a server started meanwhile would open a half-written world).
+    fn world_busy(&self, name: &str) -> bool {
+        world_task_running(self.tasks.iter().map(|t| t.profile.as_deref()), name)
+    }
+
     fn start(&mut self, ctx: &egui::Context, name: &str) {
-        if self.procs.contains_key(name) {
+        if self.procs.contains_key(name) || self.closing {
+            return;
+        }
+        if self.world_busy(name) {
+            self.note(false, "Wait for the running world task (restore, upgrade, backup or copy) to finish, then start the server.");
             return;
         }
         let dir = self.layout.profile_dir(name);
@@ -302,7 +313,10 @@ impl App {
             }
             if let Some(pos) = self.restart.iter().position(|r| *r == n) {
                 self.restart.remove(pos);
-                self.start(ctx, &n);
+                // (the window is being closed: a pending restart must not bring the server back)
+                if !self.closing {
+                    self.start(ctx, &n);
+                }
             }
         }
         if self.closing && self.procs.is_empty() {
@@ -348,13 +362,18 @@ impl App {
     }
 
     fn spawn_task(&mut self, ctx: &egui::Context, label: impl Into<String>, f: impl FnOnce() -> Outcome + Send + 'static) {
+        self.spawn_task_for(ctx, None, label, f);
+    }
+
+    /// [`Self::spawn_task`] for work on the world folders of the profile `profile`: its Start button waits for the task.
+    fn spawn_task_for(&mut self, ctx: &egui::Context, profile: Option<String>, label: impl Into<String>, f: impl FnOnce() -> Outcome + Send + 'static) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(f());
             ctx.request_repaint();
         });
-        self.tasks.push(Task { label: label.into(), rx });
+        self.tasks.push(Task { label: label.into(), profile, rx });
     }
 
     fn import_server_dialog(&mut self, ctx: &egui::Context) {
@@ -418,23 +437,25 @@ impl App {
             Action::DuplicateWorld(world) => {
                 let dir = self.layout.profile_dir(&name);
                 let new_name = profiles::unique_name(&dir, &format!("{world} copy"));
-                self.spawn_task(ctx, format!("Copying {world}"), move || Outcome::Done {
+                self.spawn_task_for(ctx, Some(name.clone()), format!("Copying {world}"), move || Outcome::Done {
                     select: None,
                     result: worlds::duplicate(&dir, &world, &new_name).map(|_| format!("Copied to '{new_name}'.")),
                 });
             }
             Action::BackupWorld(world) => {
                 let (dir, backups) = (self.layout.profile_dir(&name), self.layout.backups_dir.join(&name));
-                let sender = self.procs.get(&name).map(|p| p.sender());
-                self.spawn_task(ctx, format!("Backing up {world}"), move || {
+                let sender = self.procs.get(&name).map(|p| (p.sender(), Arc::clone(&p.console)));
+                self.spawn_task_for(ctx, Some(name.clone()), format!("Backing up {world}"), move || {
                     // a running server writes its world: save everything, stop saving, copy, switch saving on again
-                    if let Some(s) = &sender {
+                    if let Some((s, console)) = &sender {
+                        let before = console.lock().unwrap().saves_done;
                         s.send("save-off");
                         s.send("save-all");
-                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        // the server prints a line when the save has written the world (a big world takes longer than any fixed pause)
+                        console::wait_saved(console, before, std::time::Duration::from_secs(120));
                     }
                     let r = worlds::backup(&dir, &world, &backups, &worlds::now_stamp());
-                    if let Some(s) = &sender {
+                    if let Some((s, _)) = &sender {
                         s.send("save-on");
                     }
                     Outcome::Done { select: None, result: r.map(|p| format!("Backup written: {}", p.display())) }
@@ -461,6 +482,11 @@ impl App {
                 }
             }
             Confirm::DeleteWorld(w) => {
+                // (the confirm window stays open while the header's Start can be pressed: check again here)
+                if self.procs.contains_key(&name) || self.world_busy(&name) {
+                    self.note(false, "Stop the server first (and wait for any world task to finish).");
+                    return;
+                }
                 let r = worlds::delete(&dir, &w);
                 if let Some(v) = self.view.as_mut() {
                     v.reload_worlds();
@@ -482,7 +508,7 @@ impl App {
                 }
             }
             Confirm::UpgradeWorld(w) => {
-                if self.procs.contains_key(&name) {
+                if self.procs.contains_key(&name) || self.world_busy(&name) {
                     self.note(false, "Stop the server first.");
                     return;
                 }
@@ -491,7 +517,7 @@ impl App {
                     Err(e) => self.note(false, e),
                     Ok(mut cmd) => {
                         // the backup lands next to the world folder (`<world>-before-deep-<time>.zip`)
-                        self.spawn_task(ctx, format!("Upgrading {w}"), move || {
+                        self.spawn_task_for(ctx, Some(name.clone()), format!("Upgrading {w}"), move || {
                             let result = match cmd.output() {
                                 Err(e) => Err(format!("Could not run mc_serve: {e}")),
                                 Ok(o) if o.status.success() => {
@@ -506,8 +532,12 @@ impl App {
                 }
             }
             Confirm::Restore(p) => {
+                if self.procs.contains_key(&name) || self.world_busy(&name) {
+                    self.note(false, "Stop the server first (and wait for any world task to finish).");
+                    return;
+                }
                 let stamp = worlds::now_stamp();
-                self.spawn_task(ctx, "Restoring", move || Outcome::Done {
+                self.spawn_task_for(ctx, Some(name.clone()), "Restoring", move || Outcome::Done {
                     select: None,
                     result: worlds::restore(&dir, &p, &stamp).map(|w| format!("Restored the world '{w}'.")),
                 });
@@ -595,7 +625,7 @@ impl App {
             };
             ui.label(RichText::new(text).color(color));
             ui.separator();
-            if ui.add_enabled(!running, egui::Button::new("Start")).clicked() {
+            if ui.add_enabled(!running && !self.world_busy(name), egui::Button::new("Start")).on_disabled_hover_text("A world task (restore, upgrade, backup or copy) is running.").clicked() {
                 self.start(ctx, name);
             }
             if ui.add_enabled(running && !stopping, egui::Button::new("Stop")).on_hover_text("Sends stop: the server saves, then exits.").clicked() {
@@ -776,8 +806,8 @@ impl App {
                 }
                 if let Some(c) = &console {
                     if ui.small_button("Copy all").clicked() {
-                        let text: Vec<String> = c.lock().unwrap().lines.iter().map(|l| l.text.clone()).collect();
-                        ui.ctx().copy_text(text.join("\n"));
+                        let text = log_view::copy_text(c.lock().unwrap().lines.iter());
+                        ui.ctx().copy_text(text);
                     }
                     if ui.small_button("Clear").clicked() {
                         c.lock().unwrap().lines.clear();
@@ -833,6 +863,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.procs.is_empty() && !self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = true;
+            self.restart.clear();
             let names: Vec<String> = self.procs.keys().cloned().collect();
             for n in names {
                 self.stop(&n);
@@ -1085,5 +1116,22 @@ impl App {
                 None => {}
             }
         }
+    }
+}
+
+/// True when one of the running tasks (`profiles` is each task's profile, `None` for a task of no profile) works on the world folders of `name`.
+fn world_task_running<'a>(mut profiles: impl Iterator<Item = Option<&'a str>>, name: &str) -> bool {
+    profiles.any(|p| p == Some(name))
+}
+
+#[cfg(test)]
+mod world_task_tests {
+    use super::world_task_running;
+
+    #[test]
+    fn start_waits_only_for_a_task_of_its_own_profile() {
+        assert!(!world_task_running(std::iter::empty(), "a"));
+        assert!(!world_task_running([None, Some("b")].into_iter(), "a"));
+        assert!(world_task_running([Some("b"), Some("a")].into_iter(), "a"));
     }
 }

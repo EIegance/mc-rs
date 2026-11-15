@@ -67,6 +67,22 @@ pub struct Outcome {
     pub warnings: Vec<String>,
 }
 
+/// The programs (`.exe` / `.dll` files of the suite, other than this setup) of an existing install in `dir` that run now; `in_use` tells whether a file does.
+pub fn programs_in_use(dir: &Path, v: &SuiteVerified, self_exe: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<String> {
+    v.manifest
+        .files
+        .iter()
+        .filter(|f| {
+            let l = f.path.to_ascii_lowercase();
+            l.ends_with(".exe") || l.ends_with(".dll")
+        })
+        .filter_map(|f| {
+            let p = dir.join(&f.path);
+            (p != self_exe && in_use(&p)).then(|| f.path.clone())
+        })
+        .collect()
+}
+
 pub fn total_bytes(v: &SuiteVerified) -> u64 {
     v.manifest.files.iter().map(|f| f.size).sum()
 }
@@ -88,6 +104,12 @@ pub fn install(
     let scope = scope_for(os, dir);
     if scope == Scope::Machine && !os.is_elevated() {
         return Err("Installing into Program Files needs administrator rights.".into());
+    }
+    // (setup over a running install: a held program file makes the swap roll back with a bare "Access denied", and the apps that stay open run old
+    // code over new files: ask to close them first, as the launcher does)
+    let running = programs_in_use(dir, v, self_exe, &|p| mc_update::swap::exe_in_use(p));
+    if !running.is_empty() {
+        return Err(format!("Close {} (it is running from this install), then run setup again.", running.join(", ")));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let report = match source {
@@ -273,6 +295,23 @@ mod tests {
     fn run(os: &FakeOs, dir: &Path, v: &SuiteVerified, p: &Payload, exe: &Path, desktop: bool) -> Result<Outcome, String> {
         let k = key();
         install(os, &Options { dir: dir.to_path_buf(), desktop_shortcut: desktop }, v, &Source::Offline(p.clone()), exe, Some(&k), &AtomicBool::new(false), &mut |_| {})
+    }
+
+    #[test]
+    fn setup_over_a_running_install_names_the_programs_to_close() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, _p, setup) = offline(tmp.path(), &suite_files());
+        let dir = tmp.path().join("inst");
+        let running = |p: &Path| p.ends_with("mc-client.exe") || p.ends_with("mc-launcher.exe");
+        let mut both = programs_in_use(&dir, &v, &setup, &running);
+        both.sort();
+        assert_eq!(both, ["mc-client.exe", "mc-launcher.exe"]);
+        // this setup program itself is never a program to close
+        let me = dir.join("mc-launcher.exe");
+        assert_eq!(programs_in_use(&dir, &v, &me, &running), ["mc-client.exe"]);
+        assert!(programs_in_use(&dir, &v, &setup, &|_| false).is_empty());
+        // a file nobody runs (or one that is missing) is not in use
+        assert!(programs_in_use(&dir, &v, &setup, &|p| mc_update::swap::exe_in_use(p)).is_empty());
     }
 
     #[test]
