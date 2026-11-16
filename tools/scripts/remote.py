@@ -342,8 +342,9 @@ def job_id(kind):
 # hash's files differently (libfoo-<h>.rlib, libfoo-<h>.rmeta, foo-<h>.d, foo-<h> for a bin; fingerprint / build units
 # foo-<h>), so names are normalised first (leading "lib" off library artifacts, '_' -> '-'). A stale hash loses ALL its files
 # plus its <profile>/.fingerprint and <profile>/build units together, or none of them: an .rlib deleted while its fingerprint
-# stays makes later builds fail with E0463 (2026-11-15, twice). Other targets are never touched. MCRS_NO_SWEEP=1 turns the
-# sweep off.
+# stays makes later builds fail with E0463 (2026-11-15, twice). Other targets are never touched. The sweep is OPT-IN:
+# it runs only with MCRS_SWEEP=1 (2026-11-16: it still corrupted cargo targets, E0463 / E0460). MCRS_NO_SWEEP=1 also
+# turns it off, and wins over MCRS_SWEEP.
 SWEEP_KEEP = 2
 SWEEP_MIN_AGE_S = 6 * 3600
 ARTIFACT_RE = re.compile(r"^(.+?)-([0-9a-f]{16})(\..*)?$")  # <stem>-<16-hex metadata hash>[.ext]
@@ -475,6 +476,9 @@ def sweep_target(vm, name):
     """Before a job of checkout `name` on `vm`: deletes the stale artifacts of this checkout's own target dirs (sweep_plan).
     A target that does not exist is skipped (nothing printed); otherwise prints "[sweep] freed N GB"."""
     if os.environ.get("MCRS_NO_SWEEP") == "1":
+        return
+    if os.environ.get("MCRS_SWEEP") != "1":
+        print("[sweep] off (set MCRS_SWEEP=1)", flush=True)
         return
     targets = [f"target-{name}", f"target-{name}-clippy", f"target-{name}-clippy-perf", f"target-{name}-perf"]
     script = SWEEP_LIST_SH.replace("TARGETS", " ".join(shlex.quote(t) for t in targets))
