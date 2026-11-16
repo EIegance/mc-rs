@@ -76,6 +76,18 @@ pub enum Section {
 }
 
 impl Section {
+    /// The sections World Studio writes from its pages, by the word an admin request uses (`merge.replace`).
+    pub fn from_key(key: &str) -> Option<Section> {
+        Some(match key {
+            "entities" => Section::Entities,
+            "spawns" => Section::Spawns,
+            "loot" => Section::Loot,
+            "structures" => Section::Structures,
+            "textures" => Section::Textures,
+            _ => return None,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Section::Manifest => "manifest",
@@ -122,7 +134,8 @@ pub fn slugify(name: &str) -> String {
     let out: String = out.trim_matches('_').chars().take(32).collect();
     let out = out.trim_end_matches('_').to_string();
     if out.is_empty() {
-        "pack".into()
+        // a name without a letter or digit of ours (a Cyrillic one, "!!!"): its own id, so two such packs are two packs
+        format!("pack_{}", &sha256_hex(name.trim().as_bytes())[..8])
     } else {
         out
     }
@@ -515,6 +528,48 @@ impl ContentPack {
         let cfg = self.worldgen.as_ref().map(|w| &w.config);
         ContentPack::build(&meta, created_by, cfg, extra)
     }
+}
+
+/// `new` laid over `old` (two versions of the pack with one id): what `new` has wins by entry name, and nothing `old` has that `new` does not
+/// define is lost: its entries stay, its world gen part stays when `new` has none. The sections in `replace` are the exception: `new` defines
+/// them as a whole (a page that loaded them from the pack and removed some), so `old`'s entries of those sections go. The manifest texts are
+/// `new`'s.
+pub fn merge_over(old: &ContentPack, new: &ContentPack, replace: &[Section]) -> Result<ContentPack, PackError> {
+    let wg_entry = |k: &str| k.starts_with("worldgen/");
+    let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (k, v) in &old.entries {
+        if !wg_entry(k) && !replace.contains(&classify(k).0) {
+            entries.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in &new.entries {
+        if !wg_entry(k) {
+            entries.insert(k.clone(), v.clone());
+        }
+    }
+    let wg_from = if new.worldgen.is_some() || old.worldgen.is_none() { new } else { old };
+    for (k, v) in &wg_from.entries {
+        if wg_entry(k) {
+            entries.insert(k.clone(), v.clone());
+        }
+    }
+    let m = &new.manifest;
+    let mut manifest = json!({
+        "pack_format": PACK_FORMAT,
+        "id": m.id,
+        "name": m.name,
+        "author": m.author,
+        "description": m.description,
+        "version": m.version,
+        "engine": ENGINE_VERSION,
+        "needs": m.needs,
+        "created_by": m.created_by,
+        "content_hash": entries_hash(&entries),
+    });
+    if let Some(w) = &wg_from.manifest.worldgen {
+        manifest["worldgen"] = json!({"config_format": w.config_format, "config_hash": w.config_hash});
+    }
+    read(&zip_bytes(canonical::pretty(&manifest).as_bytes(), &entries)?)
 }
 
 fn zip_bytes(manifest: &[u8], entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, PackError> {

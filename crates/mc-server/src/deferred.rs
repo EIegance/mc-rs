@@ -121,7 +121,10 @@ impl Net {
     pub(crate) fn send_chunks_deferred(&mut self, world: &World, idx: usize, tick: i32, list: &[(i32, i32)]) -> bool {
         // (HZ-4: nothing to compress for a memory connection: the caller stores the bytes inline)
         // (FALLBACKS F3: a client that lacks ids the chunks hold is sent a rewritten copy inline, see `fallback_sub`; chunks of vanilla ids only are deferred as for anyone)
-        if !self.may_defer() || self.raw_chunks_for(idx) || (self.fallback_sub_for(idx) && list.iter().any(|&(cx, cz)| world.chunk(cx, cz).is_none_or(crate::fallback_sub::chunk_has_foreign))) {
+        if !self.may_defer() || self.raw_chunks_for(idx) || (self.fallback_sub_for(idx) && {
+                let level = self.players[idx].fb_level;
+                list.iter().any(|&(cx, cz)| world.chunk(cx, cz).is_none_or(|c| crate::fallback_sub::chunk_has_foreign(c, level)))
+            }) {
             return false;
         }
         let (packet, all) = data::chunks_packet_parts(world, list);
@@ -157,7 +160,9 @@ impl Net {
             return true;
         }
         // (FALLBACKS F3: one encoding for every receiver cannot serve a client that lacks ids the chunk holds: all are sent inline)
-        if receivers.iter().any(|&idx| self.fallback_sub_for(idx)) && world.chunk(key.0, key.1).is_none_or(crate::fallback_sub::chunk_has_foreign) {
+        // (a row that applies at a level applies below it too: the lowest level of the receivers that are sub'd decides)
+        let lowest = receivers.iter().filter(|&&idx| self.fallback_sub_for(idx)).map(|&idx| self.players[idx].fb_level).min();
+        if lowest.is_some_and(|level| world.chunk(key.0, key.1).is_none_or(|c| crate::fallback_sub::chunk_has_foreign(c, level))) {
             return false;
         }
         let id = packet.id();

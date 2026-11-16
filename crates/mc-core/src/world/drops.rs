@@ -10,7 +10,7 @@ use super::*;
 use crate::item::ItemStack;
 
 /// How a block drops (with fortune 0).
-enum Drop {
+pub(super) enum Drop {
     /// `getBaseDropCount` = 0 (fire, vines, snow layers, ...): no draws at all.
     Nothing,
     /// One `item:damage` (`getBaseDropCount` = 1, a fixed `getDropItem`).
@@ -74,7 +74,7 @@ pub(super) fn drop_item_metadata(id: i32, meta: i32) -> i32 {
     }
 }
 
-fn drop_rule(id: i32, meta: i32) -> Drop {
+pub(super) fn drop_rule(id: i32, meta: i32) -> Drop {
     match id {
         // BedBlock: the head drops nothing, the foot the bed item
         26 => {
@@ -217,6 +217,8 @@ fn drop_rule(id: i32, meta: i32) -> Drop {
         // the end portal, the command block and the liquids (`getBaseDropCount` 0); the skull (`dropItems` is empty: its
         // item drops from `onRemoved`)
         8..=11 | 119 | 137 | 144 => Drop::Nothing,
+        // a placeholder (an id of a newer build): nothing (it cannot be broken by play; audit 1115 #7)
+        other if crate::fallback::is_placeholder_block(other) => Drop::Nothing,
         // a block of ours without a row above: itself
         other if crate::block::is_extension_block(other) => Drop::Item(other, 0),
         other => panic!("dropItems of block {other} not ported yet"),

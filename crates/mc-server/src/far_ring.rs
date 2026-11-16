@@ -64,7 +64,8 @@ enum Outcome {
     Absent,
     /// The save time is the one known.
     Unchanged,
-    Chunk { packet: Box<WorldChunks>, saved: i32, raw: usize },
+    /// `foreign`: the chunk holds a block id above vanilla (the packet needs the rewrite of `fallback_sub` for a client that lacks some).
+    Chunk { packet: Box<WorldChunks>, saved: i32, raw: usize, foreign: bool },
 }
 
 struct Done {
@@ -181,7 +182,8 @@ fn run_job(reader: &mut FarReader, job: &Job) -> Outcome {
         FarRead::Absent => Outcome::Absent,
         FarRead::Chunk { chunk, saved } => {
             let (packet, raw) = data::far_chunk_packet(&chunk, job.cx, job.cz, job.has_sky, job.zstd);
-            Outcome::Chunk { packet: Box::new(packet), saved, raw }
+            let foreign = crate::fallback_sub::chunk_has_foreign_any(&chunk);
+            Outcome::Chunk { packet: Box::new(packet), saved, raw, foreign }
         }
     }
 }
@@ -192,6 +194,7 @@ struct Ready {
     packet: Box<WorldChunks>,
     saved: i32,
     raw: usize,
+    foreign: bool,
 }
 
 /// One player's far ring.
@@ -435,10 +438,10 @@ impl Net {
                         }
                     }
                     Outcome::Unchanged => {}
-                    Outcome::Chunk { packet, saved, raw } => {
+                    Outcome::Chunk { packet, saved, raw, foreign } => {
                         let dist = fr::distance(center, key.0, key.1);
                         if dist > view && dist <= want {
-                            st.ready.push_back(Ready { key, packet, saved, raw });
+                            st.ready.push_back(Ready { key, packet, saved, raw, foreign });
                         }
                     }
                 }
@@ -458,7 +461,10 @@ impl Net {
                 let mut raw = 0;
                 for r in batch {
                     raw += r.raw;
+                    // (a chunk of vanilla ids only needs no rewrite whatever the client: it is not inflated and scanned again)
+                    self.fb_skip = !r.foreign;
                     self.send(idx, tick, r.packet.as_ref());
+                    self.fb_skip = false;
                     st.sent.insert(r.key, r.saved);
                     self.far_stats.sent += 1;
                 }

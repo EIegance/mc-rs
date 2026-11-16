@@ -116,20 +116,26 @@ impl MapData {
 
     /// `SavedMapData.update(byte[])`: what the client does with the map packet 131. Byte 0 is the kind: 0 = a run of colours down the
     /// column `data[1]` from row `data[2]`, 1 = the decorations (replaced; the names are `icon-<index>`), 2 = the scale. Any other kind
-    /// changes nothing. A run that leaves the 128 x 128 array, or an empty array, is an `ArrayIndexOutOfBoundsException` in Java.
+    /// changes nothing. A run that leaves the 128 x 128 array, an empty array or a run without its column and row is an
+    /// `ArrayIndexOutOfBoundsException` in Java; the client must survive a malformed packet (crash audit 1115 #5), so it applies the
+    /// part of a run that lies inside the array (Java writes the same cells before it throws) and ignores the rest.
     pub fn update(&mut self, data: &[u8]) {
-        assert!(!data.is_empty(), "ArrayIndexOutOfBoundsException: an empty map packet (SavedMapData.update) is not ported");
-        if data[0] == 0 {
-            assert!(data.len() >= 3, "ArrayIndexOutOfBoundsException: a map colour run without its column and row (SavedMapData.update) is not ported");
+        let Some(&kind) = data.first() else { return };
+        if kind == 0 {
+            if data.len() < 3 {
+                return;
+            }
             let x = data[1] as usize;
             let y = data[2] as usize;
             for i in 0..data.len() - 3 {
                 let at = (i + y) * 128 + x;
-                assert!(at < self.colors.len(), "ArrayIndexOutOfBoundsException: the map colour {at} (SavedMapData.update) is not ported");
+                if at >= self.colors.len() {
+                    break;
+                }
                 self.colors[at] = data[i + 3];
             }
             self.dirty = true;
-        } else if data[0] == 1 {
+        } else if kind == 1 {
             self.decorations.clear();
             for i in 0..(data.len() - 1) / 3 {
                 let kind = (data[i * 3 + 1] as i8) >> 4;
@@ -138,9 +144,10 @@ impl MapData {
                 let rotation = (data[i * 3 + 1] & 15) as i8;
                 self.decorations.push((format!("icon-{i}"), MapDecoration { kind, x, z, rotation }));
             }
-        } else if data[0] == 2 {
-            assert!(data.len() >= 2, "ArrayIndexOutOfBoundsException: a map scale packet without the scale (SavedMapData.update) is not ported");
-            self.scale = data[1] as i8;
+        } else if kind == 2 {
+            if let Some(&scale) = data.get(1) {
+                self.scale = scale as i8;
+            }
         }
     }
 
@@ -769,5 +776,29 @@ impl crate::crafting::MapAccess for World {
         }
         let key = self.map_saved_data(stack);
         Some(self.maps[&key].scale)
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    /// Crash audit 1115 #5: packet 131 data that is empty, short, or runs past the 128 x 128 array was an `assert!` on the main thread.
+    #[test]
+    fn a_malformed_map_packet_does_not_panic_and_keeps_what_fits() {
+        let mut m = MapData::new();
+        for bad in [&[][..], &[0][..], &[0, 1][..], &[2][..], &[9, 9, 9][..]] {
+            m.update(bad);
+        }
+        assert!(m.colors.iter().all(|&c| c == 0) && m.scale == 0);
+        // a run from row 200 is outside the array
+        m.update(&[0, 0, 200, 1]);
+        assert!(m.colors.iter().all(|&c| c == 0));
+        // a run that starts inside and leaves the array keeps the cells that fit (row 127: one cell, the second one is outside)
+        m.update(&[0, 5, 127, 7, 8]);
+        assert_eq!(m.colors[127 * 128 + 5], 7);
+        assert_eq!(m.colors.iter().filter(|&&c| c != 0).count(), 1);
+        m.update(&[2, 3]);
+        assert_eq!(m.scale, 3);
     }
 }
