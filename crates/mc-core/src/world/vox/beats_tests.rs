@@ -216,7 +216,8 @@ fn a_nitwit_sits_down_at_the_bell() {
 
 #[test]
 fn friends_stand_together_at_one_spot_by_the_bell() {
-    let mut w = flat(VoxConfig { beats_friend_chance: 100, needs_social_villagers: 1, ..cfg0() });
+    // (the alpha-4 gather at the bell: with the meeting area the friends share a group instead, see `plaza.rs`)
+    let mut w = flat(VoxConfig { beats_friend_chance: 100, needs_social_villagers: 1, parts: crate::vox_ext::VoxParts { work: false, ..Default::default() }, ..cfg0() });
     bell(&mut w, 0, 0);
     let a = spawn(&mut w, 9.5, 0.5, VoxVillager::fresh(0));
     let b = spawn(&mut w, -9.5, 2.5, VoxVillager::fresh(0));

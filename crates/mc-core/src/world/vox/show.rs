@@ -67,7 +67,7 @@ pub fn held_item(prof: Prof) -> Option<i32> {
 }
 
 fn is_show_item(id: i32) -> bool {
-    Prof::ALL.iter().any(|p| held_item(*p) == Some(id) || crate::vox_ext::beats::carried_item(*p) == Some(id))
+    Prof::ALL.iter().any(|p| held_item(*p) == Some(id) || crate::vox_ext::beats::carried_item(*p) == Some(id)) || matches!(id, 297 | 320 | 350)
 }
 
 /// The show of the work (every 10 ticks, from `vox_villager_tick`): the villager at its job site holds its profession's item, and puts it away when it leaves.
@@ -94,6 +94,14 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
     // (A4-4) the goods of a work visit: the bit is set by the beat's tick and cleared by the goal's stop
     let want = if v.activity == act::WORK {
         held_item(v.prof)
+    } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 && v.activity == act::GATHER {
+        // (A5-4) a food role at its stall of the meeting area holds the food it hands out (the plaza tick sets the bit while it has some)
+        match v.prof {
+            Prof::Farmer => Some(297),
+            Prof::Butcher => Some(320),
+            Prof::Fisherman => Some(350),
+            _ => None,
+        }
     } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 {
         crate::vox_ext::beats::carried_item(v.prof)
     } else {

@@ -103,7 +103,8 @@ impl World {
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
             Activity::Sleep => v.bed.map_or(none, |b| reach(flag::UNREACH_BED, (PHASE_SLEEP, pos(b)))),
             Activity::Meal => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_MEAL, m))),
-            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_GATHER, m))),
+            // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
+            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, self.vox_plaza_gather(&cfg, e, v).unwrap_or((PHASE_GATHER, m)))),
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
                 // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
@@ -253,7 +254,7 @@ impl World {
                 return;
             }
             PHASE_PLAZA => {
-                self.vox_plaza_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_plaza_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             PHASE_FARM => {
@@ -335,9 +336,13 @@ impl World {
                 }
             }
             PHASE_GATHER | PHASE_MEAL => {
-                if *task % 20 == 0 {
-                    let met = self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0).len() as i32;
-                    if met >= cfg.needs_social_villagers && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::MET == 0) {
+                if *task % 20 == 0 && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::MET == 0) {
+                    // (A5-4: inside the meeting area is "met", no entity query; without an area the alpha-4 count of the neighbours)
+                    let met = match self.vox_plaza_met(&cfg, e, ax) {
+                        Some(inside) => inside,
+                        None => self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0).len() as i32 >= cfg.needs_social_villagers,
+                    };
+                    if met {
                         vox_mut(ax).flags |= flag::MET;
                     }
                 }
