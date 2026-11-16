@@ -252,7 +252,7 @@ fn villagers_without_a_uuid_get_their_own_day_shift() {
     assert!(offs.len() >= 30, "{} different shifts of 40", offs.len());
     assert!(offs[0] < -300 && offs[offs.len() - 1] > 300, "spread over the range: {offs:?}");
     // a villager that has a uuid keeps it
-    let mut b = crate::entity::EntityBase::default();
+    let mut b = crate::entity::EntityBase::new();
     b.uuid = (5, 6);
     assert_eq!(rules::vox_key(&b), (5, 6));
 }
