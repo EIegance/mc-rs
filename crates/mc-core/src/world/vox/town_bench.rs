@@ -86,8 +86,12 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
     let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
     let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0, 0));
     let peak_ns = rows.iter().map(|r| r.2).max().unwrap_or(0);
+    let mut top: Vec<&&(i64, u64, u128, u128)> = rows.iter().collect();
+    top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
+    let top5: Vec<String> = top.iter().take(6).map(|r| format!("{}:{}:{:.1}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
     format!(
-        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        "{name}: top6 {} | mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        top5.join(" "),
         si as f64 / n,
         si as f64 / n / f64::from(villagers),
         sn as f64 / n / 1000.0,
