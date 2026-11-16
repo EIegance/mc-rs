@@ -489,6 +489,8 @@ pub struct VoxVillage {
     /// the distinct professions and the best leatherworker level (E0, village pass), the food points and kinds in the bell chests (E3).
     pub forge_armour: u8,
     pub forge_weapon: u8,
+    /// Alpha 5 (A5-1, runtime): the `beats::uuid_hash` of the village's adult guards at the last dawn, sorted: the day and night watch rota ranks over it (`work::on_watch`).
+    pub guard_watch: Vec<u64>,
     pub barracks_beds: i32,
     pub professions: i32,
     pub clothing_level: i32,

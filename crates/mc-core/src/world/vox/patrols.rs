@@ -56,7 +56,7 @@ pub fn apply_rank_stats(cfg: &VoxConfig, v: &VoxVillager, l: &mut LivingBase) {
         l.max_health_dirty = true;
     }
     l.health = l.health.min(max);
-    l.attack_damage = Some(rank_damage(cfg, v.level, g));
+    l.attack_damage = Some(super::guards::guard_damage(cfg, v, l));
 }
 
 /// What a marching guard knows of its group (the guards of its patrol within 40 blocks that are out tonight, itself included).
