@@ -237,7 +237,7 @@ pub(crate) mod tests {
         let (_, _, full) = mc_disc_audio::decode_ogg(&ogg).unwrap();
         let got = std::sync::Mutex::new(None);
         run(ogg, 2.0, Instant::now(), |stream, start| {
-            assert!(start >= 2.0 && start < 3.0);
+            assert!((2.0..3.0).contains(&start));
             let w = stream.lock();
             // the song's start frame is in the window and holds what the full decode has there
             let f = (start * 44_100.0) as usize;
