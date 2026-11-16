@@ -493,7 +493,10 @@ pub struct LoadedSprite {
 pub fn load_sprite(res: &mut crate::resources::Resources, dir: &str, name: &str) -> Option<LoadedSprite> {
     let path = format!("textures/{dir}/{name}.png");
     let Ok((bytes, meta)) = res.get_with_meta(&path) else {
-        eprintln!("Using missing texture, unable to load: minecraft:{path}");
+        // ("missingno" is the last name of the block table (vanilla's order) and has no file: the atlas makes it itself, so it is not worth a log line on every start)
+        if name != "missingno" {
+            eprintln!("Using missing texture, unable to load: minecraft:{path}");
+        }
         return None;
     };
     let Ok(img) = Image::decode_png(&bytes) else {
