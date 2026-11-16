@@ -191,7 +191,8 @@ fn a_client_that_says_hello_is_sent_the_surface_of_the_save_and_the_world_stays_
             _ => None,
         })
         .expect("the L0 column was answered with sections");
-    assert_eq!(end.1, vec![0], "the flat world has one non-empty row of sections");
+    // (row 0 holds the blocks; the seven rows above hold known air since the data audit 1115, so the mips know the real world is empty there)
+    assert_eq!(end.1, (0..8).collect::<Vec<i16>>(), "row 0 has the blocks, the rows above are known air");
     let key = mc_lod::SectionKey::new(0, 0, n0.1, 0, n0.2);
     let mut frags = lc::Fragments::default();
     let mut bytes = None;
