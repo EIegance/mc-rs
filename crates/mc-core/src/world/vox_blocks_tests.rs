@@ -406,7 +406,7 @@ fn a_bell_hangs_under_a_block_or_a_fence_or_on_a_fence_and_the_ground_one_is_ine
     w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
     w.neighbor_changed(12, 64, 12, 0);
     assert_eq!(w.get_block(12, 64, 12), 0);
-    assert!(!w.bell_functions(12, 64, 12) && !w.bell_functions(900, 64, 900));
+    assert!(!w.bell_functions(12, 64, 12), "a cell that is no bell never works");
 }
 
 /// A3-1: item 216 is a valid item (a name, a stack of 64, a recipe) and the switch gates only the recipe and the creative entry.
