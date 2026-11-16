@@ -24,11 +24,13 @@ pub struct ProfileSettings {
     pub props_category: String,
     /// The tree's parent categories the user collapsed.
     pub props_collapsed: Vec<String>,
+    /// The Extensions tab's open groups (`ext_groups` ids; `None`: never changed, the defaults).
+    pub ext_open: Option<Vec<String>>,
 }
 
 impl Default for ProfileSettings {
     fn default() -> Self {
-        Self { host: "0.0.0.0".into(), perf_layer: true, extra_args: String::new(), props_category: String::new(), props_collapsed: Vec::new() }
+        Self { host: "0.0.0.0".into(), perf_layer: true, extra_args: String::new(), props_category: String::new(), props_collapsed: Vec::new(), ext_open: None }
     }
 }
 
