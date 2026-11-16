@@ -11,7 +11,8 @@ use crate::vox_ext::VoxVillager;
 use mc_backports::ids;
 
 fn cfg0() -> VoxConfig {
-    VoxConfig { schedule_offset: 0, ..Default::default() }
+    // (day 0 is a full moon: these tests are about the plain day, alpha 5's moon week is `day_tests.rs`)
+    VoxConfig { schedule_offset: 0, moon_full_watch: false, moon_rest_day: false, ..Default::default() }
 }
 
 fn player(w: &mut World, x: f64, z: f64) -> u64 {
