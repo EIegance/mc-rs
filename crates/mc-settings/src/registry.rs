@@ -1271,9 +1271,9 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
-    tog("server_relight", MobRules, "Server Relight", "off", NextWorld)
+    tog("server_relight", MobRules, "Server Relight", "on", NextWorld)
         .integrated("server-relight")
-        .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
+        .hint("The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla.")
         .at(U::World, "Rules"),
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
@@ -1499,6 +1499,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()
         .hint("With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask.")
+        .at(U::Server, "Server"),
+    tog("lod-share-worldgen", Server, "Share World Generation", "true", Restart)
+        .dedicated()
+        .hint("Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves.")
         .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()

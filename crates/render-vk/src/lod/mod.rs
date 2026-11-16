@@ -78,7 +78,7 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9728;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -470,6 +470,12 @@ pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     for i in 0..MASK_WORDS {
         b.extend_from_slice(&mask.get(i).copied().unwrap_or(0).to_le_bytes());
+    }
+    // the fog curve's points (the terrain's lane: only with the curve mode, else zeros that nothing reads)
+    if p.fog.mode == crate::terrain::pass::FogMode::Curve {
+        b.extend_from_slice(&crate::fog_curve::current().pack_bytes());
+    } else {
+        b.extend_from_slice(&[0u8; crate::fog_curve::PACKED_BYTES]);
     }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
@@ -1691,7 +1697,13 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488);
+        assert_eq!(UNIFORM_SIZE, 9488 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115)");
+        // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
+        let at = UNIFORM_SIZE - crate::fog_curve::PACKED_BYTES;
+        assert!(b[at..].iter().all(|&x| x == 0));
+        let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
+        let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
+        assert_eq!(&cb[at..], &crate::fog_curve::current().pack_bytes()[..]);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);
@@ -1730,6 +1742,24 @@ mod tests {
         assert!(mask_get(&m, w, 0, 0) && mask_get(&m, w, -128, -128) && mask_get(&m, w, 127, 127));
         assert!(!mask_get(&m, w, 1, 0) && !mask_get(&m, w, 128, 0) && !mask_get(&m, w, 0, -129));
         assert_eq!(m.iter().map(|w| w.count_ones()).sum::<u32>(), 3);
+    }
+
+    /// L1: the distant terrain's fog function is the terrain's, text for text (the curve search), and the shared part is what `lod.wgsl` includes.
+    #[test]
+    fn the_distant_fog_curve_is_the_terrains_function() {
+        let fn_text = |src: &str, name: &str| -> String {
+            let src = src.replace("\r\n", "\n");
+            let at = src.find(name).expect("the function");
+            let body = &src[at..];
+            let end = body.find("\n}\n").expect("its end");
+            body[..end].to_string()
+        };
+        let terrain = include_str!("../../shaders/terrain.wgsl");
+        let part = include_str!("../../shaders/parts/lod_fog.wgsl");
+        assert_eq!(fn_text(terrain, "fn fog_curve_amount"), fn_text(part, "fn fog_curve_amount"));
+        assert!(include_str!("../../shaders/lod.wgsl").contains("//#include \"parts/lod_fog.wgsl\""));
+        // and the curve mode is drawn with it (it was linear)
+        assert!(part.contains("mode == 4u") && part.contains("fog_curve_amount(d / end)"));
     }
 
     #[test]

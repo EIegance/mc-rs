@@ -657,6 +657,7 @@ impl Net {
                     self.ids_register(world, idx, p.data.as_deref());
                     self.proto2_register(idx, p.data.as_deref());
                     self.biomes_register(idx, p.data.as_deref());
+                    self.gen_register(idx, p.data.as_deref());
                     self.content_register(idx, p.data.as_deref());
                     self.pace_register(idx, p.data.as_deref());
                     self.far_register(idx, p.data.as_deref());

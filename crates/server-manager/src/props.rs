@@ -466,7 +466,7 @@ mod tests {
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
         // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; `bp_baby_zombies` (its server row, BP-BABY) makes 51; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 53; `serve-client-updates` (SRV-UPDATE) makes 54; `stats-survival-only` (STATS-SURVIVAL) makes 55; `breakable-bedrock` (BEDROCK-TNT) makes 56; `chunk-send-rate` (chunk-load-speed) makes 57; `bp-dust-dots` (BP-DUST) makes 58; `bp-air-refill` (BP-AIR) makes 59; `spectator-mode` (SPECTATOR) makes 60; `illumination-enchant` (LIGHT-HELMET) makes 61; the five `voice-*` rows (VOICE V2) make 67 with the one before them; `ca-enabled` (CUSTOM-ART A1) makes one more; `ca-uploads`, `ca-quota-mb` and `ca-rate-kbps` (CUSTOM-ART A2) make 71; `voice-groups` and `voice-group-cross-dimension` (VOICE V4) make 73; `bp-dispenser-jukebox` makes 74; `ca-max-disc-secs` (CUSTOM-ART A5) makes 75; the Deep cap (`deep-mob-cap` and its four caps, DEEP-CAP) makes 80; `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS) make 82; ART-MANAGE M1 replaces `ca-quota-mb` with seven rows (+6); ART-MANAGE M2 adds `ca-fetch-timeout`, `ca-fallback-painting` and `ca-fallback-disc` (+3) (83 and 85 with the rows of other slices); `lod-server-cache` (LOD-SERVER-CACHE) makes one more
-        assert_eq!(rows.len(), 129); // (`max-pending-logins`, `max-pending-per-ip`; `network-io-threads`; `tick-limit-to-view`; `world-newer-warning`, `refuse-newer-world`; `server-log-times`; `server-hardening`, `max-connections-per-ip`, `login-timeout`; `surface-ruins`, `deep-ruins`; `sonar`; `sort-assist`; VOX alpha 2: + `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; + `bp-dupe-guards`, `announce-sleep`, `dry-nether-end`; VOX: + 5 villager rows and `bp-vox-blocks`; origin: + `craft-shift-into-grid`, `bp-hopper-bowl`, `entity-net-smooth`)
+        assert_eq!(rows.len(), 130); // (`lod-share-worldgen`, L4; (`max-pending-logins`, `max-pending-per-ip`; `network-io-threads`; `tick-limit-to-view`; `world-newer-warning`, `refuse-newer-world`; `server-log-times`; `server-hardening`, `max-connections-per-ip`, `login-timeout`; `surface-ruins`, `deep-ruins`; `sonar`; `sort-assist`; VOX alpha 2: + `vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; + `bp-dupe-guards`, `announce-sleep`, `dry-nether-end`; VOX: + 5 villager rows and `bp-vox-blocks`; origin: + `craft-shift-into-grid`, `bp-hopper-bowl`, `entity-net-smooth`)
         for (row, s) in rows.iter().zip(&server) {
             assert_eq!(row.label, s.label, "{}", row.def.key);
             assert_eq!(row.def.help, s.hint, "{}", row.def.key);
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(default("mob-cap-split-monsters"), "false");
         assert_eq!(default("mob-cap-animals"), "10");
         assert_eq!(default("mob-cap-water"), "5");
-        assert_eq!(default("server-relight"), "false");
+        assert_eq!(default("server-relight"), "true");
         assert_eq!(default("share-skins"), "true");
         assert_eq!(default("enchanting-rework"), "false");
         assert_eq!(default("announce-achievements"), "false");

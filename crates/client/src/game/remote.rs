@@ -1438,6 +1438,16 @@ impl Game {
                 self.lod_caps = Some(crate::lod_remote::Caps { world_uid, max_distance_chunks, top_level });
             }
         }
+        // (L4: the server's seed and generator config, for the terrain nobody has seen: a client of a server reads it; single player reads its save)
+        if let Some(bytes) = net.take_gen_info() {
+            let n = self.lod_gen.as_ref().map_or(1, |g| g.0 + 1);
+            self.lod_gen = Some((n, std::sync::Arc::new(bytes)));
+        }
+        if self.lod_site.is_none() {
+            if let (Some(l), Some((id, bytes))) = (self.lod.as_mut(), self.lod_gen.as_ref()) {
+                l.offer_seed_wire(*id, bytes);
+            }
+        }
         if self.lod_age % 20 == 1 {
             let p = crate::lod_cfg::params();
             let covered = dimension == 0 || dimension == 1;

@@ -282,6 +282,17 @@ impl OverworldGenerator {
         Some(RawChunk { blocks, biomes, random_after: Some(self.random.state()), bands: None, meta: None })
     }
 
+    /// L12 (the distant terrain's sampler): the raw chunk of a chunk all of whose columns are in the core of a Beta region (`None` for every other chunk,
+    /// and for a generator without Beta regions): what [`generate`](Self::generate) returns for it.
+    pub fn beta_core_raw(&mut self, chunk_x: i32, chunk_z: i32) -> Option<RawChunk> {
+        self.generate_beta_core(chunk_x, chunk_z)
+    }
+
+    /// L12: whether any column of the chunk is (partly) Beta's: the chunk's terrain is then not what the density grid of the 1.6.4 generator says.
+    pub fn beta_touches(&mut self, chunk_x: i32, chunk_z: i32) -> bool {
+        self.beta_regions.is_some() && self.regions.as_mut().is_some_and(|r| r.beta_cols(chunk_x, chunk_z).is_some())
+    }
+
     /// WG-BETA-2: the Beta side of a chunk that is partly in a Beta region (`None`: the chunk is the 1.6.4 one).
     fn beta_blend(&mut self, chunk_x: i32, chunk_z: i32) -> Option<crate::beta::region::BetaBlend> {
         let region = self.beta_regions.as_ref()?;
