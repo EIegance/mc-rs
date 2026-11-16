@@ -70,3 +70,9 @@ takes a new frontier at every switch (A's second frontier replaces its first: th
 but has no usable frontier file when a pack is applied gets one too (`WorldGenStore::ensure_frontier`). The manual "re-take the frontier" of the
 managers stays. No setting: blending is part of the World Generation extension and the frontier is world data, not a behaviour switch.
 Not done: disabling the only pack with a world gen part leaves the active config as it is (a config published by hand is never undone by a start).
+
+## Pack swaps over a long-lived world: the Deep is pinned (user-delegated decision 2026-11-15, audit 1115 #5a)
+
+The Deep's pristine sections are regenerated on load, so they must come from a config that never changes under a chunk. A stamped chunk follows its
+stamp's version; an unstamped (pre-extension) chunk is pinned to the version active at its first load (`MCRS.DeepCfg` in the chunk, versioned).
+Later pack swaps never re-roll the Deep under existing chunks; new chunks use the active config. Details: `docs/decisions/pending/worldgen-blend-1115.md`.

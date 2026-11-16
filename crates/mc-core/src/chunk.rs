@@ -467,6 +467,10 @@ pub struct Chunk {
     /// config, so its terrain is NOT the pure output of its stamp's config (saved as `Blended` in `MCRS.Gen`). Such a chunk is only
     /// approximated (from its blend summary) when a later config blends with it.
     pub gen_blended: bool,
+    /// Not vanilla (extension `worldgen`, AUDIT-1115 #5a): the config version (its name hash) whose `deep` section makes this UNSTAMPED chunk's
+    /// pristine Deep, pinned the first time the chunk is loaded in a world with stamps (the active version then), so a later pack swap never
+    /// re-rolls the Deep under an old chunk. Saved as `MCRS.DeepCfg` (`{V: 1, Config}`); a stamped chunk never has one (its stamp is the pin).
+    pub deep_cfg: Option<String>,
     /// Not vanilla (extension `worldgen`, WG-D2): the deep (y < 0) and high (y >= 256) bands of a world with taller / deeper bounds. `None`
     /// in a world with the vanilla bounds: every path is then the vanilla one. See `chunk_bands.rs` and [`Chunk::write_nbt`] (format v2).
     pub ext: Option<Box<ExtBands>>,
@@ -504,6 +508,8 @@ const LOWEST_HEIGHT_KEY: &str = "MCRS.LowestHeight";
 
 /// The key of the generation stamp compound.
 const GEN_STAMP_KEY: &str = "MCRS.Gen";
+/// `MCRS.DeepCfg`: `{V: 1, Config: <16 hex digits>}` ([`Chunk::deep_cfg`]). A record of a version this game does not know reads as none.
+const DEEP_CFG_KEY: &str = "MCRS.DeepCfg";
 
 /// Chunk format of this game (WG-D2). A record without `MCRS.Format` is format 1 (the vanilla Anvil shape, every chunk saved before).
 /// Format 2 adds, next to the unchanged vanilla-shaped data: `MCRS.Format`, `MCRS.Bands` (`MinY`, `MaxY`), `MCRS.Heights` (256 big-endian
@@ -624,6 +630,7 @@ impl Chunk {
             light_edge_check: false,
             gen_stamp: None,
             gen_blended: false,
+            deep_cfg: None,
             ext: None,
             biome3d: None,
             dust_cross: Vec::new(),
@@ -1125,6 +1132,12 @@ impl Chunk {
         nbt.put_key(crate::nbt_key!("Biomes"), Nbt::ByteArray(self.biomes.clone()));
         if let Some(stamp) = &self.gen_stamp {
             nbt.put(GEN_STAMP_KEY, Nbt::Compound(gen_stamp_nbt(stamp, self.gen_blended)));
+        }
+        if let Some(cfg) = &self.deep_cfg {
+            let mut d = NbtCompound::new();
+            d.put("V", Nbt::Int(1));
+            d.put("Config", Nbt::String(mc_jvm::JString::from(cfg.as_str())));
+            nbt.put(DEEP_CFG_KEY, Nbt::Compound(d));
         }
         if let Some(cells) = &self.biome3d {
             nbt.put(crate::band_cells::CELLS_KEY, Nbt::List(cells.to_nbt()));
@@ -1907,6 +1920,7 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     c.inhabited_time = get_long(nbt, "InhabitedTime")?;
     c.gen_stamp = gen_stamp_from_nbt(nbt);
     c.gen_blended = c.gen_stamp.is_some() && nbt.get_compound(GEN_STAMP_KEY).is_some_and(|g| g.get_int("Blended").is_some_and(|b| b != 0));
+    c.deep_cfg = nbt.get_compound(DEEP_CFG_KEY).filter(|d| d.get_int("V") == Some(1)).and_then(|d| d.get_string("Config")).map(|s| s.to_string()).filter(|s| !s.is_empty());
     if let Some(Nbt::List(l)) = nbt.get(crate::band_cells::CELLS_KEY) {
         c.biome3d = crate::band_cells::BiomeCells::from_nbt(l).map(Box::new);
     }

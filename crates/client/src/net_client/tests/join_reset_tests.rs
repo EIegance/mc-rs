@@ -11,6 +11,9 @@ fn a_network_join_drops_the_single_player_worlds_illumination_switch() {
     assert!(mc_core::illum::active());
     super::super::forget_local_world_flags();
     assert!(!mc_core::illum::active(), "a server without Illumination offers no Illumination books");
+    mc_core::sonar::set_active(true);
+    super::super::forget_local_world_flags();
+    assert!(!mc_core::sonar::active(), "a server that does not announce the Sonar offers no Sonar block");
 }
 
 #[test]

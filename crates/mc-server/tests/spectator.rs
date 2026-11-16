@@ -436,3 +436,50 @@ fn the_mode_is_saved_and_a_world_without_the_switch_reads_it_as_survival() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SAVE-AUDIT 1115 (3): a spectator saved high over a column, loaded where the switch is off: it logs in on top of the column (not at
+/// the height it was saved at), the file keeps mode 3 through the next save, and the switch on again gives the spectator back.
+#[test]
+fn a_spectator_saved_with_the_switch_off_keeps_mode_3_and_logs_in_on_top_of_its_column() {
+    let dir = std::env::temp_dir().join(format!("spectator-audit1115-{}", std::process::id()));
+    let players = dir.join("players");
+    std::fs::create_dir_all(&players).unwrap();
+    let mut server = new_server(true);
+    server.net().player_dir = Some(players.clone());
+    let alice = server.login("alice");
+    for _ in 0..3 {
+        server.tick();
+    }
+    let t = server.net().ticks + 1;
+    server.teleport_player_at(alice, t, 8.5, 200.0, 8.5, 0.0, 0.0);
+    set_mode(&mut server, alice, SPECTATOR);
+    let t = server.net().ticks + 1;
+    server.lost_connection(alice, t);
+    server.tick();
+    // the switch is off: survival body, on the highest block of the column; the next save still says 3
+    let mut server = new_server(false);
+    server.net().player_dir = Some(players.clone());
+    let alice = server.login("alice");
+    for _ in 0..3 {
+        server.tick();
+    }
+    assert_eq!(mode_of(&mut server, alice), 0);
+    let y = with_body(&mut server, alice, |p| p.base.y);
+    let t = server.net().ticks + 1;
+    let (below, at) = {
+        let mut r = (0, 0);
+        server.world_edit_at(t, |w| r = (w.get_block(8, y.floor() as i32 - 1, 8), w.get_block(8, y.floor() as i32, 8)));
+        r
+    };
+    assert!(y < 200.0 && below != 0 && at == 0, "feet at {y}: block below {below}, block at the feet {at}");
+    let t = server.net().ticks + 1;
+    server.lost_connection(alice, t);
+    server.tick();
+    let root = mc_core::nbt::read_compressed(&std::fs::read(players.join("alice.dat")).unwrap()).unwrap();
+    assert!(matches!(root.compound.get("playerGameType"), Some(mc_core::nbt::Nbt::Int(3))), "the saved mode 3 is kept");
+    let mut server = new_server(true);
+    server.net().player_dir = Some(players.clone());
+    let alice = server.login("alice");
+    assert_eq!(mode_of(&mut server, alice), SPECTATOR, "switch back on: a spectator again");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -292,6 +292,25 @@ pub fn scan_chunk_root(root: &NbtCompound, dim: i32, cx: i32, cz: i32, out: &mut
     for (k, v) in level.iter() {
         let section = match k.to_string().as_str() {
             "TileEntities" => Section::Tile,
+            // the bands above and below the vanilla height: a zlib blob with its own TileEntities / Entities (a blob that does not
+            // read counts as unreadable, so `art prune` refuses on that scan)
+            "MCRS.Deep" | "MCRS.High" => {
+                if let Nbt::ByteArray(blob) = v {
+                    match mc_core::nbt::read_zlib(blob) {
+                        Ok(named) => {
+                            for (bk, bv) in named.compound.iter() {
+                                match bk.to_string().as_str() {
+                                    "TileEntities" => walk(bv, Section::Tile, &place, None, out),
+                                    "Entities" => walk(bv, Section::Entity, &place, None, out),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Err(_) => out.unreadable += 1,
+                    }
+                }
+                continue;
+            }
             // (the sky and the terrain hold no stacks)
             "Sections" | "Biomes" | "HeightMap" | "TileTicks" => continue,
             _ => Section::Entity,

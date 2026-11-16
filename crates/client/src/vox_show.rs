@@ -16,11 +16,22 @@ pub struct VoxLook {
     pub bandit: bool,
     /// `ticks + partialTick`: the phase of the poses.
     pub time: f32,
+    /// The villager's own salt (its entity id): staggers the work bursts.
+    pub salt: i32,
+    /// A work pose of stirring / writing (a slow, small motion, the head bent) instead of hammering.
+    pub stir: bool,
 }
 
 impl VoxLook {
-    pub fn of(v: &VoxVillager, ticks: i32, partial: f32) -> Self {
-        VoxLook { activity: v.activity.min(act::MAX), rank: v.guard.as_ref().map_or(0, |g| g.rank.min(rank::CENTURION)), bandit: is_bandit(v), time: ticks as f32 + partial }
+    pub fn of(v: &VoxVillager, ticks: i32, partial: f32, salt: i32) -> Self {
+        VoxLook {
+            activity: v.activity.min(act::MAX),
+            rank: v.guard.as_ref().map_or(0, |g| g.rank.min(rank::CENTURION)),
+            bandit: is_bandit(v),
+            time: ticks as f32 + partial,
+            salt,
+            stir: is_stirring(v.prof),
+        }
     }
 }
 
@@ -73,6 +84,63 @@ pub fn pose(activity: u8, time: f32) -> VoxPose {
         act::SURRENDER => VoxPose { arms_x: Some(-2.9), head_x: 0.35, ..VoxPose::default() },
         _ => VoxPose::default(),
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// work bursts (A4-3): a villager at work acts for 40-80 ticks, then rests 80-160 ticks (folded arms), salted per villager
+
+/// The lengths of a villager's work burst and its cycle, and the offset of its cycle, all from its salt (stable: no per-tick state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    pub action: i32,
+    pub period: i32,
+    pub offset: i32,
+}
+
+pub fn cycle(salt: i32) -> Cycle {
+    let mut h = (salt as u32).wrapping_mul(0x9E37_79B1);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    let action = 40 + (h % 41) as i32;
+    let rest = 80 + ((h >> 8) % 81) as i32;
+    let period = action + rest;
+    Cycle { action, period, offset: ((h >> 16) % period as u32) as i32 }
+}
+
+/// Ticks into the current work burst at `ticks` (None while resting).
+pub fn burst_tick(salt: i32, ticks: i32) -> Option<i32> {
+    let c = cycle(salt);
+    let t = ticks.wrapping_add(c.offset).rem_euclid(c.period);
+    (t < c.action).then_some(t)
+}
+
+/// The professions whose work is a slow stirring, writing or tending; every other trade hammers or chops.
+pub fn is_stirring(prof: Prof) -> bool {
+    matches!(prof, Prof::Farmer | Prof::Fisherman | Prof::Librarian | Prof::Cartographer | Prof::Cleric | Prof::Consul)
+}
+
+/// The pose a renderer draws for a look: the burst pose at work, else [`pose`].
+pub fn pose_of(look: &VoxLook) -> VoxPose {
+    if look.activity == act::WORK {
+        work_pose(look.time, look.salt, look.stir)
+    } else {
+        pose(look.activity, look.time)
+    }
+}
+
+/// The work pose at `time`: in a burst the arms pitch +-0.4 (hammer) or +-0.25 (stir) around the folded -0.75 and the head bows to the station, easing
+/// in and out over 6 ticks; at rest the vanilla folded arms.
+pub fn work_pose(time: f32, salt: i32, stir: bool) -> VoxPose {
+    let c = cycle(salt);
+    let t = (time + c.offset as f32).rem_euclid(c.period as f32);
+    let a = c.action as f32;
+    if t >= a {
+        return VoxPose::default();
+    }
+    let env = (t.min(a - t) / 6.0).clamp(0.0, 1.0);
+    let (amp, speed, bow) = if stir { (0.25, 0.5, 0.45) } else { (0.4, 0.9, 0.35) };
+    VoxPose { arms_x: Some(-0.75 + amp * env * (time * speed).sin()), head_x: bow * env, ..VoxPose::default() }
 }
 
 /// Whether a villager is drawn lying in its bed: the sleeping flag of metadata 17 (the server sets it in a bed), or the sleep activity of metadata 18.
@@ -146,16 +214,15 @@ pub struct Fx {
     pub sound: Option<(&'static str, f32, f32)>,
 }
 
-/// The particle and sound of a villager at work or celebrating, for the game tick `ticks` (`salt` staggers the villagers). At most one sound per 100 ticks
-/// per villager and a particle every 10 ticks; nothing when idle.
+/// The particle and sound of a villager at work or celebrating, for the game tick `ticks` (`salt` staggers the villagers). At work: three particles and one
+/// sound per burst (see [`cycle`]), nothing while resting or idle.
 pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
-    let t = ticks.wrapping_add(salt.wrapping_mul(7)).rem_euclid(100);
     let mut fx = Fx::default();
     match activity {
         act::WORK => {
-            // (the farmer's sparkle once per 60 ticks, every other trade's every 10)
-            let every = if prof == Prof::Farmer { 60 } else { 10 };
-            if ticks.wrapping_add(salt.wrapping_mul(7)).rem_euclid(every) == 0 {
+            let Some(t) = burst_tick(salt, ticks) else { return fx };
+            let a = cycle(salt).action;
+            if t == a / 4 || t == a / 2 || t == a * 3 / 4 {
                 let name = match prof {
                     Prof::Farmer => Some("happyVillager"),
                     Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith | Prof::Fletcher => Some("crit"),
@@ -170,18 +237,23 @@ pub fn work_effect(prof: Prof, activity: u8, ticks: i32, salt: i32) -> Fx {
                 };
                 fx.particle = name.map(|n| (n.to_string(), 1.6, 0.0));
             }
-            if t == 0 {
+            if t == a / 2 {
                 fx.sound = match prof {
                     Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith => Some(("random.anvil_use", 0.12, 1.0)),
                     Prof::Shepherd => Some(("mob.sheep.shear", 0.4, 1.0)),
                     Prof::Mason => Some(("dig.stone", 0.5, 0.8)),
                     Prof::Fisherman => Some(("random.splash", 0.08, 1.2)),
+                    Prof::Farmer => Some(("dig.grass", 0.2, 1.0)),
+                    Prof::Butcher | Prof::Fletcher => Some(("dig.wood", 0.25, 1.0)),
+                    Prof::Leatherworker => Some(("dig.cloth", 0.2, 1.0)),
+                    Prof::Cleric => Some(("random.fizz", 0.15, 1.2)),
+                    Prof::Librarian | Prof::Cartographer | Prof::Consul => Some(("step.cloth", 0.2, 1.0)),
                     _ => None,
                 };
             }
         }
         // (the note's colour is its velocity x: a pseudo-random from the tick, never the world's Random)
-        act::CELEBRATE if t % 8 == 0 => {
+        act::CELEBRATE if ticks.wrapping_add(salt.wrapping_mul(7)).rem_euclid(100) % 8 == 0 => {
             let colour = f64::from(((ticks ^ salt.wrapping_mul(31)) & 0xFF) % 24) / 24.0;
             fx.particle = Some(("note".to_string(), 2.1, colour));
         }
@@ -218,7 +290,7 @@ mod tests {
         let mut v = VoxVillager::fresh(0);
         v.prof = Prof::from_id(meta.prof).unwrap();
         apply_meta(&mut v, &meta, act::MARCH);
-        let look = VoxLook::of(&v, 100, 0.5);
+        let look = VoxLook::of(&v, 100, 0.5, 4);
         assert_eq!((look.rank, look.bandit, look.activity, look.time), (rank::OPTIO, true, act::MARCH, 100.5));
         assert!(is_humanoid(&v));
         // a plain villager has no guard state and no rank
@@ -262,64 +334,85 @@ mod tests {
         }
     }
 
-    #[test]
-    fn work_effects_are_the_1_6_4_ones_and_rare() {
-        // the particle of each trade, found within one 100-tick window
-        let seen = |prof: Prof, activity: u8| -> (Vec<String>, usize) {
-            let mut names = Vec::new();
-            let mut sounds = 0;
-            for t in 0..100 {
-                let fx = work_effect(prof, activity, t, 3);
-                names.extend(fx.particle.map(|p| p.0));
-                sounds += usize::from(fx.sound.is_some());
-            }
-            (names, sounds)
-        };
-        assert!(seen(Prof::Farmer, act::WORK).0.iter().all(|n| n == "happyVillager"));
-        assert!(seen(Prof::Weaponsmith, act::WORK).0.iter().all(|n| n == "crit"));
-        assert!(seen(Prof::Librarian, act::WORK).0.iter().all(|n| n == "enchantmenttable"));
-        assert!(seen(Prof::Cleric, act::WORK).0.iter().all(|n| n == "witchMagic"));
-        assert!(seen(Prof::Butcher, act::WORK).0.iter().all(|n| n == "iconcrack_319"));
-        assert!(seen(Prof::Cleric, act::CELEBRATE).0.iter().all(|n| n == "note"));
-        assert_eq!(seen(Prof::Weaponsmith, act::WORK).1, 1, "one anvil sound per 100 ticks");
-        assert_eq!(seen(Prof::Shepherd, act::WORK).1, 1);
-        assert_eq!(seen(Prof::Mason, act::WORK).1, 1);
-        assert_eq!(seen(Prof::Farmer, act::WORK).1, 0);
-        for p in [Prof::Farmer, Prof::Mason, Prof::Guard] {
-            assert_eq!(seen(p, act::IDLE), (Vec::new(), 0), "an idle villager makes nothing");
-            assert_eq!(seen(p, act::SLEEP), (Vec::new(), 0));
+    /// Everything `work_effect` makes in one full cycle of the villager.
+    fn cycle_fx(prof: Prof, activity: u8, salt: i32) -> (Vec<String>, Vec<(&'static str, f32)>) {
+        let (mut names, mut sounds) = (Vec::new(), Vec::new());
+        for t in 0..cycle(salt).period {
+            let fx = work_effect(prof, activity, t, salt);
+            names.extend(fx.particle.map(|p| p.0));
+            sounds.extend(fx.sound.map(|s| (s.0, s.1)));
         }
-        assert!(seen(Prof::Farmer, act::WORK).0.len() <= 10);
+        (names, sounds)
     }
 
     #[test]
-    fn the_new_trades_have_their_effects() {
-        let names = |prof: Prof| -> Vec<String> { (0..100).filter_map(|t| work_effect(prof, act::WORK, t, 0).particle.map(|p| p.0)).collect() };
-        let sound = |prof: Prof| (0..100).filter_map(|t| work_effect(prof, act::WORK, t, 0).sound).collect::<Vec<_>>();
-        for (prof, name) in [
-            (Prof::Fisherman, "splash"),
-            (Prof::Fletcher, "crit"),
-            (Prof::Leatherworker, "iconcrack_334"),
-            (Prof::Shepherd, "tilecrack_35"),
-            (Prof::Mason, "tilecrack_1"),
-            (Prof::Consul, "enchantmenttable"),
-        ] {
-            let n = names(prof);
-            assert_eq!(n.len(), 10, "{prof:?}: every 10 ticks");
-            assert!(n.iter().all(|x| x == name), "{prof:?}");
+    fn a_work_cycle_is_a_burst_then_a_rest() {
+        for salt in [0, 1, 7, 99, -5, 123_456] {
+            let c = cycle(salt);
+            assert!((40..=80).contains(&c.action) && (120..=240).contains(&c.period) && (80..=160).contains(&(c.period - c.action)), "{c:?}");
+            let acting = (0..c.period).filter(|t| burst_tick(salt, *t).is_some()).count() as i32;
+            assert_eq!(acting, c.action, "salt {salt}");
+            // the pose agrees: it moves the arms exactly in the burst, the vanilla folded arms at rest
+            for t in 0..c.period {
+                let p = work_pose(t as f32 + 0.5, salt, false);
+                assert!(p.head_x.is_finite() && p.arms_x.is_none_or(|x| (x + 0.75).abs() <= 0.4 + 1e-4));
+                if burst_tick(salt, t).is_none() {
+                    assert_eq!(p, VoxPose::default(), "salt {salt} tick {t}");
+                }
+            }
         }
-        // the farmer's sparkle once per 60 ticks
-        assert_eq!(names(Prof::Farmer).len(), 2, "two in 100 ticks");
-        let times: Vec<i32> = (0..300).filter(|t| work_effect(Prof::Farmer, act::WORK, *t, 5).particle.is_some()).collect();
-        assert!(times.windows(2).all(|w| w[1] - w[0] == 60) && times.len() == 5, "{times:?}");
-        // the fisherman's splash is quiet, one per 100 ticks; the fletcher and the leatherworker make no sound
-        let s = sound(Prof::Fisherman);
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].0, "random.splash");
-        assert!(s[0].1 <= 0.1);
-        assert!(sound(Prof::Fletcher).is_empty() && sound(Prof::Leatherworker).is_empty() && sound(Prof::Consul).is_empty());
-        // not at work: nothing (the table has no entry for a sleeper or an idle fisherman)
-        assert_eq!(work_effect(Prof::Fisherman, act::SLEEP, 0, 0), Fx::default());
+        // villagers are staggered by their salt
+        assert_ne!((cycle(1), cycle(2)), (cycle(1), cycle(1)));
+        // a burst bows the head and swings the arms; the stirring trades move less
+        let c = cycle(3);
+        let mid = (c.period - c.offset + c.action / 2) as f32;
+        let (h, s) = (work_pose(mid, 3, false), work_pose(mid, 3, true));
+        assert!(h.head_x > 0.3 && s.head_x > 0.3);
+        assert!(is_stirring(Prof::Librarian) && !is_stirring(Prof::Armorer));
+    }
+
+    #[test]
+    fn work_effects_are_the_1_6_4_ones_three_particles_and_one_sound_per_burst() {
+        for (prof, name, sound) in [
+            (Prof::Farmer, "happyVillager", "dig.grass"),
+            (Prof::Armorer, "crit", "random.anvil_use"),
+            (Prof::Weaponsmith, "crit", "random.anvil_use"),
+            (Prof::Toolsmith, "crit", "random.anvil_use"),
+            (Prof::Fletcher, "crit", "dig.wood"),
+            (Prof::Butcher, "iconcrack_319", "dig.wood"),
+            (Prof::Librarian, "enchantmenttable", "step.cloth"),
+            (Prof::Cartographer, "enchantmenttable", "step.cloth"),
+            (Prof::Consul, "enchantmenttable", "step.cloth"),
+            (Prof::Cleric, "witchMagic", "random.fizz"),
+            (Prof::Fisherman, "splash", "random.splash"),
+            (Prof::Leatherworker, "iconcrack_334", "dig.cloth"),
+            (Prof::Shepherd, "tilecrack_35", "mob.sheep.shear"),
+            (Prof::Mason, "tilecrack_1", "dig.stone"),
+        ] {
+            for salt in [3, 41] {
+                let (n, s) = cycle_fx(prof, act::WORK, salt);
+                assert_eq!(n.len(), 3, "{prof:?}");
+                assert!(n.iter().all(|x| x == name), "{prof:?}");
+                assert_eq!(s.len(), 1, "{prof:?}: one sound per burst");
+                assert_eq!(s[0].0, sound, "{prof:?}");
+                // the silent trades' sounds are quiet
+                if matches!(prof, Prof::Farmer | Prof::Butcher | Prof::Fletcher | Prof::Leatherworker | Prof::Cleric | Prof::Librarian) {
+                    assert!((0.1..=0.3).contains(&s[0].1), "{prof:?}");
+                }
+            }
+        }
+        // two cycles make two bursts
+        let c = cycle(3);
+        let two = (0..2 * c.period).filter(|t| work_effect(Prof::Mason, act::WORK, *t, 3).sound.is_some()).count();
+        assert_eq!(two, 2);
+        // not at work: nothing
+        for p in [Prof::Farmer, Prof::Mason, Prof::Guard] {
+            for a in [act::IDLE, act::SLEEP, act::SIT] {
+                assert_eq!(cycle_fx(p, a, 3), (Vec::new(), Vec::new()));
+            }
+        }
+        assert_eq!(cycle_fx(Prof::Guard, act::WORK, 3), (Vec::new(), Vec::new()), "a guard has no work particle or sound");
+        assert!(cycle_fx(Prof::Cleric, act::CELEBRATE, 3).0.iter().all(|n| n == "note"));
         assert_eq!(work_effect(Prof::Mason, act::IDLE, 0, 0), Fx::default());
     }
 

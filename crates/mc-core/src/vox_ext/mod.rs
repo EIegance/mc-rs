@@ -4,6 +4,7 @@
 
 pub mod beats;
 pub mod books;
+pub mod chronicle;
 pub mod cleric;
 pub mod config;
 pub mod events;
@@ -123,6 +124,8 @@ pub struct VoxRuntime {
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
     pub spawn_saved: std::collections::HashSet<[i32; 3]>,
     pub spawn_at: Option<i64>,
+    /// A4-2: the weddings' pairs and the birth visits.
+    pub moments: chronicle::MomentRt,
 }
 
 impl VoxRuntime {
@@ -193,7 +196,7 @@ mod tests {
     #[test]
     fn a_fresh_villager_is_an_unemployed_novice() {
         let v = VoxVillager::fresh(1);
-        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, 2));
+        assert_eq!((v.prof, v.level, v.family, v.version), (Prof::Unemployed, 1, 1, crate::world::vox::nbt::VERSION as u8));
         assert!(v.offers.is_empty() && v.job.is_none());
     }
 }
