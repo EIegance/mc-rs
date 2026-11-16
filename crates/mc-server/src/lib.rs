@@ -1955,6 +1955,14 @@ impl Server {
         self.world.set_announce_sleep(on);
     }
 
+    /// The extension `modern-commands`: the `doWeatherCycle` game rule exists (listed, read, halts the weather when false) in every dimension.
+    pub fn set_weather_rule(&mut self, on: bool) {
+        self.world.set_weather_rule(on);
+        for o in self.net().others.iter_mut() {
+            o.world.set_weather_rule(on);
+        }
+    }
+
     /// The extension `enderman-griefing`: sets [`World::enderman_griefing`] on the overworld, the Nether and the End. True is vanilla.
     pub fn set_enderman_griefing(&mut self, on: bool) {
         self.world.enderman_griefing = on;

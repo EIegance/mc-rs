@@ -418,6 +418,11 @@ pub fn value(key: &str) -> Option<String> {
     with(|s| s.get(key).map(str::to_string))
 }
 
+/// The F3 day counter (`f3_day_counter`, on by default; no typed view): the modern debug screen's day is the world's age in days.
+pub fn f3_day_counter() -> bool {
+    with(|s| s.effective("f3_day_counter", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
+}
+
 /// TAB-PING: the player list's ping numbers (`tab_ping_number`, on by default; no typed view, like `option_hints`).
 pub fn tab_ping_number() -> bool {
     with(|s| s.effective("tab_ping_number", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)

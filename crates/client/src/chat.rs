@@ -21,6 +21,52 @@ struct ChatLine {
     created: i32,
     text: String,
     id: i32,
+    /// The clickable words of the message (`clickEvent`, the extension `/locate` Teleport button); empty for vanilla lines.
+    clicks: Vec<ChatClick>,
+}
+
+/// A clickable word of a chat message: `label` (formatting removed) runs / suggests `value` (`action`: `run_command` or `suggest_command`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatClick {
+    pub label: String,
+    pub action: String,
+    pub value: String,
+}
+
+/// Takes the click markers of `net_client::text` out of a message: the text without them and the clickable words.
+pub fn extract_clicks(message: &str) -> (String, Vec<ChatClick>) {
+    use crate::net_client::text::{CLICK_CLOSE, CLICK_OPEN, CLICK_SEP};
+    if !message.contains(CLICK_OPEN) {
+        return (message.to_string(), Vec::new());
+    }
+    let mut out = String::new();
+    let mut clicks = Vec::new();
+    let mut rest = message;
+    while let Some(i) = rest.find(CLICK_OPEN) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + CLICK_OPEN.len_utf8()..];
+        let parsed = (|| {
+            let (action, r) = after.split_once(CLICK_SEP)?;
+            let (value, r) = r.split_once(CLICK_SEP)?;
+            let (label, r) = r.split_once(CLICK_CLOSE)?;
+            Some((action, value, label, r))
+        })();
+        match parsed {
+            Some((action, value, label, r)) => {
+                out.push_str(label);
+                let word = strip_formatting(label);
+                if !word.is_empty() && !word.contains(' ') {
+                    clicks.push(ChatClick { label: word, action: action.to_string(), value: value.to_string() });
+                }
+                rest = r;
+            }
+            None => {
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    (out, clicks)
 }
 
 /// `StringUtils.stripFormatting` / `Formatting.strip`: `(?i)§[0-9A-FK-OR]` removed.
@@ -63,12 +109,30 @@ pub struct ChatGui {
     pub suggest_answer: Option<mc_net::suggest_channel::Answer>,
     pub suggest_server: bool,
     pub suggest_preview: Option<(String, mc_net::suggest_channel::Answer)>,
+    /// The clickable words of the message being added (set by `add_message_with_id` around `add_split`).
+    cur_clicks: Vec<ChatClick>,
 }
 
 impl ChatGui {
     /// `ChatGui.getUriAt(x, y)` with the raw window pixels of the mouse (`Mouse.getX()` / `getY()`, the origin at the bottom left) and the
     /// GUI scale factor: the word under it as `ChatMessageUri` reads it (`rawUri`), `None` when the chat is closed or no line is there.
     pub fn raw_uri_at(&self, font: &TextRenderer, o: &GameOptions, scale: i32, x: i32, y: i32) -> Option<String> {
+        let (line, var10) = self.line_at(font, o, scale, x, y)?;
+        Some(find_uri(font, &line.text, var10))
+    }
+
+    /// The clickable word (`clickEvent`) under the mouse, same coordinates as [`ChatGui::raw_uri_at`].
+    pub fn click_at(&self, font: &TextRenderer, o: &GameOptions, scale: i32, x: i32, y: i32) -> Option<ChatClick> {
+        let (line, var10) = self.line_at(font, o, scale, x, y)?;
+        if line.clicks.is_empty() {
+            return None;
+        }
+        let word = find_uri(font, &line.text, var10);
+        line.clicks.iter().find(|c| c.label == word).cloned()
+    }
+
+    /// The split line under the mouse and the x in it (`ChatGui.getUriAt`'s arithmetic).
+    fn line_at(&self, font: &TextRenderer, o: &GameOptions, scale: i32, x: i32, y: i32) -> Option<(&ChatLine, i32)> {
         if !self.focused {
             return None;
         }
@@ -87,7 +151,7 @@ impl ChatGui {
             let index = var11 / (fh + 1) + self.scroll;
             // (`trimmedMessages.get(index)`: an index past the end is an exception in vanilla; here no link)
             let message = self.trimmed.get(index as usize)?;
-            return Some(find_uri(font, &message.text, var10));
+            return Some((message, var10));
         }
         None
     }
@@ -160,7 +224,11 @@ impl ChatGui {
 
     /// `addMessage(message, index)`: logged as `[CHAT] ...`.
     pub fn add_message_with_id(&mut self, font: &TextRenderer, o: &GameOptions, message: &str, index: i32) {
+        let (message, clicks) = extract_clicks(message);
+        let message = message.as_str();
+        self.cur_clicks = clicks;
         self.add_full(font, o, message, index, self.ticks, false);
+        self.cur_clicks.clear();
         eprintln!("[CHAT] {}", strip_formatting(message));
     }
 
@@ -182,13 +250,13 @@ impl ChatGui {
             }
             let line = if first { line } else { format!(" {line}") };
             first = false;
-            self.trimmed.insert(0, ChatLine { created, text: line, id: index });
+            self.trimmed.insert(0, ChatLine { created, text: line, id: index, clicks: self.cur_clicks.clone() });
         }
         while self.trimmed.len() > 100 {
             self.trimmed.pop();
         }
         if !keep_old {
-            self.messages.insert(0, ChatLine { created, text: message.trim_matches(|c: char| c <= ' ').to_string(), id: index });
+            self.messages.insert(0, ChatLine { created, text: message.trim_matches(|c: char| c <= ' ').to_string(), id: index, clicks: self.cur_clicks.clone() });
             while self.messages.len() > 100 {
                 self.messages.pop();
             }
@@ -200,7 +268,9 @@ impl ChatGui {
         self.trimmed.clear();
         self.reset_scroll();
         for m in self.messages.clone().iter().rev() {
+            self.cur_clicks = m.clicks.clone();
             self.add_full(font, o, &m.text, m.id, m.created, true);
+            self.cur_clicks.clear();
         }
     }
 
@@ -697,6 +767,19 @@ impl Screen for ChatScreen {
                 return Action::None;
             }
         }
+        // `clickEvent` (the extension `/locate` Teleport button): a click on the word runs the command or puts it in the input line
+        if button == 0 {
+            let scale = crate::gui_scale_factor(ctx.display_width, ctx.display_height, ctx.options.gui_scale);
+            let click = self.chat.borrow().click_at(&ctx.font, &ctx.options, scale, ctx.mouse_px.0, ctx.mouse_px.1);
+            if let Some(c) = click {
+                if c.action == "run_command" {
+                    self.chat.borrow_mut().outgoing.push(c.value);
+                    return Action::Close;
+                }
+                self.field.set_text(&ctx.font, &c.value);
+                return Action::None;
+            }
+        }
         if button == 0 && ctx.options.chat_links {
             let scale = crate::gui_scale_factor(ctx.display_width, ctx.display_height, ctx.options.gui_scale);
             let raw = self.chat.borrow().raw_uri_at(&ctx.font, &ctx.options, scale, ctx.mouse_px.0, ctx.mouse_px.1);
@@ -825,6 +908,27 @@ mod tests {
         assert_eq!(line_alpha(5000, true, 1.0), Some(255));
         // the opacity option (0.9 * option + 0.1 in render) scales it
         assert_eq!(line_alpha(0, false, 0.5), Some(127));
+    }
+
+    #[test]
+    fn the_click_markers_are_taken_out_and_every_split_line_keeps_the_clickable_word() {
+        use crate::net_client::text::{CLICK_CLOSE, CLICK_OPEN, CLICK_SEP};
+        let marked = format!("{} {CLICK_OPEN}run_command{CLICK_SEP}/tp @s 1 ~ 2{CLICK_SEP}\u{a7}a[Teleport]{CLICK_CLOSE}", vec!["word"; 40].join(" "));
+        let (clean, clicks) = extract_clicks(&marked);
+        assert!(!clean.contains([CLICK_OPEN, CLICK_SEP, CLICK_CLOSE]) && clean.ends_with("\u{a7}a[Teleport]"), "{clean:?}");
+        assert_eq!(clicks, vec![ChatClick { label: "[Teleport]".into(), action: "run_command".into(), value: "/tp @s 1 ~ 2".into() }]);
+        let (_d, o) = options();
+        let mut c = ChatGui { cur_clicks: clicks, ..Default::default() };
+        add(&mut c, &o, &clean, 0);
+        c.cur_clicks.clear();
+        assert!(c.trimmed.len() > 1 && c.trimmed.iter().all(|l| l.clicks.len() == 1), "the lines of one message share its clicks");
+        assert_eq!(c.messages[0].clicks.len(), 1, "and the message keeps them for a re-split");
+        // a line without markers is untouched; a broken marker loses only itself; a label with a space is not a word and is not clickable
+        assert_eq!(extract_clicks("plain \u{a7}ctext"), ("plain \u{a7}ctext".to_string(), vec![]));
+        let (t, c2) = extract_clicks(&format!("a{CLICK_OPEN}run_command{CLICK_SEP}oops"));
+        assert!(!t.contains(CLICK_OPEN) && c2.is_empty(), "{t:?}");
+        let (t, c3) = extract_clicks(&format!("{CLICK_OPEN}run_command{CLICK_SEP}/x{CLICK_SEP}two words{CLICK_CLOSE}"));
+        assert_eq!((t.as_str(), c3.len()), ("two words", 0));
     }
 
     #[test]

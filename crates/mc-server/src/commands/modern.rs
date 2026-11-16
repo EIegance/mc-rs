@@ -154,7 +154,15 @@ impl Net {
             Some((fx, fy, fz)) => {
                 let dist = (((fx - x) as f64).powi(2) + ((fz - z) as f64).powi(2)).sqrt().round() as i64;
                 let y_shown = if !is_biome && names::structure(&rest[0]) == Some(names::Structure::Stronghold) { fy.to_string() } else { "~".to_string() };
-                self.say(src, format!("The nearest {label} is at [{fx}, {y_shown}, {fz}] ({dist} blocks away). Teleport: /tp @s {fx} {y_shown} {fz}"));
+                let head = format!("The nearest {label} is at [{fx}, {y_shown}, {fz}] ({dist} blocks away).");
+                let command = format!("/tp @s {fx} {y_shown} {fz}");
+                // a player who may use /tp gets a green clickable [Teleport] (chat `clickEvent`); anyone else the text with the command to type
+                if matches!(src, Source::Player(_)) && self.source_can_use(src, 2, "tp") {
+                    self.send_success(src, 1, &format!("{head} Teleport: {command}"), Vec::new());
+                    self.source_message(src, &Tx::Click { head: format!("{head} "), label: "[Teleport]".to_string(), action: "run_command", value: command });
+                } else {
+                    self.say(src, format!("{head} Teleport: {command}"));
+                }
                 Ok(())
             }
             None => {

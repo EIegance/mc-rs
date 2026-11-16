@@ -673,6 +673,7 @@ impl Host {
         server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_announce_sleep(cfg.announce_sleep);
+        server.set_weather_rule(cfg.modern_commands);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
         server.set_deep_rules(cfg.deep_rules);
