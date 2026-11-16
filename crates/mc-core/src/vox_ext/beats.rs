@@ -13,6 +13,10 @@ pub const K_SIT: u8 = 2;
 pub const K_WATCH: u8 = 3;
 pub const K_PLAY: u8 = 4;
 pub const K_BED: u8 = 5;
+/// Alpha 4 (A4-4): in the rain a walk home (the bed), friends walking home together, a child seeing the dusk patrol off at the bell.
+pub const K_SHELTER: u8 = 6;
+pub const K_HOME: u8 = 7;
+pub const K_GATE: u8 = 8;
 
 /// A beat target that was given up (unreachable, or the sleeper was woken): the villager's own schedule runs till the key changes.
 pub const DEAD: [i32; 3] = [i32::MIN; 3];
@@ -26,6 +30,17 @@ pub struct Cur {
     pub key: u64,
     pub pt: [i32; 3],
     pub kind: u8,
+    /// The block the villager looks at while it stands at the target (the bell, for the dusk watch); `DEAD` for none (it looks at the target).
+    pub aim: [i32; 3],
+}
+
+/// The friend of a villager today (A4-4; `BeatRt::pairs`): the pair hash, whether this one leads (the lower uuid hash) and the pair's home, the bed of the lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub day: i64,
+    pub ph: u64,
+    pub lead: bool,
+    pub home: Option<[i32; 3]>,
 }
 
 /// A workstation: its block id and position.
@@ -50,6 +65,10 @@ pub struct BeatRt {
     pub homes: HashMap<u64, Home>,
     /// The meeting spot at the bell of each villager with a friend today: (day, spot).
     pub friends: HashMap<u64, (i64, Option<[i32; 3]>)>,
+    /// The friend pair of each villager that has one today (A4-4).
+    pub pairs: HashMap<u64, Pair>,
+    /// Whether the village of a bell has a patrol that marches out tonight: (day, yes). One entity query a day.
+    pub watch: HashMap<[i32; 3], (i64, bool)>,
 }
 
 impl BeatRt {
@@ -66,6 +85,12 @@ impl BeatRt {
         }
         if self.friends.len() > KEEP {
             self.friends.clear();
+        }
+        if self.pairs.len() > KEEP {
+            self.pairs.clear();
+        }
+        if self.watch.len() > KEEP {
+            self.watch.clear();
         }
     }
 }
@@ -122,9 +147,41 @@ pub fn partners(p: Prof) -> &'static [Prof] {
         Prof::Librarian => &[Prof::Cartographer, Prof::Consul, Prof::Cleric],
         Prof::Cartographer => &[Prof::Consul, Prof::Librarian],
         Prof::Mason => &[Prof::Guard, Prof::Toolsmith, Prof::Armorer],
+        // (A4-4: arrows to the guards' post and the weaponsmith, leather to the armorer and the cartographer)
+        Prof::Fletcher => &[Prof::Guard, Prof::Weaponsmith],
+        Prof::Leatherworker => &[Prof::Armorer, Prof::Cartographer],
         Prof::Toolsmith => &[Prof::Farmer, Prof::Fisherman, Prof::Shepherd, Prof::Mason],
         _ => &[],
     }
+}
+
+/// The goods a villager carries on a work visit (A4-4; equipment slot 0, nothing moves): fish, wool, a book, a sheet of paper, bricks, leather, arrows.
+pub fn carried_item(p: Prof) -> Option<i32> {
+    Some(match p {
+        Prof::Fisherman => 349,
+        Prof::Shepherd => 35,
+        Prof::Librarian => 340,
+        Prof::Cartographer => 339,
+        Prof::Mason => 336,
+        Prof::Leatherworker => 334,
+        Prof::Fletcher => 262,
+        _ => return None,
+    })
+}
+
+/// Ticks either side of the sleep start in which a pair of friends walks home together (A4-4).
+pub const HOME_WINDOW: i32 = 300;
+/// Ticks before the patrol's march in which the children see it off (A4-4).
+pub const WATCH_WINDOW: i32 = 500;
+
+/// Whether the plain time of day is in the friends' walk home (A4-4): `HOME_WINDOW` ticks either side of the sleep start.
+pub fn in_home_window(cfg: &VoxConfig, tod: i32) -> bool {
+    tod >= cfg.schedule_sleep_start - HOME_WINDOW && tod < cfg.schedule_sleep_start + HOME_WINDOW
+}
+
+/// Whether the plain time of day is in the dusk watch: the last `WATCH_WINDOW` ticks before the guards march out (not before the muster).
+pub fn in_watch_window(cfg: &VoxConfig, tod: i32) -> bool {
+    tod >= (cfg.guard_patrol_start - WATCH_WINDOW).max(cfg.patrol_muster_start) && tod < cfg.guard_patrol_start
 }
 
 /// Whether the block is a workstation of one of the professions.
@@ -185,14 +242,27 @@ mod tests {
     }
 
     #[test]
-    fn six_professions_have_work_beats_and_every_partner_has_a_workstation() {
+    fn eight_professions_have_work_beats_and_every_partner_has_a_workstation() {
         let with: Vec<Prof> = Prof::ALL.iter().copied().filter(|p| !partners(*p).is_empty()).collect();
-        assert_eq!(with.len(), 6, "{with:?}");
+        assert_eq!(with.len(), 8, "{with:?}");
         for p in with {
             for q in partners(p) {
                 let ws = q.workstation().expect("a workstation");
                 assert!(is_partner_station(ws, partners(p)));
             }
         }
+    }
+
+    #[test]
+    fn the_goods_carried_belong_to_the_trade_and_the_windows_follow_the_config() {
+        let with: Vec<Prof> = Prof::ALL.iter().copied().filter(|p| !partners(*p).is_empty()).collect();
+        // every profession that visits carries something except the toolsmith (its tool is in its hand already)
+        for p in &with {
+            assert_eq!(carried_item(*p).is_some(), *p != Prof::Toolsmith, "{p:?}");
+        }
+        assert_eq!((carried_item(Prof::Fisherman), carried_item(Prof::Fletcher), carried_item(Prof::Guard)), (Some(349), Some(262), None));
+        let c = cfg();
+        assert!(in_home_window(&c, 11700) && in_home_window(&c, 12299) && !in_home_window(&c, 12300) && !in_home_window(&c, 11699));
+        assert!(in_watch_window(&c, 12500) && in_watch_window(&c, 12999) && !in_watch_window(&c, 13000) && !in_watch_window(&c, 12499));
     }
 }

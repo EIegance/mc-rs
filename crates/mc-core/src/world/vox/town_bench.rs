@@ -100,10 +100,30 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
     )
 }
 
-fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
+/// A4-4: `TOWN_LIFE=0` turns the five `life.*` switches off (the A/B of the daily-life features in one binary); `TOWN_WEATHER=rain|thunder` sets the weather (it stays: the
+/// bench does not tick the weather).
+fn tuned(mut w: World) -> World {
+    if std::env::var("TOWN_LIFE").as_deref() == Ok("0") {
+        if let Some(v) = w.vox.as_mut() {
+            let c = std::sync::Arc::make_mut(&mut v.cfg);
+            (c.life_carry, c.life_rain, c.life_chatter, c.life_friends_home, c.life_dusk_watch) = (false, false, false, false, false);
+        }
+    }
+    let wx = std::env::var("TOWN_WEATHER").unwrap_or_default();
+    if wx == "rain" || wx == "thunder" {
+        let t = if wx == "thunder" { 1.0 } else { 0.0 };
+        w.weather.raining = true;
+        w.weather.thundering = wx == "thunder";
+        (w.weather.rain, w.weather.prev_rain, w.weather.thunder, w.weather.prev_thunder) = (1.0, 1.0, t, t);
+    }
+    w
+}
+
+fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
     if std::env::var_os("TOWN_BENCH").is_none() {
         return;
     }
+    let make = &|| tuned(make0());
     // (`TOWN_BENCH=dawn` runs one phase: day, vanilla, night, alarm, dawn; `1` runs all)
     let only = std::env::var("TOWN_BENCH").unwrap_or_default();
     let want = |p: &str| only == "1" || only.contains(p);
@@ -132,6 +152,18 @@ fn phases(tag: &str, make: &dyn Fn() -> World, villagers: i32) {
         zombies(&mut w, 20);
         let rows = run(&mut w, 14100, 14500);
         out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>()));
+    }
+    if want("gather") {
+        // A4-4: the gather window with friends at the bell (chatter, the pairs found), 9300..9800
+        let mut w = make();
+        let rows = run(&mut w, 9300, 9800);
+        out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>()));
+    }
+    if want("dusk") {
+        // A4-4: the evening (friends walk home together, the children see the patrol off), 11500..13100
+        let mut w = make();
+        let rows = run(&mut w, 11500, 13100);
+        out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>()));
     }
     if want("dawn") {
         // the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1

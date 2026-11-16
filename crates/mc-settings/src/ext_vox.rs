@@ -53,6 +53,11 @@ add("Schedule", "beats.points-radius", int(8, 128), "32", &["Blocks around the b
 add("Village UI", "ui.happy-parts", ExtKind::Bool, "true", &["The Ledger shows the village happiness split into needs, safety and leisure, with what each part is made of (alpha 4).", "Part of the villager overhaul alpha 4; see docs/extensions/villagers/PLAN.md (A4-1)."]);
 add("Village UI", "ui.need-hints", ExtKind::Bool, "true", &["Hovering a need mark in the Ledger and the trade screen says what is missing and how to fix it (alpha 4).", "Part of the villager overhaul alpha 4; see docs/extensions/villagers/PLAN.md (A4-1)."]);
 add("Village UI", "ui.price-breakdown", ExtKind::Bool, "true", &["Hovering the price of a trade shows how it is made up: base, village size, happiness, reputation, stranger fee (alpha 4).", "Part of the villager overhaul alpha 4; see docs/extensions/villagers/PLAN.md (A4-1)."]);
+add("Schedule", "life.carry", ExtKind::Bool, "true", &["A villager on a work visit carries its trade's goods in its hands: fish, wool, bricks, a book, leather, arrows (alpha 4).", "Part of the villager overhaul alpha 4; see docs/decisions/pending/vox-a4-4-daily-life.md."]);
+add("Schedule", "life.rain", ExtKind::Bool, "true", &["In rain the villagers' outdoor beats and wandering become a walk home to the bed; in thunder the gathering at the bell is cancelled (alpha 4).", "Part of the villager overhaul alpha 4; see docs/decisions/pending/vox-a4-4-daily-life.md."]);
+add("Schedule", "life.chatter", ExtKind::Bool, "true", &["Friends standing together at the bell chatter now and then (a villager sound, at most once per pair per 200 ticks) (alpha 4).", "Part of the villager overhaul alpha 4; see docs/decisions/pending/vox-a4-4-daily-life.md."]);
+add("Schedule", "life.friends-home", ExtKind::Bool, "true", &["After the evening meal friends walk to the home of one of them together before each goes to its own bed (alpha 4).", "Part of the villager overhaul alpha 4; see docs/decisions/pending/vox-a4-4-daily-life.md."]);
+add("Schedule", "life.dusk-watch", ExtKind::Bool, "true", &["Children stay up to see the dusk patrol off: they stand at the bell and wave while the guards march out (alpha 4).", "Part of the villager overhaul alpha 4; see docs/decisions/pending/vox-a4-4-daily-life.md."]);
     add("Needs: home, food, social, freedom", "needs.home.min-space", float(1.0, 256.0), "12.0", &["Effective floor cells per bed a room needs (12 is a 3x4 room, 3 high).", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.flood-cap", int(16, 4096), "256", &["Cells of the room flood; a larger area is \"not in a room\".", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Needs: home, food, social, freedom", "needs.home.cover-height", int(1, 32), "8", &["Every room cell must have a block within this many blocks above it.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -391,7 +396,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 310);
+        assert_eq!(keys.len(), 315);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);
