@@ -152,6 +152,10 @@ impl World {
     /// 100 box scans of 200 villagers for each unemployed villager every 100 ticks). The villagers of the whole reach of the pass are listed once, at the first
     /// question, and each question tests that list with the same box test; a position beyond the reach asks the world.
     fn vox_claimed(&self, view: &mut ClaimView, job: bool, pos: [i32; 3], me: u64) -> bool {
+        // A4-6 (merged with A4-5): a player's spawn bed counts as claimed for good, as in `vox_claimed_by_other`
+        if !job && self.vox_is_spawn_bed(pos) {
+            return true;
+        }
         let at = view.at;
         if (pos[0] - at.0).abs() > view.rh || (pos[2] - at.2).abs() > view.rh || (pos[1] - at.1).abs() > view.rv {
             return self.vox_claimed_by_other(job, pos, me);
