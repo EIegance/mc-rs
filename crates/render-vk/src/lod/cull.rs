@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!(face_layout(&[quad(0, 0), quad(0, 1)]).1, [2, 2, 2, 2, 2, 2]);
         // LK-6: the cards (faces 6, 7) come last and start where the +X quads end; mixed order sorts them after the faces
         let with_cards: Vec<[u32; 2]> = [7, 0, 6, 2, 6, 7].iter().enumerate().map(|(i, &f)| quad(f, i as u32)).collect();
-        let (out, st) = face_layout(&with_cards);
+        let (out, st, _) = face_layout(&with_cards);
         assert_eq!(st, [1, 1, 2, 2, 2, 2]);
         assert_eq!(out.iter().map(|&x| quad_face(x)).collect::<Vec<_>>(), vec![0, 2, 6, 6, 7, 7]);
     }
@@ -1180,7 +1180,7 @@ mod tests {
         let (out, starts, sk) = face_layout(&q);
         assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
         assert_eq!(sk, [2, 0, 0, 1]);
-        assert_eq!(starts, [1, 1, 2, 2, 2], "the offsets of the faces count the faces only");
+        assert_eq!(starts, [1, 1, 2, 2, 2, 3], "the offsets of the faces count the faces only (the cards start where they end)");
         // shuffled: the faces first (sorted), then the skirts by side, stable
         let mut mixed = q.to_vec();
         mixed.reverse();
@@ -1193,7 +1193,7 @@ mod tests {
         let (out, _, sk3) = face_layout(&many);
         assert_eq!((sk3, out.len()), ([0, 255, 0, 0], 255));
         // the entry holds the counts in 8 bits a side
-        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 5]), [2, 0, 7, 255]);
+        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 6]), [2, 0, 7, 255]);
         assert_eq!(skirts_of(&e), [2, 0, 7, 255]);
         assert_eq!(skirts_of(&with_skirts(e, [300, 0, 0, 0])), [255, 0, 0, 0]);
     }
@@ -1201,31 +1201,31 @@ mod tests {
     #[test]
     fn a_skirt_side_is_one_more_run_and_joins_the_part_before_it() {
         // faces: -Y 4, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (14 quads), then the skirts -Z 2, +Z 0, -X 1, +X 3 (6): 20 quads
-        let starts = [4, 4, 6, 9, 9];
+        let starts = [4, 4, 6, 9, 9, 14];
         let sk = [2, 0, 1, 3];
         let r = |mask: u32| {
             let (v, n) = face_runs(&starts, 20, sk, mask);
             v[..n].to_vec()
         };
         assert_eq!(r(63), vec![[0, 14]], "no skirt side asked: the faces only");
-        assert_eq!(r(1 << 6), vec![[14, 2]], "the -Z skirts alone");
-        assert_eq!(r(32 | 1 << 6), vec![[9, 7]], "the +X face runs into the first skirts");
-        assert_eq!(r(1 << 6 | 1 << 8 | 1 << 9), vec![[14, 6]], "-Z, then -X (the empty +Z is skipped), then +X: one run");
+        assert_eq!(r(1 << 7), vec![[14, 2]], "the -Z skirts alone");
+        assert_eq!(r(32 | 1 << 7), vec![[9, 7]], "the +X face runs into the first skirts");
+        assert_eq!(r(1 << 7 | 1 << 9 | 1 << 10), vec![[14, 6]], "-Z, then -X (the empty +Z is skipped), then +X: one run");
         // the most separated sets: never more than the room
-        for mask in 0..1024u32 {
-            let (v, n) = face_runs(&[1, 2, 3, 4, 5], 10, [1, 1, 1, 1], mask);
-            assert!(n <= CMDS_PER_SECTION, "mask {mask:010b}: {n} runs");
+        for mask in 0..2048u32 {
+            let (v, n) = face_runs(&[1, 2, 3, 4, 5, 6], 10, [1, 1, 1, 1], mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:011b}: {n} runs");
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
-            assert_eq!(drawn, mask.count_ones(), "one quad per part, mask {mask:010b}");
+            assert_eq!(drawn, (mask & !CARD_MASK).count_ones(), "one quad per part (the cards are empty), mask {mask:011b}");
         }
     }
 
     #[test]
     fn a_skirt_side_is_drawn_when_its_face_can_be_seen_and_its_neighbour_is_not_drawn_at_this_level() {
         // the -Z and +X sides have skirts; the camera sees the -Z face only; the neighbours of both are open
-        assert_eq!(skirt_mask([3, 0, 0, 2], 0b000100, 0b1111), 1 << 6);
-        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b1111), 1 << 6 | 1 << 9);
-        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b0001), 1 << 6, "the +X neighbour is drawn at this level: no skirt");
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b000100, 0b1111), 1 << 7);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b1111), 1 << 7 | 1 << 10);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b0001), 1 << 7, "the +X neighbour is drawn at this level: no skirt");
         assert_eq!(skirt_mask([0; 4], 63, 15), 0);
     }
 
@@ -1315,23 +1315,23 @@ mod tests {
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
             assert_eq!(drawn, mask.count_ones(), "one quad per face, mask {mask:06b}");
             // the cards' bit with no card quads changes nothing
-            assert_eq!(face_runs(&dense, 6, mask | CARD_MASK), face_runs(&dense, 6, mask));
+            assert_eq!(face_runs(&dense, 6, [0; 4], mask | CARD_MASK), face_runs(&dense, 6, [0; 4], mask));
         }
         // LK-6: two card quads after the six faces: a fourth run, or part of the +X run when that face is drawn too
         let with_cards = [1, 2, 3, 4, 5, 6];
         for mask in 0..64u32 {
-            let (v, n) = face_runs(&with_cards, 8, mask | CARD_MASK);
+            let (v, n) = face_runs(&with_cards, 8, [0; 4], mask | CARD_MASK);
             assert!(n <= CMDS_PER_SECTION, "mask {mask:06b}: {n} runs");
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
             assert_eq!(drawn, mask.count_ones() + 2, "faces and both cards, mask {mask:06b}");
-            let (w, m) = face_runs(&with_cards, 8, mask);
+            let (w, m) = face_runs(&with_cards, 8, [0; 4], mask);
             assert_eq!(w[..m].iter().map(|x| x[1]).sum::<u32>(), mask.count_ones(), "no cards without the bit");
         }
         // -Y, -Z, -X and the cards: four runs
-        let (v, n) = face_runs(&with_cards, 8, 1 | 4 | 16 | CARD_MASK);
+        let (v, n) = face_runs(&with_cards, 8, [0; 4], 1 | 4 | 16 | CARD_MASK);
         assert_eq!((n, v[..n].to_vec()), (4, vec![[0, 1], [2, 1], [4, 1], [6, 2]]));
         // +X and the cards are one run
-        let (v, n) = face_runs(&with_cards, 8, 32 | CARD_MASK);
+        let (v, n) = face_runs(&with_cards, 8, [0; 4], 32 | CARD_MASK);
         assert_eq!((n, v[0]), (1, [5, 3]));
     }
 
