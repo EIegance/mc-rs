@@ -549,8 +549,8 @@ mod tests {
 
     #[test]
     fn vox_a5_the_gathering_spreads_over_the_ground_in_small_groups_and_nobody_walks_into_the_bell() {
-        // (hours.late-start 2000: the nitwits keep the village's clock, as the rest of this scene)
-        let mut w = flat(VoxConfig { hours_late_start: 2000, ..cfg0() });
+        // (day 0 is a full moon: its early evening would move the gathering; the nitwits keep the village's clock, hours.late-start 2000)
+        let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
         bell(&mut w);
         let ids: Vec<u64> = (0..12).map(|i| villager(&mut w, -6.5 + i as f64, 14.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
         player(&mut w);
