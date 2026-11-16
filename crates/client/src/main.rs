@@ -233,6 +233,7 @@ mod record_table;
 mod sound;
 mod sound_category;
 mod sound_mixer;
+mod sound_stream;
 mod voice;
 mod sky;
 mod sky_render;

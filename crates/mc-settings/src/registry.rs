@@ -109,9 +109,10 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
     Setting { control: Control::Slider { min, max, step, unit, low, high, file_div }, ..s }
 }
 
-/// The microphones by position in the system's list (the game shows the device's name in place of "Device 3").
+/// The microphones by position in the system's list (the game shows the device's name in place of "Device 3" and keeps the name beside the word).
 const MIC_DEVICES: &[(&str, &str)] =
-    &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8")];
+    &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8"),
+      ("9", "Device 9"), ("10", "Device 10"), ("11", "Device 11"), ("12", "Device 12"), ("13", "Device 13"), ("14", "Device 14"), ("15", "Device 15"), ("16", "Device 16")];
 const MT_WHEELS: &[(&str, &str)] = &[("off", "Off"), ("down", "Down Moves Out"), ("up", "Up Moves Out")];
 const TALK_MODES: &[(&str, &str)] = &[("ptt", "Push to Talk"), ("activation", "Activation")];
 const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s"), ("32", "32 kbit/s"), ("48", "48 kbit/s")];

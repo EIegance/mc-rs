@@ -468,6 +468,8 @@ pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool, backport
 /// dimension never gets here.
 fn old_world_leaves(particles: &mut crate::particles::ParticleManager) {
     crate::sound::world_changed();
+    // (a disc still downloading or waiting for a fallback must not start in the new world)
+    crate::custom_disc::world_changed();
     particles.clear();
 }
 

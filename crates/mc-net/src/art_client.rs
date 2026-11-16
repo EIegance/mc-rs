@@ -12,7 +12,8 @@
 //! [`ArtEvent::TimedOut`] (the download goes on; `Ready` replaces the fallback when it ends) and is asked for again every [`RETRY_AFTER`] until it does.
 
 use crate::art_channel::{self as ch, ArtError, Begin, Code, Hash, Hello, Kind, Meta, ToClient, ToServer};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -35,11 +36,19 @@ const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 pub struct ArtCache {
     dir: PathBuf,
     max_bytes: u64,
+    /// The files whose bytes were checked against their hash in this session (by [`ArtCache::get`], [`ArtCache::put`] or a finished download): a
+    /// later [`ArtCache::check`] of them does not read the file again (MEDIA audit 1115 #7: a 16 MB disc was read and hashed on the game thread at
+    /// every PlayDisc, dimension return and join).
+    verified: Arc<Mutex<HashSet<(Hash, Kind)>>>,
 }
 
 impl ArtCache {
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> ArtCache {
-        ArtCache { dir: dir.into(), max_bytes }
+        ArtCache { dir: dir.into(), max_bytes, verified: Arc::default() }
+    }
+
+    fn mark_verified(&self, hash: &Hash, kind: Kind) {
+        self.verified.lock().unwrap_or_else(|e| e.into_inner()).insert((*hash, kind));
     }
 
     /// The conventional folder under the game directory.
@@ -65,12 +74,34 @@ impl ArtCache {
         let bytes = std::fs::read(&path).ok()?;
         if ch::sha256(&bytes) != *hash {
             let _ = std::fs::remove_file(&path);
+            self.verified.lock().unwrap_or_else(|e| e.into_inner()).remove(&(*hash, kind));
             return None;
         }
-        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+        self.mark_verified(hash, kind);
+        self.touch(&path);
+        Some(bytes)
+    }
+
+    fn touch(&self, path: &Path) {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
             let _ = f.set_modified(SystemTime::now());
         }
-        Some(bytes)
+    }
+
+    /// Whether the cache has the file with the right bytes, without handing them out: a file checked earlier in this session is taken as it is (it
+    /// has to be there still); any other is read and hashed once ([`ArtCache::get`]). A hit counts as a use for the LRU order.
+    pub fn check(&self, hash: &Hash, kind: Kind) -> bool {
+        let known = self.verified.lock().unwrap_or_else(|e| e.into_inner()).contains(&(*hash, kind));
+        if known {
+            let path = self.file(hash, kind);
+            if path.is_file() {
+                self.touch(&path);
+                return true;
+            }
+            self.verified.lock().unwrap_or_else(|e| e.into_inner()).remove(&(*hash, kind));
+            return false;
+        }
+        self.get(hash, kind).is_some()
     }
 
     /// Whether a file of this name exists (not verified: [`ArtCache::get`] verifies).
@@ -87,6 +118,7 @@ impl ArtCache {
         let tmp = self.dir.join(format!("{}.tmp", ch::hex(hash)));
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, self.file(hash, kind))?;
+        self.mark_verified(hash, kind);
         self.evict(Some(&self.file(hash, kind)));
         Ok(())
     }
@@ -96,6 +128,7 @@ impl ArtCache {
     pub fn remove(&self, hash: &Hash) -> bool {
         let mut had = false;
         for kind in [Kind::Painting, Kind::Disc] {
+            self.verified.lock().unwrap_or_else(|e| e.into_inner()).remove(&(*hash, kind));
             had |= std::fs::remove_file(self.file(hash, kind)).is_ok();
             self.drop_part(hash, kind);
         }
@@ -134,6 +167,7 @@ impl ArtCache {
         }
         let file = self.file(hash, kind);
         std::fs::rename(&part, &file)?;
+        self.mark_verified(hash, kind);
         self.evict(Some(&file));
         Ok(Some(()))
     }
@@ -327,7 +361,7 @@ impl ArtClient {
         if self.wants.contains_key(&hash) {
             return;
         }
-        if self.cache.get(&hash, kind).is_some() {
+        if self.cache.check(&hash, kind) {
             self.events.push_back(ArtEvent::Ready { hash, kind });
             return;
         }
@@ -684,6 +718,35 @@ mod tests {
             ToServer::Want(l) => l,
             other => panic!("not a want: {other:?}"),
         }).collect()
+    }
+
+    /// MEDIA audit 1115 #7: a file the cache has verified is not read and hashed again by every later `want` of it.
+    #[test]
+    fn a_cached_file_is_verified_once_per_session() {
+        let t = Tmp::new();
+        let bytes = data(3000, 4);
+        let hash = ch::sha256(&bytes);
+        std::fs::create_dir_all(&t.0).unwrap();
+        // a file from an earlier session: the first want reads and checks it
+        std::fs::write(t.0.join(format!("{}.{}", ch::hex(&hash), Kind::Disc.ext())), &bytes).unwrap();
+        let mut c = client(&t);
+        c.want(hash, Kind::Disc);
+        assert_eq!(c.take_events(), vec![ArtEvent::Ready { hash, kind: Kind::Disc }]);
+        // overwritten behind the cache's back: a second want does not read it (it would have found the bytes wrong and asked for the file again)
+        std::fs::write(t.0.join(format!("{}.{}", ch::hex(&hash), Kind::Disc.ext())), b"changed").unwrap();
+        c.want(hash, Kind::Disc);
+        assert_eq!(c.take_events(), vec![ArtEvent::Ready { hash, kind: Kind::Disc }], "answered from this session's check");
+        assert!(!c.is_wanted(&hash));
+        // a file that is gone is not trusted
+        c.cache().remove(&hash);
+        c.want(hash, Kind::Disc);
+        assert!(c.take_events().is_empty() && c.is_wanted(&hash), "gone from the cache: downloaded again");
+        // a file that was never checked and is wrong is refused (and deleted), as before
+        let other = data(100, 9);
+        let oh = ch::sha256(&other);
+        std::fs::write(t.0.join(format!("{}.{}", ch::hex(&oh), Kind::Disc.ext())), b"wrong").unwrap();
+        c.want(oh, Kind::Disc);
+        assert!(c.take_events().is_empty() && c.is_wanted(&oh));
     }
 
     #[test]

@@ -593,6 +593,18 @@ pub fn new_connection() {
     });
 }
 
+/// The player changed dimension (or respawned into another world): what plays was stopped with the old world's sounds, and a disc that was still
+/// downloading, a fallback that was waiting for its sound or one that was to be cut would otherwise start in the new world at the old coordinates
+/// (the server sends no stop for another dimension). The server's fallback mode and its "play this instead" list belong to the connection and stay.
+pub fn world_changed() {
+    playback(|p| {
+        p.pending.clear();
+        p.current.clear();
+        p.fb_wait.clear();
+        p.cuts.clear();
+    });
+}
+
 /// The cache file of a disc.
 pub fn disc_path(cache_dir: &Path, hash: &Hash) -> PathBuf {
     cache_dir.join(format!("{}.{}", ch::hex(hash), Kind::Disc.ext()))
@@ -948,6 +960,27 @@ mod tests {
         playback(|pb| pb.pending = vec![(play(0, 30), Instant::now())]);
         assert!(!stop((1, 64, -3)));
         assert!(ready(dir, [7; 32], false).is_empty());
+    }
+
+    /// MEDIA audit 1115 #8: a disc still downloading when the player goes through a portal does not start in the other dimension.
+    #[test]
+    fn a_dimension_change_forgets_the_discs_that_were_on_their_way() {
+        let _g = turn();
+        new_connection();
+        let dir = Path::new("cache");
+        playback(|pb| {
+            pb.pending = vec![(play(0, 30), Instant::now())];
+            pb.fb_wait = vec![([7; 32], play(0, 30), Instant::now())];
+            pb.cuts = vec![((1, 64, -3), Instant::now())];
+            pb.fallback = DiscFallback::Silent;
+        });
+        world_changed();
+        assert!(playback(|pb| pb.pending.is_empty() && pb.fb_wait.is_empty() && pb.cuts.is_empty() && pb.current.is_empty()));
+        assert!(ready(dir, [7; 32], false).is_empty(), "the file arrives in the new world: nothing starts");
+        assert!(due_cuts(Instant::now() + Duration::from_secs(60)).is_empty());
+        // (a disc offered in the new world still waits and plays)
+        disc_offered(play(0, 30), false);
+        assert_eq!(ready(dir, [7; 32], false).len(), 1);
     }
 
     fn play_at(x: i32, hash: u8) -> PlayDisc {

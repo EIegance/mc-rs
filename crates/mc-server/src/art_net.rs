@@ -145,12 +145,24 @@ struct Partial {
     last_tick: i32,
 }
 
+/// What the check thread found out about a finished upload.
+enum Checked {
+    /// The hash is right, the file is valid and written to the store.
+    Stored,
+    /// The hash is right and the server has the file by now: the uploader co-owns it (decided on the tick thread).
+    Claim,
+    /// The bytes are not the file the upload said they were.
+    Mismatch,
+}
+
 struct Validation {
     conn: u32,
     hash: Hash,
     name_key: String,
     row: Row,
-    rx: mpsc::Receiver<Result<(), String>>,
+    /// The uploader is an operator (the quota rules of a claim).
+    op: bool,
+    rx: mpsc::Receiver<Result<Checked, String>>,
     started: Instant,
 }
 
@@ -705,16 +717,13 @@ impl ArtState {
         }
         let p = self.partial.remove(&name_key).expect("the partial upload");
         let fail = |code: Code| vec![ToClient::Result { hash, code, offset: 0 }];
-        if ch::sha256(&p.buf) != hash {
-            return fail(Code::Mismatch);
-        }
-        if self.store.as_ref().is_some_and(|s| s.row(&key(&hash)).is_some()) {
-            // (another player stored the same file while this one was coming: this one co-owns it)
-            let code = self.claim_existing(who, &key(&hash), p.begin.meta.kind());
-            return fail(code);
-        }
-        if let Err(code) = self.check_quota(who, p.begin.meta.kind(), p.begin.total as u64, true) {
-            return fail(code);
+        // (MEDIA audit 1115 #6: the SHA-256 of up to 16 MB is computed by the check thread, not here on the tick; a file the server has already is
+        // claimed only after the thread has seen that the bytes really are that file)
+        let claim = self.store.as_ref().is_some_and(|s| s.row(&key(&hash)).is_some());
+        if !claim {
+            if let Err(code) = self.check_quota(who, p.begin.meta.kind(), p.begin.total as u64, true) {
+                return fail(code);
+            }
         }
         let Some(store) = &self.store else { return fail(Code::Disabled) };
         let dir = store.dir().to_path_buf();
@@ -723,10 +732,16 @@ impl ArtState {
         let (meta, max_secs, hex) = (p.begin.meta, self.cfg.max_disc_secs, row.hash.clone());
         let bytes = p.buf;
         std::thread::spawn(move || {
-            let r = art_validate::validate(&meta, &bytes, max_secs).and_then(|_| art_store::write_blob(&dir, &hex, meta.kind(), &bytes).map_err(|e| e.to_string()));
+            let r = if ch::sha256(&bytes) != hash {
+                Ok(Checked::Mismatch)
+            } else if claim {
+                Ok(Checked::Claim)
+            } else {
+                art_validate::validate(&meta, &bytes, max_secs).and_then(|_| art_store::write_blob(&dir, &hex, meta.kind(), &bytes).map_err(|e| e.to_string())).map(|_| Checked::Stored)
+            };
             let _ = tx.send(r);
         });
-        self.validating.push(Validation { conn: who.conn, hash, name_key, row, rx, started: Instant::now() });
+        self.validating.push(Validation { conn: who.conn, hash, name_key, row, op: who.op, rx, started: Instant::now() });
         Vec::new()
     }
 
@@ -767,10 +782,16 @@ impl ArtState {
             };
             let v = self.validating.remove(i);
             let code = match outcome {
-                Ok(()) => match self.store.as_mut().map(|s| s.add(v.row.clone())) {
+                Ok(Checked::Stored) => match self.store.as_mut().map(|s| s.add(v.row.clone())) {
                     Some(Ok(())) => Code::Ok,
                     _ => Code::Invalid,
                 },
+                Ok(Checked::Claim) => {
+                    // (another player stored the same file while this one was coming: this one co-owns it)
+                    let name = v.row.uploader().to_string();
+                    self.claim_existing(&Who { conn: v.conn, name: &name, op: v.op }, &key(&v.hash), v.row.kind())
+                }
+                Ok(Checked::Mismatch) => Code::Mismatch,
                 Err(_) => Code::Invalid,
             };
             done.push(Finished { conn: v.conn, hash: v.hash, code, name: v.row.uploader().to_string() });

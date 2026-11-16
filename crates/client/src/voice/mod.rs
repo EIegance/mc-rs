@@ -72,8 +72,9 @@ pub const KEYS: [&str; 12] = [
 pub struct Settings {
     pub enabled: bool,
     pub mode: Mode,
-    /// `voice_mic_device`: 1 is the first device of the system's list; `None` the system default.
-    pub device: Option<usize>,
+    /// `voice_mic_device`: the device by its saved name when one is on file for the word, else by position (1 is the first of the system's list),
+    /// else the system default.
+    pub device: mic::DeviceSel,
     pub activation_db: f32,
     /// The microphone gain as a factor (100 % = 1).
     pub gain: f32,
@@ -99,7 +100,7 @@ impl Settings {
         Settings {
             enabled: on("voice_enabled"),
             mode: Mode::parse(&word("voice_mode")).unwrap_or(Mode::PushToTalk),
-            device: word("voice_mic_device").parse::<usize>().ok().filter(|n| *n >= 1),
+            device: device_for(&word("voice_mic_device"), saved_mic_name().as_ref()),
             activation_db: num("voice_activation_db"),
             gain: num("voice_mic_gain") / 100.0,
             denoise: on("voice_denoise"),
@@ -129,6 +130,48 @@ impl Settings {
     }
 }
 
+/// The device a `voice_mic_device` word means. The word is a position in the system's list, which a new webcam or a driver update reorders; the
+/// name the Voice screen saved beside it (`saved` = `(word, name)`) is what really identifies the device, so it wins while the word is the one it
+/// was saved for (a word edited by hand or by the launcher is taken as the position it says).
+pub fn device_for(word: &str, saved: Option<&(String, String)>) -> mic::DeviceSel {
+    match word.parse::<usize>() {
+        Ok(n) if n >= 1 => match saved {
+            Some((w, name)) if w == word && !name.is_empty() => mic::DeviceSel::Named(name.clone()),
+            _ => mic::DeviceSel::Index(n),
+        },
+        _ => mic::DeviceSel::Default,
+    }
+}
+
+/// `(word, device name)` of the microphone as the Voice screen last chose it (`voice-mic.txt` in the game folder).
+static MIC_NAME: Mutex<Option<(String, String)>> = Mutex::new(None);
+static MIC_FILE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn saved_mic_name() -> Option<(String, String)> {
+    MIC_NAME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Reads the saved microphone name (once, at start).
+fn load_mic_name(dir: &std::path::Path) {
+    let file = dir.join("voice-mic.txt");
+    let saved = std::fs::read_to_string(&file).ok().and_then(|t| t.lines().next().and_then(|l| l.split_once('\t').map(|(w, n)| (w.to_string(), n.to_string()))));
+    *MIC_NAME.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+    *MIC_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+}
+
+/// The Voice screen chose the microphone `word`: remembers the name of the device at that position so the choice survives a reordered list.
+pub fn remember_mic_choice(word: &str) {
+    let name = word.parse::<usize>().ok().filter(|n| *n >= 1).and_then(|n| mic::input_device_names().get(n - 1).cloned());
+    let saved = name.map(|n| (word.to_string(), n));
+    *MIC_NAME.lock().unwrap_or_else(|e| e.into_inner()) = saved.clone();
+    if let Some(file) = MIC_FILE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        let _ = match &saved {
+            Some((w, n)) => std::fs::write(&file, format!("{w}\t{n}\n")),
+            None => std::fs::remove_file(&file).or(Ok(())),
+        };
+    }
+}
+
 /// `(key, word)` of every voice key as the settings screens show it: the store's word, else the default.
 pub fn words() -> Vec<(String, String)> {
     KEYS.iter()
@@ -143,8 +186,9 @@ pub fn words() -> Vec<(String, String)> {
 
 /// The text of the Microphone button for the word `w` of `voice_mic_device`: the device's name, cut to fit a button.
 pub fn mic_label(w: Option<&str>) -> String {
+    let saved = saved_mic_name().filter(|(sw, _)| Some(sw.as_str()) == w).map(|(_, n)| n);
     match w.and_then(|w| w.parse::<usize>().ok()) {
-        Some(n) if n >= 1 => match mic::input_device_names().get(n - 1) {
+        Some(n) if n >= 1 => match saved.or_else(|| mic::input_device_names().get(n - 1).cloned()) {
             Some(name) => {
                 let mut s: String = name.chars().take(18).collect();
                 if name.chars().count() > 18 {
@@ -270,8 +314,11 @@ fn engine_wanted(s: &Settings, has_session: bool) -> bool {
 pub fn end_session() {
     net::reset();
     if !Settings::current().mic_test {
-        let mut host = engine::HOST.lock().unwrap_or_else(|e| e.into_inner());
-        *host = None;
+        // (the engine's drop joins the voice thread, which can sit in a microphone open for seconds: never on the main thread, never under the lock)
+        let old = engine::HOST.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(e) = old {
+            engine::close_off_thread(e);
+        }
     }
 }
 
@@ -297,6 +344,7 @@ pub fn frame(ctx: &Ctx, view: Option<WorldView>, no_screen: bool) {
             }
         });
         players::init(&ctx.game_dir);
+        load_mic_name(&ctx.game_dir);
     });
     // (the server's address keys the player choices; the roster feeds the Players tab)
     let (places, roster, server) = match view {
@@ -529,7 +577,7 @@ mod tests {
             Settings {
                 enabled: true,
                 mode: Mode::PushToTalk,
-                device: None,
+                device: mic::DeviceSel::Default,
                 activation_db: -50.0,
                 gain: 1.0,
                 denoise: false,
@@ -555,11 +603,22 @@ mod tests {
             ("voice_mic_test", "on"),
             ("voice_icons", "off"),
         ]));
-        assert_eq!((s.mode, s.device, s.activation_db, s.gain), (Mode::Activation, Some(3), -30.0, 2.5));
+        assert_eq!((s.mode, s.device, s.activation_db, s.gain), (Mode::Activation, mic::DeviceSel::Index(3), -30.0, 2.5));
         assert!(!s.denoise && s.agc && s.mic_test && !s.icons && s.hud);
         assert_eq!(s.bitrate, 48_000);
         let s = Settings::from_words(&words(&[("voice_mode", "shouting"), ("voice_mic_device", "99"), ("voice_activation_db", "loud"), ("voice_bitrate", "1000"), ("voice_mic_gain", "401")]));
-        assert_eq!((s.mode, s.device, s.activation_db, s.bitrate, s.gain), (Mode::PushToTalk, None, -50.0, 24_000, 1.0));
+        assert_eq!((s.mode, s.device, s.activation_db, s.bitrate, s.gain), (Mode::PushToTalk, mic::DeviceSel::Default, -50.0, 24_000, 1.0));
+    }
+
+    #[test]
+    fn a_saved_name_wins_for_its_own_word_only() {
+        use mic::DeviceSel::*;
+        let saved = ("3".to_string(), "USB Headset".to_string());
+        assert_eq!(device_for("3", Some(&saved)), Named("USB Headset".into()));
+        // the word was changed by hand or by the launcher: the position it says
+        assert_eq!(device_for("2", Some(&saved)), Index(2));
+        assert_eq!(device_for("3", None), Index(3));
+        assert_eq!(device_for("default", Some(&saved)), Default);
     }
 
     #[test]
