@@ -712,10 +712,10 @@ fn with_the_extension_off_a_new_villager_is_vanilla_and_draws_nothing_extra() {
     assert_eq!(m.living.random.next_int_bounded(1000), twin.next_int_bounded(1000));
 }
 
-/// A3-1: a bell placed through the block table (not a raw write) is found by the POI index at once, follows its removal, and a Ledger standing in a big enough
-/// room is valid only while a bell is within 16 blocks.
+/// A3-1: a bell placed through the block table (not a raw write) is found by the POI index at once and follows its removal. A Ledger's room is valid with or
+/// without a bell (user 2026-11-15: the bell distance rule is gone); only the room (>= 40 floor cells) counts.
 #[test]
-fn a_placed_bell_is_found_and_a_ledger_room_is_valid_only_next_to_one() {
+fn a_placed_bell_is_found_and_a_ledger_room_needs_no_bell() {
     let mut w = flat();
     vox(&mut w);
     let cfg = VoxConfig::default();
@@ -723,14 +723,91 @@ fn a_placed_bell_is_found_and_a_ledger_room_is_valid_only_next_to_one() {
     put(&mut w, 1, 61, 1, 26, 8);
     w.set_block_with_metadata(5, 61, 3, 218, 0, 3);
     assert_eq!(w.vox_nearest_bell(5, 61, 3, 16), None);
-    assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]), "no bell: no Ledger");
+    assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]), "no bell: the room is big enough, that is all the Ledger asks");
     w.set_block_with_metadata(10, 62, 4, 1, 0, 3);
     w.set_block_with_metadata(10, 61, 4, 216, 1, 3);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), Some([10, 61, 4]), "the block table's own write reaches the POI index");
-    assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]), "the room is big enough and the bell is 5 blocks away");
+    assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]));
     w.set_block_with_metadata(10, 61, 4, 0, 0, 3);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), None);
-    assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]));
+    assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]));
+    // a closet is no room, with or without a bell
+    let mut small = flat();
+    vox(&mut small);
+    hut(&mut small, 0, 0, 3, 3, true);
+    small.set_block_with_metadata(1, 61, 1, 218, 0, 3);
+    assert!(!small.vox_ledger_valid(&cfg, [1, 61, 1]));
+}
+
+/// The setup status of a Ledger: outside every village it says so (and why), inside one it reports the room and who is to claim it, and the claim itself
+/// needs the village.
+#[test]
+fn a_ledger_setup_status_reports_village_room_and_consul() {
+    use crate::vox_ext::ledger::{SetupConsul, SetupRoom};
+    let mut w = flat();
+    vox(&mut w);
+    hut(&mut w, 0, 0, 12, 6, true);
+    w.set_block_with_metadata(5, 61, 3, 218, 0, 3);
+    // no village in the world at all
+    let s = w.vox_ledger_setup((5, 61, 3)).expect("VOX on");
+    assert!(!s.inside && s.distance == -1 && s.village_id == -1, "{s:?}");
+    assert_eq!((s.room, s.consul, s.free), (SetupRoom::Ok, SetupConsul::None, 0));
+    assert!(s.floor >= 40, "{}", s.floor);
+    // a village far away: still outside, with its distance
+    let v = w.villages.new_village();
+    w.villages.arena[v].center = (500, 61, 500);
+    w.villages.arena[v].radius = 20;
+    w.villages.list.push(v);
+    let s = w.vox_ledger_setup((5, 61, 3)).unwrap();
+    assert!(!s.inside && s.distance > 600 && s.radius == 20, "{s:?}");
+    assert!(!w.vox_ledger_in_village([5, 61, 3]));
+    // a village around the hut: inside; an unemployed villager is free to claim it
+    w.villages.arena[v].center = (6, 61, 3);
+    w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 7, name: "Oakvale".into(), center: (6, 61, 3), radius: 20, ..Default::default() });
+    let id = spawn_villager(&mut w, 3.5, 3.5);
+    let s = w.vox_ledger_setup((5, 61, 3)).unwrap();
+    assert!(s.inside && s.village_id == 7 && s.village_name == "Oakvale" && s.distance <= 1, "{s:?}");
+    assert_eq!((s.consul, s.free), (SetupConsul::Free, 1));
+    // it claims the Ledger (the claim pass runs on its own)
+    run(&mut w, 3000, 250);
+    assert_eq!(vox_of(&w, id).job, Some([5, 61, 3]));
+    assert_eq!(w.vox_ledger_setup((5, 61, 3)).unwrap().consul, SetupConsul::Claimed);
+    // an open room: the status names it
+    let mut open = flat();
+    vox(&mut open);
+    hut(&mut open, 0, 0, 12, 6, true);
+    for x in -1..=12 {
+        for z in -1..=6 {
+            put(&mut open, x, 64, z, 0, 0);
+        }
+    }
+    open.set_block_with_metadata(5, 61, 3, 218, 0, 3);
+    assert_eq!(open.vox_ledger_setup((5, 61, 3)).unwrap().room, SetupRoom::Open);
+    // a small closet: the size is reported
+    let mut small = flat();
+    vox(&mut small);
+    hut(&mut small, 0, 0, 3, 3, true);
+    small.set_block_with_metadata(1, 61, 1, 218, 0, 3);
+    let s = small.vox_ledger_setup((1, 61, 1)).unwrap();
+    assert!(s.room == SetupRoom::TooSmall && s.floor < 40, "{s:?}");
+}
+
+/// A villager outside every village does not claim a Ledger (the claim needs the village, the room and nothing else).
+#[test]
+fn a_villager_claims_a_ledger_only_inside_a_village() {
+    let mut w = flat();
+    vox(&mut w);
+    hut(&mut w, 0, 0, 12, 6, true);
+    w.set_block_with_metadata(5, 61, 3, 218, 0, 3);
+    let id = spawn_villager(&mut w, 3.5, 3.5);
+    run(&mut w, 3000, 250);
+    assert_eq!(vox_of(&w, id).job, None, "no village: no claim");
+    let v = w.villages.new_village();
+    w.villages.arena[v].center = (6, 61, 3);
+    w.villages.arena[v].radius = 20;
+    w.villages.list.push(v);
+    run(&mut w, 3250, 250);
+    assert_eq!(vox_of(&w, id).job, Some([5, 61, 3]), "inside the village, in a big room: claimed with no bell near");
 }
 
 fn add_player_with_spawn(w: &mut World, name: &str, spawn: Option<(i32, i32, i32)>) -> u64 {

@@ -110,6 +110,21 @@ impl VillageInfo {
     }
 }
 
+/// The setup status of a Ledger that belongs to no village yet (the SetupStatus message).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupInfo {
+    pub pos: [i32; 3],
+    pub inside: bool,
+    pub village: i32,
+    pub name: String,
+    pub distance: i16,
+    pub radius: i16,
+    pub room: u8,
+    pub floor: i16,
+    pub consul: u8,
+    pub free: i16,
+}
+
 /// The Ledger's Guards tab (the Guards message, alpha 2): the village's tier and coverage, its patrols and its guards.
 #[derive(Clone, Debug, Default)]
 pub struct GuardsInfo {
@@ -135,10 +150,13 @@ struct State {
     ui_flags: u8,
     village: Option<VillageInfo>,
     open_ledger: bool,
+    /// The last SetupStatus (a VillageInfo clears it: the Ledger is set up), and whether it is new and the setup screen is to open.
+    setup: Option<SetupInfo>,
+    open_setup: bool,
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, setup: None, open_setup: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -254,6 +272,26 @@ pub fn take_open_ledger() -> bool {
     with(|s| std::mem::take(&mut s.open_ledger))
 }
 
+/// The setup status of the Ledger the setup screen shows (None: none yet, or the Ledger has been set up since).
+pub fn setup() -> Option<SetupInfo> {
+    with(|s| s.setup.clone())
+}
+
+/// Whether a SetupStatus arrived that the game should show as the setup screen (taken once).
+pub fn take_open_setup() -> bool {
+    with(|s| std::mem::take(&mut s.open_setup))
+}
+
+/// The setup screen closed: its status is forgotten (a late answer is dropped, the next use of a Ledger opens the screen again).
+pub fn clear_setup() {
+    with(|s| s.setup = None);
+}
+
+/// The open setup screen asks the server for a fresh status of the Ledger at `pos`.
+pub fn ask_setup(pos: [i32; 3]) {
+    queue(&ch::Message::SetupAsk { x: pos[0], y: pos[1], z: pos[2] });
+}
+
 /// The messages to send now (the connection writes them as `MCRS|Vox` payloads).
 pub fn take_outbox() -> Vec<Vec<u8>> {
     with(|s| std::mem::take(&mut s.outbox))
@@ -316,9 +354,19 @@ pub fn on_message(data: &[u8]) {
         ch::Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } => {
             // (the answer to an edit refreshes the open screen; a new village opens it)
             s.open_ledger = true;
+            s.setup = None;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
         }
         ch::Message::Ui { flags } => s.ui_flags = flags,
+        ch::Message::SetupStatus { x, y, z, reply, inside, village, name, distance, radius, room, floor, consul, free } => {
+            // (the Ledger was used: the screen opens. The answer to an ask only refreshes the open screen's Ledger: one that arrives after the screen closed is dropped)
+            let pos = [x, y, z];
+            if reply && s.setup.as_ref().is_none_or(|o| o.pos != pos) {
+                return;
+            }
+            s.open_setup = !reply;
+            s.setup = Some(SetupInfo { pos, inside, village, name, distance, radius, room, floor, consul, free });
+        }
         ch::Message::History { village, rows } => s.history = Some((village, rows)),
         ch::Message::Happy { village, needs, needs_max, safety, leisure, rows } => s.happy = Some(HappyInfo { village, needs, needs_max, safety, leisure, rows }),
         ch::Message::Price { window, entity, parts, rows } => {
@@ -333,7 +381,7 @@ pub fn on_message(data: &[u8]) {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));
             }
         }
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } => {}
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } => {}
     });
 }
 
@@ -735,6 +783,43 @@ mod tests {
         assert!(take_outbox().is_empty());
         new_connection();
         assert!(!active());
+    }
+
+    #[test]
+    fn a_setup_status_opens_the_setup_screen_once_and_a_village_info_ends_it() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        new_connection();
+        let status = |floor: i16, reply: bool| ch::Message::SetupStatus {
+            x: 4,
+            y: 64,
+            z: -9,
+            reply,
+            inside: true,
+            village: -1,
+            name: String::new(),
+            distance: 3,
+            radius: 20,
+            room: ch::setup_room::TOO_SMALL,
+            floor,
+            consul: ch::setup_consul::NONE,
+            free: 0,
+        };
+        // an answer with no screen open is dropped
+        on_message(&ch::encode(&status(28, true)).unwrap());
+        assert!(!take_open_setup() && setup().is_none());
+        on_message(&ch::encode(&status(30, false)).unwrap());
+        assert!(take_open_setup());
+        // the live refresh of the same Ledger does not open another screen, and carries the new numbers
+        on_message(&ch::encode(&status(36, true)).unwrap());
+        assert!(!take_open_setup());
+        assert_eq!(setup().map(|s| (s.pos, s.floor)), Some(([4, 64, -9], 36)));
+        // the screen asks with the Ledger's position
+        ask_setup([4, 64, -9]);
+        assert_eq!(ch::decode(&take_outbox()[0]).unwrap(), ch::Message::SetupAsk { x: 4, y: 64, z: -9 });
+        // the Ledger is set up: the village's own screen follows and the setup is over
+        on_message(&ch::encode(&ch::Message::VillageInfo { village: 2, role: ch::ROLE_KING, name: String::new(), kingdom: String::new(), kings: vec![], members: vec![], ledger: Some([4, 64, -9]), invite_only: false, happiness: 50, population: 1, size_pct: 0, mourn_pct: 0, mourn_days: 0, guard_morale: -1, villagers: vec![] }).unwrap());
+        assert!(setup().is_none() && take_open_ledger());
+        new_connection();
     }
 
     #[test]

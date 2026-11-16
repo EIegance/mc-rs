@@ -11,6 +11,54 @@
 use super::types::{Kingdom, KingdomId, VoxVillage};
 use super::{VoxConfig, VoxWorld};
 
+/// The floor cells (3-high cells plus half the 2-high ones) of the room a Ledger must stand in (plan section 6). There is no bell or banner rule since 2026-11-15.
+pub const LEDGER_ROOM_MIN: i32 = 40;
+
+/// How the room around a Ledger stands in the setup check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupRoom {
+    /// Enclosed and big enough.
+    Ok,
+    /// Enclosed, under [`LEDGER_ROOM_MIN`] floor cells.
+    TooSmall,
+    /// Open, uncovered or too big to be a room.
+    Open,
+    /// A cell of the room is in an unloaded chunk.
+    Unknown,
+    /// No free cell beside the block to stand in.
+    NoSpace,
+}
+
+/// Who is to claim a Ledger that is not set up yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupConsul {
+    /// A villager has claimed it (it becomes the Consul at its next work step).
+    Claimed,
+    /// Nobody has claimed it yet, but unemployed villagers are near.
+    Free,
+    /// No unemployed villager near.
+    None,
+}
+
+/// The setup status of a Ledger block that belongs to no village yet (the `MCRS|Vox` SetupStatus message is made from it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerSetup {
+    /// Inside a village (the rule a claim needs).
+    pub inside: bool,
+    /// The VOX record of that village (-1: none yet).
+    pub village_id: i32,
+    pub village_name: String,
+    /// Blocks to the nearest village's centre (-1: the world has no village) and that village's radius.
+    pub distance: i32,
+    pub radius: i32,
+    pub room: SetupRoom,
+    /// The room's floor size, rounded down.
+    pub floor: i32,
+    pub consul: SetupConsul,
+    /// Unemployed villagers that could claim it.
+    pub free: i32,
+}
+
 /// The longest village, kingdom and player name (characters; the wire limit is 64 bytes).
 pub const MAX_NAME_CHARS: usize = 24;
 
