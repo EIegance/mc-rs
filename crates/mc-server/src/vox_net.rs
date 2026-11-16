@@ -171,9 +171,59 @@ pub fn needs_message(world: &World, eid: u64, network_id: i32) -> Option<Message
     })
 }
 
+/// The Progress message of a trader window (alpha 5, A5-7): the villager's trade XP, the bounds of its level, whether the bar is locked (the XP is full but a need of the
+/// next level is unmet) and the unmet needs (`have`/`want` 0: the server has no counts for them).
+pub fn progress_message(world: &World, eid: u64, window: i32, network_id: i32) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    let v = world.vox_villager(eid)?;
+    let level = v.level.clamp(1, 5);
+    let (from, to) = (mc_core::vox_ext::work::level_xp(&vox.cfg, level), mc_core::vox_ext::work::level_xp(&vox.cfg, (level + 1).min(5)));
+    let unmet: Vec<ch::ProgressNeed> = if level >= 5 {
+        Vec::new()
+    } else {
+        view::need_states(&vox.cfg, v)
+            .into_iter()
+            .filter(|(_, s)| matches!(s, NeedState::Unmet | NeedState::Warn))
+            .take(ch::MAX_PROGRESS_NEEDS)
+            .map(|(n, _)| ch::ProgressNeed { need: n as u8, have: 0, want: 0 })
+            .collect()
+    };
+    let locked = level < 5 && v.xp >= to && !unmet.is_empty();
+    Some(Message::Progress { window: window as i8, entity: network_id, xp: v.xp.max(0), from, to, locked, needs: unmet })
+}
+
+/// The Stores message of village record `vi` (alpha 5, A5-7): the workstation stores inside it (read-only for the player), at most [`ch::MAX_STORES`], nearest the centre first.
+pub fn stores_message(world: &World, vi: usize) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    let rec = vox.villages.get(vi)?;
+    let mut rows: Vec<(i64, ch::StoreRow)> = vox
+        .stores
+        .iter()
+        .filter(|(p, _)| village_at(&vox.villages, f64::from(p[0]) + 0.5, f64::from(p[2]) + 0.5) == Some(vi))
+        .map(|(p, s)| {
+            let d = i64::from(p[0] - rec.center.0).pow(2) + i64::from(p[2] - rec.center.2).pow(2);
+            let items = s.items.iter().take(ch::MAX_STORE_ITEMS).map(|i| ch::StoreItem { item: i.id as i16, damage: i.metadata as i16, count: i.size.clamp(0, 255) as u8 }).collect();
+            (d, ch::StoreRow { x: p[0], y: p[1], z: p[2], prof: s.prof, carrying: false, items })
+        })
+        .collect();
+    rows.sort_by_key(|(d, r)| (*d, r.x, r.y, r.z));
+    Some(Message::Stores { village: rec.id, stores: rows.into_iter().take(ch::MAX_STORES).map(|(_, r)| r).collect() })
+}
+
+/// The Stores message with the one store of villager `eid`'s workstation (the trade screen's Village tab).
+pub fn trader_store_message(world: &World, eid: u64) -> Option<Message> {
+    let vox = world.vox.as_ref()?;
+    let v = world.vox_villager(eid)?;
+    let pos = v.job?;
+    let village = world.vox_village_of_villager(eid).and_then(|vi| vox.villages.get(vi)).map_or(-1, |r| r.id);
+    let rows = vox.stores.get(&pos).map(|s| ch::StoreRow { x: pos[0], y: pos[1], z: pos[2], prof: s.prof, carrying: false, items: s.items.iter().take(ch::MAX_STORE_ITEMS).map(|i| ch::StoreItem { item: i.id as i16, damage: i.metadata as i16, count: i.size.clamp(0, 255) as u8 }).collect() });
+    Some(Message::Stores { village, stores: rows.into_iter().collect() })
+}
+
 /// The `Ui` flags of a server's alpha 4 explanation switches.
 pub fn ui_flags(cfg: &mc_core::vox_ext::VoxConfig) -> u8 {
     (if cfg.ui_need_hints { ch::ui::NEED_HINTS } else { 0 }) | (if cfg.ui_happy_parts { ch::ui::HAPPY_PARTS } else { 0 }) | (if cfg.ui_price_breakdown { ch::ui::PRICE } else { 0 })
+        | (if cfg.parts.work { ch::ui::VILLAGE_WORK } else { 0 })
 }
 
 /// The wire code of a happiness part.
@@ -433,6 +483,15 @@ impl Net {
         if let Some(m) = world.vox_village_of_villager(villager).and_then(|vi| happy_message(world, vi)) {
             self.vox_send(idx, &m);
         }
+        // alpha 5 (A5-7): the XP bar of the level, and the station store of the Village tab
+        if world.vox.as_ref().is_some_and(|v| v.cfg.parts.work) {
+            if let Some(m) = progress_message(world, villager, window, nid) {
+                self.vox_send(idx, &m);
+            }
+            if let Some(m) = trader_store_message(world, villager) {
+                self.vox_send(idx, &m);
+            }
+        }
     }
 
     /// A trade went through (audit 1115 #7): the 1.14 trading screen is sent the offers again (their uses) and the price rows, so a sold-out row shows at once.
@@ -447,6 +506,11 @@ impl Net {
         self.vox_send(idx, &m);
         if let Some(m) = price_message(world, villager, window, nid) {
             self.vox_send(idx, &m);
+        }
+        if world.vox.as_ref().is_some_and(|v| v.cfg.parts.work) {
+            if let Some(m) = progress_message(world, villager, window, nid) {
+                self.vox_send(idx, &m);
+            }
         }
     }
 
@@ -506,6 +570,7 @@ impl Net {
     }
 
     fn vox_show_village(&mut self, world: &World, idx: usize, vi: usize) {
+        self.players[idx].vox_ledger_village = world.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(-1, |r| r.id);
         let name = self.players[idx].name.clone();
         if let Some(m) = village_info_message(world, vi, &name) {
             self.vox_send(idx, &m);
@@ -603,9 +668,28 @@ impl Net {
                 }
             }
             Message::SetupAsk { x, y, z } => self.vox_setup_ask(world, idx, (x, y, z)),
+            Message::Ask { what } => self.vox_ask(world, idx, what),
             Message::VillageEdit { village, op, text } => self.vox_edit(world, idx, village, op, &text),
             Message::PatrolEdit { village, op, entity, patrol, sector, name } => self.vox_patrol_edit(world, idx, village, op, entity, patrol, sector, &name),
             _ => {}
+        }
+    }
+
+    /// An Ask (alpha 5, A5-7): the stores of the village whose Ledger UI the player has open, at most one answer per 5 ticks (the Economy tab asks every few seconds).
+    /// The trader's own store goes with the trade window's messages, not here.
+    fn vox_ask(&mut self, world: &World, idx: usize, what: u8) {
+        if what != ch::ask::STORES || !world.vox.as_ref().is_some_and(|v| v.cfg.parts.work) {
+            return;
+        }
+        let now = world.time;
+        if now.saturating_sub(self.players[idx].vox_inspect_at) < 5 {
+            return;
+        }
+        self.players[idx].vox_inspect_at = now;
+        let id = self.players[idx].vox_ledger_village;
+        let Some(vi) = world.vox.as_ref().and_then(|v| v.villages.iter().position(|r| r.id == id)) else { return };
+        if let Some(m) = stores_message(world, vi) {
+            self.vox_send(idx, &m);
         }
     }
 
@@ -766,6 +850,24 @@ mod tests {
     }
 
     #[test]
+    fn the_stores_message_lists_the_stores_inside_the_village_only() {
+        use mc_core::vox_ext::types::VoxVillage;
+        let mut w = World::new(true);
+        let mut vox = mc_core::vox_ext::VoxWorld::new(std::sync::Arc::new(mc_core::vox_ext::VoxConfig::default()));
+        vox.villages.push(VoxVillage { id: 4, center: (0, 64, 0), radius: 20, ..VoxVillage::default() });
+        vox.stores.insert([3, 64, 2], mc_core::vox_ext::work::Store { prof: 8, items: vec![ItemStack::new(297, 5, 0)], fill: 0 });
+        vox.stores.insert([900, 64, 0], mc_core::vox_ext::work::Store::new(1));
+        w.vox = Some(Box::new(vox));
+        let Some(Message::Stores { village, stores }) = stores_message(&w, 0) else { panic!("a Stores message") };
+        assert_eq!(village, 4);
+        assert_eq!(stores.len(), 1, "the far store is not this village's");
+        assert_eq!((stores[0].prof, stores[0].items.len(), stores[0].items[0].count), (8, 1, 5));
+        assert!(ch::encode(&Message::Stores { village, stores }).is_ok());
+        assert!(stores_message(&w, 5).is_none(), "no such record");
+        assert!(stores_message(&World::new(true), 0).is_none(), "no overhaul");
+    }
+
+    #[test]
     fn the_history_message_carries_the_chronicle_and_its_kinds_match_the_wire_codes() {
         use mc_core::vox_ext::chronicle as c;
         assert_eq!(
@@ -808,11 +910,14 @@ mod tests {
     #[test]
     fn the_ui_flags_follow_the_three_switches() {
         let mut c = mc_core::vox_ext::VoxConfig::default();
-        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE);
+        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE | ch::ui::VILLAGE_WORK);
         c.ui_need_hints = false;
         c.ui_price_breakdown = false;
-        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS);
+        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS | ch::ui::VILLAGE_WORK);
         c.ui_happy_parts = false;
+        assert_eq!(ui_flags(&c), ch::ui::VILLAGE_WORK);
+        // the Village Work switch rides on the same flags byte (the Hello byte is full)
+        c.parts.work = false;
         assert_eq!(ui_flags(&c), 0);
     }
 

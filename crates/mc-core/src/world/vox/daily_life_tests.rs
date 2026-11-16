@@ -91,6 +91,12 @@ fn carry_run(carry: bool) -> (bool, bool) {
             stuck |= quiet > 30 && held(&w, id) == Some(349);
         }
     }
+    // (a beat that is still on at the end of the window ends first)
+    let mut t = 5400;
+    while phase(&w, id) == PHASE_BEAT && t < 6600 {
+        run(&mut w, t, 1);
+        t += 1;
+    }
     assert_eq!(vox_of(&w, id).flags & flag::CARRY, 0, "put away at the end");
     (seen, stuck)
 }

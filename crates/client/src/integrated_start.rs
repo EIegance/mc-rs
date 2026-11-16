@@ -281,7 +281,7 @@ impl App {
                     }
                     let o = crate::ext_options::current();
                     let mut config = loaded.config;
-                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards, patrols: o.vox_patrols, cleric_magic: o.vox_cleric_magic, village_life: o.vox_village_life, hostile: o.vox_hostile };
+                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards, patrols: o.vox_patrols, cleric_magic: o.vox_cleric_magic, village_life: o.vox_village_life, hostile: o.vox_hostile, work: o.vox_village_work };
                     Some(std::sync::Arc::new(config))
                 }
                 Err(errs) => {

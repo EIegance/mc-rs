@@ -355,7 +355,8 @@ impl World {
                     let walk = self.vox_walk_dawn(vidx, j, &[], (vill_center, vill_radius + cfg.graph_margin), 3072, true);
                     let exit = walk.unknown || walk.capped || walk.far > vill_radius + 2;
                     let billeted = v.guard.as_ref().is_some_and(|g| g.billet.is_some());
-                    let worked = flags & flag::WORKED != 0;
+                    // (alpha 5: with the watch rota a guard is on duty only some days: the rota is its work)
+                    let worked = flags & flag::WORKED != 0 || cfg.parts.work;
                     rep(&mut report, &mut met, Need::GuardMorale, morale >= cfg.role_guard_morale, hint::GUARD_MORALE_LOW, morale, cfg.role_guard_morale);
                     rep(&mut report, &mut met, Need::GuardOutside, exit, hint::NO_WAY_OUT, 0, 0);
                     let basic = morale >= cfg.role_guard_morale && exit;
@@ -450,7 +451,7 @@ impl World {
         v.need_bits = met as i32;
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
-        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED | flag::WOKEN | flag::UNREACH_BED | flag::UNREACH_JOB | flag::UNREACH_BELL);
+        v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED | flag::WOKEN | flag::UNREACH_BED | flag::UNREACH_JOB | flag::UNREACH_BELL | flag::FED | flag::DELIVERED);
         ax.vil.vox = Some(Arc::new(v));
     }
 

@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 341 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 342 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -15,7 +15,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Rendering** | | | | | | | |
-| `render_distance` | Render Dist. | absent | 2..80 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE` | Live | High cost | Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings. |
+| `render_distance` | Render Dist. | absent | 2..80 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE` | Live | High cost | Chunks drawn, up to 80; past 32 needs Extended View Distance (World > Simulation) and a server that allows it. |
 | `render_distance_gl` | Render Dist. | absent | 2..16 step 1; extra notch left: Game Setting | `MC_GFX_RENDER_DISTANCE_GL` | Live | High cost | How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings. |
 | `entity_distance` | Entity Distance | `100` | 25..400% step 5 | `MC_ENTITY_DISTANCE` | Live | Medium cost | How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least. |
 | `skin_transparency` | Skin Transparency | `off` | on / off | `MC_SKIN_TRANSPARENCY` | Live | No cost | Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw. |
@@ -27,7 +27,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `gpu_bench_screen` | Graphics Card Test... | absent | opens the `gpu_bench` editor | - | Live | No cost | What the one-time test of your graphics card found and what Auto picks from it; Test Again measures anew. |
 | **Lighting** | | | | | | | |
 | `dynamic_lights` | Dynamic Lights | `off` | `off` / `fast` / `fancy` | `MC_GFX_DYNAMIC_LIGHTS` | Live | Low cost | Held, dropped and burning lights (torches, lava, fire) light up their surroundings; Fast moves them 20 times a second. |
-| `dynamic_lights_strength` | Dyn. Light Strength | `50` | 0..100% step 5 | `MC_GFX_DYNAMIC_LIGHTS_STRENGTH` | Live | No cost | How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength. |
+| `dynamic_lights_strength` | Dyn. Light Strength | `50` | 0..100% step 5 | `MC_GFX_DYNAMIC_LIGHTS_STRENGTH` | Live | No cost | How strongly dynamic lights shine; 100% is full strength, lower reaches less far and fades out quickly. |
 | **Fog** | | | | | | | |
 | `fog_mode` | Fog Mode | `vanilla` | `vanilla` / `preset` / `curve` | `MC_GFX_FOG_MODE` | Live | No cost | Vanilla keeps the original fog, Preset uses Fog Start, and Custom Curve (Vulkan only) draws its own curve. |
 | `fog_start` | Fog Start | `0.8` | `off` / `0.8` / `0.6` / `0.4` / `0.2` | `MC_GFX_FOG_START` | Live | No cost | With the Preset mode, where the fog begins as a share of the render distance; Off draws none. |
@@ -134,7 +134,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | **Chunk Loading** | | | | | | | |
 | `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
 | `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
-| `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Next world | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
+| `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Live | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
 | `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
 | `chunk_apply_cap` | Chunk Apply Cap | `on` | on / off | `MC_CHUNK_APPLY_CAP` | Live | Saves time | A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order. |
 | **Culling** | | | | | | | |
@@ -205,7 +205,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
 | `command_suggestions` | Command Suggestions | `on` | on / off | - | Live | - | Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Next world | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
 | `craft_shift_into_inv_grid` | Shift-Click to 2x2 Grid | `off` | on / off | - | Live | - | Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
@@ -231,6 +231,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
 | `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
 | `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
+| `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `on` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
@@ -243,7 +244,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | **Voice Chat** | | | | | | | |
 | `voice_enabled` | Voice Chat | `on` | on / off | - | Live | - | Proximity voice chat; off never opens the microphone and sends or plays nothing. |
 | `voice_mode` | Talk Mode | `ptt` | `ptt` / `activation` | - | Live | - | Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak. |
-| `voice_mic_device` | Microphone | `default` | `default` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | - | Live | - | Which input device to use; Default follows the system. |
+| `voice_mic_device` | Microphone | `default` | `default` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `10` / `11` / `12` / `13` / `14` / `15` / `16` | - | Live | - | Which input device to use; Default follows the system. |
 | `voice_activation_db` | Activation Level | `-50` | -80..0 dB step 1 | - | Live | - | The level your voice must reach to open the microphone in Activation mode. |
 | `voice_mic_gain` | Mic Volume | `100` | 0..400% step 5 | - | Live | - | Amplifies or lowers the microphone before anything else. |
 | `voice_denoise` | Noise Suppression | `off` | on / off | - | Live | - | Removes steady background noise (RNNoise); costs a little CPU while you talk. |
@@ -275,6 +276,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `option_hints` | Option Hints | `off` | on / off | - | Live | - | Shows hover hints on the sorting screens, the container buttons and the vanilla option pages. |
 | `tab_ping_number` | Ping in Tab List | `on` | on / off | - | Live | - | The player list shows each player's ping in ms beside the bars; off shows the bars only. |
 | `bp_modern_f3` | Modern Debug Screen | `on` | on / off | - | Live | - | The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text. |
+| `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days the world has run, not changed by /time; off counts the time of day. |
 | **Camera** | | | | | | | |
 | `zoom_key` | Zoom Key | `on` | on / off | `MC_GFX_ZOOM_KEY` | Live | - | Holding the zoom key (C, set in Controls) zooms in; off disables it. |
 | `zoom_amount` | Zoom Amount | `4` | 2..10x step 1 | `MC_GFX_ZOOM_AMOUNT` | Live | - | How many times the view is magnified while the zoom key is held; 4x is the plain zoom. |
@@ -314,8 +316,6 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 |---|---|---|---|---|---|---|---|
 | **World Generation** | | | | | | | |
 | `world_gen` | World Generation | `off` | on / off | - | Next world | - | New worlds keep their own world generation settings in a worldgen folder; Create World offers presets. |
-| `surface_ruins` | Surface Ruins | `on` | on / off | - | Next world | - | Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla. |
-| `deep_ruins` | Deep Ruins | `on` | on / off | - | Next world | - | A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library. |
 | **Rules** | | | | | | | |
 | `breakable_bedrock` | Breakable Bedrock | `on` | on / off | - | Next world | - | TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once. |
 | `fix_traveller_position` | Traveller Position Fix | `on` | on / off | - | Next world | - | Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s. |
@@ -329,7 +329,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `world_newer_warning` | Newer World Warning | `on` | on / off | - | Next world | - | Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
 | `sonar_block` | Sonar Block | `off` | on / off | - | Next world | - | Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe. |
-| `server_relight` | Server Relight | `off` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves and resends it to clients. |
+| `server_relight` | Server Relight | `on` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `10` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10. |
@@ -411,6 +411,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | **Server** | | | | | | | |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
+| `lod-share-worldgen` | Share World Generation | `true` | on / off | - | Restart | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
 | `max-connections-per-ip` | Connections per IP | `32` | 0..100 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
 | `login-timeout` | Login Timeout | `60` | 0..600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |

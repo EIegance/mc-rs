@@ -1,0 +1,151 @@
+//! VOX guard duty (alpha 5, A5-1; ALPHA5 1.2): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off`. The post is a brief visit, not a place to stand. A guard is
+//! on duty through the night watch, the day watch (a rota: `duty.day-watch-share` of the village's guards, a different third each day), the muster of the full moon and any
+//! alarm its post is near enough for; off duty it lives the plain villager day with its arms folded and no armour. The watch rota is `vox_ext::work::on_watch`
+//! over the guards the village counted at its last dawn (`VoxVillage::guard_watch`); the gear moves between the guard's body and its post's store (`gear.rs`).
+//! Everything is gated by `vox-village-work` and `vox-guards`, and a guard without a post has no duty (it keeps today's always-geared way).
+
+use super::schedule::{vox_mut, PHASE_GEAR, PHASE_WORK};
+use super::*;
+use crate::entity::{EntityBase, LivingBase};
+use crate::vox_ext::types::duty;
+use crate::vox_ext::{beats, work};
+use crate::world::ai::Navigation;
+
+/// The duty state a guard has with no rota or no `vox-guards`: what every save starts with.
+pub const DEFAULT_DUTY: u8 = duty::OFF;
+
+/// The target range (the follow range) of a guard off duty; on duty it is `ON_DUTY_RANGE` (the vanilla 16).
+pub const OFF_DUTY_RANGE: f64 = 8.0;
+pub const ON_DUTY_RANGE: f64 = 16.0;
+
+/// Whether the guard `v` is under the duty system: the work switch, the guards, and a post to gear up at.
+pub fn duty_applies(cfg: &VoxConfig, v: &VoxVillager) -> bool {
+    cfg.parts.work && cfg.parts.guards && v.prof == Prof::Guard && !v.bandit && v.job.is_some()
+}
+
+impl World {
+    /// Whether the alarm of the guard's village rings now.
+    fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
+        let Some(vox) = self.vox.as_ref().filter(|v| !v.rt.alarm.is_empty()) else { return false };
+        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
+        crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&vox.villages[ri].id).copied(), self.time)
+    }
+
+    /// Whether the guard should be on duty now (the day's rota, the night watch, the full moon, an alarm). Cheap: a few comparisons and one rank over the village's guards
+    /// (a handful), run by the schedule pick every 10 ticks.
+    pub(in crate::world) fn vox_duty_wanted(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> bool {
+        let Some(post) = v.job else { return true };
+        if self.vox_alarm_here(ax) {
+            if v.duty == duty::ON {
+                return true;
+            }
+            let (dx, dz) = (e.x - f64::from(post[0]) - 0.5, e.z - f64::from(post[2]) - 0.5);
+            let r = f64::from(cfg.duty_gear_range);
+            return dx * dx + dz * dz <= r * r;
+        }
+        let asleep = tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end;
+        if cfg.parts.patrols_on() && asleep && v.guard.as_ref().and_then(|g| g.billet).or(v.bed).is_some() {
+            return false;
+        }
+        let day = self.day_time / 24000;
+        let night = tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_end;
+        let list = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)).and_then(|ri| self.vox.as_ref().map(|w| &w.villages[ri].guard_watch));
+        let mine = beats::uuid_hash(e.uuid);
+        match list.and_then(|l| l.iter().position(|h| *h == mine).map(|i| (l, i))) {
+            Some((l, i)) => work::on_watch(cfg, l, i, day, night, work::day_kind(cfg, day)),
+            // (a guard hired since the dawn count: on duty until the next one)
+            None => true,
+        }
+    }
+
+    /// The duty part of a guard's pick (`vox_guard_pick`): `Some((PHASE_GEAR, post))` while a gear visit is due or under way, else `None` (the caller goes on with the guard's
+    /// day: on duty its watch, off duty the plain villager day).
+    pub(in crate::world) fn vox_duty_pick(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let post = v.job?;
+        let want = self.vox_duty_wanted(cfg, e, v, ax, tod);
+        if matches!(v.duty, duty::GEARING | duty::UNGEARING) || (v.duty == duty::ON) != want {
+            // (a post that cannot be reached: the visit is done where the guard stands, `vox_duty_gave_up`)
+            return Some((PHASE_GEAR, (post[0], post[1], post[2])));
+        }
+        None
+    }
+
+    /// The day watch's round: every `duty.round-ticks` ticks a new waypoint among the heart (the bell, else the village centre) and the village doors, chosen by a hash of the
+    /// guard, the slot and the day. One cheap pick; the walk goes through the A4-5 path budget like any other.
+    pub(in crate::world) fn vox_round_waypoint(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
+        let a = ax.vil.village?;
+        let village = self.villages.arena.get(a)?;
+        let heart = v.bell.map_or(village.center, |b| (b[0], b[1], b[2]));
+        let n = village.doors.len() + 1;
+        let slot = (self.day_time / i64::from(cfg.duty_round_ticks.max(1))) as u64;
+        let h = beats::mix(beats::uuid_hash(e.uuid), slot.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let k = (h % n as u64) as usize;
+        if k == 0 {
+            return Some(heart);
+        }
+        let d = self.villages.doors.get(village.doors[k - 1])?;
+        Some((d.x - d.indoors_offset_x, d.y, d.z - d.indoors_offset_z))
+    }
+
+    /// The goal tick of `PHASE_GEAR`, the guard standing at its post: it starts the visit (`gearing` / `ungearing`), counts `duty.gear-ticks` ticks (the goal's `repath` is the
+    /// timer) and then moves the gear and takes the new state. Returns whether the visit just ended (the goal then asks the pick at once what is next: an ended visit must not
+    /// start the opposite one by itself).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::world) fn vox_gear_visit_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, post: (i32, i32, i32), timer: &mut i32) -> bool {
+        nav.path = None;
+        let Some(d) = ax.vil.vox.as_deref().map(|v| v.duty) else { return false };
+        match d {
+            duty::OFF | duty::ON => {
+                vox_mut(ax).duty = if d == duty::ON { duty::UNGEARING } else { duty::GEARING };
+                *timer = cfg.duty_gear_ticks;
+            }
+            _ => {
+                *timer -= 1;
+                if *timer <= 0 {
+                    self.vox_gear_finish(cfg, e, l, ax, [post.0, post.1, post.2]);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The visit ends (or, with the post out of reach, never starts): the gear goes on from the post's store or back into it, the sound plays, the state is taken.
+    pub(in crate::world) fn vox_gear_finish(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, post: [i32; 3]) {
+        let up = ax.vil.vox.as_deref().is_some_and(|v| v.duty != duty::UNGEARING && v.duty != duty::ON);
+        let night = {
+            let tod = (self.day_time % 24000) as i32;
+            tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_end
+        };
+        let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
+        let v = vox_mut(ax);
+        if up {
+            self.vox_gear_up(cfg, l, v, post, village, night);
+            v.duty = duty::ON;
+            l.follow_base = ON_DUTY_RANGE;
+        } else {
+            self.vox_gear_down(cfg, l, v, post);
+            v.duty = duty::OFF;
+            l.follow_base = OFF_DUTY_RANGE;
+        }
+        self.living_sound(e, "mob.horse.armor", 0.5, 1.0);
+    }
+
+    /// The post cannot be reached (`walk.giveup`): the guard takes or leaves its gear where it stands (the store is a record, not a place).
+    pub(in crate::world) fn vox_duty_gave_up(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
+        let Some(post) = ax.vil.vox.as_deref().and_then(|v| v.job) else { return };
+        if ax.vil.vox.as_deref().is_some_and(|v| v.duty == duty::OFF || v.duty == duty::ON) {
+            let d = ax.vil.vox.as_deref().map_or(duty::OFF, |v| v.duty);
+            vox_mut(ax).duty = if d == duty::ON { duty::UNGEARING } else { duty::GEARING };
+        }
+        self.vox_gear_finish(cfg, e, l, ax, post);
+    }
+
+    /// The guard's phase for a watch on duty by day: round to the waypoint of this slot, else stand at the post.
+    pub(in crate::world) fn vox_day_rounds(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx) -> (u8, (i32, i32, i32)) {
+        match self.vox_round_waypoint(cfg, e, v, ax) {
+            Some(w) => (PHASE_WORK, w),
+            None => v.job.map_or((super::schedule::PHASE_NONE, (0, 0, 0)), |j| (PHASE_WORK, (j[0], j[1], j[2]))),
+        }
+    }
+}

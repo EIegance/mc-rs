@@ -337,6 +337,64 @@ add("Schedule", "life.dusk-watch", ExtKind::Bool, "true", &["Children stay up to
     add("Hostile villages", "vault.iron-max", int(0, 64), "16", &["Most iron ingots in the vault.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Performance", "dawn.reads-per-tick", int(64, 1000000), "4096", &["Block reads per tick the dawn evaluation may use.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
 add("Performance", "dawn.read-budget", int(64, 1000000), "4096", &["Block reads per tick the dawn queue may use (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-alpha3-audit.md."]);
+    add("Village work", "plaza.radius", int(1, 32), "10", &["Blocks around the heart block within which the open ground counts as the meeting area (A5-4).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.vertical", int(0, 8), "2", &["Blocks up and down the meeting area's ground may differ from the heart block's.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.max-cells", int(16, 4096), "400", &["Most cells the meeting area's flood reads (the dawn read budget pays for it).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.max-spots", int(1, 64), "24", &["Most standing spots picked from the meeting area.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.spot-spacing", int(1, 16), "3", &["Least distance between two spots.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.group-size", int(2, 8), "3", &["Villagers per group at the gathering (groups form of 2 to 4 around this).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "plaza.mingle-ticks", int(100, 24000), "600", &["Ticks after which a group moves on to the next spot.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "handout.carry", int(1, 64), "8", &["Food items a farmer, butcher or fisherman takes from its store to hand out at the gathering.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "handout.range", int(1, 32), "6", &["Blocks within which a food giver hands food to a hungry villager.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "handout.period", int(5, 1200), "40", &["Ticks between two hand-outs of one giver.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "stores.slots", int(1, 27), "9", &["Stacks a workstation's villager-only store holds (players can look, not take).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "farm.max-cells", int(8, 1024), "128", &["Farmland cells a farmer remembers from the dawn scan.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "farm.cells-per-check", int(1, 64), "8", &["Cells a farmer checks per work check.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "farm.check-ticks", int(5, 400), "20", &["Ticks between two work checks of a farmer.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "farm.keep-seeds", int(0, 64), "16", &["Seeds a farmer keeps for planting; the rest goes to the composter.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "farm.compost-chance", int(0, 100), "30", &["Percent chance a composted seed raises the composter's fill.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "smith.pieces-low", int(0, 9), "1", &["Gear pieces a smith makes per work day at levels 1 and 2.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "smith.pieces-mid", int(0, 9), "2", &["Gear pieces a smith makes per work day at levels 3 and 4.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "smith.pieces-high", int(0, 9), "3", &["Gear pieces a smith makes per work day at level 5.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "deliver.give-up", int(200, 24000), "2400", &["Ticks a carrier may be on its way before it puts the item back in its store.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "porter.max-per-village", int(0, 64), "4", &["Unemployed villagers (never nitwits) a village uses as porters; 0: none.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "elder.work-end", int(0, 24000), "7000", &["Time of day at which a Master (an elder) stops working.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "growth.baby-ticks", int(24000, 720000), "48000", &["Ticks a baby villager takes to grow up (most mobs take 24000).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.day-watch-share", int(0, 100), "33", &["Percent of the guards on duty by day (the rest are off duty, arms folded).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.night-watch-share", int(0, 100), "67", &["Percent of the guards on duty at night; never below the day share.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.full-moon-share", int(0, 100), "100", &["Percent of the guards on duty on a full-moon night; never below the night share.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.min-guards-for-rota", int(1, 16), "3", &["A village with fewer guards has no rota: every guard is on duty as before.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.gear-range", int(1, 128), "24", &["Blocks within which an off-duty guard runs to its post to gear up at an alarm.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.gear-ticks", int(5, 200), "20", &["Ticks a guard spends at its post putting its gear on or off.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "duty.round-ticks", int(40, 6000), "400", &["Ticks between two waypoints of a day-watch guard's round.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "guard.unarmed-damage", int(0, 20), "2", &["Damage of an unarmed guard at level 1 (plus 1 per level above).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "gear.durability", int(10, 10000), "100", &["Wear points of a piece of guard gear in full condition.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "gear.wear-night", int(0, 1000), "6", &["Wear points a piece loses per night on duty.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "gear.wear-hurt", int(0, 100), "1", &["Wear points a piece loses per hit its guard takes or deals.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "gear.repair-below", int(0, 100), "30", &["Percent of condition below which a piece goes back to the smith for repair.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Guard duty", "gear.repair-per-day", int(1, 1000), "40", &["Wear points a smith restores per work day.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp", ExtKind::Bool, "true", &["Trades give the villager XP; building unlocks each level (needs the villager overhaul's levels part).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-2", int(1, 100000), "10", &["Total XP at which level 2 can be reached.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-3", int(1, 100000), "70", &["Total XP at which level 3 can be reached.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-4", int(1, 100000), "150", &["Total XP at which level 4 can be reached.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-5", int(1, 100000), "250", &["Total XP at which level 5 can be reached.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp-1", int(0, 1000), "2", &["XP a trade of tier 1 gives.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp-2", int(0, 1000), "5", &["XP a trade of tier 2 gives.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp-3", int(0, 1000), "10", &["XP a trade of tier 3 gives.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp-4", int(0, 1000), "15", &["XP a trade of tier 4 gives.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.trade-xp-5", int(0, 1000), "20", &["XP a trade of tier 5 gives.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-per-kill", int(0, 1000), "3", &["XP a guard gets for killing a hostile mob.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Levels from trading", "levels.xp-per-kill-witch", int(0, 1000), "6", &["XP a guard gets for killing a witch.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Moon week", "moon.rest-day", ExtKind::Bool, "true", &["The day of the new moon is a rest day: work ends early, the gathering is long.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Moon week", "moon.rest-work-end", int(0, 24000), "6000", &["Time of day at which work ends on a rest day.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Moon week", "moon.full-watch", ExtKind::Bool, "true", &["On a full-moon night every guard with morale is on duty and the villagers go home early.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Moon week", "moon.full-early-home", int(0, 6000), "1000", &["Ticks before the usual time that villagers go home on a full-moon night.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Moon week", "moon.full-sleep-until", int(0, 24000), "7000", &["Time of day until which the guards sleep after a full-moon night.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Essential roles", "essentials.food-loss", int(0, 100), "40", &["Percent of the village's production lost while it is unfed (the biggest link).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Essential roles", "essentials.guard-loss", int(0, 100), "20", &["Percent of the village's production lost while it has no guards.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Essential roles", "essentials.mason-loss", int(0, 100), "3", &["Percent of the village's production lost while it has no mason (a minor link).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Essential roles", "essentials.other-loss", int(0, 100), "8", &["Percent lost per other missing profession.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Essential roles", "essentials.max-loss", int(0, 100), "70", &["The most percent of production all missing roles together cost.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     v
 }
 
@@ -385,6 +443,16 @@ pub fn cross_check(get: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
             out.push(("morale.low".to_string(), format!("{a} is above morale.high ({b})")));
         }
     }
+    if let (Some(a), Some(b), Some(c)) = (int("duty.day-watch-share"), int("duty.night-watch-share"), int("duty.full-moon-share")) {
+        if a > b || b > c {
+            out.push(("duty.day-watch-share".to_string(), "the watches must grow: day <= night <= full-moon share".to_string()));
+        }
+    }
+    if let (Some(a), Some(b), Some(c), Some(d)) = (int("levels.xp-2"), int("levels.xp-3"), int("levels.xp-4"), int("levels.xp-5")) {
+        if !(a < b && b < c && c < d) {
+            out.push(("levels.xp-2".to_string(), "the XP thresholds must grow: levels.xp-2 < 3 < 4 < 5".to_string()));
+        }
+    }
     out
 }
 
@@ -396,7 +464,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 315);
+        assert_eq!(keys.len(), 373);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

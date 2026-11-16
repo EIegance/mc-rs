@@ -159,6 +159,17 @@ pub enum Activity {
     Sleep,
 }
 
+/// The identity a villager's own hashes (day shift, beats, friends) are taken from: its uuid, and its entity id while the uuid is zero (a spawned or bred villager
+/// has none: the uuids are random in the original and kept zero here, so every villager of a town had the same shift and the same beats: the whole town
+/// gathered, ate and went to bed in the same tick).
+pub fn vox_key(e: &crate::entity::EntityBase) -> (i64, i64) {
+    if e.uuid == (0, 0) {
+        (e.id as i64 ^ 0x1D8E_4E27, 0x5851_F42D)
+    } else {
+        e.uuid
+    }
+}
+
 /// A villager's own shift of the day (alpha 3, G10): `-offset..=offset` ticks from a stable hash of its uuid.
 pub fn offset_of(uuid: (i64, i64), offset: i32) -> i32 {
     if offset <= 0 {

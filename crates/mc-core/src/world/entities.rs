@@ -457,6 +457,7 @@ impl World {
     }
 
     fn add_entity_constructed(&mut self, mut e: Entity, construct: bool) -> Option<u64> {
+        self.assign_uuid(e.base_mut());
         match &mut e {
             _ if !construct => {}
             Entity::Item(it) => {
@@ -634,6 +635,7 @@ impl World {
     /// [`World::add_loaded_entity`] into the chunk it was read from (`WorldChunk.addEntity` puts an entity in the chunk that
     /// loads it, whatever its position says: the original only logs "Wrong location!"); `None`: the chunk of its position.
     pub fn add_loaded_entity_in(&mut self, mut e: Entity, chunk: Option<(i32, i32)>) {
+        self.assign_uuid(e.base_mut());
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
         let (cx, cz) = chunk.unwrap_or_else(|| (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0)));

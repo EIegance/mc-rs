@@ -348,9 +348,12 @@ fn the_caches_are_built_once_a_day_not_per_tick() {
     let a = spawn(&mut w, 9.5, 0.5, with_bed(20, 8));
     let b = spawn(&mut w, -9.5, 2.5, VoxVillager::fresh(0));
     player(&mut w, 0.5, 0.5);
-    // the first pass through the work window, the gather and the evening: every cache of this day is looked up (once)
-    for from in [3000, 5000, 7000, 8800, 10000, 11900] {
-        run(&mut w, from, 1200);
+    // the first two passes through the work window, the gather and the evening: every cache of this day is looked up (the villagers' own hashes put a beat at a
+    // different place on the second pass: the clock goes back, the villagers do not)
+    for _ in 0..2 {
+        for from in [3000, 5000, 7000, 8800, 10000, 11900] {
+            run(&mut w, from, 1200);
+        }
     }
     let warm = builds();
     assert!(warm >= 5, "{warm}");

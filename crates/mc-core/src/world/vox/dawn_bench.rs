@@ -132,7 +132,9 @@ pub(super) fn build_with(n: i32, per: i32, cols: i32, radius: i32, bell: bool) -
             put(&mut w, ox - 1, 61, oz + 1, 64, 0);
             put(&mut w, ox - 1, 62, oz + 1, 64, 8);
             put(&mut w, ox + 1, 61, oz + 1, 26, 8);
-            let mason = i % 2 == 0;
+            // (A5-1: `TOWN_GUARDS=1` makes every fourth villager a guard with a post block, the duty system's cost in the bench)
+            let guard = std::env::var_os("TOWN_GUARDS").is_some() && i % 4 == 1;
+            let mason = i % 2 == 0 && !guard;
             if mason {
                 put(&mut w, ox + 3, 61, oz + 2, 200, 0);
             }
@@ -143,6 +145,13 @@ pub(super) fn build_with(n: i32, per: i32, cols: i32, radius: i32, bell: bool) -
                 vv.prof = Prof::Mason;
                 vv.job = Some([ox + 3, 61, oz + 2]);
                 vv.locked = true;
+            }
+            if guard {
+                put(&mut w, ox + 3, 61, oz + 2, mc_backports::ids::GUARD_POST.into(), 0);
+                vv.prof = Prof::Guard;
+                vv.job = Some([ox + 3, 61, oz + 2]);
+                vv.locked = true;
+                vv.guard = Some(crate::world::vox::guards::new_guard(&VoxConfig::default(), 0));
             }
             m.vil.vox = Some(crate::world::vox::share(vv));
             w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");

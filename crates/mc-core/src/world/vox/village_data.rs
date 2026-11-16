@@ -110,6 +110,11 @@ impl World {
         if p.hostile {
             self.vox_hostile_dawn(cfg, vi, day);
         }
+        // (alpha 5: the meeting area and the field lists)
+        if p.work {
+            self.vox_plaza_dawn(cfg, vi, day);
+            self.vox_fields_dawn(cfg, vi, day);
+        }
     }
 
     /// Once a day, at dawn: happiness of every village from its villagers' last reports (plan 1.6), the village slots (barracks, billets, forge caps...) and
@@ -134,6 +139,7 @@ impl World {
             bits: u32,
             bell: bool,
             nid: i32,
+            uuid: (i64, i64),
             morale: i32,
             /// It has had a dawn evaluation (a villager that has not, has no needs to count yet).
             judged: bool,
@@ -151,6 +157,7 @@ impl World {
                             bits: v.need_bits as u32,
                             bell: v.bell.is_some(),
                             nid: m.base.network_id,
+                            uuid: m.base.uuid,
                             morale: v.guard.as_ref().map_or(0, |g| g.morale),
                             judged: !v.report.is_empty() || v.need_bits != 0,
                         });
@@ -173,6 +180,7 @@ impl World {
             morale_sum: i32,
             leather: i32,
             profs: u32,
+            watch: Vec<u64>,
         }
         let mut accs: Vec<(usize, Acc)> = Vec::new();
         for r in &rows {
@@ -206,6 +214,7 @@ impl World {
                 Prof::Guard => {
                     a.guards += 1;
                     a.morale_sum += r.morale;
+                    a.watch.push(crate::vox_ext::beats::uuid_hash(r.uuid));
                 }
 
                 Prof::Nitwit => a.nitwits += 1,
@@ -262,6 +271,8 @@ impl World {
             touched.push(i);
             rec.adults = a.adults;
             rec.guards = a.guards;
+            rec.guard_watch = a.watch;
+            rec.guard_watch.sort_unstable();
             rec.smith_armour = a.armour;
             rec.smith_weapon = a.weapon;
             rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };
@@ -309,6 +320,12 @@ impl World {
             None => return false,
         };
         let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
+        if guard_dead && cfg.parts.work {
+            // alpha 5 (A5-1): the gear set of a guard is lost when the guard dies (the post's store; the body's gear never drops)
+            if let (Some(j), Some(v)) = (snap.as_ref().and_then(|a| a.job), self.vox.as_mut()) {
+                v.store_drop_at(j);
+            }
+        }
         let bandit = snap.as_ref().filter(|a| a.bandit).map(|a| a.guard.is_some());
         if let Some(v) = self.vox.as_mut() {
             v.dead = snap.map(|a| (e.network_id, a));
@@ -389,7 +406,7 @@ impl World {
 
     /// `mcrs_villages.dat` of this world; None with VOX off.
     pub fn vox_villages_nbt(&self) -> Option<crate::nbt::NbtCompound> {
-        self.vox.as_ref().map(|v| vnbt::villages_to_nbt(&v.villages, &v.kingdoms))
+        self.vox.as_ref().map(|v| vnbt::villages_to_nbt(&v.villages, &v.kingdoms, &v.stores))
     }
 
     /// Loads `mcrs_villages.dat`; false when its version is newer than this build's (VOX then keeps no records of its own for the world).
@@ -399,6 +416,7 @@ impl World {
             Some((v, k)) => {
                 vox.villages = v;
                 vox.kingdoms = k;
+                vox.stores = vnbt::stores_from_nbt(n);
                 true
             }
             None => false,

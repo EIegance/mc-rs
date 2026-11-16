@@ -58,6 +58,15 @@ pub const KIND_HISTORY: u8 = 12;
 pub const KIND_UI: u8 = 13;
 pub const KIND_SETUP_STATUS: u8 = 14;
 pub const KIND_SETUP_ASK: u8 = 15;
+/// Alpha 5 (A5-0, COMPAT 38): the trade XP bar of the open trade window (S2C), the villager-only stores of a village or of the open trader's station (S2C), and
+/// the client's request for them (C2S). A client or server from before does not know the kinds: its decoder returns `Kind` and it ignores the message.
+pub const KIND_PROGRESS: u8 = 16;
+pub const KIND_STORES: u8 = 17;
+pub const KIND_ASK: u8 = 18;
+/// Most stores of one Stores message, most item stacks of one store, most needs of a Progress message.
+pub const MAX_STORES: usize = 64;
+pub const MAX_STORE_ITEMS: usize = 9;
+pub const MAX_PROGRESS_NEEDS: usize = 16;
 
 /// The feature channel of the Ledger setup screen: a client that lists it in its `REGISTER` is sent a SetupStatus when it uses a Ledger that is not set up
 /// (any other client gets the chat line it always got).
@@ -104,6 +113,16 @@ pub mod ui {
     pub const HAPPY_PARTS: u8 = 2;
     /// The Price message follows the Offers (`ui.price-breakdown`).
     pub const PRICE: u8 = 4;
+    /// Alpha 5: the server runs `vox-village-work` (the Economy tab and the Village tab's store make sense; the Hello byte has no room for it).
+    pub const VILLAGE_WORK: u8 = 8;
+}
+
+/// `Ask.what`: which Stores message the client wants.
+pub mod ask {
+    /// The stores of the village of the open Ledger.
+    pub const STORES: u8 = 0;
+    /// The station store of the open trader.
+    pub const TRADER: u8 = 1;
 }
 
 /// `HappyRow.part`: which of the three happiness parts an input belongs to.
@@ -418,6 +437,35 @@ pub struct HistoryRow {
     pub arg2: u8,
 }
 
+/// One requirement of a Progress message (the level's needs: `need` is a `mc_core::vox_ext::Need` code).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgressNeed {
+    pub need: u8,
+    pub have: i16,
+    pub want: i16,
+}
+
+/// One stack of a store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreItem {
+    pub item: i16,
+    pub damage: i16,
+    pub count: u8,
+}
+
+/// One workstation store of a Stores message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreRow {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// The profession of the workstation (`mc_core::vox_ext::Prof` id).
+    pub prof: u8,
+    /// A carrier is on its way with a delivery from this store.
+    pub carrying: bool,
+    pub items: Vec<StoreItem>,
+}
+
 /// A decoded message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -477,6 +525,13 @@ pub enum Message {
     SetupAsk { x: i32, y: i32, z: i32 },
     /// Alpha 4 (A4-2 fills it): the village chronicle, oldest first.
     History { village: i32, rows: Vec<HistoryRow> },
+    /// Alpha 5 (A5-6/A5-7): the XP bar of the open trade window: the villager's XP, the thresholds of its level (`from`) and the next (`to`), whether the next level
+    /// is locked by the village's buildings, and the level's needs.
+    Progress { window: i8, entity: i32, xp: i32, from: i32, to: i32, locked: bool, needs: Vec<ProgressNeed> },
+    /// Alpha 5 (A5-3/A5-7): the stores of a village (read-only for the player).
+    Stores { village: i32, stores: Vec<StoreRow> },
+    /// Alpha 5: the client asks for a Stores message ([`ask`] codes).
+    Ask { what: u8 },
 }
 
 /// Why a payload was refused.
@@ -721,6 +776,48 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
                 out.extend_from_slice(&r.day.to_be_bytes());
                 out.extend_from_slice(&[r.kind, r.arg, r.arg2]);
             }
+        }
+        Message::Progress { window, entity, xp, from, to, locked, needs } => {
+            if needs.len() > MAX_PROGRESS_NEEDS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_PROGRESS);
+            out.push(*window as u8);
+            for v in [entity, xp, from, to] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            out.push(u8::from(*locked));
+            out.push(needs.len() as u8);
+            for n in needs {
+                out.push(n.need);
+                out.extend_from_slice(&n.have.to_be_bytes());
+                out.extend_from_slice(&n.want.to_be_bytes());
+            }
+        }
+        Message::Stores { village, stores } => {
+            if stores.len() > MAX_STORES || stores.iter().any(|s| s.items.len() > MAX_STORE_ITEMS) {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_STORES);
+            out.extend_from_slice(&village.to_be_bytes());
+            out.push(stores.len() as u8);
+            for s in stores {
+                for v in [s.x, s.y, s.z] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+                out.push(s.prof);
+                out.push(u8::from(s.carrying));
+                out.push(s.items.len() as u8);
+                for i in &s.items {
+                    out.extend_from_slice(&i.item.to_be_bytes());
+                    out.extend_from_slice(&i.damage.to_be_bytes());
+                    out.push(i.count);
+                }
+            }
+        }
+        Message::Ask { what } => {
+            out.push(KIND_ASK);
+            out.push(*what);
         }
         Message::VillageEdit { village, op, text } => {
             out.push(KIND_VILLAGE_EDIT);
@@ -984,6 +1081,40 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             }
             Message::History { village, rows }
         }
+        KIND_PROGRESS => {
+            let (window, entity, xp, from, to, locked) = (r.u8()? as i8, r.i32()?, r.i32()?, r.i32()?, r.i32()?, r.u8()? != 0);
+            let n = r.u8()? as usize;
+            if n > MAX_PROGRESS_NEEDS {
+                return Err(VoxError::Count);
+            }
+            let mut needs = Vec::with_capacity(n);
+            for _ in 0..n {
+                needs.push(ProgressNeed { need: r.u8()?, have: r.i16()?, want: r.i16()? });
+            }
+            Message::Progress { window, entity, xp, from, to, locked, needs }
+        }
+        KIND_STORES => {
+            let village = r.i32()?;
+            let n = r.u8()? as usize;
+            if n > MAX_STORES {
+                return Err(VoxError::Count);
+            }
+            let mut stores = Vec::with_capacity(n);
+            for _ in 0..n {
+                let (x, y, z, prof, carrying) = (r.i32()?, r.i32()?, r.i32()?, r.u8()?, r.u8()? != 0);
+                let k = r.u8()? as usize;
+                if k > MAX_STORE_ITEMS {
+                    return Err(VoxError::Count);
+                }
+                let mut items = Vec::with_capacity(k);
+                for _ in 0..k {
+                    items.push(StoreItem { item: r.i16()?, damage: r.i16()?, count: r.u8()? });
+                }
+                stores.push(StoreRow { x, y, z, prof, carrying, items });
+            }
+            Message::Stores { village, stores }
+        }
+        KIND_ASK => Message::Ask { what: r.u8()? },
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
@@ -1095,6 +1226,18 @@ mod tests {
             Message::SetupStatus { x: 1, y: 2, z: 3, reply: false, inside: false, village: -1, name: String::new(), distance: -1, radius: 0, room: setup_room::OPEN, floor: 0, consul: setup_consul::NONE, free: 0 },
             Message::SetupAsk { x: -5, y: 64, z: 300 },
             Message::History { village: 3, rows: vec![HistoryRow { day: 41, kind: history::DEATH, arg: 3, arg2: 1 }, HistoryRow { day: 43, kind: history::TIER, arg: 2, arg2: 0 }] },
+            Message::Progress { window: 6, entity: 77, xp: 82, from: 70, to: 150, locked: true, needs: vec![ProgressNeed { need: 3, have: 12, want: 20 }, ProgressNeed { need: 4, have: 1, want: 1 }] },
+            Message::Progress { window: -1, entity: -5, xp: 0, from: 0, to: 10, locked: false, needs: vec![] },
+            Message::Stores {
+                village: 4,
+                stores: vec![
+                    StoreRow { x: -3, y: 64, z: 90, prof: 8, carrying: true, items: vec![StoreItem { item: 306, damage: 12, count: 1 }, StoreItem { item: 297, damage: 0, count: 64 }] },
+                    StoreRow { x: 1, y: 70, z: 2, prof: 1, carrying: false, items: vec![] },
+                ],
+            },
+            Message::Stores { village: 0, stores: vec![] },
+            Message::Ask { what: ask::STORES },
+            Message::Ask { what: ask::TRADER },
         ]
     }
 
@@ -1118,6 +1261,32 @@ mod tests {
             for cut in 2..ok.len() {
                 assert!(decode(&ok[..cut]).is_err(), "{m:?} cut at {cut}");
             }
+        }
+    }
+
+    #[test]
+    fn the_vox_alpha_5_messages_have_their_kinds_limits_and_cut_payloads() {
+        // the next free kinds after the setup screen's; an older decoder meets them as unknown kinds and ignores the message
+        assert_eq!([KIND_PROGRESS, KIND_STORES, KIND_ASK], [16, 17, 18]);
+        let item = StoreItem { item: 1, damage: 0, count: 1 };
+        let row = |n: usize| StoreRow { x: 0, y: 0, z: 0, prof: 0, carrying: false, items: vec![item; n] };
+        assert_eq!(encode(&Message::Stores { village: 1, stores: vec![row(MAX_STORE_ITEMS + 1)] }), Err(VoxError::Count));
+        assert_eq!(encode(&Message::Stores { village: 1, stores: vec![row(0); MAX_STORES + 1] }), Err(VoxError::Count));
+        assert!(encode(&Message::Stores { village: 1, stores: vec![row(MAX_STORE_ITEMS); MAX_STORES] }).is_ok(), "a full message fits the payload limit");
+        let need = ProgressNeed { need: 0, have: 0, want: 0 };
+        assert_eq!(encode(&Message::Progress { window: 1, entity: 1, xp: 0, from: 0, to: 1, locked: false, needs: vec![need; MAX_PROGRESS_NEEDS + 1] }), Err(VoxError::Count));
+        // a count above the limit on the wire is refused before anything is allocated
+        let mut many = vec![VERSION, KIND_STORES, 0, 0, 0, 1, (MAX_STORES + 1) as u8];
+        many.extend(vec![0xFFu8; 32]);
+        assert_eq!(decode(&many), Err(VoxError::Count));
+        for m in samples().into_iter().filter(|m| matches!(m, Message::Progress { .. } | Message::Stores { .. } | Message::Ask { .. })) {
+            let ok = encode(&m).unwrap();
+            for cut in 2..ok.len() {
+                assert!(decode(&ok[..cut]).is_err(), "{m:?} cut at {cut}");
+            }
+            let mut more = ok.clone();
+            more.push(0);
+            assert_eq!(decode(&more), Err(VoxError::Length), "leftover bytes");
         }
     }
 

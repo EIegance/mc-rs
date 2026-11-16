@@ -8,6 +8,9 @@ use super::VoxConfig;
 pub const META_INDEX: u8 = 17;
 /// Metadata index 18 (a byte): the villager's activity ([`super::types::act`]).
 pub const META_ACTIVITY: u8 = 18;
+/// Alpha 5 (A5-0): metadata index 19 (a byte): the villager's look, a hash of its uuid. The client picks `look % faces` of the face pool (A5-8), so a face is stable
+/// and new face files only widen the pool. Always sent for a VOX villager.
+pub const META_LOOK: u8 = 19;
 const SLEEPING: i32 = 1 << 12;
 const ANGRY: i32 = 1 << 13;
 const RANK_SHIFT: i32 = 14;
@@ -32,6 +35,11 @@ pub fn pack_meta_ex(prof: Prof, level: i32, sleeping: bool, angry: bool, rank: u
 pub fn villager_meta(v: &VoxVillager) -> i32 {
     let rank = v.guard.as_ref().map_or(0, |g| g.rank);
     pack_meta_ex(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0, rank, v.bandit)
+}
+
+/// The value of metadata index 19: a byte of the hash of the villager's uuid.
+pub fn villager_look(uuid: (i64, i64)) -> i8 {
+    (super::beats::uuid_hash(uuid) >> 24) as u8 as i8
 }
 
 /// The value of metadata index 18.

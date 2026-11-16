@@ -256,6 +256,20 @@ pub mod flag {
     pub const LEVEL_DOWN_SHOW: i32 = 1 << 27;
     /// Alpha 4 (A4-4): the villager is on a work visit and carries the goods of its trade (a runtime bit: the goal's stop clears it, never saved).
     pub const CARRY: i32 = 1 << 28;
+    /// Alpha 5 (A5-0): the villager was handed food today (a hand-out gives at most one item per receiver per day), and the carrier made today's delivery walk.
+    /// Both are cleared at the dawn evaluation.
+    pub const FED: i32 = 1 << 29;
+    pub const DELIVERED: i32 = 1 << 30;
+}
+
+/// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).
+pub mod duty {
+    pub const OFF: u8 = 0;
+    pub const GEARING: u8 = 1;
+    pub const ON: u8 = 2;
+    pub const UNGEARING: u8 = 3;
+    /// The highest valid code (a saved value above it reads as off).
+    pub const MAX: u8 = 3;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.
@@ -352,6 +366,12 @@ pub struct VoxVillager {
     pub moved_day: i64,
     /// A bandit of a hostile village (E5; `prof` is [`Prof::Bandit`] unless it is a bandit guard, which is a guard with this flag).
     pub bandit: bool,
+    /// Alpha 5 (A5-0, `Vox` V4): the trade XP (`Xp`), the guard's duty state ([`duty`]; `Duty`), the stack a carrier holds on a delivery walk (`Carry`) and where it
+    /// takes it (`To`). All four are saved; a V3 record loads with `xp` converted from its `progress`, no duty, nothing carried.
+    pub xp: i32,
+    pub duty: u8,
+    pub carry: Option<ItemStack>,
+    pub to: Option<[i32; 3]>,
 }
 
 impl VoxVillager {
@@ -392,6 +412,10 @@ impl VoxVillager {
             activity: 0,
             moved_day: -1,
             bandit: false,
+            xp: 0,
+            duty: duty::OFF,
+            carry: None,
+            to: None,
         }
     }
 }
@@ -465,6 +489,8 @@ pub struct VoxVillage {
     /// the distinct professions and the best leatherworker level (E0, village pass), the food points and kinds in the bell chests (E3).
     pub forge_armour: u8,
     pub forge_weapon: u8,
+    /// Alpha 5 (A5-1, runtime): the `beats::uuid_hash` of the village's adult guards at the last dawn, sorted: the day and night watch rota ranks over it (`work::on_watch`).
+    pub guard_watch: Vec<u64>,
     pub barracks_beds: i32,
     pub professions: i32,
     pub clothing_level: i32,

@@ -32,6 +32,13 @@ pub const PHASE_CHEST: u8 = 11;
 pub const PHASE_POST: u8 = 12;
 /// Alpha 3 (A3-6): a beat of the village day (`beats.rs`): a work visit, the nitwit's loafing, a child's play or bed. The target is the beat's own.
 pub const PHASE_BEAT: u8 = 13;
+/// Alpha 5 (A5-0 contract; each goal tick is a hook of its slice, nothing picks them yet): 14 a delivery walk (A5-3 `vox_deliver_tick`), 15 standing in the meeting area
+/// with a group (A5-4 `vox_plaza_tick`), 16 a farmer tending the next field cell (A5-5 `vox_farm_goal_tick`).
+pub const PHASE_DELIVER: u8 = 14;
+pub const PHASE_PLAZA: u8 = 15;
+pub const PHASE_FARM: u8 = 16;
+/// Alpha 5 (A5-1): a guard's gear visit at its post (`duty.rs`): the walk to the post, then `duty.gear-ticks` ticks of putting the gear on or off.
+pub const PHASE_GEAR: u8 = 17;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -66,7 +73,7 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         if ax.age < 0 {
             // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
-            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
+            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
         }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
@@ -76,7 +83,10 @@ impl World {
             (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
         };
         if v.prof == Prof::Guard {
-            return self.vox_guard_pick(&cfg, v, ax, tod);
+            // (a guard off duty has no pick of its own: it lives the plain villager day below)
+            if let Some(r) = self.vox_guard_pick(&cfg, e, v, ax, tod) {
+                return r;
+            }
         }
         if v.prof == Prof::Bandit {
             return self.vox_bandit_pick(e, v);
@@ -85,7 +95,7 @@ impl World {
             return r;
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
-        let st = if cfg.parts.village_life { (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000) } else { tod };
+        let st = if cfg.parts.village_life { (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000) } else { tod };
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {
@@ -96,6 +106,8 @@ impl World {
             Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_GATHER, m))),
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
+                // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
+                (Prof::Guard, _) if cfg.parts.work && cfg.parts.guards => none,
                 (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
                 (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
             },
@@ -154,7 +166,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST) { t } else { self.vox_approach(t) };
+        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_PLAZA | PHASE_FARM) { t } else { self.vox_approach(t) };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -230,10 +242,23 @@ impl World {
                 self.vox_beat_tick(e, l, nav, look, ax, (tx, ty, tz), *goto, repath, *task);
                 return;
             }
+            PHASE_DELIVER => {
+                self.vox_deliver_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_PLAZA => {
+                self.vox_plaza_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_FARM => {
+                self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
             _ => {}
         }
         let reach = match *phase {
             PHASE_WORK => 4.0,
+            PHASE_GEAR => 2.5,
             PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
             PHASE_POST => 1.5,
             _ => 5.0,
@@ -250,10 +275,14 @@ impl World {
                 if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     let bit = match *phase {
                         PHASE_SLEEP => flag::UNREACH_BED,
-                        PHASE_WORK | PHASE_CLAIM => flag::UNREACH_JOB,
+                        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => flag::UNREACH_JOB,
                         _ => flag::UNREACH_BELL,
                     };
                     vox_mut(ax).flags |= bit;
+                    if *phase == PHASE_GEAR {
+                        // (the gear visit is done where the guard stands)
+                        self.vox_duty_gave_up(&cfg, e, l, ax);
+                    }
                 }
             }
             return;
@@ -288,6 +317,12 @@ impl World {
                     self.vox_farm_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, *task);
                 } else if *task % 100 == 0 {
                     self.vox_produce(&cfg, ax, day);
+                }
+            }
+            PHASE_GEAR => {
+                if self.vox_gear_visit_tick(&cfg, e, l, nav, ax, (tx, ty, tz), repath) {
+                    // (the visit ended: the pick is asked at the next check, it decides what comes next)
+                    *task = (*task / 10 + 1) * 10;
                 }
             }
             PHASE_GATHER | PHASE_MEAL => {
@@ -331,7 +366,11 @@ impl World {
         }
         v.prof = p;
         if p == Prof::Guard && v.guard.is_none() {
-            v.guard = cfg.map(|c| super::guards::new_guard(&c, day));
+            v.guard = cfg.clone().map(|c| super::guards::new_guard(&c, day));
+        }
+        if p == Prof::Guard && cfg.as_ref().is_some_and(|c| c.parts.work) {
+            // alpha 5: the free starter kit goes into the new post's store when the guard is hired
+            self.vox_post_seed([job.0, job.1, job.2], None, false);
         }
         v.cycle = -1;
         let _ = day;

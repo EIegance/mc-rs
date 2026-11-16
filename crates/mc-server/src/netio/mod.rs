@@ -30,6 +30,9 @@ enum State {
 struct Conn {
     stream: TcpStream,
     addr: String,
+    /// The accept order of the connection (0 for the first one ever accepted by the listener, never reused): the trace records this number, not
+    /// the connection's position in `Listener::conns` (a closed connection is removed from that list, which moves the later ones).
+    seq: usize,
     /// The peer's address (`max-connections-per-ip`).
     peer: Option<std::net::IpAddr>,
     state: State,
@@ -100,6 +103,8 @@ pub struct Listener {
     /// NIO-2: the threaded transport (None: inline).
     th: Option<threaded::ThListener>,
     polls: u64,
+    /// The accept order of the next connection (see [`Conn::seq`]).
+    next_seq: usize,
 }
 
 /// How the sockets are served (NIO-2).
@@ -147,6 +152,7 @@ impl IoMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceRow {
     pub poll: u64,
+    /// The connection's accept order (the first connection the listener accepted is 0).
     pub conn: usize,
     /// "frame", "unparsed", "fail" or "updater".
     pub kind: &'static str,
@@ -274,7 +280,7 @@ impl Listener {
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
         let th = if mode == IoMode::Threaded { Some(threaded::ThListener::start(&listener)?) } else { None };
-        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, cap_loopback_pending: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0 })
+        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, cap_loopback_pending: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0, next_seq: 0 })
     }
 
     /// Sets `max-pending-logins` and `max-pending-per-ip` (0: no cap) at once, also on the threaded accept thread (which would otherwise learn them at the
@@ -373,12 +379,13 @@ impl Listener {
             if self.refuse_for_limit(&mut stream, a.ip()) {
                 continue;
             }
-            self.conns.push(Self::new_conn(stream, a, None));
+            let seq = self.take_seq();
+            self.conns.push(Self::new_conn(seq, stream, a, None));
         }
         let mut conns = std::mem::take(&mut self.conns);
         let mut trace = self.trace.take();
-        for (i, c) in conns.iter_mut().enumerate() {
-            self.service(c, (i, self.polls), server, next_tick, &mut trace);
+        for c in conns.iter_mut() {
+            self.service(c, (c.seq, self.polls), server, next_tick, &mut trace);
         }
         self.trace = trace;
         self.conns = conns;
@@ -409,11 +416,17 @@ impl Listener {
         false
     }
 
-    fn new_conn(stream: TcpStream, a: std::net::SocketAddr, th: Option<threaded::ThConn>) -> Conn {
+    fn take_seq(&mut self) -> usize {
+        self.next_seq += 1;
+        self.next_seq - 1
+    }
+
+    fn new_conn(seq: usize, stream: TcpStream, a: std::net::SocketAddr, th: Option<threaded::ThConn>) -> Conn {
         Conn {
             peer: Some(a.ip()),
             stream,
             addr: a.to_string(),
+            seq,
             state: State::Login,
             codec: ConnCodec::new(Instant::now()),
             enc: None,
@@ -442,8 +455,8 @@ impl Listener {
         self.intake();
         let mut conns = std::mem::take(&mut self.conns);
         let mut trace = self.trace.take();
-        for (i, c) in conns.iter_mut().enumerate() {
-            self.service_threaded(c, (i, self.polls), server, next_tick, &mut trace);
+        for c in conns.iter_mut() {
+            self.service_threaded(c, (c.seq, self.polls), server, next_tick, &mut trace);
         }
         self.trace = trace;
         self.conns = conns;
@@ -467,7 +480,11 @@ impl Listener {
                 continue;
             }
             match threaded::spawn_conn(&stream, &a.to_string(), th, self.key.clone(), self.updates.is_some(), counted.then(|| a.ip())) {
-                Ok(tc) => self.conns.push(Self::new_conn(stream, a, Some(tc))),
+                Ok(tc) => {
+                    let seq = self.next_seq;
+                    self.next_seq += 1;
+                    self.conns.push(Self::new_conn(seq, stream, a, Some(tc)));
+                }
                 Err(e) => {
                     eprintln!("{a} refused: no threads for the connection ({e})");
                     if counted {
