@@ -720,7 +720,7 @@ impl World {
     /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
     /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
     /// `impure` is set when the answer read the entity's own cell (rails) or state (`is_in_lava`), which a stored path search cannot reuse.
-    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32), impure: &mut bool) -> i32 {
+    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32), impure: &mut bool) -> i32 {
         let (can_float, can_open_doors, can_walk_through_doors, can_pass_gates) = flags;
         let mut wet = false;
         for bx in x..x + bounds.0 {
