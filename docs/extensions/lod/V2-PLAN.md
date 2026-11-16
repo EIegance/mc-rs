@@ -146,3 +146,9 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 - Ring seam: real edge chunks cull against the LOD + one shared water shader with an 8-block alpha blend (T6).
 - iGPUs: weak integrated systems will NOT use the standard LOD at all - do not plan or write for them. Their path is the separate small server-hosted LOD (6-16 chunks), not a priority. So the GPU mesher (T2) targets discrete GPUs; CPU fallback only for machines without the needed features.
 - User idea: speed up LODs with fast occlusion culling of population and LOD refining for chunks hidden behind terrain (e.g. behind a mountain): refine/populate visible regions first, defer hidden ones.
+
+## User answers, round 3 (2026-11-15, on LOD-TECH-2-HORIZON.md, T7 horizon field by Fable)
+- Hidden land behind terrain: deferred until nothing in view is waiting (everything still loads in the end); never culled or evicted.
+- Look-ahead behind crests: standard (~2 degrees under the horizon + 9 blocks of movement).
+- Underground (user: "for you to figure out"), coordinator decision: keep refining as if on the surface above, but at a reduced worker budget while underground (the user is CPU-bound; the game comes first), so LODs are ready on surfacing.
+- T7 slots in as V2-2b (after V2-2, before V2-7 population and the GPU mesher).
