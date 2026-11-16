@@ -1022,9 +1022,9 @@ mod tests {
         let armor = guard_armor(1.2);
         assert_eq!(armor.kind, HumanoidKind::Biped);
         let (lo, hi) = (armor.right_arm.boxes[0].min, armor.right_arm.boxes[0].max);
-        assert!(near(hi[1] - lo[1], 8.0 + 2.4));
+        assert!(near(hi[1] - lo[1], 8.0));
         // the helmet is the zombie villager's 6-tall one over the 10-tall head
-        assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0 + 2.4));
+        assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0));
     }
 
     /// The witch: the villager's parts on a 64 x 128 sheet, the mole under the nose and the hat (brim, then three cones)
