@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::vox_ext::work::Store;
+use crate::vox_ext::VoxWorld;
 
 impl VoxWorld {
     /// Puts `stack` into the store at `pos` (made, as the store of profession `prof`, when there is none yet); returns how many did not fit
