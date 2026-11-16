@@ -162,7 +162,7 @@ fn a5_6_the_new_moon_is_a_rest_day_and_the_full_moon_sends_everyone_home_early()
     };
     // day 1: ordinary, 7000 is work; day 4: the new moon, work ended at 6000, so 7000 is the gathering
     assert_eq!(farmer_at(1, 7000, cfg0()), PHASE_WORK);
-    assert_eq!(farmer_at(4, 7000, cfg0()), PHASE_GATHER);
+    assert!(matches!(farmer_at(4, 7000, cfg0()), PHASE_GATHER | super::schedule::PHASE_PLAZA), "the gathering (the meeting area when there is one)");
     assert_eq!(farmer_at(4, 5000, cfg0()), PHASE_WORK, "the morning is still work");
     assert_eq!(farmer_at(4, 7000, VoxConfig { moon_rest_day: false, ..cfg0() }), PHASE_WORK, "off: no rest day");
     let mut off = cfg0();

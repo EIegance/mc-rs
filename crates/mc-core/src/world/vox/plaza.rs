@@ -208,6 +208,10 @@ impl World {
         if !cfg.parts.work {
             return None;
         }
+        // (A5-6: an elder, or a librarian on its reading day, keeps its seat at the bell: the plain gather phase sits it)
+        if self.vox_gather_seat(cfg, e, v) {
+            return None;
+        }
         let bell = v.bell?;
         let day = self.day_time / 24000;
         self.plaza_ensure(cfg, bell, day);
@@ -545,7 +549,8 @@ mod tests {
 
     #[test]
     fn vox_a5_the_gathering_spreads_over_the_ground_in_small_groups_and_nobody_walks_into_the_bell() {
-        let mut w = flat(cfg0());
+        // (hours.late-start 2000: the nitwits keep the village's clock, as the rest of this scene)
+        let mut w = flat(VoxConfig { hours_late_start: 2000, ..cfg0() });
         bell(&mut w);
         let ids: Vec<u64> = (0..12).map(|i| villager(&mut w, -6.5 + i as f64, 14.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
         player(&mut w);
