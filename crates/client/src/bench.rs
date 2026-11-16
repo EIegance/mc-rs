@@ -27,6 +27,13 @@ struct State {
     back: bool,
     /// GP-1 R1's seam pictures: with `steady` the aim (`yaw` / `pitch`) holds during the flight too (no swing: a pan along a line).
     steady: bool,
+    /// LOD-V2 V2-0 (deterministic pictures): the world's day time pinned to this value every tick (`daytime`, default none).
+    day_time: Option<i64>,
+    /// `clear=1`: no rain, no thunder (the weather values pinned to 0 every tick).
+    clear: bool,
+    /// `zoom=1`: the zoom key counts as held from path tick `zoom_at` on (the zoom amount is the option's).
+    zoom: bool,
+    zoom_at: i32,
     /// Ticks the player has stood in the world.
     ticks: i32,
     done: bool,
@@ -65,6 +72,10 @@ fn parse(text: &str) -> State {
         look: (get("yaw", 0.0) as f32, get("pitch", 0.0) as f32),
         back: get("back", 0.0) != 0.0,
         steady: get("steady", 0.0) != 0.0,
+        day_time: Some(get("daytime", -1.0) as i64).filter(|&t| t >= 0),
+        clear: get("clear", 0.0) != 0.0,
+        zoom: get("zoom", 0.0) != 0.0,
+        zoom_at: get("zoom_at", 0.0) as i32,
         ticks: 0,
         done: false,
         synced: false,
@@ -122,6 +133,24 @@ pub fn tick_index() -> u64 {
     STATE.lock().unwrap().as_ref().map_or(0, |s| (s.ticks - SETTLE).max(0) as u64)
 }
 
+/// LOD-V2 V2-0: the sky the spec pins (the world's day time and clear weather), None without a bench or when the spec pins neither.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    pub day_time: Option<i64>,
+    pub clear: bool,
+}
+
+pub fn sky() -> Option<Sky> {
+    let g = STATE.lock().unwrap();
+    let s = g.as_ref()?;
+    (s.day_time.is_some() || s.clear).then_some(Sky { day_time: s.day_time, clear: s.clear })
+}
+
+/// LOD-V2 V2-0: whether the spec holds the zoom key now (`zoom=1`, from path tick `zoom_at`). False without a bench.
+pub fn zoom_held() -> bool {
+    STATE.lock().unwrap().as_ref().is_some_and(|s| s.zoom && s.ticks - SETTLE >= s.zoom_at)
+}
+
 /// The path is over: the client leaves.
 pub fn finished() -> bool {
     STATE.lock().unwrap().as_ref().is_some_and(|s| s.done)
@@ -171,6 +200,16 @@ steady=1
         let old = spec();
         assert_eq!((pose_at(&old, 3).yaw, pose_at(&old, 3).pitch), (0.0, 0.0));
         assert_ne!(pose_at(&old, 10 + 100 + 40).yaw, -90.0);
+    }
+
+    #[test]
+    fn the_spec_pins_the_sky_and_the_zoom_only_when_asked() {
+        // (LOD-V2 V2-0) the shot rig's deterministic time, weather and zoom; the old specs pin nothing
+        let old = spec();
+        assert!(old.day_time.is_none() && !old.clear && !old.zoom);
+        let s = parse("daytime=6000\nclear=1\nzoom=1\nzoom_at=50\n");
+        assert_eq!((s.day_time, s.clear, s.zoom, s.zoom_at), (Some(6000), true, true, 50));
+        assert_eq!(parse("daytime=0\n").day_time, Some(0), "time 0 is a valid pin");
     }
 
     #[test]

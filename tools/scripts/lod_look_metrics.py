@@ -14,6 +14,12 @@ Per scene: sky   the share of foliage pixels that look like sky, L and T (cut-ou
            streak connected 1-3 px dark runs in the water mask, L and T  (the dark lines on far water)
            temporal  mean |d| between neighbouring frames of a pan in the distant-terrain pixels
 A metric passes at <= 1.5 x its noise floor (T against T2).
+
+LOD-V2 V2-0 adds the seam-fault metrics (docs/extensions/lod/V2-PLAN.md section 3) and the refine clock:
+           blue    thin light-blue runs on the water side of a water / terrain border (`blue_outline`: the pale outline round shallows, fault 2)
+           gaps    = `streak_terrain`: dark 1-3 px lines on terrain (fault 3: the slits at sand terraces); water streaks = fault 1
+           level step  mean |dY| across the edges between two drawn levels (`level_step`, from the debug-view-1 picture) / beside them (the tier steps, L6)
+           ttd     seconds from joining until the drawn detail stops changing (`ttd_from_log`, the `[lod-ttd]` lines of MC_LOD_LOG)
 """
 import math
 import sys
@@ -233,6 +239,11 @@ def streaks(img, codes, min_len=6, ratio=0.8, cls=2, min_ref=30):
                 ref = min(yr[y][x - 4], yr[y][x + 4])
                 if ref >= min_ref and v < ratio * ref:
                     flagged.add((x, y))
+    return _count_runs(flagged, min_len) + (len(flagged), total)
+
+
+def _count_runs(flagged, min_len):
+    """The number of 8-connected groups of at least `min_len` flagged pixels (a 1-tuple, so callers can extend it)."""
     seen = set()
     runs = 0
     for p in flagged:
@@ -251,7 +262,87 @@ def streaks(img, codes, min_len=6, ratio=0.8, cls=2, min_ref=30):
                         stack.append(q)
         if size >= min_len:
             runs += 1
-    return runs, len(flagged), total
+    return (runs,)
+
+
+def blue_outline(img, codes, min_len=6, ref_dist=6, gain=1.25, min_ref=30):
+    """FAULT 2: a pale blue run on the water side of a water / terrain border: a water-mask pixel that is blue (b >= r + 20), within 3 px of a terrain-mask
+    pixel on one side and clearly lighter (x `gain`) than the water `ref_dist` px away on the other side. Returns (runs, pixels flagged, water pixels), like `streaks`."""
+    yr = img.y_rows()
+    w, h = img.w, img.h
+    m = 3 + ref_dist
+    flagged = set()
+    total = 0
+    for y in range(m, h - m):
+        crow = codes[y]
+        for x in range(m, w - m):
+            c = crow[x]
+            if c == NONE or c // 4 != 2:
+                continue
+            total += 1
+            r, g, b = img.px(x, y)
+            if b < r + 20:
+                continue
+            v = yr[y][x]
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if not any(codes[y + dy * d][x + dx * d] != NONE and codes[y + dy * d][x + dx * d] // 4 == 0 for d in (1, 2, 3)):
+                    continue
+                oc = codes[y - dy * ref_dist][x - dx * ref_dist]
+                if oc == NONE or oc // 4 != 2:
+                    continue
+                ref = yr[y - dy * ref_dist][x - dx * ref_dist]
+                if ref >= min_ref and v > gain * ref:
+                    flagged.add((x, y))
+                    break
+    return _count_runs(flagged, min_len) + (len(flagged), total)
+
+
+def level_step(L, D1, codes, thresh=24):
+    """The tier step (L6): mean |dY| of L across the edges between two drawn levels, and beside them. `D1` is the same picture with `MC_LOD_DEBUG=1` (a colour
+    a level), `codes` the distant-terrain mask. Returns (across, beside, edge pixels); (None, None, 0) without an edge."""
+    yr = L.y_rows()
+    w, h = L.w, L.h
+    across = beside = 0.0
+    n = 0
+    for y in range(8, h - 8):
+        for x in range(8, w - 8):
+            if codes[y][x] == NONE:
+                continue
+            a = D1.px(x, y)
+            for dx, dy in ((1, 0), (0, 1)):
+                if codes[y + dy][x + dx] == NONE:
+                    continue
+                b = D1.px(x + dx, y + dy)
+                if max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) <= thresh:
+                    continue
+                across += abs(yr[y + 2 * dy][x + 2 * dx] - yr[y - dy][x - dx])
+                beside += (abs(yr[y - dy][x - dx] - yr[y - 4 * dy][x - 4 * dx]) + abs(yr[y + 5 * dy][x + 5 * dx] - yr[y + 2 * dy][x + 2 * dx])) / 2
+                n += 1
+    return (across / n, beside / n, n) if n else (None, None, 0)
+
+
+def ttd_from_log(text, settle=3, hz=20.0):
+    """The time-until-sharp from the `[lod-ttd] age A bt B wanted W waiting N queued Q resident R uploads U` lines of a run with MC_LOD_LOG (one a second):
+    the age (seconds after joining) of the first line from which the plan has nothing left to wait for (waiting 0, queued 0, nodes wanted) and the upload
+    counter stays equal for `settle` lines. Returns {'sharp_s', 'samples', 'last_age_s', 'last_waiting'}; sharp_s None when it never settled."""
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("[lod-ttd] "):
+            continue
+        f = line.split()
+        try:
+            kv = {f[i]: int(f[i + 1]) for i in range(1, len(f) - 1, 2)}
+        except ValueError:
+            continue
+        if all(k in kv for k in ("age", "wanted", "waiting", "queued", "uploads")):
+            rows.append(kv)
+    out = {"sharp_s": None, "samples": len(rows), "last_age_s": rows[-1]["age"] / hz if rows else None, "last_waiting": rows[-1]["waiting"] if rows else None}
+    for i in range(len(rows) - settle + 1):
+        win = rows[i:i + settle]
+        if all(r["wanted"] > 0 and r["waiting"] == 0 and r["queued"] == 0 for r in win) and len({r["uploads"] for r in win}) == 1:
+            out["sharp_s"] = rows[i]["age"] / hz
+            break
+    return out
 
 
 def temporal(frames, codes):
@@ -298,9 +389,11 @@ def measure(T, L, M, T2=None, codes=None):
     out["sky"] = {"L": sky_fraction(L, codes)[0], "T": sky_fraction(T, codes)[0], "pixels": sky_fraction(T, codes)[1]}
     out["seam"] = {"L": seam_step(L, codes), "T": seam_step(T, codes)}
     out["streak"] = {"L": streaks(L, codes), "T": streaks(T, codes)}
+    out["blue"] = {"L": blue_outline(L, codes), "T": blue_outline(T, codes)}
     # (the black lines of the first baseline were on sand and grass step faces, not on water: the same test over the terrain class, black = under half of both neighbours)
     out["streak_terrain"] = {"L": streaks(L, codes, ratio=0.4, cls=0, min_ref=60), "T": streaks(T, codes, ratio=0.4, cls=0, min_ref=60)}
     if T2 is not None:
+        out["blue"]["T2"] = blue_outline(T2, codes)
         out["streak"]["T2"] = streaks(T2, codes)
         out["streak_terrain"]["T2"] = streaks(T2, codes, ratio=0.4, cls=0, min_ref=60)
     return out
@@ -326,6 +419,8 @@ def format_scene(name, r):
         lines.append("  seam step: no border in this picture")
     st = r["streak"]
     lines.append(f"  water streaks: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
+    bl = r["blue"]
+    lines.append(f"  pale-blue outline runs (shore): L {bl['L'][0]} runs ({bl['L'][1]} px)  T {bl['T'][0]} runs ({bl['T'][1]} px)" + (f"  T2 {bl['T2'][0]} runs" if "T2" in bl else ""))
     st = r["streak_terrain"]
     lines.append(f"  dark lines on terrain: L {st['L'][0]} runs ({st['L'][1]} px of {st['L'][2]})  T {st['T'][0]} runs ({st['T'][1]} px)" + (f"  T2 {st['T2'][0]} runs" if "T2" in st else ""))
     return "\n".join(lines)
@@ -419,6 +514,55 @@ def selftest():
             o = (y * w + x) * 3
             px[o:o + 3] = bytes((10, 20, 30))
     assert streaks(Img(w, h, bytes(px)), decode_mask(water))[0] == 0
+    # FAULT 2 metric: a 2 px pale-blue strip on the water side of a water / terrain border is one outline run; plain water against sand has none
+    bw, bh = 96, 64
+    bmask = bytearray(bw * bh * 3)
+    for y in range(bh):
+        for x in range(bw):
+            code = 8 if x < 48 else 0  # water on the left, terrain on the right
+            o = (y * bw + x) * 3
+            bmask[o], bmask[o + 1], bmask[o + 2] = 255, 20 * code, 255
+    bcodes = decode_mask(Img(bw, bh, bytes(bmask)))
+    shore = bytearray(bw * bh * 3)
+    for y in range(bh):
+        for x in range(bw):
+            o = (y * bw + x) * 3
+            shore[o:o + 3] = bytes((40, 80, 120)) if x < 48 else bytes((200, 180, 130))
+    assert blue_outline(Img(bw, bh, bytes(shore)), bcodes)[0] == 0, "plain shore: no outline"
+    lit = bytearray(shore)
+    for y in range(bh):
+        for x in (46, 47):
+            o = (y * bw + x) * 3
+            lit[o:o + 3] = bytes((110, 170, 230))
+    assert blue_outline(Img(bw, bh, bytes(lit)), bcodes)[0] == 1, "a pale-blue strip along the border: one run"
+    # FAULT 3 / 1 metrics are `streaks` over the terrain / water classes: a black 2 px line across terrain is one dark line
+    terr = _solid(w, h, (170, 150, 100))
+    px = bytearray(terr.rgb)
+    for y in (30, 31):
+        for x in range(8, 56):
+            o = (y * w + x) * 3
+            px[o:o + 3] = bytes((5, 5, 5))
+    assert streaks(Img(w, h, bytes(px)), decode_mask(_mask(w, h, 0)), ratio=0.4, cls=0, min_ref=60)[0] == 1, "a dark gap on terrain"
+    assert streaks(terr, decode_mask(_mask(w, h, 0)), ratio=0.4, cls=0, min_ref=60)[0] == 0
+    # level step: a brightness jump of 50 at the edge of two level colours against none
+    d1 = bytearray(w * h * 3)
+    jump = bytearray(w * h * 3)
+    for y in range(h):
+        for x in range(w):
+            o = (y * w + x) * 3
+            d1[o:o + 3] = bytes((200, 40, 40)) if x < 32 else bytes((40, 40, 200))
+            jump[o:o + 3] = bytes((90, 90, 90)) if x < 32 else bytes((140, 140, 140))
+    cds = decode_mask(_mask(w, h, 0))
+    across, beside, n = level_step(Img(w, h, bytes(jump)), Img(w, h, bytes(d1)), cds)
+    assert n == h - 16 and across > 40 and beside < 1, (across, beside, n)
+    assert level_step(_solid(w, h, (90, 90, 90)), Img(w, h, bytes(d1)), cds)[0] == 0
+    assert level_step(Img(w, h, bytes(jump)), _solid(w, h, (200, 40, 40)), cds)[2] == 0, "no level edge, no step"
+    # the refine clock: waiting nodes fall to 0, the uploads stop at 40 from age 200 on
+    log = "noise\n" + "".join(f"[lod-ttd] age {a} bt 0 wanted 50 waiting {max(0, 9 - a // 40)} queued {max(0, 5 - a // 60)} resident 40 uploads {min(a, 200) // 5}\n" for a in range(0, 401, 20))
+    t = ttd_from_log(log)
+    assert t["samples"] == 21 and t["sharp_s"] == 18.0, t  # waiting 0 from age 360 (a / 40 = 9), queued 0 from 300; three equal rows 360, 380, 400
+    assert ttd_from_log("[lod-ttd] age 20 bt 0 wanted 50 waiting 4 queued 0 resident 1 uploads 3\n" * 5)["sharp_s"] is None, "never settled"
+    assert ttd_from_log("nothing")["sharp_s"] is None and ttd_from_log("")["samples"] == 0
     # canopy sky: foliage pixels that are sky coloured
     foliage = _mask(w, h, 4)
     sky = _solid(w, h, (120, 170, 255))
