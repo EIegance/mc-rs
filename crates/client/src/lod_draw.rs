@@ -534,18 +534,6 @@ pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool,
 #[cfg(feature = "vulkan")]
 pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
 
-/// The cover mask is made again this often (ticks).
-const MASK_EVERY: u32 = 5;
-
-/// What the cover mask is made from: the exact renderer's mesh epoch, the player's chunk, the window, the served radius and the ring.
-pub type MaskKey = (u64, (i32, i32), Option<(i32, i32, i32, i32)>, i32, Option<i32>);
-
-/// Whether the cover mask is made again this tick: the ring moved or is on, what it is made from changed (an event), or it is the 5th tick (the fallback).
-#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
-pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool, ring_on: bool) -> bool {
-    ring_moved || ring_on || prev != Some(now) || age % MASK_EVERY == 1
-}
-
 #[cfg(all(test, feature = "vulkan"))]
 pub use real::selection_of;
 
