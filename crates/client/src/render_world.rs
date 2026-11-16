@@ -1366,6 +1366,7 @@ impl WorldRenderer {
 
     /// LOD seam: a number that moves whenever a section's compiled lists are replaced (a chunk meshed or dropped): the distant terrain's cover mask is made
     /// again at once when it moves, instead of at the next 5th tick.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub fn mesh_epoch(&self) -> u64 {
         self.mask_epoch
     }
