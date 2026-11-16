@@ -329,7 +329,7 @@ pub struct ExtOptions {
     pub mob_cap_deep_ambient: u32,
     /// The single-player server's: The Deep's water creature cap (`mob-cap-deep-water`).
     pub mob_cap_deep_water: u32,
-    /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default off, off is vanilla).
+    /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default on since the 0.7.13 playtest, off is vanilla).
     pub server_relight: bool,
     /// The single-player server's: Server View may go above vanilla's 15, up to 32 (`extended-view-distance`; default off, off is vanilla).
     pub extended_view_distance: bool,
@@ -448,7 +448,7 @@ impl Default for ExtOptions {
             mob_cap_deep_animals: 10,
             mob_cap_deep_ambient: 15,
             mob_cap_deep_water: 5,
-            server_relight: false,
+            server_relight: true,
             extended_view_distance: false,
             sort_assist: true,
             enchanting_hints: false,

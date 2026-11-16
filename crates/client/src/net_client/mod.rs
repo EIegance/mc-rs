@@ -421,6 +421,9 @@ pub struct Remote {
     voice_registered: bool,
     /// `MCRS|Lod` (LOD-SERVER-CACHE): the server's messages not yet taken by the game's LOD code (`lod_remote`).
     lod_inbox: Vec<Vec<u8>>,
+    /// `MCRS|Gen` (SEEDGEN-LOD S3): the fragments of the server's generator message in progress, and the whole messages not yet taken by the game's LOD code.
+    gen_asm: mc_net::gen_channel::Assembler,
+    gen_inbox: Option<Vec<u8>>,
 }
 
 /// How many ticks after a use packet a window still counts as opened by it.
@@ -577,6 +580,8 @@ impl Remote {
             far_registered: false,
             voice_registered: false,
             lod_inbox: Vec::new(),
+            gen_asm: Default::default(),
+            gen_inbox: None,
         }
     }
 
@@ -853,6 +858,12 @@ impl Remote {
         }
     }
 
+    /// The server's generator message (`MCRS|Gen`: seed, bounds, config; `mc_core::lod_seed::SeedInfo::from_wire` reads it) when a whole one arrived since the
+    /// last call: the newest.
+    pub fn take_gen_info(&mut self) -> Option<Vec<u8>> {
+        self.gen_inbox.take()
+    }
+
     /// The server's `MCRS|Lod` messages since the last call.
     pub fn take_lod_inbox(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.lod_inbox)
@@ -872,6 +883,8 @@ impl Remote {
                 channels.push(mc_net::proto2::CHANNEL);
             }
             channels.push(mc_net::biome_channel::CHANNEL);
+            // (SEEDGEN-LOD S3: the world's seed and generator config for the distant terrain of unexplored land; a server with `lod-share-worldgen=false` sends none)
+            channels.push(mc_net::gen_channel::CHANNEL);
             channels.push(mc_content::wire::CHANNEL);
             channels.push(mc_net::chunk_pace::CHANNEL);
             // (ZSTD-WIRE: this client inflates zstd chunk data; a server that knows the channel may send it)
@@ -1919,6 +1932,12 @@ impl Remote {
                         self.far.message(d);
                     }
                 }
+                if p.channel.to_string() == mc_net::gen_channel::CHANNEL {
+                    // the world's generator, in fragments (a payload that does not decode is ignored)
+                    if let Some(whole) = p.data.as_deref().and_then(|d| self.gen_asm.push(d)) {
+                        self.gen_inbox = Some(whole);
+                    }
+                }
                 if p.channel.to_string() == mc_net::lod_channel::CHANNEL {
                     // distant-terrain sections (LOD-SERVER-CACHE): kept for the LOD code, which runs on its own threads (a server that is not asked sends none)
                     if let Some(d) = p.data.as_deref() {
@@ -2244,6 +2263,7 @@ mod tests {
 
     mod biome_tests;
     mod dust_tests;
+    mod gen_tests;
     mod entity_table_bench;
     mod entity_table_tests;
     mod prec_tests;

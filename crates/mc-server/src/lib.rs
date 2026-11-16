@@ -62,6 +62,7 @@ pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
 pub mod biome_net;
+pub mod gen_net;
 pub mod chunk_pace_net;
 pub mod voice_net;
 pub mod art_admin;
@@ -303,6 +304,8 @@ pub struct ServerPlayer {
     pub v2: proto2_net::V2Link,
     /// `MCRS|Biomes` (WG-E2): the band biome definitions this client has (see `biome_net`).
     pub biomes: biome_net::BiomeLink,
+    /// `MCRS|Gen` (SEEDGEN-LOD S3): the client registered the channel and has the world's generator message (see `gen_net`).
+    pub gen: gen_net::GenLink,
     /// `MCRS|Chunks` (HZ-2): the client registered the channel and the send rate its acks adapt (see `chunk_pace_net`).
     pub pace: chunk_pace_net::PaceLink,
     /// `MCRS|Sugg` (CMD-SUGGEST): the client registered the channel (it got the Hello), and its requests of the current tick (tick, count).
@@ -411,6 +414,7 @@ impl ServerPlayer {
             skin_uploads: 0,
             v2: Default::default(),
             biomes: Default::default(),
+            gen: Default::default(),
             pace: Default::default(),
             sugg_registered: false,
             channels: 0,
@@ -531,6 +535,11 @@ pub struct Net {
     pub(crate) block_source: Option<commands::BlockSource>,
     /// `share-skins` (extension): the server takes the skins of registered Rust clients and relays them (`skin_share`).
     pub share_skins: bool,
+    /// `lod-share-worldgen` (extension, SEEDGEN-LOD S3): a Rust client that registered `MCRS|Gen` is sent the world's seed, bounds and generator config, so it
+    /// builds the distant terrain of unexplored land itself (`gen_net`). Default true.
+    pub lod_share_worldgen: bool,
+    /// The wire form of the overworld's generator as last made (`gen_net`).
+    pub(crate) gen_cache: Option<gen_net::GenCache>,
     /// `sort-assist` (extension, EXT-SORT-8): a Rust client that registered `MCRS|Sort` is sent `Hello` and may sort a window in one step (`sort_net`).
     pub sort_assist: bool,
     /// `chunk-send-rate` (extension): how many chunks a player is sent each tick while its view fills in. [`VANILLA_CHUNK_SEND_RATE`] (5) is vanilla and what
@@ -767,6 +776,8 @@ impl Net {
             command_blocks: false,
             block_source: None,
             share_skins: true,
+            lod_share_worldgen: true,
+            gen_cache: None,
             sort_assist: true,
             chunk_send_rate: VANILLA_CHUNK_SEND_RATE,
             voice: None,
@@ -1419,6 +1430,7 @@ impl Net {
         }
         // WG-E2: a world with band biomes: the client gets the definitions before its chunks and the cells right after each chunk packet
         self.biomes_tick(world, idx);
+        self.gen_tick(world, idx);
         self.content_tick(idx);
         // (SRV-RD: the far ring works only on ticks with no real chunk waiting or sent)
         let mut real_busy = !self.players[idx].pending_chunks.is_empty();

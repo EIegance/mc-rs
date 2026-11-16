@@ -638,7 +638,7 @@ mod server_rules_tests {
             }
         );
         // (every row at vanilla's value is the vanilla core)
-        let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() };
+        let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, server_relight: false, ..ExtOptions::default() };
         let r = opened(&vanilla);
         assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
     }
@@ -693,7 +693,7 @@ mod server_rules_tests {
             ("mob_cap_deep_animals", "mob-cap-deep-animals", "10"),
             ("mob_cap_deep_ambient", "mob-cap-deep-ambient", "15"),
             ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
-            ("server_relight", "server-relight", "off"),
+            ("server_relight", "server-relight", "on"),
             ("server_hardening", "server-hardening", "on"),
             ("network_io_threads", "network-io-threads", "on"),
         ] {

@@ -180,6 +180,8 @@ struct SeedLink {
     src: SeedSource,
     /// The `lod_seed_threads` word the source was started with (0 = Auto).
     setting: u32,
+    /// The `seed_gen` of the info the source was made from (L4: a new generator message ends it).
+    made_from: u64,
     age: u32,
     /// The first moment the view had nodes for the source (the debug line of the fill time).
     busy_since: Option<Instant>,
@@ -199,6 +201,8 @@ struct SeedAsync {
 
 struct SeedStart {
     rx: std::sync::mpsc::Receiver<Option<SeedSource>>,
+    /// The `seed_gen` of the info it is made from.
+    made_from: u64,
     /// The `lod_seed_threads` word it is made for.
     setting: u32,
     handle: std::thread::JoinHandle<()>,
@@ -210,6 +214,10 @@ pub struct LodClient {
     /// SEEDGEN-LOD: what the sampler needs (single player: the save's seed and config; a server: slice S3), and the source while it runs.
     seed_info: Option<SeedInfo>,
     seed: Option<SeedLink>,
+    /// L4: the id of the server's generator message `seed_info` was read from (0: none; single player reads the save), and how many `seed_info`s arrived (a running
+    /// source made from an older one ends).
+    seed_wire_id: u64,
+    seed_gen: u64,
     dim: i32,
     has_sky: bool,
     /// The save to import (single player); None on a server.
@@ -277,6 +285,8 @@ impl LodClient {
             seed_info: None,
             seed_async: SeedAsync::default(),
             seed: None,
+            seed_wire_id: 0,
+            seed_gen: 0,
             dim: dimension,
             has_sky,
             region_dir: Some(region_dir),
@@ -336,6 +346,8 @@ impl LodClient {
                 seed_info: None,
                 seed_async: SeedAsync::default(),
                 seed: None,
+                seed_wire_id: 0,
+                seed_gen: 0,
                 dim: dimension,
                 has_sky,
                 region_dir: None,
@@ -368,6 +380,31 @@ impl LodClient {
         }
     }
 
+    /// L4: the server's generator message (`MCRS|Gen`), read on a thread of its own (a config is parsed: not on the frame thread). `id` numbers the message (the
+    /// game keeps the newest and offers it to every client it opens; one already offered is not read again). The source restarts when the world's generator changed.
+    pub fn offer_seed_wire(&mut self, id: u64, bytes: &std::sync::Arc<Vec<u8>>) {
+        if self.seed_wire_id == id {
+            return;
+        }
+        self.seed_wire_id = id;
+        self.seed_info = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bytes = bytes.clone();
+        if std::thread::Builder::new()
+            .name("lod-seed-info".into())
+            .spawn(move || {
+                let info = SeedInfo::from_wire(&bytes);
+                if info.is_none() {
+                    eprintln!("[lod] the server's generator message is not one this client can use (another version, or damaged): no terrain from the seed");
+                }
+                drop(tx.send(info));
+            })
+            .is_ok()
+        {
+            self.seed_async.info = Some(rx);
+        }
+    }
+
     /// Ends the source `old` on a thread of its own (ending the workers waits for the node that runs); the cache's close waits for that thread.
     fn retire_seed(&mut self, old: SeedLink) {
         if let Ok(h) = std::thread::Builder::new().name("lod-seed-close".into()).spawn(move || drop(old)) {
@@ -384,6 +421,7 @@ impl LodClient {
             match rx.try_recv() {
                 Ok(info) => {
                     self.seed_info = info;
+                    self.seed_gen += 1;
                     self.seed_async.info = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -392,13 +430,14 @@ impl LodClient {
         }
         let want = enabled && self.dim == 0 && !self.is_server_fed() && self.seed_info.is_some() && self.ingest.is_some();
         let running = self.seed.as_ref().map(|s| s.setting);
-        if !want || running.is_some_and(|r| r != threads_setting) {
+        let stale = self.seed.as_ref().is_some_and(|s| s.made_from != self.seed_gen);
+        if !want || stale || running.is_some_and(|r| r != threads_setting) {
             if let Some(old) = self.seed.take() {
                 self.retire_seed(old);
             }
         }
         // (a start that is no longer wanted: its receiver goes, and the thread drops the source it made)
-        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting) {
+        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting || s.made_from != self.seed_gen) {
             if let Some(st) = self.seed_async.start.take() {
                 drop(st.rx);
                 self.seed_async.retiring.push(st.handle);
@@ -412,12 +451,12 @@ impl LodClient {
             };
             if let Some(result) = got {
                 let st = self.seed_async.start.take().expect("a start");
-                let setting = st.setting;
+                let (setting, made_from) = (st.setting, st.made_from);
                 self.seed_async.retiring.push(st.handle);
                 match result {
                     Some(src) => {
                         eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
-                        self.seed = Some(SeedLink { src, setting, age: 0, busy_since: None });
+                        self.seed = Some(SeedLink { src, setting, made_from, age: 0, busy_since: None });
                     }
                     None => {
                         eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
@@ -434,7 +473,7 @@ impl LodClient {
             let (tx, rx) = std::sync::mpsc::channel();
             // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
             if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
-                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, handle });
+                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, made_from: self.seed_gen, handle });
             }
         }
         #[cfg(feature = "vulkan")]
@@ -910,6 +949,51 @@ mod tests {
         assert_eq!(mc_lod::voxel::block_id(s.get(1, 1, 1)), 1);
         assert!(store.get(mc_lod::SectionKey::new(0, 0, 2, 0, 2)).unwrap().is_none(), "chunk (5,5) was unloaded before it was due");
         drop(lod.ingest.take()); // (here, before the folder goes)
+    }
+
+    /// L4: a client of a server with no LOD service makes the terrain of unexplored land from the seed the server sent (`MCRS|Gen`): it starts when the message is
+    /// read, restarts when a new one arrives (a published config), and ends for one it cannot read.
+    #[test]
+    fn a_client_of_a_server_builds_from_the_seed_the_server_sent() {
+        use mc_core::worldgen_ext::WorldBounds;
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).expect("the cache opens");
+        let info = |seed: i64| SeedInfo::new(seed, mc_core::gen_config::for_world(mc_core::biome_layer::WorldGeneratorType::Default), WorldBounds::VANILLA);
+        let wait = |lod: &mut LodClient, f: &dyn Fn(&LodClient) -> bool| {
+            let t = Instant::now();
+            loop {
+                lod.apply_seed(true, 1);
+                if f(lod) {
+                    return;
+                }
+                assert!(t.elapsed() < Duration::from_secs(60), "the seed source did not settle");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // no message yet: no source
+        lod.apply_seed(true, 1);
+        assert!(lod.seed_stats().is_none());
+        lod.offer_seed_wire(1, &std::sync::Arc::new(info(7).to_wire()));
+        wait(&mut lod, &|l| l.seed_stats().is_some());
+        let g = lod.seed_gen;
+        // the same message again: not read again, nothing restarts
+        lod.offer_seed_wire(1, &std::sync::Arc::new(info(8).to_wire()));
+        lod.apply_seed(true, 1);
+        assert_eq!(lod.seed_gen, g);
+        // a new message: the source made from the old one ends and one from the new one starts
+        lod.offer_seed_wire(2, &std::sync::Arc::new(info(8).to_wire()));
+        wait(&mut lod, &|l| l.seed_gen == g + 1 && l.seed.as_ref().is_some_and(|s| s.made_from == l.seed_gen));
+        assert_eq!(lod.seed_info.as_ref().map(|i| i.seed), Some(8));
+        // a message that cannot be read: no terrain from the seed, and nothing crashes
+        lod.offer_seed_wire(3, &std::sync::Arc::new(vec![1, 2, 3]));
+        wait(&mut lod, &|l| l.seed_gen == g + 2 && l.seed.is_none());
+        assert!(lod.seed_stats().is_none());
+        // the switch off ends it too
+        lod.offer_seed_wire(4, &std::sync::Arc::new(info(9).to_wire()));
+        wait(&mut lod, &|l| l.seed_stats().is_some());
+        lod.apply_seed(false, 1);
+        assert!(lod.seed_stats().is_none());
+        drop(lod.ingest.take());
     }
 
     fn caps() -> crate::lod_remote::Caps {

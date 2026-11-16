@@ -157,11 +157,14 @@ fn the_frame_thread_only_swaps_a_queue() {
 }
 
 #[test]
-fn a_world_the_sampler_cannot_make_has_no_source() {
+fn a_beta_world_has_a_source_now() {
+    // (L12: the sampler makes every world type; it used to reject the Beta 1.7.3 terrain)
     let (_d, ing) = ingest();
     let mut g = GenConfig::vanilla(WorldGeneratorType::Default);
     g.beta = Some(mc_worldgen_config::BetaTerrain {});
-    assert!(SeedSource::start(SeedInfo::new(1, Arc::new(g), WorldBounds::VANILLA), ing.seed_sink(), 1, Duration::ZERO).is_none());
+    g.band_biomes = mc_worldgen_config::BandBiome::beta_set();
+    let src = SeedSource::start(SeedInfo::new(1, Arc::new(g), WorldBounds::VANILLA), ing.seed_sink(), 1, Duration::ZERO);
+    assert!(src.is_some());
 }
 
 /// Real chunks the cache holds are never replaced by seed voxels; the open air of a part with real data is filled, and the section is Mixed.

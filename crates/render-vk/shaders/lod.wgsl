@@ -24,7 +24,7 @@ struct Frame {
     proj: mat4x4<f32>,
     mv: mat4x4<f32>,
     fog_color: vec4<f32>,
-    // mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: treated as linear), start, end, density
+    // mode (0 off, 1 linear, 2 exp, 3 exp2, 4 curve: the amount at distance / end from `curve`), start, end, density
     fog: vec4<f32>,
     // x: radial fog, y: alpha reference of the opaque pass, z: water alpha, w: the layer (0 solid, 1 water)
     misc: vec4<f32>,
@@ -43,6 +43,8 @@ struct Frame {
     lightmap: array<vec4<u32>, 64>,
     // bit (cz * edge + cx) of the window set: the exact renderer draws that chunk column
     mask: array<vec4<u32>, 512>,
+    // the fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4 (`parts/lod_fog.wgsl`; the terrain pass' lane)
+    curve: array<vec4<f32>, 8>,
 }
 
 struct Pc {
@@ -87,6 +89,13 @@ const OCC_EDGE: i32 = 34;
 const NO_SIDE: u32 = 0xFFFFFFFFu;
 
 var<immediate> pc: Pc;
+
+// the host's half of `parts/lod_fog.wgsl`
+fn curve_pt(i: u32) -> vec2<f32> {
+    let v = frame.curve[i / 2u];
+    return select(v.xy, v.zw, (i & 1u) == 1u);
+}
+//#include "parts/lod_fog.wgsl"
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -593,15 +602,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     } else {
         a = frame.misc.z * col.a;
     }
-    let mode = u32(frame.fog.x + 0.5);
-    var f = 1.0;
-    if (mode == 1u || mode == 4u) {
-        f = clamp((frame.fog.z - in.fog_coord) / (frame.fog.z - frame.fog.y), 0.0, 1.0);
-    } else if (mode == 2u) {
-        f = clamp(exp(-frame.fog.w * in.fog_coord), 0.0, 1.0);
-    } else if (mode == 3u) {
-        let d = frame.fog.w * in.fog_coord;
-        f = clamp(exp(-d * d), 0.0, 1.0);
-    }
+    // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
+    let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, in.fog_coord);
     return vec4<f32>(mix(frame.fog_color.rgb, rgb, f), a);
 }
