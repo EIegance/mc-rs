@@ -1,13 +1,13 @@
 //! `GameRules`: the named rules of a world (a `TreeMap` of strings), as `/gamerule` reads and sets them and level.dat keeps them.
 //!
-//! Our rules that vanilla does not have and whose default is not written to level.dat (`announceSleep`) are listed by
+//! Our rules that vanilla does not have and whose default is not written to level.dat (`announceSleep`, `doWeatherCycle`) are listed by
 //! [`GameRules::all`] and read with their default by [`GameRules::get`], but they are in the map, and so in level.dat, only once
 //! they are set (or loaded from a level.dat that has them). A fresh world's level.dat therefore has the nine vanilla keys only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Our rules with a default, not written to level.dat until set: `name` -> default text.
-const UNWRITTEN_DEFAULTS: [(&str, &str); 1] = [("announceSleep", "true")];
+const UNWRITTEN_DEFAULTS: [(&str, &str); 2] = [("announceSleep", "true"), ("doWeatherCycle", "true")];
 
 fn unwritten_default(name: &str) -> Option<&'static str> {
     UNWRITTEN_DEFAULTS.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)

@@ -1337,6 +1337,8 @@ impl World {
                 // (the rule belongs to the extension `announce-sleep`, off here: vanilla has no such rule)
                 let mut r = crate::game_rules::GameRules::new();
                 r.hide("announceSleep");
+                // (`doWeatherCycle` belongs to the `modern_commands` extension, off here: see `World::set_weather_rule`)
+                r.hide("doWeatherCycle");
                 r
             },
             explosions: std::collections::VecDeque::new(),

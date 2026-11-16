@@ -677,6 +677,12 @@ impl World {
         self.ambient_darkness = self.calculate_ambient_darkness(1.0);
     }
 
+    /// The `doWeatherCycle` rule (ours, the `modern_commands` extension) is on the books and false: the weather never changes by itself.
+    /// A rule that is not listed (the extension off) never freezes anything.
+    pub fn weather_frozen(&self) -> bool {
+        self.game_rules.contains("doWeatherCycle") && !self.game_rules.get_bool("doWeatherCycle")
+    }
+
     /// `World.tickWeather()` (overworld).
     fn tick_weather(&mut self) {
         // (`World.tickWeather` does nothing in a dimension without sky)
@@ -685,7 +691,12 @@ impl World {
         }
         // ServerWorld.tickWeather: the players are told when raining starts or stops (rain strength over 0.2)
         let was_raining = self.is_raining();
-        self.tick_weather_data();
+        // (`doWeatherCycle` false, ours: the timers stand still and nothing flips by itself; the strength still eases to the state)
+        if self.weather_frozen() {
+            self.ease_weather_strength();
+        } else {
+            self.tick_weather_data();
+        }
         let now_raining = self.is_raining();
         if was_raining != now_raining {
             self.entity_notify(EntityEvent::RainChanged { begin: !was_raining });
@@ -721,6 +732,12 @@ impl World {
                 w.raining = !w.raining;
             }
         }
+        self.ease_weather_strength();
+    }
+
+    /// The last part of `World.tickWeather`: rain and thunder strength move 0.01 towards their state.
+    fn ease_weather_strength(&mut self) {
+        let w = &mut self.weather;
         w.prev_rain = w.rain;
         w.rain = if w.raining { (w.rain as f64 + 0.01) as f32 } else { (w.rain as f64 - 0.01) as f32 };
         w.rain = w.rain.clamp(0.0, 1.0);

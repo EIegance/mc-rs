@@ -220,6 +220,10 @@ impl Net {
         self.in_dim(world, 0, |_, w| {
             w.weather.rain_time = 1;
             w.weather.thundering = true;
+            if w.weather_frozen() {
+                // (`doWeatherCycle` false: the timer does not run, so the command flips the rain itself)
+                w.weather.raining = !w.weather.raining;
+            }
         });
         self.send_success(src, 0, "commands.downfall.success", Vec::new());
         Ok(())

@@ -72,6 +72,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     for s in mc_settings::SETTINGS.iter().filter(|s| s.shown == Shown::Launcher) {
         m.insert(s.key.to_string(), if settings_store::bool_value(s.key).unwrap_or(true) { "on" } else { "off" }.to_string());
     }
+    m.insert("f3_day_counter".to_string(), if crate::settings_store::f3_day_counter() { "on" } else { "off" }.to_string());
     m.insert("tab_ping_number".to_string(), if crate::settings_store::tab_ping_number() { "on" } else { "off" }.to_string());
     m.insert("update_from_servers".to_string(), if crate::settings_store::update_from_servers() { "on" } else { "off" }.to_string());
     m.insert("update_auto".to_string(), if crate::settings_store::update_auto() { "on" } else { "off" }.to_string());
