@@ -53,7 +53,7 @@ fn name_of(meta: i32, effects: &Option<Vec<PotionEffect>>) -> String {
     }
     match effects.as_ref().filter(|e| !e.is_empty()) {
         Some(effects) => {
-            let key = effect_key(effects[0].id).expect("NullPointerException: StatusEffect.BY_ID");
+            let key = effect_key(effects[0].id).unwrap_or("potion.empty");
             let prefix = if potion::is_splash(meta) { format!("{} ", marker("potion.prefix.grenade")) } else { String::new() };
             format!("{prefix}{}", marker(&format!("{key}.postfix")))
         }
@@ -76,7 +76,7 @@ fn hover_lines(meta: i32, effects: &Option<Vec<PotionEffect>>) -> Vec<String> {
     match effects.as_ref().filter(|e| !e.is_empty()) {
         Some(effects) => {
             for e in effects {
-                let key = effect_key(e.id).expect("NullPointerException: StatusEffect.BY_ID");
+                let Some(key) = effect_key(e.id) else { continue };
                 if let Some(m) = modifier_of(e) {
                     modifiers.push(m);
                 }
@@ -94,8 +94,8 @@ fn hover_lines(meta: i32, effects: &Option<Vec<PotionEffect>>) -> Vec<String> {
         None => out.push(format!("\u{a7}7{}", marker("potion.empty"))),
     }
     if !modifiers.is_empty() {
-        // a HashMultimap keyed by the attribute name: more than one entry would be iterated in hash order
-        assert!(modifiers.len() == 1, "the tooltip of a potion with several attribute modifiers is not ported");
+        // a HashMultimap keyed by the attribute name: the original iterates several entries in hash order (not ported: the first is
+        // shown; the potions `getStatusEffects` makes never have more than one)
         out.push(String::new());
         out.push(format!("\u{a7}5{}", marker("potion.effects.whenDrank")));
         let (attr, value, op) = modifiers[0];
@@ -113,7 +113,32 @@ fn hover_lines(meta: i32, effects: &Option<Vec<PotionEffect>>) -> Vec<String> {
 
 /// What the original computes for a potion of this damage value, in the shape of a generated table entry.
 pub fn build(meta: i32) -> ItemGui {
-    let effects = potion::status_effects(meta);
+    build_with(meta, potion::status_effects(meta))
+}
+
+/// The entries of a stack's `CustomPotionEffects` (`PotionItem.getPotionEffects` reads `Id` / `Amplifier` bytes and a `Duration` int;
+/// a missing or wrongly typed field reads as 0). Entries that are no compound, or whose effect id is unknown, are left out (the
+/// original throws on those; the client must not). None when the stack has no such tag or no usable entry.
+fn custom_effects(stack: &ItemStack) -> Option<Vec<PotionEffect>> {
+    use mc_core::nbt::Nbt;
+    let Some(Nbt::List(list)) = stack.nbt.as_ref()?.get("CustomPotionEffects") else { return None };
+    let out: Vec<PotionEffect> = list
+        .elements
+        .iter()
+        .filter_map(|e| {
+            let Nbt::Compound(c) = e else { return None };
+            let byte = |k: &str| if let Some(Nbt::Byte(b)) = c.get(k) { i32::from(*b) } else { 0 };
+            let duration = if let Some(Nbt::Int(d)) = c.get("Duration") { *d } else { 0 };
+            let id = byte("Id");
+            effect_key(id)?;
+            Some(PotionEffect { id, duration, amplifier: byte("Amplifier"), splash: false })
+        })
+        .collect();
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// `build` with the effects given (the stack's own custom ones, or those of its damage value).
+fn build_with(meta: i32, effects: Option<Vec<PotionEffect>>) -> ItemGui {
     let mut tooltip = vec![name_of(meta, &effects)];
     tooltip.extend(hover_lines(meta, &effects));
     let tooltip: Vec<&'static str> = tooltip.into_iter().map(|s| &*Box::leak(s.into_boxed_str())).collect();
@@ -137,15 +162,20 @@ pub fn build(meta: i32) -> ItemGui {
     }
 }
 
-/// The GUI data of a potion stack, built once per damage value.
+/// The GUI data of a potion stack, built once per damage value (and once per distinct list of custom effects, which only change
+/// the name, the tooltip and the glint; the sprites and the colour follow the damage value, as in the original).
 pub fn of(stack: &ItemStack) -> &'static ItemGui {
-    assert!(
-        !stack.nbt.as_ref().is_some_and(|t| t.contains("CustomPotionEffects")),
-        "the name and tooltip of a potion with custom effects is not ported"
-    );
-    static CACHE: OnceLock<Mutex<HashMap<i32, &'static ItemGui>>> = OnceLock::new();
+    type Key = (i32, Vec<(i32, i32, i32)>);
+    static CACHE: OnceLock<Mutex<HashMap<Key, &'static ItemGui>>> = OnceLock::new();
+    let custom = custom_effects(stack);
+    let key: Key = (stack.metadata, custom.as_ref().map_or_else(Vec::new, |c| c.iter().map(|e| (e.id, e.amplifier, e.duration)).collect()));
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    cache.entry(stack.metadata).or_insert_with(|| Box::leak(Box::new(build(stack.metadata))))
+    cache.entry(key).or_insert_with(|| {
+        Box::leak(Box::new(match custom {
+            Some(c) => build_with(stack.metadata, Some(c)),
+            None => build(stack.metadata),
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -165,6 +195,46 @@ potion.poison=Poison\npotion.poison.postfix=Potion of Poison\n";
 
     fn stack(meta: i32) -> ItemStack {
         ItemStack::new(373, 1, meta)
+    }
+
+    /// Crash audit 1115 #2: a potion whose tag has `CustomPotionEffects` (a `/summon item` or an imported chest) asserted "not ported" every
+    /// frame its icon was drawn. It now draws, named after the first custom effect; a malformed list is the damage value's potion.
+    #[test]
+    fn a_potion_with_custom_effects_has_gui_data() {
+        use mc_core::nbt::{Nbt, NbtCompound, NbtList};
+        let effect = |id: i8| {
+            let mut c = NbtCompound::default();
+            c.put("Id", Nbt::Byte(id));
+            c.put("Amplifier", Nbt::Byte(0));
+            c.put("Duration", Nbt::Int(600));
+            Nbt::Compound(c)
+        };
+        let with = |elements: Vec<Nbt>| {
+            let mut s = stack(16);
+            let mut list = NbtList::default();
+            list.elements = elements;
+            let mut tag = NbtCompound::default();
+            tag.put("CustomPotionEffects", Nbt::List(list));
+            s.nbt = Some(tag);
+            s
+        };
+        let lang = Lang::load(LANG);
+        let s = with(vec![effect(1)]);
+        let g = of(&s);
+        assert!(g.glint);
+        assert_eq!(hover_name(&s, &lang), "Potion of Swiftness");
+        assert!(!tooltip(&s, false, &lang).is_empty());
+        // an unknown effect id, a non-compound entry, an empty list: the damage value's potion, no panic
+        for bad in [with(vec![effect(99)]), with(vec![Nbt::Int(3)]), with(vec![])] {
+            assert_eq!(hover_name(&bad, &lang), "Awkward Potion");
+            assert!(!of(&bad).glint);
+        }
+        // a tag that is no list
+        let mut s = stack(16);
+        let mut tag = NbtCompound::default();
+        tag.put("CustomPotionEffects", Nbt::Int(1));
+        s.nbt = Some(tag);
+        assert_eq!(hover_name(&s, &lang), "Awkward Potion");
     }
 
     /// Every potion the generated table records is rebuilt identically from its damage value.

@@ -126,6 +126,8 @@ impl World {
             }
             _ => return None,
         }
+        // SAVE-AUDIT 1115 (7): the spawner's new mob is saved with its chunk
+        self.block_entity_mark_dirty(x, y, z);
         self.notify_block_changed(x, y, z);
         if !p.abilities.creative_mode {
             stack.size -= 1;

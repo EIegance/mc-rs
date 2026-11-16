@@ -264,6 +264,8 @@ pub struct ServerPlayer {
     pub vox_registered: bool,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
+    /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
+    pub vox_inspect_at: i64,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
@@ -273,6 +275,9 @@ pub struct ServerPlayer {
     /// client). Below `mc_core::fallback::sub_ceiling()` everything sent is rewritten to what the client knows (`fallback_sub`).
     pub fb_announced: Option<u32>,
     pub fb_ext: bool,
+    pub fb_vox: bool,
+    /// The real stacks of the creative slots this (stand-in-holding) client cleared lately: what it sends back as a stand-in is put back as the real stack (`menu_net`).
+    pub fb_creative_cleared: Vec<mc_core::item::ItemStack>,
     pub fb_level: u32,
     /// The entities (ids) that are not sent to this client (`EntityFallback::Marker`): none of their later packets is sent either.
     pub fb_hidden: std::collections::HashSet<i32>,
@@ -368,12 +373,15 @@ impl ServerPlayer {
             ench_registered: false,
             vox_registered: false,
             vox_enter: None,
+            vox_inspect_at: i64::MIN,
             ench_capable: false,
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,
             sonar_registered: false,
             fb_announced: None,
             fb_ext: false,
+            fb_vox: false,
+            fb_creative_cleared: Vec::new(),
             fb_level: mc_core::fallback::VANILLA_LEVEL,
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
@@ -535,6 +543,8 @@ pub struct Net {
     pub far_brake: mc_net::far_ring::Brake,
     pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
     pub far_stats: far_ring::FarStats,
+    /// Set around the one send of a packet that needs no `fallback_sub` rewrite (a far chunk of vanilla ids only).
+    pub(crate) fb_skip: bool,
     /// `lod-server-cache` (LOD-SERVER-CACHE, extension, needs `max-lod-render-distance` above 0): the server keeps an on-disk LOD store of the world and sends
     /// distant-terrain sections to clients that ask (`lod_service`). Off: no thread, no file, no message.
     pub lod_cache: bool,
@@ -568,6 +578,10 @@ pub struct Net {
     pub content_packs: bool,
     /// The names of the players in game mode 3 (`spectator.rs`), for the tab list (`MCRS|Spec`).
     pub spectators: Vec<String>,
+    /// SAVE-AUDIT 1115 (3): players whose file said mode 3 while `spectator-mode` is off; the file keeps the 3 (`spectator.rs`).
+    pub kept_spectators: Vec<String>,
+    /// SAVE-AUDIT 1115 (8): the `Riding` compound of a player's file that did not read, by player name; written back by `save_player`.
+    pub kept_riding: std::collections::HashMap<String, mc_core::nbt::NbtCompound>,
     /// `enchanting-rework` (ENCH-1, extension, default off = None): the rework's parameters. Inert: nothing reads them yet.
     pub ench_config: Option<std::sync::Arc<mc_core::ench_ext::EnchConfig>>,
     /// `modern-trapdoors` is on: a client that registers `MCRS|Ext` is told so (`ext_net`). Off = nothing is sent.
@@ -748,6 +762,7 @@ impl Net {
             far_brake: Default::default(),
             far_pool: None,
             far_stats: Default::default(),
+            fb_skip: false,
             lod_cache: false,
             lod_svc: None,
             chunks_raw_last: 0,
@@ -761,6 +776,8 @@ impl Net {
             modern_commands: false,
             content_packs: false,
             spectators: Vec::new(),
+            kept_spectators: Vec::new(),
+            kept_riding: std::collections::HashMap::new(),
             ench_config: None,
             modern_trapdoors: false,
             craft_shift_grid: false,
@@ -960,7 +977,7 @@ impl Net {
     /// mode only). The tracker encodes a packet once for all its viewers.
     pub(crate) fn send_encoded(&mut self, player: usize, tick: i32, id: u8, bytes: &[u8], hash: i64) {
         // (FALLBACKS F3: a client that does not know some of the ids is sent their stand-ins; a client at or above the ceiling is sent the bytes as they are, one comparison)
-        if self.fallback_sub_for(player) {
+        if self.fallback_sub_for(player) && !self.fb_skip {
             let level = self.players[player].fb_level;
             let hidden = &mut self.players[player].fb_hidden;
             if !hidden.is_empty() {
@@ -1217,6 +1234,10 @@ impl Net {
                     }
                     self.drain_entity_events(world);
                 }
+            } else {
+                // SAVE-AUDIT 1115 (8): a vehicle this build cannot read (a newer build's, or a damaged tag) is kept and written back with the
+                // player's next saves, with whatever it holds
+                self.kept_riding.insert(name.clone(), rn);
             }
         }
         idx
@@ -1231,6 +1252,8 @@ impl Net {
         // map lets go of it, it leaves the list, the others are told
         let eid = self.players[idx].eid;
         self.save_player(world, eid, &name);
+        self.drop_kept_spectator(&name);
+        self.kept_riding.remove(&name);
         // a player on a vehicle: the vehicle is removed at once (and its tracking ends), then the player gets off it
         // (`removeEntity(player)` -> `startRiding(null)`: `dismountRider` beside the vehicle's last position, the
         // attach and teleport packets to the connection that is going away)
@@ -1283,6 +1306,7 @@ impl Net {
     pub fn save_player(&mut self, world: &World, eid: u64, name: &str) {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
         let mut nbt = mc_core::entity_nbt::write_player(p);
+        self.spectator_kept_nbt(name, p.game_mode, &mut nbt);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
         // (`vehicle.writeNbt(riding)` is false for a vehicle that was removed: the rider still points at it until its next tick
         // clears the field (`Entity.tick`), and the removed vehicle has left the entity map - a boat broken or a cart destroyed under a
@@ -1291,6 +1315,8 @@ impl Net {
             if let Some(riding) = world.entity_map.get(&v).and_then(mc_core::entity_nbt::write_entity_with_rider) {
                 nbt.put("Riding", mc_core::nbt::Nbt::Compound(riding));
             }
+        } else if let Some(kept) = self.kept_riding.get(name) {
+            nbt.put("Riding", mc_core::nbt::Nbt::Compound(kept.clone()));
         }
         // `IntegratedPlayerManager.save`: the owner's data is kept for level.dat (`getSingleplayerData`), then `super.save` writes the file
         if self.is_owner(name) {
@@ -2056,6 +2082,7 @@ impl Server {
                     p.game_mode = net.property_game_mode;
                 }
                 net.restore_spectator(&mut p, &c);
+                net.keep_saved_spectator(name, &c);
                 world.player_read_asleep(&mut p);
                 if let Some(mc_core::nbt::Nbt::Compound(r)) = c.get("Riding") {
                     riding = Some(r.clone());
@@ -2071,6 +2098,7 @@ impl Server {
                                 p.game_mode = net.property_game_mode;
                             }
                             net.restore_spectator(&mut p, &root.compound);
+                            net.keep_saved_spectator(name, &root.compound);
                             world.player_read_asleep(&mut p);
                             if let Some(mc_core::nbt::Nbt::Compound(c)) = root.compound.get("Riding") {
                                 riding = Some(c.clone());
@@ -2096,6 +2124,7 @@ impl Server {
             if (dim == -1 || dim == 1) && net.has_dimension(world, dim) {
                 net.enter_dim(world, dim);
             }
+            net.relocate_kept_spectator(world, &mut p);
             let idx = net.on_login(world, p, riding, tick);
             net.enter_dim(world, 0);
             net.log_tick = None;
@@ -2111,6 +2140,7 @@ impl Server {
             net.log_tick = Some(tick);
             let eid = net.players[idx].eid;
             let mode = net.clamp_game_mode(mode);
+            net.drop_kept_spectator(&net.players[idx].name.clone());
             if let Some(Entity::Player(p)) = world.entity_map.get_mut(&eid) {
                 p.game_mode = mode;
                 apply_game_mode(p);
@@ -2319,6 +2349,8 @@ impl Server {
             self.with_net(|net, world| net.entity_map_tick(world));
             // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
             self.with_net(|net, world| net.sonar_tick(world));
+            // (audit 1115 #8: the tier-up and conquest titles of this dimension's villages)
+            self.with_net(|net, world| net.vox_flush_titles(world));
             self.with_net(|net, world| net.swap_to(world, 0));
         }
         connection(self);

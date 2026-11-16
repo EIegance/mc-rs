@@ -330,6 +330,10 @@ pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Resul
     if world.bounds().is_vanilla() {
         return Err("band sections for a world without bands".into());
     }
+    // (a packet whose sky flag differs from the world's would give the sections no sky array in a sky world: the next relight there panicked)
+    if p.has_sky != world.has_sky_light {
+        return Err(format!("band sections {} {}: sky flag {} in a world with{} sky light", p.chunk_x, p.chunk_z, p.has_sky, if world.has_sky_light { "" } else { "out" }));
+    }
     let sections = p.sections().map_err(|e| format!("band sections {} {}: {e:?}", p.chunk_x, p.chunk_z))?;
     let (cx, cz) = (p.chunk_x, p.chunk_z);
     if world.chunk(cx, cz).is_none() {
@@ -467,6 +471,29 @@ pub fn apply_block(world: &mut World, p: &BlockUpdate) {
 mod tests {
     use super::*;
     use mc_server::data::{chunk_packet, chunks_packet};
+
+    /// Crash audit 1115 #4: a band packet 240 with the sky flag 0 in an overworld made sections without sky light, and the next block change
+    /// there relit them and panicked. The packet is refused; a matching one is applied and a block change in its section works.
+    #[test]
+    fn a_band_packet_with_the_wrong_sky_flag_is_refused() {
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        let sec = |sky: bool| mc_core::chunk::Section::new(-16, sky);
+        let bad = mc_net::proto2::BandSections::build(0, 0, &[(-1, &sec(false))], false);
+        assert!(apply_bands(&mut w, &bad).is_err());
+        let ext = w.chunk_mut(0, 0).and_then(|c| c.ext.as_mut()).expect("bands");
+        assert!(ext.section_light_mut(-1).is_none(), "nothing was inserted");
+        assert!(set_block(&mut w, 3, -5, 3, 1, 0), "a block change there does not panic");
+        let good = mc_net::proto2::BandSections::build(0, 0, &[(-1, &sec(true))], true);
+        assert!(apply_bands(&mut w, &good).is_ok());
+        assert!(set_block(&mut w, 3, -5, 3, 1, 0));
+        // the same packet in a world without sky light
+        let mut nether = World::new(false);
+        nether.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        nether.insert_chunk(Chunk::empty(0, 0));
+        assert!(apply_bands(&mut nether, &good).is_err());
+    }
 
     /// A server world of 2 x 2 chunks: stone below 60, a grass line, a metadata pattern and some light.
     fn server_world() -> World {

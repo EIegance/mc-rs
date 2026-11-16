@@ -356,6 +356,17 @@ pub struct LodIngest {
 /// second ingest on the same root must not open the files while that goes on.
 static CLOSING: (Mutex<BTreeSet<PathBuf>>, std::sync::Condvar) = (Mutex::new(BTreeSet::new()), std::sync::Condvar::new());
 
+/// Waits (at most `limit`) until no background close of `root` is running, then marks the root busy (the caller removes the mark).
+fn claim_root(root: &Path, limit: Duration) {
+    let t0 = Instant::now();
+    let mut g = lock(&CLOSING.0);
+    while g.contains(root) {
+        let Some(left) = limit.checked_sub(t0.elapsed()) else { break };
+        g = CLOSING.1.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    g.insert(root.to_path_buf());
+}
+
 /// Waits (at most `limit`) until no background close of `root` is running.
 fn wait_closed(root: &Path, limit: Duration) {
     let t0 = Instant::now();
@@ -405,6 +416,35 @@ impl LodIngest {
     /// Opens the store under `root` (`<game dir>/lodcache/<server>/<world>`; `budget_bytes` 0 = unlimited) and starts the two worker threads.
     pub fn open(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
         wait_closed(root, Duration::from_secs(20));
+        Self::open_unwaited(root, budget_bytes, top_level)
+    }
+
+    /// SESSION-AUDIT 1115: [`LodIngest::open`] on a thread of its own, for the game thread, which must not wait for the close of the previous ingest of the
+    /// same root (up to 20 s) nor scan a cache of thousands of files. The thread waits for that close, deletes the root first when `wipe` (a cache of one
+    /// connection's chunks that a new connection starts empty; done here so it cannot race the old close), opens the store and sends it. The root counts as
+    /// busy meanwhile, so a second call for the same root queues behind this one. A receiver that is gone by then ends the ingest here. `None`: no thread.
+    pub fn open_in_background(root: PathBuf, budget_bytes: u64, top_level: u8, wipe: bool) -> Option<std::sync::mpsc::Receiver<std::io::Result<LodIngest>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("lod-open".into())
+            .spawn(move || {
+                claim_root(&root, Duration::from_secs(60));
+                if wipe {
+                    let _ = std::fs::remove_dir_all(&root);
+                }
+                let r = Self::open_unwaited(&root, budget_bytes, top_level);
+                // (nobody wants it any more: it ends here, with the root still claimed)
+                if let Err(std::sync::mpsc::SendError(r)) = tx.send(r) {
+                    drop(r);
+                }
+                lock(&CLOSING.0).remove(&root);
+                CLOSING.1.notify_all();
+            })
+            .ok()?;
+        Some(rx)
+    }
+
+    fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
         let store = LodStore::open(root, budget_bytes)?;
         let core = Core {
             store,
@@ -1247,6 +1287,40 @@ mod tests {
         assert!(ing.finish(Duration::from_secs(20)));
         assert_eq!(ing.stats().errors, 1);
         assert!(ing.store().contains(key));
+    }
+
+    #[test]
+    fn open_in_background_does_not_block_the_caller_waits_for_the_close_and_wipes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("old.bin"), b"old").unwrap();
+        // the previous ingest of this root is still closing
+        lock(&CLOSING.0).insert(root.clone());
+        let t = Instant::now();
+        let rx = LodIngest::open_in_background(root.clone(), 0, 5, true).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(1), "the caller never waits for the close");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "nothing opens while the close runs");
+        assert!(root.join("old.bin").exists(), "the cache is not deleted under a close that still writes");
+        lock(&CLOSING.0).remove(&root);
+        CLOSING.1.notify_all();
+        let ing = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        assert!(!root.join("old.bin").exists(), "wiped once the close was over");
+        drop(ing);
+        // without a wipe the cache stays; a receiver that is gone leaves no root marked busy
+        std::fs::write(root.join("keep.bin"), b"k").unwrap();
+        let rx = LodIngest::open_in_background(root.clone(), 0, 5, false).unwrap();
+        drop(rx);
+        let t = Instant::now();
+        while lock(&CLOSING.0).contains(&root) {
+            assert!(t.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(root.join("keep.bin").exists());
+        // two opens of one root queue (the second opens after the first one's ingest is gone)
+        let a = LodIngest::open_in_background(root.clone(), 0, 5, false).unwrap().recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+        drop(a);
+        LodIngest::open_in_background(root, 0, 5, false).unwrap().recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
     }
 
     #[test]

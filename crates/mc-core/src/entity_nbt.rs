@@ -972,7 +972,7 @@ impl World {
             vil.vox = raw.and_then(crate::world::vox::nbt::vox_from_nbt).map(crate::world::vox::share);
             // F2: a record of a newer format is kept verbatim and written back untouched (VOX acts as off for that villager)
             if vil.vox.is_none() {
-                vil.vox_raw = raw.filter(|c| crate::world::vox::nbt::is_newer_version(c)).map(|c| std::sync::Arc::new(c.clone()));
+                vil.vox_raw = raw.filter(|c| crate::world::vox::nbt::is_newer_version(c) || crate::world::vox::nbt::has_unknown_profession(c)).map(|c| std::sync::Arc::new(c.clone()));
             }
         } else {
             vil.vox = None;

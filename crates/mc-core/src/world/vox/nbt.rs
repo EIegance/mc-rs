@@ -9,7 +9,12 @@ use crate::vox_ext::{Kingdom, Prof, VoxOffer, VoxVillage, VoxVillager};
 use mc_jvm::JString;
 
 /// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
-pub const VERSION: i32 = 2;
+/// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
+/// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
+pub const VERSION: i32 = 3;
+
+/// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
+pub const VILLAGES_VERSION: i32 = 3;
 
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
@@ -188,6 +193,11 @@ pub fn is_newer_version(n: &NbtCompound) -> bool {
     gi(n, "V").is_some_and(|v| v > VERSION)
 }
 
+/// A record a newer build wrote that this one cannot read although its `V` is not newer: a profession this build lacks (SPEC 5: kept verbatim, like a newer `V`).
+pub fn has_unknown_profession(n: &NbtCompound) -> bool {
+    gi(n, "Prof").is_some_and(|p| Prof::from_id(p as u8).is_none())
+}
+
 /// Reads a `Vox` compound; None for an unknown version or a broken one (the villager is then seen as new, unless the version is newer: see [`is_newer_version`]).
 pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     let version = gi(n, "V")?;
@@ -262,7 +272,7 @@ fn pos_arr(p: &BlockPos) -> Nbt {
 /// `mcrs_villages.dat`.
 pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtCompound {
     let mut root = NbtCompound::new();
-    root.put("V", Nbt::Int(VERSION));
+    root.put("V", Nbt::Int(VILLAGES_VERSION));
     let mut list = NbtList::new();
     for v in villages {
         let mut c = NbtCompound::new();
@@ -321,6 +331,10 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
         c.put("ExtraRare", Nbt::Byte(v.extra_rare as i8));
         c.put("RankChanged", Nbt::Byte(v.rank_changed as i8));
         c.put("FuneralDue", Nbt::Byte(v.funeral_due as i8));
+        c.put("WeddingDue", Nbt::Byte(v.wedding_due as i8));
+        if !v.chronicle.is_empty() {
+            c.put("Chron", Nbt::IntArray(crate::vox_ext::chronicle::pack(&v.chronicle)));
+        }
         c.put("Hostile", Nbt::Byte(v.hostile as i8));
         c.put("BanditGuards", Nbt::Int(v.bandit_guards));
         if let Some(l) = &v.vault {
@@ -348,7 +362,7 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
 
 /// None for an unknown higher version (VOX acts as off for that world's records; the host does not overwrite the file).
 pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kingdom>)> {
-    if gi(root, "V")? > VERSION {
+    if gi(root, "V")? > VILLAGES_VERSION {
         return None;
     }
     let mut villages = Vec::new();
@@ -407,6 +421,10 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             v.extra_rare = gi(c, "ExtraRare").unwrap_or(0) != 0;
             v.rank_changed = gi(c, "RankChanged").unwrap_or(0) != 0;
             v.funeral_due = gi(c, "FuneralDue").unwrap_or(0) != 0;
+            v.wedding_due = gi(c, "WeddingDue").unwrap_or(0) != 0;
+            if let Some(Nbt::IntArray(a)) = c.get("Chron") {
+                v.chronicle = crate::vox_ext::chronicle::unpack(a);
+            }
             v.hostile = gi(c, "Hostile").unwrap_or(0) != 0;
             v.bandit_guards = gi(c, "BanditGuards").unwrap_or(0);
             v.vault = ga(c, "Vault").map(|a| BlockPos { x: a[0], y: a[1], z: a[2] });
@@ -466,7 +484,7 @@ mod tests {
         assert_eq!(back.offers[0].r.id, 265);
         assert_eq!(back.guard.as_ref().map(|g| g.loot.len()), Some(1));
         assert_eq!(back.guard, v.guard);
-        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, 2));
+        assert_eq!((back.bandit, back.moved_day, back.version), (true, 11, VERSION as u8));
         assert!((back.progress - 1.5).abs() < 1e-6);
     }
 
@@ -476,7 +494,7 @@ mod tests {
         n.put("V", Nbt::Byte(99));
         assert!(vox_from_nbt(&n).is_none());
         let mut root = villages_to_nbt(&[], &[]);
-        root.put("V", Nbt::Int(VERSION + 1));
+        root.put("V", Nbt::Int(VILLAGES_VERSION + 1));
         assert!(villages_from_nbt(&root).is_none());
     }
 
@@ -505,6 +523,8 @@ mod tests {
             extra_rare: true,
             rank_changed: true,
             funeral_due: true,
+            wedding_due: true,
+            chronicle: vec![crate::vox_ext::chronicle::death_row(41, 1, 3, 1), crate::vox_ext::chronicle::plain_row(44, crate::vox_ext::chronicle::kind::WEDDING)],
             hostile: true,
             bandit_guards: 4,
             vault: Some(BlockPos { x: 1, y: 64, z: 2 }),
@@ -515,6 +535,14 @@ mod tests {
         let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k))).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
+    }
+
+    #[test]
+    fn a_v2_file_has_no_chronicle_and_no_wedding() {
+        let mut root = villages_to_nbt(&[VoxVillage { id: 2, ..Default::default() }], &[]);
+        root.put("V", Nbt::Int(2));
+        let (vs, _) = villages_from_nbt(&root).expect("a V2 file loads");
+        assert!(vs[0].chronicle.is_empty() && !vs[0].wedding_due);
     }
 
     #[test]
@@ -541,5 +569,25 @@ mod tests {
         assert_eq!(vs.len(), 1);
         let v = &vs[0];
         assert_eq!((v.id, v.happiness, v.tier, v.coverage, v.hostile, v.vault, v.patrols.len(), v.bell_chests.len()), (3, 61, 0, 0, false, None, 0, 0));
+    }
+
+    #[test]
+    fn every_older_format_still_loads() {
+        // a V2 villager (before the guard's Dry/Killed keys) loads with their defaults and is rewritten at the current version
+        let mut n = vox_to_nbt(&VoxVillager::fresh(1));
+        let mut g = NbtCompound::new();
+        g.put("Mor", Nbt::Byte(55));
+        n.put("Guard", Nbt::Compound(g));
+        n.put("V", Nbt::Byte(2));
+        let v = vox_from_nbt(&n).expect("a V2 villager loads");
+        let g = v.guard.expect("guard");
+        assert_eq!((g.morale, g.dry, g.killed), (55, 0, false));
+        // every villages-file version from 1 up to the current one loads (the villages file has one version number, VILLAGES_VERSION)
+        for ver in 1..=VILLAGES_VERSION {
+            let mut root = villages_to_nbt(&[VoxVillage { id: 9, happiness: 40, ..Default::default() }], &[]);
+            root.put("V", Nbt::Int(ver));
+            let (vs, _) = villages_from_nbt(&root).unwrap_or_else(|| panic!("a V{ver} file loads"));
+            assert_eq!((vs[0].id, vs[0].happiness), (9, 40));
+        }
     }
 }

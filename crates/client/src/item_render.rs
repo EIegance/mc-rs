@@ -245,7 +245,13 @@ pub fn skull_owner_name(stack: &ItemStack, lang: &Lang) -> Option<String> {
     match stack.nbt.as_ref().and_then(|t| t.get("SkullOwner")) {
         None => None,
         Some(Nbt::String(o)) => Some(lang.translate_format("item.skull.player.name", &[&o.to_string()])),
-        Some(_) => panic!("ClassCastException: a SkullOwner that is not a string is not ported"),
+        // (the modern compound form names the player in `Name`; the original throws on anything but a string, the client shows the
+        // head unnamed instead)
+        Some(Nbt::Compound(c)) => match c.get("Name") {
+            Some(Nbt::String(o)) => Some(lang.translate_format("item.skull.player.name", &[&o.to_string()])),
+            _ => None,
+        },
+        Some(_) => None,
     }
 }
 
@@ -258,7 +264,8 @@ pub fn written_book_title(stack: &ItemStack) -> Option<String> {
     match stack.nbt.as_ref().and_then(|t| t.get("title")) {
         None => None,
         Some(Nbt::String(t)) => Some(t.to_string()),
-        Some(_) => panic!("ClassCastException: a written book whose title is not a string is not ported"),
+        // (the original throws on a title that is no string; the table's name applies here)
+        Some(_) => None,
     }
 }
 
@@ -270,7 +277,7 @@ pub fn written_book_author_line(stack: &ItemStack, lang: &Lang) -> Option<String
     match stack.nbt.as_ref().and_then(|t| t.get("author")) {
         None => None,
         Some(Nbt::String(a)) => Some(format!("\u{a7}7{}", lang.translate_format("book.byAuthor", &[&a.to_string()]))),
-        Some(_) => panic!("ClassCastException: a written book whose author is not a string is not ported"),
+        Some(_) => None,
     }
 }
 
@@ -1677,6 +1684,34 @@ fn fill_rect(ctx: &mut Ctx, x: i32, y: i32, w: i32, h: i32, color: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Crash audit 1115 #6: a head whose `SkullOwner` is not a string (the modern compound form, an int) or a written book whose `title` /
+    /// `author` is not a string panicked when its name showed. A compound owner is read through `Name`; a wrong type is absent.
+    #[test]
+    fn item_tags_of_the_wrong_type_do_not_panic() {
+        use mc_core::nbt::{Nbt, NbtCompound};
+        let lang = Lang::load(b"item.skull.player.name=%s's Head
+book.byAuthor=by %s
+");
+        let with = |id: i32, meta: i32, key: &str, v: Nbt| {
+            let mut s = ItemStack::new(id, 1, meta);
+            let mut tag = NbtCompound::new();
+            tag.put(key, v);
+            s.nbt = Some(tag);
+            s
+        };
+        let mut owner = NbtCompound::new();
+        owner.put("Name", Nbt::String("Steve".into()));
+        let head = with(397, 3, "SkullOwner", Nbt::Compound(owner));
+        assert_eq!(skull_owner_name(&head, &lang).as_deref(), Some("Steve's Head"));
+        assert_eq!(skull_owner_name(&with(397, 3, "SkullOwner", Nbt::Compound(NbtCompound::new())), &lang), None);
+        assert_eq!(skull_owner_name(&with(397, 3, "SkullOwner", Nbt::Int(5)), &lang), None);
+        let book = with(387, 0, "title", Nbt::Int(5));
+        assert_eq!(written_book_title(&book), None);
+        assert_eq!(written_book_author_line(&with(387, 0, "author", Nbt::Int(5)), &lang), None);
+        let _ = hover_name(&head, &lang);
+        let _ = tooltip(&book, false, &lang);
+    }
 
     /// HUD-FADE: the chest (the block-entity item path, `render_chest`) takes the hotbar's alpha like the other item parts: at 50 % its white
     /// is drawn with alpha 0.5, at 100 % the vanilla white with alpha 1.0; a tinted part keeps its colour and takes the alpha too.

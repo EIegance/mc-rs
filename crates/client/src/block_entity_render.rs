@@ -1421,6 +1421,10 @@ fn beam_angle(pos: (i32, i32, i32), active: bool, time: i64) -> f32 {
     }
     BEACONS.with(|cell| {
         let mut map = cell.borrow_mut();
+        // (SESSION-AUDIT 1115: a beacon not drawn for 40 ticks has shrunk to 0 anyway, which is what a new entry starts at: the old ones go)
+        if map.len() > 32 {
+            map.retain(|_, st| time.wrapping_sub(st.0).abs() <= 40);
+        }
         let st = map.entry(pos).or_insert((0, 0.0));
         let var1 = (time - st.0) as i32;
         st.0 = time;
@@ -1449,6 +1453,10 @@ struct BeamInfo {
 fn beam_info(v: &View, pos: Pos) -> BeamInfo {
     BEAM_SEGMENTS.with(|cell| {
         let mut map = cell.borrow_mut();
+        // (SESSION-AUDIT 1115: the segments are read again whenever the tick changed: only this tick's entries are of use)
+        if map.len() > 32 {
+            map.retain(|_, (t, _)| *t == v.time);
+        }
         if let Some((time, info)) = map.get(&pos) {
             if *time == v.time {
                 return BeamInfo { segs: info.segs.clone(), ceiling: info.ceiling };

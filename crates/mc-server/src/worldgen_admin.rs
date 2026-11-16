@@ -44,13 +44,14 @@ enum Request {
     WorldInfo,
     Version(u32),
     Chunks(Area),
-    /// The config as JSON text.
-    Publish(String),
+    /// The config as JSON text, and the sculpted stamps it refers to that the sender carries (Studio audit 1115: a stamp new to the server).
+    Publish(String, Vec<Vec<u8>>),
     Activate(u32),
     /// ST-3: the world's content packs.
     ContentInfo,
     /// ST-3: a pack's bytes to store in the world's `content/` folder.
-    ContentPublish(Vec<u8>),
+    /// With `Some`, laid over a pack of the same id instead of replacing it; the sections are the new pack's alone.
+    ContentPublish(Vec<u8>, Option<Vec<mc_content::pack::Section>>),
     /// ST-3: remove a pack file from the world.
     ContentRemove(String),
 }
@@ -245,8 +246,8 @@ impl AdminServer {
     fn run(&mut self, host: &mut Host, request: Request) -> Answer {
         match request {
             Request::ContentInfo => return Ok((content_info(host), Vec::new())),
-            Request::ContentPublish(bytes) => {
-                let r = host.publish_content(&bytes).map_err(|e| AdminError::new("content", e))?;
+            Request::ContentPublish(bytes, merge) => {
+                let r = host.publish_content_merging(&bytes, merge.as_deref()).map_err(|e| AdminError::new("content", e))?;
                 self.shared.push_event("content", json!({"file": r.report.file, "name": r.report.name, "replaced": r.report.replaced}));
                 let body = json!({
                     "file": r.report.file, "id": r.report.id, "name": r.report.name, "sha256": r.report.sha256, "replaced": r.report.replaced,
@@ -278,7 +279,11 @@ impl AdminServer {
                 Ok((json!({"config": cfg.to_value(), "number": n, "hash": info.hash}), Vec::new()))
             }
             Request::Chunks(area) => chunks_answer(host, area),
-            Request::Publish(text) => {
+            Request::Publish(text, stamps) => {
+                // the stamps the sender made travel with the config: into the library (and so, with the version, into the world's folder)
+                for bytes in &stamps {
+                    mc_worldgen_config::stamps::register(bytes).map_err(|e| AdminError::new("invalid_config", format!("a stamp sent with the config is not usable: {e}")))?;
+                }
                 let ctx = Context { custom_biomes: host.worldgen.as_ref().expect("checked").store.registry().custom_ids() };
                 let cfg = WorldgenConfig::load_with(&text, &ctx).map_err(|e| {
                     let issues: Vec<String> = match &e {
@@ -300,7 +305,7 @@ impl AdminServer {
                 self.shared.push_event("publish", json!({"version": number, "hash": hash, "created": created, "name": cfg.name}));
                 Ok((serde_json::to_value(PublishResult { number, hash, created }).expect("plain data"), Vec::new()))
             }
-            Request::ContentInfo | Request::ContentPublish(_) | Request::ContentRemove(_) => unreachable!("answered above"),
+            Request::ContentInfo | Request::ContentPublish(..) | Request::ContentRemove(_) => unreachable!("answered above"),
             Request::Activate(n) => {
                 let old = host.worldgen.as_ref().expect("checked").store.active_number();
                 host.activate_worldgen(n).map_err(|e| AdminError::new("no_such_version", e))?;
@@ -375,7 +380,7 @@ fn content_info(host: &Host) -> Value {
         .map(|p| {
             json!({
                 "file": p.file, "id": p.pack.manifest.id, "name": p.pack.manifest.name, "version": p.pack.manifest.version, "author": p.pack.manifest.author,
-                "enabled": p.enabled, "active": p.active(), "pending_restart": p.pending_restart, "sha256": p.sha256, "summary": p.pack.summary().describe(),
+                "created_by": p.pack.manifest.created_by, "enabled": p.enabled, "active": p.active(), "pending_restart": p.pending_restart, "sha256": p.sha256, "summary": p.pack.summary().describe(),
                 "size": p.bytes.len(),
             })
         })
@@ -568,12 +573,33 @@ fn dispatch(request: &Value, shared: &Shared, tx: &Sender<Job>) -> Answer {
         "content_info" => Request::ContentInfo,
         "content_publish" => {
             let text = request.get("data").and_then(Value::as_str).ok_or_else(|| bad("\"data\" must be the pack as base64 text"))?;
-            Request::ContentPublish(mc_content::b64::decode(text).map_err(|e| bad(&format!("\"data\": {e}")))?)
+            let bytes = mc_content::b64::decode(text).map_err(|e| bad(&format!("\"data\": {e}")))?;
+            // (World Studio: `"merge": {"replace": ["loot", ...]}` lays the pack over the world's pack with the same id)
+            let merge = match request.get("merge") {
+                None | Some(Value::Null) => None,
+                Some(m) => {
+                    let keys = m.get("replace").and_then(Value::as_array).ok_or_else(|| bad("\"merge\" must be {\"replace\": [section names]}"))?;
+                    let mut list = Vec::new();
+                    for k in keys {
+                        let k = k.as_str().ok_or_else(|| bad("\"merge.replace\" holds section names"))?;
+                        list.push(mc_content::pack::Section::from_key(k).ok_or_else(|| bad(&format!("\"merge.replace\": unknown section \"{k}\"")))?);
+                    }
+                    Some(list)
+                }
+            };
+            Request::ContentPublish(bytes, merge)
         }
         "content_remove" => Request::ContentRemove(request.get("file").and_then(Value::as_str).ok_or_else(|| bad("\"file\" must be a pack file name"))?.to_string()),
         "publish" => {
             let config = request.get("config").ok_or_else(|| bad("\"config\" is missing"))?;
-            Request::Publish(config.to_string())
+            let mut stamps = Vec::new();
+            if let Some(m) = request.get("stamps").and_then(Value::as_object) {
+                for text in m.values() {
+                    let text = text.as_str().ok_or_else(|| bad("\"stamps\" must map a sha to base64 text"))?;
+                    stamps.push(mc_content::b64::decode(text).map_err(|e| bad(&format!("\"stamps\": {e}")))?);
+                }
+            }
+            Request::Publish(config.to_string(), stamps)
         }
         other => return Err(AdminError::new("unknown_command", format!("unknown command \"{other}\""))),
     };

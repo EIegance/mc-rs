@@ -126,3 +126,23 @@ fn a_chunk_without_all_its_neighbours_is_not_populated_and_nothing_panics() {
         assert!(world.chunk(-5, 30).is_some());
     });
 }
+
+/// AUDIT-1115 #6: a live pack swap away from a Beta config puts the structures back (the Beta mode has none; the level's flag decides afterwards),
+/// and a level that has none never gets them.
+#[test]
+fn a_live_swap_away_from_beta_resumes_the_structures() {
+    let beta = Arc::new(initial_config("beta-1.7.3", WorldGeneratorType::Default).unwrap().gen);
+    let vanilla = Arc::new(mc_core::gen_config::GenConfig::vanilla(mc_core::gen_config::BaseKind::VanillaDefault));
+    let mut on = ChunkSource::with_config(SEED, WorldGeneratorType::Default, true, beta.clone());
+    assert!(!on.place_structures, "Beta makes none");
+    on.switch_config(vanilla.clone(), None);
+    assert!(on.place_structures, "back on after the swap");
+    on.switch_config(beta.clone(), None);
+    assert!(!on.place_structures);
+    on.switch_config(vanilla.clone(), None);
+    assert!(on.place_structures);
+    // a level with generate-structures off stays without
+    let mut off = ChunkSource::with_config(SEED, WorldGeneratorType::Default, false, beta);
+    off.switch_config(vanilla, None);
+    assert!(!off.place_structures);
+}
