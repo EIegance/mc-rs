@@ -63,6 +63,11 @@ impl Debounce {
         self.due.len()
     }
 
+    /// The chunks waiting.
+    pub fn keys(&self) -> Vec<(i32, i32)> {
+        self.due.keys().copied().collect()
+    }
+
     /// Up to `max` chunks whose moment has come, nearest to `center` first; they leave the set.
     pub fn take_due(&mut self, now: Instant, max: usize, center: (i32, i32)) -> Vec<(i32, i32)> {
         let mut ready: Vec<(i64, (i32, i32))> =
@@ -180,6 +185,8 @@ struct SeedLink {
     src: SeedSource,
     /// The `lod_seed_threads` word the source was started with (0 = Auto).
     setting: u32,
+    /// The `seed_gen` of the info the source was made from (L4: a new generator message ends it).
+    made_from: u64,
     age: u32,
     /// The first moment the view had nodes for the source (the debug line of the fill time).
     busy_since: Option<Instant>,
@@ -199,6 +206,8 @@ struct SeedAsync {
 
 struct SeedStart {
     rx: std::sync::mpsc::Receiver<Option<SeedSource>>,
+    /// The `seed_gen` of the info it is made from.
+    made_from: u64,
     /// The `lod_seed_threads` word it is made for.
     setting: u32,
     handle: std::thread::JoinHandle<()>,
@@ -210,6 +219,10 @@ pub struct LodClient {
     /// SEEDGEN-LOD: what the sampler needs (single player: the save's seed and config; a server: slice S3), and the source while it runs.
     seed_info: Option<SeedInfo>,
     seed: Option<SeedLink>,
+    /// L4: the id of the server's generator message `seed_info` was read from (0: none; single player reads the save), and how many `seed_info`s arrived (a running
+    /// source made from an older one ends).
+    seed_wire_id: u64,
+    seed_gen: u64,
     dim: i32,
     has_sky: bool,
     /// The save to import (single player); None on a server.
@@ -259,6 +272,7 @@ impl LodClient {
     }
 
     fn spawn_open(root: PathBuf, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
+        crate::net_client::chunks::tap_clear(); // (a new LOD client: nothing of the old one's watching is left)
         let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;
         Some(LodOpening { rx, root, dimension, build: Some(build) })
     }
@@ -277,6 +291,8 @@ impl LodClient {
             seed_info: None,
             seed_async: SeedAsync::default(),
             seed: None,
+            seed_wire_id: 0,
+            seed_gen: 0,
             dim: dimension,
             has_sky,
             region_dir: Some(region_dir),
@@ -336,6 +352,8 @@ impl LodClient {
                 seed_info: None,
                 seed_async: SeedAsync::default(),
                 seed: None,
+                seed_wire_id: 0,
+                seed_gen: 0,
                 dim: dimension,
                 has_sky,
                 region_dir: None,
@@ -368,6 +386,31 @@ impl LodClient {
         }
     }
 
+    /// L4: the server's generator message (`MCRS|Gen`), read on a thread of its own (a config is parsed: not on the frame thread). `id` numbers the message (the
+    /// game keeps the newest and offers it to every client it opens; one already offered is not read again). The source restarts when the world's generator changed.
+    pub fn offer_seed_wire(&mut self, id: u64, bytes: &std::sync::Arc<Vec<u8>>) {
+        if self.seed_wire_id == id {
+            return;
+        }
+        self.seed_wire_id = id;
+        self.seed_info = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bytes = bytes.clone();
+        if std::thread::Builder::new()
+            .name("lod-seed-info".into())
+            .spawn(move || {
+                let info = SeedInfo::from_wire(&bytes);
+                if info.is_none() {
+                    eprintln!("[lod] the server's generator message is not one this client can use (another version, or damaged): no terrain from the seed");
+                }
+                drop(tx.send(info));
+            })
+            .is_ok()
+        {
+            self.seed_async.info = Some(rx);
+        }
+    }
+
     /// Ends the source `old` on a thread of its own (ending the workers waits for the node that runs); the cache's close waits for that thread.
     fn retire_seed(&mut self, old: SeedLink) {
         if let Ok(h) = std::thread::Builder::new().name("lod-seed-close".into()).spawn(move || drop(old)) {
@@ -384,6 +427,7 @@ impl LodClient {
             match rx.try_recv() {
                 Ok(info) => {
                     self.seed_info = info;
+                    self.seed_gen += 1;
                     self.seed_async.info = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -392,13 +436,14 @@ impl LodClient {
         }
         let want = enabled && self.dim == 0 && !self.is_server_fed() && self.seed_info.is_some() && self.ingest.is_some();
         let running = self.seed.as_ref().map(|s| s.setting);
-        if !want || running.is_some_and(|r| r != threads_setting) {
+        let stale = self.seed.as_ref().is_some_and(|s| s.made_from != self.seed_gen);
+        if !want || stale || running.is_some_and(|r| r != threads_setting) {
             if let Some(old) = self.seed.take() {
                 self.retire_seed(old);
             }
         }
         // (a start that is no longer wanted: its receiver goes, and the thread drops the source it made)
-        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting) {
+        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting || s.made_from != self.seed_gen) {
             if let Some(st) = self.seed_async.start.take() {
                 drop(st.rx);
                 self.seed_async.retiring.push(st.handle);
@@ -412,12 +457,12 @@ impl LodClient {
             };
             if let Some(result) = got {
                 let st = self.seed_async.start.take().expect("a start");
-                let setting = st.setting;
+                let (setting, made_from) = (st.setting, st.made_from);
                 self.seed_async.retiring.push(st.handle);
                 match result {
                     Some(src) => {
                         eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
-                        self.seed = Some(SeedLink { src, setting, age: 0, busy_since: None });
+                        self.seed = Some(SeedLink { src, setting, made_from, age: 0, busy_since: None });
                     }
                     None => {
                         eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
@@ -434,7 +479,7 @@ impl LodClient {
             let (tx, rx) = std::sync::mpsc::channel();
             // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
             if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
-                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, handle });
+                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, made_from: self.seed_gen, handle });
             }
         }
         #[cfg(feature = "vulkan")]
@@ -620,6 +665,7 @@ impl LodClient {
             i.mark_live(cx, cz);
         }
         self.pending.touch((cx, cz), now + LOAD_QUIET);
+        crate::net_client::chunks::tap_watch(cx, cz);
     }
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
@@ -629,6 +675,7 @@ impl LodClient {
         }
         let quiet = self.edit_quiet(cx, cz);
         self.pending.touch((cx, cz), now + quiet);
+        crate::net_client::chunks::tap_watch(cx, cz);
     }
 
     /// A block change at block column (x, z).
@@ -641,6 +688,15 @@ impl LodClient {
             i.unmark_live(cx, cz);
         }
         self.pending.forget((cx, cz));
+        // LOD data audit L6: a chunk that left with its edit or load still waiting was snapshotted as it went: the cache gets it
+        let taken = crate::net_client::chunks::tap_take();
+        if let Some(ingest) = self.ingest.as_ref() {
+            for snap in taken {
+                let prio = dist2((snap.x, snap.z), self.center) as u64;
+                ingest.submit_chunks(self.dim as i8, self.has_sky, prio, vec![snap]);
+                self.submitted += 1;
+            }
+        }
     }
 
     /// Notes every chunk the world holds as just loaded (the cache was opened with chunks already there).
@@ -668,6 +724,7 @@ impl LodClient {
         #[cfg(not(feature = "vulkan"))]
         let _ = ingest.take_changed();
         for chunk_key in self.pending.take_due(now, SNAPSHOTS_PER_TICK, center) {
+            crate::net_client::chunks::tap_unwatch(chunk_key.0, chunk_key.1);
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
             let prio = dist2(chunk_key, center) as u64;
@@ -720,6 +777,14 @@ impl LodClient {
         ))
     }
 
+    /// LOD-V2 V2-0: one progress line for the time-until-sharp measure: the plan's nodes and how many still wait for their sections, the mesh queue, the
+    /// upload counter (it stops moving when the drawn detail has settled).
+    #[cfg(feature = "vulkan")]
+    pub fn ttd_line(&self, age: u64) -> Option<String> {
+        let v = self.draw.as_ref()?.stats();
+        Some(ttd_format(age, crate::bench::tick_index(), v.wanted_nodes, v.waiting_nodes, v.queued, v.resident, v.uploads))
+    }
+
     /// Chunks waiting for their quiet time.
     pub fn waiting(&self) -> usize {
         self.pending.len()
@@ -735,6 +800,10 @@ impl LodClient {
 impl Drop for LodClient {
     /// Ends the workers on a thread of their own: the service waits for the job that runs and rebuilds the mips, which must not hold a frame.
     fn drop(&mut self) {
+        // (the chunks this client waited for are not watched any more)
+        for k in self.pending.keys() {
+            crate::net_client::chunks::tap_unwatch(k.0, k.1);
+        }
         let seed = self.seed.take();
         // (the retired sources and a start under way write to the cache too: the close waits for their threads)
         let mut waits = std::mem::take(&mut self.seed_async.retiring);
@@ -800,6 +869,34 @@ mod tests {
         d.forget((2, 2));
         d.forget((7, 7));
         assert!(d.take_due(t0() + Duration::from_secs(60), 10, (0, 0)).is_empty());
+    }
+
+    /// LOD data audit L6: a chunk that unloads (a teleport, a portal) before its quiet time is over is still ingested, from the snapshot taken as it went.
+    #[test]
+    fn a_chunk_that_unloads_with_its_edit_still_waiting_reaches_the_cache() {
+        let game = tempfile::tempdir().unwrap();
+        let save = game.path().join("saves").join("w");
+        std::fs::create_dir_all(&save).unwrap();
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: save };
+        let mut world = world_with(&[(70, 70), (71, 71)]);
+        let mut lod = LodClient::start(&site, 0, true, 80, 256).expect("the cache opens");
+        let now = t0();
+        lod.chunk_loaded(70, 70, now);
+        lod.block_changed(70 * 16, 70 * 16, now);
+        // the chunk the LOD does not wait for goes without a snapshot
+        assert!(matches!(crate::net_client::chunks::unload(&mut world, 71, 71), crate::net_client::chunks::ChunkEvent::Unloaded(71, 71)));
+        // the waiting one is snapshotted before it leaves
+        assert!(matches!(crate::net_client::chunks::unload(&mut world, 70, 70), crate::net_client::chunks::ChunkEvent::Unloaded(70, 70)));
+        lod.chunk_unloaded(70, 70);
+        assert_eq!(lod.waiting(), 0);
+        assert_eq!(lod.submitted, 1, "the snapshot went to the cache");
+        let key = mc_lod::SectionKey::new(0, 0, 70 >> 1, 0, 70 >> 1);
+        let t = Instant::now();
+        while !lod.ingest.as_ref().unwrap().store().contains(key) && t.elapsed() < Duration::from_secs(20) {
+            lod.tick(&world, (0, 0), now);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(lod.ingest.as_ref().unwrap().store().contains(key), "the chunk's rows are in the store");
     }
 
     #[test]
@@ -910,6 +1007,51 @@ mod tests {
         assert_eq!(mc_lod::voxel::block_id(s.get(1, 1, 1)), 1);
         assert!(store.get(mc_lod::SectionKey::new(0, 0, 2, 0, 2)).unwrap().is_none(), "chunk (5,5) was unloaded before it was due");
         drop(lod.ingest.take()); // (here, before the folder goes)
+    }
+
+    /// L4: a client of a server with no LOD service makes the terrain of unexplored land from the seed the server sent (`MCRS|Gen`): it starts when the message is
+    /// read, restarts when a new one arrives (a published config), and ends for one it cannot read.
+    #[test]
+    fn a_client_of_a_server_builds_from_the_seed_the_server_sent() {
+        use mc_core::worldgen_ext::WorldBounds;
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).expect("the cache opens");
+        let info = |seed: i64| SeedInfo::new(seed, mc_core::gen_config::for_world(mc_core::biome_layer::WorldGeneratorType::Default), WorldBounds::VANILLA);
+        let wait = |lod: &mut LodClient, f: &dyn Fn(&LodClient) -> bool| {
+            let t = Instant::now();
+            loop {
+                lod.apply_seed(true, 1);
+                if f(lod) {
+                    return;
+                }
+                assert!(t.elapsed() < Duration::from_secs(60), "the seed source did not settle");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // no message yet: no source
+        lod.apply_seed(true, 1);
+        assert!(lod.seed_stats().is_none());
+        lod.offer_seed_wire(1, &std::sync::Arc::new(info(7).to_wire()));
+        wait(&mut lod, &|l| l.seed_stats().is_some());
+        let g = lod.seed_gen;
+        // the same message again: not read again, nothing restarts
+        lod.offer_seed_wire(1, &std::sync::Arc::new(info(8).to_wire()));
+        lod.apply_seed(true, 1);
+        assert_eq!(lod.seed_gen, g);
+        // a new message: the source made from the old one ends and one from the new one starts
+        lod.offer_seed_wire(2, &std::sync::Arc::new(info(8).to_wire()));
+        wait(&mut lod, &|l| l.seed_gen == g + 1 && l.seed.as_ref().is_some_and(|s| s.made_from == l.seed_gen));
+        assert_eq!(lod.seed_info.as_ref().map(|i| i.seed), Some(8));
+        // a message that cannot be read: no terrain from the seed, and nothing crashes
+        lod.offer_seed_wire(3, &std::sync::Arc::new(vec![1, 2, 3]));
+        wait(&mut lod, &|l| l.seed_gen == g + 2 && l.seed.is_none());
+        assert!(lod.seed_stats().is_none());
+        // the switch off ends it too
+        lod.offer_seed_wire(4, &std::sync::Arc::new(info(9).to_wire()));
+        wait(&mut lod, &|l| l.seed_stats().is_some());
+        lod.apply_seed(false, 1);
+        assert!(lod.seed_stats().is_none());
+        drop(lod.ingest.take());
     }
 
     fn caps() -> crate::lod_remote::Caps {
@@ -1057,5 +1199,19 @@ mod tests {
         assert_eq!(lod.planned, Some((REPLAN_CHUNKS, 0)));
         lod.apply_settings(120, 512);
         assert_eq!(lod.planned, None, "a new reach plans again");
+    }
+}
+
+/// The `[lod-ttd]` line (see [`LodClient::ttd_line`]); `tools/scripts/lod_look_metrics.py` `ttd_from_log` parses exactly this.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn ttd_format(age: u64, bench_tick: u64, wanted: usize, waiting: usize, queued: usize, resident: usize, uploads: u64) -> String {
+    format!("[lod-ttd] age {age} bt {bench_tick} wanted {wanted} waiting {waiting} queued {queued} resident {resident} uploads {uploads}")
+}
+
+#[cfg(test)]
+mod ttd_tests {
+    #[test]
+    fn the_progress_line_has_the_fields_the_rig_parses() {
+        assert_eq!(super::ttd_format(40, 0, 120, 3, 7, 500, 77), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77");
     }
 }

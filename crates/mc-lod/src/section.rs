@@ -90,7 +90,7 @@ pub fn content_hash(v: &Voxels) -> u32 {
 }
 
 impl Section {
-    /// An all-air section.
+    /// An all-air section that holds no data ([`Section::is_no_data`]).
     pub fn empty(key: SectionKey, source: Source, stamp: u32) -> Section {
         let v = Voxels::Uniform(0);
         Section { key, source, stamp, version: content_hash(&v), edges: 0, voxels: v }
@@ -159,6 +159,17 @@ impl Section {
         match &self.voxels {
             Voxels::Uniform(v) => voxel::is_air(*v),
             Voxels::Dense(d) => d.iter().all(|&v| voxel::is_air(v)),
+        }
+    }
+
+    /// True when the section tells nothing: no block and no voxel that real data wrote (a voxel other than [`voxel::OPEN_AIR`] "no data" and the plain 0 of
+    /// [`Section::empty`]). Such a section is not stored (empty sections do not exist); an all-air section that holds known air ([`voxel::KNOWN_AIR`] from a
+    /// chunk row without a block) IS stored, so the mips above and the seed fill know the real world is empty there (LOD data audit H1).
+    pub fn is_no_data(&self) -> bool {
+        let unknown = |v: Voxel| v == voxel::OPEN_AIR || v == 0;
+        match &self.voxels {
+            Voxels::Uniform(v) => unknown(*v),
+            Voxels::Dense(d) => d.iter().all(|&v| unknown(v)),
         }
     }
 

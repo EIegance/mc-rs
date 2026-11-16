@@ -274,6 +274,7 @@ pub static SPECS: &[Spec] = &[
     boolean("structures.temple", "Temples", "Turn desert and jungle temples off in new chunks."),
     int_x("structures.temple_distance", "Temple region size (chunks)", 1, 10_000, "Temples are placed one per region of this many chunks; must be larger than the gap. Vanilla 32."),
     int_x("structures.temple_gap", "Temple gap to the region edge (chunks)", 0, 1000, "The least distance in chunks from a temple to the edge of its region, so two temples never touch. Vanilla 8.").adv(),
+    boolean("structures.surface_ruins", "Surface ruins", "Rare small ruins in new chunks of grassy land: a sunken courtyard, a fallen watchtower, a well, a pillar ring. Off = none. Chunks already made keep what they have."),
     // -- terrain
     int("terrain.sea_level", "Sea level", 0, Y - 1, "Water fills air below this layer; the surface rules use it too. Vanilla 63."),
     int("terrain.octaves[]", "Noise octaves", 1, 32, "Detail of one of the seven noise sets: fewer octaves = smoother and faster. Vanilla 16, 16, 8, 4, 10, 16, 8.").adv(),
@@ -315,7 +316,7 @@ pub static SPECS: &[Spec] = &[
     int("surface.snow_line", "Snow line", 0, YT - 1, "Ground at or above this layer is covered with snow. 0 = no snow line (vanilla)."),
     // -- below the bedrock (the deep band of a world with a deeper bottom, WG-D8)
     boolean("deep.enabled", "Make the deep layer", "Off = the deep band stays empty air (the world still reaches down). Only worlds whose bottom is below 0 have it."),
-    boolean("deep.ruins", "Deep ruins", "The game's built-in ruins below y 0 (a miner's camp, a crypt, a flooded shrine, a library), rarely. Off = none."),
+    boolean("deep.ruins", "Deep ruins", "Rare ruins below y 0 in new chunks: a miner's camp, a crypt, a shrine, a library. Off = none. Chunks already made keep what they have."),
     int("deep.ceiling_depth", "Underside of the bedrock: reaches down", 0, 3, "The bedrock layer at y 0 to 4 keeps its shape; under it, bedrock hangs down irregularly up to this many blocks. 0 = a flat ceiling."),
     flt("deep.ceiling_scale", "Underside: bump size", 1.0, 64.0, "How wide the bumps of the underside are, in blocks."),
     int("deep.floor_thickness", "Floor at the bottom: thickness", 1, 16, "The second bedrock floor at the bottom of the world is up to this thick (vanilla's rule, upside down: bedrock where the layer is at most a random number below this)."),
@@ -881,6 +882,24 @@ mod tests {
         let mut d = doc.clone();
         set(&mut d, path, v).unwrap();
         serde_json::from_value(d).ok()
+    }
+
+    /// The ruins are worldgen options (2026-11-15): off in a plain config, a checkbox each (Structures page, Deep page), and they round-trip.
+    #[test]
+    fn the_ruins_flags_are_off_by_default_and_round_trip_through_the_editor() {
+        let doc = vanilla_doc();
+        assert_eq!(crate::model::get(&doc, "structures.surface_ruins"), Some(&Value::Bool(false)));
+        assert_eq!(crate::model::get(&doc, "deep.ruins"), Some(&Value::Bool(false)));
+        assert!(matches!(locate("structures.surface_ruins"), Some((Page::Structures, _))));
+        assert!(matches!(locate("deep.ruins"), Some((Page::Deep, _))));
+        for path in ["structures.surface_ruins", "deep.ruins"] {
+            assert!(matches!(spec_for(path).unwrap().kind, Kind::Bool), "{path} is a checkbox");
+            let cfg = with(&doc, path, Value::Bool(true)).expect("a bool fits");
+            let back = serde_json::to_value(&cfg).unwrap();
+            assert_eq!(crate::model::get(&back, path), Some(&Value::Bool(true)));
+        }
+        let cfg = with(&doc, "structures.surface_ruins", Value::Bool(true)).unwrap();
+        assert!(cfg.structures.surface_ruins && !cfg.deep.ruins);
     }
 
     #[test]

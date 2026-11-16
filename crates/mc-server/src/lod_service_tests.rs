@@ -191,7 +191,8 @@ fn a_client_that_says_hello_is_sent_the_surface_of_the_save_and_the_world_stays_
             _ => None,
         })
         .expect("the L0 column was answered with sections");
-    assert_eq!(end.1, vec![0], "the flat world has one non-empty row of sections");
+    // (row 0 holds the blocks; the seven rows above hold known air since the data audit 1115, so the mips know the real world is empty there)
+    assert_eq!(end.1, (0..8).collect::<Vec<i16>>(), "row 0 has the blocks, the rows above are known air");
     let key = mc_lod::SectionKey::new(0, 0, n0.1, 0, n0.2);
     let mut frags = lc::Fragments::default();
     let mut bytes = None;
@@ -204,9 +205,12 @@ fn a_client_that_says_hello_is_sent_the_surface_of_the_save_and_the_world_stays_
     }
     let sec = mc_lod::codec::decode(key, &bytes.expect("the section's bytes arrived")).expect("they decode");
     assert_eq!(mc_lod::voxel::block_id(sec.get(5, 0, 5)), 7, "bedrock at the bottom of a flat world");
-    assert_eq!(end.0, mc_lod::column::column_version(&[(0, sec.version())]), "the column version is what the client computes from the sections");
-    // the stored section is the same one
     let store = s.server.net().lod_store().expect("the service runs");
+    // (the rows of the column: row 0 and the known-air rows above it, each with its own version since the data audit 1115)
+    let parts: Vec<(i32, u32)> = end.1.iter().filter_map(|&r| store.meta(mc_lod::SectionKey::new(0, 0, n0.1, i32::from(r), n0.2)).map(|m| (i32::from(r), m.version))).collect();
+    assert_eq!(parts.len(), end.1.len(), "every row of the column is in the store");
+    assert_eq!(end.0, mc_lod::column::column_version(&parts), "the column version is what the client computes from the sections");
+    // the stored section is the same one
     assert_eq!(store.meta(key).map(|m| m.version), Some(sec.version()));
     // the save was only read, and the store sits under the world folder
     assert_eq!(region_files(&tmp.0), before, "nothing was written to the save");

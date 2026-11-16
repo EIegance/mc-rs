@@ -287,3 +287,78 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
     assert!(!m.iter().any(|m| matches!(m, ch::Message::Offers { .. })));
     assert_eq!(s.net().players[idx].open_id, 0, "no window");
 }
+
+/// A player's feet and a Ledger block two cells east of them.
+fn ledger_beside(server: &mut Server, idx: usize) -> (i32, i32, i32) {
+    server.with_net(|net, w| {
+        let eid = net.players[idx].eid;
+        let (x, y, z) = match w.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => (p.base.x.floor() as i32 + 2, p.base.y.floor() as i32, p.base.z.floor() as i32),
+            _ => panic!("the player is in the world"),
+        };
+        assert!(w.set_block_with_metadata(x, y, z, 218, 0, 3));
+        (x, y, z)
+    })
+}
+
+fn setups(m: &[ch::Message]) -> Vec<(bool, bool, i16, u8)> {
+    m.iter()
+        .filter_map(|m| match m {
+            ch::Message::SetupStatus { reply, inside, distance, consul, .. } => Some((*reply, *inside, *distance, *consul)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Ledger outside every village: a client with the setup channel gets the status (why it is not set up) and no chat line, any other client the chat line; the
+/// open screen's asks are answered (rate limited, within reach, only for a Ledger block) and a set up Ledger answers with the village.
+#[test]
+fn an_unset_ledger_sends_its_setup_status_to_a_client_that_has_the_screen() {
+    let mut s = server(true);
+    let (a, b) = (join(&mut s, "Steve"), join(&mut s, "Alex"));
+    send_channel(&mut s, a, ch::REGISTER, mc_net::ench_channel::register_list(&[ch::CHANNEL, ch::SETUP_CHANNEL]));
+    register(&mut s, b);
+    let pos = ledger_beside(&mut s, a);
+    // the right-click: the screen for Steve, the chat line for Alex (an older client)
+    let (fa, fb) = (sent(&mut s, a), sent(&mut s, b));
+    s.with_net(|net, w| {
+        net.vox_open_ledger_block(w, a, pos);
+        net.vox_open_ledger_block(w, b, pos);
+    });
+    s.tick();
+    let m = messages(&mut s, a, fa);
+    assert_eq!(setups(&m), vec![(false, false, -1, ch::setup_consul::NONE)], "{m:?}");
+    assert!(chats(&mut s, a, fa).is_empty(), "no chat spam");
+    assert!(setups(&messages(&mut s, b, fb)).is_empty());
+    assert_eq!(chats(&mut s, b, fb).len(), 1, "the old chat line stays for a client without the screen");
+    // the screen asks: answered with reply = true; asks in the same few ticks are dropped
+    for _ in 0..6 {
+        s.tick();
+    }
+    let f = sent(&mut s, a);
+    let ask = ch::Message::SetupAsk { x: pos.0, y: pos.1, z: pos.2 };
+    vox(&mut s, a, &ask);
+    vox(&mut s, a, &ask);
+    let answers = setups(&messages(&mut s, a, f));
+    assert_eq!(answers.len(), 1, "one answer for two asks in a row");
+    assert!(answers.iter().all(|x| x.0));
+    // an ask for a cell that is no Ledger, or from a client without the channel, is not answered
+    for _ in 0..6 {
+        s.tick();
+    }
+    let f = sent(&mut s, a);
+    vox(&mut s, a, &ch::Message::SetupAsk { x: pos.0, y: pos.1 + 1, z: pos.2 });
+    assert!(messages(&mut s, a, f).is_empty());
+    let fb = sent(&mut s, b);
+    vox(&mut s, b, &ask);
+    assert!(messages(&mut s, b, fb).is_empty());
+    // the Ledger is set up in the meantime: the ask is answered with the village's own UI
+    s.with_net(|_, w| w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 7, ledger: Some(BlockPos { x: pos.0, y: pos.1, z: pos.2 }), ..Default::default() }));
+    for _ in 0..6 {
+        s.tick();
+    }
+    let f = sent(&mut s, a);
+    vox(&mut s, a, &ask);
+    let m = messages(&mut s, a, f);
+    assert!(m.iter().any(|m| matches!(m, ch::Message::VillageInfo { village: 7, .. })) && setups(&m).is_empty(), "{m:?}");
+}

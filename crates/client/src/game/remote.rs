@@ -77,6 +77,15 @@ pub(super) struct RemoteGame {
 }
 
 impl RemoteGame {
+    /// A respawn makes a fresh `EntityClientPlayerMP`, which rides nothing (the server sends no Attach -1 on a death): the stored vehicle and the ride state go
+    /// (audit 1115 #1; else the vehicle, tracked again, seats the new body and the player cannot walk).
+    pub(super) fn forget_ride(&mut self) {
+        self.vehicle = None;
+        self.net.entities.local_ride = None;
+        self.net.entities.vehicle_out = None;
+        self.net.entities.ride_turn = None;
+    }
+
     /// A game on a connection that has logged in.
     pub(super) fn new(net: Box<Remote>, info: LoginInfo) -> Self {
         // (the purple levels belong to the rework's servers: this connection's Config has not come yet)
@@ -459,6 +468,8 @@ pub fn client_world_announced(info: &LoginInfo, modern_trapdoors: bool, backport
 /// dimension never gets here.
 fn old_world_leaves(particles: &mut crate::particles::ParticleManager) {
     crate::sound::world_changed();
+    // (a disc still downloading or waiting for a fallback must not start in the new world)
+    crate::custom_disc::world_changed();
     particles.clear();
 }
 
@@ -638,6 +649,12 @@ pub fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
     let mut b = survival::make_body(&mut scratch, name, (8, 64, 8), creative);
     b.living.client_fall = true;
     b
+}
+
+/// Whether the held attack button mines (`handleMouseDown`): a playing, living body of any mode but SPECTATOR (modern: a spectator touches nothing, so no
+/// crack, no swing and no block break; the server drops the packets as well).
+pub(super) fn button_holds_mining(playing: bool, orbit_blocked: bool, mouse_down: bool, dead: bool, spectator: bool) -> bool {
+    playing && !orbit_blocked && mouse_down && !dead && !spectator
 }
 
 /// SPECTATOR: the fly speed after these wheel notches (`d` > 0 is a turn up: a fifth faster; down: a fifth slower), kept in 0.01 to 0.5.
@@ -1438,6 +1455,16 @@ impl Game {
                 self.lod_caps = Some(crate::lod_remote::Caps { world_uid, max_distance_chunks, top_level });
             }
         }
+        // (L4: the server's seed and generator config, for the terrain nobody has seen: a client of a server reads it; single player reads its save)
+        if let Some(bytes) = net.take_gen_info() {
+            let n = self.lod_gen.as_ref().map_or(1, |g| g.0 + 1);
+            self.lod_gen = Some((n, std::sync::Arc::new(bytes)));
+        }
+        if self.lod_site.is_none() {
+            if let (Some(l), Some((id, bytes))) = (self.lod.as_mut(), self.lod_gen.as_ref()) {
+                l.offer_seed_wire(*id, bytes);
+            }
+        }
         if self.lod_age % 20 == 1 {
             let p = crate::lod_cfg::params();
             let covered = dimension == 0 || dimension == 1;
@@ -1553,6 +1580,13 @@ impl Game {
             }
             #[cfg(feature = "vulkan")]
             l.seed_tick();
+            // LOD-V2 V2-0: the refine progress every second (`lod_look_shots.py` reads the time until the detail is sharp from these lines)
+            #[cfg(feature = "vulkan")]
+            if self.lod_age.is_multiple_of(20) && std::env::var_os("MC_LOD_LOG").is_some() {
+                if let Some(line) = l.ttd_line(u64::from(self.lod_age)) {
+                    eprintln!("{line}");
+                }
+            }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
@@ -1642,7 +1676,7 @@ impl Game {
         }
         // (ORBIT-CAM, not vanilla: no attacking, mining or using while the orbit view is on)
         let orbit = self.input_blocked();
-        let holding = playing && !orbit && ctx.mouse_down && !self.is_dead();
+        let holding = button_holds_mining(playing, orbit, ctx.mouse_down, self.is_dead(), self.is_spectator());
         // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
         if !holding {
             self.attack_cooldown = 0;
@@ -1751,6 +1785,16 @@ impl Game {
         world.time += 1;
         if world.game_rules.get_bool("doDaylightCycle") {
             world.day_time += 1;
+        }
+        // `MC_BENCH_SPEC` `daytime` / `clear` (LOD-V2 V2-0, the shot rig's deterministic sky; nothing without those keys)
+        if let Some(sky) = crate::bench::sky() {
+            if let Some(t) = sky.day_time {
+                world.day_time = t;
+            }
+            if sky.clear {
+                let wt = &mut world.weather;
+                (wt.raining, wt.thundering, wt.rain, wt.prev_rain, wt.thunder, wt.prev_thunder) = (false, false, 0.0, 0.0, 0.0, 0.0);
+            }
         }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
@@ -2445,6 +2489,7 @@ impl Game {
                     w.spawn_point = (8, 64, 8);
                 }
                 r.respawned = true;
+                r.forget_ride();
                 r.health_initialized = false;
                 r.vitals = (20.0, 20, 5.0);
                 self.walk = WalkClient::default();
@@ -3603,6 +3648,17 @@ mod tests {
         assert!(b.abilities.flying && walk.ability_syncs.is_empty(), "no toggle, no landing");
         apply_mode(&mut b, 0);
         assert!(!b.is_spectator() && !b.base.no_clip && !b.abilities.flying && !b.abilities.allow_flying && !b.abilities.invulnerable && b.abilities.may_build);
+    }
+
+    /// SPECTATOR: a held button mines only for the other modes (no block outline, no crack, no break).
+    #[test]
+    fn a_spectator_never_mines_with_the_held_button() {
+        assert!(button_holds_mining(true, false, true, false, false));
+        assert!(!button_holds_mining(true, false, true, false, true), "spectator");
+        assert!(!button_holds_mining(true, false, false, false, false));
+        assert!(!button_holds_mining(true, true, true, false, false));
+        assert!(!button_holds_mining(false, false, true, false, false));
+        assert!(!button_holds_mining(true, false, true, true, false));
     }
 
     /// SPECTATOR: the wheel changes the fly speed in fifths, between 0.01 and 0.5.
@@ -5141,6 +5197,24 @@ mod tests {
             assert_eq!(b.base.vehicle, None);
             // a vehicle the server never told about (or has removed) is no vehicle
             r.vehicle = Some(99);
+            assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            assert_eq!(b.base.vehicle, None);
+        }
+
+        /// Audit 1115 #1: a respawn clears the ride, so the vehicle that comes back into range does not seat the new body.
+        #[test]
+        fn a_respawn_forgets_the_vehicle_and_the_ride_state() {
+            let (mut r, _peer, mut w, mut b) = game();
+            let keys = WalkKeys::default();
+            r.vehicle = Some(8);
+            assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
+            r.net.entities.local_ride = Some((0.98, 10.0));
+            r.net.entities.ride_turn = Some((1.0, 2.0));
+            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0 });
+            r.forget_ride();
+            assert_eq!(r.vehicle, None);
+            assert!(r.net.entities.local_ride.is_none() && r.net.entities.ride_turn.is_none() && r.net.entities.vehicle_out.is_none());
+            // the cart is tracked again (it is still in the table): the new body walks
             assert!(!tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
             assert_eq!(b.base.vehicle, None);
         }

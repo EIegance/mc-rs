@@ -20,6 +20,8 @@
 //! | S2C | 11 Price | alpha 4 (A4-1): the price breakdown of the trade window `[window i8][entity i32][who u8][size_pct i16][happy_pct i16][clamp_pct i16][stranger_pct i16][n u8]{mode u8, base i16, size i16, happy i16, clamp i16, stranger i16, shown i16}` (steps in tenths, one row per offer, in the order of Offers); sent after Offers when `ui.price-breakdown` is on |
 //! | S2C | 12 History | alpha 4 (A4-2 fills it, A4-1 draws nothing yet): the chronicle `[village i32][n u8]{day i32, kind u8, arg u8, arg2 u8}`, at most [`MAX_HISTORY`] rows, oldest first |
 //! | S2C | 13 Ui | alpha 4 (A4-1): `[flags u8]` (see [`ui`]): which of the alpha 4 explanations the server has on; sent right after Hello |
+//! | S2C | 14 SetupStatus | the setup screen of a Ledger that belongs to no village yet (2026-11-15), only to a client that listed [`SETUP_CHANNEL`]: `[x i32][y i32][z i32][reply u8 (1: the answer to a SetupAsk, which only refreshes an open screen; 0: the Ledger was used, opens the screen)][inside u8][village i32 (-1: no record)][name str][distance i16 (-1: no village)][radius i16][room u8 (see [`setup_room`])][floor i16][consul u8 (see [`setup_consul`])][free i16]`; resent as the answer to every SetupAsk |
+//! | C2S | 15 SetupAsk | `[x i32][y i32][z i32]`: the open setup screen asks for a fresh SetupStatus (about once a second); the server answers only for a Ledger block within reach |
 //! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest, 2 enter)][tier u8][name str]`; kind 2 only to a client that listed [`ENTER_CHANNEL`] |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
@@ -54,6 +56,28 @@ pub const KIND_HAPPY: u8 = 10;
 pub const KIND_PRICE: u8 = 11;
 pub const KIND_HISTORY: u8 = 12;
 pub const KIND_UI: u8 = 13;
+pub const KIND_SETUP_STATUS: u8 = 14;
+pub const KIND_SETUP_ASK: u8 = 15;
+
+/// The feature channel of the Ledger setup screen: a client that lists it in its `REGISTER` is sent a SetupStatus when it uses a Ledger that is not set up
+/// (any other client gets the chat line it always got).
+pub const SETUP_CHANNEL: &str = "MCRS|Vox.Setup";
+
+/// `SetupStatus.room` (mirrors `mc_core::vox_ext::ledger::SetupRoom`).
+pub mod setup_room {
+    pub const OK: u8 = 0;
+    pub const TOO_SMALL: u8 = 1;
+    pub const OPEN: u8 = 2;
+    pub const UNKNOWN: u8 = 3;
+    pub const NO_SPACE: u8 = 4;
+}
+
+/// `SetupStatus.consul` (mirrors `mc_core::vox_ext::ledger::SetupConsul`).
+pub mod setup_consul {
+    pub const CLAIMED: u8 = 0;
+    pub const FREE: u8 = 1;
+    pub const NONE: u8 = 2;
+}
 
 /// The PatrolEdit ops.
 pub const PATROL_MOVE: u8 = 0;
@@ -215,6 +239,11 @@ pub fn register_payload() -> Vec<u8> {
 /// Whether a `REGISTER` message lists this channel.
 pub fn registers(data: &[u8]) -> bool {
     data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == CHANNEL.as_bytes())
+}
+
+/// Whether a `REGISTER` message lists [`SETUP_CHANNEL`] (the client draws the Ledger setup screen).
+pub fn lists_setup(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == SETUP_CHANNEL.as_bytes())
 }
 
 /// Whether a `REGISTER` message lists [`ENTER_CHANNEL`] (the client understands Title kind 2).
@@ -442,6 +471,10 @@ pub enum Message {
     Price { window: i8, entity: i32, parts: PriceParts, rows: Vec<PriceRow> },
     /// Alpha 4 (A4-1): the explanations the server has on ([`ui`] flags).
     Ui { flags: u8 },
+    /// 2026-11-15: the setup status of a Ledger that belongs to no village yet.
+    SetupStatus { x: i32, y: i32, z: i32, reply: bool, inside: bool, village: i32, name: String, distance: i16, radius: i16, room: u8, floor: i16, consul: u8, free: i16 },
+    /// 2026-11-15: the open setup screen asks for a fresh status.
+    SetupAsk { x: i32, y: i32, z: i32 },
     /// Alpha 4 (A4-2 fills it): the village chronicle, oldest first.
     History { village: i32, rows: Vec<HistoryRow> },
 }
@@ -654,6 +687,28 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
         Message::Ui { flags } => {
             out.push(KIND_UI);
             out.push(*flags);
+        }
+        Message::SetupStatus { x, y, z, reply, inside, village, name, distance, radius, room, floor, consul, free } => {
+            out.push(KIND_SETUP_STATUS);
+            for v in [x, y, z] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            out.push(u8::from(*reply));
+            out.push(u8::from(*inside));
+            out.extend_from_slice(&village.to_be_bytes());
+            put_str(&mut out, name)?;
+            out.extend_from_slice(&distance.to_be_bytes());
+            out.extend_from_slice(&radius.to_be_bytes());
+            out.push(*room);
+            out.extend_from_slice(&floor.to_be_bytes());
+            out.push(*consul);
+            out.extend_from_slice(&free.to_be_bytes());
+        }
+        Message::SetupAsk { x, y, z } => {
+            out.push(KIND_SETUP_ASK);
+            for v in [x, y, z] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
         }
         Message::History { village, rows } => {
             if rows.len() > MAX_HISTORY {
@@ -901,6 +956,22 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             Message::Price { window, entity, parts, rows }
         }
         KIND_UI => Message::Ui { flags: r.u8()? },
+        KIND_SETUP_STATUS => Message::SetupStatus {
+            x: r.i32()?,
+            y: r.i32()?,
+            z: r.i32()?,
+            reply: r.u8()? != 0,
+            inside: r.u8()? != 0,
+            village: r.i32()?,
+            name: r.string()?,
+            distance: r.i16()?,
+            radius: r.i16()?,
+            room: r.u8()?,
+            floor: r.i16()?,
+            consul: r.u8()?,
+            free: r.i16()?,
+        },
+        KIND_SETUP_ASK => Message::SetupAsk { x: r.i32()?, y: r.i32()?, z: r.i32()? },
         KIND_HISTORY => {
             let village = r.i32()?;
             let n = r.u8()? as usize;
@@ -1020,6 +1091,9 @@ mod tests {
                 rows: vec![PriceRow { mode: price_mode::SELL, base: 12, size: 12, happy: -14, clamp: 0, stranger: 59, shown: 18 }],
             },
             Message::Ui { flags: ui::NEED_HINTS | ui::PRICE },
+            Message::SetupStatus { x: -5, y: 64, z: 300, reply: true, inside: true, village: 7, name: "Oakvale".into(), distance: 12, radius: 20, room: setup_room::TOO_SMALL, floor: 31, consul: setup_consul::FREE, free: 2 },
+            Message::SetupStatus { x: 1, y: 2, z: 3, reply: false, inside: false, village: -1, name: String::new(), distance: -1, radius: 0, room: setup_room::OPEN, floor: 0, consul: setup_consul::NONE, free: 0 },
+            Message::SetupAsk { x: -5, y: 64, z: 300 },
             Message::History { village: 3, rows: vec![HistoryRow { day: 41, kind: history::DEATH, arg: 3, arg2: 1 }, HistoryRow { day: 43, kind: history::TIER, arg: 2, arg2: 0 }] },
         ]
     }
@@ -1039,7 +1113,7 @@ mod tests {
         assert_eq!(encode(&Message::Happy { village: 1, needs: 0, needs_max: 50, safety: 0, leisure: 0, rows }), Err(VoxError::Count));
         let rows = vec![HistoryRow { day: 0, kind: 0, arg: 0, arg2: 0 }; MAX_HISTORY + 1];
         assert_eq!(encode(&Message::History { village: 1, rows }), Err(VoxError::Count));
-        for m in samples().into_iter().filter(|m| matches!(m, Message::Happy { .. } | Message::Price { .. } | Message::History { .. } | Message::Ui { .. })) {
+        for m in samples().into_iter().filter(|m| matches!(m, Message::Happy { .. } | Message::Price { .. } | Message::History { .. } | Message::Ui { .. } | Message::SetupStatus { .. } | Message::SetupAsk { .. })) {
             let ok = encode(&m).unwrap();
             for cut in 2..ok.len() {
                 assert!(decode(&ok[..cut]).is_err(), "{m:?} cut at {cut}");
@@ -1097,6 +1171,16 @@ mod tests {
         // the enter feature is a channel of its own: an older client never lists it
         assert!(ENTER_CHANNEL.len() <= 20);
         assert!(lists_enter(b"MCRS|Vox MCRS|Vox.Enter") && !lists_enter(&register_payload()) && !lists_enter(b"MCRS|Vox.EnterX"));
+    }
+
+    #[test]
+    fn the_setup_screen_is_a_channel_of_its_own() {
+        assert!(SETUP_CHANNEL.len() <= 20);
+        assert!(lists_setup(b"MCRS|Vox MCRS|Vox.Setup") && !lists_setup(&register_payload()) && !lists_setup(b"MCRS|Vox.SetupX") && !lists_setup(b"MCRS|Vox.Enter"));
+        // an older client's decoder meets the new kinds as an unknown kind (it ignores the message)
+        let bytes = encode(&Message::SetupAsk { x: 1, y: 2, z: 3 }).unwrap();
+        assert_eq!(&bytes[..2], &[VERSION, KIND_SETUP_ASK]);
+        assert_eq!(decode(&[VERSION, 99]), Err(VoxError::Kind(99)));
     }
 
     #[test]

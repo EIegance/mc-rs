@@ -11,6 +11,9 @@ pub enum Tx {
     /// `Text.literal(a).appendLiteral(b).appendLiteral(c)`: the pieces as siblings, serialized as `{"text":["a","b","c"]}`.
     Seq(Vec<String>),
     Tr { key: String, args: Vec<Tx>, color: Option<&'static str>, italic: bool },
+    /// `head` followed by a green `label` that carries a `clickEvent` (`action`: `run_command` or `suggest_command`, `value`): ours (the `/locate`
+    /// Teleport button), serialized as `{"text":[head,{"color":"green","text":label,"clickEvent":{"action":..,"value":..}}]}`.
+    Click { head: String, label: String, action: &'static str, value: String },
 }
 
 impl Tx {
@@ -38,7 +41,7 @@ impl Tx {
     pub fn color(mut self, c: &'static str) -> Tx {
         match &mut self {
             Tx::Lit { color, .. } | Tx::Tr { color, .. } => *color = Some(c),
-            Tx::Seq(_) => panic!("a colored sibling text is not ported"),
+            Tx::Seq(_) | Tx::Click { .. } => panic!("a colored sibling text is not ported"),
         }
         self
     }
@@ -46,7 +49,7 @@ impl Tx {
     pub fn italic(mut self) -> Tx {
         match &mut self {
             Tx::Lit { italic, .. } | Tx::Tr { italic, .. } => *italic = true,
-            Tx::Seq(_) => panic!("an italic sibling text is not ported"),
+            Tx::Seq(_) | Tx::Click { .. } => panic!("an italic sibling text is not ported"),
         }
         self
     }
@@ -67,6 +70,14 @@ impl Tx {
                 let items: Vec<String> = parts.iter().map(|p| format!("\"{}\"", gson_escape(p))).collect();
                 return format!("{{\"text\":[{}]}}", items.join(","));
             }
+            Tx::Click { head, label, action, value } => {
+                return format!(
+                    "{{\"text\":[\"{}\",{{\"color\":\"green\",\"text\":\"{}\",\"clickEvent\":{{\"action\":\"{action}\",\"value\":\"{}\"}}}}]}}",
+                    gson_escape(head),
+                    gson_escape(label),
+                    gson_escape(value)
+                );
+            }
         };
         let mut s = String::from("{");
         if let Some(c) = color {
@@ -77,7 +88,7 @@ impl Tx {
         }
         match self {
             Tx::Lit { text, .. } => s.push_str(&format!("\"text\":\"{}\"", gson_escape(text))),
-            Tx::Seq(_) => unreachable!("handled above"),
+            Tx::Seq(_) | Tx::Click { .. } => unreachable!("handled above"),
             Tx::Tr { key, args, .. } => {
                 s.push_str(&format!("\"translate\":\"{}\"", gson_escape(key)));
                 if !args.is_empty() {
@@ -102,6 +113,7 @@ impl Tx {
         match self {
             Tx::Lit { text, .. } => text.clone(),
             Tx::Seq(parts) => parts.concat(),
+            Tx::Click { head, label, .. } => format!("{head}{label}"),
             Tx::Tr { key, args, .. } => {
                 let rendered: Vec<String> = args.iter().map(|a| a.render(lang)).collect();
                 lang.format(key, &rendered)

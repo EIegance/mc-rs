@@ -27,6 +27,7 @@ pub mod hook_channel;
 pub mod ids_channel;
 pub mod keepalive;
 pub mod lod_channel;
+pub mod gen_channel;
 pub mod packets;
 pub mod packets_gen;
 pub mod pick_channel;

@@ -134,10 +134,6 @@ pub struct DedicatedSettings {
     /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS; not vanilla properties): hostile mobs below y 0 hunt the players in the
     /// Deep; no Nether portal below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
     pub deep_rules: mc_core::world::DeepRules,
-    /// STRUCTURES-1 (`surface-ruins`, `deep-ruins`; not vanilla properties): the game's built-in ruins on the surface, and (at a NEW deep world's
-    /// creation) below y 0. Both default true (also when the file lacks the key, which is never written); false is vanilla.
-    pub surface_ruins: bool,
-    pub deep_ruins: bool,
     /// The extension `max-lod-render-distance` (SRV-RD, the far ring; not a vanilla property): the farthest distance, in chunks, past `view-distance`
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
@@ -152,6 +148,9 @@ pub struct DedicatedSettings {
     /// The extension `share-skins` (not a vanilla property): whether the server relays the skins Rust clients upload (`skin_share`). Default true;
     /// read (and written back) only when the file has it, so the file stays what vanilla writes.
     pub share_skins: bool,
+    /// The extension `lod-share-worldgen` (not a vanilla property, SEEDGEN-LOD S3): Rust clients are sent the world's seed, bounds and generator config so they
+    /// build the distant terrain of unexplored land themselves (`gen_net`). Default true; read only when the file has the key, never written back.
+    pub lod_share_worldgen: bool,
     /// The extension `sort-assist` (not a vanilla property): Rust clients may sort a chest or inventory with one message (`sort_net`; EXT-SORT-8).
     /// Default true; read only when the file has it, never written back.
     pub sort_assist: bool,
@@ -387,7 +386,8 @@ impl DedicatedSettings {
             let split_monsters = p.contains("mob-cap-split-monsters") && p.get_bool("mob-cap-split-monsters", false);
             mc_core::world::MobCaps { monster, creature, ambient, water, split_monsters, monster_surface, monster_underground, deep_cap, deep_monster, deep_creature, deep_ambient, deep_water }
         };
-        let server_relight = p.contains("server-relight") && p.get_bool("server-relight", false);
+        // (on unless the file says false: the 0.7.13 playtest; an absent key is on, as the registry's default says, and the file does not gain it)
+        let server_relight = if p.contains("server-relight") { p.get_bool("server-relight", true) } else { true };
         // (each key is read only when present: an absent key is on, as the registry's default says, and the file does not gain it)
         let modern_trapdoors = if p.contains("modern-trapdoors") { p.get_bool("modern-trapdoors", true) } else { true };
         let craft_shift_grid = if p.contains("craft-shift-into-grid") { p.get_bool("craft-shift-into-grid", true) } else { true };
@@ -414,13 +414,12 @@ impl DedicatedSettings {
             hunt: !p.contains("deep-hunt") || p.get_bool("deep-hunt", true),
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
-        let surface_ruins = !p.contains("surface-ruins") || p.get_bool("surface-ruins", true);
-        let deep_ruins = !p.contains("deep-ruins") || p.get_bool("deep-ruins", true);
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
         let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
         let share_skins = if p.contains("share-skins") { p.get_bool("share-skins", true) } else { true };
+        let lod_share_worldgen = if p.contains("lod-share-worldgen") { p.get_bool("lod-share-worldgen", true) } else { true };
         let sort_assist = if p.contains("sort-assist") { p.get_bool("sort-assist", true) } else { true };
         let log_times = if p.contains("server-log-times") { p.get_bool("server-log-times", true) } else { true };
         let world_newer_warning = !p.contains("world-newer-warning") || p.get_bool("world-newer-warning", true);
@@ -536,12 +535,11 @@ impl DedicatedSettings {
             snow_golem_damage,
             mob_perf,
             deep_rules,
-            surface_ruins,
-            deep_ruins,
             max_lod_render_distance,
             lod_server_cache,
             simulation_distance,
             share_skins,
+            lod_share_worldgen,
             sort_assist,
             log_times,
             world_newer_warning,
@@ -657,9 +655,7 @@ impl DedicatedSettings {
             v.push(format!("worldgen=true: an extension: a new world gets its own world generation settings in its worldgen folder (preset {}); vanilla 1.6.4 has none of it", self.worldgen_preset));
         }
         // (no line for modern-trapdoors or craft-shift-into-grid: they are on by default, so a line would print at every start)
-        if self.server_relight {
-            v.push("server-relight=true: an extension: the server relights stale light and resends it; changes mob spawning / grass / snow where light was wrong".to_string());
-        }
+        // (no line for server-relight: it is on by default, so a line would print at every start)
         if self.extended_view_distance {
             v.push("extended-view-distance=true is an extension: view-distance may go up to 80 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
         }
@@ -676,6 +672,15 @@ impl DedicatedSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ruins are World Studio worldgen options (2026-11-15), not server settings: a file that still has the old keys loads without a notice or an error.
+    #[test]
+    fn the_old_ruins_keys_of_a_server_properties_file_are_ignored() {
+        let mut p = ServerProperties::from_text(b"surface-ruins=true\ndeep-ruins=false\nmotd=hi\n").unwrap();
+        let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
+        assert!(s.notices().iter().all(|n| !n.contains("ruins")), "{:?}", s.notices());
+        assert!(p.store_text(0).contains("motd=hi"));
+    }
 
     #[test]
     fn monster_spawn_block_light_limit_is_read_only_when_present_and_clamped_to_0_15() {
@@ -789,17 +794,17 @@ worldgen-preset=rare-diamonds
     }
 
     #[test]
-    fn server_relight_is_off_unless_the_file_says_true_and_is_never_added_to_the_file() {
+    fn server_relight_is_on_unless_the_file_says_false_and_is_never_added_to_the_file() {
         let read = |text: &[u8]| {
             let mut p = ServerProperties::from_text(text).unwrap();
             let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false);
-            (s.server_relight, s.notices().iter().any(|n| n.starts_with("server-relight=true")), p.store_text(0))
+            (s.server_relight, s.notices().iter().any(|n| n.starts_with("server-relight")), p.store_text(0))
         };
         let (v, notice, file) = read(b"");
-        assert!(!v && !notice && !file.contains("server-relight"), "{file}");
+        assert!(v && !notice && !file.contains("server-relight"), "{file}");
         for (text, want) in [(&b"server-relight=true\n"[..], true), (b"server-relight=false\n", false), (b"server-relight=maybe\n", false)] {
             let (v, notice, _) = read(text);
-            assert_eq!((v, notice), (want, want), "{text:?}");
+            assert_eq!((v, notice), (want, false), "{text:?}");
         }
     }
 

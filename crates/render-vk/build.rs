@@ -28,6 +28,8 @@ fn main() {
         found += 1;
         println!("cargo:rerun-if-changed={}", path.display());
         let mut src = std::fs::read_to_string(&path).expect("read shader");
+        // (a line `//#include "parts/NAME.wgsl"` is replaced by the file, one level: the fog of the distant terrain is shared this way)
+        src = include_parts(dir, &src);
         let name = path.file_stem().expect("stem").to_string_lossy().into_owned();
         // (the reverse-Z depth helper, see the part's header)
         if DEPTH_USERS.contains(&name.as_str()) {
@@ -54,6 +56,24 @@ fn main() {
         }
     }
     std::fs::write(Path::new(&out).join("shader_hash.txt"), format!("{h:016x}")).expect("write shader hash");
+}
+
+/// Replaces every line `//#include "parts/NAME.wgsl"` by the part file (not nested); `cargo:rerun-if-changed=shaders` covers the parts.
+fn include_parts(dir: &Path, src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        if let Some(rest) = line.trim().strip_prefix("//#include \"") {
+            let name = rest.trim_end_matches('"');
+            let part = dir.join(name);
+            println!("cargo:rerun-if-changed={}", part.display());
+            out.push_str(&std::fs::read_to_string(&part).unwrap_or_else(|e| panic!("include {}: {e}", part.display())));
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// WGSL source -> SPIR-V file.

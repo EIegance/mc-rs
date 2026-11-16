@@ -49,8 +49,9 @@ def gfx_text(view, ring, n):
     return "\n".join(lines) + "\n"
 
 
-def spec_text(x, y, z, warm, yaw, pitch, fly=0, speed=1.0, flyyaw=0.0):
+def spec_text(x, y, z, warm, yaw, pitch, fly=0, speed=1.0, flyyaw=0.0, extra=None):
     k = {"x": x, "y": y, "z": z, "warm": warm, "spin": 0, "fly": fly, "speed": speed, "flyyaw": flyyaw, "yaw": yaw, "pitch": pitch, "steady": 1, "tail": 0}
+    k.update(extra or {})  # (LOD-V2 V2-0: daytime / clear / zoom / zoom_at, the keys of client/src/bench.rs)
     return "".join(f"{a}={b}\n" for a, b in k.items())
 
 

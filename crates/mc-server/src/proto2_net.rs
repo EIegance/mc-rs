@@ -229,6 +229,18 @@ impl Net {
         self.players[idx].v2.sent.remove(&key);
     }
 
+    /// A column left the player's view but the client keeps it (the far ring demoted it): its band sections are dropped first, so none stays stale
+    /// once the server stops tracking them (audit 1115 #3). Then the column is forgotten.
+    pub(crate) fn proto2_unload_column(&mut self, idx: usize, key: (i32, i32)) {
+        let mask = self.players[idx].v2.sent.get(&key).copied().unwrap_or(0);
+        if mask != 0 {
+            let list: Vec<i8> = (0..64).filter(|b| mask >> b & 1 != 0).map(|b| (b - 8) as i8).collect();
+            let tick = self.ticks;
+            self.send(idx, tick, &p2::BandUnload { chunk_x: key.0, chunk_z: key.1, sections: list });
+        }
+        self.proto2_forget_column(idx, key);
+    }
+
     /// Whether v2 packets can go to player `idx` in `world`.
     pub(crate) fn v2_to(&self, world: &World, idx: usize) -> bool {
         self.players[idx].v2.is_active_for(world.bounds())

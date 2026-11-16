@@ -444,3 +444,13 @@ fn a_generated_world_drawn_at_32_and_80_chunks() {
     eprintln!("{log}");
     drop(r);
 }
+
+/// LOD-V2 V2-0, FAULT 1 (thin dark line across water at the LOD / real seam). The cause (ranked hypothesis, docs/extensions/lod/V2-PLAN.md section 1): the real
+/// mesher draws a fluid side wall against a column the real renderer does not draw at the cover edge, and it shows through the LOD water. A faithful check
+/// needs the game's block textures and a GPU frame, so it is not headless: it is the `water streaks` number that `tools/scripts/lod_look_shots.py shots
+/// --scenes OS --diag 8,9` prints (must be 0 runs once V2-1 has landed). This test keeps the fault listed in the suite.
+#[test]
+#[ignore = "needs the GPU and the game's textures: the water-streak count of lod_look_shots.py (spot OS) is the check; must be 0 after V2-1"]
+fn no_dark_water_line_at_the_real_lod_seam() {
+    panic!("run: python -I tools/scripts/lod_look_shots.py shots --exe mc-client.exe --slice v2-1 --scenes OS --diag 8,9 --diag-scenes OS; expect 'water streaks: L 0 runs'");
+}

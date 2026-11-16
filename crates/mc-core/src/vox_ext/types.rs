@@ -254,6 +254,8 @@ pub mod flag {
     /// Alpha 4 (A4-2): the villager reached / lost a level at today's dawn and the show waits for a player within 24 blocks (cleared at the next dawn evaluation).
     pub const LEVEL_UP_SHOW: i32 = 1 << 26;
     pub const LEVEL_DOWN_SHOW: i32 = 1 << 27;
+    /// Alpha 4 (A4-4): the villager is on a work visit and carries the goods of its trade (a runtime bit: the goal's stop clears it, never saved).
+    pub const CARRY: i32 = 1 << 28;
 }
 
 /// One offer of a VOX trader (`Vox.Offers`): the payment slots, the result, the uses so far and the stock, and the level tier it came from.

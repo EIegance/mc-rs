@@ -197,6 +197,8 @@ pub fn set_dyn_lights(block: &mut [u8], lights: &super::dynlight::DynLights, cam
         return;
     }
     block[UNIFORM_OFF_DYN..UNIFORM_OFF_DYN + 4].copy_from_slice(&(lights.len() as u32).to_le_bytes());
+    // (`dyn_count.w`: the strength curve word, 0 = the lines `level - distance`)
+    block[UNIFORM_OFF_DYN + 12..UNIFORM_OFF_DYN + 16].copy_from_slice(&lights.curve().to_le_bytes());
     for (i, l) in lights.pack(cam).iter().take(lights.len()).enumerate() {
         for (k, v) in l.iter().enumerate() {
             let at = UNIFORM_OFF_DYN_LIGHTS + i * 16 + k * 4;

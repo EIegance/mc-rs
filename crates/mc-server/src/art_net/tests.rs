@@ -270,8 +270,10 @@ fn a_hash_mismatch_is_rejected_and_nothing_is_stored() {
     let w = who("Alice", 1);
     let b = Begin { total: other.len() as u32, ..begin_of(&good, PAINTING) };
     assert_eq!(only_result(a.begin(&w, b, 1)).0, Code::Continue);
-    let r = a.upload_chunk(&w, ch::sha256(&good), 0, &other, 1);
-    assert_eq!(only_result(r).0, Code::Mismatch);
+    // (the hash is checked by the check thread, not on the tick: the answer comes with the finished checks)
+    assert!(a.upload_chunk(&w, ch::sha256(&good), 0, &other, 1).is_empty());
+    let done = finish(&mut a);
+    assert_eq!((done.len(), done[0].code), (1, Code::Mismatch));
     assert_eq!(a.validating(), 0);
     assert_eq!(a.partials(), 0);
     assert!(a.store().unwrap().is_empty());
@@ -631,8 +633,10 @@ fn the_same_file_uploaded_again_makes_the_second_player_a_charged_co_owner() {
     assert_eq!(only_result(c.begin(&bob, begin_of(&q, PAINTING), 1)).0, Code::Continue);
     assert!(send_all(&mut c, &alice, &q, 0, 7000).is_empty());
     assert_eq!(finish(&mut c).len(), 1);
-    let late = send_all(&mut c, &bob, &q, 0, 7000);
-    assert_eq!(only_result(late), (Code::Ok, 0));
+    // (MEDIA audit 1115 #6: the hash is checked off the tick, the answer comes with the check)
+    assert!(send_all(&mut c, &bob, &q, 0, 7000).is_empty());
+    let done = finish(&mut c);
+    assert_eq!((done.len(), done[0].code), (1, Code::Ok));
     assert_eq!(c.store().unwrap().row(&hex_of(&q)).unwrap().owners, ["Alice", "Bob"]);
 }
 
@@ -1330,7 +1334,9 @@ fn with_hardening_a_hash_alone_claims_nothing_and_a_trashed_file_is_not_restored
     assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice"]);
     assert!(!a.may_write(&hex_of(&p), "bob", false));
     // ... and owns it once the bytes arrived (the same hash, the same file)
-    assert_eq!(only_result(send_all(&mut a, &bob, &p, 0, 7000)), (Code::Ok, 0));
+    assert!(send_all(&mut a, &bob, &p, 0, 7000).is_empty());
+    let done = finish(&mut a);
+    assert_eq!((done.len(), done[0].code), (1, Code::Ok));
     assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice", "Bob"]);
     // the owners' own claim is still served at once
     assert_eq!(only_result(a.begin(&alice, begin_of(&p, PAINTING), 1)).0, Code::Ok);
@@ -1344,4 +1350,31 @@ fn with_hardening_a_hash_alone_claims_nothing_and_a_trashed_file_is_not_restored
     assert_eq!(a.store().unwrap().row(&hex_of(&q)).unwrap().state, State::Removed);
     assert_eq!(only_result(a.begin(&alice, begin_of(&q, PAINTING), 1)).0, Code::Ok);
     assert_eq!(a.store().unwrap().row(&hex_of(&q)).unwrap().state, State::Live);
+}
+
+/// MEDIA audit 1115 #6: the hash is checked off the tick, and a file the server got meanwhile is claimed only by bytes that really are that file.
+#[test]
+fn a_mismatching_upload_of_a_file_the_server_has_by_now_claims_nothing() {
+    let t = Tmp::new("claim_mismatch");
+    let mut a = state(&t, ArtConfig::default());
+    let p = png(11);
+    let hash = ch::sha256(&p);
+    let (alice, bob, mallory) = (who("Alice", 1), who("Bob", 2), who("Mallory", 3));
+    // Bob and Mallory both begin the upload before the server has the file
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+    let junk = vec![7u8; p.len()];
+    assert_eq!(only_result(a.begin(&mallory, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+    // Alice stores the file meanwhile
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    // Mallory sends garbage under that hash: refused, and she owns nothing
+    assert!(a.upload_chunk(&mallory, hash, 0, &junk, 5).is_empty());
+    let done = finish(&mut a);
+    assert_eq!(done[0].code, Code::Mismatch);
+    assert!(!a.store().unwrap().row(&ch::hex(&hash)).unwrap().owned_by("Mallory"));
+    // Bob sends the real bytes: he co-owns it, and there is still one copy
+    assert!(a.upload_chunk(&bob, hash, 0, &p, 5).is_empty());
+    let done = finish(&mut a);
+    assert_eq!(done[0].code, Code::Ok);
+    assert!(a.store().unwrap().row(&ch::hex(&hash)).unwrap().owned_by("Bob"));
+    assert_eq!(a.store().unwrap().len(), 1);
 }

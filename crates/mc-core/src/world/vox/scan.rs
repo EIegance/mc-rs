@@ -516,21 +516,22 @@ impl World {
         r
     }
 
-    /// Whether a Ledger at `pos` stands in a qualifying room (plan section 6: >= 40 floor cells, a bell within 16 blocks).
-    pub(in crate::world) fn vox_ledger_valid(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> bool {
-        if self.vox_nearest_bell(pos[0], pos[1], pos[2], 16).is_none() {
-            return false;
-        }
+    /// The room a Ledger at `pos` stands in (plan section 6: >= [`LEDGER_ROOM_MIN`] floor cells; user 2026-11-15: no bell or banner rule). None: no free cell beside the block.
+    pub(in crate::world) fn vox_ledger_room(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> Option<Room> {
         // the room around the block: flood from the cell beside it that has room above
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let (x, z) = (pos[0] + dx, pos[2] + dz);
             let (a, b) = (self.vox_block(x, pos[1], z), self.vox_block(x, pos[1] + 1, z));
             if a >= 0 && b >= 0 && !wall(a) && passable(b) {
-                let room = self.vox_room(cfg, [x, pos[1], z]);
-                return room.state == RoomState::Ok && room.eff >= 40.0;
+                return Some(self.vox_room(cfg, [x, pos[1], z]));
             }
         }
-        false
+        None
+    }
+
+    /// Whether a Ledger at `pos` stands in a qualifying room.
+    pub(in crate::world) fn vox_ledger_valid(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> bool {
+        self.vox_ledger_room(cfg, pos).is_some_and(|room| room.state == RoomState::Ok && room.eff >= f64::from(crate::vox_ext::ledger::LEDGER_ROOM_MIN))
     }
 }
 

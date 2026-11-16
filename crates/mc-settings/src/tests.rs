@@ -250,7 +250,7 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
     // the rows of the two pages: the sub-page holds the world rules, Gameplay keeps the rest with its sub-page button under the cap
     assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "server_hardening", "modern_commands", "modern_trapdoors", "world_newer_warning", "ca_enabled", "sonar_block"]);
-    assert_eq!(page_settings(PageId::Structures).map(|s| s.key).collect::<Vec<_>>(), ["world_gen", "content_packs", "surface_ruins", "deep_ruins"]);
+    assert_eq!(page_settings(PageId::Structures).map(|s| s.key).collect::<Vec<_>>(), ["world_gen", "content_packs"]);
     assert_eq!(page(PageId::Structures).parent, Some(PageId::WorldRules));
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
     assert_eq!(gameplay, 12, "Gameplay has {gameplay} controls and navs (the update row, the World Rules button and the Voice Chat screen's button among them)");
@@ -516,6 +516,18 @@ fn a_file_with_the_removed_table_culling_key_still_loads() {
     assert_eq!(map.get("be_cheap_culling").map(String::as_str), Some("off"));
     let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
     assert!(text.contains("be_cheap_culling=off") && text.contains("vk_table_cull=on"));
+}
+
+/// The ruins moved from settings to the world gen config (World Studio, 2026-11-15): the keys are no setting, a file that still has them loads
+/// without a warning and the other keys read as before.
+#[test]
+fn a_file_with_the_removed_ruins_keys_still_loads() {
+    assert!(setting("surface_ruins").is_none() && setting("deep_ruins").is_none());
+    let old = "# Rust client extensions (format 2)\nsurface_ruins=on\ndeep_ruins=off\nbe_cheap_culling=off\n";
+    let mut warnings = Vec::new();
+    let map = file::parse_file(old, &mut warnings);
+    assert!(warnings.is_empty());
+    assert_eq!(map.get("be_cheap_culling").map(String::as_str), Some("off"));
 }
 
 /// VULKAN-DEFAULT: the registry's renderer default is Vulkan; a file that never named one has it, an explicit `gl` is written and stays gl across a

@@ -109,9 +109,10 @@ const fn ends(s: Setting, low: Option<End>, high: Option<End>) -> Setting {
     Setting { control: Control::Slider { min, max, step, unit, low, high, file_div }, ..s }
 }
 
-/// The microphones by position in the system's list (the game shows the device's name in place of "Device 3").
+/// The microphones by position in the system's list (the game shows the device's name in place of "Device 3" and keeps the name beside the word).
 const MIC_DEVICES: &[(&str, &str)] =
-    &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8")];
+    &[("default", "Default"), ("1", "Device 1"), ("2", "Device 2"), ("3", "Device 3"), ("4", "Device 4"), ("5", "Device 5"), ("6", "Device 6"), ("7", "Device 7"), ("8", "Device 8"),
+      ("9", "Device 9"), ("10", "Device 10"), ("11", "Device 11"), ("12", "Device 12"), ("13", "Device 13"), ("14", "Device 14"), ("15", "Device 15"), ("16", "Device 16")];
 const MT_WHEELS: &[(&str, &str)] = &[("off", "Off"), ("down", "Down Moves Out"), ("up", "Up Moves Out")];
 const TALK_MODES: &[(&str, &str)] = &[("ptt", "Push to Talk"), ("activation", "Activation")];
 const VOICE_BITRATES: &[(&str, &str)] = &[("16", "16 kbit/s"), ("24", "24 kbit/s"), ("32", "32 kbit/s"), ("48", "48 kbit/s")];
@@ -234,7 +235,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks Vulkan draws (past 32: Extended View Distance); leftmost = Video Settings; single player sends more next world.")
+        .hint("Chunks drawn, up to 80; past 32 needs Extended View Distance (World > Simulation) and a server that allows it.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -298,7 +299,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("dynamic_lights_strength", Details, "Dyn. Light Strength", 0, 100, 5, "%", "50", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
-        .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
+        .hint("How strongly dynamic lights shine; 100% is full strength, lower reaches less far and fades out quickly.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
     tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)
@@ -869,7 +870,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick.")
         .at(U::Gameplay, "Controls"),
-    tog("bed_chat_history", Hud, "Bed Chat History", "on", Live)
+    tog("bed_chat_history", Fixes, "Bed Chat History", "on", Live)
         .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
         .at(U::Interface, "Screens"),
     tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
@@ -980,6 +981,10 @@ pub static SETTINGS: &[Setting] = &[
     // (a Backports feature that is also in the game; client only, so it does not need the launcher-only master switch)
     tog("bp_modern_f3", Hud, "Modern Debug Screen", "on", Live)
         .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text.")
+        .at(U::Interface, "Screens"),
+    // F3 day counter (client only): the modern debug screen's "Day N" counts the world's own age (ticks run) instead of the time of day
+    tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
+        .hint("The F3 screen counts the days the world has run, not changed by /time; off counts the time of day.")
         .at(U::Interface, "Screens"),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
@@ -1174,14 +1179,6 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
-    tog("surface_ruins", Structures, "Surface Ruins", "on", NextWorld)
-        .integrated("surface-ruins")
-        .hint("Rare small ruins in new chunks: a sunken courtyard, a fallen watchtower, a well, a pillar ring; off is vanilla.")
-        .at(U::World, "World Generation"),
-    tog("deep_ruins", Structures, "Deep Ruins", "on", NextWorld)
-        .integrated("deep-ruins")
-        .hint("A new Deep and Tall world gets rare ruins below y 0: a miner's camp, a crypt, a shrine, a library.")
-        .at(U::World, "World Generation"),
     tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
         .integrated("world-newer-warning")
         .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")
@@ -1271,9 +1268,9 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
-    tog("server_relight", MobRules, "Server Relight", "off", NextWorld)
+    tog("server_relight", MobRules, "Server Relight", "on", NextWorld)
         .integrated("server-relight")
-        .hint("The server repairs the stale light vanilla leaves and resends it to clients.")
+        .hint("The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla.")
         .at(U::World, "Rules"),
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
@@ -1499,6 +1496,10 @@ pub static SETTINGS: &[Setting] = &[
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()
         .hint("With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask.")
+        .at(U::Server, "Server"),
+    tog("lod-share-worldgen", Server, "Share World Generation", "true", Restart)
+        .dedicated()
+        .hint("Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves.")
         .at(U::Server, "Server"),
     tog("share-skins", Server, "Share Skins", "true", Restart)
         .dedicated()

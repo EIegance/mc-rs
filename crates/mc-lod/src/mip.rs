@@ -128,8 +128,13 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     }
     let mut bio = 0u8;
     let mut best_count = 0;
+    // (the "no data" biome 255 of `voxel::OPEN_AIR` casts no vote when any voxel of the group has a real biome; a group of nothing else stays "no data")
+    let known = g.iter().any(|&x| voxel::biome(x) != voxel::NO_DATA_BIOME);
     for &i in &ORDER {
         let b = voxel::biome(g[i]);
+        if known && b == voxel::NO_DATA_BIOME {
+            continue;
+        }
         let count = g.iter().filter(|&&x| voxel::biome(x) == b).count();
         if count > best_count {
             best_count = count;
@@ -145,8 +150,8 @@ pub fn downsample(parent: SectionKey, kids: &[Option<&Section>; 8], table: &Clas
     downsample_over(parent, kids, table, None)
 }
 
-/// [`downsample`] over what the parent held before (SEEDGEN-LOD, `base`): a voxel the children leave as open air with no biome ([`voxel::OPEN_AIR`]: a child that
-/// is not stored, or the part of one that was never filled) keeps the base's voxel when the base is not `Real` and holds a block there (distant terrain
+/// [`downsample`] over what the parent held before (SEEDGEN-LOD, `base`): a voxel the children leave as "no data" ([`voxel::OPEN_AIR`]: a child that
+/// is not stored, or the part of one that was never filled; real air a chunk reported is [`voxel::KNOWN_AIR`] and wins over the base: LOD data audit H1) keeps the base's voxel when the base is not `Real` and holds a block there (distant terrain
 /// made from the seed at this level stays where the children have no data yet). A parent that took anything from the base is `Mixed`.
 pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: &ClassTable, base: Option<&Section>) -> Section {
     let source = kids.iter().flatten().map(|s| Some(s.source)).fold(None, Source::combine).unwrap_or(Source::Real);
@@ -222,7 +227,7 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
             let m = downsample_over(p, &refs, table, base.as_ref());
             let old = store.meta(p);
             // (L2: a changed stamp alone is not a change: re-ingesting identical blocks must stop here, not rewrite every level above)
-            let write_needed = if m.is_all_air() {
+            let write_needed = if m.is_no_data() {
                 old.is_some()
             } else {
                 old.is_none_or(|o| o.version != m.version() || o.source != m.source || o.edges != m.edges())
@@ -398,6 +403,47 @@ mod tests {
         let air = p.get(20, 20, 20);
         assert!(voxel::is_air(air) && voxel::sky_light(air) == 15 && voxel::block_light(air) == 0, "{air:#x}");
         assert_eq!(p.get(20, 3, 3), voxel::OPEN_AIR);
+    }
+
+    /// LOD data audit H1 / M3: a child that holds real air (a chunk row without a block, over an ocean column too: biome 0) beats the seed terrain the base has
+    /// there; only the octants whose child holds no data take the base.
+    #[test]
+    fn known_air_wins_over_the_seed_base_and_no_data_takes_it() {
+        let t = table();
+        let p = SectionKey::new(0, 1, 0, 0, 0);
+        let stone = filled(p.child(0), Source::Real, 1, |_, _, _| v(STONE), &t);
+        // child 4 (above child 0) is real and empty: all air, biome 0 (an ocean column), sky 15
+        let mut air = Section::empty(p.child(4), Source::Real, 1);
+        for i in 0..SECTION_VOLUME {
+            air.set(i & 31, (i >> 10) & 31, (i >> 5) & 31, voxel::KNOWN_AIR);
+        }
+        air.refresh(&t);
+        assert!(air.is_all_air() && !air.is_no_data());
+        // the base: seed stone everywhere above the first layer
+        let base = filled(p, Source::Seed, 9, |_, y, _| if y >= 1 { v(STONE) } else { 0 }, &t);
+        let mut kids: [Option<&Section>; 8] = [None; 8];
+        kids[0] = Some(&stone);
+        kids[4] = Some(&air);
+        let m = downsample_over(p, &kids, &t, Some(&base));
+        // octant 4 (x, z < 16, y >= 16): real air, the seed stone is gone
+        assert!(voxel::is_air(m.get(3, 20, 3)), "real air over the seed hill: {:#x}", m.get(3, 20, 3));
+        assert_ne!(m.get(3, 20, 3), voxel::OPEN_AIR);
+        // octant 1 (x >= 16): no child, the seed base fills it
+        assert_eq!(voxel::block_id(m.get(20, 3, 3)), STONE);
+        assert_eq!(m.source, Source::Mixed);
+        // and a real-air voxel is not the "no data" value, an ocean column's included
+        assert_ne!(voxel::KNOWN_AIR, voxel::OPEN_AIR);
+        assert_ne!(voxel::biome(voxel::OPEN_AIR), 0);
+    }
+
+    /// LOD data audit H1: the biome 255 of "no data" casts no vote against a real biome.
+    #[test]
+    fn no_data_air_does_not_vote_for_the_biome() {
+        let t = table();
+        let st = pack(STONE << 4, 4, 0xF0);
+        let g = grp([st, voxel::OPEN_AIR, voxel::OPEN_AIR, voxel::OPEN_AIR], [voxel::OPEN_AIR; 4]);
+        assert_eq!(voxel::biome(reduce_group(&g, &t)), 4);
+        assert_eq!(reduce_group(&[voxel::OPEN_AIR; 8], &t), voxel::OPEN_AIR, "a group of nothing is still no data");
     }
 
     #[test]

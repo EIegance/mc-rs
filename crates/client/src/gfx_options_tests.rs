@@ -348,12 +348,12 @@ fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_ope
     // Vulkan: 2 to 32, every value kept (also a preset's number)
     assert_eq!(render_distance_edit(20, true, false), (20, "render_distance", Some("20".to_string())));
     assert_eq!(render_distance_edit(16, true, false), (16, "render_distance", Some("16".to_string())));
-    assert_eq!(render_distance_edit(99, true, false), (32, "render_distance", Some("32".to_string())));
+    assert_eq!(render_distance_edit(99, true, false), (80, "render_distance", Some("80".to_string())), "the slider always reaches 80");
     assert_eq!(render_distance_edit(0, true, false), (2, "render_distance", Some("2".to_string())));
     // Extended View Distance on: the same slider goes to 80
     assert_eq!(render_distance_edit(64, true, true), (64, "render_distance", Some("64".to_string())));
     assert_eq!(render_distance_edit(99, true, true), (80, "render_distance", Some("80".to_string())));
-    assert_eq!(render_distance_edit(64, true, false).0, 32, "off: the 32 the game always had");
+    assert_eq!(render_distance_edit(64, true, false).0, 64, "off: the slider says 64, the game draws limit_render_distance (32)");
     // OpenGL: 2 to 16; a preset's distance removes the key (options.txt has the preset), the others keep it
     assert_eq!(render_distance_edit(12, false, false), (12, "render_distance_gl", Some("12".to_string())));
     assert_eq!(render_distance_edit(3, false, false), (3, "render_distance_gl", Some("3".to_string())));
@@ -362,7 +362,7 @@ fn the_slider_writes_render_distance_with_vulkan_and_render_distance_gl_with_ope
     }
     assert_eq!(render_distance_edit(30, false, false), (16, "render_distance_gl", None), "limited to Far");
     assert_eq!(render_distance_edit(60, false, true).0, 16, "OpenGL never goes past Far");
-    assert_eq!(range_for(true, false), (2, 32));
+    assert_eq!(range_for(true, false), (2, 80));
     assert_eq!(range_for(true, true), (2, 80));
     assert_eq!(range_for(false, false), (2, 16));
     assert_eq!(range_for(false, true), (2, 16));

@@ -167,3 +167,36 @@ fn a_window_form_version_published_again_keeps_its_number() {
     assert_eq!(store.versions().len(), 1, "no duplicate version");
     assert_eq!(store.active_stamp().config, legacy);
 }
+
+/// STRUCTURES-1 (ruins are worldgen options, 2026-11-15): `structures.surface_ruins` at its default (off) changes no fingerprint and is written
+/// to no version file (a build from before the key opens the world: the types refuse unknown keys); a config that enables it has its own
+/// version, and the flags round-trip through the store.
+#[test]
+fn the_surface_ruins_flag_is_invisible_while_off_and_round_trips_when_on() {
+    let plain = WorldgenConfig::vanilla();
+    assert!(!plain.gen.structures.surface_ruins && !plain.gen.deep.ruins, "default off: a plain world has no ruins");
+    assert!(!plain.hash_input().contains("surface_ruins"), "the default is left out of the fingerprint");
+    assert!(!plain.version_file_json().contains("surface_ruins"), "and out of the version file");
+    assert!(!deep_changed().version_file_json().contains("ruins"), "a changed deep section does not write the off flag either");
+    let mut on = plain.clone();
+    on.name = "with ruins".into();
+    on.gen.structures.surface_ruins = true;
+    on.gen.deep.ruins = true;
+    assert_ne!(on.content_hash(), plain.content_hash());
+    assert!(on.version_file_json().contains("\"surface_ruins\": true"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = WorldGenStore::create(dir.path(), &plain).unwrap();
+    let plain_hash = store.active_version().hash.clone();
+    assert_eq!(plain_hash, plain.content_hash());
+    store.publish(&on).unwrap();
+    let hash = store.active_version().hash.clone();
+    drop(store);
+    let again = WorldGenStore::open(dir.path()).unwrap().unwrap();
+    let cfg = again.active_config().unwrap();
+    assert!(cfg.gen.structures.surface_ruins && cfg.gen.deep.ruins);
+    assert_eq!(cfg.content_hash(), hash);
+    assert!(cfg.matches_stored_hash(&hash));
+    // an old version file without the key loads with the ruins off
+    let old = plain.version_file_json();
+    assert!(!WorldgenConfig::from_json_str(&old).unwrap().gen.structures.surface_ruins);
+}

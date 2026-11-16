@@ -22,6 +22,8 @@ use crate::Net;
 
 /// How near (blocks) a player must be to a village's Ledger to edit it.
 const EDIT_REACH: f64 = 48.0;
+/// How near (blocks) a player must be to a Ledger to keep its setup screen fed.
+const SETUP_REACH: f64 = 16.0;
 
 /// The most often one player is shown the title of one village (ticks: 5 minutes).
 pub const ENTER_COOLDOWN: i32 = 6000;
@@ -342,6 +344,41 @@ pub fn edit_of(op: u8, text: &str) -> Option<Edit> {
     })
 }
 
+/// The SetupStatus message of a Ledger's setup status.
+pub fn setup_message(s: &mc_core::vox_ext::ledger::LedgerSetup, pos: (i32, i32, i32), reply: bool) -> Message {
+    use mc_core::vox_ext::ledger::{SetupConsul, SetupRoom};
+    let room = match s.room {
+        SetupRoom::Ok => ch::setup_room::OK,
+        SetupRoom::TooSmall => ch::setup_room::TOO_SMALL,
+        SetupRoom::Open => ch::setup_room::OPEN,
+        SetupRoom::Unknown => ch::setup_room::UNKNOWN,
+        SetupRoom::NoSpace => ch::setup_room::NO_SPACE,
+    };
+    let consul = match s.consul {
+        SetupConsul::Claimed => ch::setup_consul::CLAIMED,
+        SetupConsul::Free => ch::setup_consul::FREE,
+        SetupConsul::None => ch::setup_consul::NONE,
+    };
+    let clamp = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    // (names are at most 24 characters in the records; the wire limit is 64 bytes)
+    let name: String = s.village_name.chars().take(ledger::MAX_NAME_CHARS).collect();
+    Message::SetupStatus {
+        x: pos.0,
+        y: pos.1,
+        z: pos.2,
+        reply,
+        inside: s.inside,
+        village: s.village_id,
+        name,
+        distance: clamp(s.distance),
+        radius: clamp(s.radius),
+        room,
+        floor: clamp(s.floor),
+        consul,
+        free: clamp(s.free),
+    }
+}
+
 /// The parts bits of Hello (bit 0 levels, 1 economy, 2 happiness, 3 guards, 4 patrols, 5 cleric magic, 6 village life, 7 hostile).
 pub fn parts_bits(p: mc_core::vox_ext::VoxParts) -> u8 {
     p.bits()
@@ -372,6 +409,8 @@ impl Net {
         if ch::lists_enter(data.unwrap_or_default()) {
             self.players[idx].vox_enter = Some(EnterTracker::default());
         }
+        // (2026-11-15: the Ledger setup screen; a client without it gets the chat line)
+        self.players[idx].vox_setup = ch::lists_setup(data.unwrap_or_default());
         self.vox_send(idx, &Message::Hello { parts: parts_bits(vox.cfg.parts) });
         self.vox_send(idx, &Message::Ui { flags: ui_flags(&vox.cfg) });
     }
@@ -424,13 +463,45 @@ impl Net {
     }
 
     /// The Ledger block was used: the Ledger UI of the village it belongs to.
-    pub(crate) fn vox_open_ledger_block(&mut self, world: &World, idx: usize, pos: (i32, i32, i32)) {
+    pub fn vox_open_ledger_block(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         if !self.players[idx].vox_registered {
             return;
         }
         match world.vox_village_with_ledger(pos.0, pos.1, pos.2) {
             Some(vi) => self.vox_show_village(world, idx, vi),
+            // (2026-11-15: a Ledger that is not set up opens the setup screen for a client that has it, the chat line for any other)
+            None if self.players[idx].vox_setup => self.vox_send_setup(world, idx, pos, false),
             None => self.vox_chat(idx, "This Ledger is not part of a village yet."),
+        }
+    }
+
+    /// The SetupStatus of the Ledger at `pos` to player `idx` (`reply`: the answer to a SetupAsk).
+    fn vox_send_setup(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32), reply: bool) {
+        if let Some(s) = world.vox_ledger_setup(pos) {
+            let m = setup_message(&s, pos, reply);
+            self.vox_send(idx, &m);
+        }
+    }
+
+    /// SetupAsk: the open setup screen wants a fresh status. Answered for a Ledger block within reach that is still not set up (a set up one answers with the
+    /// village's own UI, which replaces the setup screen); at most every 5 ticks per player.
+    fn vox_setup_ask(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        let now = world.time;
+        if !self.players[idx].vox_setup || now.saturating_sub(self.players[idx].vox_setup_at) < 5 {
+            return;
+        }
+        let near = world.entity_map.get(&self.players[idx].eid).is_some_and(|p| {
+            let b = p.base();
+            let (dx, dy, dz) = (b.x - f64::from(pos.0), b.y - f64::from(pos.1), b.z - f64::from(pos.2));
+            dx * dx + dy * dy + dz * dz <= SETUP_REACH * SETUP_REACH
+        });
+        if !near || world.get_block(pos.0, pos.1, pos.2) != i32::from(mc_backports::ids::LEDGER) {
+            return;
+        }
+        self.players[idx].vox_setup_at = now;
+        match world.vox_village_with_ledger(pos.0, pos.1, pos.2) {
+            Some(vi) => self.vox_show_village(world, idx, vi),
+            None => self.vox_send_setup(world, idx, pos, true),
         }
     }
 
@@ -531,6 +602,7 @@ impl Net {
                     }
                 }
             }
+            Message::SetupAsk { x, y, z } => self.vox_setup_ask(world, idx, (x, y, z)),
             Message::VillageEdit { village, op, text } => self.vox_edit(world, idx, village, op, &text),
             Message::PatrolEdit { village, op, entity, patrol, sector, name } => self.vox_patrol_edit(world, idx, village, op, entity, patrol, sector, &name),
             _ => {}

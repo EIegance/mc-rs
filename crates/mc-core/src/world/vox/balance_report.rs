@@ -72,7 +72,8 @@ fn build() -> World {
     w.villages.arena[v].radius = 28;
     w.villages.list.push(v);
     w.vox.as_mut().expect("VOX").villages.push(VoxVillage { id: 1, happiness: 50, last_day: -1, last_cycle: -1, center: (0, 61, 0), radius: 28, ..Default::default() });
-    put(&mut w, 0, 61, 0, 216, 0);
+    put(&mut w, 0, 61, 0, 216, 1);
+    put(&mut w, 0, 62, 0, 1, 0);
     put(&mut w, 2, 61, 1, 54, 0);
     if let Some(crate::block_entity::BlockEntity::Chest(ch)) = w.get_block_entity(2, 61, 1) {
         ch.inventory[0] = Some(ItemStack::new(297, 24, 0));

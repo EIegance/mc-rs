@@ -11,8 +11,9 @@
 
 use mc_net::suggest_channel::{Answer, Item, Kind, Marks, WORD_ARGUMENT};
 
-/// The ticks the line must stay unchanged before a request is sent (a tick is 50 ms).
-pub const DEBOUNCE_TICKS: u32 = 1;
+/// The ticks the line must stay unchanged before a request is sent (a tick is 50 ms). 0: the request of a changed line goes out in the same tick, so the
+/// answer is on its way (prefetched) before the player presses Tab; an older request is dropped when a newer one was sent, so typing on costs nothing.
+pub const DEBOUNCE_TICKS: u32 = 0;
 /// The rows the popup shows at once.
 pub const MAX_ROWS: usize = 10;
 
@@ -117,7 +118,8 @@ impl Popup {
         if !self.pending {
             return None;
         }
-        let ready = self.quiet >= DEBOUNCE_TICKS || self.tab_pending;
+        // (`quiet >= DEBOUNCE_TICKS`, written so that a debounce of 0 is not an always-true comparison)
+        let ready = self.quiet.saturating_add(1) > DEBOUNCE_TICKS || self.tab_pending;
         self.quiet = self.quiet.saturating_add(1);
         if !ready || (serial && self.in_flight) {
             return None;
@@ -140,6 +142,10 @@ impl Popup {
             return None;
         }
         self.in_flight = false;
+        if self.cycle.is_some() {
+            // (the player is cycling through candidates a Tab put in the line from the list it has: a late answer must not end the cycle)
+            return None;
+        }
         self.cycle = None;
         self.selected = 0;
         self.scroll = 0;
@@ -209,7 +215,13 @@ impl Popup {
             }
             return self.cycle_to((c.idx + 1) % s.items.len());
         }
-        let fresh = self.shown.as_ref().is_some_and(|s| s.line == line);
+        let mut fresh = self.shown.as_ref().is_some_and(|s| s.line == line);
+        if !fresh && self.narrow_to(&line) {
+            // (instant Tab: the word was typed on after the answer came; the candidates that still match are completed from the list the server gave,
+            // so the permissions stay the server's, and the answer for the longer line, if it comes, is not waited for)
+            self.pending = false;
+            fresh = true;
+        }
         if !fresh {
             self.tab_pending = true;
             self.pending = true;
@@ -220,6 +232,28 @@ impl Popup {
         let edit = Edit { from: s.start, to: chars(&line), text: it.text.clone() };
         self.cycle = Some(Cycle { start: s.start, len: chars(&it.text), idx: self.selected });
         Some(edit)
+    }
+
+    /// The shown answer was for a shorter line and the player typed on within the same word (no space): the candidates are cut down to the ones that
+    /// still start with the typed word (case-blind, as the server filters) and the answer now counts for `line`. `false`: nothing to narrow (another
+    /// word, a deleted character, no candidate left): the Tab asks the server.
+    fn narrow_to(&mut self, line: &str) -> bool {
+        let Some(s) = self.shown.as_mut() else { return false };
+        let Some(extra) = line.strip_prefix(s.line.as_str()) else { return false };
+        if extra.contains(' ') || s.start > chars(&s.line) {
+            return false;
+        }
+        let typed: String = line.chars().skip(s.start).collect::<String>().to_lowercase();
+        let kept: Vec<Item> = s.items.iter().filter(|i| i.text.to_lowercase().starts_with(&typed)).cloned().collect();
+        if kept.is_empty() {
+            return false;
+        }
+        s.items = kept;
+        s.line = line.to_string();
+        s.marks = None;
+        self.selected = 0;
+        self.scroll = 0;
+        true
     }
 
     /// The edit that puts candidate `idx` in place of the one the last Tab inserted.
@@ -470,13 +504,12 @@ mod tests {
     }
 
     #[test]
-    fn typing_is_debounced_and_a_pause_sends_one_request() {
+    fn a_changed_line_is_requested_in_the_same_tick_and_only_once() {
         let mut p = Popup::default();
-        assert_eq!(p.tick(Some("/g"), false), None, "the first tick of a new line waits");
-        // the player types on: each change starts the wait again
-        assert_eq!(p.tick(Some("/ga"), false), None);
-        assert_eq!(p.tick(Some("/gam"), false), None);
-        let r = p.tick(Some("/gam"), false).expect("the pause");
+        assert_eq!(p.tick(Some("/g"), false).expect("prefetched at once").line, "/g");
+        // the player types on: each change asks again, the newest answer counts
+        assert_eq!(p.tick(Some("/ga"), false).unwrap().line, "/ga");
+        let r = p.tick(Some("/gam"), false).unwrap();
         assert_eq!(r.line, "/gam");
         // nothing more is sent for the same line
         assert_eq!(p.tick(Some("/gam"), false), None);
@@ -555,7 +588,6 @@ mod tests {
         p.tab(Some("/g")).unwrap();
         p.edited("/give");
         // a space is typed: a new word, a new request, and Tab no longer cycles the old list
-        assert_eq!(p.tick(Some("/give "), false), None);
         let r = p.tick(Some("/give "), false).expect("asks for the arguments");
         assert_eq!(r.line, "/give ");
         p.answer(answer(r.seq, 6, "<player> <item>", &["Steve"]));
@@ -576,6 +608,39 @@ mod tests {
         let r = p.tick(Some("/gam"), false).unwrap();
         p.tick(Some("/gamer"), false);
         assert_eq!(p.answer(answer(r.seq, 1, "", &["gamemode"])), None, "an old answer");
+    }
+
+    #[test]
+    fn a_tab_after_typing_on_completes_at_once_from_the_answer_it_has() {
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/gam");
+        p.answer(answer(r.seq, 1, "", &["gamemode", "gamerule", "give"]));
+        // "e" and "r" are typed before the next request is even sent: Tab completes from the list, no round trip
+        assert_eq!(p.tick(Some("/gamer"), false).unwrap().line, "/gamer", "the prefetch still goes out");
+        let e = p.tab(Some("/gamer")).expect("instant");
+        assert_eq!(e, Edit { from: 1, to: 6, text: "gamerule".into() });
+        p.edited("/gamerule");
+        // the late answer of the request for "/gamer" does not end the cycle (it is dropped while the player cycles)
+        assert_eq!(p.answer(answer(2, 1, "", &["gamerule"])), None);
+        assert!(p.visible() && p.view().unwrap().total == 1, "the narrowed list stays");
+        // case does not matter, as on the server
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/g");
+        p.answer(answer(r.seq, 1, "", &["gamemode", "give"]));
+        assert_eq!(p.tab(Some("/gAm")).unwrap().text, "gamemode");
+        // another word, a shorter line or no match: the server is asked and the Tab waits for the answer
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/give ");
+        p.answer(answer(r.seq, 6, "", &["Steve", "Alex"]));
+        assert_eq!(p.tab(Some("/give Z")), None, "nothing matches");
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/gamemode c");
+        p.answer(answer(r.seq, 10, "", &["creative"]));
+        assert_eq!(p.tab(Some("/gamemode ")), None, "deleted a character");
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/g");
+        p.answer(answer(r.seq, 1, "", &["give"]));
+        assert_eq!(p.tab(Some("/give ")), None, "a space starts the next word");
     }
 
     #[test]

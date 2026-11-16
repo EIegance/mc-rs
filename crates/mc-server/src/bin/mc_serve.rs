@@ -277,8 +277,6 @@ fn main() {
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,
-        surface_ruins: s.surface_ruins,
-        deep_ruins: s.deep_ruins,
         announce_achievements: s.announce_achievements,
         world_stamp: s.world_newer_warning,
         stats_survival_only: s.stats_survival_only,
@@ -332,6 +330,7 @@ fn main() {
         net.world_height = s.max_build_height;
         net.command_blocks = s.enable_command_block;
         net.share_skins = s.share_skins;
+        net.lod_share_worldgen = s.lod_share_worldgen;
         net.sort_assist = s.sort_assist;
         net.chunk_send_rate = mc_server::chunk_send_rate_for(s.chunk_send_rate);
         // (HZ-2: Auto paces by the client's acks; a dedicated server's links are capped in raw bytes a tick)

@@ -177,6 +177,10 @@ impl World {
                 self.entity_map.insert(id, e);
             }
         }
+        if self.weather_frozen() {
+            // (`doWeatherCycle` false: the night's end does not clear the weather either)
+            return;
+        }
         self.weather.rain_time = 0;
         self.weather.raining = false;
         self.weather.thunder_time = 0;
@@ -265,6 +269,15 @@ impl World {
             self.game_rules.unhide("announceSleep");
         } else {
             self.game_rules.hide("announceSleep");
+        }
+    }
+
+    /// The `modern_commands` extension: the `doWeatherCycle` rule (default true) exists. Off, it is neither listed nor found and the weather cycles as in vanilla.
+    pub fn set_weather_rule(&mut self, on: bool) {
+        if on {
+            self.game_rules.unhide("doWeatherCycle");
+        } else {
+            self.game_rules.hide("doWeatherCycle");
         }
     }
 

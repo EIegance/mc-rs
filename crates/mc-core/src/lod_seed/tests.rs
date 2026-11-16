@@ -125,10 +125,13 @@ fn level_one_equals_the_mips_of_the_real_chain() {
         let mut compared = 0;
         for sy in 0..8 {
             let key = SectionKey::new(0, 1, x1, sy, z1);
-            let real = store.get(key).unwrap();
+            // (a row of real air is stored as known air now; the seed makes no section for it)
+            let real = store.get(key).unwrap().filter(|r| !r.is_all_air());
             match (mine.get(&sy), real) {
                 (Some(a), Some(b)) => {
-                    assert_eq!(a.to_dense(), b.to_dense(), "row {sy}");
+                    // (the air of the two differs in its biome, "no data" or known: only the blocks and the light have to agree)
+                    let norm = |s: &Section| s.to_dense().into_iter().map(|v| if voxel::is_air(v) { v & 0xFF00_0000 } else { v }).collect::<Vec<_>>();
+                    assert_eq!(norm(a), norm(&b), "row {sy}");
                     assert_eq!((a.source, b.source), (Source::Seed, Source::Real));
                     compared += 1;
                 }
@@ -265,12 +268,139 @@ fn the_stamp_follows_the_config_the_bounds_and_the_seed() {
     assert_ne!(a.stamp(), b.stamp());
 }
 
+/// The highest non-air voxel of the column `(vx, vz)` of a node, `(row, y)` as a voxel row index.
+fn top_voxel(node: &BTreeMap<i32, Section>, vx: usize, vz: usize) -> Option<Voxel> {
+    node.iter().rev().find_map(|(_, sec)| (0..32usize).rev().map(|vy| sec.get(vx, vy, vz)).find(|&v| !voxel::is_air(v)))
+}
+
+/// L12: a world that is Beta 1.7.3 everywhere is made: its surface, at every level, with the 11 Beta climate biomes.
 #[test]
-fn a_beta_world_is_not_supported_yet() {
+fn a_beta_world_is_sampled() {
     let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
     g.beta = Some(mc_worldgen_config::BetaTerrain {});
-    assert!(Sampler::new(&info(1, g, WorldBounds::VANILLA)).is_none());
-    assert!(vanilla(1).supported());
+    g.band_biomes = mc_worldgen_config::BandBiome::beta_set();
+    let i = info(1, g, WorldBounds::VANILLA);
+    assert!(i.supported() && vanilla(1).supported());
+    let mut s = Sampler::new(&i).unwrap();
+    for level in [0u8, 1, 3] {
+        let n = s.node(level, 2, -1);
+        assert!(!n.is_empty() && n.contains_key(&0), "level {level}");
+        // every column has a top, and its biome is one of Beta's (ids 40..=50)
+        for (vx, vz) in [(0, 0), (7, 13), (31, 31)] {
+            let t = top_voxel(&n, vx, vz).unwrap_or_else(|| panic!("level {level}: column ({vx},{vz}) is empty"));
+            assert!((40..=50).contains(&voxel::biome(t)), "level {level}: biome {}", voxel::biome(t));
+        }
+    }
+    // (the Beta chunk's surface is 128 blocks tall at the most)
+    let n = s.node(0, 0, 0);
+    assert!(n.keys().all(|&sy| sy <= 3));
+    // the same chunk twice: a pure function
+    assert_eq!(s.column(5, 5).slabs, Sampler::new(&i).unwrap().column(5, 5).slabs);
+}
+
+/// L12: a world with a Beta region (Wonders, Beta Lands): the region's chunks are Beta's, the rest of the world the 1.6.4 generator's; every level works
+/// on both sides of the edge.
+#[test]
+fn a_world_with_a_beta_region_is_sampled() {
+    use mc_worldgen_config::{BandBiome, RegionDef, RegionInterior, RiverMode};
+    big(|| {
+        let mut c = GenConfig { band_biomes: BandBiome::beta_set(), ..GenConfig::default() };
+        let mut d = RegionDef::new("Beta Lands", RegionInterior::Beta { y_shift: -1, structures: false });
+        d.spacing = 4096;
+        d.chance = 1.0;
+        d.radius = [600.0, 600.0];
+        d.wobble.amount = 0.0;
+        d.edge = 128;
+        d.rivers = RiverMode::Avoid;
+        c.layers.regions.push(d);
+        let seed = 20261102;
+        let sv = crate::overworld::survey_regions(&c.layers, seed, 0.0, 0.0, 4096.0);
+        let (rx, rz) = sv[0].nearest_to_origin.expect("the region");
+        let i = info(seed, c, WorldBounds::VANILLA);
+        assert!(i.supported());
+        let mut s = Sampler::new(&i).unwrap();
+        assert!(s.gen.has_beta_regions());
+        let (cx, cz) = ((rx / 16) as i32, (rz / 16) as i32);
+        // the region's middle: Beta's biomes at level 0 (a node is 2 x 2 chunks) ...
+        let n = s.node(0, cx.div_euclid(2), cz.div_euclid(2));
+        assert!(!n.is_empty());
+        let t = top_voxel(&n, ((cx & 1) * 16 + 3) as usize, ((cz & 1) * 16 + 3) as usize).expect("a top");
+        assert!((40..=50).contains(&voxel::biome(t)), "biome {}", voxel::biome(t));
+        // ... and at level 2 (8 x 8 chunks: 4 blocks a voxel)
+        let n2 = s.node(2, cx.div_euclid(8), cz.div_euclid(8));
+        let (vx, vz) = ((((cx.rem_euclid(8)) * 16 + 3) / 4) as usize, (((cz.rem_euclid(8)) * 16 + 3) / 4) as usize);
+        let t2 = top_voxel(&n2, vx, vz).expect("a far top");
+        assert!((40..=50).contains(&voxel::biome(t2)), "far biome {}", voxel::biome(t2));
+        // far outside the region: the 1.6.4 generator's chunks (no Beta biome), and the same sections as a world without the region would give
+        let far = s.node(0, 400, 400);
+        assert!(!far.is_empty());
+        assert!(top_voxel(&far, 1, 1).is_some_and(|v| voxel::biome(v) < 40));
+    });
+}
+
+/// L12: every preset the game ships is sampled (nothing is rejected): a level 0, 1 and a far node of each, no panic, a ground row.
+#[test]
+fn every_shipped_preset_is_sampled() {
+    big(|| {
+        let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
+        assert!(ids.len() > 20);
+        for id in ids {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            let bounds = if id.contains("tall") || cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            let i = info(7, cfg.gen, bounds);
+            let mut s = Sampler::new(&i).unwrap_or_else(|| panic!("{id}: the sampler rejects it"));
+            for (level, x, z) in [(0u8, 0, 0), (1, 0, 0), (3, -1, 2)] {
+                let n = s.node(level, x, z);
+                assert!(!n.is_empty(), "{id}: level {level} node is empty");
+            }
+        }
+    });
+}
+
+/// L4: what a server sends is what a client reads: the same seed, bounds and config (the stamp and a generated chunk agree), for the shipped presets too;
+/// bytes that are wrong, truncated or of another engine are refused.
+#[test]
+fn the_wire_form_round_trips_and_refuses_bad_bytes() {
+    big(|| {
+        let mut worlds = vec![vanilla(5), amplified(6), tall(7)];
+        for id in ["wonders", "beta-1.7.3", "tall-mountains", "volcano"] {
+            if let Some(cfg) = mc_worldgen_config::preset(id) {
+                worlds.push(info(8, cfg.gen, WorldBounds::TALL));
+            }
+        }
+        for w in worlds {
+            let bytes = w.to_wire();
+            let back = SeedInfo::from_wire(&bytes).expect("decodes");
+            assert_eq!((back.seed, back.bounds), (w.seed, w.bounds));
+            assert_eq!(back.stamp(), w.stamp(), "the stamp (a hash of the whole config) is the same");
+            assert_eq!(*back.config, *w.config);
+            // the world it makes is the same
+            let (a, b) = (Sampler::new(&w).unwrap().column(3, -4), Sampler::new(&back).unwrap().column(3, -4));
+            assert_eq!(a.slabs, b.slabs);
+        }
+        let good = vanilla(5).to_wire();
+        assert!(SeedInfo::from_wire(&good[..good.len() / 2]).is_none(), "truncated");
+        assert!(SeedInfo::from_wire(&good[..10]).is_none());
+        assert!(SeedInfo::from_wire(&[]).is_none());
+        let mut other_engine = good.clone();
+        other_engine[19] ^= 0x7F;
+        assert!(SeedInfo::from_wire(&other_engine).is_none(), "another engine version");
+        let mut other_sampler = good.clone();
+        other_sampler[23] ^= 0x7F;
+        assert!(SeedInfo::from_wire(&other_sampler).is_none(), "another sampler version");
+        let mut bad_bounds = good.clone();
+        bad_bounds[11] = 7;
+        assert!(SeedInfo::from_wire(&bad_bounds).is_none(), "bounds that are not a multiple of 16");
+        let mut garbage = good.clone();
+        for b in garbage[24..].iter_mut() {
+            *b = 0xA5;
+        }
+        assert!(SeedInfo::from_wire(&garbage).is_none());
+    });
+}
+
+fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()
 }
 
 /// A node far from anything the generator reads, at the edge of the world's x range: no panic, plausible rows.

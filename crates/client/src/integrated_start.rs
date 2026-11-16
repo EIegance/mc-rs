@@ -164,8 +164,6 @@ pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::E
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
     cfg.deep_rules = mc_core::world::DeepRules { hunt: ext.deep_hunt, no_portals: ext.deep_no_portals };
-    cfg.surface_ruins = ext.surface_ruins;
-    cfg.deep_ruins = ext.deep_ruins;
     cfg.mob_caps = mc_core::world::MobCaps {
         monster: ext.mob_cap_monsters as i32,
         creature: ext.mob_cap_animals as i32,
@@ -313,7 +311,7 @@ impl App {
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
         // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
-        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::render_distance_range().1.max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
+        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::limit_render_distance(crate::gfx_options::render_distance_range().1, crate::ext_options::extended_view_distance()).max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
         // (VOICE: a LAN world runs the voice relay when Open to LAN happens, only if both `voice_enabled` and `voice_lan` are on; the dedicated defaults apply)
         let voice_lan = {
             let s = crate::voice::Settings::current();
@@ -556,7 +554,7 @@ mod server_rules_tests {
         assert_eq!(r.perf, MobPerf::ON);
         assert_eq!(r.deep, DeepRules::ON);
         assert_eq!(r.caps, MobCaps::VANILLA);
-        assert_eq!((r.light, r.enderman, r.relight), (7, true, false));
+        assert_eq!((r.light, r.enderman, r.relight), (7, true, true)); // (LOD playtest 1115: the server relight is on)
     }
 
     #[test]
@@ -640,7 +638,7 @@ mod server_rules_tests {
             }
         );
         // (every row at vanilla's value is the vanilla core)
-        let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, ..ExtOptions::default() };
+        let vanilla = ExtOptions { dormant_mobs: false, crowd_push_cap: false, deep_hunt: false, deep_no_portals: false, server_relight: false, ..ExtOptions::default() };
         let r = opened(&vanilla);
         assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
     }
@@ -695,7 +693,7 @@ mod server_rules_tests {
             ("mob_cap_deep_animals", "mob-cap-deep-animals", "10"),
             ("mob_cap_deep_ambient", "mob-cap-deep-ambient", "15"),
             ("mob_cap_deep_water", "mob-cap-deep-water", "5"),
-            ("server_relight", "server-relight", "off"),
+            ("server_relight", "server-relight", "on"),
             ("server_hardening", "server-hardening", "on"),
             ("network_io_threads", "network-io-threads", "on"),
         ] {

@@ -76,11 +76,6 @@ pub struct HostConfig {
     /// The extensions `deep-hunt` and `deep-no-portals` (DEEP-HUNT, DEEP-NO-PORTALS): [`mc_core::world::DeepRules::OFF`] is vanilla (the single-player
     /// server); applied to the three dimensions.
     pub deep_rules: mc_core::world::DeepRules,
-    /// STRUCTURES-1 (`surface-ruins`): the game's built-in surface ruins join the world's custom structures (false: the packs' alone, vanilla
-    /// without packs).
-    pub surface_ruins: bool,
-    /// STRUCTURES-1 (`deep-ruins`): a NEW deep world's first config gets `deep.ruins` (the built-in deep ruins); a world that exists keeps its own.
-    pub deep_ruins: bool,
     /// The extension `announce-achievements` (EXT-ACH): a player's first achievement is announced in chat (default false, vanilla).
     pub announce_achievements: bool,
     /// WORLD-STAMP (`world-newer-warning`): every save writes the build version and commit into level.dat (`mcrsBuild`, `mcrsBuildCommit`). False
@@ -276,8 +271,6 @@ pub struct Host {
     pub content: Option<mc_content::WorldContent>,
     /// `content-packs` was on when the world opened (a live publish needs it).
     pub content_enabled: bool,
-    /// STRUCTURES-1: `surface-ruins` was on when the world opened (a live publish keeps the built-in ruins in the set).
-    pub surface_ruins: bool,
     pub level: NewLevel,
     /// WORLD-STAMP: [`HostConfig::world_stamp`].
     pub world_stamp: bool,
@@ -383,7 +376,6 @@ impl Host {
     /// keep what they have; saved starts of removed structures place nothing any more.
     pub fn apply_custom_structures(&mut self) {
         let custom = if self.content_enabled { custom_structures_of(self.content.as_ref()) } else { None };
-        let custom = mc_core::structure::ruins::with_surface_ruins(custom, self.surface_ruins);
         self.server.world.set_custom_structures(custom);
     }
 
@@ -458,8 +450,8 @@ impl Host {
         // (the extension `content-packs`: the world's `content/` folder, when it has one; nothing at all otherwise)
         let mut content = if cfg.content_packs { load_content(&dir) } else { None };
         // (ST-4: the structures of the packs; set on the chunk source before the spawn area and the saved structure data are read;
-        // STRUCTURES-1: plus the built-in surface ruins when `surface-ruins` is on)
-        let custom = mc_core::structure::ruins::with_surface_ruins(custom_structures_of(content.as_ref()), cfg.surface_ruins);
+        // STRUCTURES-1: the built-in surface ruins come with the active worldgen config, `ChunkSource::set_custom_structures`)
+        let custom = custom_structures_of(content.as_ref());
         // (ST-5: the entity variants; set on the overworld before its spawn area loads, so the saved mobs of a variant come back as variants)
         let variants = variants_of(content.as_ref());
         // (ST-6: the loot tables; set before the spawn area is made, so its chests use them)
@@ -572,12 +564,11 @@ impl Host {
                     if let Some(preset) = &new_world_preset {
                         worldgen = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                             Some(w) => Some(w),
-                            None => Some(mc_core::worldgen_ext::WorldGenSetup::create_new(
+                            None => Some(mc_core::worldgen_ext::WorldGenSetup::create_with_bounds(
                                 &dir,
                                 preset,
                                 ty,
                                 cfg.worldgen_bounds.unwrap_or(mc_worldgen_config::WorldBounds::VANILLA),
-                                cfg.deep_ruins,
                             )?),
                         };
                     }
@@ -673,6 +664,7 @@ impl Host {
         server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_announce_sleep(cfg.announce_sleep);
+        server.set_weather_rule(cfg.modern_commands);
         server.set_snow_golem_damage(cfg.snow_golem_damage);
         server.set_mob_perf(cfg.mob_perf);
         server.set_deep_rules(cfg.deep_rules);
@@ -745,7 +737,7 @@ impl Host {
             write_world(&mut server, &dir, &level, true, cfg.world_stamp);
             write_fallbacks_file(&dir);
         }
-        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, surface_ruins: cfg.surface_ruins, level, world_stamp: cfg.world_stamp, dir, files: cfg.files, session_token })
+        Ok(Host { server, worldgen, content, content_enabled: cfg.content_packs, level, world_stamp: cfg.world_stamp, dir, files: cfg.files, session_token })
     }
 
     /// One pass of `MinecraftServer.run`'s loop body: `io` (the sockets: `Listener::poll`) runs before and after
@@ -1351,8 +1343,6 @@ mod tests {
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,
-            surface_ruins: false,
-            deep_ruins: false,
             announce_achievements: false,
             world_stamp: false,
             stats_survival_only: false,

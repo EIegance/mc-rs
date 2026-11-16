@@ -55,6 +55,56 @@ pub const BELL_SHAPE: [f64; 6] = [0.25, 0.0, 0.25, 0.75, 0.5625, 0.75];
 /// The vanilla block a client that has no bell is sent in its place (a block of gold; the fallbacks table's row, `docs/decisions/pending/vox-a3-1-bell.md`).
 pub const BELL_STAND_IN: i32 = 41;
 
+/// The bell's mounts (metadata, playtest 1115 V1): 0 = the bell of an older world, not yet migrated (see [`BELL_FREE`]); standing on the ground is inert (no ring, no gathering, no village heart),
+/// 1 = hanging under a block or under a fence, 2..=5 = hanging from the side of a fence, the number being the side the bell sticks out to (the face the player
+/// clicked: 2 north, 3 south, 4 west, 5 east), so the fence is on the opposite side.
+pub const BELL_GROUND: i32 = 0;
+pub const BELL_CEILING: i32 = 1;
+/// A bell placed standing on the ground since the hanging bells (playtest 1115, COMPAT 37): inert, and no longer migrated. Metadata 0 is what the bells of older worlds
+/// hold: the first time such a bell is looked at (`World::bell_functions`) it is migrated once (hung under a block or fence above, on a fence beside it, a village
+/// well's bell given its gallows) or, standing free, marked with this value.
+pub const BELL_FREE: i32 = 6;
+
+/// Whether a block id can carry a hanging bell as a fence does (the fence and the nether brick fence).
+pub fn is_bell_fence(id: i32) -> bool {
+    id == 85 || id == 113
+}
+
+/// The side of the bell the fence stands on, as (dx, dz), for the metadata of a wall-hung bell (2..=5); `None` for the other mounts.
+pub fn bell_fence_side(meta: i32) -> Option<(i32, i32)> {
+    match meta {
+        2 => Some((0, 1)),
+        3 => Some((0, -1)),
+        4 => Some((1, 0)),
+        5 => Some((-1, 0)),
+        _ => None,
+    }
+}
+
+/// The bounds of a bell of metadata `meta` (the collision and the selection box): the standing bell's [`BELL_SHAPE`]; hanging, the bell lifted 5 pixels with
+/// its hanger up to the block above; on a fence, the same pulled 3 pixels towards the fence with the arm over it up to the cell's edge.
+pub fn bell_shape(meta: i32) -> [f64; 6] {
+    const P: f64 = 1.0 / 16.0;
+    match meta {
+        BELL_CEILING => [0.25, 5.0 * P, 0.25, 0.75, 1.0, 0.75],
+        2..=5 => {
+            let (dx, dz) = bell_fence_side(meta).unwrap_or((0, 0));
+            let (x0, x1) = match dx {
+                1 => (7.0 * P, 1.0),
+                -1 => (0.0, 9.0 * P),
+                _ => (0.25, 0.75),
+            };
+            let (z0, z1) = match dz {
+                1 => (7.0 * P, 1.0),
+                -1 => (0.0, 9.0 * P),
+                _ => (0.25, 0.75),
+            };
+            [x0, 5.0 * P, z0, x1, 1.0, z1]
+        }
+        _ => BELL_SHAPE,
+    }
+}
+
 /// Whether `id` is one of the VOX blocks.
 #[inline]
 pub fn is_vox(id: i32) -> bool {

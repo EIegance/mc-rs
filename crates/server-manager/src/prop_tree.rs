@@ -115,7 +115,7 @@ fn explicit(key: &str) -> Option<&'static str> {
 }
 
 /// The registry page an extension key lives on.
-fn page_of(key: &str) -> Option<PageId> {
+pub fn page_of(key: &str) -> Option<PageId> {
     mc_settings::SETTINGS.iter().find_map(|s| {
         let k = match s.side {
             mc_settings::Side::Dedicated => s.key,

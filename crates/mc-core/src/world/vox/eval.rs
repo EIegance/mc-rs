@@ -226,7 +226,7 @@ impl World {
                 if w.vox_claimed(view, true, pos, me) {
                     continue;
                 }
-                if p.id == mc_backports::ids::LEDGER && !w.vox_ledger_valid(cfg, pos) {
+                if p.id == mc_backports::ids::LEDGER && !(w.vox_ledger_in_village(pos) && w.vox_ledger_valid(cfg, pos)) {
                     continue;
                 }
                 return Some(pos);

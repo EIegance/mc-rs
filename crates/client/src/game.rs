@@ -679,6 +679,8 @@ pub struct Game {
     pub lod_server: Option<(std::path::PathBuf, String)>,
     lod_caps: Option<crate::lod_remote::Caps>,
     lod_hello: Option<(std::time::Instant, u32)>,
+    /// L4 (`MCRS|Gen`): the newest generator message of the server (its number and bytes), offered to every LOD client this connection opens.
+    lod_gen: Option<(u64, std::sync::Arc<Vec<u8>>)>,
     /// Wall nanoseconds the frame thread spent in the LOD tick, and the ticks (the measurements of LOD-SERVER-CACHE).
     lod_ns: u64,
     lod_ticks: u64,
@@ -1014,7 +1016,10 @@ impl Game {
             mip_applied: crate::vk_backend::terrain_filter_key(),
             terrain_native: crate::vk_backend::terrain_active(),
             sky_native: crate::vk_backend::sky_native(),
-            served_radius: 0,
+            served_radius: {
+                crate::rd_state::set_served_radius(0);
+                0
+            },
             lod_site: None,
             lod: None,
             lod_opening: None,
@@ -1023,6 +1028,7 @@ impl Game {
             lod_server: None,
             lod_caps: None,
             lod_hello: None,
+            lod_gen: None,
             lod_ns: 0,
             lod_ticks: 0,
             particles: crate::particles::ParticleManager::new(crate::clock_seed()),
@@ -1834,6 +1840,7 @@ impl Game {
             eprintln!("[render-distance] the server sends {seen} chunks round the player (was {}); the render distance is {:?}", self.served_radius, crate::gfx_options::render_distance());
         }
         self.served_radius = crate::rd_state::served_step(self.served_radius, seen);
+        crate::rd_state::set_served_radius(self.served_radius);
     }
 
     /// `GameRenderer.renderDistance` as the fog reads it, in blocks: `256 >> viewDistance`; with the Vulkan renderer's custom render distance
@@ -2933,6 +2940,10 @@ impl Game {
 
     /// Ray against the selectable blocks (not air, liquids, fire): voxel walk, then the block's box.
     fn raycast(&mut self) -> Option<Hit> {
+        // SPECTATOR (modern): no block under the crosshair - no selection outline, no crack, nothing to mine, place or use
+        if self.is_spectator() {
+            return None;
+        }
         let reach = reach(self.player.borrow().creative);
         // a server game's world has the vanilla trace: its hit is the pick (shapes with their arms, a ray that starts inside a block, the stairs' missing
         // steps, the float cursor `(float)hit.x - x`); the walk below is for the viewed scenes and for a block whose ray shape is not ported
@@ -3796,9 +3807,12 @@ impl Game {
             if dl::active() {
                 dl::set_frame(&[]);
             }
+            dl::set_curve(dl::Curve::LINEAR);
             self.renderer.set_dyn_lights(&[]);
             return;
         }
+        // (the strength below 100 % shapes the points' light as a curve, `dl::Curve`; a test's lights keep the lines they were placed with)
+        dl::set_curve(if mode == dl::Mode::Off || dl::forced_probe().is_some() { dl::Curve::LINEAR } else { dl::Curve::for_strength(dl::strength()) });
         // (a test's lights are used as they are: they are placed to be, or not to be, near the camera)
         let picked = crate::frame_log::span("dynlight", || match dl::forced_probe() {
             Some(dl::Probe::Cone(level)) => {

@@ -397,6 +397,7 @@ fn random_config(r: &mut Rng) -> GenConfig {
     s.stronghold_distance = r.log(1.0, 1000.0);
     s.stronghold_spread = r.skewed(1, 3, 1000);
     s.temple = r.chance(0.8);
+    s.surface_ruins = r.chance(0.3);
     s.temple_gap = r.skewed(0, 8, 1000);
     s.temple_distance = if r.chance(0.8) { s.temple_gap + r.i32(1, 64) } else { r.i32(s.temple_gap + 1, 10_000) };
     c

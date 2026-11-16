@@ -87,7 +87,7 @@ pub enum PageId {
     /// Gameplay > World Rules (titled "World Rules"): the bedrock and TNT switch (BEDROCK-TNT), the trapdoors, the world generation and the content packs.
     /// It holds the four rows that did not fit the Gameplay page (12 controls and navs at most).
     WorldRules,
-    /// Gameplay > World Rules > Structures: the world generation, content packs and the ruins switches (they did not fit World Rules, 12 controls and navs at most).
+    /// Gameplay > World Rules > Structures: the world generation and content packs switches (they did not fit World Rules, 12 controls and navs at most).
     Structures,
     /// Villagers (VOX, the Balanced Villager Overhaul, `docs/extensions/villagers/PLAN.md`): the master switch and the four part switches. A hub page of its
     /// own (the in-game screen lists the rows under Gameplay > Villagers; Gameplay itself is full at 12 controls and navs).

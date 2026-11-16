@@ -40,6 +40,9 @@ pub const MAX_LEVEL: u8 = 7;
 pub const DEFAULT_TOP_LEVEL: u8 = 5;
 
 #[cfg(test)]
+mod seam_faults;
+
+#[cfg(test)]
 pub(crate) mod testutil {
     use crate::voxel::{Class, ClassTable};
     pub const STONE: u16 = 1;

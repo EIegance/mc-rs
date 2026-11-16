@@ -14,7 +14,15 @@ struct Text {
     text: Option<String>,
     translated: Option<String>,
     siblings: Option<Vec<Text>>,
+    /// `clickEvent` (`action`, `value`): the extension `/locate` Teleport button; see [`CLICK_OPEN`].
+    click: Option<(String, String)>,
 }
+
+/// The markers `build` puts around a text with a `clickEvent`: `CLICK_OPEN action CLICK_SEP value CLICK_SEP text CLICK_CLOSE` (private-use characters; the chat
+/// takes them out again and keeps the text clickable: `ChatGui::add_message_with_id`).
+pub const CLICK_OPEN: char = '\u{e000}';
+pub const CLICK_SEP: char = '\u{e001}';
+pub const CLICK_CLOSE: char = '\u{e002}';
 
 /// `Formatting.byName(name)` for the colours (`isColor`): the code character.
 fn color_code(name: &str) -> Option<char> {
@@ -77,6 +85,13 @@ impl Text {
         t.italic = flag("italic");
         t.underlined = flag("underlined");
         t.obfuscated = flag("obfuscated");
+        if let Some(c) = o.get("clickEvent").and_then(|c| c.as_object()) {
+            if let (Some(a), Some(v)) = (c.get("action").and_then(|a| a.as_str()), c.get("value").and_then(|v| v.as_str())) {
+                if matches!(a, "run_command" | "suggest_command") && !v.contains([CLICK_OPEN, CLICK_SEP, CLICK_CLOSE]) {
+                    t.click = Some((a.to_string(), v.to_string()));
+                }
+            }
+        }
         if let Some(text) = o.get("text") {
             match text {
                 Value::Array(a) => {
@@ -117,6 +132,15 @@ impl Text {
 
     #[allow(clippy::too_many_arguments)]
     fn build(&self, lang: &Lang, formatting: bool, color: Option<char>, bold: bool, italic: bool, underlined: bool, obfuscated: bool) -> String {
+        let out = self.build_plain(lang, formatting, color, bold, italic, underlined, obfuscated);
+        match &self.click {
+            Some((action, value)) if formatting => format!("{CLICK_OPEN}{action}{CLICK_SEP}{value}{CLICK_SEP}{out}{CLICK_CLOSE}"),
+            _ => out,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_plain(&self, lang: &Lang, formatting: bool, color: Option<char>, bold: bool, italic: bool, underlined: bool, obfuscated: bool) -> String {
         let mut out = String::new();
         let c = self.color.or(color);
         let b = self.bold.unwrap_or(bold);
@@ -185,5 +209,34 @@ pub fn build_chat_string(lang: &Lang, message: &str) -> String {
     match parsed {
         Ok(t) => t.build(lang, true, None, false, false, false, false),
         Err(_) => message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    /// The JSON of the `/locate` line the server sends to a player who may `/tp` (see `mc-server` `Tx::Click`).
+    const LOCATE: &str = r#"{"text":["The nearest village is at [10, ~, 20] (5 blocks away). ",{"color":"green","text":"[Teleport]","clickEvent":{"action":"run_command","value":"/tp @s 10 ~ 20"}}]}"#;
+
+    #[test]
+    fn a_click_event_wraps_its_text_in_markers_and_nothing_else_does() {
+        let lang = Lang::load(b"");
+        let s = build_chat_string(&lang, LOCATE);
+        assert!(s.contains(&format!("{CLICK_OPEN}run_command{CLICK_SEP}/tp @s 10 ~ 20{CLICK_SEP}\u{a7}a[Teleport]{CLICK_CLOSE}")), "{s:?}");
+        assert!(s.starts_with("The nearest village is at [10, ~, 20] (5 blocks away). "));
+        // plain text and a colour without an event carry no marker
+        let plain = build_chat_string(&lang, r#"{"color":"red","text":"hi"}"#);
+        assert!(!plain.contains([CLICK_OPEN, CLICK_SEP, CLICK_CLOSE]), "{plain:?}");
+        // an action the chat does not know, or a value that holds a marker, is dropped
+        for bad in [
+            r#"{"text":"x","clickEvent":{"action":"open_url","value":"http://a.bc"}}"#,
+            "{\"text\":\"x\",\"clickEvent\":{\"action\":\"run_command\",\"value\":\"a\u{e001}b\"}}",
+            r#"{"text":"x","clickEvent":{"action":"run_command"}}"#,
+            r#"{"text":"x","clickEvent":5}"#,
+        ] {
+            let s = build_chat_string(&lang, bad);
+            assert_eq!(s, "x", "{bad}");
+        }
     }
 }

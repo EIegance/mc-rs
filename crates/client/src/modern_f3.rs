@@ -108,7 +108,17 @@ pub fn biome_line(name: &str) -> String {
     format!("Biome: minecraft:{id}")
 }
 
-/// `Difficulty: normal (Day 5)`: the world's difficulty (1.6.4 has no local difficulty on the client) and the day.
+/// The ticks the F3 day is counted from: the world's age with the day counter on (`f3_day_counter`: it runs only while the world ticks and no `/time`
+/// command changes it), else the time of day's counter (`/time set` moves it, the doDaylightCycle rule stops it).
+pub fn day_ticks(counter: bool, world_age: i64, day_time: i64) -> i64 {
+    if counter {
+        world_age
+    } else {
+        day_time
+    }
+}
+
+/// `Difficulty: normal (Day 5)`: the world's difficulty (1.6.4 has no local difficulty on the client) and the day (`day_time` ticks / 24000).
 pub fn difficulty_line(difficulty: i32, day_time: i64) -> String {
     let name = match difficulty {
         0 => "peaceful",
@@ -375,6 +385,15 @@ mod tests {
         assert_eq!(difficulty_line(2, 5 * 24000 + 100), "Difficulty: normal (Day 5)");
         assert_eq!(difficulty_line(0, 0), "Difficulty: peaceful (Day 0)");
         assert_eq!(difficulty_line(3, 24000), "Difficulty: hard (Day 1)");
+    }
+
+    #[test]
+    fn the_day_counter_reads_the_world_age_and_off_the_time_of_day() {
+        // /time set 0 on a world that ran 5.5 days: the counter stays, the vanilla day restarts
+        assert_eq!(difficulty_line(2, day_ticks(true, 5 * 24000 + 12000, 0)), "Difficulty: normal (Day 5)");
+        assert_eq!(difficulty_line(2, day_ticks(false, 5 * 24000 + 12000, 0)), "Difficulty: normal (Day 0)");
+        // a negative time of day (never sent as one) and an age of 0 do not break the division
+        assert_eq!(difficulty_line(1, day_ticks(true, 0, -5)), "Difficulty: easy (Day 0)");
         assert_eq!([-1, 0, 1].map(dimension_name), ["minecraft:the_nether", "minecraft:overworld", "minecraft:the_end"]);
     }
 

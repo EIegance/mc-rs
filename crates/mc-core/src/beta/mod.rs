@@ -45,6 +45,13 @@ impl BetaGenerator {
         BetaGenerator { seed, terrain: terrain::Terrain::new(seed), climate: climate::BiomeSource::new(seed), caves: caves::Caves::new(seed) }
     }
 
+    /// `getChunk(cx, cz)` without the caves (the distant terrain's sampler: the surface a far player sees, no tunnels).
+    pub fn generate_surface(&self, cx: i32, cz: i32) -> BetaRaw {
+        let c = self.climate.get_biomes(cx * 16, cz * 16, 16, 16);
+        let blocks = self.terrain.build(cx, cz, &c);
+        BetaRaw { blocks, biomes: c.biomes, temperatures: c.temperatures, downfalls: c.downfalls }
+    }
+
     /// `getChunk(cx, cz)`: terrain, surface, caves.
     pub fn generate(&self, cx: i32, cz: i32) -> BetaRaw {
         let c = self.climate.get_biomes(cx * 16, cz * 16, 16, 16);

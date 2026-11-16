@@ -10,15 +10,26 @@ with the new `decay` and `void_block` keys). No vanilla `Random` is drawn: place
 and the place (the WG-T3 rule); chunks are independent (a ruin that crosses a chunk border agrees on both sides, test
 `deep_ruins_are_a_pure_function_of_seed_and_chunk_and_off_is_the_old_band`, `placing_chunk_by_chunk_equals_placing_at_once`).
 
-## Settings
+## Switches (2026-11-15: worldgen options, no server settings)
 
-| Key | Page | Default | Server row | What |
-|---|---|---|---|---|
-| `surface_ruins` | Gameplay > World Rules | on | `surface-ruins` | The four surface ruins join the world's custom structures (new chunks). Off = the packs' structures alone = vanilla without packs. |
-| `deep_ruins` | Gameplay > World Rules | on | `deep-ruins` | A NEW Deep & Tall world's first worldgen config gets `deep.ruins: true`; the deep generator stamps the four deep ruins. Off, or a world that exists = the old band. |
+User decision 2026-11-15: the ruins are **not** server / game settings that just generate; they are options of the world gen config
+(World Studio, the pack's world gen part), **off by default**. The settings `surface_ruins` / `deep_ruins` (rows `surface-ruins`,
+`deep-ruins`) are removed; a `server.properties` or `rust-extensions.txt` that still has the keys loads fine (ignored).
 
-The deep flag lives in the world's config (not read live) because the deep band is a pure function of (seed, config): a toggle must not
-change untouched sections. Decisions: `docs/decisions/pending/structures-1-ruins.md`.
+| Config key | Studio page | Default | What |
+|---|---|---|---|
+| `structures.surface_ruins` | Structures: "Surface ruins" | off | The four surface ruins join the structures new chunks can start (the packs' structures stay). |
+| `deep.ruins` | Deep: "Deep ruins" | off | The deep generator stamps the four deep ruins (Deep and Tall worlds). |
+
+One checkbox per set (the rarity is the ruin's own data: grid / chance in its `.json`, not a config knob). A key at its default is left out
+of the version fingerprint and of the version files (rollback to an older build still opens the world); a version that enables a flag is a
+new version, its ruins appear only in chunks that version generates (frontier / blend rules unchanged); existing chunks are never touched.
+`ChunkSource` adds the built-in surface set to the packs' structures from the ACTIVE config (`apply_custom_structures`, also on a live
+`switch_config`); with the flag off the set stays bound (so saved starts finish placing their pieces) but makes no new starts.
+
+**How to turn them back on** (the server that generated ruins until build 0.7.13 had both on): open the world in World Studio, Structures
+page > check "Surface ruins" and Deep page > check "Deep ruins", publish the new version (the live server takes it like any version); only
+chunks generated afterwards get ruins. Decision note: `docs/decisions/pending/ruins-studio-only.md`.
 
 ## Engine additions (small, generic, unit-tested)
 
@@ -50,7 +61,7 @@ bottom (12 = y -116, 110 = y -18), kept 8 rows off the floor and 6 off the ceili
 
 Together about one surface ruin per 30 x 30 chunks (~500 blocks apart) in grassy land; none in deserts, oceans, mushroom islands.
 
-### The Deep (any column of a Deep & Tall world with `deep.ruins`)
+### The Deep (any column of a Deep & Tall world whose version has `deep.ruins`)
 
 | Ruin | Size | Chance per chunk | What |
 |---|---|---|---|
@@ -67,7 +78,7 @@ rock, like vanilla dungeons; the deep caves and caverns cross them often enough 
 * The sites of a seed: `remote.py test -- --profile release -p mc-core --lib -- the_doc_seed_has_every_ruin_near_the_origin
   --nocapture` prints `[sites] builtin:<name> at (x, z)` (surface: the grid start's chunk centre; the ruin sits at the ground there)
   and `(x, y, z)` (deep: a cell inside the room) within 60 chunks of the origin for the seed in the test (`DOC_SEED`).
-* Seed **20261112** (the screenshots' world: worldgen on, preset vanilla, height tall, both settings on):
+* Seed **20261112** (the screenshots' world: worldgen on, preset vanilla, height tall, both ruins options on in its config):
   surface (x, z; the ruin sits at the ground there): sunken courtyard **(472, 344)**, (408, -504); collapsed watchtower
   **(56, -456)**, (472, 24); overgrown well **(312, -216)**, (648, -440); fallen pillar ring **(56, 152)**, (264, -568).
   Deep (x, y, z; a cell inside the room): miner's camp **(8, -114, -120)**, (200, -102, -56), (376, -57, 24); crypt **(153, -74, -104)**,

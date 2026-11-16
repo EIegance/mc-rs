@@ -114,9 +114,82 @@ struct Core {
     region_seen: Mutex<HashMap<(i8, i32, i32), RegionStamp>>,
     /// The client's side: column nodes (dim, level, x, z) whose server answer is in the store (`RemoteItem::ColumnEnd` / `Same` done).
     remote_done: Mutex<Vec<(i8, u8, i32, i32)>>,
+    /// The store's folder (the import state files and the seed stamp marker live there).
+    root: PathBuf,
+    /// Counts the seed purges that dropped real data's `Mixed` sections (LOD data audit H2): an import that started before one stops, a new one is planned.
+    purge_gen: AtomicU64,
+    /// Set by such a purge: the next tick plans the import of the last plan again (the import state files are gone).
+    reimport: AtomicBool,
+    /// The plan of the last [`LodIngest::plan_import`].
+    last_plan: Mutex<Option<ImportPlan>>,
+    /// Serializes the read-modify-write of the `import-d<dim>.txt` files.
+    state_lock: Mutex<()>,
 }
 
 impl Core {
+    /// The import state file of a dimension.
+    fn state_path(&self, dim: i8) -> PathBuf {
+        self.root.join(format!("import-d{dim}.txt"))
+    }
+
+    /// Records a region as imported (load, change, save under the state lock).
+    fn record_imported(&self, dim: i8, rx: i32, rz: i32, stamp: RegionStamp) {
+        let _g = lock(&self.state_lock);
+        let path = self.state_path(dim);
+        let mut st = ImportState::load(&path);
+        st.0.insert((rx, rz), stamp);
+        st.save(&path);
+    }
+
+    /// LOD data audit M4: the budget deleted these region files, so the save regions behind them are not imported any more: out of the import state files, the
+    /// ready set, the refresh bookkeeping and the session set (the next import or refresh reads them again).
+    fn forget_regions(&self, ids: &[mc_lod::RegionId], session: &Mutex<HashSet<(i8, i32, i32)>>) {
+        if ids.is_empty() {
+            return;
+        }
+        {
+            let _g = lock(&self.state_lock);
+            let mut dims: Vec<i8> = ids.iter().map(|r| r.dim).collect();
+            dims.sort_unstable();
+            dims.dedup();
+            for dim in dims {
+                let path = self.state_path(dim);
+                let mut st = ImportState::load(&path);
+                let before = st.0.len();
+                for r in ids.iter().filter(|r| r.dim == dim) {
+                    st.0.remove(&(r.x, r.z));
+                }
+                if st.0.len() != before {
+                    st.save(&path);
+                }
+            }
+        }
+        let gone = |dim: i8, rx: i32, rz: i32| ids.iter().any(|r| r.dim == dim && r.x == rx && r.z == rz);
+        lock(session).retain(|&(d, rx, rz)| !gone(d, rx, rz));
+        lock(&self.ready).retain(|&(d, rx, rz)| !gone(d, rx, rz));
+        lock(&self.region_seen).retain(|&(d, rx, rz), _| !gone(d, rx, rz));
+        lock(&self.chunk_saved).retain(|&(d, cx, cz), _| !gone(d, cx >> 5, cz >> 5));
+    }
+
+    /// Queues sections for the next mip rebuild whose own content was removed (not changed): a level-0 key (its parents are rebuilt) or a higher one (rebuilt from
+    /// its children: they go into the batch, whose parents it is).
+    fn queue_removed(&self, keys: &[SectionKey]) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut p = lock(&self.pyr);
+        let now = Instant::now();
+        p.first.get_or_insert(now);
+        p.last = now;
+        for k in keys {
+            if k.level() == 0 {
+                p.keys.insert(*k);
+            } else {
+                p.keys.extend((0..8).map(|i| k.child(i)));
+            }
+        }
+    }
+
     fn fail(&self, what: &str, e: &dyn std::fmt::Display) {
         self.stats.errors.fetch_add(1, Ordering::Relaxed);
         *lock(&self.last_error) = Some(format!("{what}: {e}"));
@@ -243,17 +316,48 @@ pub struct SeedSink(Arc<Core>);
 impl SeedSink {
     /// Removes the seed sections made with another stamp (a changed config or sampler); the keys, so the view can ask for them again.
     pub fn purge_stale(&self, current: u32) -> Vec<SectionKey> {
-        let _g = lock(&self.0.commit);
-        match self.0.store.purge_stale_seed(current) {
-            Ok(keys) => {
-                lock(&self.0.changed).extend(keys.iter().copied());
-                keys
-            }
+        let core = &self.0;
+        let _g = lock(&core.commit);
+        let mut keys = match core.store.purge_stale_seed(current) {
+            Ok(keys) => keys,
             Err(e) => {
-                self.0.fail("seed purge", &e);
+                core.fail("seed purge", &e);
                 Vec::new()
             }
+        };
+        // LOD data audit H2: the sections that mix real voxels with seed terrain carry the stamp of the real data, so the store keeps the stamp its seed terrain is
+        // from; another one (a pack swap) drops them all, the import brings the real part back and the pyramid is rebuilt
+        let marker = core.root.join("seed-stamp.txt");
+        let want = current.to_string();
+        if std::fs::read_to_string(&marker).unwrap_or_default().trim() != want {
+            match core.store.purge_mixed() {
+                Ok(mixed) => {
+                    if !mixed.is_empty() {
+                        {
+                            let _s = lock(&core.state_lock);
+                            if let Ok(rd) = std::fs::read_dir(&core.root) {
+                                for e in rd.flatten() {
+                                    if e.file_name().to_string_lossy().starts_with("import-d") {
+                                        let _ = std::fs::remove_file(e.path());
+                                    }
+                                }
+                            }
+                        }
+                        core.purge_gen.fetch_add(1, Ordering::AcqRel);
+                        core.reimport.store(true, Ordering::Release);
+                        lock(&core.ready).clear();
+                        lock(&core.region_seen).clear();
+                        lock(&core.chunk_saved).clear();
+                        keys.extend(mixed);
+                    }
+                    let _ = std::fs::write(&marker, format!("{want}\n"));
+                }
+                Err(e) => core.fail("seed purge", &e),
+            }
         }
+        core.queue_removed(&keys);
+        lock(&core.changed).extend(keys.iter().copied());
+        keys
     }
 
     /// What the store holds of node `(level, x, z)` of the overworld, judged by its lowest row (every column has bedrock there): a seed section of this
@@ -445,6 +549,22 @@ impl LodIngest {
     }
 
     fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
+        // (a store of another codec format reads as empty: what the import state files say was imported is not in it any more)
+        let want = format!("{}
+", mc_lod::codec::FORMAT);
+        let codec_file = root.join("codec.txt");
+        if std::fs::read_to_string(&codec_file).unwrap_or_default() != want {
+            if let Ok(rd) = std::fs::read_dir(root) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("import-d") || name == "seed-stamp.txt" {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            let _ = std::fs::create_dir_all(root);
+            let _ = std::fs::write(&codec_file, want);
+        }
         let store = LodStore::open(root, budget_bytes)?;
         let core = Core {
             store,
@@ -462,6 +582,11 @@ impl LodIngest {
             chunk_saved: Mutex::new(HashMap::new()),
             region_seen: Mutex::new(HashMap::new()),
             remote_done: Mutex::new(Vec::new()),
+            root: root.to_path_buf(),
+            purge_gen: AtomicU64::new(0),
+            reimport: AtomicBool::new(false),
+            last_plan: Mutex::new(None),
+            state_lock: Mutex::new(()),
         };
         Ok(LodIngest {
             core: Arc::new(core),
@@ -542,6 +667,24 @@ impl LodIngest {
     pub fn tick_flush(&self) {
         while self.live.poll().is_some() {}
         while self.import.poll().is_some() {}
+        // (LOD data audit M4: the region files the budget deleted)
+        let evicted = self.core.store.take_evicted();
+        if !evicted.is_empty() {
+            let (core, session) = (self.core.clone(), self.session_done.clone());
+            self.live.submit(0, move || {
+                core.note_worker();
+                core.forget_regions(&evicted, &session);
+                Outcome::Done
+            });
+        }
+        // (LOD data audit H2: a seed purge dropped the files that say which regions are imported)
+        if self.core.reimport.swap(false, Ordering::AcqRel) {
+            lock(&self.session_done).clear();
+            let plan = lock(&self.core.last_plan).clone();
+            if let Some(plan) = plan {
+                self.plan_import(plan);
+            }
+        }
         if self.core.pyramid_due() && !self.flush_queued.swap(true, Ordering::AcqRel) {
             let (core, flag) = (self.core.clone(), self.flush_queued.clone());
             self.live.submit(0, move || {
@@ -558,11 +701,11 @@ impl LodIngest {
         let my = self.core.epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.import.cancel_queued();
         let (core, session) = (self.core.clone(), self.session_done.clone());
-        let state_path = self.root.join(format!("import-d{}.txt", plan.dim));
+        *lock(&core.last_plan) = Some(plan.clone());
         self.import.submit(0, move || {
             core.note_worker();
             let t0 = Instant::now();
-            run_import(&core, my, &plan, &state_path, &session);
+            run_import(&core, my, &plan, &session);
             core.stats.import_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
@@ -741,7 +884,8 @@ pub fn list_regions(dir: &Path) -> Vec<RegionFileInfo> {
         if md.len() < 8192 {
             continue; // under its two header sectors: not a region
         }
-        let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        // (LOD data audit L7: nanoseconds, so a write in the same second as the listing changes it)
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
         v.push(RegionFileInfo { rx, rz, len: md.len(), mtime });
     }
     v.sort_by_key(|r| (r.rx, r.rz));
@@ -759,8 +903,10 @@ fn plan_distance(rx: i32, rz: i32, plan: &ImportPlan) -> i32 {
     plan.more.iter().map(|&c| region_distance(rx, rz, c)).fold(region_distance(rx, rz, plan.center), i32::min)
 }
 
-fn run_import(core: &Arc<Core>, my: u64, plan: &ImportPlan, state_path: &Path, session: &Mutex<HashSet<(i8, i32, i32)>>) {
-    let mut state = ImportState::load(state_path);
+fn run_import(core: &Arc<Core>, my: u64, plan: &ImportPlan, session: &Mutex<HashSet<(i8, i32, i32)>>) {
+    // (read before the state: a seed purge that drops the state files bumps it, and this run then stops; the tick plans the import again)
+    let gen = core.purge_gen.load(Ordering::Acquire);
+    let state = ImportState::load(&core.state_path(plan.dim));
     let in_range: Vec<RegionFileInfo> = list_regions(&plan.region_dir).into_iter().filter(|r| plan_distance(r.rx, r.rz, plan) <= plan.radius).collect();
     if plan.track_saves {
         // (a region found current needs no work: a server may answer from it at once)
@@ -777,15 +923,17 @@ fn run_import(core: &Arc<Core>, my: u64, plan: &ImportPlan, state_path: &Path, s
         .collect();
     todo.sort_by_key(|r| (plan_distance(r.rx, r.rz, plan), r.rx, r.rz));
     for r in todo {
-        if core.epoch.load(Ordering::Acquire) != my {
+        if core.epoch.load(Ordering::Acquire) != my || core.purge_gen.load(Ordering::Acquire) != gen {
             return;
         }
         if import_region(core, my, plan, r.rx, r.rz) {
             core.stats.imported_regions.fetch_add(1, Ordering::Relaxed);
             core.flush_pyramid(true);
+            if core.purge_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
             lock(session).insert((plan.dim, r.rx, r.rz));
-            state.0.insert((r.rx, r.rz), (r.len, r.mtime));
-            state.save(state_path);
+            core.record_imported(plan.dim, r.rx, r.rz, (r.len, r.mtime));
             if plan.track_saves {
                 lock(&core.ready).insert((plan.dim, r.rx, r.rz));
                 lock(&core.region_seen).insert((plan.dim, r.rx, r.rz), (r.len, r.mtime));
@@ -976,7 +1124,7 @@ mod tests {
         while ing.stats().l0_written == 0 && t0.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert_eq!(ing.stats().l0_written, 2, "rows 0 and 1");
+        assert_eq!(ing.stats().l0_written, 8, "rows 0 and 1 hold blocks, the six above known air");
         assert_eq!(ing.stats().pyramid_flushes, 0);
         assert!(ing.store().get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().is_none(), "L1 is not built before it is due");
         // quiet for IDLE_FLUSH: the tick queues the rebuild
@@ -1349,5 +1497,72 @@ mod tests {
         wait_closed(&busy, Duration::from_millis(100));
         assert!(t.elapsed() < Duration::from_secs(10));
         lock(&CLOSING.0).remove(&busy);
+    }
+
+    /// LOD data audit H2: a worldgen pack swap (another seed stamp) drops the sections that mix real and seed voxels, the import state, and the import runs again.
+    #[test]
+    fn a_pack_swap_drops_mixed_sections_and_imports_again() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let region_dir = world.path().join("region");
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = ImportPlan { region_dir, dim: 0, has_sky: true, center: (0, 0), radius: 80, more: Vec::new(), track_saves: false };
+        ing.plan_import(plan);
+        assert!(ing.finish(Duration::from_secs(60)));
+        let first = ing.stats().imported_regions;
+        assert!(first >= 1);
+        let sink = ing.seed_sink();
+        assert!(sink.purge_stale(1).is_empty(), "the first purge only records the stamp");
+        assert!(cache.path().join("import-d0.txt").exists());
+        // a section of real voxels with the seed terrain of the old pack in it, far from the real chunks
+        let mixed = SectionKey::new(0, 0, 40, 2, 40);
+        let mut s = Section::empty(mixed, Source::Mixed, 5);
+        s.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        s.refresh(lod_vox::class_table());
+        ing.store().put(&s).unwrap();
+        let real = SectionKey::new(0, 0, 0, 0, 0);
+        assert!(ing.store().contains(real));
+        // the same stamp again: nothing happens
+        assert!(sink.purge_stale(1).is_empty() && ing.store().contains(mixed));
+        // the pack changes
+        let gone = sink.purge_stale(2);
+        assert!(gone.contains(&mixed) && !ing.store().contains(mixed));
+        assert!(ing.store().contains(real), "pure real sections stay");
+        assert!(!cache.path().join("import-d0.txt").exists(), "the import state is dropped");
+        ing.tick_flush();
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().imported_regions > first, "the regions are imported again");
+        assert!(ing.take_changed().contains(&mixed));
+        assert!(ing.store().get(real).unwrap().is_some());
+    }
+
+    /// LOD data audit M4: a region file the budget deleted is no longer "imported".
+    #[test]
+    fn an_evicted_region_is_forgotten_by_the_import_state() {
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let core = &ing.core;
+        core.record_imported(0, 0, 0, (10, 20));
+        core.record_imported(0, 3, 4, (11, 21));
+        lock(&core.ready).insert((0, 3, 4));
+        lock(&ing.session_done).insert((0, 3, 4));
+        core.forget_regions(&[mc_lod::RegionId { dim: 0, x: 3, z: 4 }], &ing.session_done);
+        let st = ImportState::load(&cache.path().join("import-d0.txt"));
+        assert_eq!(st.0.get(&(0, 0)), Some(&(10, 20)));
+        assert!(!st.0.contains_key(&(3, 4)));
+        assert!(!ing.region_ready(0, 3, 4) && !lock(&ing.session_done).contains(&(0, 3, 4)));
+    }
+
+    /// LOD data audit L7: the listing keeps the file time to the nanosecond.
+    #[test]
+    fn region_times_are_finer_than_a_second() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let r = list_regions(&world.path().join("region"));
+        assert!(!r.is_empty());
+        let md = std::fs::metadata(world.path().join("region").join(format!("r.{}.{}.mca", r[0].rx, r[0].rz))).unwrap();
+        let ns = md.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
+        assert_eq!(r[0].mtime, ns);
     }
 }

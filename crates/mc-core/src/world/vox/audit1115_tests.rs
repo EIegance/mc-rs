@@ -165,8 +165,11 @@ fn a_bell_above_the_core_band_and_a_block_below_it_are_seen() {
     w.set_bounds(mc_worldgen_config::WorldBounds::TALL);
     w.insert_chunk(Chunk::empty(0, 0));
     install(&mut w);
-    assert!(w.set_block_with_metadata(3, 300, 3, 216, 0, 3));
-    assert!(w.set_block_with_metadata(4, -50, 4, 216, 0, 3));
+    // (playtest 1115 V1: the bells hang, from a stone block above)
+    assert!(w.set_block_with_metadata(3, 301, 3, 1, 0, 3));
+    assert!(w.set_block_with_metadata(4, -49, 4, 1, 0, 3));
+    assert!(w.set_block_with_metadata(3, 300, 3, 216, 1, 3));
+    assert!(w.set_block_with_metadata(4, -50, 4, 216, 1, 3));
     assert_eq!(w.vox_block(3, 300, 3), 216);
     assert_eq!(w.vox_block(4, -50, 4), 216);
     assert_eq!(w.vox_block(4, 600, 4), 0, "outside the world is air");
