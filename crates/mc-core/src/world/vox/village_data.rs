@@ -123,13 +123,14 @@ impl World {
     fn vox_village_pass(&mut self) {
         let day = self.day_time / 24000;
         let tod = self.day_time % 24000;
-        if !(40..3000).contains(&tod) {
-            return;
-        }
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
-        if self.vox.as_ref().is_some_and(|v| v.last_pass_day == day) {
+        // (alpha 5 audit: outside the dawn window, or when the day's pass ran before a save, a world that has just loaded still rebuilds the runtime fields once:
+        // the guard watch, the porters and the production loss are not saved)
+        let due = (40..3000).contains(&tod) && self.vox.as_ref().is_some_and(|v| v.last_pass_day != day);
+        if !due && self.vox.as_ref().is_none_or(|v| v.rt_synced) {
             return;
         }
+        let rt_only = !due;
         self.vox_ledgers_check();
         struct Row {
             pos: (i32, i32, i32),
@@ -246,8 +247,24 @@ impl World {
         let now = self.time;
         let mut touched = Vec::new();
         for (i, mut a) in accs {
+            // (alpha 5 audit: the runtime fields no history reads are rebuilt on every pass, also after a mid-day load whose same-day skip follows: the guard watch list,
+            // the porters and the production loss are not saved)
+            {
+                let rec = &mut self.vox.as_mut().expect("VOX").villages[i];
+                rec.guard_watch = a.watch.clone();
+                rec.guard_watch.sort_unstable();
+                if cfg.parts.work {
+                    a.idle.sort_unstable();
+                    a.idle.truncate(cfg.porter_max_per_village.max(0) as usize);
+                    rec.porters = a.idle.clone();
+                    rec.unfed_pct = if a.judged > 0 { (a.unfed * 100 / a.judged) as u8 } else { 0 };
+                    rec.prod_loss = super::stores::village_loss(&cfg, a.profs, a.guards, a.judged, a.unfed) as u8;
+                }
+                rec.smith_armour = a.armour;
+                rec.smith_weapon = a.weapon;
+            }
             // (audit 1115 #3: the pass of this day already ran for this village before a save and reload: `last_pass_day` is runtime only)
-            if self.vox.as_ref().is_some_and(|v| v.villages[i].last_day == day) {
+            if rt_only || self.vox.as_ref().is_some_and(|v| v.villages[i].last_day == day) {
                 continue;
             }
             let (golems, attacks) = {
@@ -282,24 +299,19 @@ impl World {
             touched.push(i);
             rec.adults = a.adults;
             rec.guards = a.guards;
-            rec.guard_watch = a.watch;
-            rec.guard_watch.sort_unstable();
-            if cfg.parts.work {
-                // alpha 5 (A5-3): the porters and the production the village's missing links cost
-                a.idle.sort_unstable();
-                a.idle.truncate(cfg.porter_max_per_village.max(0) as usize);
-                rec.porters = a.idle;
-                rec.unfed_pct = if a.judged > 0 { (a.unfed * 100 / a.judged) as u8 } else { 0 };
-                rec.prod_loss = super::stores::village_loss(&cfg, a.profs, a.guards, a.judged, a.unfed) as u8;
-            }
-            rec.smith_armour = a.armour;
-            rec.smith_weapon = a.weapon;
             rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };
             rec.last_day = day;
             if rec.mourning.len() > 8 {
                 let drop = rec.mourning.len() - 8;
                 rec.mourning.drain(..drop);
             }
+        }
+        if let Some(vox) = self.vox.as_mut() {
+            // (no villager seen yet, the chunks around are still loading: tried again at the next pass)
+            vox.rt_synced = !rows.is_empty();
+        }
+        if rt_only {
+            return;
         }
         for vi in touched {
             self.vox_village_dawn_slots(&cfg, vi, day);
@@ -318,6 +330,7 @@ impl World {
             // the runtime caches of the packages: what has run out is dropped (a missing entry means the same as an expired one)
             let now = self.time;
             vox.rt.cleric_cd.retain(|_, t| *t > now);
+            vox.rt.deliver_cd.retain(|_, t| *t > now);
             vox.rt.alarm.retain(|_, (ends, again)| (*ends).max(*again) > now);
             // (A3-3, L7) a show that is over, a patrol assignment whose member or target is gone
             vox.rt.show.retain(|_, (_, ends)| *ends > now);

@@ -344,7 +344,7 @@ impl World {
             let len = (dx * dx + dz * dz).sqrt().max(0.5);
             (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z) = (dx / len * 0.12, 0.18, dz / len * 0.12);
             it.velocity_set = true;
-            it.pickup_delay = 32767;
+            it.pickup_delay = crate::entity::SHOW_PICKUP_DELAY;
             it.age = 5988;
             self.add_entity(Entity::Item(it));
         }

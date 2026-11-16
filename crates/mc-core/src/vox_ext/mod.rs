@@ -64,6 +64,8 @@ pub struct VoxWorld {
     /// The next village-level pass (world time), and the day of the last daily pass.
     pub next_pass: i64,
     pub last_pass_day: i64,
+    /// The runtime fields of the villages (guard watch, porters, production loss) were rebuilt since the load (a mid-day load has no dawn pass to do it).
+    pub rt_synced: bool,
     /// Monsters killed by a mob since its last tick (by entity id): a guard's morale reads and clears its entry.
     pub kills: std::collections::HashMap<u64, i32>,
     /// The chest found near a bell (by bell position): (day looked, chest).
@@ -100,6 +102,8 @@ pub struct VoxRuntime {
     pub covered_by: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// E2: the world time each cleric (entity id) may splash again.
     pub cleric_cd: std::collections::HashMap<u64, i64>,
+    /// A5 audit: the world time before which a producer or porter (entity id) whose delivery pick found nothing to carry does not look again.
+    pub deliver_cd: std::collections::HashMap<u64, i64>,
     /// E4: the alarm of a village (village id -> (ends at, may ring again from)); the running show (village id -> (kind, ends at); kind 0 none, 1 funeral,
     /// 2 promotion, 3 feast, 4 festival, 5 alarm); the tolls and fireworks already done of the show (village id -> count).
     pub alarm: std::collections::HashMap<i32, (i64, i64)>,
@@ -173,6 +177,7 @@ impl VoxWorld {
             skipped_night_day: -1,
             next_pass: 0,
             last_pass_day: -1,
+            rt_synced: false,
             kills: Default::default(),
             chests: Default::default(),
             rt: VoxRuntime::default(),

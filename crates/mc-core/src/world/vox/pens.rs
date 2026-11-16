@@ -285,7 +285,7 @@ impl World {
                 .adults
                 .iter()
                 .copied()
-                .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.vil.vox_bred && m.living.custom_name.is_empty()))
+                .filter(|id| matches!(self.entity_map.get(id), Some(Entity::PathMob(m)) if m.vil.vox_bred && m.living.custom_name.is_empty() && !m.living.leashed))
                 .collect();
             if !victims.is_empty() && pick.as_ref().is_none_or(|b| p.adults.len() > b.0) {
                 pick = Some((p.adults.len(), p.kind, victims));
@@ -313,7 +313,8 @@ impl World {
             }
         };
         let (pos, kind) = match self.entity_map.get(&victim) {
-            Some(Entity::PathMob(m)) if !m.base.removed && !m.living.dead && m.living.health > 0.0 => ((m.base.x, m.base.y, m.base.z), m.kind),
+            // (alpha 5 audit: a player can name or leash the animal during the walk: the cull ends, the animal lives)
+            Some(Entity::PathMob(m)) if !m.base.removed && !m.living.dead && m.living.health > 0.0 && m.living.custom_name.is_empty() && !m.living.leashed => ((m.base.x, m.base.y, m.base.z), m.kind),
             _ => {
                 end(self);
                 return false;
