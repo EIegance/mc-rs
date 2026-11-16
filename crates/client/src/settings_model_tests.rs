@@ -422,3 +422,13 @@ fn the_advanced_page_is_found_by_its_old_names_by_search_and_resets_its_own_rows
         assert_eq!(v.get("renderer"), Some("gl"), "the Performance page's row is not reset by the Advanced page");
     }
 }
+
+#[test]
+fn the_2x2_grid_shift_click_is_greyed_while_the_table_switch_is_off() {
+    // (extension switch audit 1115: the inventory-screen switch only acts with the crafting-table one on, so the row says so)
+    let mut v = Values::defaults(VULKAN_RUNS);
+    assert!(!greyed(row("craft_shift_into_inv_grid"), VULKAN_RUNS, &v));
+    v.apply(row("craft_shift_into_grid"), &Edit::Set("off".into()), VULKAN_RUNS);
+    assert!(greyed(row("craft_shift_into_inv_grid"), VULKAN_RUNS, &v));
+    assert!(description(row("craft_shift_into_inv_grid"), VULKAN_RUNS, &v).ends_with("Needs Shift-Click to Grid on."));
+}

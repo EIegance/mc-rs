@@ -347,3 +347,51 @@ fn swapping_packs_over_time_takes_a_frontier_at_every_start() {
         host.shutdown();
     });
 }
+
+/// How many blocks of `id` the Deep of chunk (cx, cz) holds, y -120 ..= -8.
+fn deep_block_count(w: &mut World, cx: i32, cz: i32, id: i32) -> usize {
+    w.load_chunk(cx, cz);
+    let mut n = 0;
+    for x in 0..16 {
+        for z in 0..16 {
+            for y in -120..=-8 {
+                n += (w.get_block(cx * 16 + x, y, cz * 16 + z) == id) as usize;
+            }
+        }
+    }
+    n
+}
+
+/// AUDIT-1115 #5a: the Deep of an old (unstamped) chunk is pinned to the config that was active when the chunk was first loaded, saved with the
+/// chunk; a later pack swap does not re-roll it under the old world. New chunks use the new pack's Deep.
+#[test]
+fn a_pack_swap_leaves_the_deep_of_an_old_chunk_as_it_was() {
+    big(|| {
+        let tmp = Temp::new("pin");
+        old_deep_world(&tmp.0);
+        let world = tmp.0.join("world");
+        mc_content::world::add_pack(&world, &named_pack_bytes("pack a", &pack_config())).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens with pack A");
+        assert_eq!(host.worldgen.as_ref().unwrap().stamp.config, pack_config().content_hash());
+        let a = deep_counts(&mut host.server.world, 0, 0);
+        assert!(a.0 > 1000 && a.1 > 2000, "pack A's Deep (emerald, caverns): {a:?}");
+        assert_eq!(host.server.world.chunk(0, 0).unwrap().deep_cfg.as_deref(), Some(pack_config().content_hash().as_str()), "pinned at the first load");
+        host.shutdown();
+        drop(host);
+
+        // pack B: another Deep (diamond blocks, no caverns); the later pack wins
+        let mut gen = GenConfig::vanilla(BaseKind::VanillaDefault);
+        gen.deep.stone_mix = vec![StoneMix::new(57, 0.5, 16.0, -126, -12)];
+        let cfg_b = WorldgenConfig::new("another deep", BaseKind::VanillaDefault, gen);
+        mc_content::world::add_pack(&world, &named_pack_bytes("pack b", &cfg_b)).unwrap();
+        let mut host = Host::open(config(&tmp.0, false), |_, _| {}).expect("the world opens with pack B");
+        assert_eq!(host.worldgen.as_ref().unwrap().stamp.config, cfg_b.content_hash());
+        assert_eq!(deep_counts(&mut host.server.world, 0, 0), a, "the old chunk's Deep is still pack A's");
+        assert_eq!(deep_block_count(&mut host.server.world, 0, 0, 57), 0);
+        // a new chunk has pack B's
+        let fresh = (deep_counts(&mut host.server.world, 900, 900), deep_block_count(&mut host.server.world, 900, 900, 57));
+        assert_eq!(fresh.0 .0, 0, "no emerald in a new chunk");
+        assert!(fresh.1 > 1000, "pack B's diamond blocks in a new chunk: {}", fresh.1);
+        host.shutdown();
+    });
+}

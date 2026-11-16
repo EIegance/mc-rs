@@ -29,6 +29,8 @@ const BOOK: i32 = 340;
 const STOCK_BUY_LOW: i32 = 16;
 const STOCK_BUY_HIGH: i32 = 12;
 const STOCK_GOODS: i32 = 12;
+/// The armorer's and weaponsmith's L2 bell: 4 E (A4-7: 36 E for a bell was dearer than the 5-gold recipe the bell replaces).
+const BELL_E: i32 = 4;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
 // the price maths
@@ -361,7 +363,7 @@ pub fn pool(p: Prof, tier: i32) -> Vec<Entry> {
         (Prof::Cleric, 5) => vec![buy(NETHER_WART, 22), sell(XP_BOTTLE, 1, 3), potion(&POTIONS_SPLASH, 1, 12).gear(), potion(&[REGENERATION_II], 1, 40).rare().stock(1)],
 
         (Prof::Armorer, 1) => vec![buy(COAL, 15), sell(306, 1, 5).gear(), sell(307, 1, 9).gear(), sell(308, 1, 7).gear(), sell(309, 1, 4).gear()],
-        (Prof::Armorer, 2) => vec![buy(IRON_INGOT, 4), sell(BELL, 1, 36).gear(), sell(304, 1, 3).gear(), sell(305, 1, 1).gear()],
+        (Prof::Armorer, 2) => vec![buy(IRON_INGOT, 4), sell(BELL, 1, BELL_E).gear(), sell(304, 1, 3).gear(), sell(305, 1, 1).gear()],
         (Prof::Armorer, 3) => vec![buy(LAVA_BUCKET, 1), buy(DIAMOND, 1), sell(302, 1, 1).gear(), sell(303, 1, 4).gear()],
         (Prof::Armorer, 4) => vec![sell_any(ids(&[306, 307, 308, 309]), 1, 12).range(24).ench(15).gear()],
         (Prof::Armorer, 5) => vec![
@@ -370,7 +372,7 @@ pub fn pool(p: Prof, tier: i32) -> Vec<Entry> {
         ],
 
         (Prof::Weaponsmith, 1) => vec![buy(COAL, 15), sell(IRON_AXE, 1, 3).gear(), sell(IRON_SWORD, 1, 4).gear()],
-        (Prof::Weaponsmith, 2) => vec![buy(IRON_INGOT, 4), sell(BELL, 1, 36).gear()],
+        (Prof::Weaponsmith, 2) => vec![buy(IRON_INGOT, 4), sell(BELL, 1, BELL_E).gear()],
         (Prof::Weaponsmith, 3) => vec![buy(FLINT, 24)],
         (Prof::Weaponsmith, 4) => vec![buy(DIAMOND, 1), sell(IRON_SWORD, 1, 10).range(20).ench(15).gear()],
         (Prof::Weaponsmith, 5) => vec![sell(DIAMOND_SWORD, 1, 0).blocks(6, 9).ench(30).stock(1), sell(DIAMOND_AXE, 1, 0).blocks(5, 8).ench(30).stock(1)],
