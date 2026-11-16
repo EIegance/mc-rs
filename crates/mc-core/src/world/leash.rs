@@ -5,7 +5,8 @@
 //! `use`, `LeadKnotEntity` (the knot on a fence: `getOrCreate`, `attatch`, `interact`, `canSurvive`) and the leash
 //! tag of a loaded mob (`readLeashNbt`).
 //!
-//! Not ported (panics): a leashed horse eating hay (`updateForLeashLength` ends it), a holder with no UUID.
+//! Not ported (panics): a leashed horse eating hay (`updateForLeashLength` ends it). A tag with a zero UUID (one an older save of
+//! ours wrote for a player) is a UUID nobody has: the holder is not found, as for any absent holder.
 
 use super::*;
 use crate::bp_ext::leads;
@@ -321,7 +322,6 @@ impl World {
             if let Some(tag) = l.leash_nbt.clone() {
                 if tag.contains("UUIDMost") && tag.contains("UUIDLeast") {
                     let uuid = (tag.get_long("UUIDMost").unwrap_or(0), tag.get_long("UUIDLeast").unwrap_or(0));
-                    assert!(uuid != (0, 0), "a leash holder without a UUID is not ported");
                     let area = b.shape.grown(10.0, 10.0, 10.0);
                     for id in self.entities_in_box(None, &area) {
                         let found = match self.entity_map.get(&id) {
