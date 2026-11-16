@@ -231,7 +231,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
 | `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
 | `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
-| `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers gather on open ground, hand out food, keep workstation stores and deliver goods, farm like 1.14 and show their pens. |
+| `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `on` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |

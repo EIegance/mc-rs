@@ -1140,7 +1140,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("vox_village_work", Villagers, "Village Work", "on", NextWorld)
         .integrated("vox-village-work")
         .needs("villager_overhaul")
-        .hint("Villagers gather on open ground, hand out food, keep workstation stores and deliver goods, farm like 1.14 and show their pens.")
+        .hint("Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14.")
         .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
