@@ -14,7 +14,7 @@
 use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, PartDraw, Quadruped, Slime, Spider, Squid, DEG};
 use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, Ocelot, Silverfish, SnowGolem, Villager, Witch};
-use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
+use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::entity_sink::mx;
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::entity_par::Ec;
@@ -153,11 +153,16 @@ struct Renderers {
     armor_zombie: [Humanoid; 2],
     /// `ZombieRenderer.zombieVillagerModel2` / `3`: `ZombieVillagerModel(1.0, 0.0, true)` and `(0.5, 0.0, true)`.
     armor_zombie_villager: [Humanoid; 2],
+    /// A5-2: the armour of a geared guard drawn on the villager model (`mob_models::guard_armor`: the zombie villager's, with the biped's arms).
+    armor_guard: [Humanoid; 2],
     /// `HumanoidModel.cape`: the 10x16x1 box at (0,0) of the cape sheet.
     cape: Part,
     /// The rank badge of a guard (VOX alpha 2): the tunic band and the two crests, plain boxes drawn tinted on the white texel.
     badge: BadgeParts,
 }
+
+/// Where the hand is on the villager guard's 8-pixel arm (blocks down from the shoulder pivot).
+const VILLAGER_HAND_Y: f32 = 0.1875;
 
 /// The boxes of [`crate::vox_show::badge`].
 struct BadgeParts {
@@ -216,6 +221,7 @@ impl Renderers {
             armor_biped: [Humanoid::biped(1.0), Humanoid::biped(0.5)],
             armor_zombie: [Humanoid::zombie_armor(1.0), Humanoid::zombie_armor(0.5)],
             armor_zombie_villager: [mob_models::zombie_villager(1.0, 0.0, true), mob_models::zombie_villager(0.5, 0.0, true)],
+            armor_guard: [mob_models::guard_armor(1.2), mob_models::guard_armor(0.5)],
             cape: cape_part(),
             badge: BadgeParts::new(),
         }
@@ -798,15 +804,16 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 MobKind::Zombie if m.zombie_villager => (Kind::ZombieVillager { converting: m.zombie_conversion >= 0, vox: crate::vox_show::VoxLook::default() }, m.zombie_baby),
                 MobKind::Zombie => (Kind::Zombie { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
                 MobKind::ZombiePigman => (Kind::ZombiePigman { converting: m.zombie_conversion >= 0 }, m.zombie_baby),
-                // VOX: a guard is drawn as a zombie villager's humanoid (its armour and held weapon come with it); a sleeping villager lies down
-                // (alpha 2: a bandit is drawn as the guard's humanoid too, tinted dark red; a guard carries its rank's badge)
-                MobKind::Villager if m.vil.vox.as_deref().is_some_and(crate::vox_show::is_humanoid) => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
-                    (Kind::ZombieVillager { converting: false, vox }, m.age < 0)
-                }
+                // VOX: a sleeping villager lies down; (alpha 2: a bandit is tinted dark red; a guard carries its rank's badge) (A5-2: a guard is the normal villager
+                // model; what it holds and wears, from its equipment, picks the arms and the armour layers, `vox_show::guard_gear`)
                 MobKind::Villager => {
-                    let vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
-                    (Kind::Villager { profession: m.vil.profession, sleeping: m.vil.vox.as_deref().is_some_and(crate::vox_show::is_sleeping), vox }, m.age < 0)
+                    let mut vox = m.vil.vox.as_deref().map_or_else(Default::default, |x| crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32));
+                    let sleeping = m.vil.vox.as_deref().is_some_and(crate::vox_show::is_sleeping);
+                    if vox.guard {
+                        let eq = &m.living.equipment;
+                        vox.gear = crate::vox_show::guard_gear(eq[0].as_ref().map(|s| s.id), [1, 2, 3, 4].map(|i| eq[i].is_some()), sleeping);
+                    }
+                    (Kind::Villager { profession: m.vil.profession, sleeping, vox }, m.age < 0)
                 }
                 MobKind::IronGolem => (Kind::IronGolem { attack_ticks: m.vil.golem_attack_ticks, looking_ticks: m.vil.golem_looking_ticks }, false),
                 MobKind::SnowGolem => (Kind::SnowGolem, false),
@@ -1446,13 +1453,13 @@ fn render_badge(ctx: &mut crate::entity_par::Ec, r: &Renderers, b: &crate::vox_s
     ctx.bind("vox:solid");
     let tint = |c: [f32; 3]| unsafe { gl::Color4f(bright * c[0], bright * c[1], bright * c[2], 1.0) };
     unsafe { gl::PushMatrix() };
-    r.zombie_villager.body.transform(0.0625);
+    r.villager.body.transform(0.0625);
     tint(b.band);
     r.badge.band.render(0.0625);
     unsafe { gl::PopMatrix() };
     if let Some(crest) = b.crest {
         unsafe { gl::PushMatrix() };
-        r.zombie_villager.head.transform(0.0625);
+        r.villager.head.transform(0.0625);
         tint(b.crest_colour);
         match crest {
             crate::vox_show::Crest::Small => r.badge.crest_small.render(0.0625),
@@ -1749,6 +1756,10 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
+        Kind::Villager { vox, .. } if vox.guard && crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0) != crate::vox_show::ArmsMode::Folded => {
+            let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0);
+            r.villager.render_guard(a, SCALE, &crate::vox_show::pose_of(vox), mode, vox.gear.tunic())
+        }
         Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
@@ -1993,7 +2004,8 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
 
 /// The kinds drawn with `UndeadMobRenderer` / `PlayerRenderer`'s armour layers.
 fn armored(k: &Kind) -> bool {
-    k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player)
+    // (A5-2: a guard that holds a weapon or wears armour; off duty its arms are folded and nothing is drawn)
+    k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) || matches!(k, Kind::Villager { vox, .. } if vox.guard && vox.gear.arms != crate::vox_show::ArmsMode::Folded)
 }
 
 /// The armour model of one layer with its parts shown as `bindTexture(mob, layer, ...)` sets them, when the entity
@@ -2003,6 +2015,7 @@ fn armor_model<'a>(r: &'a mut Renderers, k: &Kind, layer: i32, eq: &Equip) -> Op
     armor_piece(stack)?;
     let pair = match k {
         Kind::ZombieVillager { .. } => &mut r.armor_zombie_villager,
+        Kind::Villager { .. } => &mut r.armor_guard,
         _ if k.is_zombie() => &mut r.armor_zombie,
         _ => &mut r.armor_biped,
     };
@@ -2392,6 +2405,10 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     if let Kind::Horse(h) = k {
         a.horse = h.anim;
     }
+    if let Kind::Villager { vox, .. } = k {
+        // A5-2: the armour layers of a guard run the same biped animation as its arms (`Villager::render_guard`)
+        a.item_right = i32::from(vox.gear.arms == crate::vox_show::ArmsMode::Weapon);
+    }
     if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3
         // while blocking with a sword; a bow in use aims
@@ -2423,7 +2440,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         }
     }
     // VOX alpha 2: a bandit's guard skin is multiplied dark red (the armour and the held item keep their colours)
-    if let Kind::ZombieVillager { vox, .. } = k {
+    if let Kind::ZombieVillager { vox, .. } | Kind::Villager { vox, .. } = k {
         if vox.bandit {
             let c = crate::vox_show::BANDIT_TINT;
             unsafe { gl::Color4f(bright * c[0], bright * c[1], bright * c[2], 1.0) };
@@ -2479,9 +2496,20 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             render_mooshroom_mushrooms(ctx.full(), &r.cow.head, bright);
         }
     }
+    // VOX alpha 2: the rank badge of a guard (A5-2: on the villager model, whatever it holds or wears)
+    if let (Kind::Villager { vox, .. }, false, false) = (k, baby, base.invisible) {
+        if vox.guard {
+            if let Some(b) = crate::vox_show::badge(vox.rank) {
+                render_badge(ctx, r, &b, bright);
+            }
+        }
+    }
     // VOX alpha 2: a villager's item in front of its folded arms (the food of a meal, what it carries to a show)
     if let (Kind::Villager { vox, .. }, Some(item)) = (k, &eq.held) {
-        render_villager_item(ctx, &r.villager, item, baby, bright, vox.activity != mc_core::vox_ext::types::act::MEAL);
+        // (A5-2: a geared guard holds its weapon in the right hand instead, `renderMore` below)
+        if vox.gear.arms == crate::vox_show::ArmsMode::Folded {
+            render_villager_item(ctx, &r.villager, item, baby, bright, vox.activity != mc_core::vox_ext::types::act::MEAL);
+        }
     }
     if let (Kind::Witch { .. }, Some(item)) = (k, &eq.held) {
         render_witch_item(ctx.full(), &r.witch, item, baby);
@@ -2494,22 +2522,20 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
         // item in the right hand
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-        // (VOX alpha 2: the rank badge of a guard)
-        if let (Kind::ZombieVillager { vox, .. }, false, false) = (k, baby, base.invisible) {
-            if let Some(b) = crate::vox_show::badge(vox.rank) {
-                render_badge(ctx, r, &b, bright);
-            }
-        }
-        let model = match k {
-            Kind::Zombie { .. } | Kind::ZombiePigman { .. } => &r.zombie,
-            Kind::ZombieVillager { .. } => &r.zombie_villager,
-            Kind::Skeleton { .. } => &r.skeleton,
-            _ => &r.player,
+        // (A5-2: a guard's head, right arm and the hand's place on its 8-pixel arm)
+        let (head, arm, hand_y): (&Part, &Part, f32) = match k {
+            Kind::Zombie { .. } | Kind::ZombiePigman { .. } => (&r.zombie.head, &r.zombie.right_arm, crate::equipment_render::HAND_Y),
+            Kind::ZombieVillager { .. } => (&r.zombie_villager.head, &r.zombie_villager.right_arm, crate::equipment_render::HAND_Y),
+            Kind::Skeleton { .. } => (&r.skeleton.head, &r.skeleton.right_arm, crate::equipment_render::HAND_Y),
+            Kind::Villager { .. } => (&r.villager.head, &r.villager.guard_right, VILLAGER_HAND_Y),
+            _ => (&r.player.head, &r.player.right_arm, crate::equipment_render::HAND_Y),
         };
         if let Some(helmet) = &eq.armor[3] {
-            render_helmet(ctx, &model.head, helmet);
+            render_helmet(ctx, head, helmet);
         }
-        if let Some(held) = &eq.held {
+        // (a guard holds out only a weapon: food in its hand stays out of sight while it wears armour)
+        let holds = !matches!(k, Kind::Villager { vox, .. } if vox.gear.arms != crate::vox_show::ArmsMode::Weapon);
+        if let Some(held) = eq.held.as_ref().filter(|_| holds) {
             let holder = match k {
                 Kind::Player => Holder::Player,
                 Kind::Skeleton { .. } => Holder::Mob { baby, skeleton: true },
@@ -2517,7 +2543,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             };
             // (`rod_fix`: the fishing line of this player leaves the rod this draws)
             crate::rod_fix::set_holder(Some(base.id));
-            render_held(ctx, &model.right_arm, held, holder, eq, bright);
+            crate::equipment_render::render_held_at(ctx, arm, held, holder, eq, bright, hand_y);
             crate::rod_fix::set_holder(None);
         }
     }
