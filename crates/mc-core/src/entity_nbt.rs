@@ -822,7 +822,7 @@ fn read_base(b: &mut EntityBase, last: &mut [f64; 3], n: &NbtCompound) -> Option
 }
 
 /// `LivingEntity.readCustomNbt` and `MobEntity.readCustomNbt`.
-fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
+fn read_living(l: &mut LivingBase, n: &NbtCompound, zero_ids_stack: bool) -> Option<()> {
     // LivingEntity.setAbsorption: below 0 is 0 (-0.0 is not below 0)
     l.absorption = get_float(n, "AbsorptionAmount").ok()?;
     if l.absorption < 0.0 {
@@ -844,8 +844,9 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                         id: (get_long(mc, "UUIDMost").ok()?, get_long(mc, "UUIDLeast").ok()?),
                     };
                     // (SharedMonsterAttributes.loadAttributes: a modifier with the id of one already on the attribute replaces it)
-                    // (our own older saves wrote a zero id for every random-id modifier: those never replace each other)
-                    if m.id != (0, 0) {
+                    // (a live world's zero ids are ours, from the older saves that wrote one for every random-id modifier: those never replace each other;
+                    // the oracle's probes zero every UUID, and there a repeated id replaces)
+                    if !(zero_ids_stack && m.id == (0, 0)) {
                         mods.retain(|x: &AttrMod| x.id != m.id);
                     }
                     mods.push(m);
@@ -857,7 +858,7 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             let with = |old: &ModList, mods: ModList| {
                 let mut all = old.clone();
                 for m in mods.iter() {
-                    if m.id != (0, 0) {
+                    if !(zero_ids_stack && m.id == (0, 0)) {
                         all.retain(|x: &AttrMod| x.id != m.id);
                     }
                     all.push(m.clone());
@@ -989,6 +990,7 @@ impl World {
     /// constructor's `Math.random()` calls are made), then `readNbt`. None for an unknown id or a damaged tag. The caller
     /// adds it (`add_loaded_entity`).
     pub fn read_entity(&mut self, n: &NbtCompound) -> Option<Entity> {
+        let live = self.uuid_random.is_some();
         let mut id = get_string(n, "id").ok()?.to_string();
         // Entities.create: a pre-1.5 "Minecart" is a rideable, chest or furnace cart by its Type (any other Type stays unknown)
         if id == "Minecart" {
@@ -1185,7 +1187,7 @@ impl World {
             "Bat" => {
                 let mut b = self.new_bat(0.0, 0.0, 0.0);
                 let py = read_base(&mut b.base, &mut last, n)?;
-                read_living(&mut b.living, n)?;
+                read_living(&mut b.living, n, live)?;
                 b.living.breath = get_short(n, "Air").ok()? as i32;
                 let flags = get_byte(n, "BatFlags").ok()?;
                 b.roosting = flags & 1 != 0;
@@ -1229,7 +1231,7 @@ impl World {
                 };
                 let mut m: PathMob = self.new_animal(kind, 0.0, 0.0, 0.0);
                 let py = read_base(&mut m.base, &mut last, n)?;
-                read_living(&mut m.living, n)?;
+                read_living(&mut m.living, n, live)?;
                 m.living.breath = get_short(n, "Air").ok()? as i32;
                 match kind {
                     MobKind::Chicken | MobKind::Cow | MobKind::Pig | MobKind::Sheep | MobKind::MushroomCow | MobKind::Wolf | MobKind::Horse | MobKind::Ocelot => {
@@ -1749,7 +1751,7 @@ pub fn read_player(p: &mut crate::entity::PlayerEntity, n: &NbtCompound) -> Opti
     p.living.breath = get_short(n, "Air").ok()? as i32;
     p.living.attack_damage = Some(p.attack_base);
     p.living.attack_mods = std::mem::take(&mut p.attack_mods).into();
-    read_living(&mut p.living, n)?;
+    read_living(&mut p.living, n, false)?;
     // (the player keeps its attack damage attribute apart from the LivingBase: `read_living` put it where a mob's goes)
     if let Some(base) = p.living.attack_damage.take() {
         p.attack_base = base;
