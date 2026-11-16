@@ -117,8 +117,25 @@ fn node_dist(level: u32, nx: i32, nz: i32) -> f32 {
     return sqrt(dx * dx + dz * dz);
 }
 
-fn accepted(level: u32, d: f32) -> bool {
-    return level == 0u || f32(1u << level) <= u.sel.x * d;
+// seam fix (mc-lod select.rs SEAM_L0): the Chebyshev distance from the column node's square to the plan's cover, 1e30 without one
+fn cover_gap(level: u32, nx: i32, nz: i32) -> f32 {
+    if (u.selu.z == 0u) {
+        return 1e30;
+    }
+    let size = i32(32u << level);
+    let x0 = nx << (5u + level);
+    let z0 = nz << (5u + level);
+    let dx = max(max(u.cover.x - (x0 + size), x0 - u.cover.z), 0);
+    let dz = max(max(u.cover.y - (z0 + size), z0 - u.cover.w), 0);
+    return f32(max(dx, dz));
+}
+
+// level 0 always; a coarser node when its voxels are small enough for the distance and it lies farther than 32 * 2^(level - 1) blocks from the cover
+fn accepted(level: u32, nx: i32, nz: i32) -> bool {
+    if (level == 0u) {
+        return true;
+    }
+    return f32(1u << level) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
@@ -151,7 +168,7 @@ fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
         // (a node above the top level is not there; m = 0 is the section's own node)
         let here = ok && (m == 0u || l <= u.selu.y);
         // the node splits on its own account: it has children and its voxels are too big
-        var splits = l != 0u && !accepted(l, node_dist(l, x, z));
+        var splits = l != 0u && !accepted(l, x, z);
         var own = true;
         for (var q = 0u; q < 5u; q++) {
             if (here && ((q < 4u && splits) || (q == 4u && m == 0u))) {

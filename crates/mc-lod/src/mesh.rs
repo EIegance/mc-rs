@@ -5,7 +5,7 @@
 //! tiles it once per block over the merged rectangle.
 //!
 //! ```text
-//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], 29 reserved) | leaf depth - 1 30..32 (LK-3)
+//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], bit 29: [`FLAG_CUT`]) | leaf depth - 1 30..32 (LK-3)
 //! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0)
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
@@ -36,12 +36,25 @@ pub type Quad = [u32; 2];
 /// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`); at level >= 1 to the
 /// voxel's fill height ([`water_fill`], in 16ths of the voxel, kept in the water's meta nibble by the mip), so a sea is at 62.89 at every level.
 pub const FLAG_WATER_TOP: u32 = 1 << 28;
+/// Seam fix (flag, word 0 bit 29): a **cut wall**. The shader draws the LOD per chunk column (the cover mask hides the columns the exact renderer draws), and the
+/// cut runs through the middle of a section, along the chunk planes. Where the LOD ground at the plane is higher than the real ground (a mip rounds it up), the cut is
+/// an open volume of back faces: the sea floor without its water, a cave floor, the clear colour. So the mesher keeps the walls the voxels hide against each other on
+/// every chunk plane ([`cut_walls`]) and flags them; the shader draws such a fragment only where the column in front of it is covered by real terrain.
+pub const FLAG_CUT: u32 = 1 << 29;
+/// The coarsest level whose voxels are aligned with the chunk planes (a voxel of 2^level blocks divides 16) and that can border real terrain.
+pub const CUT_MAX_LEVEL: u8 = 4;
 /// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
 pub const LEAF_DEPTH_SHIFT: u32 = 30;
 pub const LEAF_DEPTH_MAX: u32 = 4;
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
+
+/// Seam fix: the world height of a coarse (level >= 2) water surface after the vertex shader's snap to the nearest `block + 8/9`, where real water lies (the mip's 16ths
+/// of a voxel of 2^L blocks round the sea up to 63.0). Mirrored by `lod.wgsl` `place`.
+pub fn snap_water_top(world_y: f32) -> f32 {
+    (world_y - 8.0 / 9.0).round() + 8.0 / 9.0
+}
 
 /// LK-1: the fill height of a water voxel of level >= 1, in 16ths of the voxel (1..=16), from its meta nibble (0 = full, 1..=15 = n/16).
 #[inline]
@@ -299,16 +312,64 @@ fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &C
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true)
+    mesh_impl(s, n, table, tinted, true, false)
 }
 
-/// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count).
-fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool) -> SectionMesh {
+/// [`mesh_section`] plus the cut walls of the LOD / real seam ([`FLAG_CUT`]): what the renderer draws.
+pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    mesh_impl(s, n, table, tinted, true, true)
+}
+
+/// The light of the cut wall of voxel `p` on side `face` (horizontal), or `None` when the wall is not kept: the wall is hidden against an opaque neighbour, lies on a
+/// chunk plane ([`CUT_MAX_LEVEL`]) and is one of the top two of its column on either side of the plane (the exposed steps).
+fn cut_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8, b: Voxel) -> Option<u8> {
+    const LAST: usize = SECTION_DIM - 1;
+    let level = s.key.level();
+    let (.., an) = face_axes(face);
+    if level > CUT_MAX_LEVEL || face < FACE_NORTH || table.class(b) != Class::Opaque {
+        return None;
+    }
+    let plane = p[an] + face_positive(face) as usize;
+    if !plane.is_multiple_of(16usize >> level) {
+        return None;
+    }
+    // (the voxels above the owner and above the neighbour; beyond the section's top: the owner's section above, the neighbour's are unknown)
+    let own_up = |k: usize| -> Option<Voxel> {
+        if p[1] + k < SECTION_DIM {
+            Some(s.get(p[0], p[1] + k, p[2]))
+        } else {
+            n.sides[FACE_UP as usize].map(|o| o.get(p[0], p[1] + k - SECTION_DIM, p[2]))
+        }
+    };
+    let nb_up = |k: usize| -> Option<Voxel> {
+        if p[1] + k >= SECTION_DIM {
+            return None;
+        }
+        let mut q = p;
+        let inside = if face_positive(face) { p[an] < LAST } else { p[an] > 0 };
+        if inside {
+            q[an] = if face_positive(face) { p[an] + 1 } else { p[an] - 1 };
+            Some(s.get(q[0], p[1] + k, q[2]))
+        } else {
+            q[an] = if face_positive(face) { 0 } else { LAST };
+            n.sides[face as usize].map(|o| o.get(q[0], p[1] + k, q[2]))
+        }
+    };
+    let open_own = |x: Option<Voxel>| x.is_none_or(|x| table.class(x) != Class::Opaque);
+    let open_nb = |x: Option<Voxel>| x.is_some_and(|x| table.class(x) != Class::Opaque);
+    if !(open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2))) {
+        return None;
+    }
+    Some([nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light))
+}
+
+/// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count); `cut` adds the cut walls.
+fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool) -> SectionMesh {
     let mut out = SectionMesh::default();
     if s.is_all_air() {
         return out;
     }
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1)
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -333,6 +394,14 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         None => (0, OPEN_LIGHT),
                     };
                     if !visible(a, b, table) {
+                        if cut {
+                            if let Some(cl) = cut_wall(s, n, table, p, face, b) {
+                                let st = voxel::state(a);
+                                let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
+                                *cell = 1 << 32 | 1 << 37 | (biome as u64) << 24 | (cl as u64) << 16 | st as u64;
+                                any = true;
+                            }
+                        }
                         continue;
                     }
                     let st = voxel::state(a);
@@ -389,6 +458,9 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
             let mut q = pack_quad(p[0], p[1], p[2], w as u32, h as u32, face, c as u16, (c >> 16) as u8, (c >> 24) as u8);
             if c >> 34 & 1 == 1 {
                 q[0] |= FLAG_WATER_TOP;
+            }
+            if c >> 37 & 1 == 1 {
+                q[0] |= FLAG_CUT;
             }
             q[0] |= ((c >> 35) as u32 & 3) << LEAF_DEPTH_SHIFT;
             if c >> 33 & 1 == 1 {
@@ -462,6 +534,75 @@ mod tests {
 
     fn occ(s: &Section, n: &Neighbors<'_>) -> Option<Box<[u32; OCC_WORDS]>> {
         occupancy(s, n, &table())
+    }
+
+    fn section_at(level: u8, f: impl Fn(usize, usize, usize) -> Voxel) -> Section {
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    vox[voxel::index(x, y, z)] = f(x, y, z);
+                }
+            }
+        }
+        Section::from_voxels(SectionKey::new(0, level, 0, 0, 0), Source::Real, 1, vox, &table())
+    }
+
+    fn cut_quads(m: &SectionMesh) -> Vec<(u32, u32, u32, u32, u32, u8)> {
+        let cuts: Vec<Quad> = m.solid.iter().copied().filter(|q| q[0] & FLAG_CUT != 0).collect();
+        decoded(&cuts)
+    }
+
+    #[test]
+    fn a_ground_section_keeps_its_hidden_walls_on_every_chunk_plane_flagged() {
+        // level 1: a voxel is 2 blocks, a chunk plane every 8 voxels; ground = voxels y 0..=1 (blocks up to 4)
+        let s = section_at(1, |_, y, _| if y < 2 { v(STONE) } else { 0 });
+        let plain = mesh_section(&s, &Neighbors::default(), &table(), &|_, _| false);
+        let cut = mesh_section_cut(&s, &Neighbors::default(), &table(), &|_, _| false);
+        assert!(plain.solid.iter().all(|q| q[0] & FLAG_CUT == 0), "the plain mesh has none");
+        let walls = cut_quads(&cut);
+        // inner planes at voxel 8, 16, 24: the east / south face of the voxel before and the west / north face of the one after (the section borders have no neighbour:
+        // ordinary faces). An east / west wall runs along z (its owner is the voxel at the plane), a north / south wall along x.
+        let mut want = Vec::new();
+        for a in [7, 15, 23] {
+            want.push((a, 0, 0, 32, 2, FACE_EAST));
+            want.push((0, 0, a, 32, 2, FACE_SOUTH));
+        }
+        for a in [8, 16, 24] {
+            want.push((a, 0, 0, 32, 2, FACE_WEST));
+            want.push((0, 0, a, 32, 2, FACE_NORTH));
+        }
+        want.sort();
+        assert_eq!(walls, want);
+        // everything else is the plain mesh
+        let rest: Vec<Quad> = cut.solid.iter().copied().filter(|q| q[0] & FLAG_CUT == 0).collect();
+        assert_eq!(rest, plain.solid);
+    }
+
+    #[test]
+    fn cut_walls_are_left_out_where_they_cannot_show() {
+        let ground = |_x: usize, y: usize, _z: usize| if y < 2 { v(STONE) } else { 0 };
+        // level 5 is not aligned with the chunk planes (and never borders real terrain)
+        let m = mesh_section_cut(&section_at(5, ground), &Neighbors::default(), &table(), &|_, _| false);
+        assert!(cut_quads(&m).is_empty());
+        // a solid column deeper than two voxels below the open air: its wall is not exposed at the plane
+        let m = mesh_section_cut(&section_at(0, |_, y, _| if y < 20 { v(STONE) } else { 0 }), &Neighbors::default(), &table(), &|_, _| false);
+        let walls = cut_quads(&m);
+        assert!(!walls.is_empty() && walls.iter().all(|w| w.1 >= 18), "only the top two voxels: {walls:?}");
+        // water has no cut walls, an empty or a solid-only section none either
+        let m = mesh_section_cut(&section_at(1, |_, y, _| if y < 4 { v(WATER) } else { 0 }), &Neighbors::default(), &table(), &|_, _| false);
+        assert!(cut_quads(&m).is_empty());
+        assert!(mesh_section_cut(&section_at(1, |_, _, _| 0), &Neighbors::default(), &table(), &|_, _| false).is_empty());
+    }
+
+    #[test]
+    fn a_coarse_water_surface_snaps_to_the_real_height_at_every_level() {
+        // the mip's surface of the sea at L1..L4 (stored in 16ths of a voxel): 62.875, 63.0, 63.0, 63.0 and the 62.889 of level 0
+        for stored in [62.875f32, 63.0, 62.889, 62.8, 63.2] {
+            let snapped = snap_water_top(stored);
+            assert!((snapped - 62.889).abs() < 0.001, "{stored} -> {snapped}");
+        }
+        assert!((snap_water_top(70.1) - 69.889).abs() < 0.001);
     }
 
     #[test]
@@ -730,7 +871,7 @@ mod tests {
             })
         };
         let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
-        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false));
+        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
     }

@@ -97,6 +97,23 @@ pub fn debug_min_level() -> u8 {
     *V.get_or_init(|| std::env::var("MC_LOD_DEBUG_LEVEL").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(crate::MAX_LEVEL))
 }
 
+/// Seam fix: a node nearer than this (Chebyshev, blocks) to the cover is level 0; the limit doubles with each level (32, 64, 128 ... blocks for L1, L2, L3 ...), a
+/// staircase 0, 1, 2 ... away from the real chunks instead of a jump. Level 0 is block exact, so heights, shores and silhouettes match the real terrain by construction.
+/// Mirrored by `lod_cull.wgsl` `accepted` and `render-vk` `cull.rs`.
+pub const SEAM_L0: f64 = 32.0;
+
+/// The Chebyshev distance from the node's square to the cover rectangle (0 where they overlap).
+pub fn cover_gap(r: (i64, i64, i64, i64), c: (i64, i64, i64, i64)) -> f64 {
+    let dx = (c.0 - r.2).max(r.0 - c.2).max(0);
+    let dz = (c.1 - r.3).max(r.1 - c.3).max(0);
+    dx.max(dz) as f64
+}
+
+/// Whether a node of level `level` may be drawn this close to the cover: level 0 always, level `l` only farther than `SEAM_L0 * 2^(l-1)` blocks.
+pub fn seam_allows(level: u8, gap: f64) -> bool {
+    level == 0 || gap > SEAM_L0 * (1u64 << (level - 1)) as f64
+}
+
 fn inside(r: (i64, i64, i64, i64), c: (i64, i64, i64, i64)) -> bool {
     r.0 >= c.0 && r.1 >= c.1 && r.2 <= c.2 && r.3 <= c.3
 }
@@ -125,7 +142,8 @@ fn walk(n: Node, p: &SelectParams, out: &mut Vec<Node>) {
     if p.cover.is_some_and(|c| inside(n.rect(), c)) {
         return;
     }
-    if n.level == 0 || n.level <= level_for_distance(d, p.focal_px, p.quality_px).max(debug_min_level()) {
+    let natural = n.level <= level_for_distance(d, p.focal_px, p.quality_px) && p.cover.is_none_or(|c| seam_allows(n.level, cover_gap(n.rect(), c)));
+    if n.level == 0 || natural || n.level <= debug_min_level() {
         out.push(n);
         return;
     }
@@ -347,6 +365,41 @@ mod tests {
         for n in &nodes {
             assert!(n.level == 0 || n.level <= level_for_distance(n.distance(p.cx, p.cz), p.focal_px, p.quality_px), "{n:?}");
         }
+    }
+
+    /// Seam fix: no node above level 0 within 32 blocks of the cover, level 1 within 64, level 2 within 128, whatever the distance rule says; far away nothing changes.
+    #[test]
+    fn the_seam_is_level_zero_with_a_staircase_up_to_the_distance_rule() {
+        // a camera far inside a big cover, so the distance rule alone would accept coarse levels right at the cover edge
+        let mut p = params(0.0, 0.0, 12, 80, 8.0);
+        let cover = p.cover.unwrap();
+        let nodes = select(&p);
+        for n in &nodes {
+            let gap = cover_gap(n.rect(), cover);
+            assert!(seam_allows(n.level, gap), "{n:?} at {gap} blocks from the cover");
+            assert!(n.level == 0 || n.level <= level_for_distance(n.distance(p.cx, p.cz), p.focal_px, p.quality_px));
+        }
+        // the nodes touching the cover are level 0 and the staircase is used (a coarser node somewhere farther out)
+        assert!(nodes.iter().filter(|n| cover_gap(n.rect(), cover) == 0.0).all(|n| n.level == 0));
+        assert!(nodes.iter().any(|n| n.level >= 2));
+        // the same without the rule is coarser at the cover (the test checks something)
+        assert!(!seam_allows(1, 32.0) && seam_allows(1, 33.0) && !seam_allows(2, 64.0) && seam_allows(2, 65.0) && seam_allows(0, 0.0));
+        // and it still tiles: no hole, no overlap (the node tiling test's check on this configuration)
+        let cov = |bx: i64, bz: i64| nodes.iter().filter(|n| {
+            let r = n.rect();
+            bx >= r.0 && bx < r.2 && bz >= r.1 && bz < r.3
+        }).count();
+        for bz in (-200..400).step_by(23) {
+            for bx in (-200..400).step_by(29) {
+                let in_cover = bx >= cover.0 && bx < cover.2 && bz >= cover.1 && bz < cover.3;
+                let d = ((bx as f64 - p.cx).powi(2) + (bz as f64 - p.cz).powi(2)).sqrt();
+                if !in_cover && d <= p.max_distance - 64.0 {
+                    assert_eq!(cov(bx, bz), 1, "({bx}, {bz})");
+                }
+            }
+        }
+        p.cover = None;
+        assert!(select(&p).iter().any(|n| n.level >= 1), "no cover: the rule is off");
     }
 
     #[test]
