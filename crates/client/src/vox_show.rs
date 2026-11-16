@@ -22,6 +22,10 @@ pub struct VoxLook {
     pub stir: bool,
     /// The villager's profession with the overhaul on (`None`: a vanilla villager); picks the texture, [`villager_texture`].
     pub prof: Option<Prof>,
+    /// A guard or a bandit (A5-2): drawn as the normal villager model with the [`GuardGear`] below instead of the folded arms when it is geared.
+    pub guard: bool,
+    /// What a guard holds and wears now (set by the renderer from the mob's equipment, [`guard_gear`]); the default for everybody else.
+    pub gear: GuardGear,
 }
 
 impl VoxLook {
@@ -34,6 +38,8 @@ impl VoxLook {
             salt,
             stir: is_stirring(v.prof),
             prof: Some(v.prof),
+            guard: is_guard(v),
+            gear: GuardGear::default(),
         }
     }
 }
@@ -50,7 +56,8 @@ pub const NITWIT_TEXTURE: &str = "textures/entity/villager/villager.png";
 pub fn villager_texture(profession: i32, prof: Option<Prof>) -> &'static str {
     match prof {
         Some(Prof::Nitwit) => return NITWIT_TEXTURE,
-        Some(Prof::Unemployed | Prof::Consul) => return BLANK_TEXTURE,
+        // (A5-2: a guard wears the blank robe until the guard template (A5-8) exists; the smith family's apron would make it look like a smith)
+        Some(Prof::Unemployed | Prof::Consul | Prof::Guard | Prof::Bandit) => return BLANK_TEXTURE,
         _ => {}
     }
     match profession {
@@ -70,9 +77,69 @@ pub fn is_bandit(v: &VoxVillager) -> bool {
     v.bandit || v.prof == Prof::Bandit
 }
 
-/// Whether the villager is drawn as the guard's humanoid (a guard or a bandit).
-pub fn is_humanoid(v: &VoxVillager) -> bool {
+/// Whether the villager is a guard (or a bandit): drawn with the villager model and a [`GuardGear`] (A5-2; before it was the zombie villager's humanoid).
+pub fn is_guard(v: &VoxVillager) -> bool {
     v.prof == Prof::Guard || is_bandit(v)
+}
+
+/// How a guard's arms are drawn (A5-2). `Folded` is the plain villager's folded-arms box (off duty, nothing held or worn); `Hang` two separate arms by the
+/// sides (armour but no weapon, or a swing with bare fists); `Weapon` the right arm in the biped's held-item pose and the left one by the side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArmsMode {
+    #[default]
+    Folded,
+    Hang,
+    Weapon,
+}
+
+/// What a guard holds and wears, reduced to what the renderer decides on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuardGear {
+    pub arms: ArmsMode,
+    /// The armour slots, in `LivingBase::equipment` order after the hand: boots, leggings, chestplate, helmet.
+    pub armour: [bool; 4],
+}
+
+impl GuardGear {
+    /// The villager's robe hangs over the legs and the chest and would hide chestplate and leggings: a guard that wears either is drawn in its tunic (no robe).
+    pub fn tunic(&self) -> bool {
+        self.armour[1] || self.armour[2]
+    }
+    /// Whether any armour layer is drawn.
+    pub fn dressed(&self) -> bool {
+        self.armour.iter().any(|p| *p)
+    }
+}
+
+/// The weapons a guard holds out: swords, axes and the bow (1.6.4 ids). Food in the hand of a guard at a meal is not one.
+pub fn is_weapon(id: i32) -> bool {
+    matches!(id, 267 | 268 | 272 | 276 | 283 | 258 | 271 | 275 | 279 | 286 | 261)
+}
+
+/// The look of a guard from its equipment (`held`: the id in the main hand; `armour`: whether each armour slot is filled) and whether it sleeps (a sleeper
+/// lies in its bed with the plain pose, gear or not).
+pub fn guard_gear(held: Option<i32>, armour: [bool; 4], sleeping: bool) -> GuardGear {
+    if sleeping {
+        return GuardGear::default();
+    }
+    let weapon = held.is_some_and(is_weapon);
+    let arms = if weapon {
+        ArmsMode::Weapon
+    } else if armour.iter().any(|p| *p) {
+        ArmsMode::Hang
+    } else {
+        ArmsMode::Folded
+    };
+    GuardGear { arms, armour }
+}
+
+/// The arms a guard is drawn with while it swings: a guard with bare fists and no armour punches with separate arms for the stroke.
+pub fn swing_arms(g: &GuardGear, swinging: bool) -> ArmsMode {
+    if g.arms == ArmsMode::Folded && swinging {
+        ArmsMode::Hang
+    } else {
+        g.arms
+    }
 }
 
 /// Fills a client-side [`VoxVillager`] from the decoded metadata (index 17, 18).
@@ -244,9 +311,11 @@ pub fn badge(r: u8) -> Option<Badge> {
 
 /// The boxes of the badge, in the guard model's pixels: `(x, y, z, size x, size y, size z, inflate)`. The head's box is -4..4 x -10..0 x -4..4 (the helmet
 /// adds one pixel); the body's 8 x 12 x 4 (the chestplate adds one).
-pub const BAND_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-4.0, 5.0, -2.0, 8, 2, 4, 1.15);
-pub const CREST_SMALL_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-1.0, -13.5, -4.0, 2, 3, 8, 0.0);
-pub const CREST_LARGE_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-5.0, -15.0, -1.0, 10, 5, 2, 0.0);
+/// (A5-2: the villager model: its body is 8 x 12 x 6 under a robe 0.5 wider, its head 10 tall, so the band is as deep as the body and the crests sit
+/// half a pixel into the 10-tall head, over the helmet or on the bare head.)
+pub const BAND_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-4.0, 5.0, -3.0, 8, 2, 6, 0.7);
+pub const CREST_SMALL_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-1.0, -12.5, -4.0, 2, 3, 8, 0.0);
+pub const CREST_LARGE_BOX: (f32, f32, f32, i32, i32, i32, f32) = (-5.0, -14.0, -1.0, 10, 5, 2, 0.0);
 
 /// The dark red a bandit's guard texture is multiplied by.
 pub const BANDIT_TINT: [f32; 3] = [0.62, 0.28, 0.28];
@@ -339,16 +408,63 @@ mod tests {
         apply_meta(&mut v, &meta, act::MARCH);
         let look = VoxLook::of(&v, 100, 0.5, 4);
         assert_eq!((look.rank, look.bandit, look.activity, look.time), (rank::OPTIO, true, act::MARCH, 100.5));
-        assert!(is_humanoid(&v));
+        assert!(is_guard(&v) && look.guard);
         // a plain villager has no guard state and no rank
         let plain = unpack_meta_ex(pack_meta_ex(Prof::Farmer, 1, false, false, 0, false));
         let mut f = VoxVillager::fresh(0);
         apply_meta(&mut f, &plain, 99);
-        assert!(f.guard.is_none() && !is_humanoid(&f) && f.activity == act::MAX);
+        assert!(f.guard.is_none() && !is_guard(&f) && f.activity == act::MAX);
         // the villager of a hostile village is a bandit by its profession
         let mut b = VoxVillager::fresh(0);
         b.prof = Prof::Bandit;
-        assert!(is_bandit(&b) && is_humanoid(&b));
+        assert!(is_bandit(&b) && is_guard(&b));
+    }
+
+    const SWORD: Option<i32> = Some(267);
+    const IRON: [bool; 4] = [true; 4];
+
+    #[test]
+    fn a_guard_off_duty_has_folded_arms_and_no_layers() {
+        let g = guard_gear(None, [false; 4], false);
+        assert_eq!((g.arms, g.dressed(), g.tunic()), (ArmsMode::Folded, false, false));
+        // a villager's own item (food at a meal, a work tool) is not a weapon
+        assert_eq!(guard_gear(Some(297), [false; 4], false).arms, ArmsMode::Folded);
+        assert_eq!(guard_gear(Some(296), [false; 4], false).arms, ArmsMode::Folded);
+    }
+
+    #[test]
+    fn a_weapon_holds_the_right_arm_out_and_armour_alone_lets_the_arms_hang() {
+        assert_eq!(guard_gear(SWORD, [false; 4], false).arms, ArmsMode::Weapon);
+        assert_eq!(guard_gear(Some(261), [false; 4], false).arms, ArmsMode::Weapon);
+        assert_eq!(guard_gear(None, [false, false, false, true], false).arms, ArmsMode::Hang);
+        assert_eq!(guard_gear(Some(297), IRON, false).arms, ArmsMode::Hang);
+        let full = guard_gear(SWORD, IRON, false);
+        assert!(full.arms == ArmsMode::Weapon && full.dressed() && full.tunic());
+    }
+
+    #[test]
+    fn the_robe_gives_way_only_to_chest_and_leg_armour() {
+        // boots and a helmet leave the robe on; a chestplate or leggings take it off
+        assert!(!guard_gear(SWORD, [true, false, false, true], false).tunic());
+        assert!(guard_gear(None, [false, true, false, false], false).tunic());
+        assert!(guard_gear(None, [false, false, true, false], false).tunic());
+    }
+
+    #[test]
+    fn a_sleeper_and_the_swing_of_bare_fists() {
+        assert_eq!(guard_gear(SWORD, IRON, true), GuardGear::default());
+        let bare = GuardGear::default();
+        assert_eq!(swing_arms(&bare, false), ArmsMode::Folded);
+        assert_eq!(swing_arms(&bare, true), ArmsMode::Hang);
+        let armed = guard_gear(SWORD, [false; 4], false);
+        assert_eq!(swing_arms(&armed, true), ArmsMode::Weapon);
+    }
+
+    #[test]
+    fn guards_and_bandits_wear_the_blank_robe_not_the_smiths_apron() {
+        assert_eq!(villager_texture(3, Some(Prof::Guard)), BLANK_TEXTURE);
+        assert_eq!(villager_texture(5, Some(Prof::Bandit)), BLANK_TEXTURE);
+        assert_eq!(villager_texture(3, Some(Prof::Weaponsmith)), "textures/entity/villager/smith.png");
     }
 
     #[test]
