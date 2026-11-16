@@ -13,6 +13,7 @@ mod build_host;
 mod builds;
 mod client_update;
 mod console;
+mod ext_groups;
 mod ext_pages;
 mod firewall;
 mod launch;

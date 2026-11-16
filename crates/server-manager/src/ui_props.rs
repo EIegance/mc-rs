@@ -1,5 +1,6 @@
 //! The Properties tab (every `server.properties` key with its type and default) and the Extensions tab.
 
+use crate::ext_groups;
 use crate::prop_tree::{self, PropRow};
 use crate::props::{self, Kind, KeyDef, PropsFile};
 use crate::ui_misc::Action;
@@ -7,6 +8,8 @@ use crate::view::{PackChoice, ProfileView};
 use eframe::egui::{self, Color32};
 
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
+/// A row (or group) that differs from its default.
+const CHANGED: Color32 = Color32::from_rgb(110, 190, 240);
 
 /// Edits one key in place with the widget its kind needs. Returns true when the value changed. A key that is not in the file shows
 /// its default; the first edit adds the line.
@@ -330,6 +333,124 @@ pub fn properties_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
     });
 }
 
+/// One drop-down group: its header (fold button, title and count, "N changed", "Reset group to defaults") and, when open, its rows. While a search is
+/// typed the groups with a hit are open and the others are left out.
+fn grouped_rows(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.label("Search");
+        ui.add(egui::TextEdit::singleline(&mut view.ext_search).hint_text("label, key or words of the description").desired_width(300.0));
+        if ui.add_enabled(!view.ext_search.is_empty(), egui::Button::new("Clear")).clicked() {
+            view.ext_search.clear();
+        }
+        let n = props::extension_rows().iter().filter(|r| ext_groups::changed(&r.def, &view.props)).count();
+        if n > 0 {
+            ui.colored_label(CHANGED, format!("{n} changed from the default"));
+        }
+    });
+    let query = view.ext_search.trim().to_string();
+    let mut any = false;
+    for g in ext_groups::GROUPS {
+        let rows: Vec<_> = ext_groups::rows_of(g.id, &query).into_iter().filter(|r| row_shown(view, r.def.key)).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        any = true;
+        let all = ext_groups::rows_of(g.id, "").len();
+        let changed = ext_groups::changed_count(g.id, &view.props);
+        let open = !query.is_empty() || ext_groups::is_open(&view.settings.ext_open, g.id);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let count = if rows.len() == all { format!("{all}") } else { format!("{} of {all}", rows.len()) };
+            let text = egui::RichText::new(format!("{} {} ({count})", if open { "-" } else { "+" }, g.title)).strong();
+            if ui.add(egui::Button::new(text).frame(false)).on_hover_text(g.blurb).clicked() && query.is_empty() {
+                ext_groups::set_open(&mut view.settings.ext_open, g.id, !open);
+            }
+            if changed > 0 {
+                ui.colored_label(CHANGED, format!("{changed} changed"));
+                if ui.small_button("Reset group to defaults").on_hover_text("Puts every changed row of this group back to its default (Save writes it).").clicked() {
+                    ext_groups::reset_group(g.id, &mut view.props);
+                }
+            }
+        });
+        if open {
+            ui.indent(("ext-group", g.id), |ui| {
+                for row in &rows {
+                    switch_row(ui, view, row, running, actions);
+                }
+            });
+        }
+        ui.separator();
+    }
+    if !any {
+        ui.weak("No extension matches the search.");
+    }
+}
+
+/// The world gen preset and height are offered only with the extension on.
+fn row_shown(view: &ProfileView, key: &str) -> bool {
+    !((key == "worldgen-preset" || key == "worldgen-height") && !view.props.get("worldgen").is_some_and(|v| v.eq_ignore_ascii_case("true")))
+}
+
+/// One row: the editor, the label (hover: the registry's one-line description; a changed row is marked), the key, the default note and the
+/// row's own extras (World Studio, the view distance warning).
+fn switch_row(ui: &mut egui::Ui, view: &mut ProfileView, row: &props::ExtensionRow, running: bool, actions: &mut Vec<Action>) {
+    let def = &row.def;
+    let changed = ext_groups::changed(def, &view.props);
+    ui.horizontal(|ui| {
+        if def.key == "worldgen-preset" {
+            if let Some(e) = preset_picker(ui, view, def) {
+                ui.colored_label(Color32::RED, e);
+            }
+        } else {
+            edit_value(ui, def, &mut view.props);
+        }
+        if changed {
+            ui.colored_label(CHANGED, format!("* {}", row.label)).on_hover_text(format!("{}
+
+Changed from the default.", def.help));
+        } else {
+            ui.label(row.label).on_hover_text(def.help);
+        }
+        ui.weak(def.key).on_hover_text(def.help);
+        status_note(ui, def, &view.props);
+        if changed && ui.small_button("Reset").on_hover_text("Back to the default.").clicked() {
+            view.props.set(def.key, def.default);
+        }
+    });
+    if def.key == "worldgen-preset" {
+        // the live mode of the World Studio app: it connects to the running server's admin socket
+        ui.horizontal(|ui| {
+            let tip = "Opens the World Studio app connected to this server: look at the world, publish a world generation config and make it the active one for the chunks the server makes from then on. Needs the server running with worldgen=true.";
+            if ui.add_enabled(running, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text("Start the server first: World Studio connects to the running server.").clicked() {
+                actions.push(Action::OpenWorldStudio);
+            }
+            // WG-UPG: an old world becomes a deep & tall one (offline; a running server has /worldgen upgrade in its console)
+            let world = view.level_name();
+            let upgraded = view.dir.join(&world).join("worldgen").join("bounds.txt").is_file();
+            let exists = view.dir.join(&world).join("level.dat").is_file();
+            let tip = format!("Makes '{world}' a deep & tall world (y -128 to 512). One way: a backup of the world folder is made first (a .zip next to the world folder). The server must be stopped; a running server can do it with /worldgen upgrade in its console.");
+            let enabled = !running && exists && !upgraded;
+            let off = if running {
+                "Stop the server first (or type /worldgen upgrade in its console)."
+            } else if upgraded {
+                "This world is a deep & tall world already."
+            } else {
+                "The world does not exist yet: start the server once."
+            };
+            if ui.add_enabled(enabled, egui::Button::new("Upgrade to deep & tall world...")).on_hover_text(tip).on_disabled_hover_text(off).clicked() {
+                actions.push(Action::Ask(crate::ui_misc::Confirm::UpgradeWorld(world)));
+            }
+        });
+    }
+    if def.key == "extended-view-distance" {
+        let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
+        let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        if vd > 15 && !on {
+            ui.colored_label(WARN, format!("view-distance is {vd}: without this extension the server limits it to 15."));
+        }
+    }
+}
+
 pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) -> Vec<Action> {
     let mut actions = Vec::new();
     crate::ui_ext::picker(ui, view);
@@ -344,62 +465,7 @@ pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) 
         ui.label("Built-in extensions of this port's server. Vanilla clients keep working with all of them; vanilla 1.6.4 servers do not know the keys.");
         ui.weak("The numbers of an extension that has a parameter file (Enchanting Rework, ...) are on its own page above, with an explanation for each.");
         ui.add_space(6.0);
-        // the registry's server rows, in its order (the labels are the game's Gameplay / Server rows)
-        for row in props::extension_rows() {
-            let def = &row.def;
-            // (the world gen preset is offered only with the extension on)
-            if (def.key == "worldgen-preset" || def.key == "worldgen-height") && !view.props.get("worldgen").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-                continue;
-            }
-            // the registry's one-sentence hint is the tooltip, always on here (the game's Option Hints switch does not apply to the manager)
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    if def.key == "worldgen-preset" {
-                        if let Some(e) = preset_picker(ui, view, def) {
-                            ui.colored_label(Color32::RED, e);
-                        }
-                    } else {
-                        edit_value(ui, def, &mut view.props);
-                    }
-                    ui.strong(row.label).on_hover_text(def.help);
-                    ui.weak(def.key).on_hover_text(def.help);
-                    status_note(ui, def, &view.props);
-                });
-                ui.label(def.help).on_hover_text(def.help);
-                if def.key == "worldgen-preset" {
-                    // the live mode of the World Studio app: it connects to the running server's admin socket
-                    ui.horizontal(|ui| {
-                        let tip = "Opens the World Studio app connected to this server: look at the world, publish a world generation config and make it the active one for the chunks the server makes from then on. Needs the server running with worldgen=true.";
-                        if ui.add_enabled(running, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text("Start the server first: World Studio connects to the running server.").clicked() {
-                            actions.push(Action::OpenWorldStudio);
-                        }
-                        // WG-UPG: an old world becomes a deep & tall one (offline; a running server has /worldgen upgrade in its console)
-                        let world = view.level_name();
-                        let upgraded = view.dir.join(&world).join("worldgen").join("bounds.txt").is_file();
-                        let exists = view.dir.join(&world).join("level.dat").is_file();
-                        let tip = format!("Makes '{world}' a deep & tall world (y -128 to 512). One way: a backup of the world folder is made first (a .zip next to the world folder). The server must be stopped; a running server can do it with /worldgen upgrade in its console.");
-                        let enabled = !running && exists && !upgraded;
-                        let off = if running {
-                            "Stop the server first (or type /worldgen upgrade in its console)."
-                        } else if upgraded {
-                            "This world is a deep & tall world already."
-                        } else {
-                            "The world does not exist yet: start the server once."
-                        };
-                        if ui.add_enabled(enabled, egui::Button::new("Upgrade to deep & tall world...")).on_hover_text(tip).on_disabled_hover_text(off).clicked() {
-                            actions.push(Action::Ask(crate::ui_misc::Confirm::UpgradeWorld(world)));
-                        }
-                    });
-                }
-                if def.key == "extended-view-distance" {
-                    let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
-                    let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-                    if vd > 15 && !on {
-                        ui.colored_label(WARN, format!("view-distance is {vd}: without this extension the server limits it to 15."));
-                    }
-                }
-            });
-        }
+        grouped_rows(ui, view, running, &mut actions);
         ui.add_space(6.0);
         ui.strong("Remote access");
         for key in ["enable-rcon", "enable-query"] {
