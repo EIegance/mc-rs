@@ -1,7 +1,7 @@
 //! VOX alpha 4, A4-4 tests (`beats.rs`, `show.rs`): the goods carried on a work visit, shelter from rain and the thunder that cancels the gather, the chatter of
 //! friends, friends walking home together and the children at the dusk patrol. Each has its control run with the switch off (the vanilla / alpha 3 behaviour).
 
-use super::schedule::{PHASE_BEAT, PHASE_GATHER};
+use super::schedule::{PHASE_BEAT, PHASE_GATHER, PHASE_PLAZA};
 use super::walk_tests::{at, bed, dist, flat, put, run, spawn, vox_of, with_bed};
 use super::*;
 use crate::entity::Goal;
@@ -135,7 +135,7 @@ fn gather_run(rain: bool, thunder: bool, life: bool) -> i32 {
     let mut n = 0;
     for t in 9300..9900 {
         run(&mut w, t, 1);
-        n += (phase(&w, id) == PHASE_GATHER) as i32;
+        n += matches!(phase(&w, id), PHASE_GATHER | PHASE_PLAZA) as i32;
     }
     n
 }

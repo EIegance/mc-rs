@@ -432,6 +432,7 @@ mod tests {
     use super::super::walk_tests::{flat, put, run, spawn, vox_of, with_bed};
     use super::*;
     use crate::entity::Goal;
+    use crate::vox_ext::VoxWorld;
     use mc_backports::ids;
 
     fn cfg0() -> VoxConfig {
@@ -510,8 +511,8 @@ mod tests {
     fn vox_a5_a_walled_in_heart_block_has_no_area_and_the_gather_stays_alpha_4() {
         let mut w = flat(cfg0());
         // the bell in a 3x3 stone box with a roof: no ground 3 blocks away inside, no cell beyond the walls is connected
-        for x in -2..=2 {
-            for z in -2..=2 {
+        for x in -2i32..=2 {
+            for z in -2i32..=2 {
                 for y in 61..=63 {
                     if x.abs() == 2 || z.abs() == 2 || y == 63 {
                         put(&mut w, x, y, z, 1, 0);
