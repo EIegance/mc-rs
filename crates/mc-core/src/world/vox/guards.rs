@@ -123,7 +123,7 @@ impl World {
         if off {
             // off duty: a billeted guard sleeps in its barracks bed in the sleep window, otherwise the plain day
             let g = v.guard.as_ref();
-            if cfg.parts.patrols_on() && (tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end) {
+            if cfg.parts.patrols_on() && self.vox_guard_asleep(cfg, tod) {
                 if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
                     return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
                 }
@@ -143,7 +143,7 @@ impl World {
         let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
         let patrols = cfg.parts.patrols_on();
         if patrols {
-            if tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end {
+            if self.vox_guard_asleep(cfg, tod) {
                 if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
                     return (super::schedule::PHASE_SLEEP, pos(b));
                 }

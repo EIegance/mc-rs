@@ -7,13 +7,13 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-14 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`; main = 02e3f7f4f).
-- Builds: v0.7.9 (gate OK), v0.7.10 (villager alpha 1), v0.7.11 (on the user's PC; playtest 2026-11-13 rows below).
-- v0.7.12 in progress: batches 4b, 5, 6, Early-Z one-time reset and per-vertex illumination are on main. The first gate failed (bisect: the Early-Z + illum land, a render-vk image-replace test with the perf layer); fixed by 3b2600cb2 (IGPU-5 upload queue). Gate 0712b running, then `package_personal.py`.
-- Landed since 0.7.11: batch 5 (fallbacks F1-F6 + zstd, 4ba1a9647); batch 6 (c721d56e8: playtest fixes, worldgen hash fix, auto blend frontier, jobless villagers, modern trade UI, barrel, workstation blocks, parity bundle, A3-0, A3-5, uniform sections, flight columns).
-- Ready, not landed: batch 7 (villager alpha 3, COMPAT 34) + review fixes + NIO-3/5; land after the 0.7.12 build. Shelved: hybrid-CPU placement. Waiting on the user: AF snow-line clamp (+15-25 % GPU).
-- Open user items: bell look and name (brainstorm); rename MinecraftU worldgen 0005 back at the 0.7.12 install.
-- Rules (memory): no spawning during a land; graphics features off / lossless perf on; LODs client-side; no version kick; Fable only for quick tasks.
+Updated 2026-11-16 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, see its `STATE 2026-11-16` snapshot; main = 61f3aa1e0, COMPAT 38).
+- Builds: list in `docs/BUILDS.md`; 0.7.14 (1c0b5fa6, villager alpha 4 + all 0.7.13 playtest notes) on the user's PC, checklist `docs/playtest/PLAYTEST-0.7.14.md`. 0.7.15 (batch 13: entity UUID lead-reload crash fix, villager spike fix, alpha 5 foundation) in its gate.
+- Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). A5-0/1/7 landed; A5-2/3/4/5 ready for batch 14; A5-6 running; A5-8/9 later.
+- LOD v2: plan `docs/extensions/lod/V2-PLAN.md` + `BEST-LOD-TECH.md`, `LOD-TECH-2-HORIZON.md`, `LOD-TECH-HARDENED.md` (build order). V2-0 rig landed; seam root-cause fix (lod-seam) running; V2-2 reworked for frame-thread cost; LK-7, V2-1 shelved.
+- User playtest notes: `docs/playtest/NOTES-0.7.13.md` (open items in QUEUE PLAYTEST-1115). Work queue: `docs/QUEUE.md`; closed rows in `docs/history/queue-*.md`.
+- VMs: `gcp` (default), `ibm` (delete ~2026-11-20), Oracle (disk too small for a full preland).
+- Rules (memory): no spawning during a land; agents make their own worktree in `U:/mcwt/<name>`; graphics features off / lossless perf on; LODs client-side (discrete GPUs); no version kick; Fable sparingly.
 
 ## Areas (open the detail file only when the task needs it)
 | Area | Detail file |
@@ -22,6 +22,8 @@ Updated 2026-11-14 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.m
 | Coordinator workflow: lanes, agents, briefs, landing, builds | `docs/ref/WORKFLOW.md` |
 | Parity bugs (vanilla mismatch): oracle rules + pipeline | `docs/ref/PARITY.md` |
 | Extension designs and user decisions | `docs/extensions/` |
+| Villager overhaul (VOX) / LOD plans | `docs/extensions/villagers/`, `docs/extensions/lod/` |
+| Builds and user playtest checklists | `docs/BUILDS.md`, `docs/playtest/` |
 | World gen builder, customizer and World Studio | `docs/extensions/worldgen/PLAN.md` |
 | Lossless perf survey (client frame + server tick) | `docs/research/PERF_SURVEY_2026-10-26.md` |
 | Oracle probes, scenarios, suites | `docs/ref/ORACLE.md`, `oracle/suites/README.md` |
@@ -30,7 +32,7 @@ Updated 2026-11-14 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.m
 | What still panics as not ported (long list) | `docs/NOT_PORTED.md` |
 | Decisions (grep a D-number; never read whole) | `docs/DECISIONS.md`, `docs/decisions/pending/` |
 | Performance layer | `docs/PERF.md` |
-| Cloud VMs (AWS, Oracle) | `docs/CLOUD.md` |
+| Cloud VMs (gcp, ibm, Oracle) | `docs/CLOUD.md` |
 | Mutation results | `docs/MUTANTS_VM.md` |
 | Client sandbox (deleted, slice 1.7; tombstone only) | `docs/SANDBOX.md` |
 | Hosting mc_serve for friends | `docs/HOSTING.md` |

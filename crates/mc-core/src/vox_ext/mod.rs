@@ -10,6 +10,7 @@ pub mod config;
 pub mod events;
 pub mod explain;
 pub mod forge;
+pub mod frame;
 pub mod happiness;
 pub mod home_score;
 pub mod hostile;
@@ -139,6 +140,8 @@ pub struct VoxRuntime {
     /// Alpha 5 (A5-0): the meeting area of each village (by village id) and the farmland list of each farmer (by entity id); runtime, never saved.
     pub plazas: std::collections::HashMap<i32, crate::world::vox::plaza::Plaza>,
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
+    /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
+    pub cull: std::collections::HashMap<u64, u64>,
 }
 
 impl VoxRuntime {

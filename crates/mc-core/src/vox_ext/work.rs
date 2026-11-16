@@ -305,7 +305,8 @@ pub fn duty_of_day(prof: Prof, child: bool, uh: u64, day: i64) -> DayDuty {
     let h = super::beats::mix(uh, (day as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
     let odd = h & 1 == 1;
     if child {
-        return DayDuty::Shadow;
+        // (a child follows a worker on about every second day; the others it plays)
+        return if odd { DayDuty::Shadow } else { DayDuty::None };
     }
     match prof {
         Prof::Farmer => {
@@ -340,7 +341,12 @@ pub fn is_porter(prof: Prof) -> bool {
 
 /// A Master (level 5) acts as an elder: a shorter day (`elder.work-end`) and a seat at the gathering. There is no ageing.
 pub fn is_elder(v: &VoxVillager) -> bool {
-    v.level >= 5 && !matches!(v.prof, Prof::Unemployed | Prof::Nitwit | Prof::Bandit)
+    is_elder_at(v.prof, v.level)
+}
+
+/// [`is_elder`] for a profession and level.
+pub fn is_elder_at(prof: Prof, level: i32) -> bool {
+    level >= 5 && !matches!(prof, Prof::Unemployed | Prof::Nitwit | Prof::Bandit)
 }
 
 /// The age a baby villager starts at (negative ticks until it grows up): `growth.baby-ticks`, longer than most mobs' 24000.
@@ -559,7 +565,7 @@ mod tests {
             for day in 0..16 {
                 // never a panic; a child always shadows
                 let _ = duty_of_day(p, false, uh, day);
-                assert_eq!(duty_of_day(p, true, uh, day), DayDuty::Shadow);
+                assert!(matches!(duty_of_day(p, true, uh, day), DayDuty::Shadow | DayDuty::None));
             }
         }
         // the farmer alternates between a delivery and a feed run by the hash of the day

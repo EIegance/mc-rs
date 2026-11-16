@@ -32,6 +32,11 @@ pub struct Villager {
     pub arms: Part,
     pub right_leg: Part,
     pub left_leg: Part,
+    /// A5-2, a geared guard: the body without the robe (so the chestplate and leggings show), and the two separate arms (the biped's pivots, the villager's
+    /// 4 x 8 x 4 arm of the same texture patch as the folded ones).
+    pub tunic: Part,
+    pub guard_right: Part,
+    pub guard_left: Part,
 }
 
 impl Villager {
@@ -43,7 +48,17 @@ impl Villager {
     /// `VillagerModel(reduction, pivotPoint, textureWidth, textureHeight)`.
     pub fn with(r: f32, pivot: f32, t: (i32, i32)) -> Self {
         let [head, body, arms, right_leg, left_leg] = mc_model::defs::villager(r, pivot, t);
-        Self { head, body, arms, right_leg, left_leg }
+        let mut tunic = Part::new(t, 0, 0);
+        tunic.set_pos(0.0, 0.0 + pivot, 0.0);
+        tunic.tex(16, 20).add_box(-4.0, 0.0, -3.0, 8, 12, 6, r);
+        let mut guard_right = Part::new(t, 44, 22);
+        guard_right.add_box(-3.0, -2.0, -2.0, 4, 8, 4, r);
+        guard_right.set_pos(-5.0, 2.0 + pivot, 0.0);
+        let mut guard_left = Part::new(t, 44, 22);
+        guard_left.flipped = true;
+        guard_left.add_box(-1.0, -2.0, -2.0, 4, 8, 4, r);
+        guard_left.set_pos(5.0, 2.0 + pivot, 0.0);
+        Self { head, body, arms, right_leg, left_leg, tunic, guard_right, guard_left }
     }
 
     /// `VillagerModel.setupAnimation`.
@@ -57,6 +72,86 @@ impl Villager {
         self.left_leg.rotation_x = cos(a.walk * 0.6662 + PI) * 1.4 * a.speed * 0.5;
         self.right_leg.rotation_y = 0.0;
         self.left_leg.rotation_y = 0.0;
+        // (A5-2: a guard's swing turns the body; every other pose starts from a straight one)
+        self.body.rotation_y = 0.0;
+    }
+
+    /// A5-2: `VillagerModel.render` of a geared guard: the head, the body (the tunic without the robe when `tunic`), the legs and two separate arms instead of the
+    /// folded ones. The arms are the biped's (`HumanoidModel.setupAnimation`: walk swing, the held-item pose of the right arm with a weapon, the attack swing of
+    /// the swing packet, the idle sway), so the armour layers (biped models of the same animation) follow them exactly. The activity pose `p` moves the body
+    /// (sitting, mourning) but not the arms. No allocation: parts are posed in place and restored.
+    pub fn render_guard(&mut self, a: &Anim, scale: f32, p: &crate::vox_show::VoxPose, mode: crate::vox_show::ArmsMode, tunic: bool) {
+        use crate::vox_show::ArmsMode;
+
+        let _region = mx::region();
+        self.setup(a);
+        let (walk, speed, bob) = (a.walk, a.speed, a.bob);
+        let mut right_x = cos(walk * 0.6662 + PI) * 2.0 * speed * 0.5;
+        let left_x = cos(walk * 0.6662) * 2.0 * speed * 0.5;
+        if mode == ArmsMode::Weapon {
+            right_x = right_x * 0.5 - PI / 10.0;
+        }
+        let (r, l) = (&mut self.guard_right, &mut self.guard_left);
+        (r.x, r.z, l.x, l.z) = (-5.0, 0.0, 5.0, 0.0);
+        (r.rotation_x, r.rotation_y, r.rotation_z) = (right_x, 0.0, 0.0);
+        (l.rotation_x, l.rotation_y, l.rotation_z) = (left_x, 0.0, 0.0);
+        if a.attack > 0.0 {
+            let by = sin(a.attack.sqrt() * PI * 2.0) * 0.2;
+            self.body.rotation_y = by;
+            r.z = sin(by) * 5.0;
+            r.x = -cos(by) * 5.0;
+            l.z = -sin(by) * 5.0;
+            l.x = cos(by) * 5.0;
+            r.rotation_y += by;
+            l.rotation_y += by;
+            l.rotation_x += by;
+            let mut q = 1.0 - a.attack;
+            q *= q;
+            q *= q;
+            q = 1.0 - q;
+            let var9 = sin(q * PI);
+            let var10 = sin(a.attack * PI) * -(self.head.rotation_x - 0.7) * 0.75;
+            r.rotation_x -= var9 * 1.2 + var10;
+            r.rotation_y += by * 2.0;
+            r.rotation_z = sin(a.attack * PI) * -0.4;
+        }
+        r.rotation_z += cos(bob * 0.09) * 0.05 + 0.05;
+        l.rotation_z -= cos(bob * 0.09) * 0.05 + 0.05;
+        r.rotation_x += sin(bob * 0.067) * 0.05;
+        l.rotation_x -= sin(bob * 0.067) * 0.05;
+        self.tunic.rotation_y = self.body.rotation_y;
+        let (hy, by, ay, ly) = (self.head.y, self.body.y, self.guard_right.y, self.right_leg.y);
+        self.head.y += p.drop;
+        self.body.y += p.drop;
+        self.tunic.y = by + p.drop;
+        self.guard_right.y += p.drop;
+        self.guard_left.y += p.drop;
+        self.right_leg.y += p.drop;
+        self.left_leg.y += p.drop;
+        self.head.rotation_x += p.head_x;
+        if let Some(x) = p.legs_x {
+            self.right_leg.rotation_x = x;
+            self.left_leg.rotation_x = x;
+            self.right_leg.rotation_y = 0.2;
+            self.left_leg.rotation_y = -0.2;
+        }
+        self.head.render(scale);
+        if tunic {
+            self.tunic.render(scale);
+        } else {
+            self.body.render(scale);
+        }
+        self.right_leg.render(scale);
+        self.left_leg.render(scale);
+        self.guard_right.render(scale);
+        self.guard_left.render(scale);
+        self.head.y = hy;
+        self.body.y = by;
+        self.tunic.y = by;
+        self.guard_right.y = ay;
+        self.guard_left.y = ay;
+        self.right_leg.y = ly;
+        self.left_leg.y = ly;
     }
 
     /// `VillagerModel.render` with an alpha 2 activity pose (`vox_show::pose`) on top of the walking pose: the whole body sits lower, the head hangs,
@@ -107,6 +202,23 @@ impl Villager {
 
 // ---------------------------------------------------------------------------------------------------------------
 // ZombieVillagerModel
+
+/// A5-2: the armour model of a geared guard on the villager model: the zombie villager's armour (its 6-tall helmet fits the 10-tall head) but with the biped's
+/// arm pose (the zombie's raised arms would not match the guard's) and 8-pixel arms (the top 8 rows of the sleeve's texture patch) to fit the villager's.
+/// `r` is the inflation (the chestplate must stand clear of the tunic's 6-deep body: pass 1.2 for the 1.0 pair).
+pub fn guard_armor(r: f32) -> Humanoid {
+    let mut m = zombie_villager(r, 0.0, true);
+    m.kind = HumanoidKind::Biped;
+    let t = T64X32;
+    m.right_arm = Part::new(t, 40, 16);
+    m.right_arm.add_box(-3.0, -2.0, -2.0, 4, 8, 4, r);
+    m.right_arm.set_pos(-5.0, 2.0, 0.0);
+    m.left_arm = Part::new(t, 40, 16);
+    m.left_arm.flipped = true;
+    m.left_arm.add_box(-1.0, -2.0, -2.0, 4, 8, 4, r);
+    m.left_arm.set_pos(5.0, 2.0, 0.0);
+    m
+}
 
 /// `ZombieVillagerModel(reduction, rotationAngle, texture)` (`new ZombieVillagerModel()` is `(0, 0, false)`): a
 /// `HumanoidModel` of 64 x 32 (the armour models, `texture`) or 64 x 64 whose head is replaced. The arms are raised by
@@ -891,6 +1003,28 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    /// A5-2: a geared guard's parts: separate 4 x 8 x 4 arms at the biped's pivots, a tunic without the robe (the body has the robe as its second box), and
+    /// armour of the biped's pose with arms cut to the villager's length.
+    #[test]
+    fn guard_parts() {
+        let v = Villager::new(0.0);
+        assert_eq!((v.body.boxes.len(), v.tunic.boxes.len()), (2, 1));
+        assert_eq!(v.tunic.boxes[0].min, v.body.boxes[0].min);
+        assert_eq!(v.tunic.boxes[0].max, v.body.boxes[0].max);
+        for (arm, x) in [(&v.guard_right, -5.0), (&v.guard_left, 5.0)] {
+            assert_eq!((arm.x, arm.y, arm.z), (x, 2.0, 0.0));
+            assert_eq!(arm.boxes.len(), 1);
+            let (lo, hi) = (arm.boxes[0].min, arm.boxes[0].max);
+            assert_eq!([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], [4.0, 8.0, 4.0]);
+        }
+        let armor = guard_armor(1.2);
+        assert_eq!(armor.kind, HumanoidKind::Biped);
+        let (lo, hi) = (armor.right_arm.boxes[0].min, armor.right_arm.boxes[0].max);
+        assert!(near(hi[1] - lo[1], 8.0));
+        // the helmet is the zombie villager's 6-tall one over the 10-tall head
+        assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0));
     }
 
     /// The witch: the villager's parts on a 64 x 128 sheet, the mole under the nose and the hat (brim, then three cones)

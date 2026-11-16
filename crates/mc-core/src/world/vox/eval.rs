@@ -73,6 +73,11 @@ impl World {
                         g.killed |= n > 0;
                     }
                 }
+                // alpha 5 (A5-6): a guard's kills are its XP (the others earn theirs by trading)
+                if rules::xp_mode(&cfg, Prof::Guard) {
+                    let v = vox_mut(ax);
+                    v.xp = rules::add_xp(&cfg, v.level, v.xp, n.saturating_mul(cfg.levels_xp_per_kill));
+                }
             }
         }
         if cfg.parts.cleric_magic && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
@@ -81,6 +86,11 @@ impl World {
         if cfg.parts.village_life && self.time % 10 == 0 {
             // E4: the held item of the work show
             super::show::tick_held(l, ax);
+        }
+        // alpha 5 (A5-6): 40 ticks after a trade screen closes (the 1.14 delay; `villager_trade` set the countdown, the vanilla tick below runs it down) the trades' XP
+        // may lift the villager a level
+        if ax.vil.level_up_countdown == 1 && ax.vil.customer.is_none() {
+            self.vox_xp_close(&cfg, e, l, ax);
         }
         let time = self.time;
         if ax.age >= 0 && (time + e.id as i64) % cfg.jobs_claim_interval.max(1) as i64 == 0 {
@@ -120,6 +130,44 @@ impl World {
                 }
             }
         }
+    }
+
+    /// The level-up of the trade XP (A5-6) at the close of the trade screen: when the XP is at the next threshold and the next level's needs were met at the last dawn
+    /// (`need_bits`, the cached report: no scan) the villager rises one level, the offers of the new level come at once and the level show is queued, as at a dawn.
+    fn vox_xp_close(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
+        let Some(cur) = ax.vil.vox.as_deref() else { return };
+        if ax.age < 0 || !rules::xp_mode(cfg, cur.prof) || cur.level >= 5 {
+            return;
+        }
+        let (ex, ey, ez) = Self::vox_cell_of(e);
+        let vidx = self.vox_village_at(ex, ey, ez);
+        let (happiness, guards_ok) = match vidx.and_then(|i| self.vox.as_ref().map(|w| &w.villages[i])) {
+            Some(r) => (r.happiness, r.adults == 0 || r.guards * 12 >= r.adults),
+            None => (50, true),
+        };
+        let mut st = LevelState { level: cur.level, progress: cur.progress, bad_days: cur.bad_days };
+        let cx = Context { happiness, guards_ok: guards_ok || !cfg.parts.guards, mourning: 0.0 };
+        if !rules::xp_level_up(cfg, &mut st, cur.xp, cur.need_bits as u32, &cx) {
+            return;
+        }
+        let mut v: VoxVillager = cur.clone();
+        v.level = st.level;
+        v.progress = rules::xp_as_progress(cfg, v.level, v.xp);
+        v.locked = true;
+        v.offers.clear();
+        v.cycle = -1;
+        if cfg.events_moments {
+            v.flags |= flag::LEVEL_UP_SHOW;
+        }
+        let (prof, level) = (v.prof.id(), v.level);
+        self.vox_chron(vidx, |d| crate::vox_ext::chronicle::level_row(d, true, prof, level));
+        // the new level's offers now (the dawn would roll them a night later)
+        if cfg.parts.economy && crate::vox_ext::prof::trades(v.prof) {
+            v.cycle = crate::vox_ext::trades::cycle_of(self.time / 24000, cfg);
+            self.vox_reroll_offers(e.id, e.uuid, ax.vil.village, &mut v);
+            self.vox_reroll_show(e, l);
+        }
+        ax.vil.vox = Some(Arc::new(v));
     }
 
     /// Whether the dawn of this villager runs now (A3-3): the village slots of the day have run (L4: billets, forge caps and happiness come before the
@@ -395,7 +443,15 @@ impl World {
         if cfg.parts.levels && !nitwit && v.prof != Prof::Unemployed {
             let mut st = LevelState { level: v.level, progress: v.progress, bad_days: v.bad_days };
             let cx = Context { happiness, guards_ok: guards_ok || !cfg.parts.guards, mourning };
-            let out = rules::level_step(cfg, &mut st, met, &cx);
+            // alpha 5 (A5-6): a villager with trades levels by their XP, the building requirement unlocking each level
+            let out = if rules::xp_mode(cfg, v.prof) {
+                let mut xp = v.xp;
+                let o = rules::level_step_xp(cfg, &mut st, &mut xp, met, &cx);
+                v.xp = xp;
+                o
+            } else {
+                rules::level_step(cfg, &mut st, met, &cx)
+            };
             (v.level, v.progress, v.bad_days) = (st.level, st.progress, st.bad_days);
             if matches!(out, Outcome::LevelUp | Outcome::LevelDown) {
                 v.offers.clear();
