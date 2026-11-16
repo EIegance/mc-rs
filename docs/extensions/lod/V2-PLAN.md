@@ -152,3 +152,8 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 - Look-ahead behind crests: standard (~2 degrees under the horizon + 9 blocks of movement).
 - Underground (user: "for you to figure out"), coordinator decision: keep refining as if on the surface above, but at a reduced worker budget while underground (the user is CPU-bound; the game comes first), so LODs are ready on surfacing.
 - T7 slots in as V2-2b (after V2-2, before V2-7 population and the GPU mesher).
+
+## User answers, round 4 (2026-11-16, on lod-seamless.md by Fable)
+- Plants past the seam: real plants in the first ~96 blocks of LOD, grass tint beyond.
+- Far caves: sealed from level 2 (no black holes far away; mouths appear up close).
+- Last real chunk: may ramp to LOD light/water shading over its last 16 blocks (seam invisible).
