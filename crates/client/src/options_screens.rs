@@ -166,7 +166,7 @@ impl VideoOptionsScreen {
         if !crate::settings_store::option_hints() {
             None
         } else if id == Opt::RenderDistance.id() {
-            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 32 with the Vulkan renderer. The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
+            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 80 with the Vulkan renderer (32 until Extended View Distance is on, World > Simulation; a server sends at most its own view distance). The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
         } else if id == Self::RUST_GRAPHICS {
             Some("Settings of the Rust client: renderer, performance, details, lighting and fog. Not part of vanilla Minecraft.".to_string())
         } else {

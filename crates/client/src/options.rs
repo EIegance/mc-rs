@@ -570,7 +570,7 @@ impl GameOptions {
             Opt::ChatWidth => self.chat_width,
             Opt::RenderDistance => {
                 let (lo, hi) = crate::gfx_options::render_distance_range();
-                (self.render_distance_value().clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
+                (self.render_distance_requested_value().clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
             }
             _ => 0.0,
         }
@@ -585,6 +585,11 @@ impl GameOptions {
     /// The render distance in chunks as the slider shows it: the custom value, else the preset's (16 / 8 / 4 / 2).
     pub fn render_distance_value(&self) -> i32 {
         self.render_distance_chunks().unwrap_or_else(|| crate::gfx_options::preset_chunks(self.view_distance))
+    }
+
+    /// The render distance the slider shows: what was asked for (up to 80 with Vulkan), which the game may draw shorter (`rd_state::cap_label`).
+    pub fn render_distance_requested_value(&self) -> i32 {
+        crate::gfx_options::render_distance_requested().unwrap_or_else(|| crate::gfx_options::preset_chunks(self.view_distance))
     }
 
     /// `viewDistance` (0 Far .. 3 Tiny) as the code keyed on the preset reads it (the sunrise tint and the sky pass at `< 2`, the fog colour's
@@ -666,10 +671,17 @@ impl GameOptions {
                 Opt::ChatOpacity => format!("{prefix}{}%", (v * 90.0 + 10.0) as i32),
                 Opt::ChatHeightUnfocused | Opt::ChatHeightFocused => format!("{prefix}{}px", chat_height(v)),
                 Opt::ChatWidth => format!("{prefix}{}px", chat_width(v)),
-                Opt::RenderDistance => match crate::rd_state::memory_label(self.render_distance_value()) {
-                    Some(m) => format!("{prefix}{} chunks ({m})", self.render_distance_value()),
-                    None => format!("{prefix}{} chunks", self.render_distance_value()),
-                },
+                Opt::RenderDistance => {
+                    let asked = self.render_distance_requested_value();
+                    if let Some(l) = crate::rd_state::cap_label(asked, crate::ext_options::extended_view_distance(), crate::rd_state::served_radius()) {
+                        format!("{prefix}{l}")
+                    } else {
+                        match crate::rd_state::memory_label(asked) {
+                            Some(m) => format!("{prefix}{asked} chunks ({m})"),
+                            None => format!("{prefix}{asked} chunks"),
+                        }
+                    }
+                }
                 _ => {
                     if v == 0.0 {
                         prefix + &t("options.off")

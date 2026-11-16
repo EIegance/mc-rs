@@ -91,10 +91,39 @@ pub fn cone_level(v: [f32; 3], axis: [f32; 3], reach: f32) -> f32 {
     CONE_PEAK * (1.0 - t * t) * (1.0 - smoothstep(CONE_CORE, 1.0, u)) * smoothstep(0.0, CONE_RAMP, a)
 }
 
+/// The strength curve's word (`dyn_count.w` of the pass block; 0 = none: every light is `level - distance`): the share-of-centre bonus in 1/256 levels (low 16
+/// bits) and the exponent `k` in 1/4096 (high 16 bits). A point light (no cone) then shines `(level + bonus) * (e^(-k x) - e^(-k)) / (1 - e^(-k))` at the
+/// distance `x * level`: brighter than `level` at its centre, the same reach, an exponential fall in between (`k` 0 is the line `level - distance`).
+pub fn unpack_curve(word: u32) -> (f32, f32) {
+    ((word & 0xFFFF) as f32 * (1.0 / 256.0), (word >> 16) as f32 * (1.0 / 4096.0))
+}
+
+/// The curve word of a bonus and an exponent (the inverse of [`unpack_curve`], rounded; the largest values saturate).
+pub fn pack_curve(bonus: f32, k: f32) -> u32 {
+    let b = (bonus.max(0.0) * 256.0).round().min(65535.0) as u32;
+    let k = (k.max(0.0) * 4096.0).round().min(65535.0) as u32;
+    b | (k << 16)
+}
+
+/// The level of a point light of reach `level` at `dist` blocks under the curve word `curve` (the shader's branch; 0 past the reach).
+pub fn curve_level(level: f32, dist: f32, curve: u32) -> f32 {
+    let (bonus, k) = unpack_curve(curve);
+    if k <= 0.0 {
+        return (level - dist).max(0.0);
+    }
+    if dist >= level {
+        return 0.0;
+    }
+    let ek = (-k).exp();
+    (level + bonus) * ((-k * dist / level).exp() - ek) * (1.0 / (1.0 - ek))
+}
+
 /// The lights of a frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DynLights {
     lights: Vec<DynLight>,
+    /// The strength curve word ([`unpack_curve`]); 0 = the lines `level - distance`.
+    curve: u32,
 }
 
 impl DynLights {
@@ -106,7 +135,18 @@ impl DynLights {
             .take(MAX_LIGHTS)
             .map(|l| DynLight { pos: l.pos, level: l.level.min(MAX_LEVEL), cone: l.cone.and_then(clean_cone) })
             .collect();
-        DynLights { lights }
+        DynLights { lights, curve: 0 }
+    }
+
+    /// The same lights with the strength curve word `curve` (`pack_curve`); 0 is none.
+    pub fn with_curve(mut self, curve: u32) -> DynLights {
+        self.curve = curve;
+        self
+    }
+
+    /// The strength curve word.
+    pub fn curve(&self) -> u32 {
+        self.curve
     }
 
     pub fn is_empty(&self) -> bool {
@@ -242,12 +282,18 @@ pub fn shader_level(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], mask: u32) -
 
 /// [`shader_level`] with the cones of [`DynLights::pack_cones`]: a light whose cone entry has a reach is also the brighter of its glow and its cone.
 pub fn shader_level_cones(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], cones: &[[f32; 4]; MAX_LIGHTS], mask: u32) -> f32 {
+    shader_level_curve(rel, packed, cones, mask, 0)
+}
+
+/// [`shader_level_cones`] under the strength curve word `curve`: a light without a cone follows [`curve_level`], the others are the line.
+pub fn shader_level_curve(rel: [f32; 3], packed: &[[f32; 4]; MAX_LIGHTS], cones: &[[f32; 4]; MAX_LIGHTS], mask: u32, curve: u32) -> f32 {
     let mut d = 0f32;
     for (i, l) in packed.iter().enumerate() {
         if mask >> i & 1 != 0 {
             let v = [rel[0] - l[0], rel[1] - l[1], rel[2] - l[2]];
-            d = d.max(l[3] - (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
             let c = cones[i];
+            let dist = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            d = d.max(if c[3] > 0.0 { l[3] - dist } else { curve_level(l[3], dist, curve) });
             if c[3] > 0.0 {
                 d = d.max(cone_level(v, [c[0], c[1], c[2]], c[3]));
             }
@@ -268,6 +314,32 @@ fn clean_cone(c: Cone) -> Option<Cone> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_curve_word_round_trips_and_no_word_is_the_line() {
+        let w = pack_curve(2.33, 1.25);
+        let (b, k) = unpack_curve(w);
+        assert!((b - 2.33).abs() < 0.003 && (k - 1.25).abs() < 0.0003, "{b} {k}");
+        assert_eq!(pack_curve(0.0, 0.0), 0);
+        for d in [0.0, 1.0, 7.5, 14.0, 15.0] {
+            assert_eq!(curve_level(14.0, d, 0), (14.0f32 - d).max(0.0), "{d}");
+        }
+        // a curve: brighter than the line at the centre, 0 at the reach, never negative, falling
+        assert!(curve_level(10.9, 0.0, w) > 10.9 + 2.0 && curve_level(10.9, 10.9, w) == 0.0 && curve_level(10.9, 12.0, w) == 0.0);
+        let mut last = f32::MAX;
+        for i in 0..=109 {
+            let l = curve_level(10.9, i as f32 * 0.1, w);
+            assert!(l <= last && l >= 0.0);
+            last = l;
+        }
+        // a cone's light is the line whatever the word is
+        let mut packed = [[0f32; 4]; MAX_LIGHTS];
+        packed[0] = [0.0, 0.0, 0.0, 8.0];
+        let mut cones = [[0f32; 4]; MAX_LIGHTS];
+        cones[0] = [1.0, 0.0, 0.0, 28.0];
+        assert_eq!(shader_level_curve([0.0, 3.0, 0.0], &packed, &cones, 1, w), shader_level_cones([0.0, 3.0, 0.0], &packed, &cones, 1));
+        assert_eq!(DynLights::new(&[light(0.0, 0.0, 0.0, 8.0)]).with_curve(w).curve(), w);
+    }
 
     fn light(x: f64, y: f64, z: f64, level: f32) -> DynLight {
         DynLight::point([x, y, z], level)
