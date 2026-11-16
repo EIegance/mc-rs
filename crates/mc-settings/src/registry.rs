@@ -982,7 +982,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text.")
         .at(U::Interface, "Screens"),
     // F3 day counter (client only): the modern debug screen's "Day N" counts the world's own age (ticks run) instead of the time of day
-    tog("f3_day_counter", QualityOfLife, "F3 Day Counter", "on", Live)
+    tog("f3_day_counter", LightOverlay, "F3 Day Counter", "on", Live)
         .hint("The F3 screen counts the days the world has run, not changed by /time; off counts the time of day.")
         .at(U::Interface, "Screens"),
     // ---- Quality of Life > Light Overlay ----
