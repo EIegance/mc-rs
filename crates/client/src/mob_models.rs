@@ -1005,6 +1005,28 @@ mod tests {
         (a - b).abs() < 1e-5
     }
 
+    /// A5-2: a geared guard's parts: separate 4 x 8 x 4 arms at the biped's pivots, a tunic without the robe (the body has the robe as its second box), and
+    /// armour of the biped's pose with arms cut to the villager's length.
+    #[test]
+    fn guard_parts() {
+        let v = Villager::new(0.0);
+        assert_eq!((v.body.boxes.len(), v.tunic.boxes.len()), (2, 1));
+        assert_eq!(v.tunic.boxes[0].min, v.body.boxes[0].min);
+        assert_eq!(v.tunic.boxes[0].max, v.body.boxes[0].max);
+        for (arm, x) in [(&v.guard_right, -5.0), (&v.guard_left, 5.0)] {
+            assert_eq!((arm.x, arm.y, arm.z), (x, 2.0, 0.0));
+            assert_eq!(arm.boxes.len(), 1);
+            let (lo, hi) = (arm.boxes[0].min, arm.boxes[0].max);
+            assert_eq!([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], [4.0, 8.0, 4.0]);
+        }
+        let armor = guard_armor(1.2);
+        assert_eq!(armor.kind, HumanoidKind::Biped);
+        let (lo, hi) = (armor.right_arm.boxes[0].min, armor.right_arm.boxes[0].max);
+        assert!(near(hi[1] - lo[1], 8.0 + 2.4));
+        // the helmet is the zombie villager's 6-tall one over the 10-tall head
+        assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0 + 2.4));
+    }
+
     /// The witch: the villager's parts on a 64 x 128 sheet, the mole under the nose and the hat (brim, then three cones)
     /// as children of the head after the nose.
     #[test]
