@@ -92,7 +92,8 @@ impl World {
             && v.flags & flag::ATE == 0
             && v.meal_day != day
             && inventory_points(cfg, &v.inventory) < rules::ration(cfg, v.prof == Prof::Nitwit, ax.age < 0);
-        let may_deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && has_food_to_split(cfg, &v.inventory);
+        // (alpha 5, A5-3: the surplus goes into the station store first; the pocket walk is for what the store has no room for)
+        let may_deposit = !hungry && matches!(v.prof, Prof::Farmer | Prof::Fisherman | Prof::Butcher) && !self.vox_store_has_room(cfg, v.job) && has_food_to_split(cfg, &v.inventory);
         if !hungry && !may_deposit {
             return None;
         }
@@ -111,8 +112,15 @@ impl World {
         Some((PHASE_CHEST, (chest[0], chest[1], chest[2])))
     }
 
+    /// A5-3: whether the station store at `job` can take another stack (with the work switch on; a village without stores has no room to give: the alpha-2 walk).
+    pub(in crate::world) fn vox_store_has_room(&self, cfg: &VoxConfig, job: Option<[i32; 3]>) -> bool {
+        let (Some(job), true) = (job, cfg.parts.work) else { return false };
+        let Some(vox) = self.vox.as_ref() else { return false };
+        vox.stores.get(&job).is_none_or(|s| s.items.len() < cfg.stores_slots.max(1) as usize)
+    }
+
     /// Whether a chest holds a free slot.
-    fn vox_chest_room(&mut self, c: [i32; 3]) -> bool {
+    pub(in crate::world) fn vox_chest_room(&mut self, c: [i32; 3]) -> bool {
         matches!(self.get_block_entity(c[0], c[1], c[2]), Some(BlockEntity::Chest(ch)) if ch.inventory.iter().any(|s| s.is_none()))
     }
 
@@ -122,7 +130,7 @@ impl World {
     }
 
     /// A standable cell beside a chest.
-    fn vox_chest_stand(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
+    pub(in crate::world) fn vox_chest_stand(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             for dy in [0, -1, 1] {
                 let (x, y, z) = (p.0 + dx, p.1 + dy, p.2 + dz);
@@ -196,6 +204,10 @@ impl World {
         let mut eaten = if v.meal_day == day { v.meal_points } else { 0 };
         tidy(cfg, &mut inv);
         eaten += eat_points(cfg, &mut inv, want - eaten);
+        if eaten < want {
+            // alpha 5 (A5-3): a producer's own station store feeds it first
+            eaten += self.vox_store_meal(cfg, v.job, want - eaten);
+        }
         for c in chests {
             if eaten >= want {
                 break;

@@ -77,6 +77,20 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
     if matches!(v.prof, Prof::Guard | Prof::Bandit) {
         return;
     }
+    // (A5-3) a carrier holds the piece of gear it brings to a guard post
+    let cur = l.equipment[0].as_ref().map(|s| s.id);
+    if let Some(c) = v.carry.as_ref().filter(|c| super::gear::gear_of(c.id).is_some()) {
+        if cur != Some(c.id) {
+            let mut one = c.copy();
+            one.size = 1;
+            l.equipment[0] = Some(one);
+            l.drop_chances[0] = 0.0;
+        }
+        return;
+    }
+    if v.carry.is_none() && cur.is_some_and(|c| super::gear::gear_of(c).is_some()) {
+        l.equipment[0] = None;
+    }
     // (A4-4) the goods of a work visit: the bit is set by the beat's tick and cleared by the goal's stop
     let want = if v.activity == act::WORK {
         held_item(v.prof)
