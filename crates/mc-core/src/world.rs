@@ -3261,6 +3261,8 @@ pub struct ChunkSource {
     /// Extension `worldgen` (WG-A4): the stamp every chunk this source generates gets (the active config's hash + the engine
     /// version). `None` (the default, and always for the Nether, the End and superflat) = no stamp = vanilla, as before.
     pub gen_stamp: Option<crate::chunk::GenStamp>,
+    /// ST-4: the custom structures of the world's content packs, as given (the built-in surface ruins are added by the active config, `apply_custom_structures`).
+    pack_custom: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>,
     /// Extension `worldgen` (WG-C1): the frontier and old-chunk summaries of the active config version, for chunk blending (WG-C2).
     /// `None` (a new world, a world without a frontier, the extension off) = nothing to blend with = the generator runs as before.
     pub blend: Option<std::sync::Arc<crate::blend::BlendContext>>,
@@ -3348,6 +3350,7 @@ impl ChunkSource {
             .collect(),
             config,
             gen_stamp: None,
+            pack_custom: None,
             blend: None,
             loader: None,
             loaded_configs: std::sync::Mutex::new(HashMap::new()),
@@ -3368,19 +3371,37 @@ impl ChunkSource {
     /// standalone ones get a feature of their own (made here, so call this before the saved structure data is loaded). Nothing changes for the
     /// Nether and the End.
     pub fn set_custom_structures(&mut self, cs: Option<std::sync::Arc<crate::structure::custom::CustomStructures>>) {
+        self.pack_custom = cs;
+        self.apply_custom_structures();
+    }
+
+    /// The structures the active config and the packs give the overworld: the packs' plus (STRUCTURES-1) the built-in surface ruins when
+    /// `structures.surface_ruins` is on, or when a standalone feature already exists (the ruins of the saved starts keep placing; with the
+    /// config off they make no new starts). A config without ruins and a world without standalone structures: the packs' alone (vanilla).
+    fn apply_custom_structures(&mut self) {
         use crate::structure::StartKind;
         if self.nether.is_some() || self.end.is_some() {
             return;
         }
+        let ruins_on = self.config.structures.surface_ruins;
+        let have_feature = self.structures.iter().flatten().any(|f| f.kind == StartKind::Custom);
+        let cs = if ruins_on || have_feature {
+            Some(std::sync::Arc::new(crate::structure::custom::CustomStructures::with_more(self.pack_custom.as_deref(), crate::structure::ruins::surface_set())))
+        } else {
+            self.pack_custom.clone()
+        };
+        let no_start: Vec<String> = if ruins_on { Vec::new() } else { crate::structure::ruins::surface_set().iter().map(|p| p.key.clone()).collect() };
         for f in self.structures.iter_mut().flatten() {
             if matches!(f.kind, StartKind::Village | StartKind::Custom) {
                 f.set_custom_structures(cs.clone());
+                f.set_no_start_keys(no_start.clone());
             }
         }
         let have = self.structures.iter().flatten().any(|f| f.kind == StartKind::Custom);
         if !have && self.place_structures && cs.as_ref().is_some_and(|c| c.has_standalone()) {
             let mut f = crate::structure::StructureFeature::new(StartKind::Custom);
             f.set_custom_structures(cs);
+            f.set_no_start_keys(no_start);
             self.structures.push(Some(f));
         }
     }
@@ -3459,6 +3480,8 @@ impl ChunkSource {
         self.place_structures = self.map_features && self.beta.is_none();
         self.config = config;
         self.gen_stamp = stamp;
+        // (STRUCTURES-1: the built-in surface ruins follow the active config)
+        self.apply_custom_structures();
         #[cfg(feature = "perf-layer")]
         {
             self.terrain = None;

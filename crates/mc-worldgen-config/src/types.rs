@@ -945,6 +945,11 @@ pub struct StructureConfig {
     pub temple: bool,
     pub temple_distance: i32,
     pub temple_gap: i32,
+    /// STRUCTURES-1: the game's built-in surface ruins (a sunken courtyard, a collapsed watchtower, an overgrown well, a fallen pillar ring) start
+    /// in new chunks of grassy land. Off (the default, and what every older config means): none. Left out of the config hash and of the version
+    /// files while off, so a config that does not use it keeps its name.
+    #[serde(default)]
+    pub surface_ruins: bool,
 }
 
 impl Default for StructureConfig {
@@ -963,6 +968,7 @@ impl Default for StructureConfig {
             temple: true,
             temple_distance: 32,
             temple_gap: 8,
+            surface_ruins: false,
         }
     }
 }
@@ -997,8 +1003,8 @@ pub struct DeepConfig {
     #[serde(default)]
     pub stone_mix: Vec<crate::caves::StoneMix>,
     /// STRUCTURES-1: the game's built-in deep ruins (a miner's camp, a crypt, a flooded shrine, a library alcove; `mc_core::structure::ruins`)
-    /// are stamped into the band, rarely. Off (the default, and what older configs mean): none. Set at world creation from the `deep-ruins`
-    /// setting, so a pristine section is the same whatever the setting becomes later.
+    /// are stamped into the band, rarely. Off (the default, and what older configs mean): none. A World Studio option of the world gen config
+    /// (no server setting any more), so a pristine section is a function of the version that made it.
     #[serde(default)]
     pub ruins: bool,
 }

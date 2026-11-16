@@ -171,7 +171,7 @@ fn create(saves: &Path, s: &CreateSettings, tx: &mpsc::Sender<Progress>) -> Resu
             let mut setup = match mc_core::worldgen_ext::WorldGenSetup::open(&dir)? {
                 Some(setup) => setup,
                 // (STRUCTURES-1: a new deep world takes the Deep Ruins setting into its first config)
-                None => mc_core::worldgen_ext::WorldGenSetup::create_new(&dir, preset, gen_type, bounds, crate::ext_options::current().deep_ruins)?,
+                None => mc_core::worldgen_ext::WorldGenSetup::create_with_bounds(&dir, preset, gen_type, bounds)?,
             };
             mc_server::host::apply_content_worldgen(Some(&mut setup), content.as_mut());
             Some(setup)
