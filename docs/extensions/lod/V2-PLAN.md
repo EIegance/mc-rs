@@ -137,3 +137,12 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 4. Far texture: grain below 3 px, real textures nearer.
 5. Meshing: on the GPU with the CPU as fallback.
 6. Level crossfade: always (also without TAAU/SMAA); user idea: a localized AA option applied only to the crossfade areas for players who don't want full-screen AA.
+
+## User answers, round 2 (2026-11-15, on BEST-LOD-TECH.md by Fable)
+- Level transitions: morphing columns (T1) + thin dither for walls/trees only.
+- Localized AA on transition pixels (stencil bit): ON by default when full-screen AA is off.
+- Far grain: histogram-true (T4).
+- Shading memory at the top setting: automatic by GPU tier (T3 two-resolution ~120 MB vs full 512 MB).
+- Ring seam: real edge chunks cull against the LOD + one shared water shader with an 8-block alpha blend (T6).
+- iGPUs: weak integrated systems will NOT use the standard LOD at all - do not plan or write for them. Their path is the separate small server-hosted LOD (6-16 chunks), not a priority. So the GPU mesher (T2) targets discrete GPUs; CPU fallback only for machines without the needed features.
+- User idea: speed up LODs with fast occlusion culling of population and LOD refining for chunks hidden behind terrain (e.g. behind a mountain): refine/populate visible regions first, defer hidden ones.
