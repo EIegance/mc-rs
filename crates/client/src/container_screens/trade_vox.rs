@@ -53,7 +53,8 @@ const FILES: [&str; 8] = [PANEL, SCROLLER, SCROLLER_DISABLED, OUT_OF_STOCK, ARRO
 /// The tabs over the list.
 pub const TAB_Y: i32 = 3;
 pub const TAB_H: i32 = 13;
-const TABS: [(&str, i32, i32); 3] = [("Trades", 5, 33), ("Needs", 40, 31), ("Village", 74, 36)];
+/// (label, x, width): each tab is its text (33, 29 and 35 px in the game font) plus 3 px each side, 2 px between tabs.
+const TABS: [(&str, i32, i32); 3] = [("Trades", 5, 39), ("Needs", 46, 35), ("Village", 83, 41)];
 const COL_BG: i32 = 0xFFC6C6C6u32 as i32;
 
 /// The payments (136, 37) and (162, 37), the result (220, 37), then the player's inventory (108, 84) and hotbar (108, 142).
@@ -740,10 +741,17 @@ mod tests {
     #[test]
     fn rows_tabs_and_the_scrollbar() {
         assert_eq!(tab_at(10, 5), Some(Tab::Trades));
-        assert_eq!(tab_at(45, 5), Some(Tab::Needs));
-        assert_eq!(tab_at(80, 5), Some(Tab::Village));
+        assert_eq!(tab_at(50, 5), Some(Tab::Needs));
+        assert_eq!(tab_at(90, 5), Some(Tab::Village));
         assert_eq!(tab_at(10, 20), None);
-        assert_eq!(tab_at(120, 5), None);
+        assert_eq!(tab_at(130, 5), None);
+        // the tabs never touch each other and hold their text (measured widths) with room to spare
+        for (i, ((_, x, w), text_w)) in TABS.iter().zip([33, 29, 35]).enumerate() {
+            assert!(*w >= text_w + 6, "tab {i}");
+            if let Some((_, nx, _)) = TABS.get(i + 1) {
+                assert!(x + w < *nx, "tab {i} touches the next");
+            }
+        }
         assert_eq!(row_at(LIST_X + 3, LIST_Y + 1, 0, 3), Some(0));
         assert_eq!(row_at(LIST_X + 3, LIST_Y + 2 * ROW_H, 0, 3), Some(2));
         assert_eq!(row_at(LIST_X + 3, LIST_Y + 3 * ROW_H, 0, 3), None, "only 3 offers");
