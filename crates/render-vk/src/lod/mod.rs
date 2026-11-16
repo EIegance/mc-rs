@@ -899,6 +899,10 @@ impl Inner {
     }
 
     fn set_tables(&mut self, t: &Tables) -> Result<(), VkError> {
+        // (the face table is one buffer for all frames: the device is idle before it is rewritten, a frame in flight may still read it)
+        unsafe {
+            let _ = self.device.raw().device_wait_idle();
+        }
         let mut faces: Vec<u8> = t.faces.iter().take(FACE_ENTRIES).flat_map(|w| w.to_le_bytes()).collect();
         faces.resize(FACE_ENTRIES * 4, 0);
         self.faces.write(0, &faces)?;

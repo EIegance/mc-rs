@@ -183,6 +183,12 @@ impl Texture {
     pub fn new() -> Texture {
         Texture { params: TexParams::default(), image: None, last_used: 0, sets: Vec::new() }
     }
+
+    /// The texture was sampled or written by commands recorded on the frame's `cmd` this frame (`serial`): a later upload in the frame then goes
+    /// in order on `cmd` instead of the earlier-running IGPU-5 upload queue.
+    pub fn mark_used(&mut self, serial: u64) {
+        self.last_used = serial;
+    }
 }
 
 impl Default for Texture {
@@ -194,6 +200,14 @@ impl Default for Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marked_texture_counts_as_used_this_frame() {
+        let mut t = Texture::new();
+        assert_ne!(t.last_used, 7);
+        t.mark_used(7);
+        assert_eq!(t.last_used, 7);
+    }
 
     #[test]
     fn the_default_parameters_are_gls() {

@@ -795,6 +795,11 @@ impl Inner {
             return;
         };
         let Some(tex) = gpu.textures.get_mut(&name) else { return };
+        if tex.image.is_none() {
+            return;
+        }
+        // (the blit is recorded on `cmd`: a later upload to this texture in the frame must follow it there, not run first from the IGPU-5 queue)
+        tex.mark_used(frame.ctx.serial);
         let Some(img) = tex.image.as_mut() else { return };
         let ext = frame.ctx.extent;
         let Some(r) = copy_region(rect, off, (ext.width as i32, ext.height as i32), (img.width as i32, img.height as i32)) else { return };

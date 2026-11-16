@@ -191,6 +191,9 @@ pub struct ArtState {
     hello_dirty: bool,
     /// `custom_art/uses.json`: where each file is used, as of the last scan (ART-MANAGE M5); `None` before the first scan.
     uses: Option<crate::art_scan::Uses>,
+    /// `server-hardening` (set by the server before each message): a file is co-owned only by a player who uploaded its bytes, and a file its owners trashed
+    /// comes back only for an owner (audit 1115 #6).
+    pub hardening: bool,
 }
 
 impl Default for ArtState {
@@ -213,6 +216,7 @@ impl ArtState {
             pushes: Vec::new(),
             hello_dirty: false,
             uses: None,
+            hardening: false,
         }
     }
 
@@ -610,6 +614,10 @@ impl ArtState {
             if row.removed_by.as_deref().is_none_or(|b| b == BY_OPERATOR) {
                 return Code::NotAllowed;
             }
+            // (hardening: only an owner takes a trashed file out of the trash; anyone else un-deleted other players' art)
+            if self.hardening && !row.owned_by(who.name) && !who.op {
+                return Code::NotAllowed;
+            }
         } else if row.owned_by(who.name) {
             return reply;
         }
@@ -639,9 +647,12 @@ impl ArtState {
             return reply(Code::NotAllowed, 0);
         }
         // a file the server has: nothing to send (dedup); the uploader co-owns it and is charged - unless an operator removed it
-        if store.row(&key(&b.hash)).is_some() {
-            let code = self.claim_existing(who, &key(&b.hash), b.meta.kind());
-            return reply(code, 0);
+        // (hardening: only the owners of it, an operator, or a file the sender sends - the bytes prove they have it - else the hash alone made anyone a co-owner)
+        if let Some(row) = store.row(&key(&b.hash)) {
+            if !self.hardening || row.owned_by(who.name) || who.op || row.state == State::Removed {
+                let code = self.claim_existing(who, &key(&b.hash), b.meta.kind());
+                return reply(code, 0);
+            }
         }
         if let Err(code) = self.check_begin(&b) {
             return reply(code, 0);
@@ -875,6 +886,7 @@ impl Net {
         let op = self.is_op(&name);
         let who = Who { conn, name: &name, op };
         let tick = self.ticks;
+        self.art.hardening = self.hardening;
         let out = match msg {
             ToServer::Begin(b) => self.art.begin(&who, b, tick),
             ToServer::Chunk { hash, offset, data } => {
@@ -908,6 +920,13 @@ impl Net {
     fn art_mine_action(&mut self, idx: usize, who: &Who, hash: Hash, restore: bool) {
         if !self.art.enabled() {
             return;
+        }
+        // (hardening, audit 1115 / 11-13 row 10: each answers with the list and the bars and saves a file)
+        if self.hardening {
+            if self.ticks.wrapping_sub(self.players[idx].art_action_tick) < crate::hardening::ART_ACTION_GAP {
+                return;
+            }
+            self.players[idx].art_action_tick = self.ticks;
         }
         let (code, changed) = if restore { self.art.restore_mine(who, &hash) } else { self.art.delete_mine(who, &hash) };
         if changed {

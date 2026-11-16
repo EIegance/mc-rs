@@ -62,6 +62,9 @@ pub const MOVE_CREDIT_CAP: u8 = 15;
 pub const MAX_STEP_H: f64 = 1.0;
 /// ... and this far up or down (a boat falls at 3.92 a tick at most).
 pub const MAX_STEP_V: f64 = 4.0;
+/// A driver's velocity component larger than this is refused (a boat falls at 3.92 a tick at most; the physics later sweeps a box of its size, so a
+/// velocity of 1e9 hung the tick).
+pub const MAX_VELOCITY: f64 = 4.0;
 /// Ticks the server leaves a boat to its driver's packets after the last one before it simulates the boat itself again.
 pub const DRIVE_GRACE: i32 = 3;
 /// A server position further than this from the driving client's own is a teleport (the client takes it); closer, the client's own wins.

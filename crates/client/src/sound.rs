@@ -1389,10 +1389,11 @@ pub(crate) fn test_record_playing() -> bool {
 /// The sliders of the options (read each tick, as `GameOptions.set` calls `volumeChanged`) and the category levels (EXT-SND).
 pub fn set_volumes(sound: f32, music: f32, mix: Mix) {
     with(|e| {
-        e.sound_volume = sound;
+        // (the changes are read before the new values are stored: a moved Sound slider must reach a playing or stopped Custom Disc)
         let music_changed = e.music_volume != music;
         let mix_changed = e.mix != mix;
         let sound_changed = e.sound_volume != sound;
+        e.sound_volume = sound;
         e.music_volume = music;
         e.mix = mix;
         if music_changed {
@@ -1956,6 +1957,18 @@ mod tests {
         e.sound_volume = 0.8;
         e.custom_refresh();
         assert!(e.out.playing(Kind::Record));
+    }
+
+    /// The Sound slider reaches a Custom Disc through `set_volumes`: a disc stopped at Sound 0 starts when the slider is raised.
+    #[test]
+    fn the_sound_slider_through_set_volumes_restarts_a_custom_disc_stopped_at_zero() {
+        let (mut e, _seen) = custom_engine();
+        e.sound_volume = 0.0;
+        e.custom_refresh();
+        assert!(!e.out.playing(Kind::Record));
+        set_engine(e);
+        set_volumes(0.8, 1.0, Mix::default());
+        assert!(test_record_playing());
     }
 
     #[test]

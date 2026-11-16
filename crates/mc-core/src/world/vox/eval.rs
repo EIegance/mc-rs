@@ -14,6 +14,28 @@ mod dawn_tests;
 #[cfg(test)]
 #[path = "dawn_bench.rs"]
 mod dawn_bench;
+#[cfg(test)]
+#[path = "town_bench.rs"]
+mod town_bench;
+
+/// Dawn evaluations a tick starts at most (A4-5): each is billed this share of the dawn read budget for its villager scans.
+const DAWN_EVALS_PER_TICK: u64 = 8;
+
+/// The villagers a claim pass asks about (A4-5, `vox_claimed`): the centre and reach of the pass and, once the first question was asked, one row per villager
+/// of that reach.
+struct ClaimView {
+    at: (i32, i32, i32),
+    rh: i32,
+    rv: i32,
+    rows: Option<Vec<ClaimRow>>,
+}
+
+struct ClaimRow {
+    id: u64,
+    shape: Aabb,
+    job: Option<[i32; 3]>,
+    bed: Option<[i32; 3]>,
+}
 
 /// A need that does not apply for now (a villager without a bed has no home space, decor or freedom to judge): shown as not applicable, never met.
 fn na(report: &mut Vec<NeedReport>, need: Need) {
@@ -75,6 +97,11 @@ impl World {
                     let r0 = self.vox_reads();
                     self.vox_dawn_eval(&cfg, e, l, ax, day);
                     self.vox_dawn_charge(r0);
+                    // (A4-5: an evaluation also scans the villagers around it three times, which no block read counts: in a dense town 100 of them in one tick
+                    // were 5 ms; each is billed an eighth of the tick's budget on top, so at most 8 a tick start)
+                    if let Some(v) = self.vox.as_mut() {
+                        v.rt.dawn.spent += cfg.dawn_read_budget.max(1) as u64 / DAWN_EVALS_PER_TICK;
+                    }
                 }
             } else {
                 vox_mut(ax).eval_day = day;
@@ -121,31 +148,60 @@ impl World {
         self.living_sound(e, "mob.villager.yes", l.sound_volume, 1.0);
     }
 
+    /// `vox_claimed_by_other` for the candidates of one claim pass (A4-5): the pass asks once per bed or workstation it looks at (a town's 100 workstations were
+    /// 100 box scans of 200 villagers for each unemployed villager every 100 ticks). The villagers of the whole reach of the pass are listed once, at the first
+    /// question, and each question tests that list with the same box test; a position beyond the reach asks the world.
+    fn vox_claimed(&self, view: &mut ClaimView, job: bool, pos: [i32; 3], me: u64) -> bool {
+        // A4-6 (merged with A4-5): a player's spawn bed counts as claimed for good, as in `vox_claimed_by_other`
+        if !job && self.vox_is_spawn_bed(pos) {
+            return true;
+        }
+        let at = view.at;
+        if (pos[0] - at.0).abs() > view.rh || (pos[2] - at.2).abs() > view.rh || (pos[1] - at.1).abs() > view.rv {
+            return self.vox_claimed_by_other(job, pos, me);
+        }
+        let (rh, rv) = (view.rh, view.rv);
+        let rows = view.rows.get_or_insert_with(|| {
+            // (a villager's box within 64 x 24 of a position within `rh` x `rv` of `at` meets this box)
+            self.vox_villagers_near(f64::from(at.0), f64::from(at.1), f64::from(at.2), f64::from(rh + 64), f64::from(rv + 24))
+                .into_iter()
+                .filter_map(|id| match self.entity_map.get(&id) {
+                    Some(Entity::PathMob(m)) => m.vil.vox.as_deref().map(|v| ClaimRow { id, shape: m.base.shape, job: v.job, bed: v.bed }),
+                    _ => None,
+                })
+                .collect()
+        });
+        let (x, y, z) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
+        let b = Aabb::new(x - 64.0, y - 24.0, z - 64.0, x + 64.0, y + 24.0, z + 64.0);
+        rows.iter().any(|r| r.id != me && r.shape.intersects(&b) && (if job { r.job } else { r.bed }) == Some(pos))
+    }
+
     /// Beds, the bell, the job (plan 1.1).
     fn vox_claim_pass(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, ax: &mut AnimalCtx) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
         let (ex, ey, ez) = Self::vox_cell_of(e);
         let me = e.id;
         let now = self.time;
+        let mut view = ClaimView { at: (ex, ey, ez), rh: cfg.beds_search_radius.max(cfg.jobs_search_radius), rv: cfg.jobs_search_vertical.max(16), rows: None };
         v.bell = self.vox_nearest_bell(ex, ey, ez, 48).or(v.bell.filter(|b| self.vox_block(b[0], b[1], b[2]) < 0));
         // the bed
         if let Some(b) = v.bed {
             let id = self.vox_block(b[0], b[1], b[2]);
-            if id >= 0 && !(id == 26 && self.get_block_metadata(b[0], b[1], b[2]) & 8 != 0 && !self.vox_claimed_by_other(false, b, me)) {
+            if id >= 0 && !(id == 26 && self.get_block_metadata(b[0], b[1], b[2]) & 8 != 0 && !self.vox_claimed(&mut view, false, b, me)) {
                 v.bed = None;
             }
         }
         if v.bed.is_none() {
             for p in self.vox_poi_near(ex, ey, ez, cfg.beds_search_radius, 16, |id| id == 26).into_iter().take(16) {
                 let b = [p.x, p.y, p.z];
-                if !self.vox_claimed_by_other(false, b, me) && self.vox_block(p.x, p.y + 1, p.z) == 0 {
+                if !self.vox_claimed(&mut view, false, b, me) && self.vox_block(p.x, p.y + 1, p.z) == 0 {
                     v.bed = Some(b);
                     break;
                 }
             }
         }
         let before = v.prof;
-        self.vox_claim_job(cfg, &mut v, (ex, ey, ez), me, now);
+        self.vox_claim_job(cfg, &mut v, (ex, ey, ez), me, now, &mut view);
         if v.prof != before {
             // (a job lost: back to the generic look)
             ax.vil.profession = v.prof.family();
@@ -153,12 +209,12 @@ impl World {
         ax.vil.vox = Some(Arc::new(v));
     }
 
-    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64) {
+    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64, view: &mut ClaimView) {
         let (ex, ey, ez) = at;
         if v.prof == Prof::Nitwit {
             return;
         }
-        let search = |w: &mut World, v: &VoxVillager, only: Option<Prof>| -> Option<[i32; 3]> {
+        let search = |w: &mut World, view: &mut ClaimView, v: &VoxVillager, only: Option<Prof>| -> Option<[i32; 3]> {
             let only_id = only.and_then(|p| p.workstation());
             for p in w.vox_poi_near(ex, ey, ez, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| {
                 match only_id {
@@ -167,7 +223,7 @@ impl World {
                 }
             }) {
                 let pos = [p.x, p.y, p.z];
-                if w.vox_claimed_by_other(true, pos, me) {
+                if w.vox_claimed(view, true, pos, me) {
                     continue;
                 }
                 if p.id == mc_backports::ids::LEDGER && !w.vox_ledger_valid(cfg, pos) {
@@ -181,12 +237,12 @@ impl World {
             (Prof::Unemployed, Some(j)) => {
                 let id = self.vox_block(j[0], j[1], j[2]);
                 let gone = id >= 0 && !Prof::for_workstation(id as u16).is_some_and(|p| v.allows(p));
-                if gone || now - v.claim_time > cfg.jobs_release_seconds as i64 * 20 || self.vox_claimed_by_other(true, j, me) {
+                if gone || now - v.claim_time > cfg.jobs_release_seconds as i64 * 20 || self.vox_claimed(view, true, j, me) {
                     v.job = None;
                 }
             }
             (Prof::Unemployed, None) => {
-                if let Some(pos) = search(self, v, None) {
+                if let Some(pos) = search(self, view, v, None) {
                     v.job = Some(pos);
                     v.claim_time = now;
                 }
@@ -195,7 +251,7 @@ impl World {
                 let id = self.vox_block(j[0], j[1], j[2]);
                 if id >= 0 && Some(id as u16) != p.workstation() {
                     if v.locked {
-                        v.job = search(self, v, Some(p));
+                        v.job = search(self, view, v, Some(p));
                     } else {
                         v.prof = Prof::Unemployed;
                         v.job = None;
@@ -204,7 +260,7 @@ impl World {
             }
             (p, None) => {
                 if v.locked {
-                    v.job = search(self, v, Some(p));
+                    v.job = search(self, view, v, Some(p));
                 } else {
                     v.prof = Prof::Unemployed;
                 }

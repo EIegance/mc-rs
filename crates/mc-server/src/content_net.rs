@@ -89,9 +89,14 @@ impl Net {
             Some(_) => !self.players[idx].content_offer.as_ref().is_some_and(|o| o.same_as(&offer)),
         };
         if stale {
+            let hardening = self.hardening;
             self.content_send(idx, offer.offer_payload());
             let p = &mut self.players[idx];
-            p.content.session = Some(ServerSession::new(offer.clone()));
+            let mut session = ServerSession::new(offer.clone());
+            if hardening {
+                session.limit_to_twice_the_packs();
+            }
+            p.content.session = Some(session);
             p.content.ready = false;
             p.content_offer = Some(offer);
             return;

@@ -1314,3 +1314,34 @@ fn art_mine_opens_the_screen_for_a_client_that_has_it_and_prints_the_text_list_f
     off.art_mine(&Source::Player(1));
     assert!(!off.players[0].outbox.is_empty());
 }
+
+/// Audit 1115 #6 (`server-hardening`): the hash of someone else's file makes nobody a co-owner (the bytes have to be sent), and a trashed file comes back only for an owner.
+#[test]
+fn with_hardening_a_hash_alone_claims_nothing_and_a_trashed_file_is_not_restored_for_a_stranger() {
+    let t = Tmp::new("claim_hardening");
+    let mut a = state(&t, ArtConfig::default());
+    a.hardening = true;
+    a.clock = Some(1_800_000_000);
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    let p = png(1);
+    assert_eq!(upload(&mut a, &alice, &p, PAINTING), Code::Ok);
+    // Bob names the hash: he is asked for the bytes and owns nothing yet
+    assert_eq!(only_result(a.begin(&bob, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+    assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice"]);
+    assert!(!a.may_write(&hex_of(&p), "bob", false));
+    // ... and owns it once the bytes arrived (the same hash, the same file)
+    assert_eq!(only_result(send_all(&mut a, &bob, &p, 0, 7000)), (Code::Ok, 0));
+    assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice", "Bob"]);
+    // the owners' own claim is still served at once
+    assert_eq!(only_result(a.begin(&alice, begin_of(&p, PAINTING), 1)).0, Code::Ok);
+
+    // a file trashed by its owner: a stranger cannot bring it back, with the hash or with the bytes; the owner can
+    let q = png(2);
+    assert_eq!(upload(&mut a, &alice, &q, PAINTING), Code::Ok);
+    let now = a.now();
+    assert!(matches!(a.store_mut().unwrap().remove_owner(&hex_of(&q), "alice", now), Ok(crate::art_store::OwnerRemoved::Trashed)));
+    assert_eq!(only_result(a.begin(&bob, begin_of(&q, PAINTING), 1)).0, Code::NotAllowed);
+    assert_eq!(a.store().unwrap().row(&hex_of(&q)).unwrap().state, State::Removed);
+    assert_eq!(only_result(a.begin(&alice, begin_of(&q, PAINTING), 1)).0, Code::Ok);
+    assert_eq!(a.store().unwrap().row(&hex_of(&q)).unwrap().state, State::Live);
+}
