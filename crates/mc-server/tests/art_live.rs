@@ -470,7 +470,8 @@ fn the_quota_a_bad_hash_and_garbage_are_refused_over_the_wire_and_the_connection
         }
         results.len() >= 3
     });
-    assert_eq!(&results[..3], &[Code::Continue, Code::Mismatch, Code::TooBig]);
+    // (MEDIA audit 1115 #6: the hash is checked off the tick, so the Mismatch comes after the TooBig, which is answered at once)
+    assert_eq!(&results[..3], &[Code::Continue, Code::TooBig, Code::Mismatch]);
     // nothing of it was stored, and the connection is alive: bob can still upload a real file
     assert_eq!(rig.server.net().art.store().unwrap().len(), 1);
     assert!(!other.c.closed);

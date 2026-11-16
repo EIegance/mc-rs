@@ -554,7 +554,7 @@ mod server_rules_tests {
         assert_eq!(r.perf, MobPerf::ON);
         assert_eq!(r.deep, DeepRules::ON);
         assert_eq!(r.caps, MobCaps::VANILLA);
-        assert_eq!((r.light, r.enderman, r.relight), (7, true, false));
+        assert_eq!((r.light, r.enderman, r.relight), (7, true, true)); // (LOD playtest 1115: the server relight is on)
     }
 
     #[test]

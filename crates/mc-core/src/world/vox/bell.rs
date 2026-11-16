@@ -61,12 +61,59 @@ impl World {
         if self.get_block(x, y, z) != vb::BELL {
             return false;
         }
+        if self.get_block_metadata(x, y, z) == vb::BELL_GROUND {
+            self.bell_migrate_legacy(x, y, z);
+        }
         if self.bell_attached(x, y, z) {
             return true;
         }
         if !GROUND_BELL_LOGGED.swap(true, Ordering::Relaxed) {
             eprintln!("[vox] a bell at ({x}, {y}, {z}) is not attached (standing on the ground or its support is gone): it does nothing; hang it under a block or on a fence");
         }
+        false
+    }
+
+    /// The one-time migration of a bell of an older world (metadata 0, `BELL_GROUND`; every bell placed since holds `BELL_FREE` when it stands free). A solid block or a
+    /// fence above hangs it under that; a fence beside it hangs it on that fence's side; the bell of a village's well (on a 3x3 cobblestone roof, in a village) gets
+    /// the gallows of the generated wells (fences, only into air) and hangs from it; any other bell stands free: `BELL_FREE`, inert as the user's rule says.
+    /// Returns whether the bell works afterwards.
+    pub(in crate::world) fn bell_migrate_legacy(&mut self, x: i32, y: i32, z: i32) -> bool {
+        use crate::block::is_solid;
+        let set = |w: &mut World, meta: i32| w.set_block_with_metadata(x, y, z, vb::BELL, meta, 3);
+        if self.bell_mount_ok(vb::BELL_CEILING, x, y, z) {
+            set(self, vb::BELL_CEILING);
+            return true;
+        }
+        for face in 2..=5 {
+            if self.bell_mount_ok(face, x, y, z) {
+                set(self, face);
+                return true;
+            }
+        }
+        // a village well's bell: standing on the well's cobblestone roof at the centre of a village
+        let roof = |w: &mut World| (-1..=1).all(|dx| (-1..=1).all(|dz| matches!(w.get_block(x + dx, y - 1, z + dz), 4 | 44)));
+        if roof(self) {
+            if self.villages.nearest_village(x, y, z, 32).is_some() {
+                let free = |w: &mut World, px: i32, py: i32, pz: i32| w.get_block(px, py, pz) == 0;
+                if free(self, x, y + 1, z) {
+                    // the post beside the bell (the first side with room for it) and the arm over the bell
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        if free(self, x + dx, y, z + dz) && free(self, x + dx, y + 1, z + dz) {
+                            self.set_block_with_metadata(x + dx, y, z + dz, 85, 0, 3);
+                            self.set_block_with_metadata(x + dx, y + 1, z + dz, 85, 0, 3);
+                            break;
+                        }
+                    }
+                    self.set_block_with_metadata(x, y + 1, z, 85, 0, 3);
+                }
+                let above = self.get_block(x, y + 1, z);
+                if vb::is_bell_fence(above) || is_solid(above) {
+                    set(self, vb::BELL_CEILING);
+                    return true;
+                }
+            }
+        }
+        set(self, vb::BELL_FREE);
         false
     }
 
@@ -79,13 +126,13 @@ impl World {
         if face != 1 && self.bell_mount_ok(vb::BELL_CEILING, x, y, z) {
             return vb::BELL_CEILING;
         }
-        vb::BELL_GROUND
+        vb::BELL_FREE
     }
 
     /// A neighbour of the bell changed: a hanging bell that lost its support drops (a ground bell stays as it is).
     pub(in crate::world) fn bell_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
         let meta = self.get_block_metadata(x, y, z);
-        if meta != vb::BELL_GROUND && !self.bell_mount_ok(meta, x, y, z) {
+        if meta != vb::BELL_GROUND && meta != vb::BELL_FREE && !self.bell_mount_ok(meta, x, y, z) {
             self.break_block(x, y, z);
         }
     }
@@ -234,13 +281,16 @@ mod tests {
     #[test]
     fn a_bell_on_the_ground_is_inert_no_ring_no_gather_no_village_heart() {
         let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
         w.log_sounds = true;
         w.bell_ring(10, 64, 10, None);
         assert!(w.vox.as_ref().unwrap().rt.show.is_empty(), "no gather");
         assert!(w.heard.is_empty(), "no ring");
         assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "the village has no bell");
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE, "looked at once, the legacy ground bell is marked");
         // hanging it under the block above makes it work
+        w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 1, 3);
         assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
         // and so does one on the side of a fence
@@ -249,6 +299,67 @@ mod tests {
         assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "no fence on its east side yet");
         w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
         assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
+    }
+
+    /// Playtest 1115 review (3): a bell of an older world (metadata 0) is migrated once, the first time it is looked at.
+    #[test]
+    fn a_legacy_bell_is_migrated_once_by_what_is_around_it() {
+        let mut w = village_with_bell(true);
+        // a solid block above: hangs under it
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
+        // a fence above: hangs under it
+        w.set_block_with_metadata(10, 65, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
+        // a fence beside it (east): a side bell, the fence on the side the number points away from
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), 4);
+        // free-standing: marked inert, and stays so (no migration again)
+        w.set_block_with_metadata(11, 64, 10, 0, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        assert!(!w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
+        w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
+        assert!(!w.bell_functions(10, 64, 10), "a bell placed standing is not migrated under a block built over it later");
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
+        // a migrated bell is untouched by the neighbours changing (the free one stays, as before)
+        w.neighbor_changed(10, 64, 10, 0);
+        assert_eq!(w.get_block(10, 64, 10), BELL);
+    }
+
+    #[test]
+    fn a_legacy_well_bell_gets_its_gallows_and_a_bell_on_a_plain_roof_outside_a_village_does_not() {
+        let roof = |w: &mut World| {
+            for dx in 0..3 {
+                for dz in 0..3 {
+                    w.set_block_with_metadata(10 + dx, 63, 10 + dz, 4, 0, 3);
+                }
+            }
+            w.set_block_with_metadata(11, 64, 11, BELL, 0, 3);
+        };
+        // no village: stands free, inert
+        let mut w = flat_world();
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        roof(&mut w);
+        assert!(!w.bell_functions(11, 64, 11));
+        assert_eq!(w.get_block_metadata(11, 64, 11), vb::BELL_FREE);
+        // in a village: hung from a small gallows of fences
+        let mut w = flat_world();
+        let v = w.villages.new_village();
+        w.villages.arena[v].center = (11, 64, 11);
+        w.villages.arena[v].radius = 32;
+        w.villages.list.push(v);
+        roof(&mut w);
+        assert!(w.bell_functions(11, 64, 11), "the well's bell keeps working");
+        assert_eq!(w.get_block_metadata(11, 64, 11), vb::BELL_CEILING);
+        assert_eq!(w.get_block(11, 65, 11), 85, "from the arm of a gallows");
+        assert_eq!(w.get_block(12, 64, 11), 85, "on its post");
     }
 
     fn with_ledger(mut w: World) -> World {

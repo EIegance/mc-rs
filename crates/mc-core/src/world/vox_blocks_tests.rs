@@ -352,7 +352,7 @@ fn every_vox_block_collides_as_a_full_cube_the_kiln_included() {
 #[test]
 fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     let (mut w, mut p) = plateau(on());
-    assert_eq!(place(&mut w, &mut p, vox::BELL, 0.0, 0.0), (vox::BELL, 0));
+    assert_eq!(place(&mut w, &mut p, vox::BELL, 0.0, 0.0), (vox::BELL, vox::BELL_FREE));
     // the box: the bell's, not a cube (the collision and the shape a ray trace reads)
     let boxes = w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 65.0, 13.0));
     assert_eq!(boxes.len(), 1);
@@ -417,10 +417,10 @@ fn a_bell_hangs_under_a_block_or_a_fence_or_on_a_fence_and_the_ground_one_is_ine
     }
     // the side of a plain block, with nothing above: stands, inert
     w.set_block_with_metadata(13, 64, 12, 1, 0, 3);
-    assert_eq!(click(&mut w, &mut p, (13, 64, 12), 4), (vox::BELL, 0));
+    assert_eq!(click(&mut w, &mut p, (13, 64, 12), 4), (vox::BELL, vox::BELL_FREE));
     assert!(!w.bell_functions(12, 64, 12));
     // on the ground: stands, inert, and stays when the neighbours change
-    assert_eq!(click(&mut w, &mut p, (12, 63, 12), 1), (vox::BELL, 0));
+    assert_eq!(click(&mut w, &mut p, (12, 63, 12), 1), (vox::BELL, vox::BELL_FREE));
     w.neighbor_changed(12, 64, 12, 0);
     assert_eq!(w.get_block(12, 64, 12), vox::BELL);
     assert!(!w.bell_functions(12, 64, 12));

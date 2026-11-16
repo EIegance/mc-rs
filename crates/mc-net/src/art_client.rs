@@ -807,6 +807,8 @@ mod tests {
         let mut bad = bytes.clone();
         bad[10] ^= 1;
         std::fs::write(&path, bad).unwrap();
+        // (a later session: this session's own checks are trusted, `a_cached_file_is_verified_once_per_session`)
+        let mut c = client(&t);
         c.want(hash, Kind::Painting);
         assert!(c.take_events().is_empty(), "no hit on a file that does not hash to its name");
         assert!(!path.exists());

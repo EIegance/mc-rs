@@ -249,10 +249,10 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     assert_eq!(graphics.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
     assert_eq!(graphics.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
     assert_eq!(ui_rows(UiPage::PerfAdvanced, OPENGL_RUNS).iter().filter(|s| s.key.starts_with("section_graph")).count(), 1);
-    // the range is the running renderer's: 2 to 32 with Vulkan, 2 to 16 with OpenGL; the left notch removes the key
+    // the range is the running renderer's: 2 to 80 with Vulkan (32 drawn until Extended View Distance is on), 2 to 16 with OpenGL; the left notch removes the key
     let v = Values::defaults(VULKAN_RUNS);
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: Game Setting");
-    assert_eq!(slider_edit(rd, VULKAN_RUNS, 1.0).map(|(t, e)| (t.key, e)), Some(("render_distance", Edit::Set("32".into()))));
+    assert_eq!(slider_edit(rd, VULKAN_RUNS, 1.0).map(|(t, e)| (t.key, e)), Some(("render_distance", Edit::Set("80".into()))));
     let gl = slider_edit(rd, OPENGL_RUNS, 1.0).unwrap();
     assert_eq!((gl.0.key, gl.1), ("render_distance_gl", Edit::Set("16".into())));
     assert_eq!(slider_edit(rd, OPENGL_RUNS, 0.0).unwrap().1, Edit::Remove);

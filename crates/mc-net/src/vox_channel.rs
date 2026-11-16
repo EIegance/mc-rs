@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn the_setup_screen_is_a_channel_of_its_own() {
         assert!(SETUP_CHANNEL.len() <= 20);
-        assert!(lists_setup(b"MCRS|Vox MCRS|Vox.Setup") && !lists_setup(&register_payload()) && !lists_setup(b"MCRS|Vox.SetupX") && !lists_setup(b"MCRS|Vox.Enter"));
+        assert!(lists_setup(b"MCRS|Vox MCRS|Vox.Setup") && !lists_setup(&register_payload()) && !lists_setup(b"MCRS|Vox.SetupX") && !lists_setup(b"MCRS|Vox.Enter"));
         // an older client's decoder meets the new kinds as an unknown kind (it ignores the message)
         let bytes = encode(&Message::SetupAsk { x: 1, y: 2, z: 3 }).unwrap();
         assert_eq!(&bytes[..2], &[VERSION, KIND_SETUP_ASK]);

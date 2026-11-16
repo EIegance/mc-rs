@@ -48,7 +48,9 @@ fn held(w: &World, id: u64) -> Option<i32> {
 }
 
 fn bell(w: &mut World) {
-    put(w, 0, 61, 0, ids::BELL as i32, 0);
+    // (a bell works only hanging: under a block)
+    put(w, 0, 62, 0, 1, 0);
+    put(w, 0, 61, 0, ids::BELL as i32, 1);
 }
 
 fn weather(w: &mut World, rain: bool, thunder: bool) {

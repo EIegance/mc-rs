@@ -1598,7 +1598,7 @@ fn range_for(vulkan: bool, _extended: bool) -> (i32, i32) {
 
 /// The Vulkan render distance `chunks` as the game runs it: at most 32, or 80 with Extended View Distance on.
 pub fn limit_render_distance(chunks: i32, extended: bool) -> i32 {
-    chunks.min(range_for(true, extended).1)
+    chunks.min(if extended { range_for(true, true).1 } else { RENDER_DISTANCE_PLAIN_MAX })
 }
 
 /// What the render distance slider at `chunks` writes: the distance limited to the renderer's range, the key and its value (none: the key is removed).

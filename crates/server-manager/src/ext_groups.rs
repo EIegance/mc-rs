@@ -45,7 +45,7 @@ const OVERRIDES: &[(&str, &str)] = &[
     ("mob-difficulty", "mobs"),
     ("snow-golem-damage", "mobs"),
     ("dry-nether-end", "world"),
-    ("world-gen", "world"),
+    ("worldgen", "world"),
     ("content-packs", "world"),
 ];
 

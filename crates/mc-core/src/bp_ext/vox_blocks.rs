@@ -55,11 +55,15 @@ pub const BELL_SHAPE: [f64; 6] = [0.25, 0.0, 0.25, 0.75, 0.5625, 0.75];
 /// The vanilla block a client that has no bell is sent in its place (a block of gold; the fallbacks table's row, `docs/decisions/pending/vox-a3-1-bell.md`).
 pub const BELL_STAND_IN: i32 = 41;
 
-/// The bell's mounts (metadata, playtest 1115 V1): 0 = standing on the ground (it is inert: no ring, no gathering, no village heart; the shape of old worlds' bells),
+/// The bell's mounts (metadata, playtest 1115 V1): 0 = the bell of an older world, not yet migrated (see [`BELL_FREE`]); standing on the ground is inert (no ring, no gathering, no village heart),
 /// 1 = hanging under a block or under a fence, 2..=5 = hanging from the side of a fence, the number being the side the bell sticks out to (the face the player
 /// clicked: 2 north, 3 south, 4 west, 5 east), so the fence is on the opposite side.
 pub const BELL_GROUND: i32 = 0;
 pub const BELL_CEILING: i32 = 1;
+/// A bell placed standing on the ground since the hanging bells (playtest 1115, COMPAT 37): inert, and no longer migrated. Metadata 0 is what the bells of older worlds
+/// hold: the first time such a bell is looked at (`World::bell_functions`) it is migrated once (hung under a block or fence above, on a fence beside it, a village
+/// well's bell given its gallows) or, standing free, marked with this value.
+pub const BELL_FREE: i32 = 6;
 
 /// Whether a block id can carry a hanging bell as a fence does (the fence and the nether brick fence).
 pub fn is_bell_fence(id: i32) -> bool {

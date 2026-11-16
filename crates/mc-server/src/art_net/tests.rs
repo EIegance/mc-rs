@@ -633,8 +633,10 @@ fn the_same_file_uploaded_again_makes_the_second_player_a_charged_co_owner() {
     assert_eq!(only_result(c.begin(&bob, begin_of(&q, PAINTING), 1)).0, Code::Continue);
     assert!(send_all(&mut c, &alice, &q, 0, 7000).is_empty());
     assert_eq!(finish(&mut c).len(), 1);
-    let late = send_all(&mut c, &bob, &q, 0, 7000);
-    assert_eq!(only_result(late), (Code::Ok, 0));
+    // (MEDIA audit 1115 #6: the hash is checked off the tick, the answer comes with the check)
+    assert!(send_all(&mut c, &bob, &q, 0, 7000).is_empty());
+    let done = finish(&mut c);
+    assert_eq!((done.len(), done[0].code), (1, Code::Ok));
     assert_eq!(c.store().unwrap().row(&hex_of(&q)).unwrap().owners, ["Alice", "Bob"]);
 }
 
@@ -1332,7 +1334,9 @@ fn with_hardening_a_hash_alone_claims_nothing_and_a_trashed_file_is_not_restored
     assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice"]);
     assert!(!a.may_write(&hex_of(&p), "bob", false));
     // ... and owns it once the bytes arrived (the same hash, the same file)
-    assert_eq!(only_result(send_all(&mut a, &bob, &p, 0, 7000)), (Code::Ok, 0));
+    assert!(send_all(&mut a, &bob, &p, 0, 7000).is_empty());
+    let done = finish(&mut a);
+    assert_eq!((done.len(), done[0].code), (1, Code::Ok));
     assert_eq!(a.store().unwrap().row(&hex_of(&p)).unwrap().owners, ["Alice", "Bob"]);
     // the owners' own claim is still served at once
     assert_eq!(only_result(a.begin(&alice, begin_of(&p, PAINTING), 1)).0, Code::Ok);

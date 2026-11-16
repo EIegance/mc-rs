@@ -223,6 +223,8 @@ pub fn next_open_delay(current: Duration) -> Duration {
 
 const FIRST_OPEN_DELAY: Duration = Duration::from_secs(2);
 const MAX_OPEN_DELAY: Duration = Duration::from_secs(60);
+/// A microphone that ran this long before its stream died was a working one: the backoff starts afresh.
+const STABLE_OPEN: Duration = Duration::from_secs(30);
 /// How often the list of input devices is looked at while the microphone is missing or a stand-in for the chosen one.
 const DEVICE_POLL: Duration = Duration::from_secs(5);
 
@@ -235,11 +237,15 @@ pub(crate) struct MicWatch {
     tried: Option<DeviceSel>,
     last_poll: Option<Instant>,
     known_devices: Option<Vec<String>>,
+    /// When the open microphone was opened (cleared when it dies).
+    opened_at: Option<Instant>,
+    /// The last microphone died soon after it was opened (a device that opens and keeps erroring): its reopening backs off like a failed open does.
+    flapping: bool,
 }
 
 impl MicWatch {
     pub(crate) fn new() -> MicWatch {
-        MicWatch { last_try: None, delay: FIRST_OPEN_DELAY, tried: None, last_poll: None, known_devices: None }
+        MicWatch { last_try: None, delay: FIRST_OPEN_DELAY, tried: None, last_poll: None, known_devices: None, opened_at: None, flapping: false }
     }
 
     /// The device the settings ask for now: a different one than the last attempt's is tried at once, not after a minute of backoff.
@@ -264,14 +270,29 @@ impl MicWatch {
         self.delay = next_open_delay(self.delay);
     }
 
-    pub(crate) fn opened(&mut self) {
-        self.delay = FIRST_OPEN_DELAY;
+    /// The microphone opened at `now`. The backoff is only forgotten if the last microphone did not die soon after its open (a device that opens and keeps
+    /// erroring would else be reopened every 2 s for ever).
+    pub(crate) fn opened(&mut self, now: Instant) {
+        self.opened_at = Some(now);
+        if !self.flapping {
+            self.delay = FIRST_OPEN_DELAY;
+        }
     }
 
-    /// The open microphone's stream died (unplugged): the next open comes after the first delay, then backs off like any failed one.
+    /// The open microphone's stream died (unplugged, or erroring): the next open comes after the first delay; when it also died soon after its open, 2 s, 4 s, ...
+    /// up to 60 s like any failed open. One that ran for [`STABLE_OPEN`] first starts the backoff afresh.
     pub(crate) fn died(&mut self, now: Instant) {
         self.last_try = Some(now);
-        self.delay = FIRST_OPEN_DELAY;
+        let stable = self.opened_at.take().is_none_or(|t| now.saturating_duration_since(t) >= STABLE_OPEN);
+        if stable {
+            self.flapping = false;
+            self.delay = FIRST_OPEN_DELAY;
+        } else if self.flapping {
+            self.delay = next_open_delay(self.delay);
+        } else {
+            self.flapping = true;
+            self.delay = FIRST_OPEN_DELAY;
+        }
     }
 
     /// Whether it is time to look at the device list again (every [`DEVICE_POLL`]).
@@ -453,7 +474,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             match MicInput::open(&s.device) {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
-                    watch_mic.opened();
+                    watch_mic.opened(now_i);
                     shared.mic_state.store(1, Ordering::Relaxed);
                     shared.stats.mic_opens.fetch_add(1, Ordering::Relaxed);
                     crate::flight::event("voice", format_args!("microphone opened: {} ({} Hz)", m.name, m.rate));
@@ -963,7 +984,7 @@ mod open_delay_tests {
                 watch.attempt(device, now);
                 tried.push(ms);
                 if open(ms) {
-                    watch.opened();
+                    watch.opened(now);
                     *have = true;
                 } else {
                     watch.failed();
@@ -1039,6 +1060,37 @@ mod open_delay_tests {
         assert!(w.poll_due(t0));
         assert!(!w.poll_due(at(t0, 4000)));
         assert!(w.poll_due(at(t0, 5000)));
+    }
+
+    #[test]
+    fn a_microphone_that_opens_and_keeps_erroring_backs_off_but_a_long_lived_one_starts_afresh() {
+        let t0 = Instant::now();
+        let mut w = MicWatch::new();
+        let dev = DeviceSel::Default;
+        // open, die at once, reopen when due: the waits are 2 s, 4 s, 8 s, 16 s, 32 s, then 60 s
+        let mut now = t0;
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            w.want(&dev);
+            w.attempt(&dev, now);
+            w.opened(now);
+            let died = now + Duration::from_millis(100);
+            w.died(died);
+            let mut next = died;
+            while !w.due(false, next) {
+                next += Duration::from_millis(100);
+            }
+            waits.push((next - died).as_secs());
+            now = next;
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60], "{waits:?}");
+        // it then runs for a minute: the next death starts the backoff afresh
+        w.attempt(&dev, now);
+        w.opened(now);
+        let died = now + Duration::from_secs(61);
+        w.died(died);
+        assert!(!w.due(false, died + Duration::from_millis(1900)));
+        assert!(w.due(false, died + Duration::from_millis(2100)));
     }
 
     #[test]

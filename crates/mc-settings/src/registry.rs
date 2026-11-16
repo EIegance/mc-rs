@@ -235,7 +235,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks the Vulkan renderer draws, up to 80; past 32 needs Extended View Distance (World > Simulation, and a server that allows it); the label shows what is drawn.")
+        .hint("Chunks drawn, up to 80; past 32 needs Extended View Distance (World > Simulation) and a server that allows it.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -870,7 +870,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick.")
         .at(U::Gameplay, "Controls"),
-    tog("bed_chat_history", Hud, "Bed Chat History", "on", Live)
+    tog("bed_chat_history", Fixes, "Bed Chat History", "on", Live)
         .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
         .at(U::Interface, "Screens"),
     tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
