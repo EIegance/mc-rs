@@ -30,7 +30,7 @@
 //! not occluded: it lights the far side of a thin wall (a per-vertex ray test is not cheap).
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use mc_core::entity::Entity;
 
@@ -114,6 +114,71 @@ pub fn scale_strength(mut sources: Vec<Source>, percent: u8) -> Vec<Source> {
     }
     sources.retain(|s| s.level > 0.0);
     sources
+}
+
+/// How much of the dropped levels the centre of a point light keeps under the strength curve (a quarter: 50 % drops 3.1 levels, the centre only 0.8).
+pub const CURVE_KEEP: f32 = 0.25;
+/// The exponent of the curve at 0 % (it falls linearly to 0 as the strength goes up to 100 %): `k = CURVE_K * (1 - strength)`.
+pub const CURVE_K: f32 = 2.5;
+
+/// The strength curve of the point lights (the mode's `dynamic_lights_strength` below 100 %): a light of reach `r` (its level lowered as in [`scale_strength`], so the
+/// reach is what it always was) shines `(r + bonus) * (e^(-k x) - e^(-k)) / (1 - e^(-k))` at the distance `x * r`: brighter than before near the source, the
+/// same reach, an exponential fall between. `bonus` is the share `1 - CURVE_KEEP` of the dropped levels given back at the centre and `k` grows as the strength falls,
+/// so the curve is the old line `r - distance` at 100 % (`bonus` 0, `k` 0) and every strength between is a smooth blend; the stronger the light, the brighter
+/// at every distance. The values are those of the GPU word (`packed`), so the CPU hooks and the shader agree to the bit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Curve {
+    pub bonus: f32,
+    pub k: f32,
+}
+
+impl Curve {
+    /// No curve: the line `level - distance`.
+    pub const LINEAR: Curve = Curve { bonus: 0.0, k: 0.0 };
+
+    /// The curve of a strength in per cent (100 and 0 are the line: 0 has no light to shape).
+    pub fn for_strength(percent: u8) -> Curve {
+        if percent >= 100 || percent == 0 {
+            return Curve::LINEAR;
+        }
+        let s = f32::from(percent) / 100.0;
+        let drop = -s.ln() / 1.25f32.ln();
+        Curve::from_packed(Curve { bonus: (1.0 - CURVE_KEEP) * drop, k: CURVE_K * (1.0 - s) }.packed())
+    }
+
+    /// The GPU word (`render_vk::terrain::dynlight::unpack_curve`): the bonus in 1/256 levels, the exponent in 1/4096.
+    pub fn packed(self) -> u32 {
+        let b = (self.bonus.max(0.0) * 256.0).round().min(65535.0) as u32;
+        let k = (self.k.max(0.0) * 4096.0).round().min(65535.0) as u32;
+        b | (k << 16)
+    }
+
+    pub fn from_packed(word: u32) -> Curve {
+        Curve { bonus: (word & 0xFFFF) as f32 * (1.0 / 256.0), k: (word >> 16) as f32 * (1.0 / 4096.0) }
+    }
+
+    /// The level of a point light of reach `level` at `dist` blocks (0 past the reach).
+    pub fn level(self, level: f32, dist: f32) -> f32 {
+        if self.k <= 0.0 {
+            return (level - dist).max(0.0);
+        }
+        if dist >= level {
+            return 0.0;
+        }
+        let ek = (-self.k).exp();
+        (level + self.bonus) * ((-self.k * dist / level).exp() - ek) * (1.0 / (1.0 - ek))
+    }
+}
+
+static CURVE: AtomicU32 = AtomicU32::new(0);
+
+/// The curve of the frame's point lights (set with the frame's sources by `Game::update_dyn_lights`).
+pub fn curve() -> Curve {
+    Curve::from_packed(CURVE.load(Ordering::Relaxed))
+}
+
+pub fn set_curve(c: Curve) {
+    CURVE.store(c.packed(), Ordering::Relaxed);
 }
 
 /// The option as the settings say (what the in-game screens set).
@@ -410,10 +475,16 @@ pub fn probe_sources(p: Probe, cam: (f64, f64, f64)) -> Vec<Source> {
 
 /// `max over sources of (level - distance)`, clamped at 0: the dynamic light at a point, in the lightmap's 0..15 units. This is the vertex shader's loop.
 pub fn level_at(sources: &[Source], p: [f64; 3]) -> f32 {
+    level_at_curve(sources, p, curve())
+}
+
+/// [`level_at`] under `curve` (the strength curve of the point lights; the glow of a cone stays the line).
+pub fn level_at_curve(sources: &[Source], p: [f64; 3], curve: Curve) -> f32 {
     let mut d = 0f32;
     for s in sources {
         let (dx, dy, dz) = (p[0] - s.pos[0], p[1] - s.pos[1], p[2] - s.pos[2]);
-        d = d.max(s.level - (dx * dx + dy * dy + dz * dz).sqrt() as f32);
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
+        d = d.max(if s.cone.is_some() { s.level - dist } else { curve.level(s.level, dist) });
         if let Some(c) = s.cone {
             d = d.max(cone_level([dx as f32, dy as f32, dz as f32], c));
         }
@@ -599,6 +670,81 @@ mod tests {
             last = l;
         }
         assert_eq!(DEFAULT_STRENGTH, 50);
+    }
+
+    /// The light of one point source of level `l0` at `d` blocks at strength `pc` per cent, as the game makes it (`scale_strength` + the curve).
+    fn lit(pc: u8, l0: f32, d: f64) -> f32 {
+        level_at_curve(&scale_strength(vec![src(0.0, 0.0, 0.0, l0)], pc), [d, 0.0, 0.0], Curve::for_strength(pc))
+    }
+
+    #[test]
+    fn the_strength_curve_matches_the_lines_at_the_ends_and_is_smooth_and_monotonic_between() {
+        // 100 %: the line, bit for bit; 0 %: nothing
+        assert_eq!(Curve::for_strength(100), Curve::LINEAR);
+        assert_eq!(Curve::for_strength(0), Curve::LINEAR);
+        for d in [0.0, 0.5, 3.0, 9.0, 14.0, 15.0] {
+            assert_eq!(lit(100, 14.0, d), (14.0 - d as f32).max(0.0), "{d}");
+            assert_eq!(lit(0, 14.0, d), 0.0, "{d}");
+        }
+        // the old 50 % mode: its centre is 14 - 3.1 and its reach 10.9 blocks. The curve is brighter next to the source and reaches no farther
+        let old = |d: f32| (14.0 - 3.1063 - d).max(0.0);
+        assert!(lit(50, 14.0, 0.0) > old(0.0) + 1.0, "centre {} vs {}", lit(50, 14.0, 0.0), old(0.0));
+        assert!(lit(50, 14.0, 0.5) > old(0.5) + 1.0 && lit(50, 14.0, 1.0) > old(1.0));
+        assert_eq!(lit(50, 14.0, 10.95), 0.0, "no farther than the old 50 %");
+        assert!(lit(50, 14.0, 10.8) < 0.1 && lit(50, 14.0, 10.8) >= 0.0, "it falls to 0 at the reach");
+        // exponential: it falls faster than the line in the middle of the reach
+        assert!(lit(50, 14.0, 5.0) < old(5.0), "the exponential dips under the line");
+        // every distance: a stronger light is never dimmer (the blend is monotonic), and each curve falls with the distance
+        for d in (0..=60).map(|i| f64::from(i) * 0.25) {
+            let mut last = 0.0;
+            for pc in (0..=100).step_by(5) {
+                let l = lit(pc, 14.0, d);
+                assert!(l >= last - 1e-3, "{pc} % at {d}: {l} < {last}");
+                last = l;
+            }
+        }
+        for pc in (5..100).step_by(5) {
+            let mut last = f32::MAX;
+            for d in (0..=60).map(|i| f64::from(i) * 0.25) {
+                let l = lit(pc, 15.0, d);
+                assert!(l <= last + 1e-6, "{pc} % falls with the distance: {l} > {last} at {d}");
+                last = l;
+            }
+        }
+        // smooth in the strength: neighbouring strengths differ little (no jump where the mode changes)
+        for d in [0.0, 1.0, 4.0] {
+            for pc in 50..99u8 {
+                assert!((lit(pc + 1, 14.0, d) - lit(pc, 14.0, d)).abs() < 0.4, "{pc} % at {d}");
+            }
+        }
+        // 99 % is almost the line
+        assert!((lit(99, 14.0, 0.0) - 14.0).abs() < 0.1 && (lit(99, 14.0, 6.0) - 8.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_cone_ignores_the_strength_curve() {
+        let c = [cone(0.0, 0.0, 0.0, 6.0, [1.0, 0.0, 0.0], 28.0)];
+        let k = Curve::for_strength(40);
+        assert_eq!(level_at_curve(&c, [2.0, 3.0, 0.0], k), level_at_curve(&c, [2.0, 3.0, 0.0], Curve::LINEAR));
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn the_cpu_curve_is_the_shaders() {
+        use render_vk::terrain::dynlight::{shader_level_curve, DynLight, DynLights};
+        let cam = (10.0, 64.0, -3.0);
+        for pc in [5u8, 20, 50, 75, 95] {
+            let curve = Curve::for_strength(pc);
+            let s = scale_strength(vec![src(11.5, 64.5, -2.5, 15.0), src(2.0, 66.0, -9.0, 12.0)], pc);
+            let lights = DynLights::new(&s.iter().map(|s| DynLight::point(s.pos, s.level)).collect::<Vec<_>>()).with_curve(curve.packed());
+            assert_eq!(lights.curve(), curve.packed());
+            let (packed, cones) = (lights.pack(cam), lights.pack_cones());
+            for p in [[11.5, 64.5, -2.5], [12.0, 64.0, -1.0], [14.0, 65.0, 0.0], [8.0, 66.0, -8.0], [3.0, 66.0, -9.5], [20.0, 64.0, 5.0]] {
+                let cpu = level_at_curve(&s, p, curve);
+                let gpu = shader_level_curve([(p[0] - cam.0) as f32, (p[1] - cam.1) as f32, (p[2] - cam.2) as f32], &packed, &cones, 0b11, curve.packed());
+                assert!((cpu - gpu).abs() < 1e-3, "{pc} % at {p:?}: {cpu} vs {gpu}");
+            }
+        }
     }
 
     #[test]

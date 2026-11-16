@@ -640,6 +640,12 @@ pub fn make_remote_body(name: &str, creative: bool) -> Box<PlayerEntity> {
     b
 }
 
+/// Whether the held attack button mines (`handleMouseDown`): a playing, living body of any mode but SPECTATOR (modern: a spectator touches nothing, so no
+/// crack, no swing and no block break; the server drops the packets as well).
+pub(super) fn button_holds_mining(playing: bool, orbit_blocked: bool, mouse_down: bool, dead: bool, spectator: bool) -> bool {
+    playing && !orbit_blocked && mouse_down && !dead && !spectator
+}
+
 /// SPECTATOR: the fly speed after these wheel notches (`d` > 0 is a turn up: a fifth faster; down: a fifth slower), kept in 0.01 to 0.5.
 pub(super) fn spectator_fly_speed(speed: f32, events: &[i32]) -> f32 {
     events.iter().fold(speed, |s, &d| (s * if d > 0 { 1.2f32 } else { 1.0 / 1.2 }).clamp(0.01, 0.5))
@@ -1623,7 +1629,7 @@ impl Game {
         }
         // (ORBIT-CAM, not vanilla: no attacking, mining or using while the orbit view is on)
         let orbit = self.input_blocked();
-        let holding = playing && !orbit && ctx.mouse_down && !self.is_dead();
+        let holding = button_holds_mining(playing, orbit, ctx.mouse_down, self.is_dead(), self.is_spectator());
         // `handleMouseDown`: the button not held resets the cooldown; while it runs nothing else happens (not even the stop of a dig)
         if !holding {
             self.attack_cooldown = 0;
@@ -3584,6 +3590,17 @@ mod tests {
         assert!(b.abilities.flying && walk.ability_syncs.is_empty(), "no toggle, no landing");
         apply_mode(&mut b, 0);
         assert!(!b.is_spectator() && !b.base.no_clip && !b.abilities.flying && !b.abilities.allow_flying && !b.abilities.invulnerable && b.abilities.may_build);
+    }
+
+    /// SPECTATOR: a held button mines only for the other modes (no block outline, no crack, no break).
+    #[test]
+    fn a_spectator_never_mines_with_the_held_button() {
+        assert!(button_holds_mining(true, false, true, false, false));
+        assert!(!button_holds_mining(true, false, true, false, true), "spectator");
+        assert!(!button_holds_mining(true, false, false, false, false));
+        assert!(!button_holds_mining(true, true, true, false, false));
+        assert!(!button_holds_mining(false, false, true, false, false));
+        assert!(!button_holds_mining(true, false, true, true, false));
     }
 
     /// SPECTATOR: the wheel changes the fly speed in fifths, between 0.01 and 0.5.

@@ -36,6 +36,30 @@ pub fn memory_label(chunks: i32) -> Option<String> {
     Some(format!("~{} GB", ((ram + vram) as f64 / 1024.0).round() as u32))
 }
 
+/// The radius a server is seen to send on this connection (0 in single player and before anything arrived); `Game` keeps it up to date, the slider's label reads it.
+static SERVED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub fn served_radius() -> i32 {
+    SERVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_served_radius(r: i32) {
+    SERVED.store(r, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The slider's label when the game draws less than the slider says (the Vulkan renderer's `asked` chunks): the effective distance, and why. Extended View Distance
+/// off limits the game to 32 chunks; a server (its radius `served` as seen, 0 unknown) sends only its view distance. None: the slider's number is what is drawn.
+pub fn cap_label(asked: i32, extended: bool, served: i32) -> Option<String> {
+    let eff = crate::gfx_options::limit_render_distance(asked, extended);
+    if served > 0 && served < eff {
+        Some(format!("{served} chunks (server max)"))
+    } else if eff < asked {
+        Some(format!("{eff} chunks (Extended View off)"))
+    } else {
+        None
+    }
+}
+
 /// One sample of the served radius, the server's view distance as far as it has been seen: the highest radius any sample saw (P8-5). It never falls,
 /// whatever is loaded at the moment (chunks arrive a ring at a time, a walk leaves the back ring behind): the fog must not move with the loaded set.
 pub fn served_step(radius: i32, seen: i32) -> i32 {
@@ -109,6 +133,18 @@ mod tests {
         assert_eq!((memory_label(2), memory_label(16), memory_label(32)), (None, None, None));
         assert_eq!(memory_label(80).as_deref(), Some("~17 GB"));
         assert!(memory_label(33).is_some() && memory_estimate_mb(0).0 > 0);
+    }
+
+    #[test]
+    fn the_cap_label_names_why_less_is_drawn() {
+        assert_eq!(cap_label(80, false, 0).as_deref(), Some("32 chunks (Extended View off)"));
+        assert_eq!(cap_label(33, false, 0).as_deref(), Some("32 chunks (Extended View off)"));
+        assert_eq!(cap_label(80, true, 0), None);
+        assert_eq!(cap_label(32, false, 0), None);
+        assert_eq!(cap_label(80, true, 32).as_deref(), Some("32 chunks (server max)"));
+        assert_eq!(cap_label(80, false, 20).as_deref(), Some("20 chunks (server max)"));
+        assert_eq!(cap_label(12, true, 32), None, "a server that sends more than asked");
+        assert_eq!(cap_label(32, false, 32), None);
     }
 
     #[test]

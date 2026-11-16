@@ -234,7 +234,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks the Vulkan renderer draws (past 32 needs Extended View Distance); the leftmost notch follows Video Settings.")
+        .hint("Chunks the Vulkan renderer draws, up to 80; past 32 needs Extended View Distance (World > Simulation, and a server that allows it); the label shows what is drawn.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -298,7 +298,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("dynamic_lights_strength", Details, "Dyn. Light Strength", 0, 100, 5, "%", "50", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
-        .hint("How bright the dynamic lights are; a lower value is dimmer and reaches less far, 100% is full strength.")
+        .hint("How the dynamic lights shine; 100% is full strength, lower values reach less far and fall off exponentially: bright next to the source, fading out quickly.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
     tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)

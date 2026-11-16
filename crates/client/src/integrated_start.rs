@@ -313,7 +313,7 @@ impl App {
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
         // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
-        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::render_distance_range().1.max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
+        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::limit_render_distance(crate::gfx_options::render_distance_range().1, crate::ext_options::extended_view_distance()).max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
         // (VOICE: a LAN world runs the voice relay when Open to LAN happens, only if both `voice_enabled` and `voice_lan` are on; the dedicated defaults apply)
         let voice_lan = {
             let s = crate::voice::Settings::current();

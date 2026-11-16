@@ -1570,16 +1570,27 @@ pub fn render_distance() -> Option<i32> {
     (live != 0).then(|| if vulkan { limit_render_distance(live, crate::ext_options::extended_view_distance()) } else { live })
 }
 
-/// The least and most chunks the render distance slider has: 2 to 32 with the Vulkan renderer (to 80 with Extended View Distance on), 2 to 16
+/// The render distance the slider asks for, in chunks, before the Extended View Distance limit (what the file says; none: the presets decide).
+pub fn render_distance_requested() -> Option<i32> {
+    get();
+    let vulkan = RD_VULKAN.load(Ordering::Relaxed);
+    let live = if vulkan { RD_LIVE.load(Ordering::Relaxed) } else { RD_GL_LIVE.load(Ordering::Relaxed) };
+    let (lo, hi) = range_for(vulkan, true);
+    (live != 0).then(|| live.clamp(lo, hi))
+}
+
+/// The least and most chunks the render distance slider has: 2 to 80 with the Vulkan renderer (32 is what is drawn until Extended View Distance is on), 2 to 16
 /// (vanilla's Far) with OpenGL.
 pub fn render_distance_range() -> (i32, i32) {
     get();
     range_for(RD_VULKAN.load(Ordering::Relaxed), crate::ext_options::extended_view_distance())
 }
 
-fn range_for(vulkan: bool, extended: bool) -> (i32, i32) {
+/// The slider's range. With Vulkan it always reaches 80 (so the player finds the long distances); what the game then draws is
+/// [`limit_render_distance`] of it: 32 until Extended View Distance is on (the slider's label says so, `rd_state::cap_label`).
+fn range_for(vulkan: bool, _extended: bool) -> (i32, i32) {
     if vulkan {
-        (RENDER_DISTANCE_RANGE.0, if extended { RENDER_DISTANCE_RANGE.1 } else { RENDER_DISTANCE_PLAIN_MAX })
+        RENDER_DISTANCE_RANGE
     } else {
         GL_RENDER_DISTANCE_RANGE
     }

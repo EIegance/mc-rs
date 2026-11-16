@@ -42,6 +42,8 @@ struct Pass {
     t1: array<vec4<f32>, 25>,
     // GFXFIX-3 (dynamic lights, not vanilla): the number of lights (x; 0 = none, the shader's output is then exactly what it was without them) and the lights,
     // camera-relative xyz and the level in w (the lightmap's 0..15 units; a light reaches `level` blocks)
+    // (w: the strength curve word, 0 = every point light is `level - distance`; else the bonus in 1/256 levels (low 16 bits) and the exponent in 1/4096 (high 16),
+    // see `curve_level` in dynlight.rs)
     dyn_count: vec4<u32>,
     dyn_lights: array<vec4<f32>, 32>,
     // LIGHT-HELMET: per light its cone, the unit axis in xyz and the reach in w (w = 0: a point light, the loop below is then what it was)
@@ -245,6 +247,15 @@ fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_ligh
     }
     let rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
     var d = 0.0;
+    let cw = pass_u.dyn_count.w;
+    let cb = f32(cw & 0xFFFFu) * (1.0 / 256.0);
+    let ck = f32(cw >> 16u) * (1.0 / 4096.0);
+    var ek = 0.0;
+    var ki = 0.0;
+    if ck > 0.0 {
+        ek = exp(-ck);
+        ki = 1.0 / (1.0 - ek);
+    }
     // (the set bits only: bit i = light i, and only lights of this frame have a bit)
     var bits = m;
     while bits != 0u {
@@ -254,10 +265,16 @@ fn dyn_block_light(section: u32, origin: vec3<i32>, local: vec3<f32>, block_ligh
         let v = rel - l.xyz;
         // (squared distances first: the root is taken only where a light or its cone can reach, which most vertices of a touched section are out of)
         let d2 = dot(v, v);
-        if d2 < l.w * l.w {
-            d = max(d, l.w - sqrt(d2));
-        }
         let c = pass_u.dyn_cones[i];
+        if d2 < l.w * l.w {
+            let dist = sqrt(d2);
+            if ck > 0.0 && c.w <= 0.0 {
+                // (the strength curve: brighter at the centre, the same reach, an exponential fall)
+                d = max(d, (l.w + cb) * (exp(-ck * dist / l.w) - ek) * ki);
+            } else {
+                d = max(d, l.w - dist);
+            }
+        }
         if c.w > 0.0 && d2 < c.w * c.w {
             let a = dot(v, c.xyz);
             if a > 0.0 {
