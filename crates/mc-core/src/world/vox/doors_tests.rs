@@ -125,10 +125,11 @@ fn only_a_walker_with_the_gate_flag_plans_through_a_closed_fence_gate() {
     gated_pen(&mut w);
     let mut m = w.new_villager(0, 0.5, 61.0, 0.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 61.0, 0.5, 0.0, 0.0);
+    m.base.on_ground = true;
     let mut nav = crate::world::ai::Navigation::new();
     nav.can_open_doors = true;
     let outside = last_node(&mut w, &m, &nav);
-    assert!(outside.is_none_or(|n| n.0 <= 6), "{outside:?}");
+    assert!(outside.is_some_and(|n| n.0 <= 6), "{outside:?}");
     nav.can_pass_gates = true;
     let inside = last_node(&mut w, &m, &nav);
     assert!(inside.is_some_and(|n| n.0 >= 9), "{inside:?}");
