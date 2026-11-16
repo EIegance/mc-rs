@@ -137,8 +137,42 @@ pub struct GuardsInfo {
     pub guards: Vec<ch::GuardRow>,
 }
 
+/// The Progress message of the open trader window (alpha 5, A5-7): the villager's trade XP between its level's bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressInfo {
+    pub window: i32,
+    pub entity: i32,
+    pub xp: i32,
+    pub from: i32,
+    pub to: i32,
+    /// The XP is full but a need of the next level is unmet: the bar shows a lock.
+    pub locked: bool,
+    pub needs: Vec<ch::ProgressNeed>,
+}
+
+impl ProgressInfo {
+    /// How far the bar is filled, 0 to 1 (1 when the level has no further XP).
+    pub fn fraction(&self) -> f32 {
+        let span = self.to - self.from;
+        if span <= 0 {
+            1.0
+        } else {
+            ((self.xp - self.from) as f32 / span as f32).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// The last Stores message (alpha 5, A5-7): the village's workstation stores (the Economy tab) or the open trader's own station store (the trade screen's Village tab).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoresInfo {
+    pub village: i32,
+    pub stores: Vec<ch::StoreRow>,
+}
+
 #[derive(Default)]
 struct State {
+    progress: Option<ProgressInfo>,
+    stores: Option<StoresInfo>,
     guards: Option<GuardsInfo>,
     titles: Vec<String>,
     active: bool,
@@ -156,7 +190,7 @@ struct State {
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, setup: None, open_setup: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { progress: None, stores: None, guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, setup: None, open_setup: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,12 +223,34 @@ pub fn clear_trade() {
         s.trader = None;
         s.needs = None;
         s.happy = None;
+        s.progress = None;
+        s.stores = None;
     });
+}
+
+/// The last Progress message (the XP bar of the open trader window).
+pub fn progress() -> Option<ProgressInfo> {
+    with(|s| s.progress.clone())
+}
+
+/// The last Stores message.
+pub fn stores() -> Option<StoresInfo> {
+    with(|s| s.stores.clone())
+}
+
+/// The Ledger's Economy tab asks for the village's stores (the server answers for the village whose Ledger UI is open).
+pub fn ask_stores() {
+    queue(&ch::Message::Ask { what: ch::ask::STORES });
 }
 
 /// Whether the server has the need tooltips on (its `Ui` message; none from an older server).
 pub fn need_hints_on() -> bool {
     with(|s| s.ui_flags & ch::ui::NEED_HINTS != 0)
+}
+
+/// Whether the server runs the Village Work switch (the Economy tab and the station store make sense; none from an older server).
+pub fn village_work_on() -> bool {
+    with(|s| s.ui_flags & ch::ui::VILLAGE_WORK != 0)
 }
 
 /// The last Happy message (the happiness split of the village the last Ledger or trade window was about).
@@ -346,6 +402,11 @@ pub fn on_message(data: &[u8]) {
                 .iter()
                 .filter_map(|o| Some(Offer { a: stack_of(&o.a)?, b: stack_of(&o.b), r: stack_of(&o.r)?, uses: i32::from(o.uses), max: i32::from(o.max), tier: o.tier }))
                 .collect();
+            // (a refresh of the same window keeps its XP bar and store; another villager's are dropped)
+            if s.progress.as_ref().is_some_and(|p| p.entity != entity) {
+                s.progress = None;
+                s.stores = None;
+            }
             s.trader = Some(Trader { window: i32::from(window), entity, prof, level, offers, price: None });
         }
         ch::Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond } => {
@@ -381,8 +442,10 @@ pub fn on_message(data: &[u8]) {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));
             }
         }
-        // (alpha 5 Progress and Stores are drawn by A5-7; Ask is the client's own request)
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } | ch::Message::Progress { .. } | ch::Message::Stores { .. } | ch::Message::Ask { .. } => {}
+        ch::Message::Progress { window, entity, xp, from, to, locked, needs } => s.progress = Some(ProgressInfo { window: i32::from(window), entity, xp, from, to, locked, needs }),
+        ch::Message::Stores { village, stores } => s.stores = Some(StoresInfo { village, stores }),
+        // (Ask is the client's own request)
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } | ch::Message::Ask { .. } => {}
     });
 }
 
@@ -477,11 +540,6 @@ pub fn need_tooltip(code: u8, met: bool, row: Option<&ch::NeedRow>) -> Vec<Strin
         }
     }
     lines
-}
-
-/// The one-line split of the happiness ("Happiness 62: Needs 38/50, Safety 15/25, Leisure 9/25").
-pub fn happy_line(h: &HappyInfo) -> String {
-    format!("Happiness {}: Needs {}/{}, Safety {}/25, Leisure {}/25", h.total(), h.needs, h.needs_max, h.safety, h.leisure)
 }
 
 /// The text of one input of the happiness and whether it is where it should be.
@@ -602,6 +660,82 @@ pub fn bits_met(bits: u16, code: u8) -> bool {
     bits & (1 << code) != 0
 }
 
+/// A sample village in the state (`--open vox:ledger[:tab]`, `--open vox:setup`: the screens drawn without a server, for screenshots). Prof ids: 1 farmer, 5 librarian, 8
+/// weaponsmith, 15 guard; the need bits have a few unmet.
+pub fn install_demo() {
+    let row = |entity, prof, level, days_next, bad_days, need_bits| ch::VillagerRow { entity, prof, level, days_next, bad_days, need_bits };
+    let all = 0b111_1111_1111u16;
+    let villagers = vec![
+        row(1, 1, 3, 2, 0, all),
+        row(2, 5, 2, 4, 0, all & !0b100),
+        row(3, 8, 4, 1, 2, all & !0b1011),
+        row(4, 15, 2, 0, 0, all & !0b1_0000_0000),
+        row(5, 3, 1, 3, 0, all & !0b110000),
+        row(6, 2, 5, 0, 0, all),
+        row(7, 6, 1, 1, 0, 0b101),
+        row(8, 4, 2, 2, 0, all),
+    ];
+    let happy = HappyInfo {
+        village: 1,
+        needs: 34,
+        needs_max: 50,
+        safety: 17,
+        leisure: 11,
+        rows: vec![
+            ch::HappyRow { part: ch::part::NEEDS, input: ch::happy_input::NEEDS_MET, have: 68, want: 100 },
+            ch::HappyRow { part: ch::part::SAFETY, input: ch::happy_input::GUARDS, have: 4, want: 6 },
+            ch::HappyRow { part: ch::part::SAFETY, input: ch::happy_input::COVERAGE, have: 80, want: 100 },
+            ch::HappyRow { part: ch::part::SAFETY, input: ch::happy_input::ATTACKS, have: 0, want: 0 },
+            ch::HappyRow { part: ch::part::LEISURE, input: ch::happy_input::BELL, have: 1, want: 1 },
+            ch::HappyRow { part: ch::part::LEISURE, input: ch::happy_input::JUKEBOX, have: 0, want: 1 },
+            ch::HappyRow { part: ch::part::LEISURE, input: ch::happy_input::GARDEN, have: 3, want: 6 },
+        ],
+    };
+    let guards = GuardsInfo {
+        village: 1,
+        coverage: 80,
+        tier: 1,
+        sectors: 4,
+        patrols: vec![ch::PatrolRow { id: 1, name: "I Century".into(), pin: 0, sector: 2 }],
+        guards: vec![
+            ch::GuardRow { entity: 4, rank: 3, merit: 120, form: 2, morale: 74, patrol: 1, level: 3, armour: 2, weapon: 2, billeted: true },
+            ch::GuardRow { entity: 9, rank: 1, merit: 12, form: 0, morale: 60, patrol: 1, level: 1, armour: 0, weapon: 0, billeted: false },
+        ],
+    };
+    let history = (1..=14).map(|d| ch::HistoryRow { day: d * 3, kind: if d % 3 == 0 { ch::history::BIRTH } else { ch::history::LEVEL_UP }, arg: 5, arg2: 2 }).collect();
+    let stores = vec![
+        ch::StoreRow { x: 4, y: 64, z: 3, prof: 1, carrying: true, items: vec![ch::StoreItem { item: 297, damage: 0, count: 12 }, ch::StoreItem { item: 296, damage: 0, count: 40 }] },
+        ch::StoreRow { x: 8, y: 64, z: -2, prof: 8, carrying: false, items: vec![ch::StoreItem { item: 307, damage: 0, count: 1 }, ch::StoreItem { item: 267, damage: 0, count: 1 }] },
+        ch::StoreRow { x: -5, y: 64, z: 9, prof: 5, carrying: false, items: vec![] },
+    ];
+    with(|s| {
+        s.active = true;
+        s.ui_flags = ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE | ch::ui::VILLAGE_WORK;
+        s.village = Some(VillageInfo {
+            village: 1,
+            role: ch::ROLE_KING,
+            name: "Oakvale".into(),
+            kingdom: "Westmark".into(),
+            kings: vec!["Alex".into(), "Steve".into()],
+            members: vec!["Herobrine".into(), "Notch".into(), "Jeb".into()],
+            ledger: Some([12, 64, -3]),
+            invite_only: false,
+            happiness: 62,
+            population: 24,
+            size_pct: 8,
+            mourn_pct: 20,
+            mourn_days: 3,
+            guard_morale: 74,
+            villagers,
+        });
+        s.happy = Some(happy);
+        s.guards = Some(guards);
+        s.history = Some((1, history));
+        s.stores = Some(StoresInfo { village: 1, stores });
+        s.setup = Some(SetupInfo { pos: [12, 64, -3], inside: true, village: 1, name: "Oakvale".into(), distance: 14, radius: 24, room: ch::setup_room::TOO_SMALL, floor: 31, consul: ch::setup_consul::FREE, free: 2 });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,7 +795,6 @@ mod tests {
     fn the_happiness_line_names_its_three_parts_and_they_add_up() {
         let h = sample_happy();
         assert_eq!(h.total(), 62);
-        assert_eq!(happy_line(&h), "Happiness 62: Needs 38/50, Safety 15/25, Leisure 9/25");
         let tip = happy_tooltip(&h);
         assert_eq!(tip[0], "\u{a7}eNeeds 38/50");
         assert!(tip.contains(&"\u{a7}cGuards: 2 of 3 wanted".to_string()), "{tip:?}");

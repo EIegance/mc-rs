@@ -1,11 +1,12 @@
 //! VOX: the Ledger setup screen (`docs/extensions/villagers/PLAN.md` section 6, user 2026-11-15): what right-clicking a Ledger that belongs to no village yet opens.
 //! Each requirement of a claim has a tick or a cross and the current value: inside a village, the room's floor size (n/40), and a Consul (an unemployed villager that
 //! has claimed the Ledger); a last paragraph says what happens next. The screen asks the server for a fresh status about once a second while it is open (`MCRS|Vox`
-//! SetupAsk / SetupStatus), and the Ledger screen takes its place the moment the Ledger is set up. Drawn like the Ledger screen: the dirt background, the game's
-//! font and the same small tick boxes. The game keeps running behind it.
+//! SetupAsk / SetupStatus), and the Ledger screen takes its place the moment the Ledger is set up. Drawn like the 1.14 trading screen (`vox_panel`): the grey container panel, the container's text
+//! colours and the same tick and cross boxes. The game keeps running behind it.
 
-use crate::gui::{self, Button};
+use crate::gui::Button;
 use crate::screen::{render_background, Action, Base, Screen};
+use crate::vox_panel::{self as vp, panel, Box9, Frame, PH, PW, TAB_UP};
 use crate::vox_ui::{self, SetupInfo};
 use crate::Ctx;
 use mc_net::vox_channel as ch;
@@ -99,20 +100,12 @@ impl Default for VoxSetupScreen {
     }
 }
 
-/// The text cut to `width` pixels.
-fn cut(ctx: &Ctx, text: &str, width: i32) -> String {
-    if ctx.font.width(text) <= width {
-        text.to_string()
-    } else {
-        ctx.font.trim(text, width, false)
-    }
-}
-
 impl Screen for VoxSetupScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
         self.base.buttons.clear();
-        self.base.buttons.push(Button::sized(DONE, width / 2 - 100, height - 26, 200, 20, &ctx.lang.translate("gui.done")));
+        let f = Frame::centered(width, height);
+        self.base.buttons.push(Button::sized(DONE, f.x + PW - 48, f.y + 5, 42, 14, &ctx.lang.translate("gui.done")));
     }
 
     fn tick(&mut self, _ctx: &mut Ctx) {
@@ -124,50 +117,51 @@ impl Screen for VoxSetupScreen {
         }
     }
 
+    /// The 1.14 container look (`vox_panel`): the grey panel, the title in the container's grey, a tick or a cross box per requirement.
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
         let (width, height) = (self.base.width, self.base.height);
-        let cx = width / 2;
         render_background(ctx, width, height);
-        gui::draw_centered_string(ctx, "Ledger", cx, 12, 0xFFFFFF);
+        let f = Frame::centered(width, height);
+        // (no tabs on this screen: the panel starts where the tab row would)
+        let top = f.y - TAB_UP / 2;
+        panel(ctx, f.x, top, PW, PH + TAB_UP / 2 - 8);
+        vp::text(ctx, "Ledger", f.x + 8, top + 7, vp::TEXT);
         let Some(s) = vox_ui::setup() else {
-            gui::draw_centered_string(ctx, "Loading the Ledger...", cx, height / 2, 0xFFFFFF);
-            self.base.render_buttons(ctx, mouse_x, mouse_y);
+            vp::text(ctx, "Loading the Ledger...", f.x + 8, top + 30, vp::DIM);
+            for b in &self.base.buttons {
+                vp::button(ctx, b, mouse_x, mouse_y);
+            }
             return;
         };
-        gui::draw_centered_string(ctx, "This Ledger does not belong to a village yet", cx, 26, 0xA0A0A0);
-        let left = (cx - 150).max(8);
-        let text_w = (width - 2 * left - 14).max(60);
-        let mut y = 48;
+        let left = f.x + 10;
+        let text_w = PW - 20 - 14;
+        vp::text(ctx, "This Ledger does not belong to a village yet", left, top + 22, vp::DIM);
+        let mut y = top + 38;
         for r in setup_rows(&s) {
-            crate::vox_ledger_screen::mark(ctx, left, y + 1, r.ok);
-            gui::draw_string(ctx, r.title, left + 14, y, 0xFFFFFF);
-            y += 12;
-            gui::draw_string(ctx, &cut(ctx, &r.value, text_w), left + 14, y, if r.ok { 0x55FF55 } else { 0xFF5555 });
+            vp::need_box(ctx, left, y, if r.ok { Box9::Met } else { Box9::Unmet });
+            vp::text(ctx, r.title, left + 14, y + 1, vp::TEXT);
             y += 11;
+            vp::text(ctx, &vp::fit(&ctx.font, &r.value, text_w), left + 14, y, if r.ok { vp::GOOD } else { vp::BAD });
+            y += 10;
             if !r.hint.is_empty() {
-                gui::draw_string(ctx, &cut(ctx, &r.hint, text_w), left + 14, y, 0xA0A0A0);
-                y += 11;
+                vp::text(ctx, &vp::fit(&ctx.font, &r.hint, text_w), left + 14, y, vp::DIM);
+                y += 10;
             }
-            y += 9;
+            y += 6;
         }
-        // what happens next (wrapped to the width)
-        gui::draw_string(ctx, "What happens next", left, y, 0xFFFF55);
-        y += 12;
-        let mut line = String::new();
-        for word in next_line(&s).split(' ') {
-            let try_line = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if ctx.font.width(&try_line) > text_w + 14 && !line.is_empty() {
-                gui::draw_string(ctx, &line, left, y, 0xA0A0A0);
-                y += 11;
-                line = word.to_string();
-            } else {
-                line = try_line;
-            }
+        // what happens next: an inset like a list, the text wrapped to its width
+        y += 2;
+        vp::text(ctx, "What happens next", left, y, vp::TEXT);
+        y += 11;
+        let lines = crate::container_screens::trade_vox::wrap(ctx, next_line(&s), PW - 28);
+        vp::inset(ctx, left - 2, y - 2, PW - 16, 4 + lines.len() as i32 * 10);
+        for l in lines {
+            vp::text(ctx, &l, left + 2, y + 1, vp::TEXT);
+            y += 10;
         }
-        if !line.is_empty() {
-            gui::draw_string(ctx, &line, left, y, 0xA0A0A0);
+        for b in &self.base.buttons {
+            vp::button(ctx, b, mouse_x, mouse_y);
         }
-        self.base.render_buttons(ctx, mouse_x, mouse_y);
     }
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {

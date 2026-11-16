@@ -1,23 +1,23 @@
-//! VOX: the Ledger screen (`docs/extensions/villagers/PLAN.md` 6 and 6.1): the village's overview (name and kingdom, happiness, population, the price multiplier, mourning, the guards'
-//! morale), the villagers with their needs (a tick or a cross each, the hints of the selected one), and the people of the village (Kings, members, the invite-only switch, join and
-//! leave). A King renames the village, adds and removes Kings and members and sets the kingdom (made when the name is new); everyone else only views, and anyone joins (unless a King
-//! made the village invite-only). Opened by `MCRS|Vox` VillageInfo (the Ledger block, or the Consul); every edit is answered with a fresh VillageInfo, which this screen shows as it is.
-//! The screen does not pause the game: the connection must keep running for the server's answers. It looks like the game's own lists (dirt panel, vanilla buttons).
+//! VOX: the Ledger screen (`docs/extensions/villagers/PLAN.md` 6 and 6.1; alpha 5, A5-7, user 2026-11-15: "exactly like the 1.14 UI, plus the extra info and tabs"). One grey
+//! container panel over the darkened world, drawn like the 1.14 trading screen (`vox_panel`: the bevelled panel, the container's text colours, slot-like list insets, the
+//! modern scroll handle, tick and cross boxes), with a row of icon tabs sticking out over its top edge like the creative inventory's (a tooltip names each): Overview (the
+//! village's numbers, the three happiness bars, rename and kingdom for a King), Happiness (the three parts with their have / want inputs), Villagers (the unhappiest first, a
+//! box per need), Economy (each station's store, read-only), Guards, People (Kings, members, invite-only, join and leave) and History (the chronicle). A King renames the
+//! village, adds and removes Kings and members and sets the kingdom (made when the name is new); everyone else only views, and anyone joins (unless a King made the village
+//! invite-only). Opened by `MCRS|Vox` VillageInfo (the Ledger block, or the Consul); every edit is answered with a fresh VillageInfo, which this screen shows as it is. The screen
+//! does not pause the game: the connection must keep running for the server's answers.
 
+use crate::container_screens::ledger_guards as lg;
 use crate::font::TextRenderer;
 use crate::gui::{self, Button};
 use crate::screen::{render_background, Action, Base, Screen};
-use crate::container_screens::ledger_guards as lg;
+use crate::vox_panel::{self as vp, Box9, Frame, Icons, ScrollList, PH, PW};
 use crate::vox_ui::{self, HappyInfo, VillageInfo};
-use crate::widgets::{ListWidget, TextField};
+use crate::widgets::TextField;
 use crate::Ctx;
+use mc_core::vox_ext::types::Prof;
 use mc_net::vox_channel as ch;
 
-const TAB_OVERVIEW: i32 = 1;
-const TAB_VILLAGERS: i32 = 2;
-const TAB_PEOPLE: i32 = 3;
-const TAB_GUARDS: i32 = 5;
-const TAB_HISTORY: i32 = 6;
 const DONE: i32 = 4;
 const RENAME: i32 = 10;
 const SET_KINGDOM: i32 = 11;
@@ -29,19 +29,70 @@ const INVITE_ONLY: i32 = 23;
 const JOIN: i32 = 24;
 const LEAVE: i32 = 25;
 
-const ROW_H: i32 = 26;
-const LIST_TOP: i32 = 44;
-const HIST_H: i32 = 12;
+/// The lists (relative to the panel): x, y and width; the scroll handle is 2 px right of them.
+const LIST_X: i32 = 8;
+const LIST_Y: i32 = 34;
+const LIST_W: i32 = 244;
+/// Ticks between two asks for the stores (about 3 seconds).
+const STORES_EVERY: i32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tab {
+pub enum Tab {
     Overview,
+    /// The three parts of the happiness with their inputs (alpha 4, A4-1).
+    Happiness,
     Villagers,
-    People,
+    /// Alpha 5 (A5-3): each workstation's store.
+    Economy,
     /// Alpha 2: the guards, their ranks and patrols (`container_screens::ledger_guards`).
     Guards,
+    People,
     /// Alpha 4 (A4-2): the village chronicle, newest first.
     History,
+}
+
+impl Tab {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Happiness => "Happiness",
+            Tab::Villagers => "Villagers",
+            Tab::Economy => "Economy",
+            Tab::Guards => "Guards",
+            Tab::People => "People",
+            Tab::History => "History",
+        }
+    }
+
+    /// The tab's icon (item id, damage): an emerald, a golden apple, a villager spawn egg, a chest, an iron sword, a name tag, a book.
+    pub fn icon(self) -> (i32, i32) {
+        match self {
+            Tab::Overview => (388, 0),
+            Tab::Happiness => (322, 0),
+            Tab::Villagers => (383, 120),
+            Tab::Economy => (54, 0),
+            Tab::Guards => (267, 0),
+            Tab::People => (421, 0),
+            Tab::History => (340, 0),
+        }
+    }
+}
+
+/// The tabs this server and village have, in order: Happiness needs the Happy message of this village, Economy the Village Work switch, History a chronicle.
+pub fn tabs_for(has_happy: bool, has_work: bool, has_history: bool) -> Vec<Tab> {
+    let mut v = vec![Tab::Overview];
+    if has_happy {
+        v.push(Tab::Happiness);
+    }
+    v.extend([Tab::Villagers]);
+    if has_work {
+        v.push(Tab::Economy);
+    }
+    v.extend([Tab::Guards, Tab::People]);
+    if has_history {
+        v.push(Tab::History);
+    }
+    v
 }
 
 /// A name of the people lists, as selected.
@@ -51,27 +102,163 @@ enum Picked {
     Member(String),
 }
 
+/// One row of the People list: a heading, a name, or "none".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PLine {
+    Heading(&'static str),
+    King(String),
+    Member(String),
+    None,
+}
+
+/// The People list: "Kings", their names, "Members", theirs (a "none" under an empty group).
+pub fn people_lines(v: &VillageInfo) -> Vec<PLine> {
+    let mut out = vec![PLine::Heading("Kings")];
+    out.extend(v.kings.iter().cloned().map(PLine::King));
+    if v.kings.is_empty() {
+        out.push(PLine::None);
+    }
+    out.push(PLine::Heading("Members"));
+    out.extend(v.members.iter().cloned().map(PLine::Member));
+    if v.members.is_empty() {
+        out.push(PLine::None);
+    }
+    out
+}
+
+/// One row of the Happiness list: a part's header (name, points, maximum) or one of its inputs (text, as wanted).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HLine {
+    Part(&'static str, u8, u8),
+    Input(String, bool),
+}
+
+/// The Happiness list: each part (Needs, Safety, Leisure) with its points and, under it, the inputs behind them (have / want).
+pub fn happy_lines(h: &HappyInfo) -> Vec<HLine> {
+    let mut out = Vec::new();
+    for (part, name, points, max) in [(ch::part::NEEDS, "Needs", h.needs, h.needs_max), (ch::part::SAFETY, "Safety", h.safety, 25), (ch::part::LEISURE, "Leisure", h.leisure, 25)] {
+        out.push(HLine::Part(name, points, max));
+        for r in h.rows.iter().filter(|r| r.part == part) {
+            let (text, ok) = vox_ui::happy_row_text(r);
+            out.push(HLine::Input(text, ok));
+        }
+    }
+    out
+}
+
+/// A cell of the Overview's grid: an icon (item id, damage), its text and the colour of the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub icon: (i32, i32),
+    pub text: String,
+    pub colour: i32,
+}
+
+/// The Overview's grid: population, prices, mourning, guard morale, the Ledger, the Kings and members.
+pub fn overview_cells(v: &VillageInfo) -> Vec<Cell> {
+    let signed = |p: i16| if p >= 0 { format!("+{p} %") } else { format!("{p} %") };
+    let cell = |icon, text: String, colour| Cell { icon, text, colour };
+    let mourning = if v.mourn_pct > 0 {
+        cell((352, 0), format!("Mourning -{} %, {}d", v.mourn_pct, v.mourn_days), vp::BAD)
+    } else {
+        cell((352, 0), "No mourning".to_string(), vp::DIM)
+    };
+    let morale = if v.guard_morale >= 0 { cell((267, 0), format!("Guard morale {}", v.guard_morale), vp::TEXT) } else { cell((267, 0), "No guards".to_string(), vp::DIM) };
+    let ledger = match v.ledger {
+        Some([x, y, z]) => cell((mc_core::bp_ext::vox_blocks::LEDGER, 0), format!("{x}, {y}, {z}"), vp::TEXT),
+        None => cell((mc_core::bp_ext::vox_blocks::LEDGER, 0), "No Ledger".to_string(), vp::DIM),
+    };
+    vec![
+        cell((397, 3), format!("{} villagers", v.population), vp::TEXT),
+        cell((388, 0), format!("Prices {}", signed(v.size_pct)), vp::TEXT),
+        mourning,
+        morale,
+        ledger,
+        cell((421, 0), format!("{} Kings, {} members", v.kings.len(), v.members.len()), vp::TEXT),
+    ]
+}
+
+/// The bars of the Overview: (label, points, maximum) for the three parts when the Happy message is this village's, else the one number out of 100.
+pub fn happy_bars(v: &VillageInfo, happy: Option<&HappyInfo>) -> Vec<(&'static str, i32, i32)> {
+    match happy_of(v, happy) {
+        Some(h) => vec![("Needs", i32::from(h.needs), i32::from(h.needs_max)), ("Safety", i32::from(h.safety), 25), ("Leisure", i32::from(h.leisure), 25)],
+        None => vec![("Happiness", i32::from(v.happiness), 100)],
+    }
+}
+
+/// The bar's colour: green when it is mostly full, amber when half, red below.
+pub fn bar_colour(points: i32, max: i32) -> i32 {
+    let f = if max > 0 { points * 100 / max } else { 0 };
+    if f >= 60 {
+        0x2FBF4F
+    } else if f >= 30 {
+        0xD0A030
+    } else {
+        0xC03030
+    }
+}
+
+/// The item icons of a guard's armour and weapon tier (0 leather / wood to 3 diamond).
+pub fn gear_icons(armour: u8, weapon: u8) -> (i32, i32) {
+    (*[299, 303, 307, 311].get(usize::from(armour)).unwrap_or(&299), *[268, 272, 267, 276].get(usize::from(weapon)).unwrap_or(&268))
+}
+
+/// The icon of a station row: the profession's workstation block (an emerald for one without).
+pub fn station_icon(prof: u8) -> i32 {
+    Prof::from_id(prof).and_then(Prof::workstation).map_or(388, i32::from)
+}
+
 pub struct VoxLedgerScreen {
     base: Base,
+    frame: Frame,
     tab: Tab,
-    list: ListWidget,
-    /// The History tab's list (a line high rows).
-    hist: ListWidget,
+    tabs: Vec<Tab>,
+    icons: Icons,
+    vlist: ScrollList,
+    elist: ScrollList,
+    glist: ScrollList,
+    plist: ScrollList,
+    hlist: ScrollList,
+    happy_list: ScrollList,
     rename: Option<TextField>,
     kingdom: Option<TextField>,
     player: Option<TextField>,
     selected: Option<i32>,
     picked: Option<Picked>,
-    /// The people list's name rows of the last frame: (picked, y).
-    name_rows: Vec<(Picked, i32)>,
     /// The Guards tab: the selected guard's entity, and the guards this screen set to garrison.
     gsel: Option<i32>,
     garrison: std::collections::HashSet<i32>,
+    ticks: i32,
 }
 
 impl VoxLedgerScreen {
     pub fn new() -> Self {
-        Self { base: Base::default(), tab: Tab::Overview, list: ListWidget::new(0, 0, 0, 0, ROW_H), hist: ListWidget::new(0, 0, 0, 0, HIST_H), rename: None, kingdom: None, player: None, selected: None, picked: None, name_rows: Vec::new(), gsel: None, garrison: Default::default() }
+        Self::on_tab(Tab::Overview)
+    }
+
+    /// A screen that opens on `tab` (the demo scenes; the tab must exist for the village, else the Overview shows).
+    pub fn on_tab(tab: Tab) -> Self {
+        Self {
+            base: Base::default(),
+            frame: Frame { x: 0, y: 0 },
+            tab,
+            tabs: Vec::new(),
+            icons: Icons::default(),
+            vlist: ScrollList::new(20, 6),
+            elist: ScrollList::new(20, 6),
+            glist: ScrollList::new(22, 7),
+            plist: ScrollList::new(10, 8),
+            hlist: ScrollList::new(12, 13),
+            happy_list: ScrollList::new(12, 13),
+            rename: None,
+            kingdom: None,
+            player: None,
+            selected: None,
+            picked: None,
+            gsel: None,
+            garrison: Default::default(),
+            ticks: 0,
+        }
     }
 
     fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
@@ -84,12 +271,22 @@ impl VoxLedgerScreen {
         match self.tab {
             Tab::Overview => [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten().find(|f| f.is_focused()),
             Tab::People | Tab::Guards => self.player.as_mut().filter(|f| f.is_focused()),
-            Tab::Villagers | Tab::History => None,
+            _ => None,
         }
     }
 
     fn village(&self) -> Option<VillageInfo> {
         vox_ui::village()
+    }
+
+    /// The tab switch: the Economy tab asks for the stores at once.
+    fn go(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            if tab == Tab::Economy {
+                vox_ui::ask_stores();
+            }
+        }
     }
 }
 
@@ -101,11 +298,7 @@ impl Default for VoxLedgerScreen {
 
 /// The text cut to `width` pixels.
 fn cut(font: &TextRenderer, text: &str, width: i32) -> String {
-    if font.width(text) <= width {
-        text.to_string()
-    } else {
-        font.trim(text, width, false)
-    }
+    vp::fit(font, text, width)
 }
 
 /// The title: "Oakvale, Westmark".
@@ -131,27 +324,6 @@ pub fn role_line(v: &VillageInfo) -> &'static str {
 /// The Happy message that belongs to this village's happiness (the parts must add up to the number the Ledger shows; a stale or foreign message is not used).
 pub fn happy_of<'a>(v: &VillageInfo, happy: Option<&'a HappyInfo>) -> Option<&'a HappyInfo> {
     happy.filter(|h| h.village == v.village && h.total() == i32::from(v.happiness))
-}
-
-/// The overview's lines (text, colour). With the Happy message the happiness line splits into its three parts (alpha 4, A4-1).
-pub fn overview_lines(v: &VillageInfo, happy: Option<&HappyInfo>) -> Vec<(String, i32)> {
-    let signed = |p: i16| if p >= 0 { format!("+{p} %") } else { format!("{p} %") };
-    let mut lines = vec![
-        (role_line(v).to_string(), 0xFFFF55),
-        (happy_of(v, happy).map_or_else(|| format!("Happiness: {}", v.happiness), vox_ui::happy_line), 0xFFFFFF),
-        (format!("Population: {} villagers", v.population), 0xFFFFFF),
-        (format!("Size price: {}", signed(v.size_pct)), 0xFFFFFF),
-    ];
-    if v.mourn_pct > 0 {
-        lines.push((format!("Mourning: -{} % production, {} day{} left", v.mourn_pct, v.mourn_days, if v.mourn_days == 1 { "" } else { "s" }), 0xFF8080));
-    } else {
-        lines.push(("Mourning: none".to_string(), 0xA0A0A0));
-    }
-    lines.push((if v.guard_morale >= 0 { format!("Guard morale: {}", v.guard_morale) } else { "Guard morale: no guards".to_string() }, 0xFFFFFF));
-    if let Some([x, y, z]) = v.ledger {
-        lines.push((format!("Ledger at {x}, {y}, {z}"), 0xA0A0A0));
-    }
-    lines
 }
 
 /// Whether the King's guard buttons show: on the Guards tab, for a King only (a member or a stranger reads).
@@ -233,281 +405,376 @@ pub fn mark_tooltip(code: u8, met: bool, entity: i32) -> Vec<String> {
     vox_ui::need_tooltip(code, met, row.as_ref())
 }
 
-pub(crate) fn mark(ctx: &mut Ctx, x: i32, y: i32, ok: bool) {
-    let colour = if ok { 0xFF22AA22u32 } else { 0xFFCC2222 };
-    gui::fill(&mut ctx.tess, x, y, x + 7, y + 7, 0xFF000000u32 as i32);
-    gui::fill(&mut ctx.tess, x + 1, y + 1, x + 6, y + 6, colour as i32);
-}
-
 impl Screen for VoxLedgerScreen {
     fn init(&mut self, ctx: &mut Ctx, width: i32, height: i32) {
         self.base.set_size(width, height);
-        let cx = width / 2;
-        for (i, (id, label)) in [(TAB_OVERVIEW, "Overview"), (TAB_VILLAGERS, "Villagers"), (TAB_PEOPLE, "People"), (TAB_GUARDS, "Guards"), (TAB_HISTORY, "History")].into_iter().enumerate() {
-            self.base.buttons.push(Button::sized(id, cx - 142 + i as i32 * 57, 22, 56, 18, label));
-        }
-        self.base.buttons.push(Button::sized(DONE, cx - 100, height - 26, 200, 20, &ctx.lang.translate("gui.done")));
-        // the overview: rename and kingdom
+        let f = Frame::centered(width, height);
+        self.frame = f;
+        let (x, y) = (f.x, f.y);
+        self.base.buttons.push(Button::sized(DONE, x + PW - 48, y + 4, 42, 14, &ctx.lang.translate("gui.done")));
+        // the overview: rename and kingdom (a field and its button each)
         let old = (self.rename.take(), self.kingdom.take(), self.player.take());
-        let mut rename = Self::field(cx - 110, 130, 150, 24);
-        let mut kingdom = Self::field(cx - 110, 164, 150, 24);
-        let mut player = Self::field(cx - 110, height - 56, 150, 16);
-        for (f, o) in [(&mut rename, old.0), (&mut kingdom, old.1), (&mut player, old.2)] {
+        let mut rename = Self::field(x + 8, y + 146, 150, 24);
+        let mut kingdom = Self::field(x + 8, y + 172, 150, 24);
+        let mut player = Self::field(x + 8, y + 150, 150, 16);
+        for (fld, o) in [(&mut rename, old.0), (&mut kingdom, old.1), (&mut player, old.2)] {
             if let Some(o) = o {
-                f.set_text(&ctx.font, &o.text());
+                fld.set_text(&ctx.font, &o.text());
             }
         }
         self.rename = Some(rename);
         self.kingdom = Some(kingdom);
         self.player = Some(player);
-        self.base.buttons.push(Button::sized(RENAME, cx + 44, 128, 66, 20, "Rename"));
-        self.base.buttons.push(Button::sized(SET_KINGDOM, cx + 44, 162, 66, 20, "Set"));
-        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, cx - 110, 186, 150, 20, "Leave kingdom"));
+        self.base.buttons.push(Button::sized(RENAME, x + 164, y + 146, 50, 16, "Rename"));
+        self.base.buttons.push(Button::sized(SET_KINGDOM, x + 164, y + 172, 50, 16, "Set"));
+        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, x + 216, y + 172, 52, 16, "Leave"));
         // the people: add, remove, invite-only, join, leave
-        let y = height - 80;
-        self.base.buttons.push(Button::sized(ADD_KING, cx - 110, y - 22, 72, 18, "Add King"));
-        self.base.buttons.push(Button::sized(ADD_MEMBER, cx - 36, y - 22, 72, 18, "Add member"));
-        self.base.buttons.push(Button::sized(REMOVE, cx + 38, y - 22, 72, 18, "Remove"));
-        self.base.buttons.push(Button::sized(INVITE_ONLY, cx + 44, height - 58, 66, 20, "Invite"));
+        self.base.buttons.push(Button::sized(ADD_KING, x + 8, y + 120, 80, 16, "Add King"));
+        self.base.buttons.push(Button::sized(ADD_MEMBER, x + 94, y + 120, 80, 16, "Add member"));
+        self.base.buttons.push(Button::sized(REMOVE, x + 180, y + 120, 80, 16, "Remove"));
+        self.base.buttons.push(Button::sized(INVITE_ONLY, x + 164, y + 150, 104, 16, "Invite"));
+        self.base.buttons.push(Button::sized(JOIN, x + 8, y + 172, 126, 16, "Join village"));
+        self.base.buttons.push(Button::sized(LEAVE, x + 142, y + 172, 126, 16, "Leave village"));
         // the guards (alpha 2): the King's buttons for the selected guard
-        self.base.buttons.push(Button::sized(lg::MOVE, cx - 110, y - 22, 72, 18, "Move"));
-        self.base.buttons.push(Button::sized(lg::PIN, cx - 36, y - 22, 72, 18, "Pin sector"));
-        self.base.buttons.push(Button::sized(lg::GARRISON, cx + 38, y - 22, 72, 18, "Garrison"));
-        self.base.buttons.push(Button::sized(lg::RENAME, cx + 44, height - 58, 66, 20, "Rename"));
-        self.base.buttons.push(Button::sized(JOIN, cx - 110, 44, 105, 18, "Join village"));
-        self.base.buttons.push(Button::sized(LEAVE, cx + 5, 44, 105, 18, "Leave village"));
-        self.list = ListWidget::new(width, height, LIST_TOP + 20, height - 34 - 54, ROW_H);
-        self.hist = ListWidget::new(width, height, LIST_TOP + 12, height - 32, HIST_H);
+        self.base.buttons.push(Button::sized(lg::MOVE, x + 8, y + 140, 80, 16, "Move"));
+        self.base.buttons.push(Button::sized(lg::PIN, x + 94, y + 140, 80, 16, "Pin sector"));
+        self.base.buttons.push(Button::sized(lg::GARRISON, x + 180, y + 140, 80, 16, "Garrison"));
+        self.base.buttons.push(Button::sized(lg::RENAME, x + 164, y + 168, 104, 16, "Rename patrol"));
+        for l in [&mut self.vlist, &mut self.elist, &mut self.glist, &mut self.plist, &mut self.hlist, &mut self.happy_list] {
+            l.place(x + LIST_X, y + LIST_Y, LIST_W);
+        }
+        self.plist.place(x + LIST_X, y + LIST_Y + 1, LIST_W);
+        self.hlist.place(x + LIST_X, y + LIST_Y + 1, LIST_W);
+        self.happy_list.place(x + LIST_X, y + LIST_Y + 1, LIST_W);
+        if self.tab == Tab::Economy {
+            vox_ui::ask_stores();
+        }
     }
 
     fn tick(&mut self, _ctx: &mut Ctx) {
         for f in [self.rename.as_mut(), self.kingdom.as_mut(), self.player.as_mut()].into_iter().flatten() {
             f.tick();
         }
+        self.ticks += 1;
+        if self.tab == Tab::Economy && self.ticks % STORES_EVERY == 0 {
+            vox_ui::ask_stores();
+        }
     }
 
     fn render(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, _delta: f32) {
         let (width, height) = (self.base.width, self.base.height);
-        let cx = width / 2;
         render_background(ctx, width, height);
+        let f = Frame::centered(width, height);
         let Some(v) = self.village() else {
-            gui::draw_centered_string(ctx, "Loading the Ledger...", cx, height / 2, 0xFFFFFF);
-            self.base.render_buttons(ctx, mouse_x, mouse_y);
+            vp::panel(ctx, f.x, f.y, PW, 40);
+            vp::text(ctx, "Loading the Ledger...", f.x + 8, f.y + 16, vp::DIM);
             return;
         };
-        // (alpha 2: the village's tier word beside its name, once the Guards message has told it)
+        let happy_msg = vox_ui::happy();
+        let happy = happy_of(&v, happy_msg.as_ref());
+        let has_history = vox_ui::history(v.village).is_some();
+        self.tabs = tabs_for(happy.is_some(), vox_ui::village_work_on(), has_history);
+        if !self.tabs.contains(&self.tab) {
+            self.tab = Tab::Overview;
+        }
+        let king = v.is_king();
+        let (x, y) = (f.x, f.y);
+        vp::panel(ctx, x, y, PW, PH);
+        // the tabs over the panel's top edge
+        let mut tip: Vec<String> = Vec::new();
+        let hover_tab = f.tab_at(mouse_x, mouse_y, self.tabs.len());
+        for (i, t) in self.tabs.iter().enumerate() {
+            let on = *t == self.tab;
+            vp::tab(ctx, f, i, on, hover_tab == Some(i));
+            let (ix, iy) = vp::tab_icon_pos(f, i, on);
+            let (id, dmg) = t.icon();
+            self.icons.push(id, dmg, 1, ix, iy);
+        }
+        if let Some(i) = hover_tab {
+            tip = vec![self.tabs[i].name().to_string()];
+        }
+        // the title: the village, its kingdom and the tier word
         let tier = vox_ui::tier_word(v.village);
         let header = if tier.is_empty() { title_of(&v) } else { format!("{} ({tier})", title_of(&v)) };
-        gui::draw_centered_string(ctx, &cut(&ctx.font, &header, width - 20), cx, 8, 0xFFFFFF);
-        let king = v.is_king();
+        vp::text(ctx, &cut(&ctx.font, &header, PW - 64), x + 8, y + 7, vp::TEXT);
         // what each button says and does now
-        {
-            for (id, tab) in [(TAB_OVERVIEW, Tab::Overview), (TAB_VILLAGERS, Tab::Villagers), (TAB_PEOPLE, Tab::People), (TAB_GUARDS, Tab::Guards), (TAB_HISTORY, Tab::History)] {
-                self.base.button(id).active = self.tab != tab;
-            }
-            // (alpha 4, A4-2: no tab from a server that sends no chronicle)
-            let has_history = vox_ui::history(v.village).is_some();
-            self.base.button(TAB_HISTORY).visible = has_history;
-            if !has_history && self.tab == Tab::History {
-                self.tab = Tab::Overview;
-            }
-            let on_people = self.tab == Tab::People;
-            let on_overview = self.tab == Tab::Overview;
-            for id in [RENAME, SET_KINGDOM, LEAVE_KINGDOM] {
-                let b = self.base.button(id);
-                b.visible = on_overview;
-                b.active = king;
-            }
-            for id in [ADD_KING, ADD_MEMBER, REMOVE, INVITE_ONLY] {
-                let b = self.base.button(id);
-                b.visible = on_people;
-                b.active = king;
-            }
-            // (the King's guard buttons: hidden for everyone else, who only read)
-            let show = guard_buttons_shown(&v, self.tab == Tab::Guards);
-            let picked_guard = self.gsel.is_some();
-            for id in [lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
-                let b = self.base.button(id);
-                b.visible = show;
-                b.active = picked_guard;
-            }
-            let invite_label = if v.invite_only { "Invite: on" } else { "Invite: off" };
-            let b = self.base.button(INVITE_ONLY);
-            b.message = invite_label.to_string();
-            let remove_ok = king && self.picked.is_some();
-            self.base.button(REMOVE).active = remove_ok;
-            let me_listed = v.role != ch::ROLE_STRANGER;
-            let b = self.base.button(JOIN);
-            b.visible = on_people;
-            b.active = !me_listed && v.ledger.is_some();
-            let b = self.base.button(LEAVE);
-            b.visible = on_people;
-            b.active = me_listed;
+        for id in [RENAME, SET_KINGDOM, LEAVE_KINGDOM, ADD_KING, ADD_MEMBER, REMOVE, INVITE_ONLY, JOIN, LEAVE, lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
+            self.base.button(id).visible = false;
         }
-        let mut tip: Vec<String> = Vec::new();
         match self.tab {
             Tab::Overview => {
-                let happy = vox_ui::happy();
-                let happy = happy_of(&v, happy.as_ref());
-                for (i, (text, colour)) in overview_lines(&v, happy).iter().enumerate() {
-                    gui::draw_string(ctx, &cut(&ctx.font, text, width - 20), cx - 110, LIST_TOP + i as i32 * 10, *colour);
+                for id in [RENAME, SET_KINGDOM, LEAVE_KINGDOM] {
+                    let b = self.base.button(id);
+                    b.visible = true;
+                    b.active = king;
                 }
-                // alpha 4 (A4-1): the inputs behind the three parts, under the mouse on the happiness line
+            }
+            Tab::People => {
+                for id in [ADD_KING, ADD_MEMBER, REMOVE, INVITE_ONLY, JOIN, LEAVE] {
+                    self.base.button(id).visible = true;
+                }
+                for id in [ADD_KING, ADD_MEMBER, INVITE_ONLY] {
+                    self.base.button(id).active = king;
+                }
+                self.base.button(INVITE_ONLY).message = if v.invite_only { "Invite: on" } else { "Invite: off" }.to_string();
+                self.base.button(REMOVE).active = king && self.picked.is_some();
+                let me_listed = v.role != ch::ROLE_STRANGER;
+                self.base.button(JOIN).active = !me_listed && v.ledger.is_some();
+                self.base.button(LEAVE).active = me_listed;
+            }
+            // (the King's guard buttons: hidden for everyone else, who only read)
+            Tab::Guards if guard_buttons_shown(&v, true) => {
+                let picked_guard = self.gsel.is_some();
+                for id in [lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
+                    let b = self.base.button(id);
+                    b.visible = true;
+                    b.active = picked_guard;
+                }
+            }
+            _ => {}
+        }
+        match self.tab {
+            Tab::Overview => {
+                vp::text(ctx, role_line(&v), x + 8, y + 22, if king { vp::GOOD } else { vp::TEXT });
+                // the happiness bars (alpha 4, A4-1: the hover names the inputs behind the three parts)
+                let bars = happy_bars(&v, happy);
+                for (i, (label, points, max)) in bars.iter().enumerate() {
+                    let by = y + 36 + i as i32 * 12;
+                    vp::text(ctx, label, x + 8, by, vp::TEXT);
+                    vp::bar(ctx, x + 60, by + 1, 130, 7, *points as f32 / (*max).max(1) as f32, bar_colour(*points, *max));
+                    vp::text(ctx, &format!("{points}/{max}"), x + 196, by, vp::TEXT);
+                }
                 if let Some(h) = happy {
-                    let line = vox_ui::happy_line(h);
-                    let (lx, ly) = (cx - 110, LIST_TOP + 10);
-                    if mouse_x >= lx && mouse_x < lx + ctx.font.width(&line).min(width - 20) && mouse_y >= ly - 1 && mouse_y < ly + 9 {
+                    let (bx, by) = (x + 8, y + 36);
+                    if mouse_x >= bx && mouse_x < bx + 220 && mouse_y >= by - 1 && mouse_y < by + 36 {
                         tip = vox_ui::happy_tooltip(h);
                     }
                 }
-                gui::draw_string(ctx, "Village name", cx - 110, 119, 0xA0A0A0);
-                gui::draw_string(ctx, "Kingdom (a new name makes one)", cx - 110, 153, 0xA0A0A0);
-                for f in [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten() {
-                    f.render(ctx);
+                // the grid: an icon and a value, two columns
+                for (i, c) in overview_cells(&v).iter().enumerate() {
+                    let (cx, cy) = (x + 8 + (i as i32 % 2) * 130, y + 78 + (i as i32 / 2) * 20);
+                    vp::slot(ctx, cx + 1, cy + 1);
+                    self.icons.push(c.icon.0, c.icon.1, 1, cx + 1, cy + 1);
+                    vp::text(ctx, &cut(&ctx.font, &c.text, 106), cx + 22, cy + 6, c.colour);
                 }
+                vp::text(ctx, if king { "Village name" } else { "Only a King renames the village" }, x + 8, y + 136, vp::DIM);
+                vp::text(ctx, "Kingdom (a new name makes one)", x + 8, y + 162, vp::DIM);
+                for fld in [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten() {
+                    fld.render(ctx);
+                }
+            }
+            Tab::Happiness => {
+                let lines = happy.map(happy_lines).unwrap_or_default();
+                self.happy_list.drive(ctx, mouse_x, mouse_y, lines.len());
+                let l = &self.happy_list;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
+                for row in 0..l.rows {
+                    let Some(line) = lines.get(l.start + row) else { break };
+                    let ry = l.row_y(row);
+                    match line {
+                        HLine::Part(name, points, max) => {
+                            vp::text(ctx, name, l.x + 3, ry + 2, vp::TEXT);
+                            vp::bar(ctx, l.x + 52, ry + 2, 120, 7, f32::from(*points) / f32::from((*max).max(1)), bar_colour(i32::from(*points), i32::from(*max)));
+                            vp::text(ctx, &format!("{points}/{max}"), l.x + 178, ry + 2, vp::TEXT);
+                        }
+                        HLine::Input(text, ok) => {
+                            vp::need_box(ctx, l.x + 8, ry + 1, if *ok { Box9::Met } else { Box9::Unmet });
+                            vp::text(ctx, &cut(&ctx.font, text, l.w - 28), l.x + 22, ry + 2, if *ok { vp::GOOD } else { vp::BAD });
+                        }
+                    }
+                }
+                l.draw_bar(ctx, lines.len());
+                vp::text(ctx, "What each part counts; green is as wanted", x + 8, y + 22, vp::DIM);
             }
             Tab::Villagers => {
                 let rows = &v.villagers;
                 // (alpha 4, A4-1: the unhappiest first)
                 let order = villager_order(rows);
-                self.list.set_bounds(width, height, LIST_TOP + 22, height - 90);
-                let content = rows.len() as i32 * ROW_H;
-                if let Some((i, _)) = self.list.input(ctx, mouse_x, mouse_y, rows.len(), content) {
-                    let e = rows[order[i]].entity;
-                    if self.selected != Some(e) {
-                        self.selected = Some(e);
-                        vox_ui::inspect(e);
+                self.vlist.drive(ctx, mouse_x, mouse_y, rows.len());
+                vp::text(ctx, &format!("{} villagers", rows.len()), x + 8, y + 22, vp::TEXT);
+                vp::text_right(ctx, "unhappiest first", x + PW - 22, y + 22, vp::DIM);
+                let l = &self.vlist;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
+                let in_list = vox_ui::need_hints_on();
+                for row in 0..l.rows {
+                    let Some(&k) = order.get(l.start + row) else { break };
+                    let r = &rows[k];
+                    let ry = l.row_y(row);
+                    if self.selected == Some(r.entity) {
+                        gui::fill(&mut ctx.tess, l.x, ry, l.x + l.w, ry + l.row_h, 0x40000000);
                     }
-                }
-                let selected = self.selected.and_then(|e| order.iter().position(|&k| rows[k].entity == e));
-                let in_list = vox_ui::need_hints_on() && mouse_y >= LIST_TOP + 22 && mouse_y < height - 90;
-                gui::draw_string(ctx, &format!("{} villagers", rows.len()), cx - 110, LIST_TOP + 8, 0xA0A0A0);
-                self.list.draw(ctx, rows.len(), content, selected, &mut |ctx, i, x, y, _h| {
-                    let r = &rows[order[i]];
-                    gui::draw_string(ctx, &vox_ui::title(r.prof, r.level), x + 2, y + 1, 0xFFFFFF);
-                    let line = villager_line(r);
-                    let lw = ctx.font.width(&line);
-                    gui::draw_string(ctx, &line, x + 218 - lw, y + 1, if r.bad_days > 0 { 0xFFAA55 } else { 0xA0A0A0 });
+                    self.icons.push(station_icon(r.prof), 0, 1, l.x + 2, ry + 2);
+                    vp::text(ctx, &vox_ui::title(r.prof, r.level), l.x + 22, ry + 2, vp::TEXT);
+                    if r.prof != 17 && r.prof != 14 {
+                        vp::pips(ctx, l.x + l.w - 34, ry + 3, r.level, 5);
+                    }
                     for code in 0..11u8 {
                         let skip = (code == 8 || code == 9) && r.prof != 15;
-                        if !skip {
-                            let mx = x + 2 + i32::from(code) * 9;
-                            mark(ctx, mx, y + 13, vox_ui::bits_met(r.need_bits, code));
-                            if in_list && mouse_x >= mx && mouse_x < mx + 8 && mouse_y >= y + 13 && mouse_y < y + 21 {
-                                tip = mark_tooltip(code, vox_ui::bits_met(r.need_bits, code), r.entity);
-                            }
+                        if skip {
+                            continue;
+                        }
+                        let mx = l.x + 22 + i32::from(code) * 10;
+                        let met = vox_ui::bits_met(r.need_bits, code);
+                        vp::need_box(ctx, mx, ry + 10, if met { Box9::Met } else if r.bad_days > 0 { Box9::Warn } else { Box9::Unmet });
+                        if in_list && mouse_x >= mx && mouse_x < mx + 9 && mouse_y >= ry + 10 && mouse_y < ry + 19 && l.row_at(mouse_x.max(l.x), mouse_y, order.len()) == Some(l.start + row) {
+                            tip = mark_tooltip(code, met, r.entity);
                         }
                     }
-                });
-                // the hints of the selected villager
+                    let line = villager_line(r);
+                    vp::text_right(ctx, &line, l.x + l.w - 4, ry + 11, if r.bad_days > 0 { vp::WARN } else { vp::SUB });
+                }
+                l.draw_bar(ctx, rows.len());
+                // the hints of the selected villager (the two worst, then its XP towards the next level)
                 if let Some(n) = vox_ui::needs().filter(|n| Some(n.entity) == self.selected) {
-                    let mut y = height - 84;
-                    for r in n.needs.iter().filter(|r| r.state != 0).take(4) {
+                    let mut ty = y + 160;
+                    for r in n.needs.iter().filter(|r| r.state != 0).take(3) {
                         let text = format!("{}: {}", vox_ui::need_name(r.need), vox_ui::hint_text(r));
-                        gui::draw_string(ctx, &cut(&ctx.font, &text, width - 20), cx - 110, y, 0xFFAA55);
-                        y += 10;
+                        vp::text(ctx, &cut(&ctx.font, &text, PW - 20), x + 8, ty, vp::WARN);
+                        ty += 10;
                     }
                     if n.needs.iter().all(|r| r.state == 0) {
-                        gui::draw_string(ctx, "All needs met", cx - 110, y, 0x55FF55);
+                        vp::text(ctx, "All needs met", x + 8, ty, vp::GOOD);
+                    }
+                } else if !rows.is_empty() {
+                    vp::text(ctx, "Click a villager to see what it misses", x + 8, y + 160, vp::DIM);
+                }
+            }
+            Tab::Economy => {
+                let stores = vox_ui::stores().filter(|s| s.village == v.village);
+                let list = stores.as_ref().map(|s| s.stores.as_slice()).unwrap_or(&[]);
+                self.elist.drive(ctx, mouse_x, mouse_y, list.len());
+                match &stores {
+                    Some(_) => vp::text(ctx, &format!("{} stations", list.len()), x + 8, y + 22, vp::TEXT),
+                    None => vp::text(ctx, "Asking the stations...", x + 8, y + 22, vp::DIM),
+                }
+                vp::text_right(ctx, "only the villagers take from a store", x + PW - 22, y + 22, vp::DIM);
+                let l = &self.elist;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
+                for row in 0..l.rows {
+                    let Some(s) = list.get(l.start + row) else { break };
+                    let ry = l.row_y(row);
+                    self.icons.push(station_icon(s.prof), 0, 1, l.x + 2, ry + 2);
+                    let name = Prof::from_id(s.prof).map_or("Station", Prof::name);
+                    vp::text(ctx, name, l.x + 22, ry + 6, vp::TEXT);
+                    if s.items.is_empty() {
+                        vp::text(ctx, "empty", l.x + 100, ry + 6, vp::SUB);
+                    }
+                    for (k, it) in s.items.iter().take(6).enumerate() {
+                        let (ix, iy) = (l.x + 100 + k as i32 * 18, ry + 2);
+                        vp::slot(ctx, ix, iy);
+                        self.icons.push(i32::from(it.item), i32::from(it.damage), i32::from(it.count), ix, iy);
+                        if mouse_x >= ix && mouse_x < ix + 16 && mouse_y >= iy && mouse_y < iy + 16 {
+                            tip = crate::container::item_tooltip_lines(ctx, &mc_core::item::ItemStack::new(i32::from(it.item), 1, i32::from(it.damage)));
+                        }
+                    }
+                    if s.carrying {
+                        vp::text_right(ctx, "->", l.x + l.w - 4, ry + 6, vp::WARN);
                     }
                 }
+                l.draw_bar(ctx, list.len());
+                if stores.as_ref().is_some_and(|s| s.stores.is_empty()) {
+                    vp::text(ctx, "No station holds anything yet", l.x + 6, l.y + 6, vp::SUB);
+                }
+                vp::text(ctx, "An arrow: a carrier is on its way with a delivery", x + 8, y + 160, vp::DIM);
             }
             Tab::History => {
                 // the chronicle, newest first, a line each
                 let rows = vox_ui::history(v.village).unwrap_or_default();
-                self.hist.set_bounds(width, height, LIST_TOP + 12, height - 32);
-                let content = rows.len() as i32 * HIST_H;
-                self.hist.input(ctx, mouse_x, mouse_y, rows.len(), content);
+                self.hlist.drive(ctx, mouse_x, mouse_y, rows.len());
+                vp::text(ctx, "What has happened here", x + 8, y + 22, vp::TEXT);
+                let l = &self.hlist;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
                 if rows.is_empty() {
-                    gui::draw_string(ctx, "Nothing has happened here yet", cx - 110, LIST_TOP + 12, 0xA0A0A0);
+                    vp::text(ctx, "Nothing has happened here yet", l.x + 5, l.y + 5, vp::SUB);
                 }
-                self.hist.draw(ctx, rows.len(), content, None, &mut |ctx, i, x, y, _h| {
-                    let text = vox_ui::history_text(&rows[rows.len() - 1 - i]);
-                    gui::draw_string(ctx, &cut(&ctx.font, &text, 236), x + 2, y + 1, 0xFFFFFF);
-                });
+                for row in 0..l.rows {
+                    let Some(r) = rows.len().checked_sub(1 + l.start + row).and_then(|i| rows.get(i)) else { break };
+                    let text = vox_ui::history_text(r);
+                    vp::text(ctx, &cut(&ctx.font, &text, l.w - 8), l.x + 4, l.row_y(row) + 2, vp::TEXT);
+                }
+                l.draw_bar(ctx, rows.len());
             }
             Tab::Guards => {
                 let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) else {
-                    gui::draw_centered_string(ctx, "Loading the guards...", cx, height / 2, 0xA0A0A0);
-                    self.base.render_buttons(ctx, mouse_x, mouse_y);
+                    vp::text(ctx, "Loading the guards...", x + 8, y + 22, vp::DIM);
+                    for b in &self.base.buttons {
+                        vp::button(ctx, b, mouse_x, mouse_y);
+                    }
+                    self.icons.flush(ctx);
+                    draw_tooltip(ctx, &tip, mouse_x, mouse_y, width, height);
                     return;
                 };
-                let bottom = if v.is_king() { height - 108 } else { height - 34 };
-                self.list.set_bounds(width, height, LIST_TOP + 22, bottom);
-                let content = info.guards.len() as i32 * lg::ROW_H;
-                if let Some((i, _)) = self.list.input(ctx, mouse_x, mouse_y, info.guards.len(), content) {
-                    self.gsel = Some(info.guards[i].entity);
-                }
-                gui::draw_string(ctx, &cut(&ctx.font, &lg::header_line(&info), width - 20), cx - 110, LIST_TOP + 8, 0xA0A0A0);
+                self.glist.rows = if king { 4 } else { 7 };
+                self.glist.drive(ctx, mouse_x, mouse_y, info.guards.len());
+                vp::text(ctx, &cut(&ctx.font, &lg::header_line(&info), PW - 20), x + 8, y + 22, vp::TEXT);
                 let selected = self.gsel.and_then(|e| info.guards.iter().position(|g| g.entity == e));
-                let garrison = &self.garrison;
-                self.list.draw(ctx, info.guards.len(), content, selected, &mut |ctx, i, x, y, _h| {
-                    let g = &info.guards[i];
-                    let (first, second) = lg::guard_lines(g, &info.patrols, garrison.contains(&g.entity));
-                    let colour = match g.rank {
-                        3 => 0xFF5555,
-                        2 => 0xFFFFFF,
-                        _ => 0xC0C0C0,
-                    };
-                    gui::draw_string(ctx, &first, x + 2, y + 1, colour);
-                    let merit = lg::merit_text(g);
-                    let mw = ctx.font.width(&merit);
-                    gui::draw_string(ctx, &merit, x + 218 - mw, y + 1, 0xA0A0A0);
-                    gui::draw_string(ctx, &second, x + 2, y + 10, 0x808080);
-                });
+                let l = &self.glist;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
+                for row in 0..l.rows {
+                    let Some(g) = info.guards.get(l.start + row) else { break };
+                    let ry = l.row_y(row);
+                    if selected == Some(l.start + row) {
+                        gui::fill(&mut ctx.tess, l.x, ry, l.x + l.w, ry + l.row_h, 0x40000000);
+                    }
+                    let (first, second) = lg::guard_lines(g, &info.patrols, self.garrison.contains(&g.entity));
+                    let (armour, weapon) = gear_icons(g.armour, g.weapon);
+                    self.icons.push(armour, 0, 1, l.x + l.w - 38, ry + 3);
+                    self.icons.push(weapon, 0, 1, l.x + l.w - 20, ry + 3);
+                    vp::text(ctx, &cut(&ctx.font, &first, l.w - 110), l.x + 3, ry + 2, if g.rank == 3 { vp::BAD } else { vp::TEXT });
+                    vp::text_right(ctx, &lg::merit_text(g), l.x + l.w - 42, ry + 2, vp::SUB);
+                    vp::text(ctx, &cut(&ctx.font, &second, l.w - 46), l.x + 3, ry + 12, vp::SUB);
+                }
+                l.draw_bar(ctx, info.guards.len());
                 if info.guards.is_empty() {
-                    gui::draw_centered_string(ctx, "No guards", cx, LIST_TOP + 40, 0x707070);
+                    vp::text(ctx, "No guards", l.x + 6, l.y + 6, vp::SUB);
                 }
                 // the pinned sector of the selected guard's patrol, under the list
-                if v.is_king() {
+                if king {
                     if let Some(p) = selected.and_then(|i| info.patrols.iter().find(|p| p.id == info.guards[i].patrol)) {
                         let n = lg::sector_count(&info);
-                        gui::draw_string(ctx, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), cx - 110, height - 98, 0xA0A0A0);
+                        vp::text(ctx, &cut(&ctx.font, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), PW - 20), x + 8, y + 126, vp::DIM);
                     }
-                    gui::draw_string(ctx, "Patrol name", cx - 110, height - 68, 0xA0A0A0);
-                    if let Some(f) = self.player.as_mut() {
-                        f.render(ctx);
+                    vp::text(ctx, "Patrol name", x + 8, y + 158, vp::DIM);
+                    // (the name field sits under the buttons)
+                    if let Some(fld) = self.player.as_mut() {
+                        fld.render(ctx);
                     }
                 }
             }
             Tab::People => {
-                self.name_rows.clear();
-                let mut y = LIST_TOP + 22;
-                // (the names stop above the buttons)
-                let limit = height - 112;
-                let section = |ctx: &mut Ctx, title: &str, names: &[String], king: bool, y: &mut i32, rows: &mut Vec<(Picked, i32)>, picked: &Option<Picked>| {
-                    gui::draw_string(ctx, title, cx - 110, *y, 0xA0A0A0);
-                    *y += 11;
-                    for n in names.iter().take(12) {
-                        if *y > limit {
-                            break;
+                let lines = people_lines(&v);
+                self.plist.drive(ctx, mouse_x, mouse_y, lines.len());
+                let l = &self.plist;
+                vp::inset(ctx, l.x - 1, l.y - 1, l.w + 2, l.height() + 2);
+                for row in 0..l.rows {
+                    let Some(line) = lines.get(l.start + row) else { break };
+                    let ry = l.row_y(row);
+                    match line {
+                        PLine::Heading(h) => vp::text(ctx, h, l.x + 3, ry + 1, vp::TEXT),
+                        PLine::None => vp::text(ctx, "none", l.x + 10, ry + 1, vp::SUB),
+                        PLine::King(n) | PLine::Member(n) => {
+                            let p = if matches!(line, PLine::King(_)) { Picked::King(n.clone()) } else { Picked::Member(n.clone()) };
+                            if self.picked.as_ref() == Some(&p) {
+                                gui::fill(&mut ctx.tess, l.x, ry, l.x + l.w, ry + l.row_h, 0x40000000);
+                            }
+                            vp::text(ctx, n, l.x + 10, ry + 1, if matches!(line, PLine::King(_)) { vp::WARN } else { vp::TEXT });
                         }
-                        let p = if king { Picked::King(n.clone()) } else { Picked::Member(n.clone()) };
-                        let on = picked.as_ref() == Some(&p);
-                        if on {
-                            gui::fill(&mut ctx.tess, cx - 112, *y - 1, cx + 112, *y + 9, 0x60FFFFFF);
-                        }
-                        gui::draw_string(ctx, n, cx - 108, *y, if king { 0xFFFF55 } else { 0xFFFFFF });
-                        rows.push((p, *y));
-                        *y += 10;
                     }
-                    if names.is_empty() {
-                        gui::draw_string(ctx, "none", cx - 108, *y, 0x707070);
-                        *y += 10;
-                    }
-                };
-                let mut rows = Vec::new();
-                section(ctx, "Kings", &v.kings, true, &mut y, &mut rows, &self.picked);
-                y += 4;
-                section(ctx, "Members", &v.members, false, &mut y, &mut rows, &self.picked);
-                self.name_rows = rows;
-                gui::draw_string(ctx, "Player name", cx - 110, height - 68, 0xA0A0A0);
-                if let Some(f) = self.player.as_mut() {
-                    f.render(ctx);
+                }
+                l.draw_bar(ctx, lines.len());
+                vp::text(ctx, "Player name", x + 8, y + 140, vp::DIM);
+                if let Some(fld) = self.player.as_mut() {
+                    fld.render(ctx);
                 }
             }
         }
-        self.base.render_buttons(ctx, mouse_x, mouse_y);
+        for b in &self.base.buttons {
+            vp::button(ctx, b, mouse_x, mouse_y);
+        }
+        if self.base.buttons.iter().any(|b| b.id == LEAVE_KINGDOM && b.visible && mouse_x >= b.x && mouse_x < b.x + b.width && mouse_y >= b.y && mouse_y < b.y + b.height) {
+            tip = vec!["Leave the kingdom".to_string()];
+        }
+        self.icons.flush(ctx);
         draw_tooltip(ctx, &tip, mouse_x, mouse_y, width, height);
     }
 
@@ -516,15 +783,17 @@ impl Screen for VoxLedgerScreen {
         let Some(v) = self.village() else {
             return if ids.contains(&DONE) { Action::Close } else { Action::None };
         };
+        if button == 0 {
+            if let Some(i) = self.frame.tab_at(mouse_x, mouse_y, self.tabs.len()) {
+                crate::sound::click();
+                self.go(self.tabs[i]);
+                return Action::None;
+            }
+        }
         let text_of = |f: &Option<TextField>| f.as_ref().map(|f| f.text().trim().to_string()).unwrap_or_default();
         for id in ids {
             match id {
                 DONE => return Action::Close,
-                TAB_OVERVIEW => self.tab = Tab::Overview,
-                TAB_VILLAGERS => self.tab = Tab::Villagers,
-                TAB_PEOPLE => self.tab = Tab::People,
-                TAB_GUARDS => self.tab = Tab::Guards,
-                TAB_HISTORY => self.tab = Tab::History,
                 lg::MOVE | lg::PIN | lg::GARRISON | lg::RENAME => {
                     if let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) {
                         if let Some(m) = lg::edit_for(id, v.village, &info, self.gsel, &text_of(&self.player), &mut self.garrison) {
@@ -559,11 +828,35 @@ impl Screen for VoxLedgerScreen {
                     f.mouse_clicked(ctx, mouse_x, mouse_y, button);
                 }
             }
-            Tab::History => {}
+            Tab::Happiness => {
+                let n = happy_of(&v, vox_ui::happy().as_ref()).map_or(0, |h| happy_lines(h).len());
+                if button == 0 {
+                    self.happy_list.press(mouse_x, mouse_y, n);
+                }
+            }
+            Tab::History => {
+                let n = vox_ui::history(v.village).map_or(0, |r| r.len());
+                if button == 0 {
+                    self.hlist.press(mouse_x, mouse_y, n);
+                }
+            }
+            Tab::Economy => {
+                let n = vox_ui::stores().filter(|s| s.village == v.village).map_or(0, |s| s.stores.len());
+                if button == 0 {
+                    self.elist.press(mouse_x, mouse_y, n);
+                }
+            }
             Tab::Guards => {
                 if v.is_king() {
                     if let Some(f) = self.player.as_mut() {
                         f.mouse_clicked(ctx, mouse_x, mouse_y, button);
+                    }
+                }
+                if let Some(info) = vox_ui::guards().filter(|g| g.village == v.village) {
+                    if button == 0 && !self.glist.press(mouse_x, mouse_y, info.guards.len()) {
+                        if let Some(i) = self.glist.row_at(mouse_x, mouse_y, info.guards.len()) {
+                            self.gsel = Some(info.guards[i].entity);
+                        }
                     }
                 }
             }
@@ -571,13 +864,30 @@ impl Screen for VoxLedgerScreen {
                 if let Some(f) = self.player.as_mut() {
                     f.mouse_clicked(ctx, mouse_x, mouse_y, button);
                 }
-                if button == 0 {
-                    if let Some((p, _)) = self.name_rows.iter().find(|(_, y)| mouse_y >= *y - 1 && mouse_y < *y + 9 && (mouse_x - self.base.width / 2).abs() <= 112) {
-                        self.picked = if self.picked.as_ref() == Some(p) { None } else { Some(p.clone()) };
+                let lines = people_lines(&v);
+                if button == 0 && !self.plist.press(mouse_x, mouse_y, lines.len()) {
+                    let p = self.plist.row_at(mouse_x, mouse_y, lines.len()).and_then(|i| match &lines[i] {
+                        PLine::King(n) => Some(Picked::King(n.clone())),
+                        PLine::Member(n) => Some(Picked::Member(n.clone())),
+                        _ => None,
+                    });
+                    if let Some(p) = p {
+                        self.picked = if self.picked.as_ref() == Some(&p) { None } else { Some(p) };
                     }
                 }
             }
-            Tab::Villagers => {}
+            Tab::Villagers => {
+                let order = villager_order(&v.villagers);
+                if button == 0 && !self.vlist.press(mouse_x, mouse_y, v.villagers.len()) {
+                    if let Some(i) = self.vlist.row_at(mouse_x, mouse_y, v.villagers.len()) {
+                        let e = v.villagers[order[i]].entity;
+                        if self.selected != Some(e) {
+                            self.selected = Some(e);
+                            vox_ui::inspect(e);
+                        }
+                    }
+                }
+            }
         }
         Action::None
     }
@@ -653,41 +963,92 @@ mod tests {
     }
 
     #[test]
-    fn the_overview_says_what_the_player_is_and_what_the_village_is() {
-        let lines = overview_lines(&village(ch::ROLE_KING), None);
-        assert_eq!(lines[0].0, "You are a King of this village");
-        assert!(lines.iter().any(|l| l.0 == "Happiness: 72"));
-        assert!(lines.iter().any(|l| l.0 == "Size price: +8 %"));
-        assert!(lines.iter().any(|l| l.0 == "Mourning: -30 % production, 5 days left"));
-        assert!(lines.iter().any(|l| l.0 == "Guard morale: 41"));
-        assert!(lines.iter().any(|l| l.0 == "Ledger at 1, 64, 2"));
+    fn the_role_line_says_what_the_player_is() {
+        assert_eq!(role_line(&village(ch::ROLE_KING)), "You are a King of this village");
         let mut v = village(ch::ROLE_STRANGER);
-        v.guard_morale = -1;
-        v.mourn_pct = 0;
-        let lines = overview_lines(&v, None);
-        assert_eq!(lines[0].0, "You are a stranger here (+50 % prices)");
-        assert!(lines.iter().any(|l| l.0 == "Guard morale: no guards") && lines.iter().any(|l| l.0 == "Mourning: none"));
+        assert_eq!(role_line(&v), "You are a stranger here (+50 % prices)");
         v.ledger = None;
         assert_eq!(role_line(&v), "This village has no Ledger: everyone is a stranger");
         assert_eq!(role_line(&village(ch::ROLE_MEMBER)), "You are a member of this village");
     }
 
     #[test]
-    fn the_overview_splits_the_happiness_into_its_three_parts() {
+    fn the_overview_grid_says_what_the_village_is() {
+        let cells = overview_cells(&village(ch::ROLE_KING));
+        let text: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, ["14 villagers", "Prices +8 %", "Mourning -30 %, 5d", "Guard morale 41", "1, 64, 2", "0 Kings, 0 members"]);
+        let mut v = village(ch::ROLE_STRANGER);
+        v.guard_morale = -1;
+        v.mourn_pct = 0;
+        v.ledger = None;
+        v.kings = vec!["A".into(), "B".into()];
+        let text: Vec<String> = overview_cells(&v).into_iter().map(|c| c.text).collect();
+        assert_eq!(text[2..], ["No mourning", "No guards", "No Ledger", "2 Kings, 0 members"]);
+    }
+
+    #[test]
+    fn the_overview_bars_split_the_happiness_into_its_three_parts() {
         let v = village(ch::ROLE_KING);
         // happiness 72 = 40 + 20 + 12
         let h = HappyInfo { village: 1, needs: 40, needs_max: 50, safety: 20, leisure: 12, rows: vec![] };
-        let lines = overview_lines(&v, Some(&h));
-        assert_eq!(lines[1].0, "Happiness 72: Needs 40/50, Safety 20/25, Leisure 12/25");
+        assert_eq!(happy_bars(&v, Some(&h)), vec![("Needs", 40, 50), ("Safety", 20, 25), ("Leisure", 12, 25)]);
         assert_eq!(h.total(), i32::from(v.happiness), "the parts add up to the shown happiness");
-        // a message of another village, or one that does not add up, is not used
-        assert_eq!(overview_lines(&v, Some(&HappyInfo { village: 2, ..h.clone() }))[1].0, "Happiness: 72");
-        assert_eq!(overview_lines(&v, Some(&HappyInfo { needs: 41, ..h.clone() }))[1].0, "Happiness: 72");
+        // a message of another village, or one that does not add up, is not used: the one number
+        assert_eq!(happy_bars(&v, Some(&HappyInfo { village: 2, ..h.clone() })), vec![("Happiness", 72, 100)]);
+        assert_eq!(happy_bars(&v, Some(&HappyInfo { needs: 41, ..h.clone() })), vec![("Happiness", 72, 100)]);
+        assert_eq!(happy_bars(&v, None), vec![("Happiness", 72, 100)]);
         assert!(happy_of(&v, Some(&h)).is_some() && happy_of(&v, None).is_none());
-        // every other line is the same with and without
-        let plain = overview_lines(&v, None);
-        assert_eq!(&lines[..1], &plain[..1]);
-        assert_eq!(&lines[2..], &plain[2..]);
+    }
+
+    #[test]
+    fn the_bar_colour_goes_green_amber_red() {
+        assert_eq!(bar_colour(50, 50), 0x2FBF4F);
+        assert_eq!(bar_colour(15, 50), 0xD0A030);
+        assert_eq!(bar_colour(2, 50), 0xC03030);
+        assert_eq!(bar_colour(0, 0), 0xC03030, "no maximum never divides");
+    }
+
+    #[test]
+    fn the_happiness_list_groups_the_inputs_under_their_part() {
+        let row = |part, input| ch::HappyRow { part, input, have: 1, want: 1 };
+        let h = HappyInfo { village: 1, needs: 40, needs_max: 50, safety: 20, leisure: 12, rows: vec![row(ch::part::SAFETY, 0), row(ch::part::NEEDS, 0), row(ch::part::SAFETY, 0)] };
+        let lines = happy_lines(&h);
+        assert_eq!(lines[0], HLine::Part("Needs", 40, 50));
+        assert!(matches!(lines[1], HLine::Input(..)));
+        assert_eq!(lines[2], HLine::Part("Safety", 20, 25));
+        assert!(matches!((&lines[3], &lines[4]), (HLine::Input(..), HLine::Input(..))));
+        assert_eq!(lines[5], HLine::Part("Leisure", 12, 25));
+        assert_eq!(lines.len(), 6);
+        assert_eq!(happy_lines(&HappyInfo { rows: vec![], ..h }).len(), 3, "the three headers alone");
+    }
+
+    #[test]
+    fn the_tabs_follow_what_the_server_and_the_village_have() {
+        assert_eq!(tabs_for(false, false, false), vec![Tab::Overview, Tab::Villagers, Tab::Guards, Tab::People]);
+        assert_eq!(tabs_for(true, true, true), vec![Tab::Overview, Tab::Happiness, Tab::Villagers, Tab::Economy, Tab::Guards, Tab::People, Tab::History]);
+        assert!(tabs_for(true, true, true).len() as i32 * 29 + 4 <= PW, "every tab fits over the panel");
+        let all = tabs_for(true, true, true);
+        let icons: std::collections::HashSet<(i32, i32)> = all.iter().map(|t| t.icon()).collect();
+        assert_eq!(icons.len(), all.len(), "an icon each");
+    }
+
+    #[test]
+    fn the_people_list_has_a_none_under_an_empty_group() {
+        let mut v = village(ch::ROLE_KING);
+        assert_eq!(people_lines(&v), vec![PLine::Heading("Kings"), PLine::None, PLine::Heading("Members"), PLine::None]);
+        v.kings = vec!["Ann".into()];
+        v.members = vec!["Bo".into(), "Cy".into()];
+        assert_eq!(people_lines(&v), vec![PLine::Heading("Kings"), PLine::King("Ann".into()), PLine::Heading("Members"), PLine::Member("Bo".into()), PLine::Member("Cy".into())]);
+    }
+
+    #[test]
+    fn a_guard_shows_its_gear_and_a_station_its_workstation() {
+        assert_eq!(gear_icons(0, 0), (299, 268));
+        assert_eq!(gear_icons(3, 3), (311, 276));
+        assert_eq!(gear_icons(9, 9), (299, 268), "an unknown tier shows the first");
+        assert_eq!(station_icon(Prof::Farmer.id()), i32::from(Prof::Farmer.workstation().unwrap()));
+        assert_eq!(station_icon(Prof::Nitwit.id()), 388, "no workstation: an emerald");
+        assert_eq!(station_icon(250), 388, "an unknown profession too");
     }
 
     #[test]

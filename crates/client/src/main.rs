@@ -99,6 +99,7 @@ mod custom_painting;
 mod my_art;
 mod my_art_screen;
 mod vox_ledger_screen;
+mod vox_panel;
 mod vox_setup_screen;
 mod vox_show;
 mod vox_ui;
@@ -3718,6 +3719,24 @@ impl App {
                 }
             }
             "controls" => Action::Open(Box::new(options_screens::ControlsScreen::new())),
+            // vox:ledger[:overview|happiness|villagers|economy|guards|people|history] and vox:setup (A5-7): the villager screens over a sample village, no server needed
+            o if o == "vox:setup" || o == "vox:ledger" || o.starts_with("vox:ledger:") => {
+                vox_ui::install_demo();
+                if o == "vox:setup" {
+                    Action::Open(Box::new(vox_setup_screen::VoxSetupScreen::new()))
+                } else {
+                    let tab = match o.strip_prefix("vox:ledger:").unwrap_or("") {
+                        "happiness" => vox_ledger_screen::Tab::Happiness,
+                        "villagers" => vox_ledger_screen::Tab::Villagers,
+                        "economy" => vox_ledger_screen::Tab::Economy,
+                        "guards" => vox_ledger_screen::Tab::Guards,
+                        "people" => vox_ledger_screen::Tab::People,
+                        "history" => vox_ledger_screen::Tab::History,
+                        _ => vox_ledger_screen::Tab::Overview,
+                    };
+                    Action::Open(Box::new(vox_ledger_screen::VoxLedgerScreen::on_tab(tab)))
+                }
+            }
             "create" => Action::Open(Box::new(worlds::CreateWorldScreen::new(ctx))),
             o if o.starts_with("new:") => {
                 // new:<seed>[:cheats][:tall][:creative]: Create New World with default settings and this seed (`:cheats`: Allow Cheats on, the soak's console)
