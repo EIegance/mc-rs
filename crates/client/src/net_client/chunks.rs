@@ -271,7 +271,6 @@ pub fn tap_unwatch(cx: i32, cz: i32) {
 }
 
 /// Drops everything the tap holds (a new LOD client).
-#[cfg_attr(not(feature = "vulkan"), allow(dead_code))] // (only the starts of the LOD client call it, and the remote one is Vulkan's)
 pub fn tap_clear() {
     let mut t = tap();
     t.watch.clear();
