@@ -765,7 +765,9 @@ fn a_ledger_setup_status_reports_village_room_and_consul() {
     w.villages.arena[v].center = (6, 61, 3);
     w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 7, name: "Oakvale".into(), center: (6, 61, 3), radius: 20, ..Default::default() });
     let id = spawn_villager(&mut w, 3.5, 3.5);
-    w.vox_adopt_loaded(true); // (the villager gets its record, as the host does for the loaded ones)
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.vil.vox = Some(share(VoxVillager::fresh(-1))); // (an unemployed villager with its record, as a spawned one has)
+    }
     let s = w.vox_ledger_setup((5, 61, 3)).unwrap();
     assert!(s.inside && s.village_id == 7 && s.village_name == "Oakvale" && s.distance <= 1, "{s:?}");
     assert_eq!((s.consul, s.free), (SetupConsul::Free, 1));

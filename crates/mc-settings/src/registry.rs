@@ -299,7 +299,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("dynamic_lights_strength", Details, "Dyn. Light Strength", 0, 100, 5, "%", "50", Live)
         .vk()
         .env(&["MC_GFX_DYNAMIC_LIGHTS_STRENGTH"])
-        .hint("How the dynamic lights shine; 100% is full strength, lower values reach less far and fall off exponentially: bright next to the source, fading out quickly.")
+        .hint("How strongly dynamic lights shine; 100% is full strength, lower reaches less far and fades out quickly.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
     tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)

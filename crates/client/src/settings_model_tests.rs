@@ -292,7 +292,9 @@ fn every_notch_of_every_slider_reads_back_as_itself() {
                 }
             }
             seen.dedup();
-            assert_eq!(seen.len() as i32, n.total(), "{}: every notch reads differently", s.key);
+            // (past 32 the render distance reads as the 32 that is drawn, until Extended View Distance is on: `rd_state::cap_label`)
+            let capped = if s.key == "render_distance" { (0..n.total()).filter(|&k| matches!(n.edit_of(k), Edit::Set(w) if w.parse::<i32>().is_ok_and(|c| c > 32))).count() as i32 } else { 0 };
+            assert_eq!(seen.len() as i32, n.total() - (capped - 1).max(0), "{}: every notch reads differently", s.key);
         }
     }
 }
