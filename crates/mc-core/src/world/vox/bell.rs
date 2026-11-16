@@ -92,25 +92,23 @@ impl World {
         }
         // a village well's bell: standing on the well's cobblestone roof at the centre of a village
         let roof = |w: &mut World| (-1..=1).all(|dx| (-1..=1).all(|dz| matches!(w.get_block(x + dx, y - 1, z + dz), 4 | 44)));
-        if roof(self) {
-            if self.villages.nearest_village(x, y, z, 32).is_some() {
-                let free = |w: &mut World, px: i32, py: i32, pz: i32| w.get_block(px, py, pz) == 0;
-                if free(self, x, y + 1, z) {
-                    // the post beside the bell (the first side with room for it) and the arm over the bell
-                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                        if free(self, x + dx, y, z + dz) && free(self, x + dx, y + 1, z + dz) {
-                            self.set_block_with_metadata(x + dx, y, z + dz, 85, 0, 3);
-                            self.set_block_with_metadata(x + dx, y + 1, z + dz, 85, 0, 3);
-                            break;
-                        }
+        if roof(self) && self.villages.nearest_village(x, y, z, 32).is_some() {
+            let free = |w: &mut World, px: i32, py: i32, pz: i32| w.get_block(px, py, pz) == 0;
+            if free(self, x, y + 1, z) {
+                // the post beside the bell (the first side with room for it) and the arm over the bell
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if free(self, x + dx, y, z + dz) && free(self, x + dx, y + 1, z + dz) {
+                        self.set_block_with_metadata(x + dx, y, z + dz, 85, 0, 3);
+                        self.set_block_with_metadata(x + dx, y + 1, z + dz, 85, 0, 3);
+                        break;
                     }
-                    self.set_block_with_metadata(x, y + 1, z, 85, 0, 3);
                 }
-                let above = self.get_block(x, y + 1, z);
-                if vb::is_bell_fence(above) || is_solid(above) {
-                    set(self, vb::BELL_CEILING);
-                    return true;
-                }
+                self.set_block_with_metadata(x, y + 1, z, 85, 0, 3);
+            }
+            let above = self.get_block(x, y + 1, z);
+            if vb::is_bell_fence(above) || is_solid(above) {
+                set(self, vb::BELL_CEILING);
+                return true;
             }
         }
         set(self, vb::BELL_FREE);
