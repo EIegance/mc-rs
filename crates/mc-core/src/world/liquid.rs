@@ -110,6 +110,11 @@ impl World {
             self.sponge_try_absorb(x, y, z);
             return;
         }
+        // the VOX bell (playtest 1115 V1): a hanging one that lost its support drops
+        if id == crate::bp_ext::vox_blocks::BELL {
+            self.bell_neighbor_changed(x, y, z);
+            return;
+        }
         if in_bits(&NEIGHBOR_NOOP_BITS, id) {
             return;
         }

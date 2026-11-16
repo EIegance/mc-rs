@@ -2043,6 +2043,20 @@ fn body_clamp(a: f32, b: f32, max: f32) -> f32 {
 impl World {
     /// `MobEntity.playAmbientSound()`: nothing for a mob without an ambient sound; else the sound at `getSoundVolume()`
     /// and `getSoundPitch()` (not a baby: 1.0, a baby 1.5), the pitch drawn from the entity's Random.
+    /// `MobEntity.baseTick`'s ambient sound: the delay counts up, the draw is made, and the sound plays unless `quiet` (a villager asleep in its bed).
+    pub(in crate::world) fn mob_ambient_tick(&mut self, c: &mut PathMob, quiet: bool) {
+        if c.living.is_alive(&c.base) {
+            let delay = c.mob.ambient_sound_delay;
+            c.mob.ambient_sound_delay += 1;
+            if c.living.random.next_int_bounded(1000) < delay {
+                c.mob.ambient_sound_delay = -c.living.ambient_interval;
+                if !quiet {
+                    self.mob_play_ambient_sound(c);
+                }
+            }
+        }
+    }
+
     pub(super) fn mob_play_ambient_sound(&mut self, c: &mut PathMob) {
         if !c.living.has_ambient_sound {
             return;
@@ -2825,14 +2839,8 @@ impl World {
             return;
         }
         // MobEntity.baseTick: the ambient sound (its pitch is drawn only if there is one: a creeper has none)
-        if c.living.is_alive(&c.base) {
-            let delay = c.mob.ambient_sound_delay;
-            c.mob.ambient_sound_delay += 1;
-            if c.living.random.next_int_bounded(1000) < delay {
-                c.mob.ambient_sound_delay = -c.living.ambient_interval;
-                self.mob_play_ambient_sound(c);
-            }
-        }
+        // (VOX, playtest 1115 V6: a villager asleep in its bed makes no idle sound; the draw and the delay run as ever)
+        self.mob_ambient_tick(c, vox_sleeping);
         if c.living.water_mob {
             // WaterMobEntity.baseTick: out of water the air runs down from the value before the tick
             if c.living.is_alive(&c.base) && !self.squid_is_in_water(&mut c.base) {

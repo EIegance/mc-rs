@@ -359,9 +359,20 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     let b = &boxes[0];
     assert_eq!((b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z), (12.25, 64.0, 12.25, 12.75, 64.5625, 12.75));
     assert!(w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.6, 12.0, 13.0, 65.0, 13.0)).is_empty(), "above the bell it is open");
+    // hanging: lifted, up to the block above
+    w.set_block_with_metadata(12, 64, 12, vox::BELL, vox::BELL_CEILING, 3);
+    let boxes = w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 65.0, 13.0));
+    assert_eq!((boxes.len(), boxes[0].min_y, boxes[0].max_y), (1, 64.0 + 5.0 / 16.0, 65.0));
+    assert!(w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 64.25, 13.0)).is_empty(), "under a hanging bell it is open");
+    w.set_block_with_metadata(12, 64, 12, vox::BELL, 0, 3);
     // a right-click rings it, and so does the start of a dig; nothing else is heard
     w.log_sounds = true;
     w.heard.clear();
+    // (playtest 1115 V1: the one placed on the ground is inert: no ring; hung under a block it rings)
+    assert_eq!(w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)), BlockUse::Used);
+    assert!(sounds(&mut w).is_empty(), "a ground bell does not ring");
+    w.set_block_with_metadata(12, 65, 12, 1, 0, 3);
+    w.set_block_with_metadata(12, 64, 12, vox::BELL, vox::BELL_CEILING, 3);
     assert_eq!(w.block_use(12, 64, 12, 1, 0.0, Some(&mut p)), BlockUse::Used);
     assert_eq!(sounds(&mut w), [vox::BELL_RING_SOUND]);
     w.player_start_mining(&mut p, 12, 64, 12);
@@ -373,6 +384,53 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     // ringing a cell that is no bell (it was just broken) does nothing and does not panic
     w.bell_ring(12, 64, 12, None);
     assert!(sounds(&mut w).is_empty());
+}
+
+/// Playtest 1115 V1: the bell is placed hanging under a block or a fence or on a fence's side; on the ground (or beside a plain block) it stands and is inert; a
+/// hanging bell whose support goes drops, and only an attached bell is a bell for the village.
+#[test]
+fn a_bell_hangs_under_a_block_or_a_fence_or_on_a_fence_and_the_ground_one_is_inert() {
+    let (mut w, mut p) = plateau(on());
+    World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, 0.0, 0.0);
+    let click = |w: &mut World, p: &mut PlayerEntity, at: (i32, i32, i32), face: i32| {
+        w.set_block_with_metadata(12, 64, 12, 0, 0, 3);
+        let mut stack = ItemStack::new(vox::BELL, 2, 0);
+        assert!(w.block_item_use_on(p, &mut stack, at.0, at.1, at.2, face, 0.5, 0.5, 0.5));
+        (w.get_block(12, 64, 12), w.get_block_metadata(12, 64, 12))
+    };
+    // under a stone block, under a fence (the underside clicked)
+    w.set_block_with_metadata(12, 65, 12, 1, 0, 3);
+    assert_eq!(click(&mut w, &mut p, (12, 65, 12), 0), (vox::BELL, vox::BELL_CEILING));
+    assert!(w.bell_functions(12, 64, 12));
+    w.set_block_with_metadata(12, 65, 12, 85, 0, 3);
+    assert_eq!(click(&mut w, &mut p, (12, 65, 12), 0), (vox::BELL, vox::BELL_CEILING), "under a fence");
+    assert!(w.bell_functions(12, 64, 12));
+    // on the side of a fence: the number is the face clicked, the fence is on the other side
+    w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
+    for (face, fence) in [(2, (12, 64, 13)), (3, (12, 64, 11)), (4, (13, 64, 12)), (5, (11, 64, 12))] {
+        w.set_block_with_metadata(fence.0, fence.1, fence.2, 85, 0, 3);
+        assert_eq!(click(&mut w, &mut p, fence, face), (vox::BELL, face), "face {face}");
+        assert!(w.bell_functions(12, 64, 12), "face {face}");
+        w.set_block_with_metadata(fence.0, fence.1, fence.2, 0, 0, 3);
+        w.neighbor_changed(12, 64, 12, 0);
+        assert_eq!(w.get_block(12, 64, 12), 0, "the fence is gone: the bell drops (face {face})");
+    }
+    // the side of a plain block, with nothing above: stands, inert
+    w.set_block_with_metadata(13, 64, 12, 1, 0, 3);
+    assert_eq!(click(&mut w, &mut p, (13, 64, 12), 4), (vox::BELL, 0));
+    assert!(!w.bell_functions(12, 64, 12));
+    // on the ground: stands, inert, and stays when the neighbours change
+    assert_eq!(click(&mut w, &mut p, (12, 63, 12), 1), (vox::BELL, 0));
+    w.neighbor_changed(12, 64, 12, 0);
+    assert_eq!(w.get_block(12, 64, 12), vox::BELL);
+    assert!(!w.bell_functions(12, 64, 12));
+    // a hanging bell loses its block: it drops; a cell that is no bell never works
+    w.set_block_with_metadata(12, 65, 12, 1, 0, 3);
+    w.set_block_with_metadata(12, 64, 12, vox::BELL, vox::BELL_CEILING, 3);
+    w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
+    w.neighbor_changed(12, 64, 12, 0);
+    assert_eq!(w.get_block(12, 64, 12), 0);
+    assert!(!w.bell_functions(12, 64, 12), "a cell that is no bell never works");
 }
 
 /// A3-1: item 216 is a valid item (a name, a stack of 64, a recipe) and the switch gates only the recipe and the creative entry.

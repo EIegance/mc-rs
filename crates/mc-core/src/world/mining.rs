@@ -1157,6 +1157,8 @@ impl World {
     #[allow(clippy::too_many_arguments, clippy::if_same_then_else)]
     fn placement_metadata(&mut self, block: i32, x: i32, y: i32, z: i32, dir: i32, dy: f32, meta: i32) -> i32 {
         match block {
+            // the VOX bell (playtest 1115 V1): hangs under a block or a fence, or on a fence's side; else it stands (inert)
+            crate::bp_ext::vox_blocks::BELL => self.bell_placement_meta(x, y, z, dir),
             // AxisBlock (logs, hay): the variant | the axis from the face
             17 | 170 => {
                 let axis = match dir {

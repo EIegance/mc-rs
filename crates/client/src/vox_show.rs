@@ -20,6 +20,8 @@ pub struct VoxLook {
     pub salt: i32,
     /// A work pose of stirring / writing (a slow, small motion, the head bent) instead of hammering.
     pub stir: bool,
+    /// The villager's profession with the overhaul on (`None`: a vanilla villager); picks the texture, [`villager_texture`].
+    pub prof: Option<Prof>,
 }
 
 impl VoxLook {
@@ -31,7 +33,35 @@ impl VoxLook {
             time: ticks as f32 + partial,
             salt,
             stir: is_stirring(v.prof),
+            prof: Some(v.prof),
         }
+    }
+}
+
+/// The skin of the unemployed (and of the Consul): the plain, blank "farmer" robe (playtest 1115 V4). The user will supply proper farmer textures later: this is
+/// the one place to swap them (the family textures below are the 1.6.4 ones).
+pub const BLANK_TEXTURE: &str = "textures/entity/villager/farmer.png";
+/// The green villager: the nitwit's (rare, born that way), and a vanilla villager of the generic profession 5.
+pub const NITWIT_TEXTURE: &str = "textures/entity/villager/villager.png";
+
+/// The texture of a villager: `profession` is the 1.6.4 family (0 farmer, 1 librarian, 2 priest, 3 smith, 4 butcher, else the generic green one) and `prof` the
+/// overhaul's profession (`None` without it: the vanilla table). With the overhaul only a nitwit is green; an unemployed villager (or the Consul) wears
+/// [`BLANK_TEXTURE`].
+pub fn villager_texture(profession: i32, prof: Option<Prof>) -> &'static str {
+    match prof {
+        Some(Prof::Nitwit) => return NITWIT_TEXTURE,
+        Some(Prof::Unemployed | Prof::Consul) => return BLANK_TEXTURE,
+        _ => {}
+    }
+    match profession {
+        0 => "textures/entity/villager/farmer.png",
+        1 => "textures/entity/villager/librarian.png",
+        2 => "textures/entity/villager/priest.png",
+        3 => "textures/entity/villager/smith.png",
+        4 => "textures/entity/villager/butcher.png",
+        // (the overhaul: nobody else is generic; a villager of a stale family is the blank one, never green)
+        _ if prof.is_some() => BLANK_TEXTURE,
+        _ => NITWIT_TEXTURE,
     }
 }
 
@@ -87,7 +117,8 @@ pub fn pose(activity: u8, time: f32) -> VoxPose {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// work bursts (A4-3): a villager at work acts for 40-80 ticks, then rests 80-160 ticks (folded arms), salted per villager
+// work bursts (A4-3; playtest 1115 V3): a villager at work acts for 40-80 ticks, then rests 110-230 ticks (folded arms), salted per villager. In a burst the arms
+// swing in separate slow strokes with a pause of folded arms between them (not a continuous beat)
 
 /// The lengths of a villager's work burst and its cycle, and the offset of its cycle, all from its salt (stable: no per-tick state).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +134,7 @@ pub fn cycle(salt: i32) -> Cycle {
     h = h.wrapping_mul(0x85EB_CA6B);
     h ^= h >> 13;
     let action = 40 + (h % 41) as i32;
-    let rest = 80 + ((h >> 8) % 81) as i32;
+    let rest = 110 + ((h >> 8) % 121) as i32;
     let period = action + rest;
     Cycle { action, period, offset: ((h >> 16) % period as u32) as i32 }
 }
@@ -129,8 +160,13 @@ pub fn pose_of(look: &VoxLook) -> VoxPose {
     }
 }
 
-/// The work pose at `time`: in a burst the arms pitch +-0.4 (hammer) or +-0.25 (stir) around the folded -0.75 and the head bows to the station, easing
-/// in and out over 6 ticks; at rest the vanilla folded arms.
+/// The strokes of a burst: (the length of one stroke, the pause of folded arms after it) in ticks, for a hammering and a stirring trade. A stroke is one slow
+/// swing up and back (0.4 resp. 0.25 radians around the folded -0.75); the pause is the vanilla folded arms.
+pub const STROKE_HAMMER: (f32, f32) = (11.0, 14.0);
+pub const STROKE_STIR: (f32, f32) = (16.0, 18.0);
+
+/// The work pose at `time`: in a burst the head bows to the station (easing in and out over 6 ticks) and the arms swing in slow strokes with a pause of folded
+/// arms between them ([`STROKE_HAMMER`], [`STROKE_STIR`]); at rest the vanilla folded arms.
 pub fn work_pose(time: f32, salt: i32, stir: bool) -> VoxPose {
     let c = cycle(salt);
     let t = (time + c.offset as f32).rem_euclid(c.period as f32);
@@ -139,8 +175,10 @@ pub fn work_pose(time: f32, salt: i32, stir: bool) -> VoxPose {
         return VoxPose::default();
     }
     let env = (t.min(a - t) / 6.0).clamp(0.0, 1.0);
-    let (amp, speed, bow) = if stir { (0.25, 0.5, 0.45) } else { (0.4, 0.9, 0.35) };
-    VoxPose { arms_x: Some(-0.75 + amp * env * (time * speed).sin()), head_x: bow * env, ..VoxPose::default() }
+    let ((stroke, pause), amp, bow) = if stir { (STROKE_STIR, 0.25, 0.45) } else { (STROKE_HAMMER, 0.4, 0.35) };
+    let u = t.rem_euclid(stroke + pause);
+    let swing = if u < stroke { (u / stroke * std::f32::consts::TAU).sin() } else { 0.0 };
+    VoxPose { arms_x: Some(-0.75 + amp * env * swing), head_x: bow * env, ..VoxPose::default() }
 }
 
 /// Whether a villager is drawn lying in its bed: the sleeping flag of metadata 17 (the server sets it in a bed), or the sleep activity of metadata 18.
@@ -148,17 +186,26 @@ pub fn is_sleeping(v: &VoxVillager) -> bool {
     v.flags & mc_core::vox_ext::types::flag::SLEEPING_NOW != 0 || v.activity == act::SLEEP
 }
 
-/// How a sleeping villager lies in its bed: flat on its back (face up, head behind it), not the dying mob's roll onto its side. Applied after the body yaw,
-/// in the model's frame (blocks and degrees): move `lift` up (the back rests on the mattress) and `along` back (the body's middle, not its feet, is at the
-/// villager's position), then pitch by `pitch` degrees about the x axis (-90: the face turns up).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LieFlat {
-    pub lift: f32,
-    pub along: f32,
-    pub pitch: f32,
+/// How a sleeping villager lies in its bed (playtest 1115 V5): like a sleeping player (`PlayerRenderer.applyRotation`): turned by the bed's orientation in degrees
+/// (the server sets the villager's yaw to it, `BED_YAW`: the metadata's direction 0..3 = 90, 0, 270, 180), then a quarter turn about z and one of 270 about y, so
+/// the villager lies along the bed on its back with its head on the pillow end. The model's feet are the pivot: [`lie_offset`] moves it from the villager's
+/// position (the middle of the bed, 0.9 from the head block's centre towards the foot) half a block towards the foot end, so the feet are at the foot end and the
+/// head at the pillow, and lifts it by [`LIE_LIFT`] (the back rests on the mattress).
+pub const LIE_LIFT: f32 = 0.3;
+/// How far (blocks) the pivot moves towards the foot of the bed.
+pub const LIE_SHIFT: f32 = 0.5;
+
+/// The head's way along the bed (x, z) for a bed orientation `angle` in degrees: (-cos, sin) (90: +z, 0: -x, 270: -z, 180: +x, the bed block's head offsets).
+pub fn lie_head_dir(angle: f32) -> (f32, f32) {
+    let a = angle.to_radians();
+    (-a.cos(), a.sin())
 }
 
-pub const LIE_FLAT: LieFlat = LieFlat { lift: 0.3, along: 0.9, pitch: -90.0 };
+/// The translation (x, y, z) applied before the lying turns (world axes).
+pub fn lie_offset(angle: f32) -> (f32, f32, f32) {
+    let (hx, hz) = lie_head_dir(angle);
+    (-LIE_SHIFT * hx, LIE_LIFT, -LIE_SHIFT * hz)
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // the rank badge (GUARDS-DESIGN: a crest on the head and a band on the tunic, two tinted boxes)
@@ -349,7 +396,7 @@ mod tests {
     fn a_work_cycle_is_a_burst_then_a_rest() {
         for salt in [0, 1, 7, 99, -5, 123_456] {
             let c = cycle(salt);
-            assert!((40..=80).contains(&c.action) && (120..=240).contains(&c.period) && (80..=160).contains(&(c.period - c.action)), "{c:?}");
+            assert!((40..=80).contains(&c.action) && (150..=310).contains(&c.period) && (110..=230).contains(&(c.period - c.action)), "{c:?}");
             let acting = (0..c.period).filter(|t| burst_tick(salt, *t).is_some()).count() as i32;
             assert_eq!(acting, c.action, "salt {salt}");
             // the pose agrees: it moves the arms exactly in the burst, the vanilla folded arms at rest
@@ -360,6 +407,17 @@ mod tests {
                     assert_eq!(p, VoxPose::default(), "salt {salt} tick {t}");
                 }
             }
+        }
+        // playtest 1115 V3: inside a burst the swing is in strokes with real pauses (folded arms) between them, and slower than the old 0.9 rad/tick beat
+        for stir in [false, true] {
+            let c = cycle(5);
+            let start = (c.period - c.offset).rem_euclid(c.period) as f32;
+            let arms: Vec<f32> = (0..c.action * 4).map(|i| work_pose(start + i as f32 * 0.25, 5, stir).arms_x.expect("an arm pitch")).collect();
+            let still = arms.iter().filter(|x| (**x + 0.75).abs() < 1e-3).count();
+            assert!(still as f32 > arms.len() as f32 * 0.3, "pauses of folded arms in the burst (stir {stir}): {still} of {}", arms.len());
+            assert!(arms.iter().any(|x| (x + 0.75).abs() > 0.15), "and real strokes (stir {stir})");
+            let fastest = arms.windows(2).map(|w| (w[1] - w[0]).abs() * 4.0).fold(0.0f32, f32::max);
+            assert!(fastest < 0.4 * 0.9 * 0.8, "slower than the old beat (stir {stir}): {fastest}");
         }
         // villagers are staggered by their salt
         assert_ne!((cycle(1), cycle(2)), (cycle(1), cycle(1)));
@@ -425,10 +483,53 @@ mod tests {
         let mut w = VoxVillager::fresh(0);
         w.activity = act::SLEEP;
         assert!(is_sleeping(&w));
-        // face up (a quarter turn about x), not the side roll of a dying mob (z)
-        assert_eq!(LIE_FLAT.pitch, -90.0);
-        let lie = std::hint::black_box(LIE_FLAT);
-        assert!(lie.lift > 0.0 && lie.along > 0.0);
+        // the model's frame after the entity renderer's flip: up = +y, the face = -z. Turn it as `entity_render` does (the last call applies first):
+        // rotate about y by the bed angle, then about z by 90, then about y by 270
+        let rot = |p: [f32; 3], axis: usize, deg: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let [x, y, z] = p;
+            match axis {
+                0 => [x, y * c - z * s, y * s + z * c],
+                1 => [x * c + z * s, y, -x * s + z * c],
+                _ => [x * c - y * s, x * s + y * c, z],
+            }
+        };
+        let turn = |p: [f32; 3], angle: f32| rot(rot(rot(p, 1, 270.0), 2, 90.0), 1, angle);
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        // the bed block's head offsets by its direction (meta 0..3): the head is on the pillow end whatever the bed's way
+        for (meta, angle, head) in [(0, 90.0, [0.0, 0.0, 1.0]), (1, 0.0, [-1.0, 0.0, 0.0]), (2, 270.0, [0.0, 0.0, -1.0]), (3, 180.0, [1.0, 0.0, 0.0])] {
+            let up = turn([0.0, 1.0, 0.0], angle);
+            assert!(near(up, head), "bed {meta}: the head points to the pillow, got {up:?}");
+            let face = turn([0.0, 0.0, -1.0], angle);
+            assert!(near(face, [0.0, 1.0, 0.0]), "bed {meta}: the face looks up (right way up, not down or sideways), got {face:?}");
+            let (hx, hz) = lie_head_dir(angle);
+            assert!((hx - head[0]).abs() < 1e-4 && (hz - head[2]).abs() < 1e-4, "bed {meta}");
+            // the pivot (the feet) moves towards the foot, half a block, and up
+            let (ox, oy, oz) = lie_offset(angle);
+            assert!((ox + 0.5 * head[0]).abs() < 1e-4 && (oz + 0.5 * head[2]).abs() < 1e-4 && oy > 0.0, "bed {meta}");
+        }
+    }
+
+    /// Playtest 1115 V4: with the overhaul only a nitwit is green; the unemployed wear the blank farmer robe; without it the vanilla table stands.
+    #[test]
+    fn only_a_nitwit_is_green_and_the_unemployed_wear_the_blank_robe() {
+        for p in Prof::ALL {
+            let tex = villager_texture(p.family(), Some(p));
+            assert_eq!(tex == NITWIT_TEXTURE, p == Prof::Nitwit, "{p:?}: {tex}");
+        }
+        assert_eq!(villager_texture(5, Some(Prof::Unemployed)), BLANK_TEXTURE);
+        assert_eq!(villager_texture(0, Some(Prof::Unemployed)), BLANK_TEXTURE, "an unemployed villager of a farmer's family keeps the blank robe too");
+        assert_eq!(villager_texture(5, Some(Prof::Nitwit)), NITWIT_TEXTURE);
+        assert_eq!(villager_texture(3, Some(Prof::Armorer)), "textures/entity/villager/smith.png");
+        // a stale family of an overhaul villager is blank, never green; the vanilla table is unchanged
+        assert_eq!(villager_texture(9, Some(Prof::Farmer)), BLANK_TEXTURE);
+        assert_eq!(villager_texture(5, None), NITWIT_TEXTURE);
+        assert_eq!(villager_texture(1, None), "textures/entity/villager/librarian.png");
+        // the look carries the profession
+        let mut v = VoxVillager::fresh(0);
+        v.prof = Prof::Unemployed;
+        assert_eq!(VoxLook::of(&v, 0, 0.0, 0).prof, Some(Prof::Unemployed));
+        assert_eq!(VoxLook::default().prof, None);
     }
 
     #[test]

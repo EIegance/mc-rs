@@ -570,30 +570,60 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
     /// The VOX bell: the lip and the body of `vox_blocks::BELL_PARTS`, each drawn face by face (the sprite is cropped by the part's uv bounds and the face moved by
     /// its offset, so the pixels are the modern bell's) at the light of the block's own cell, with 1.6.4's face shades (bottom 0.5, top 1, north and south 0.8,
     /// west and east 0.6); no ambient occlusion. The body's underside is hidden by the lip.
+    /// Playtest 1115 V1: a hanging bell (metadata 1) is lifted 5 pixels under a 2x2 pixel hanger up to the block above; a bell on a fence (2..=5) is lifted the
+    /// same, pulled 3 pixels towards its fence and hangs from an arm (two 6 pixel bars over the body) that reaches the fence's post. The arm is cut from the body's
+    /// own pixels, so no new texture is needed.
     pub(super) fn tesselate_bell(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
+        use mc_core::bp_ext::vox_blocks as vb;
         let l = self.light_color(x, y, z);
         self.tess.brightness(l);
+        let meta = self.world.get_metadata(x, y, z);
+        let side = vb::bell_fence_side(meta);
+        let hanging = meta == vb::BELL_CEILING || side.is_some();
+        let lift = if hanging { 5.0 / 16.0 } else { 0.0 };
+        let (sx, sz) = side.map_or((0.0, 0.0), |(dx, dz)| (dx as f64 * 3.0 / 16.0, dz as f64 * 3.0 / 16.0));
         for (part, (uv, off)) in crate::vox_blocks::BELL_PARTS.iter().enumerate() {
-            self.prepare(uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
-            let (px, py, pz) = (x as f64 + off.0, y as f64 + off.1, z as f64 + off.2);
-            let shade = |s: &mut Self, v: f32| s.tess.color_f3(v, v, v);
-            if part == 0 {
-                shade(self, 0.5);
-                let sp = self.sprite(id, 0, 0);
-                self.tesselate_bottom_face(px, py, pz, sp);
+            self.bell_box(id, *uv, (x as f64 + off.0 + sx, y as f64 + off.1 + lift, z as f64 + off.2 + sz), part == 0);
+        }
+        if meta == vb::BELL_CEILING {
+            // the hanger: 2x2 pixels from the top of the body (14) to the top of the cell, over the middle
+            let uv = [2.0 / 16.0, 14.0 / 16.0, 2.0 / 16.0, 4.0 / 16.0, 1.0, 4.0 / 16.0];
+            self.bell_box(id, uv, (x as f64 + 5.0 / 16.0, y as f64, z as f64 + 5.0 / 16.0), false);
+        } else if let Some((dx, dz)) = side {
+            // the arm: along the way to the fence from the middle of the body (pixel 8 + 3 = 11 across the cell, or 5 away from it) to the fence's post
+            for lo in if dx + dz > 0 { [10.0, 16.0] } else { [0.0, -6.0] } {
+                let along = lo / 16.0 - 1.0 / 16.0;
+                let (uv, pos) = if dx != 0 {
+                    ([1.0 / 16.0, 14.0 / 16.0, 2.0 / 16.0, 7.0 / 16.0, 1.0, 4.0 / 16.0], (x as f64 + along, y as f64, z as f64 + 5.0 / 16.0))
+                } else {
+                    ([2.0 / 16.0, 14.0 / 16.0, 1.0 / 16.0, 4.0 / 16.0, 1.0, 7.0 / 16.0], (x as f64 + 5.0 / 16.0, y as f64, z as f64 + along))
+                };
+                self.bell_box(id, uv, pos, false);
             }
-            shade(self, 1.0);
-            let sp = self.sprite(id, 1, 0);
-            self.tesselate_top_face(px, py, pz, sp);
-            let side = self.sprite(id, 2, 0);
-            shade(self, 0.8);
-            self.tesselate_north_face(px, py, pz, side);
-            self.tesselate_south_face(px, py, pz, side);
-            shade(self, 0.6);
-            self.tesselate_west_face(px, py, pz, side);
-            self.tesselate_east_face(px, py, pz, side);
         }
         true
+    }
+
+    /// One box of the bell: the six faces (the bottom only when asked) with the shades of the bell, cropped by `uv` and drawn at `at`.
+    fn bell_box(&mut self, id: i32, uv: [f64; 6], at: (f64, f64, f64), bottom: bool) {
+        self.prepare(uv[0], uv[1], uv[2], uv[3], uv[4], uv[5]);
+        let (px, py, pz) = at;
+        let shade = |s: &mut Self, v: f32| s.tess.color_f3(v, v, v);
+        if bottom {
+            shade(self, 0.5);
+            let sp = self.sprite(id, 0, 0);
+            self.tesselate_bottom_face(px, py, pz, sp);
+        }
+        shade(self, 1.0);
+        let sp = self.sprite(id, 1, 0);
+        self.tesselate_top_face(px, py, pz, sp);
+        let side = self.sprite(id, 2, 0);
+        shade(self, 0.8);
+        self.tesselate_north_face(px, py, pz, side);
+        self.tesselate_south_face(px, py, pz, side);
+        shade(self, 0.6);
+        self.tesselate_west_face(px, py, pz, side);
+        self.tesselate_east_face(px, py, pz, side);
     }
 
     pub(super) fn tesselate_flower_pot(&mut self, id: i32, x: i32, y: i32, z: i32) -> bool {
