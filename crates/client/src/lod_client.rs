@@ -255,6 +255,7 @@ impl LodClient {
     #[cfg(test)]
     pub fn start(site: &LodSite, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32) -> Option<LodClient> {
         let (root, build) = Self::local_plan(site, dimension, has_sky, distance_chunks, cache_mb)?;
+        crate::net_client::chunks::tap_clear(); // (a new LOD client: nothing of the old one's watching is left)
         match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
             Ok(ingest) => Some(build(ingest)),
             Err(e) => {
@@ -314,6 +315,7 @@ impl LodClient {
     #[cfg(test)]
     pub fn start_remote(a: RemoteStart<'_>) -> Option<LodClient> {
         let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
+        crate::net_client::chunks::tap_clear(); // (a new LOD client: nothing of the old one's watching is left)
         if wipe {
             let _ = std::fs::remove_dir_all(&root);
         }

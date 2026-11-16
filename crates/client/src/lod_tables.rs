@@ -177,9 +177,9 @@ fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
     if biome > 22 {
         if let Some(band) = u8::try_from(biome).ok().and_then(mc_core::client_bands::get) {
             match kind {
-                TINT_GRASS => return band.grass as u32 & 0xFF_FFFF,
-                TINT_FOLIAGE => return band.foliage as u32 & 0xFF_FFFF,
-                TINT_WATER => return band.water as u32 & 0xFF_FFFF,
+                TINT_GRASS => return band.grass & 0xFF_FFFF,
+                TINT_FOLIAGE => return band.foliage & 0xFF_FFFF,
+                TINT_WATER => return band.water & 0xFF_FFFF,
                 _ => {}
             }
         }
