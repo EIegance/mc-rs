@@ -199,7 +199,7 @@ impl World {
         if b.base.rider != Some(player) || b.bp_credit == 0 || !boats::move_is_sane((b.base.x, b.base.y, b.base.z), (m.x, m.y, m.z)) {
             return false;
         }
-        if !(m.yaw.is_finite() && m.velocity.0.is_finite() && m.velocity.1.is_finite() && m.velocity.2.is_finite()) {
+        if !(m.yaw.is_finite() && [m.velocity.0, m.velocity.1, m.velocity.2].iter().all(|v| v.is_finite() && v.abs() <= boats::MAX_VELOCITY)) {
             return false;
         }
         b.bp_credit -= 1;

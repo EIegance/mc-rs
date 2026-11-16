@@ -290,8 +290,12 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
     let mut bytes = vec![254u8];
     bytes.extend_from_slice(&ping.buf);
     let (first, rest) = bytes.split_at(4);
+    // (no tick between the pieces: a partial ping that waited 1.5 s of wall clock is framed as it is, "swallowing the failure" like vanilla, and
+    // the rest becomes a second event: a tick that a loaded machine stretched past 1.5 s made the two transports disagree; a poll of the first
+    // bytes, with the threaded readers synced to them, is all the second piece needs to find them)
     bots[2].send_raw(first.to_vec());
-    pump(&mut server, &mut l, &mut bots);
+    sync(&mut l, &bots);
+    l.poll(&mut server);
     bots[2].send_raw(rest.to_vec());
     pump_until(&mut server, &mut l, &mut bots, "the ping answer", |_, _, b| b[2].inbuf.first() == Some(&255) && b[2].frames_peek());
     let (_, body) = bots[2].frames().remove(0);
@@ -711,6 +715,37 @@ fn the_pending_login_caps_are_settings_both_transports_apply() {
             connect(&mut server, &mut l, &mut bots);
         }
         assert_eq!(l.connection_count(), 8, "{mode:?}");
+    }
+}
+
+/// Audit 1115 #8: with `cap_loopback_pending` (`server-hardening`) a loopback address is still free of the per-address cap, but its logins in progress count in the total.
+#[test]
+fn loopback_pending_logins_count_in_the_total_with_hardening() {
+    for mode in [IoMode::Inline, IoMode::Threaded] {
+        let (mut server, mut l) = new_server(mode);
+        l.set_pending_caps(3, 1);
+        l.cap_loopback_pending = true;
+        pump(&mut server, &mut l, &mut []);
+        let mut bots = Vec::new();
+        for _ in 0..3 {
+            connect(&mut server, &mut l, &mut bots);
+        }
+        assert_eq!(l.connection_count(), 3, "{mode:?}: loopback is free of the per-address cap");
+        let mut extra = Bot::connect(l.local_port());
+        let started = Instant::now();
+        while !extra.closed && started.elapsed() < Duration::from_secs(10) {
+            pump(&mut server, &mut l, &mut bots);
+            extra.read_available();
+        }
+        assert!(extra.closed && extra.frames().iter().any(|(id, b)| *id == 255 && reason_of(b) == "Too many connections"), "{mode:?}: the fourth is turned away");
+        assert_eq!(l.connection_count(), 3);
+        // off (the default): loopback is not counted at all
+        l.cap_loopback_pending = false;
+        pump(&mut server, &mut l, &mut []);
+        for _ in 0..3 {
+            connect(&mut server, &mut l, &mut bots);
+        }
+        assert_eq!(l.connection_count(), 6, "{mode:?}");
     }
 }
 

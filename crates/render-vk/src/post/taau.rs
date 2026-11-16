@@ -146,7 +146,7 @@ pub struct Taau {
     /// The image this frame writes (the other one is the previous frame's result).
     write: usize,
     /// Per (slot, history read): the set and the views it names (colour, depth, history).
-    resolve_sets: Vec<(vk::DescriptorSet, [vk::ImageView; 3])>,
+    resolve_sets: Vec<(vk::DescriptorSet, ([vk::ImageView; 3], u64))>,
     /// Per history image: the set reading it.
     sharpen_sets: Vec<(vk::DescriptorSet, vk::ImageView)>,
     /// One uniform block of mover rectangles per frame slot.
@@ -218,7 +218,7 @@ impl Taau {
         all.extend([me.sharpen_set_layout; 2]);
         let allocated = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(me.pool).set_layouts(&all)) }
             .ctx("vkAllocateDescriptorSets")?;
-        me.resolve_sets = allocated[..MAX_SLOTS * 2].iter().map(|s| (*s, [vk::ImageView::null(); 3])).collect();
+        me.resolve_sets = allocated[..MAX_SLOTS * 2].iter().map(|s| (*s, ([vk::ImageView::null(); 3], 0))).collect();
         me.sharpen_sets = allocated[MAX_SLOTS * 2..].iter().map(|s| (*s, vk::ImageView::null())).collect();
         // bilinear: the Catmull-Rom filter is built from linear taps
         me.sampler = unsafe {
@@ -307,7 +307,7 @@ impl Taau {
         }
         self.size = (0, 0);
         for s in &mut self.resolve_sets {
-            s.1 = [vk::ImageView::null(); 3];
+            s.1 = ([vk::ImageView::null(); 3], 0);
         }
         for s in &mut self.sharpen_sets {
             s.1 = vk::ImageView::null();
@@ -411,7 +411,9 @@ impl Taau {
         }
         let views = [color_view, depth_view, self.history[r].view];
         let Some((set, bound)) = self.resolve_sets.get_mut((slot % MAX_SLOTS) * 2 + r) else { return Err(VkError::Missing("a TAAU descriptor set")) };
-        if *bound != views {
+        // (keyed on the world-target generation too: a driver may hand the handle of a destroyed view to its successor)
+        let key = (views, super::world_generation());
+        if *bound != key {
             let color = [vk::DescriptorImageInfo::default().image_view(views[0]).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let depth = [vk::DescriptorImageInfo::default().image_view(views[1]).image_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)];
             let hist = [vk::DescriptorImageInfo::default().image_view(views[2]).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
@@ -421,7 +423,7 @@ impl Taau {
                 vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(2).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&hist),
             ];
             unsafe { d.update_descriptor_sets(&writes, &[]) };
-            *bound = views;
+            *bound = key;
         }
         let set = *set;
         let identity = taau::IDENTITY.map(|v| v as f32);

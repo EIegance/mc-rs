@@ -36,7 +36,7 @@ pub struct Fxaa {
     layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
     /// One descriptor set per frame slot (the frames in flight read different images), and the view each currently names.
-    sets: Vec<(vk::DescriptorSet, vk::ImageView)>,
+    sets: Vec<(vk::DescriptorSet, (vk::ImageView, u64))>,
     sampler: vk::Sampler,
     pipelines: HashMap<i32, vk::Pipeline>,
 }
@@ -76,7 +76,7 @@ impl Fxaa {
         let all = vec![me.set_layout; MAX_SLOTS];
         let sets = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(me.pool).set_layouts(&all)) }
             .ctx("vkAllocateDescriptorSets")?;
-        me.sets = sets.into_iter().map(|s| (s, vk::ImageView::null())).collect();
+        me.sets = sets.into_iter().map(|s| (s, (vk::ImageView::null(), 0))).collect();
         // bilinear: the algorithm moves its lookup by sub-texel steps and relies on the filter
         me.sampler = unsafe {
             d.create_sampler(
@@ -151,12 +151,14 @@ impl Fxaa {
         let dev = self.device.clone();
         let d = dev.raw();
         let Some((set, bound)) = self.sets.get_mut(slot % MAX_SLOTS) else { return Err(VkError::Missing("an FXAA descriptor set")) };
-        if *bound != src_view {
+        // (keyed on the world-target generation too: a driver may hand the handle of a destroyed view to its successor)
+        let key = (src_view, super::world_generation());
+        if *bound != key {
             // (the images of earlier frames that used the old view are complete: a resize waits for the device)
             let image = [vk::DescriptorImageInfo::default().image_view(src_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let w = vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(0).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image);
             unsafe { d.update_descriptor_sets(&[w], &[]) };
-            *bound = src_view;
+            *bound = key;
         }
         let set = *set;
         // what the pass writes is read by the next scope (the GUI's `LOAD`, the upscale)

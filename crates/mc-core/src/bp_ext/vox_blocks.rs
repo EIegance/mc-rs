@@ -107,7 +107,7 @@ const WOOD: Material = Material::Wood;
 /// neighbours' faces stay) with light 13; the barrel has a block entity (a chest's, [`crate::block_entity::BlockEntity::Chest`]).
 pub(crate) const ROWS: [BlockProps; 12] = [
     row(COMPOSTER, "vox.composter", "vox_composter_side", "ComposterBlock", WOOD, true, 0.6, 0.6, 0, SOUND_WOOD),
-    BlockProps { has_block_entity: true, ..row(BARREL, "vox.barrel", "vox_barrel_side", "BarrelBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD) },
+    BlockProps { has_block_entity: true, is_analog_signal_source: true, ..row(BARREL, "vox.barrel", "vox_barrel_side", "BarrelBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD) },
     BlockProps { render_type: 24, ..row(KILN, "vox.kiln", "vox_kiln_top", "KilnBlock", Material::Iron, false, 2.0, 10.0, KILN_LIGHT, SOUND_STONE) },
     row(BUTCHER_BLOCK, "vox.butcherBlock", "vox_butcher_side", "ButcherBlock", WOOD, true, 2.0, 5.0, 0, SOUND_WOOD),
     row(CARTOGRAPHY_TABLE, "vox.cartographyTable", "vox_carto_side", "CartographyTableBlock", WOOD, true, 2.5, 2.5, 0, SOUND_WOOD),

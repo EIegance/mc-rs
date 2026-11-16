@@ -253,7 +253,8 @@ impl Net {
             (Meta::Disc { .. }, crate::art_store::State::Removed) => return refuse(self, Code::NotAllowed),
             _ => return refuse(self, Code::Invalid),
         };
-        let title = if title.trim().is_empty() { row_title } else { title.to_string() };
+        let title = custom_art::tag::clean_text(title);
+        let title = if title.is_empty() { row_title } else { title };
         let tag = DiscTag { hash: ch::hex(&hash), title, author: self.players[idx].name.clone(), seconds: seconds as i32, signal: signal as i32, look: look.clamped() };
         let eid = self.players[idx].eid;
         let written = with_player(world, eid, |_w, p| match p.open_menu.as_mut() {

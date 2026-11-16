@@ -41,7 +41,8 @@ struct Slot {
     blend: Option<Target>,
     /// The descriptor sets of the three passes (edges, weights, blend), and the view of the world image they name.
     sets: [vk::DescriptorSet; 3],
-    bound_src: vk::ImageView,
+    /// (the view, the world-target generation it was written at)
+    bound_src: (vk::ImageView, u64),
 }
 
 pub struct Smaa {
@@ -214,13 +215,13 @@ impl Smaa {
             self.slots[s].edges = Some(dev.create_target(extent, vk::Format::R8G8_UNORM, usage, vk::ImageAspectFlags::COLOR, "smaa edges")?);
             self.slots[s].blend = Some(dev.create_target(extent, vk::Format::R8G8B8A8_UNORM, usage, vk::ImageAspectFlags::COLOR, "smaa weights")?);
             self.slots[s].extent = extent;
-            self.slots[s].bound_src = vk::ImageView::null();
+            self.slots[s].bound_src = (vk::ImageView::null(), 0);
         }
         if self.slots[s].sets[0] == vk::DescriptorSet::null() {
             let layouts = [self.set_layout; 3];
             let sets = unsafe { d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts)) }.ctx("vkAllocateDescriptorSets")?;
             self.slots[s].sets = [sets[0], sets[1], sets[2]];
-            self.slots[s].bound_src = vk::ImageView::null();
+            self.slots[s].bound_src = (vk::ImageView::null(), 0);
         }
         let (edges_view, blend_view) = match (&self.slots[s].edges, &self.slots[s].blend) {
             (Some(e), Some(b)) => (e.view, b.view),
@@ -228,7 +229,8 @@ impl Smaa {
         };
         // (a descriptor set is rewritten on a change of the world image only: the commands of an earlier frame may still use it otherwise)
         {
-            if self.slots[s].bound_src != src {
+            let key = (src, super::world_generation());
+            if self.slots[s].bound_src != key {
                 let sets = self.slots[s].sets;
                 let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
                 let area = self.area.view;
@@ -247,7 +249,7 @@ impl Smaa {
                     }
                     unsafe { d.update_descriptor_sets(&writes, &[]) };
                 }
-                self.slots[s].bound_src = src;
+                self.slots[s].bound_src = key;
             }
         }
         Ok(())

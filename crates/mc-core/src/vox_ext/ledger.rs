@@ -60,7 +60,14 @@ pub enum EditError {
     NotKingdomKing,
     /// The player is too far from the Ledger (checked by the server before the edit).
     TooFar,
+    /// `server-hardening`: the list (or the number of kingdoms) is full ([`MAX_KINGDOMS`], [`MAX_LISTED`]).
+    Full,
 }
+
+/// `server-hardening` (audit 1115 #5): the most kingdoms a world keeps, and the most Kings and members one village lists. Each kingdom and name was kept for good and
+/// saved with the world, and the edits scan the lists, so a King's edits cost more with every one.
+pub const MAX_KINGDOMS: usize = 256;
+pub const MAX_LISTED: usize = 64;
 
 impl EditError {
     pub fn text(self) -> &'static str {
@@ -74,6 +81,7 @@ impl EditError {
             EditError::NotListed => "That player is not on the list.",
             EditError::NotKingdomKing => "Only a King of that kingdom can add a village to it.",
             EditError::TooFar => "You are too far from the Ledger.",
+            EditError::Full => "That list is full.",
         }
     }
 }
@@ -139,6 +147,11 @@ pub fn kingdom_name(w: &VoxWorld, v: &VoxVillage) -> String {
 
 /// Applies the edit of `player` to village number `vi` (an index of `w.villages`), checking the permission first. On an error nothing changed.
 pub fn apply_edit(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit) -> Result<(), EditError> {
+    apply_edit_with(w, vi, player, edit, false)
+}
+
+/// [`apply_edit`]; with `limits` (`server-hardening`) the kingdoms and the lists of Kings and members are capped.
+pub fn apply_edit_with(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit, limits: bool) -> Result<(), EditError> {
     if vi >= w.villages.len() {
         return Err(EditError::NotListed);
     }
@@ -160,6 +173,9 @@ pub fn apply_edit(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit) -> Res
             } else if v.invite_only {
                 return Err(EditError::InviteOnly);
             } else {
+                if limits && v.members.len() >= MAX_LISTED {
+                    return Err(EditError::Full);
+                }
                 v.members.push(name);
             }
             Ok(())
@@ -187,6 +203,9 @@ pub fn apply_edit(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit) -> Res
             if listed(&v.kings, &name) {
                 return Err(EditError::Already);
             }
+            if limits && v.kings.len() >= MAX_LISTED {
+                return Err(EditError::Full);
+            }
             remove_name(&mut v.members, &name);
             v.kings.push(name);
             Ok(())
@@ -207,6 +226,9 @@ pub fn apply_edit(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit) -> Res
             let v = &mut w.villages[vi];
             if listed(&v.kings, &name) || listed(&v.members, &name) {
                 return Err(EditError::Already);
+            }
+            if limits && v.members.len() >= MAX_LISTED {
+                return Err(EditError::Full);
             }
             v.members.push(name);
             Ok(())
@@ -237,6 +259,14 @@ pub fn apply_edit(w: &mut VoxWorld, vi: usize, player: &str, edit: &Edit) -> Res
                     w.kingdoms[k].id
                 }
                 None => {
+                    if limits && w.kingdoms.len() >= MAX_KINGDOMS {
+                        // a kingdom no village points to is dropped to make room
+                        let used: std::collections::HashSet<KingdomId> = w.villages.iter().filter_map(|v| v.kingdom).collect();
+                        w.kingdoms.retain(|k| used.contains(&k.id));
+                        if w.kingdoms.len() >= MAX_KINGDOMS {
+                            return Err(EditError::Full);
+                        }
+                    }
                     let id = w.kingdoms.iter().map(|k| k.id).max().map_or(1, |m| m + 1);
                     w.kingdoms.push(Kingdom { id, name, kings: vec![player.to_string()] });
                     id
@@ -383,5 +413,53 @@ mod tests {
     fn an_unknown_village_is_refused_not_a_crash() {
         let mut w = world();
         assert_eq!(apply_edit(&mut w, 9, "Steve", &Edit::Join), Err(EditError::NotListed));
+    }
+}
+
+#[cfg(test)]
+mod audit1115_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn world_with_king() -> VoxWorld {
+        let mut w = VoxWorld::new(Arc::new(super::super::VoxConfig::default()));
+        w.villages.push(VoxVillage { id: 1, ledger: Some(crate::chunk::BlockPos { x: 1, y: 64, z: 1 }), kings: vec!["King".into()], ..Default::default() });
+        w
+    }
+
+    /// Audit 1115 #5: with the limits on the 257th kingdom and the 65th member are refused; off, they are not.
+    #[test]
+    fn kingdoms_and_member_lists_are_capped_with_the_limits_on() {
+        for limits in [true, false] {
+            let mut w = world_with_king();
+            let mut refused_at = None;
+            for i in 0..(MAX_KINGDOMS + 5) {
+                if apply_edit_with(&mut w, 0, "King", &Edit::SetKingdom(format!("K{i}")), limits) == Err(EditError::Full) {
+                    refused_at = Some(w.kingdoms.len());
+                    break;
+                }
+            }
+            // (the village points to the newest kingdom only, so the older ones are dropped to make room)
+            assert_eq!(refused_at, None, "limits {limits}: kingdoms nobody points to are pruned, not refused");
+            assert!(w.kingdoms.len() <= if limits { MAX_KINGDOMS } else { MAX_KINGDOMS + 5 }, "limits {limits}: {}", w.kingdoms.len());
+            let mut full = false;
+            for i in 0..(MAX_LISTED + 5) {
+                full |= apply_edit_with(&mut w, 0, "King", &Edit::AddMember(format!("M{i}")), limits) == Err(EditError::Full);
+            }
+            assert_eq!((full, w.villages[0].members.len()), if limits { (true, MAX_LISTED) } else { (false, MAX_LISTED + 5) });
+        }
+    }
+
+    /// With every village pointing at its own kingdom the cap itself refuses.
+    #[test]
+    fn a_world_full_of_used_kingdoms_refuses_a_new_one() {
+        let mut w = world_with_king();
+        for i in 0..MAX_KINGDOMS as i32 {
+            w.kingdoms.push(Kingdom { id: i + 1, name: format!("K{i}"), kings: vec!["King".into()] });
+            w.villages.push(VoxVillage { id: 100 + i, kingdom: Some(i + 1), ..Default::default() });
+        }
+        assert_eq!(apply_edit_with(&mut w, 0, "King", &Edit::SetKingdom("One more".into()), true), Err(EditError::Full));
+        assert_eq!(w.kingdoms.len(), MAX_KINGDOMS);
+        assert!(apply_edit_with(&mut w, 0, "King", &Edit::SetKingdom("One more".into()), false).is_ok());
     }
 }

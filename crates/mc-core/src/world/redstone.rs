@@ -1106,7 +1106,7 @@ impl World {
     }
 
     /// `Block.isAnalogSignalSource` + `getAnalogSignal` for the blocks that have one.
-    fn analog_signal(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<i32> {
+    pub(super) fn analog_signal(&mut self, id: i32, x: i32, y: i32, z: i32) -> Option<i32> {
         Some(match id {
             // DispenserBlock / DropperBlock, FurnaceBlock, HopperBlock, BrewingStandBlock: their block entity's inventory
             23 | 158 | 61 | 62 | 154 | 117 => {
@@ -1122,6 +1122,15 @@ impl World {
             }
             54 | 146 => {
                 let items = self.chest_inventory(id, x, y, z);
+                Self::inventory_analog_signal(items.as_deref())
+            }
+            // BarrelBlock (a 27-slot chest block entity): its own slots only, never joined with a neighbour (`chests.rs`)
+            207 => {
+                let items: Option<Vec<Option<ItemStack>>> = match self.get_block_entity(x, y, z) {
+                    Some(BlockEntity::Chest(c)) => Some(c.inventory.clone()),
+                    None => None,
+                    other => panic!("ClassCastException: not a barrel ({other:?})"),
+                };
                 Self::inventory_analog_signal(items.as_deref())
             }
             // CauldronBlock: the water level

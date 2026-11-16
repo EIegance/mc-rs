@@ -86,11 +86,10 @@ impl Net {
     pub(crate) fn handle_interact_entity(&mut self, world: &mut World, idx: usize, target: i32, action: i32) {
         let eid = self.players[idx].eid;
         // a part of an ender dragon: its network id follows the dragon's own (`ServerWorld.entitiesById` holds the parts)
-        let part = world.entity_order.iter().copied().find_map(|id| match world.entity_map.get(&id) {
-            Some(Entity::PathMob(m)) if m.kind == mc_core::entity::MobKind::EnderDragon && (m.base.network_id + 1..=m.base.network_id + 7).contains(&target) => {
-                Some((id, (target - m.base.network_id - 1) as usize))
-            }
-            _ => None,
+        // (a dragon's part k is network id + 1 + k: the dragon is looked up by each of the seven, not by a scan of the world)
+        let part = (1..=7).find_map(|k| {
+            let id = world.entity_by_network_id(target.wrapping_sub(k))?;
+            matches!(world.entity_map.get(&id), Some(Entity::PathMob(m)) if m.kind == mc_core::entity::MobKind::EnderDragon).then_some((id, (k - 1) as usize))
         });
         if let Some((did, k)) = part {
             let (px, py, pz) = Self::player_pos(world, eid);
@@ -109,7 +108,7 @@ impl Net {
             }
             return;
         }
-        let Some(tid) = world.entity_order.iter().copied().find(|id| world.entity_map.get(id).is_some_and(|e| e.base().network_id == target)) else { return };
+        let Some(tid) = world.entity_by_network_id(target) else { return };
         let (px, py, pz) = Self::player_pos(world, eid);
         let t = &world.entity_map[&tid];
         let b = t.base();

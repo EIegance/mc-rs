@@ -648,6 +648,8 @@ pub struct AcceptShared {
     ips: Mutex<HashMap<IpAddr, IpState>>,
     pub throttle_ms: AtomicU64,
     pub limit_loopback: AtomicBool,
+    /// `server-hardening`: loopback connections count for the total pending-login cap (a tunnel or proxy agent makes every player a loopback one).
+    pub cap_loopback: AtomicBool,
     pub max_pending: AtomicUsize,
     pub max_pending_per_ip: AtomicUsize,
     /// [`WRITE_STALL`] for the connections made from now on (a test shortens it).
@@ -734,6 +736,7 @@ impl ThListener {
             ips: Mutex::new(HashMap::new()),
             throttle_ms: AtomicU64::new(0),
             limit_loopback: AtomicBool::new(false),
+            cap_loopback: AtomicBool::new(false),
             max_pending: AtomicUsize::new(DEFAULT_MAX_PENDING_LOGINS),
             max_pending_per_ip: AtomicUsize::new(DEFAULT_MAX_PENDING_PER_ADDR),
             stall_ms: AtomicU64::new(WRITE_STALL.as_millis() as u64),
@@ -814,13 +817,15 @@ fn accept_loop(listener: &TcpListener, acc: &AcceptShared, wake: &Wake) {
                 }
                 let ip = addr_key(a.ip());
                 let exempt = ip.is_loopback() && !acc.limit_loopback.load(Acquire);
-                if !exempt {
+                // (an exempt address under `cap_loopback`: no throttle and no per-address cap, but its logins in progress count in the total)
+                let cap_lo = exempt && acc.cap_loopback.load(Acquire);
+                if !exempt || cap_lo {
                     let now = Instant::now();
-                    let throttle = Duration::from_millis(acc.throttle_ms.load(Acquire));
+                    let throttle = if cap_lo { Duration::ZERO } else { Duration::from_millis(acc.throttle_ms.load(Acquire)) };
                     let mut ips = lk(&acc.ips);
                     ips.retain(|_, st| st.pending > 0 || now.duration_since(st.last) < throttle);
                     // (0: no cap)
-                    let (per_ip, total) = (acc.max_pending_per_ip.load(Acquire), acc.max_pending.load(Acquire));
+                    let (per_ip, total) = (if cap_lo { 0 } else { acc.max_pending_per_ip.load(Acquire) }, acc.max_pending.load(Acquire));
                     let refuse = if !throttle.is_zero() && ips.get(&ip).is_some_and(|st| now.duration_since(st.last) < throttle) {
                         Some("Connection throttled! Please wait before reconnecting.")
                     } else if (per_ip > 0 && ips.get(&ip).map_or(0, |st| st.pending) >= per_ip) || (total > 0 && acc.pending.load(Acquire) >= total) {
@@ -842,7 +847,7 @@ fn accept_loop(listener: &TcpListener, acc: &AcceptShared, wake: &Wake) {
                 }
                 let _ = s.set_nonblocking(false);
                 let _ = s.set_nodelay(true);
-                lk(&acc.queue).push((s, a, !exempt));
+                lk(&acc.queue).push((s, a, !exempt || cap_lo));
                 wake.notify();
             }
             Err(_) => {

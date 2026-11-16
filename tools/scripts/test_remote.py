@@ -1099,5 +1099,125 @@ class CacheLockContention(unittest.TestCase):
         self.assertEqual(remote.load_cache()["n"], 16)
 
 
+class SweepStaleArtifacts(unittest.TestCase):
+    """The pure selection of the pre-job sweep (stale_hashes, sweep_plan); nothing here touches a VM."""
+    OLD = 10 ** 6  # the VM clock; the mtimes below are far older than SWEEP_MIN_AGE_S
+
+    def test_keeps_two_newest_hashes_per_stem(self):
+        entries = [("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
+                   ("foo-bbbbbbbbbbbbbbbb.rlib", 5)]
+        # the .rlib hash counts in the library group (own 2 newest), so only the bin hash 0123 goes
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("foo", "0123456789abcdef")})
+
+    def test_hash_mtime_is_its_newest_file(self):
+        entries = [("foo-1111111111111111.d", 1), ("foo-1111111111111111", 40), ("foo-2222222222222222", 30),
+                   ("foo-3333333333333333", 20)]
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("foo", "3333333333333333")})
+
+    def test_unhashed_names_and_other_stems_untouched(self):
+        entries = [("libx.rlib", 1), ("foo-fingerprint", 2), ("bar-0123456789abcdef", 1), ("bar-fedcba9876543210", 2),
+                   ("bar-aaaaaaaaaaaaaaaa", 3), ("baz-cccccccccccccccc", 0)]
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("bar", "0123456789abcdef")})
+
+    def test_stem_with_hyphens(self):
+        entries = [("my-crate-0123456789abcdef", 1), ("my-crate-fedcba9876543210", 2), ("my-crate-aaaaaaaaaaaaaaaa", 3)]
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("my-crate", "0123456789abcdef")})
+
+    def test_fresh_hash_is_never_stale(self):
+        # 3 hashes; the oldest is 5 h old (< 6 h), so a live build's hash survives even beyond the 2 newest
+        now = 100000
+        entries = [("foo-0123456789abcdef", now - 5 * 3600), ("foo-fedcba9876543210", now - 10),
+                   ("foo-aaaaaaaaaaaaaaaa", now - 5)]
+        self.assertEqual(remote.stale_hashes(entries, now), set())
+
+    def test_age_boundary_is_six_hours(self):
+        now = 100000
+        entries = [("foo-0123456789abcdef", now - 6 * 3600), ("foo-fedcba9876543210", now - 1),
+                   ("foo-aaaaaaaaaaaaaaaa", now - 2), ("foo-bbbbbbbbbbbbbbbb", now - 6 * 3600 + 1)]
+        self.assertEqual(remote.stale_hashes(entries, now), {("foo", "0123456789abcdef")})
+
+    def test_sweep_plan_groups_by_deps_dir_and_drops_units(self):
+        text = ("NOW 1000000\n"
+                "t/debug/deps/foo-0123456789abcdef\t10\t100\nt/debug/deps/foo-fedcba9876543210\t30\t200\n"
+                "t/debug/deps/foo-aaaaaaaaaaaaaaaa\t20\t300\nt/release/deps/foo-0123456789abcdef\t10\t1000\n"
+                "t/release/deps/foo-fedcba9876543210\t30\t2000\ngarbage\n")
+        paths, total = remote.sweep_plan(text)
+        self.assertEqual(total, 100)
+        self.assertIn("t/debug/deps/foo-0123456789abcdef", paths)
+        self.assertIn("t/debug/.fingerprint/foo-0123456789abcdef", paths)
+        self.assertIn("t/debug/build/foo-0123456789abcdef", paths)
+        self.assertFalse(any("release" in p or "foo-fedcba" in p for p in paths))
+
+    def test_sweep_plan_unit_names_for_hyphenated_package(self):
+        text = ("NOW 1000000\nt/debug/deps/my_crate-0123456789abcdef\t10\t5\n"
+                "t/debug/deps/my_crate-fedcba9876543210\t30\t5\nt/debug/deps/my_crate-aaaaaaaaaaaaaaaa\t20\t5\n")
+        paths, _ = remote.sweep_plan(text)
+        self.assertIn("t/debug/build/my-crate-0123456789abcdef", paths)
+        self.assertIn("t/debug/.fingerprint/my-crate-0123456789abcdef", paths)
+
+    def test_sweep_plan_keeps_fresh_hashes_and_units(self):
+        now = 1000000
+        text = (f"NOW {now}\nt/debug/deps/foo-0123456789abcdef\t{now - 60}\t100\n"
+                f"t/debug/deps/foo-fedcba9876543210\t{now - 50}\t200\n"
+                f"t/debug/deps/foo-aaaaaaaaaaaaaaaa\t{now - 40}\t300\n")
+        self.assertEqual(remote.sweep_plan(text), ([], 0))
+
+    def test_sweep_plan_without_clock_deletes_nothing(self):
+        self.assertEqual(remote.sweep_plan("t/debug/deps/foo-0123456789abcdef\t10\t100\n"
+                                           "t/debug/deps/foo-fedcba9876543210\t30\t200\n"
+                                           "t/debug/deps/foo-aaaaaaaaaaaaaaaa\t20\t300\n"), ([], 0))
+        self.assertEqual(remote.sweep_plan(""), ([], 0))
+
+    def test_lib_rlib_rmeta_d_and_bin_names_are_one_hash(self):
+        # cargo's names for one hash: libeframe-<h>.rlib / .rmeta, eframe-<h>.d, eframe-<h> (bin); judged ONCE by the newest
+        h1, h2, h3 = "1" * 16, "2" * 16, "3" * 16
+        entries = [(f"libeframe-{h1}.rlib", 1), (f"libeframe-{h1}.rmeta", 2), (f"eframe-{h1}.d", 90000),  # h1: .d is fresh
+                   (f"libeframe-{h2}.rlib", 10), (f"eframe-{h2}.d", 11),
+                   (f"libeframe-{h3}.rlib", 20), (f"libeframe-{h3}.rmeta", 21), (f"eframe-{h3}.d", 22)]
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("eframe", h2)})
+
+    def test_sweep_plan_never_half_deletes_a_hash(self):
+        h1, h2, h3 = "a" * 16, "b" * 16, "c" * 16
+        files = [(f"libegui_glow-{h1}.rlib", 1), (f"libegui_glow-{h1}.rmeta", 2), (f"egui_glow-{h1}.d", 3),
+                 (f"libegui_glow-{h2}.rlib", 20), (f"libegui_glow-{h2}.rmeta", 21), (f"egui_glow-{h2}.d", 22),
+                 (f"libegui_glow-{h3}.rlib", 30), (f"libegui_glow-{h3}.rmeta", 31), (f"egui_glow-{h3}.d", 32)]
+        text = ("NOW 1000000\n" + "".join(f"t/debug/deps/{n}\t{t}\t10\n" for n, t in files)
+                + f"t/debug/.fingerprint/egui-glow-{h1}\t1\t0\nt/debug/.fingerprint/egui-glow-{h2}\t20\t0\n"
+                + f"t/debug/build/egui-glow-{h1}\t1\t0\n")
+        paths, total = remote.sweep_plan(text)
+        self.assertEqual(total, 30)
+        for n in (f"libegui_glow-{h1}.rlib", f"libegui_glow-{h1}.rmeta", f"egui_glow-{h1}.d"):
+            self.assertIn(f"t/debug/deps/{n}", paths)
+        self.assertIn(f"t/debug/.fingerprint/egui-glow-{h1}", paths)
+        self.assertIn(f"t/debug/build/egui-glow-{h1}", paths)
+        # a kept hash loses nothing: no file, fingerprint or build unit of h2 / h3
+        self.assertFalse(any(h2 in p or h3 in p for p in paths))
+
+    def test_sweep_plan_keeps_whole_hash_when_one_file_is_fresh(self):
+        h1 = "a" * 16
+        files = [(f"libfoo-{h1}.rlib", 1), (f"libfoo-{h1}.rmeta", 2), (f"foo-{h1}.d", 999999),
+                 ("libfoo-" + "b" * 16 + ".rlib", 20), ("libfoo-" + "c" * 16 + ".rlib", 30),
+                 ("libfoo-" + "d" * 16 + ".rlib", 40)]
+        text = "NOW 1000000\n" + "".join(f"t/debug/deps/{n}\t{t}\t10\n" for n, t in files)
+        paths, _ = remote.sweep_plan(text)
+        self.assertFalse(any(h1 in p for p in paths))
+        self.assertTrue(any("b" * 16 in p for p in paths))
+
+    def test_lib_prefix_only_stripped_from_library_artifacts(self):
+        self.assertEqual(remote.artifact_key("libc-" + "1" * 16 + ".d")[0], "libc")
+        self.assertEqual(remote.artifact_key("liblibc-" + "1" * 16 + ".rlib")[0], "libc")
+        self.assertEqual(remote.artifact_key("libfoo_derive-" + "1" * 16 + ".so")[:2], ("foo-derive", "1" * 16))
+
+    def test_no_sweep_env_skips_the_vm(self):
+        with mock.patch.dict(os.environ, {"MCRS_NO_SWEEP": "1"}), mock.patch.object(remote, "ssh") as ssh:
+            remote.sweep_target("gcp", "s-x")
+        ssh.assert_not_called()
+
+    def test_missing_target_deletes_nothing(self):
+        with mock.patch.object(remote, "ssh", return_value=(0, b"NOW 1\n", b"")) as ssh:
+            remote.sweep_target("gcp", "s-x")
+        self.assertEqual(ssh.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

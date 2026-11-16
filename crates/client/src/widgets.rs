@@ -181,6 +181,12 @@ impl TextField {
         self.selection_start
     }
 
+    /// Drops the selection and keeps the cursor and the text: an edit that works on the characters before the cursor (a Tab's command suggestion)
+    /// must not take the selection with it.
+    pub fn collapse_selection(&mut self) {
+        self.selection_end = self.selection_start;
+    }
+
     /// `getWordSkipPosition(offset, cursor, skipOverSpaces)`.
     pub fn word_skip_position(&self, offset: i32, cursor: usize, skip_spaces: bool) -> usize {
         let mut p = cursor;
@@ -804,6 +810,19 @@ impl ListWidget {
 
 #[cfg(test)]
 mod tests {
+    /// Tab with a selected command (audit 1115, finding 5): collapsing keeps the line; the selection is gone and the characters before the cursor stay.
+    #[test]
+    fn collapsing_a_selection_keeps_the_text_and_the_cursor() {
+        let mut f = super::TextField::new(0, 0, 100, 20);
+        f.text = "/give Ste".chars().collect();
+        f.selection_start = 0;
+        f.selection_end = 9;
+        f.collapse_selection();
+        assert_eq!(f.text(), "/give Ste");
+        assert_eq!(f.selected_text(), "");
+        assert_eq!(f.cursor(), 0);
+    }
+
     /// Voice audit 2026-11-11 (10): a masked field draws one star per character and keeps the typed text.
     #[test]
     fn a_masked_field_draws_stars() {
