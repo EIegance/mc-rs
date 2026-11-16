@@ -1,34 +1,388 @@
-//! VOX farming like 1.14 (alpha 5, A5-5; ALPHA5 1.4). A5-0 holds the contract only: the runtime type, the dawn hook and the `PHASE_FARM` goal tick, all empty. Today's farmer
-//! work stays in `schedule.rs` (`vox_farm_tick`) until A5-5 moves it here.
+//! VOX farming like 1.14 (alpha 5, A5-5; ALPHA5 1.4), behind `vox-village-work` (off: `schedule.rs`'s `vox_farm_tick`, the alpha-2 sampler, untouched).
+//!
+//! A farmer lists the farmland around its composter (up to `farm.max-cells`, runtime only, rebuilt once a day and after a load) and, in the work window, runs
+//! `PHASE_FARM`: every `farm.check-ticks` it looks at the next `farm.cells-per-check` cells of the list (a cursor, 8 block reads) and walks to the first one that
+//! needs work: a ripe crop is harvested (break particles, the yield into the pocket) and replanted from the pocket, empty farmland with air above is planted
+//! with the crop it holds most of, and from level 3 an unripe crop gets bone meal out of the composter's store. When a whole pass finds nothing the farmer goes
+//! to the composter, puts the seeds above `farm.keep-seeds` into its fill (and a bone meal into the store at 8) and rests for [`REST_TICKS`]; the plain work
+//! phase (`PHASE_WORK`, where the A5-3 producers store the harvest) takes over until the next round. No tilling (the player makes the fields).
 
 use super::super::ai::Navigation;
+use super::schedule::{add_item, take_item, vox_mut};
 use super::*;
+use crate::vox_ext::types::{act, flag};
+use crate::vox_ext::work::Store;
 
-/// The farmland a farmer remembers from the dawn scan (runtime only; `VoxRuntime.fields`, by villager entity id).
+/// The planting items of the crops of 1.6.4 and the block each one plants: (item, block).
+const CROPS: [(i32, i32); 3] = [(295, 59), (391, 141), (392, 142)];
+/// Bone meal (`dye` damage 15).
+const BONE_MEAL: (i32, i32) = (351, 15);
+/// The wheat seeds the composter takes (carrots and potatoes are food: they go to the larder, never into the fill).
+const SEEDS: i32 = 295;
+/// Ticks a farmer rests at the composter after a pass that found nothing to do.
+pub const REST_TICKS: i64 = 600;
+/// Ticks a farmer may spend on one cell before it gives the cell up (a cell it cannot reach).
+const CELL_TICKS: i64 = 400;
+/// Squared distance (feet to the crop cell) from which a farmer works a cell.
+const REACH2: f64 = 2.5 * 2.5;
+/// Squared distance to the composter from which the compost step is done.
+const COMPOST_REACH2: f64 = 3.0 * 3.0;
+/// The runtime list of an entity id is dropped when the table grows past this (dead farmers leave entries).
+const PRUNE_AT: usize = 256;
+
+/// The farmland a farmer remembers (runtime only; `VoxRuntime.fields`, by villager entity id).
 #[derive(Clone, Debug, Default)]
 pub struct Fields {
-    /// Up to `farm.max-cells` farmland cells.
+    /// Up to `farm.max-cells` farmland positions, nearest to the composter first.
     pub cells: Vec<[i32; 3]>,
     /// The next cell to check (`farm.cells-per-check` at a time).
     pub cursor: usize,
+    /// The day the list was made.
+    pub day: i64,
+    /// Cells looked at in a row with nothing to do (a full list of them ends the pass).
+    pub idle: usize,
+    /// The pass found nothing: the farmer walks to the composter for the compost step.
+    pub composting: bool,
+    /// No new pass before this world time.
+    pub rest_until: i64,
+    /// The world time the farmer started on its current cell (the give-up clock).
+    pub since: i64,
+}
+
+/// What a farmland cell needs done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    /// Not farmland (any more): off the list.
+    Gone,
+    Nothing,
+    Harvest,
+    Plant,
+    BoneMeal,
+}
+
+/// The crop block of a planting item (None: not a planting item).
+pub fn crop_block(item: i32) -> Option<i32> {
+    CROPS.iter().find(|c| c.0 == item).map(|c| c.1)
+}
+
+/// The item a ripe crop block gives and the item that replants it: (produce, seed).
+fn produce_of(block: i32) -> Option<(i32, i32)> {
+    match block {
+        59 => Some((296, 295)),
+        141 => Some((391, 391)),
+        142 => Some((392, 392)),
+        _ => None,
+    }
+}
+
+/// The planting item a pocket holds most of (ties: the earlier of wheat seeds, carrots, potatoes).
+pub fn best_planting(inv: &[ItemStack]) -> Option<i32> {
+    let mut best: Option<(i32, i32)> = None;
+    for (item, _) in CROPS {
+        let n: i32 = inv.iter().filter(|s| s.id == item).map(|s| s.size).sum();
+        if n > 0 && best.is_none_or(|b| n > b.1) {
+            best = Some((item, n));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// The pass is over: every cell of the list was looked at in a row without work.
+fn pass_over(f: &Fields) -> bool {
+    f.idle >= f.cells.len()
+}
+
+/// How many seeds a farmer puts into the composter (everything above `keep`).
+pub fn compost_excess(seeds: i32, keep: i32) -> i32 {
+    (seeds - keep.max(0)).max(0)
 }
 
 impl World {
-    /// The dawn slot of the field lists (A5-5 fills it; runs only with `vox-village-work`).
+    /// The village dawn slot of the field lists: nothing to do, the lists are made once a day in the farmer's first field tick (off the dawn read budget).
     pub(in crate::world) fn vox_fields_dawn(&mut self, _cfg: &std::sync::Arc<VoxConfig>, _village: usize, _day: i64) {}
 
-    /// The goal tick of `PHASE_FARM` (A5-5 fills it; nothing picks the phase yet).
+    /// A block id of a loaded cell, 0 outside the world, -1 in an unloaded chunk. Not the dawn scan's counted read (`vox_block`): a farmer's work is no dawn load.
+    fn farm_block(&mut self, x: i32, y: i32, z: i32) -> i32 {
+        if !self.y_in_world(y) {
+            return 0;
+        }
+        if self.chunks.get(&(x >> 4, z >> 4)).is_none() {
+            return -1;
+        }
+        self.get_block(x, y, z)
+    }
+
+    /// The pick of the schedule (work window): a farmer with a job takes the field phase while its list is new, due, or not made today. A farmer whose list is
+    /// empty or that rests picks the plain work phase.
+    pub(in crate::world) fn vox_farm_wanted(&self, id: u64) -> bool {
+        let day = self.day_time / 24000;
+        match self.vox.as_ref().and_then(|v| v.rt.fields.get(&id)) {
+            None => true,
+            Some(f) if f.day != day => true,
+            Some(f) => !f.cells.is_empty() && self.time >= f.rest_until,
+        }
+    }
+
+    /// The farmland around a composter, nearest first, at most `farm.max-cells` (one pass over the large work box; loaded cells only).
+    fn vox_field_scan(&mut self, cfg: &VoxConfig, job: [i32; 3]) -> Vec<[i32; 3]> {
+        let r = cfg.role_large_radius;
+        let mut cells = Vec::new();
+        for dy in -2..=1 {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let (x, y, z) = (job[0] + dx, job[1] + dy, job[2] + dz);
+                    if self.farm_block(x, y, z) == 60 {
+                        cells.push([x, y, z]);
+                    }
+                }
+            }
+        }
+        let d2 = |c: &[i32; 3]| (c[0] - job[0]).pow(2) + (c[1] - job[1]).pow(2) + (c[2] - job[2]).pow(2);
+        cells.sort_by_key(|c| (d2(c), c[0], c[2], c[1]));
+        cells.truncate(cfg.farm_max_cells.max(0) as usize);
+        cells
+    }
+
+    /// What the cell `c` (farmland) needs now, for a farmer with the planting item `plant` and, when `bone` is set, bone meal to use.
+    fn farm_need(&mut self, c: [i32; 3], plant: bool, bone: bool) -> Work {
+        match self.farm_block(c[0], c[1], c[2]) {
+            60 => {}
+            // (an unloaded chunk: not now, not gone)
+            -1 => return Work::Nothing,
+            _ => return Work::Gone,
+        }
+        match self.farm_block(c[0], c[1] + 1, c[2]) {
+            59 | 141 | 142 => {
+                if self.get_block_metadata(c[0], c[1] + 1, c[2]) >= 7 {
+                    Work::Harvest
+                } else if bone {
+                    Work::BoneMeal
+                } else {
+                    Work::Nothing
+                }
+            }
+            0 if plant => Work::Plant,
+            _ => Work::Nothing,
+        }
+    }
+
+    /// The arm swing of a villager (the animation reaches the players that see it).
+    pub(in crate::world) fn vox_swing(&mut self, e: &EntityBase, l: &mut LivingBase) {
+        if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
+            l.arm_swinging_ticks = -1;
+            l.arm_swinging = true;
+            self.entity_notify(EntityEvent::Animation { entity: e.network_id, action: 1 });
+        }
+    }
+
+    /// The goal tick of `PHASE_FARM` (`target` is the composter, `spot` the crop cell the farmer works on, `timer` the goal's tick counter).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_farm_goal_tick(
         &mut self,
-        _cfg: &VoxConfig,
-        _e: &EntityBase,
-        _l: &mut LivingBase,
-        _nav: &mut Navigation,
-        _ax: &mut AnimalCtx,
-        _target: (i32, i32, i32),
-        _spot: &mut Option<(i32, i32, i32)>,
-        _timer: &mut i32,
+        cfg: &VoxConfig,
+        e: &EntityBase,
+        l: &mut LivingBase,
+        nav: &mut Navigation,
+        ax: &mut AnimalCtx,
+        target: (i32, i32, i32),
+        spot: &mut Option<(i32, i32, i32)>,
+        timer: &mut i32,
     ) {
+        *timer += 1;
+        let day = self.day_time / 24000;
+        if ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::WORKED == 0) {
+            vox_mut(ax).flags |= flag::WORKED;
+        }
+        let job = [target.0, target.1, target.2];
+        let mut f = match self.vox.as_mut().and_then(|v| v.rt.fields.remove(&e.id)) {
+            Some(f) if f.day == day => f,
+            _ => {
+                let cells = self.vox_field_scan(cfg, job);
+                if let Some(v) = self.vox.as_mut() {
+                    if v.rt.fields.len() > PRUNE_AT {
+                        let live: std::collections::HashSet<u64> = self.entity_map.keys().copied().collect();
+                        v.rt.fields.retain(|k, _| live.contains(k));
+                    }
+                }
+                *spot = None;
+                Fields { cells, day, ..Default::default() }
+            }
+        };
+        self.vox_farm_step(cfg, e, l, nav, ax, job, spot, *timer, &mut f);
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.fields.insert(e.id, f);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn vox_farm_step(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: [i32; 3], spot: &mut Option<(i32, i32, i32)>, timer: i32, f: &mut Fields) {
+        let (day, now) = (self.day_time / 24000, self.time);
+        if f.cells.is_empty() {
+            // no farmland: nothing to tend today (the plain work phase)
+            f.rest_until = (day + 1) * 24000;
+            return;
+        }
+        if f.composting {
+            let (cx, cy, cz) = self.vox_approach((job[0], job[1], job[2]));
+            let d2 = (e.x - (job[0] as f64 + 0.5)).powi(2) + (e.y - job[1] as f64).powi(2) + (e.z - (job[2] as f64 + 0.5)).powi(2);
+            if d2 <= COMPOST_REACH2 {
+                nav.path = None;
+                self.vox_farm_compost(cfg, l, ax, job);
+                f.composting = false;
+                f.idle = 0;
+                f.rest_until = now + REST_TICKS;
+                super::show::set_activity(ax, act::WORK);
+            } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                // (cannot reach the composter: the next round after the rest)
+                f.composting = false;
+                f.rest_until = now + REST_TICKS;
+            }
+            return;
+        }
+        if let Some((cx, cy, cz)) = *spot {
+            let near = (e.x - (cx as f64 + 0.5)).powi(2) + (e.y - cy as f64).powi(2) + (e.z - (cz as f64 + 0.5)).powi(2) <= REACH2;
+            if near {
+                nav.path = None;
+                super::show::set_activity(ax, act::WORK);
+                self.vox_farm_act(cfg, e, l, ax, job, [cx, cy - 1, cz], f);
+                *spot = None;
+            } else if now - f.since > CELL_TICKS {
+                self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                *spot = None;
+            } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                *spot = None;
+            } else {
+                super::show::set_activity(ax, act::IDLE);
+            }
+            return;
+        }
+        // look at the next cells (the first one with work becomes the spot)
+        if timer % cfg.farm_check_ticks.max(1) != 1 {
+            return;
+        }
+        let (plant, level, stock) = {
+            let v = ax.vil.vox.as_deref();
+            (v.and_then(|v| best_planting(&v.inventory)).is_some(), v.map_or(1, |v| v.level), self.vox.as_ref().map_or(0, |w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1)))
+        };
+        let bone = level >= 3 && stock > 0;
+        for _ in 0..cfg.farm_cells_per_check.max(1) {
+            if f.cells.is_empty() {
+                break;
+            }
+            f.cursor %= f.cells.len();
+            let c = f.cells[f.cursor];
+            match self.farm_need(c, plant, bone) {
+                Work::Gone => {
+                    f.cells.remove(f.cursor);
+                    continue;
+                }
+                Work::Nothing => {
+                    f.cursor += 1;
+                    f.idle += 1;
+                }
+                _ => {
+                    f.cursor += 1;
+                    f.idle = 0;
+                    f.since = now;
+                    *spot = Some((c[0], c[1] + 1, c[2]));
+                    return;
+                }
+            }
+            if pass_over(f) {
+                f.composting = true;
+                return;
+            }
+        }
+        if f.cells.is_empty() || pass_over(f) {
+            f.composting = true;
+        }
+    }
+
+    fn farm_drop_cell(&self, f: &mut Fields, c: [i32; 3]) {
+        if let Some(i) = f.cells.iter().position(|x| *x == c) {
+            f.cells.remove(i);
+        }
+    }
+
+    /// The work on one cell, decided again at the cell (the world may have changed on the way).
+    #[allow(clippy::too_many_arguments)]
+    fn vox_farm_act(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, job: [i32; 3], c: [i32; 3], _f: &mut Fields) {
+        let (plant, level) = {
+            let v = ax.vil.vox.as_deref();
+            (v.and_then(|v| best_planting(&v.inventory)), v.map_or(1, |v| v.level))
+        };
+        let bone = level >= 3 && self.vox.as_ref().is_some_and(|w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1) > 0);
+        let (x, y, z) = (c[0], c[1] + 1, c[2]);
+        match self.farm_need(c, plant.is_some(), bone) {
+            Work::Harvest => {
+                let id = self.get_block(x, y, z);
+                let meta = self.get_block_metadata(x, y, z);
+                let Some((item, seed)) = produce_of(id) else { return };
+                self.vox_swing(e, l);
+                self.set_block_with_metadata(x, y, z, 0, 0, 3);
+                self.do_event(None, 2001, x, y, z, id | (meta << 12));
+                let n = 1 + l.random.next_int_bounded(2);
+                let extra = l.random.next_int_bounded(3);
+                let v = vox_mut(ax);
+                add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
+                // (a stalk always leaves one seed for the replanting: the farmer does not run out)
+                if id == 59 {
+                    add_item(cfg, &mut v.inventory, ItemStack::new(295, extra.max(1), 0));
+                }
+                // replant the same crop from the pocket
+                if take_item(&mut v.inventory, seed, 1) {
+                    self.set_block_with_metadata(x, y, z, id, 0, 3);
+                }
+            }
+            Work::Plant => {
+                let Some(item) = plant else { return };
+                let Some(block) = crop_block(item) else { return };
+                let took = take_item(&mut vox_mut(ax).inventory, item, 1);
+                if took {
+                    self.vox_swing(e, l);
+                    self.set_block_with_metadata(x, y, z, block, 0, 3);
+                }
+            }
+            Work::BoneMeal => {
+                let took = self.vox.as_mut().map_or(0, |w| w.store_take(job, BONE_MEAL.0, BONE_MEAL.1, 1));
+                if took > 0 {
+                    self.vox_swing(e, l);
+                    let mut stack = ItemStack::new(BONE_MEAL.0, 1, BONE_MEAL.1);
+                    self.bone_meal_use_on(&mut stack, x, y, z);
+                }
+            }
+            Work::Gone | Work::Nothing => {}
+        }
+    }
+
+    /// The end of a pass: the seeds above `farm.keep-seeds` go into the composter's fill (`farm.compost-chance` percent each); at 8 the fill gives one bone meal into the
+    /// store (when the store is full the bone meal is lost, the fill restarts).
+    fn vox_farm_compost(&mut self, cfg: &VoxConfig, l: &mut LivingBase, ax: &mut AnimalCtx, job: [i32; 3]) {
+        let seeds: i32 = ax.vil.vox.as_deref().map_or(0, |v| v.inventory.iter().filter(|s| s.id == SEEDS).map(|s| s.size).sum());
+        let n = compost_excess(seeds, cfg.farm_keep_seeds);
+        if n == 0 {
+            return;
+        }
+        take_item(&mut vox_mut(ax).inventory, SEEDS, n);
+        let mut gained = 0;
+        for _ in 0..n {
+            if l.random.next_int_bounded(100) < cfg.farm_compost_chance {
+                gained += 1;
+            }
+        }
+        let Some(w) = self.vox.as_mut() else { return };
+        let (prof, slots) = (Prof::Farmer.id(), cfg.stores_slots.max(1) as usize);
+        let st = w.stores.entry(job).or_insert_with(|| Store::new(prof));
+        let mut fill = i32::from(st.fill) + gained;
+        while fill >= 8 {
+            fill -= 8;
+            st.put(slots, &ItemStack::new(BONE_MEAL.0, 1, BONE_MEAL.1));
+        }
+        st.fill = fill as u8;
     }
 }
+
+#[cfg(test)]
+#[path = "farm_tests.rs"]
+mod tests;

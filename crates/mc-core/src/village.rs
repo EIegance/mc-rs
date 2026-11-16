@@ -558,6 +558,8 @@ pub struct VillagerState {
     /// An animal (alpha 2, E3): a villager set its love / it was born of a pair a villager set in love (`VoxBred` in the save; read only with the overhaul on).
     pub vox_love: bool,
     pub vox_bred: bool,
+    /// A keeper villager walks to its pair holding the animals' feed (alpha 5, A5-5; runtime): the show leaves its hand alone.
+    pub vox_feed: bool,
 }
 
 impl Default for VillagerState {
@@ -585,6 +587,7 @@ impl Default for VillagerState {
             vox_raw: None,
             vox_love: false,
             vox_bred: false,
+            vox_feed: false,
         }
     }
 }

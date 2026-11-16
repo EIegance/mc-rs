@@ -109,6 +109,8 @@ impl World {
                 // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
                 (Prof::Guard, _) if cfg.parts.work && cfg.parts.guards => none,
                 (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
+                // alpha 5 (A5-5): a farmer tends its fields (`farm.rs`) while its list has work, else it works at the composter
+                (Prof::Farmer, Some(j)) if cfg.parts.work && self.vox_farm_wanted(e.id) => reach(flag::UNREACH_JOB, (PHASE_FARM, pos(j))),
                 (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
             },
         };
@@ -195,6 +197,8 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (A5-5: a keeper's hand goes empty with its walk to the pen)
+        ax.vil.vox_feed = false;
         // (A4-4: the goods of a work visit are put away)
         if ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY != 0) {
             vox_mut(ax).flags &= !flag::CARRY;
@@ -385,6 +389,10 @@ impl World {
     /// The farmer's work (plan 1.12): harvest a ripe crop within the large box of the composter and replant it from the inventory.
     #[allow(clippy::too_many_arguments)]
     fn vox_farm_tick(&mut self, cfg: &VoxConfig, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: (i32, i32, i32), crop: &mut Option<(i32, i32, i32)>, task: i32) {
+        if cfg.parts.work {
+            // alpha 5 (A5-5): the field phase (`farm.rs`) tends the fields; at the composter the farmer only works
+            return;
+        }
         if let Some((cx, cy, cz)) = *crop {
             if dist2(e, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5) <= 6.25 {
                 *crop = None;
