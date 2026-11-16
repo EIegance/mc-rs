@@ -339,6 +339,7 @@ impl World {
 
     /// A newborn villager (age -24000) carrying a `Vox` record.
     pub(in crate::world) fn vox_spawn_baby(&mut self, x: f64, y: f64, z: f64, vox: VoxVillager) -> Option<u64> {
+        let baby_age = self.vox_baby_age();
         let mut child = self.new_villager(0, 0.0, 0.0, 0.0);
         Self::mob_initialize(&mut child);
         // (the vanilla draw stays; VOX-JOBLESS: the look is the record's profession, generic for a newborn)
@@ -347,7 +348,7 @@ impl World {
         {
             let PathMob { base, living, age, kind, .. } = &mut child;
             let k = *kind;
-            self.set_breeding_age(base, living, k, age, -24000);
+            self.set_breeding_age(base, living, k, age, baby_age);
         }
         Self::set_position_and_angles(&mut child.base, &mut child.living, x, y, z, 0.0, 0.0);
         child.vil.vox = Some(Arc::new(vox));

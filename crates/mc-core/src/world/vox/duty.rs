@@ -43,7 +43,7 @@ impl World {
             let r = f64::from(cfg.duty_gear_range);
             return dx * dx + dz * dz <= r * r;
         }
-        let asleep = tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end;
+        let asleep = self.vox_guard_asleep(cfg, tod);
         if cfg.parts.patrols_on() && asleep && v.guard.as_ref().and_then(|g| g.billet).or(v.bed).is_some() {
             return false;
         }

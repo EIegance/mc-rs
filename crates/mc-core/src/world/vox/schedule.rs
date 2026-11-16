@@ -73,7 +73,17 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         if ax.age < 0 {
             // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
-            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
+            if !cfg.parts.village_life {
+                return none;
+            }
+            // alpha 5 (A5-6): the moon week bends the children's day too, and on a shadow day a child follows a worker
+            let cst = self.vox_child_st(&cfg, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000));
+            if cfg.parts.work {
+                if let Some(p) = self.vox_child_shadow(&cfg, e, cst) {
+                    return p;
+                }
+            }
+            return self.vox_beat_child(&cfg, e, cst, tod);
         }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
@@ -96,6 +106,8 @@ impl World {
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
         let st = if cfg.parts.village_life { (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000) } else { tod };
+        // alpha 5 (A5-6): the profession's hours, an elder's short day and the moon week move the villager's clock in the village's frame (a no-op without `vox-village-work`)
+        let st = self.vox_frame_st(&cfg, v, st);
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {
@@ -113,7 +125,13 @@ impl World {
             },
         };
         // alpha 3 (A3-6): the work visits and the nitwit's loafing (`beats.rs`)
-        if cfg.parts.village_life { self.vox_beat_adult(&cfg, e, v, st, base) } else { base }
+        if cfg.parts.village_life {
+            let picked = self.vox_beat_adult(&cfg, e, v, st, base);
+            // alpha 5 (A5-6): the duty of the day (a round or a fitting in the last slot of the work window)
+            self.vox_duty_visit(&cfg, e, v, st, picked)
+        } else {
+            base
+        }
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
@@ -343,8 +361,13 @@ impl World {
                     self.vox_share(&cfg, e, ax);
                     self.vox_try_breed(&cfg, e, l, ax, day);
                 }
+                // alpha 5 (A5-6): an elder has its seat at the gathering (the librarian on its reading day sits to read): no loitering
+                let seated = *phase == PHASE_GATHER && ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(&cfg, e, v));
+                if seated {
+                    super::show::set_activity(ax, crate::vox_ext::types::act::SIT);
+                }
                 // loiter around the bell
-                if !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
+                if !seated && !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
                     if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
                         self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.5, ax.safe_fall);
                     }

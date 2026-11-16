@@ -13,6 +13,7 @@ pub mod beats;
 pub mod bell;
 pub mod clerics;
 pub mod clothing;
+pub mod day;
 pub mod deliver;
 pub mod duty;
 pub mod eval;
