@@ -248,8 +248,8 @@ fn skirt_open(level: u32, nx: i32, nz: i32, side: u32) -> bool {
     if (side == 1u) { bz += 1; }
     if (side == 2u) { bx -= 1; }
     if (side == 3u) { bx += 1; }
-    let coarser = level < u.selu.y && accepted(level + 1u, node_dist(level + 1u, bx >> 1u, bz >> 1u));
-    let finer = !accepted(level, node_dist(level, bx, bz));
+    let coarser = level < u.selu.y && accepted(level + 1u, bx >> 1u, bz >> 1u);
+    let finer = !accepted(level, bx, bz);
     return !node_has(level, bx, bz) || coarser || finer;
 }
 

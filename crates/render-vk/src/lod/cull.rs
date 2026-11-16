@@ -589,8 +589,8 @@ impl CullPass {
         let mut m = 0;
         for (s, (dx, dz)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
             let (bx, bz) = (nx + dx, nz + dz);
-            let coarser = level < self.select.top_level && self.accepted(level + 1, node_dist(level + 1, bx >> 1, bz >> 1, self.cam_floor, self.cam_frac));
-            let finer = !self.accepted(level, node_dist(level, bx, bz, self.cam_floor, self.cam_frac));
+            let coarser = level < self.select.top_level && self.accepted(level + 1, bx >> 1, bz >> 1);
+            let finer = !self.accepted(level, bx, bz);
             if !nodes.contains(level, bx, bz) || coarser || finer {
                 m |= 1 << s;
             }
