@@ -129,3 +129,11 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
    textures to the horizon.
 5. **Distant terrain meshing:** (a) on the GPU where it is supported, CPU as fallback (b) CPU only.
 6. **Level transitions without TAAU / SMAA:** (a) dithered crossfade always (b) crossfade only with TAAU / SMAA on, hard switch otherwise.
+
+## User answers (2026-11-15, questionnaire)
+1. Normal-view detail: 2 px at the real FOV.
+2. Seed-built land: real vanilla population near, statistical forests far.
+3. Distant Plants: default ON.
+4. Far texture: grain below 3 px, real textures nearer.
+5. Meshing: on the GPU with the CPU as fallback.
+6. Level crossfade: always (also without TAAU/SMAA); user idea: a localized AA option applied only to the crossfade areas for players who don't want full-screen AA.
