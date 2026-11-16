@@ -2,7 +2,8 @@
 //! Plan sections 1.2, 1.5, 1.6, 1.11, 1.12. (WP-A's own `vox_ext/{needs,levels,happiness}.rs` are the final home of the shared rules; these are the
 //! runtime's version, small enough to merge.)
 
-use crate::vox_ext::{Need, VoxConfig, VoxVillage};
+use crate::vox_ext::work::level_xp;
+use crate::vox_ext::{Need, Prof, VoxConfig, VoxVillage};
 
 /// The hint codes of `mc_net::vox_channel::hint` (mc-core does not depend on mc-net).
 pub mod hint {
@@ -113,6 +114,80 @@ pub fn days_for(cfg: &VoxConfig, level: i32) -> i32 {
         4 => cfg.levels_days_4,
         _ => cfg.levels_days_5,
     }
+}
+
+// ---- alpha 5 (A5-6): trade XP gates the levels -------------------------------------------------------------------------------------------------------------
+
+/// Whether the villager levels by trade XP (`levels.trade-xp` under the work switch and the levels part): its profession trades. A Consul, a nitwit and an unemployed
+/// villager have no trades and keep the good-day progress (user: "trades only", the building requirement unlocks each level).
+pub fn xp_mode(cfg: &VoxConfig, prof: Prof) -> bool {
+    cfg.parts.levels && cfg.parts.work && cfg.levels_trade_xp && crate::vox_ext::prof::trades(prof)
+}
+
+/// `xp` after `gain` more, held at the next level's threshold (the bar shows full and locked until the building catches up) and never below the level's own.
+pub fn add_xp(cfg: &VoxConfig, level: i32, xp: i32, gain: i32) -> i32 {
+    let level = level.clamp(1, 5);
+    (xp.max(level_xp(cfg, level)).saturating_add(gain.max(0))).min(level_xp(cfg, (level + 1).min(5)))
+}
+
+/// Raises the level once when the XP has reached the next threshold AND the next level's needs were met at the last dawn (`met`, the cached report: no scan). The
+/// Master's gate (happiness, guards) counts as at the dawn. True when the level rose.
+pub fn xp_level_up(cfg: &VoxConfig, st: &mut LevelState, xp: i32, met: u32, cx: &Context) -> bool {
+    if st.level >= 5 {
+        return false;
+    }
+    let next = st.level + 1;
+    let need = required_mask(next);
+    let ok = met & need == need && (next < 5 || (cx.happiness >= cfg.levels_happiness_l5 && cx.guards_ok));
+    if !ok || xp < level_xp(cfg, next) {
+        return false;
+    }
+    st.level = next;
+    st.progress = 0.0;
+    st.bad_days = 0;
+    true
+}
+
+/// The Ledger's old progress number (good days towards the next level) for a villager on XP: the share of the bar filled, in the next level's days. Display only.
+pub fn xp_as_progress(cfg: &VoxConfig, level: i32, xp: i32) -> f32 {
+    if level >= 5 {
+        return 0.0;
+    }
+    let (lo, hi) = (level_xp(cfg, level), level_xp(cfg, level + 1));
+    let frac = if hi > lo { ((xp - lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0) } else { 0.0 };
+    frac * days_for(cfg, level + 1) as f32
+}
+
+/// One dawn of a villager on trade XP: the keep rule and the bad days are the plan's ([`level_step`]); a bad day from the second on halves the XP earned above the
+/// level's threshold; three take a level and the XP falls to the lower level's threshold. The level rises when [`xp_level_up`] says so (building after trading ends here).
+pub fn level_step_xp(cfg: &VoxConfig, st: &mut LevelState, xp: &mut i32, met: u32, cx: &Context) -> Outcome {
+    *xp = (*xp).max(level_xp(cfg, st.level));
+    let keep = required_mask(st.level);
+    let keep_ok = met & keep == keep && (st.level < 5 || (cx.happiness >= (cfg.levels_happiness_l5 - 15).max(0) && cx.guards_ok));
+    let out = if st.level >= 2 && !keep_ok {
+        st.bad_days += 1;
+        if st.bad_days >= 2 && cfg.levels_bad_day_halves {
+            let lo = level_xp(cfg, st.level);
+            *xp = lo + (*xp - lo) / 2;
+        }
+        if st.bad_days >= cfg.levels_bad_days {
+            st.level -= 1;
+            st.bad_days = 0;
+            *xp = level_xp(cfg, st.level);
+            Outcome::LevelDown
+        } else {
+            Outcome::Bad
+        }
+    } else {
+        st.bad_days = 0;
+        if xp_level_up(cfg, st, *xp, met, cx) {
+            Outcome::LevelUp
+        } else {
+            Outcome::Hold
+        }
+    };
+    st.progress = xp_as_progress(cfg, st.level, *xp);
+    out
 }
 
 /// The production penalty of the village's open mourning entries at world time `now` (plan 1.11): `mourn_penalty` each, at most
@@ -296,5 +371,51 @@ mod tests {
         let v = VoxVillage { mourning: vec![m(100), m(100), m(100), m(5)], ..Default::default() };
         assert!((mourning_factor(&c, &v, 50) - 0.6).abs() < 1e-9);
         assert!((mourning_factor(&c, &v, 200)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a5_6_xp_gates_the_level_and_building_unlocks_it() {
+        let c = cfg();
+        let cx = Context { happiness: 80, guards_ok: true, mourning: 0.0 };
+        // trades only: good days alone never move a villager on XP
+        let mut st = LevelState { level: 1, progress: 0.0, bad_days: 0 };
+        let mut xp = 0;
+        for _ in 0..30 {
+            assert_eq!(level_step_xp(&c, &mut st, &mut xp, ALL, &cx), Outcome::Hold);
+        }
+        assert_eq!((st.level, xp), (1, 0));
+        // XP at the threshold with the needs met: up at once; without the needs: held full (locked), up at the dawn after building
+        xp = add_xp(&c, 1, 0, 10);
+        assert_eq!(xp, 10);
+        let l2 = required_mask(2);
+        assert!(!xp_level_up(&c, &mut st, xp, l2 & !bit(Need::Food), &cx));
+        assert_eq!(st.level, 1);
+        assert_eq!(level_step_xp(&c, &mut st, &mut xp, l2, &cx), Outcome::LevelUp);
+        assert_eq!(st.level, 2);
+        // XP is held at the next threshold: 500 xp of trades does not jump two levels
+        assert_eq!(add_xp(&c, 2, xp, 500), 70);
+        assert_eq!(add_xp(&c, 5, 250, 20), 250);
+    }
+
+    #[test]
+    fn a5_6_decay_drops_the_xp_to_the_lower_threshold() {
+        let c = cfg();
+        let cx = Context { happiness: 80, guards_ok: true, mourning: 0.0 };
+        let mut st = LevelState { level: 3, progress: 0.0, bad_days: 0 };
+        let mut xp = 120;
+        assert_eq!(level_step_xp(&c, &mut st, &mut xp, 0, &cx), Outcome::Bad);
+        assert_eq!(xp, 120, "the first bad day only warns");
+        assert_eq!(level_step_xp(&c, &mut st, &mut xp, 0, &cx), Outcome::Bad);
+        assert_eq!(xp, 70 + 25, "the second halves what was earned above the threshold");
+        assert_eq!(level_step_xp(&c, &mut st, &mut xp, 0, &cx), Outcome::LevelDown);
+        assert_eq!((st.level, xp), (2, 10));
+        // a villager saved below its level's threshold is lifted to it, never the other way
+        let mut st = LevelState { level: 4, progress: 0.0, bad_days: 0 };
+        let mut xp = 0;
+        level_step_xp(&c, &mut st, &mut xp, ALL, &cx);
+        assert_eq!(xp, 150);
+        // the Ledger's number follows the bar
+        assert!((xp_as_progress(&c, 2, 40) - 0.5 * days_for(&c, 3) as f32).abs() < 1e-5);
+        assert_eq!(xp_as_progress(&c, 5, 250), 0.0);
     }
 }

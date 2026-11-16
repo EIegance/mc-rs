@@ -10,6 +10,7 @@ pub mod config;
 pub mod events;
 pub mod explain;
 pub mod forge;
+pub mod frame;
 pub mod happiness;
 pub mod home_score;
 pub mod hostile;
