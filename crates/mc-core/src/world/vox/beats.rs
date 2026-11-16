@@ -18,7 +18,7 @@
 //! slot and the schedule goal does not restart; the workstations around an anchor, a child's home and a friend's spot are looked up once a day (the POI index,
 //! one entity query), never per tick. Walks go through `vox_walk_to`.
 
-use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_SLEEP, PHASE_WORK};
+use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_PLAZA, PHASE_SLEEP, PHASE_WORK};
 use super::*;
 use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_WATCH, K_WORK};
 use crate::vox_ext::types::{act, flag};
@@ -239,7 +239,7 @@ impl World {
             return Some(base);
         }
         let wander = base.0 == PHASE_NONE && st < cfg.schedule_gather_start;
-        let cancelled = base.0 == PHASE_GATHER && self.is_thundering();
+        let cancelled = matches!(base.0, PHASE_GATHER | PHASE_PLAZA) && self.is_thundering();
         if !(wander || cancelled) || !self.vox_beat_player(e, cfg.beats_player_range) {
             return None;
         }
@@ -510,6 +510,22 @@ impl World {
             return false;
         }
         true
+    }
+
+    /// The pair hash of a friend pair of today (A5-4: friends share a group of the meeting area; the same for both partners), found like the alpha-3 gather finds it (one
+    /// entity query a day, cached) while a player is near. `None`: no pair, no audience, or a role that does not pair (nitwit, guard, bandit).
+    pub(in crate::world) fn vox_beat_pair_ph(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, day: i64) -> Option<u64> {
+        if !cfg.parts.village_life || cfg.beats_player_range <= 0 || cfg.beats_friend_chance <= 0 || matches!(v.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) {
+            return None;
+        }
+        let bell = v.bell?;
+        if !self.vox_beat_player(e, cfg.beats_player_range) {
+            return None;
+        }
+        if !self.vox.as_ref().and_then(|w| w.rt.beats.friends.get(&e.id)).is_some_and(|(d, _)| *d == day) {
+            let _ = self.beat_find_friend(cfg, e, bell, day, v.bed);
+        }
+        self.vox.as_ref().and_then(|w| w.rt.beats.pairs.get(&e.id)).filter(|p| p.day == day).map(|p| p.ph)
     }
 
     /// Two friends standing together talk (A4-4, `life.chatter`): the lead of the pair (the lower uuid hash, then id) makes the villager's haggle sound when its friend is
