@@ -129,10 +129,11 @@ fn only_a_walker_with_the_gate_flag_plans_through_a_closed_fence_gate() {
     let mut nav = crate::world::ai::Navigation::new();
     nav.can_open_doors = true;
     let outside = last_node(&mut w, &m, &nav);
-    assert!(outside.is_some_and(|n| n.0 <= 6), "{outside:?}");
+    let in_pen = |n: (i32, i32, i32)| (8..=12).contains(&n.0) && (-2..=2).contains(&n.2);
+    assert!(outside.is_some_and(|n| !in_pen(n)), "{outside:?}");
     nav.can_pass_gates = true;
     let inside = last_node(&mut w, &m, &nav);
-    assert!(inside.is_some_and(|n| n.0 >= 9), "{inside:?}");
+    assert!(inside.is_some_and(in_pen), "{inside:?}");
 }
 
 /// A VOX villager walks to its bed in a pen whose only entrance is a gate: the gate opens for it and is shut again behind it (no animal gets out).
