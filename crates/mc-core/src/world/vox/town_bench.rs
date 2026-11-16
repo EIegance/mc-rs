@@ -160,13 +160,13 @@ fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
     if want("gather") {
         // A4-4: the gather window with friends at the bell (chatter, the pairs found), 9300..9800
         let mut w = make();
-        let rows = run(&mut w, 9300, 9800);
+        let rows = run(&mut w, 9300, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(9800));
         out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>()));
     }
     if want("dusk") {
         // A4-4: the evening (friends walk home together, the children see the patrol off), 11500..13100
         let mut w = make();
-        let rows = run(&mut w, 11500, 13100);
+        let rows = run(&mut w, 11500, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(13100));
         out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>()));
     }
     if want("dawn") {
