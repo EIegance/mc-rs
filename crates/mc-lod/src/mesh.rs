@@ -43,6 +43,16 @@ pub const FLAG_WATER_TOP: u32 = 1 << 28;
 pub const FLAG_CUT: u32 = 1 << 29;
 /// The coarsest level whose voxels are aligned with the chunk planes (a voxel of 2^level blocks divides 16) and that can border real terrain.
 pub const CUT_MAX_LEVEL: u8 = 4;
+/// V2-1: a level skirt (see [`skirts`]): a wall face the mesher hid against the same-level neighbour, kept for the seam where the neighbour is not drawn at this
+/// level. Marked by the biome byte of word 1 ([`SKIRT_BIOME`]; word 0 has no free bit left: bit 29 is the cut wall). The shader draws it without ambient occlusion
+/// (its front is the neighbour's solid voxel) and without the cut wall's test.
+pub const SKIRT_BIOME: u8 = 0xFE;
+/// V2-1: the most skirt quads one side of a section keeps (8 bits in the renderer's table; the rest are dropped).
+pub const SKIRT_MAX: usize = 255;
+/// True for a skirt quad (see [`SKIRT_BIOME`]).
+pub fn is_skirt(q: &Quad) -> bool {
+    q[1] >> 24 == SKIRT_BIOME as u32
+}
 /// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
 pub const LEAF_DEPTH_SHIFT: u32 = 30;
@@ -94,8 +104,11 @@ pub struct Neighbors<'a> {
 /// The mesh of one section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SectionMesh {
-    /// Solid and cut-out faces (the opaque pass).
+    /// Solid and cut-out faces (the opaque pass): the faces sorted by direction, then (V2-1) the level skirts, [`SectionMesh::skirts`] counts of them per side
+    /// (-Z, +Z, -X, +X, in that order) at the end, every one marked [`SKIRT_BIOME`].
     pub solid: Vec<Quad>,
+    /// V2-1: how many of the last quads of `solid` are skirts of the sides -Z, +Z, -X, +X.
+    pub skirts: [u16; 4],
     /// Water faces (the blended pass).
     pub water: Vec<Quad>,
     /// LK-4: the biome of the columns whose surface is in this section (see [`Surface`]); None when no column of it has its top here.
@@ -369,7 +382,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     if s.is_all_air() {
         return out;
     }
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall)
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -420,7 +433,69 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
         }
     }
     out.surface = surface_of(s, n);
+    skirts(s, n, table, &mut out);
     out
+}
+
+/// V2-1: the level skirts. A solid voxel on a horizontal border of the section whose neighbour across the border is solid too has no face (the wall is
+/// inside the ground). When the neighbour is drawn at another level (a finer one whose ground lies below the coarse voxel's rounded-up top, or a coarser one
+/// whose ground is higher) that wall is what closes the slit between the two grounds. So the mesher keeps, per side, the hidden wall of every voxel that is
+/// one of the top two of its column on either side of the border (the exposed steps), light = the open voxel above the border; the renderer draws a side only
+/// where the neighbouring node is not drawn at this level. A side whose neighbour section is absent has its walls already (open sky).
+fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionMesh) {
+    const LAST: usize = SECTION_DIM - 1;
+    let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
+    for (side, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
+        let Some(nb) = n.sides[face as usize] else { continue };
+        let (au, av, an) = face_axes(face);
+        let slice = if face_positive(face) { LAST } else { 0 };
+        let across = if face_positive(face) { 0 } else { LAST };
+        let mut any = false;
+        cells.fill(0);
+        for v in 0..SECTION_DIM {
+            for u in 0..SECTION_DIM {
+                let mut p = [0usize; 3];
+                p[au] = u;
+                p[av] = v;
+                p[an] = slice;
+                let a = s.get(p[0], p[1], p[2]);
+                if table.class(a) != Class::Opaque {
+                    continue;
+                }
+                let mut q = p;
+                q[an] = across;
+                if table.class(nb.get(q[0], q[1], q[2])) != Class::Opaque {
+                    continue;
+                }
+                // (the two voxels above the owner and above the neighbour's; beyond the section's top: the owner's section above, the neighbour's are unknown)
+                let own_up = |k: usize| -> Option<Voxel> {
+                    if p[1] + k < SECTION_DIM {
+                        Some(s.get(p[0], p[1] + k, p[2]))
+                    } else {
+                        n.sides[FACE_UP as usize].map(|o| o.get(p[0], p[1] + k - SECTION_DIM, p[2]))
+                    }
+                };
+                let nb_up = |k: usize| -> Option<Voxel> { (q[1] + k < SECTION_DIM).then(|| nb.get(q[0], q[1] + k, q[2])) };
+                // (what lies beyond the section is unknown for the neighbour: closed; the owner's section above that is not there is open sky)
+                let open_own = |x: Option<Voxel>| x.is_none_or(|x| table.class(x) != Class::Opaque);
+                let open_nb = |x: Option<Voxel>| x.is_some_and(|x| table.class(x) != Class::Opaque);
+                if !(open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2))) {
+                    continue;
+                }
+                let light = [nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light);
+                let st = voxel::state(a);
+                cells[v * SECTION_DIM + u] = 1 << 32 | (SKIRT_BIOME as u64) << 24 | (light as u64) << 16 | st as u64;
+                any = true;
+            }
+        }
+        if any {
+            let mut part = SectionMesh::default();
+            merge_slice(&mut cells, face, slice, &mut part);
+            part.solid.truncate(SKIRT_MAX);
+            out.skirts[side] = part.solid.len() as u16;
+            out.solid.append(&mut part.solid);
+        }
+    }
 }
 
 fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: usize, out: &mut SectionMesh) {
@@ -734,8 +809,9 @@ mod tests {
         let mut sides = [None; 6];
         sides[FACE_EAST as usize] = Some(&b);
         let closed = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
-        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).count();
+        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST && !is_skirt(&q)).count();
         assert_eq!((east(&open), east(&closed)), (1, 0), "an absent neighbour is open air, a stone one hides the face");
+        assert_eq!(closed.skirts[3], 1, "(its wall is kept as a skirt, one quad: the whole column is exposed)");
     }
 
     #[test]
@@ -899,6 +975,64 @@ mod tests {
         assert_eq!(m.solid.len(), 6);
         assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_UP), Some((0, 8, 0, 32, 32, FACE_UP)));
         assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_EAST), Some((31, 0, 0, 32, 9, FACE_EAST)), "h runs along y for a side face");
+    }
+
+    fn ground(top: usize) -> Section {
+        section(move |_, y, _| if y <= top { v(STONE) } else { 0 })
+    }
+
+    #[test]
+    fn a_skirt_keeps_the_hidden_wall_of_the_exposed_top_two_voxels_per_side() {
+        let (a, b, c, d) = (ground(8), ground(8), ground(8), ground(8));
+        // (north, south, west, east neighbours: faces 2, 3, 4, 5; none above or below)
+        let nb = Neighbors { sides: [None, None, Some(&a), Some(&b), Some(&c), Some(&d)] };
+        let m = mesh_section(&ground(8), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts, [1, 1, 1, 1], "a flat ground: one merged wall a side");
+        let n = m.solid.len();
+        let tail: Vec<_> = m.solid[n - 4..].iter().map(|&q| unpack_quad(q)).collect();
+        for (i, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
+            let q = tail[i];
+            assert_eq!((q.1, q.3, q.4, q.5), (7, 32, 2, face), "side {i}: voxel rows 7 and 8, the whole border");
+            assert!(is_skirt(&m.solid[n - 4 + i]));
+            assert_eq!(q.7, 0, "the light of the open voxel above the border (the test's air is dark; see the light test)");
+        }
+        assert!(m.solid[..n - 4].iter().all(|q| !is_skirt(q)), "the faces before the skirts are the ordinary ones");
+        // the ordinary quads are those of the same section without neighbours, less the walls the neighbours now hide
+        let alone = mesh_section(&ground(8), &Neighbors::default(), &table(), &|_, _| false);
+        assert_eq!(alone.skirts, [0; 4]);
+        assert!(alone.solid.iter().all(|q| !is_skirt(q)));
+    }
+
+    #[test]
+    fn a_side_without_a_neighbour_section_has_no_skirt_and_a_step_has_its_wall_skirted_at_the_neighbours_top() {
+        let low = ground(4);
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&low)] };
+        let m = mesh_section(&ground(8), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts, [0, 0, 0, 1], "only the east side has a neighbour; the step's wall is an ordinary face");
+        let sk = unpack_quad(*m.solid.last().unwrap());
+        assert_eq!((sk.1, sk.4), (3, 2), "the hidden wall of voxels 3 and 4: the neighbour's top (4) and the one below it");
+        let wall = decoded(&m.solid).into_iter().filter(|q| q.5 == FACE_EAST && q.1 >= 5).count();
+        assert_eq!(wall, 1, "the visible step wall (voxels 5..8) is there as before");
+    }
+
+    #[test]
+    fn the_skirt_light_is_the_open_voxel_above_the_neighbour() {
+        let lit = |sky: u8, blk: u8| move |_: usize, y: usize, _: usize| if y <= 8 { v(STONE) } else { voxel::with_light(0, sky, blk) };
+        let nbr = section(lit(3, 5));
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&nbr)] };
+        let m = mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts[3], 1);
+        assert_eq!(unpack_quad(*m.solid.last().unwrap()).7, 0x35);
+    }
+
+    #[test]
+    fn a_skirt_side_keeps_at_most_255_quads() {
+        // a comb: columns alternate between two states, so no merge along the border and 16 + 16 = 32 quads would be per row; the cap is what counts
+        let comb = |x: usize, y: usize, z: usize| if y <= 8 { v(if (x + z + y).is_multiple_of(2) { STONE } else { GRASS }) } else { 0 };
+        let a = section(comb);
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&a)] };
+        let m = mesh_section(&section(comb), &nb, &table(), &|_, _| false);
+        assert!(m.skirts[3] as usize <= SKIRT_MAX && m.skirts[3] > 0);
     }
 
     #[test]
