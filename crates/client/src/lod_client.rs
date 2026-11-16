@@ -35,6 +35,9 @@ pub const SEED_PAUSE: Duration = Duration::from_secs(3);
 /// SEEDGEN-LOD: the most nodes the view is asked for at a time.
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub const SEED_ASKS: usize = 256;
+/// V2-2: the most nodes listed at a time (the queue is replaced every few ticks: a few thousand entries are cheap).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub const SEED_ASKS_V22: usize = 1500;
 
 /// Where a single-player world lives.
 #[derive(Clone, Debug)]
@@ -499,24 +502,32 @@ impl LodClient {
     /// wants (coarse levels first, then the nearest). The frame thread does hash-map bookkeeping and one queue swap; the generating runs on the workers.
     #[cfg(feature = "vulkan")]
     pub fn seed_tick(&mut self) {
+        // (V2-2: the horizon field is made from the same seed as the terrain, and follows its source)
+        let hgen = self.seed.as_ref().map(|s| s.made_from);
+        if let Some(d) = self.draw.as_mut() {
+            d.sync_horizon_seed(hgen, &self.seed_info);
+        }
         let (Some(s), Some(ingest), Some(d)) = (self.seed.as_mut(), self.ingest.as_ref(), self.draw.as_mut()) else { return };
+        // (V2-2: while the player is underground the refine goes on with one worker: the game comes first)
+        let limit = if d.underground() { 1 } else { s.src.threads() };
+        if s.src.limit() != limit {
+            s.src.set_limit(limit);
+        }
         for (dim, level, x, z) in ingest.take_remote_done() {
             if dim == 0 {
                 d.node_landed((level, x, z));
             }
         }
         s.age = s.age.wrapping_add(1);
-        if !s.age.is_multiple_of(4) {
+        // (V2-2: every 8 ticks: the ordering of a longer list costs more, and 0.4 s of lateness does not show)
+        if !s.age.is_multiple_of(if crate::lod_render::v22() { 8 } else { 4 }) {
             return;
         }
-        let mut nodes: Vec<(u8, i32, i32)> = d.asks(&|_| false, SEED_ASKS).into_iter().map(|(n, _)| n).collect();
+        // (V2-2: more nodes are listed, so what is seen can come before coarse hidden land; the order is the view's)
+        let asks = if crate::lod_render::v22() { SEED_ASKS_V22 } else { SEED_ASKS };
+        let mut nodes: Vec<(u8, i32, i32)> = d.asks(&|_| false, asks).into_iter().map(|(n, _)| n).collect();
         let c = self.center;
-        let near = |&(level, x, z): &(u8, i32, i32)| -> i64 {
-            let (cx, cz) = ((((x as i64) * 32 + 16) << level) >> 4, (((z as i64) * 32 + 16) << level) >> 4);
-            let (dx, dz) = (cx - c.0 as i64, cz - c.1 as i64);
-            dx * dx + dz * dz
-        };
-        nodes.sort_by_key(|n| (std::cmp::Reverse(n.0), near(n)));
+        d.order_seed_asks(&mut nodes, c);
         if nodes.is_empty() {
             if let Some(t) = s.busy_since.take() {
                 if s.src.idle() && std::env::var_os("MC_LOD_LOG").is_some() {
@@ -782,7 +793,11 @@ impl LodClient {
     #[cfg(feature = "vulkan")]
     pub fn ttd_line(&self, age: u64) -> Option<String> {
         let v = self.draw.as_ref()?.stats();
-        Some(ttd_format(age, crate::bench::tick_index(), v.wanted_nodes, v.waiting_nodes, v.queued, v.resident, v.uploads))
+        Some(ttd_format(
+            age,
+            crate::bench::tick_index(),
+            &TtdFields { wanted: v.wanted_nodes, waiting: v.waiting_nodes, queued: v.queued, resident: v.resident, uploads: v.uploads, view_waiting: v.waiting_view, hidden: v.horizon.hidden },
+        ))
     }
 
     /// Chunks waiting for their quiet time.
@@ -1204,14 +1219,31 @@ mod tests {
 
 /// The `[lod-ttd]` line (see [`LodClient::ttd_line`]); `tools/scripts/lod_look_metrics.py` `ttd_from_log` parses exactly this.
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
-pub fn ttd_format(age: u64, bench_tick: u64, wanted: usize, waiting: usize, queued: usize, resident: usize, uploads: u64) -> String {
-    format!("[lod-ttd] age {age} bt {bench_tick} wanted {wanted} waiting {waiting} queued {queued} resident {resident} uploads {uploads}")
+pub fn ttd_format(age: u64, bench_tick: u64, f: &TtdFields) -> String {
+    format!(
+        "[lod-ttd] age {age} bt {bench_tick} wanted {} waiting {} queued {} resident {} uploads {} view_waiting {} hidden {}",
+        f.wanted, f.waiting, f.queued, f.resident, f.uploads, f.view_waiting, f.hidden
+    )
+}
+
+/// The numbers of a `[lod-ttd]` line.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TtdFields {
+    pub wanted: usize,
+    pub waiting: usize,
+    pub queued: usize,
+    pub resident: usize,
+    pub uploads: u64,
+    /// V2-2: the waiting nodes the horizon does not call hidden, and the hidden ones.
+    pub view_waiting: usize,
+    pub hidden: usize,
 }
 
 #[cfg(test)]
 mod ttd_tests {
     #[test]
     fn the_progress_line_has_the_fields_the_rig_parses() {
-        assert_eq!(super::ttd_format(40, 0, 120, 3, 7, 500, 77), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77");
+        assert_eq!(super::ttd_format(40, 0, &super::TtdFields { wanted: 120, waiting: 3, queued: 7, resident: 500, uploads: 77, view_waiting: 1, hidden: 9 }), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77 view_waiting 1 hidden 9");
     }
 }
