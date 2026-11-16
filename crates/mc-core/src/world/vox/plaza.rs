@@ -452,7 +452,7 @@ mod tests {
         let id = spawn(w, x, z, v);
         let n = (x * 31.0 + z * 17.0) as i64;
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
-            m.base.uuid = (n.wrapping_mul(0x9E37_79B9) ^ 0x5151, n.wrapping_mul(0x85EB_CA6B) ^ 0x7777 + id as i64);
+            m.base.uuid = (n.wrapping_mul(0x9E37_79B9) ^ 0x5151, n.wrapping_mul(0x85EB_CA6B) ^ (0x7777 + id as i64));
         }
         id
     }
