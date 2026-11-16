@@ -6,6 +6,10 @@
   FS  forest / plains slope: 30 up, a hillside with level borders in view
   ZF  the FS camera with the zoom key held (the shots script passes `zoom=1`)
   PL  plains: 3 up, flat grass to the horizon
+  HO  high ocean: 40 above the sea, pitch 15 down, open sea to 220 blocks ahead (the user's shot 60: the LOD / real boundary seen across water)
+
+Every camera is clear of any solid block (`CLEAR`): the eye is at least 1 + 1.62 + 0.3 above the top of every collidable block (leaves and logs count) of the 3 x 3
+columns round it, so the integrated server does not push the player back to the spawn (which re-centres the LOD) and the camera never sits inside a canopy.
 
 Pure Python (no numpy): a tiny Anvil reader (`Anvil`) for the saved world's `region/*.mca` and a scorer over camera / heading candidates. Deterministic: no
 randomness, ties go to the first candidate in scan order. `python -I tools/scripts/lod_spots.py selftest` checks the reader and the scorer on synthetic worlds.
@@ -28,8 +32,14 @@ LOOK_THROUGH = {0, 17, 18, 31, 32, 37, 38, 39, 40, 78, 106}
 DESERT = {2, 17}
 PLAINS = {1}
 FOREST = {4, 18, 3, 34}
-# spot name -> (eye above the ground (OS: above sea level), pitch, zoom)
-SPOT_RULES = {"OS": (4.0, 2.0, 0), "DS": (10.0, 8.0, 0), "FS": (30.0, 12.0, 0), "ZF": (30.0, 12.0, 1), "PL": (3.0, 2.0, 0)}
+# ids the player walks through (and water): everything else, leaves and logs included, stops the player's box
+PASS = {0, 6, 8, 9, 10, 11, 30, 31, 32, 37, 38, 39, 40, 50, 51, 55, 59, 65, 66, 78, 83, 106, 111, 127, 141, 142}
+# the eye above the highest collidable block: the block's top (+ 1), the eye height of the player and a margin
+CLEAR = 1.0 + 1.62 + 0.3
+# bump when the spot rules change: a `spots.json` of another version is made again
+RIG_VERSION = 2
+# spot name -> (eye above the ground (OS, HO: above sea level), pitch, zoom)
+SPOT_RULES = {"OS": (4.0, 2.0, 0), "DS": (10.0, 8.0, 0), "FS": (30.0, 12.0, 0), "ZF": (30.0, 12.0, 1), "PL": (3.0, 2.0, 0), "HO": (40.0, 15.0, 0)}
 YAWS = [0.0, 45.0, 90.0, 135.0, 180.0, -135.0, -90.0, -45.0]
 
 
@@ -131,6 +141,19 @@ class Anvil:
         self.chunks[k] = out
         return out
 
+    def collide_top(self, x, z):
+        """The y of the highest block of the column the player's box cannot stand inside (leaves and logs count), or None where no chunk is saved."""
+        c = self.chunk(x >> 4, z >> 4)
+        if c is None:
+            return None
+        lx, lz = x & 15, z & 15
+        for sy in sorted(c["secs"], reverse=True):
+            blocks = c["secs"][sy]
+            for ly in range(15, -1, -1):
+                if blocks[(ly << 8) | (lz << 4) | lx] not in PASS:
+                    return sy * 16 + ly
+        return 0
+
     def column(self, x, z):
         c = self.chunk(x >> 4, z >> 4)
         if c is None:
@@ -178,7 +201,7 @@ def score(kind, col, x, z, yaw):
     here = col(x, z)
     if here is None:
         return None
-    near = _ray(col, x, z, yaw, 0, 160)
+    near = _ray(col, x, z, yaw, 0, 240 if kind == "HO" else 160)
     if near is None:
         return None
     ground = [c[2] for c in near]
@@ -196,6 +219,11 @@ def score(kind, col, x, z, yaw):
         if not shallow_ring or sand_near < 3:
             return None
         return 4 * shallow_ring + shallow + sand_near
+    if kind == "HO":
+        # open sea ahead: the camera is over water and every column to 240 blocks is water of 2+ blocks (no island, no coast in the shot)
+        if not here[3] or sum(1 for d in depth if d >= 2) < n:
+            return None
+        return 1000 + sum(min(d, 12) for d in depth)
     if kind == "DS":
         if here[0] not in DESERT or sum(1 for t in tops if t in SAND) < 0.6 * n:
             return None
@@ -220,12 +248,13 @@ def score(kind, col, x, z, yaw):
     raise ValueError(kind)
 
 
-def find_spots(col, spawn, radius=384, step=24):
+def find_spots(col, spawn, radius=384, step=24, collide=None):
     """The best (x, z, yaw) per spot kind over a square of `radius` blocks round `spawn`; ZF reuses FS. Returns {name: dict} (a name is missing when no
-    candidate qualified)."""
+    candidate qualified). `collide(x, z)` is the top of the highest collidable block of a column (default: the ground `col` reports)."""
+    collide = collide or (lambda x, z: col(x, z)[2])
     best = {}
     sx, sz = int(spawn[0]), int(spawn[1])
-    for kind in ("OS", "DS", "FS", "PL"):
+    for kind in ("OS", "DS", "FS", "PL", "HO"):
         top = None
         for dz in range(-radius, radius + 1, step):
             for dx in range(-radius, radius + 1, step):
@@ -241,17 +270,19 @@ def find_spots(col, spawn, radius=384, step=24):
     for name, (s, x, z, yaw) in best.items():
         up, pitch, zoom = SPOT_RULES[name]
         g = col(x, z)[2]
-        y = (SEA + up) if name == "OS" else (g + up)
+        y = (SEA + up) if name in ("OS", "HO") else (g + up)
+        tops = [collide(x + dx, z + dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
+        y = max(y, max(t for t in tops if t is not None) + CLEAR)
         out[name] = {"x": x + 0.5, "z": z + 0.5, "y": float(y), "yaw": yaw, "pitch": pitch, "zoom": zoom, "score": s, "ground": g}
     return out
 
 
 def find(world, spawn, radius=384, out=None):
     a = Anvil(world)
-    spots = find_spots(a.column, spawn, radius)
+    spots = find_spots(a.column, spawn, radius, collide=a.collide_top)
     if out:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(json.dumps(spots, indent=1), encoding="utf-8")
+        Path(out).write_text(json.dumps({**spots, "_v": RIG_VERSION}, indent=1), encoding="utf-8")
     return spots
 
 
@@ -308,6 +339,8 @@ def selftest():
         assert a.column(0, 0) == (2, 12, 6, 0), a.column(0, 0)  # leaves are looked through: the sand is the top
         assert a.column(9, 3) == (2, 9, 5, 2), a.column(9, 3)  # two water blocks over stone at y 5
         assert a.column(40, 0) is None, "no chunk saved there"
+        assert a.collide_top(0, 0) == 7, a.collide_top(0, 0)  # the leaves at y 7 stop the player's box; the water (x 9) does not: its floor is the top
+        assert a.collide_top(9, 3) == 5, a.collide_top(9, 3)
     # 2. the scorer on synthetic worlds
     def world(f):
         return lambda x, z: f(x, z)
@@ -327,6 +360,15 @@ def selftest():
     assert score("FS", slope, 0, 0, 0.0) is not None and score("PL", slope, 0, 0, 0.0) is None
     both = find_spots(slope, (0, 0), radius=24, step=24)
     assert both["ZF"]["x"] == both["FS"]["x"] and both["ZF"]["zoom"] == 1 and both["FS"]["zoom"] == 0
+    # a camera clear of every solid block: a canopy 12 above the ground raises the eye over it; the beach spot keeps its 4 above the sea
+    canopy = find_spots(slope, (0, 0), radius=24, step=24, collide=lambda x, z: 70 + z // 8 + 40)
+    assert canopy["FS"]["y"] >= canopy["FS"]["ground"] + 40 + CLEAR, canopy["FS"]
+    assert both["FS"]["y"] == both["FS"]["ground"] + 30, "no canopy: the rule's height"
+    assert all(s_["y"] >= s_["ground"] + CLEAR for s_ in canopy.values())
+    assert sp["OS"]["y"] == SEA + 4
+    high = find_spots(lambda x, z: (0, 9, 40, 20), (0, 0), radius=24, step=24)
+    assert high["HO"]["y"] == SEA + 40 and high["HO"]["pitch"] == 15.0, high
+    assert score("HO", shore, 0, 0, 0.0) is None, "no coast in the shot"
     # outside the saved world nothing qualifies
     assert score("PL", world(lambda x, z: None), 0, 0, 0.0) is None
     print("lod_spots selftest OK")

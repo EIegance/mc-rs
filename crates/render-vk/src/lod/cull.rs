@@ -463,9 +463,27 @@ pub fn node_dist(level: u32, nx: i32, nz: i32, cam_floor: [i32; 3], cam_frac: [f
     (dx * dx + dz * dz).sqrt()
 }
 
+/// Seam fix (mc-lod `select::SEAM_L0`): a node nearer than this (Chebyshev, blocks) to the plan's cover is level 0, the limit doubling with each level.
+pub const SEAM_L0: f32 = 32.0;
+
 impl CullPass {
-    fn accepted(&self, level: u32, d: f32) -> bool {
-        level == 0 || (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d
+    /// The Chebyshev distance from the column node's square to the plan's cover (huge without one).
+    fn cover_gap(&self, level: u32, nx: i32, nz: i32) -> f32 {
+        let Some(c) = self.select.cover else { return f32::MAX };
+        let size = 32i64 << level;
+        let (x0, z0) = ((nx as i64) << (5 + level), (nz as i64) << (5 + level));
+        let dx = (c[0] as i64 - (x0 + size)).max(x0 - c[2] as i64).max(0);
+        let dz = (c[1] as i64 - (z0 + size)).max(z0 - c[3] as i64).max(0);
+        dx.max(dz) as f32
+    }
+
+    /// Whether the node's level is fine for its distance (the quality rule) and for its distance to the cover (the seam rule).
+    pub fn accepted(&self, level: u32, nx: i32, nz: i32) -> bool {
+        if level == 0 {
+            return true;
+        }
+        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac);
+        (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
     /// A node needs no drawing: wholly under the real chunks, or out of the range (the view never loads it).
@@ -482,7 +500,7 @@ impl CullPass {
 
     /// The node splits into its children: a voxel is bigger than the quality allows at its nearest point, and every child is ready or not needed.
     pub fn refines(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
-        if level == 0 || self.accepted(level, node_dist(level, nx, nz, self.cam_floor, self.cam_frac)) {
+        if level == 0 || self.accepted(level, nx, nz) {
             return false;
         }
         (0..4).all(|c| {
@@ -908,8 +926,7 @@ mod tests {
         }
         // a node is only kept where its level fits: never finer or coarser than the rule says
         for &(l, nx, nz) in &k {
-            let d = node_dist(l, nx, nz, p.cam_floor, p.cam_frac);
-            assert!(l == 0 || p.accepted(l, d), "{l} {nx} {nz} at {d}");
+            assert!(l == 0 || p.accepted(l, nx, nz), "{l} {nx} {nz}");
         }
         // camera at the middle of the world far away: only the top level is kept
         let far_cam = walk_pass([1_000_000.0, 1_000_000.0], 2.0, 4000.0, None);
@@ -947,6 +964,22 @@ mod tests {
         }
         // nothing ready: nothing drawn
         assert!(kept(&p, &NodeSet::default(), &nodes).is_empty());
+    }
+
+    #[test]
+    fn the_seam_rule_keeps_level_zero_beside_the_cover_and_the_staircase_up_to_the_distance_rule() {
+        // a camera far away, so the distance rule accepts every level: only the cover rule is left
+        let p = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
+        assert!(p.accepted(0, 8, 0));
+        assert!(!p.accepted(1, 8, 0), "L1 touching the cover");
+        assert!(p.accepted(1, 9, 0), "L1 64 blocks from the cover (limit 32)");
+        assert!(!p.accepted(2, 4, 0), "L2 touching the cover");
+        assert!(p.accepted(2, 5, 0), "L2 128 blocks away (limit 64)");
+        assert!(!p.accepted(3, 2, 0) && p.accepted(3, 3, 0), "L3: touching no, 256 away (limit 128) yes");
+        // without a cover the rule is off
+        let mut q = p.clone();
+        q.select.cover = None;
+        assert!(q.accepted(1, 8, 0) && q.accepted(3, 2, 0));
     }
 
     #[test]

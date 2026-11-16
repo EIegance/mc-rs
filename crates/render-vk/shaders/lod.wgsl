@@ -102,7 +102,7 @@ struct VsOut {
     @location(0) uvb: vec2<f32>,
     @location(1) @interpolate(flat) word1: u32,
     @location(2) @interpolate(flat) face: u32,
-    @location(3) fog_coord: f32,
+    // (location 3: the per-vertex fog distance was here; the fog is per fragment now, `fog_dist`)
     @location(4) cpos: vec2<f32>,
     // the quad's size in blocks and the blocks a voxel spans (the level and the quad edges of the debug views)
     @location(5) @interpolate(flat) qd: vec3<f32>,
@@ -180,6 +180,12 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
                 drop = 1.0 - select(f32(m), 16.0, m == 0u) / 16.0;
             }
             p[1] = p[1] - drop;
+            // seam fix: a coarse surface (the mip keeps the fill in 16ths of a voxel of 2^L blocks, so L2..L4 round the sea up to 63.0) snaps to the nearest block + 8/9, where real
+            // water lies (mc-lod mesh.rs `snap_water_top`, which tests it); a full voxel (meta 0) keeps its top
+            if (scale > 1.5 && (q.y & 15u) != 0u) {
+                let wy = f32(frame.cami.y) + frame.camf.y + origin.y + p[1] * scale;
+                p[1] = p[1] + ((round(wy - 0.8888889) + 0.8888889) - wy) / scale;
+            }
         }
     }
     let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;
@@ -199,11 +205,6 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
     let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
-    if (frame.misc.x != 0.0) {
-        out.fog_coord = length(eye.xyz);
-    } else {
-        out.fog_coord = abs(eye.z);
-    }
     // where the column test looks: the face nudged into its own voxel, so a face on a chunk boundary belongs to the chunk it is part of
     var wp = vec2<f32>(frame.cam.x + rel.x, frame.cam.z + rel.z);
     let nudge = 0.25 * scale;
@@ -368,7 +369,8 @@ fn unit_axis(a: u32) -> vec3<i32> {
 // along the face's two axes (the same whichever way the corners are mirrored); the owner voxel is the quad's own plus that, and the layer in front of the face
 // is one step along the normal.
 fn ao_raw(in: VsOut) -> f32 {
-    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u) {
+    // (a cut wall is hidden inside the ground: its front voxel is solid, no occlusion)
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u) {
         return 1.0;
     }
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
@@ -413,17 +415,49 @@ fn fs_a2c(in: VsOut) -> @location(0) vec4<f32> {
     return frag(in, true);
 }
 
+// whether the exact renderer draws the chunk column at world block (x, z): the cover mask
+fn column_masked(pos: vec2<f32>) -> bool {
+    let edge = frame.win.z;
+    let cx = i32(floor(pos.x / 16.0)) - frame.win.x;
+    let cz = i32(floor(pos.y / 16.0)) - frame.win.y;
+    if (cx >= 0 && cx < edge && cz >= 0 && cz < edge) {
+        let idx = u32(cz * edge + cx);
+        let word = frame.mask[idx >> 7u][(idx >> 5u) & 3u];
+        return ((word >> (idx & 31u)) & 1u) != 0u;
+    }
+    return false;
+}
+
+// seam fix: the fog distance of the fragment, exact per pixel (radial: the length of the camera-relative position; else the depth along the view axis, the third
+// row of the model view). A per-vertex value interpolated over a quad of up to 32 voxels x 2^L blocks is not linear in the distance: rectangular haze patches.
+fn fog_dist(rel: vec3<f32>) -> f32 {
+    if (frame.misc.x != 0.0) {
+        return length(rel);
+    }
+    return abs(dot(vec3<f32>(frame.mv[0].z, frame.mv[1].z, frame.mv[2].z), rel) + frame.mv[3].z);
+}
+
 fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     // (derivatives first: the discards below make the flow non-uniform)
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    let cx = i32(floor(in.cpos.x / 16.0)) - frame.win.x;
-    let cz = i32(floor(in.cpos.y / 16.0)) - frame.win.y;
-    if (cx >= 0 && cx < edge && cz >= 0 && cz < edge) {
-        let idx = u32(cz * edge + cx);
-        let word = frame.mask[idx >> 7u][(idx >> 5u) & 3u];
-        if (((word >> (idx & 31u)) & 1u) != 0u) {
+    if (column_masked(in.cpos)) {
+        discard;
+    }
+    // seam fix: a cut wall (mc-lod mesh.rs FLAG_CUT) closes the open cut of the cover mask: drawn only where the column in front of it is real terrain
+    if ((in.qx & 0x20000000u) != 0u) {
+        var dir = vec2<f32>(0.0);
+        if (in.face == 2u) {
+            dir.y = -1.0;
+        } else if (in.face == 3u) {
+            dir.y = 1.0;
+        } else if (in.face == 4u) {
+            dir.x = -1.0;
+        } else {
+            dir.x = 1.0;
+        }
+        if (!column_masked(in.cpos + dir * (0.5 * in.qd.z))) {
             discard;
         }
     }
@@ -461,7 +495,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             return vec4<f32>(vec3<f32>(ao_raw(in)), 1.0);
         }
         if (dbg == 6u) {
-            let v = u32(clamp(in.fog_coord, 0.0, 1023.0) * 64.0);
+            let v = u32(clamp(fog_dist(in.rel), 0.0, 1023.0) * 64.0);
             return vec4<f32>(f32(v >> 8u) / 255.0, f32(v & 255u) / 255.0, 0.0, 1.0);
         }
         if (dbg == 11u) {
@@ -482,11 +516,11 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 cls = 1u;
             }
             var band = 3u;
-            if (in.fog_coord < 128.0) {
+            if (fog_dist(in.rel) < 128.0) {
                 band = 0u;
-            } else if (in.fog_coord < 256.0) {
+            } else if (fog_dist(in.rel) < 256.0) {
                 band = 1u;
-            } else if (in.fog_coord < 512.0) {
+            } else if (fog_dist(in.rel) < 512.0) {
                 band = 2u;
             }
             return vec4<f32>(1.0, f32(20u * (cls * 4u + band)) / 255.0, 1.0, 1.0);
@@ -603,6 +637,6 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         a = frame.misc.z * col.a;
     }
     // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
-    let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, in.fog_coord);
+    let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, fog_dist(in.rel));
     return vec4<f32>(mix(frame.fog_color.rgb, rgb, f), a);
 }

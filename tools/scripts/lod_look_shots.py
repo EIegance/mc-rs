@@ -8,7 +8,9 @@
   D<n>  L with `MC_LOD_DEBUG=n` (1 level colours, 2 light only, 3 face id, 4 quad edges, 6 distance, 8 water tops only, 9 water sides only, 11 light): the diagnosis views
 
 LOD v2 (V2-0, docs/extensions/lod/V2-PLAN.md): five more scenes, found once on the bench world (`spots`, lod_spots.py) and pinned in `spots.json` next to the pictures:
-OS ocean shore (eye 4 above sea level), DS sand terraces (10 up), FS slope (30 up), ZF = FS with the zoom key held (`--zoom k`, default 4x), PL plains (3 up). They run
+OS ocean shore (eye 4 above sea level), DS sand terraces (10 up), FS slope (30 up), ZF = FS with the zoom key held (`--zoom k`, default 4x), PL plains (3 up), HO high ocean
+(40 above the sea, open water ahead: the user's shot 60). Every camera is clear of solid blocks (lod_spots.py `CLEAR`) and a run whose `[lod-ring]` lines name another column than the camera's
+fails (the server pushed the player back to the spawn). `--settle N` primes the distant-terrain cache with up to N long runs per scene until the LOD reports settled (waiting 0, queued 0). They run
 with the world's day time pinned (6000) and clear weather, so two runs of a build see the same sky. `--v2` = those five scenes with the diagnosis views 8,9,1,3,11.
 Per scene the numbers include the seam faults of the 0.7.13 screenshots (fault 1 water streaks, fault 2 pale-blue shore outline, fault 3 dark lines on terrain), the level
 step (mean |dY| across the edges of the debug-view-1 level colours) and `ttd`, the seconds from joining until the drawn detail stops changing (the `[lod-ttd]` lines of the
@@ -49,8 +51,12 @@ SKY = {"daytime": 6000, "clear": 1}  # the pinned world time (noon) and clear we
 
 
 def load_spots(fresh=False):
-    """The five spots: `spots.json` (made once by `spots`, or here when it is missing)."""
+    """The spots: `spots.json` (made once by `spots`, or here when it is missing or of an older rule set)."""
+    import json
+
     f = ROOT / "spots.json"
+    if not fresh and f.exists() and json.loads(f.read_text(encoding="utf-8")).get("_v") != sp.RIG_VERSION:
+        fresh = True  # (pinned by an older rule set: cameras inside blocks, no HO)
     if fresh or not f.exists():
         ROOT.mkdir(parents=True, exist_ok=True)
         spawn = cb.spawn()
@@ -60,8 +66,6 @@ def load_spots(fresh=False):
         if missing:
             raise SystemExit("the bench world has no spot for " + ", ".join(missing) + " (see lod_spots.py; widen --radius)")
         return spots
-    import json
-
     return json.loads(f.read_text(encoding="utf-8"))
 
 
@@ -160,6 +164,44 @@ def summary_line(slice_name, results):
     return f"LOD-V2 rig {slice_name}: " + (" | ".join(parts) if parts else "no scene measured")
 
 
+def ring_columns(text, x, z):
+    """The `[lod-ring] n N player (cx, cz)` lines of a run that name another chunk column than the camera's (x, z), counted from the first line that names it (the
+    join, before the player is put at the camera, does not count). Returns (lines naming it, lines naming another column, the other columns seen)."""
+    want = (int(x // 16), int(z // 16))
+    ok = bad = 0
+    seen = set()
+    for line in text.splitlines():
+        if not line.startswith("[lod-ring] ") or " player (" not in line:
+            continue
+        try:
+            c = tuple(int(v) for v in line.split(" player (", 1)[1].split(")", 1)[0].split(","))
+        except ValueError:
+            continue
+        if c == want:
+            ok += 1
+        elif ok:
+            bad += 1
+            seen.add(c)
+    return ok, bad, sorted(seen)
+
+
+def settle_scene(a, scene):
+    """`--settle N`: up to N long runs of this scene (the cache of the game folder keeps what each one filled) until the run's `[lod-ttd]` lines say the plan has nothing left
+    to wait for (waiting 0, queued 0): the pictures then see a settled distant terrain."""
+    keep = a.warm
+    a.warm = 2400
+    for k in range(a.settle):
+        f = a.out / f"_settle-{scene}.png"
+        run(a, a.tag, "settle", scene, [(2390, str(f))], True, a.n)
+        f.unlink(missing_ok=True)
+        log = a.out / f"run-settle-{scene}.log"
+        t = lm.ttd_from_log(log.read_text(errors="replace")) if log.exists() else {"sharp_s": None, "last_waiting": None}
+        print(f"  settle {scene} round {k + 1}/{a.settle}: " + (f"settled at {t['sharp_s']:.1f} s" if t["sharp_s"] is not None else f"waiting {t['last_waiting']}"), flush=True)
+        if t["sharp_s"] is not None:
+            break
+    a.warm = keep
+
+
 def measure_scene(a, scene, lines):
     p = paths(a, scene)
     if not all(p[k].exists() for k in ("T", "L", "M")):
@@ -190,6 +232,10 @@ def measure_scene(a, scene, lines):
         lines.append(f"[{scene}] level step |dY| across / beside the edges of the drawn levels: " + (f"{step[0]:.2f} / {step[1]:.2f} ({step[2]} edge pixels): excess {step[0] - step[1]:+.2f}" if step[0] is not None else "no level edge in this picture"))
     log = a.out / f"run-L-{scene}.log"
     if log.exists():
+        px, _, pz, *_ = pose(a, scene)
+        ok, bad, seen = ring_columns(log.read_text(errors="replace"), px, pz)
+        if bad or not ok:
+            lines.append(f"[{scene}] RIG FAIL: the LOD ring named the camera's column in {ok} lines and other columns {seen} in {bad} (the player was pushed back: move the spot clear of solid blocks)")
         t = lm.ttd_from_log(log.read_text(errors="replace"))
         r["ttd"] = t
         lines.append(f"[{scene}] ttd (join to settled detail): " + (f"{t['sharp_s']:.1f} s" if t["sharp_s"] is not None else f"not settled in {t['last_age_s']} s (waiting nodes {t['last_waiting']})") + f" from {t['samples']} samples")
@@ -231,6 +277,8 @@ def shots(a):
         seq = [(a.warm - 10 - 4 * (len(names) - 1 - i), str(f)) for i, f in enumerate(names)]  # (the run ends at tick `warm`: the last picture is the one at warm - 10)
         for _, f in seq:
             Path(f).unlink(missing_ok=True)
+        if a.settle and not a.ttd_cold:
+            settle_scene(a, scene)
         if a.ttd_cold:
             # a cold fill: this game folder's distant-terrain cache goes first, so the join -> settled time includes seeding and meshing everything
             shutil.rmtree(g / "lodcache", ignore_errors=True)
@@ -277,6 +325,11 @@ def selftest_summary():
     line = summary_line("self", {"OS": r, "DS": None, "FS": dict(r, ttd={"sharp_s": None}, level_step=(None, None, 0))})
     assert line == "LOD-V2 rig self: OS streaks 2 blue 1 gaps 3 step +4.5 ttd 38s | FS streaks 2 blue 1 gaps 3 step - ttd -", line
     assert summary_line("x", {}) == "LOD-V2 rig x: no scene measured"
+    # the ring check: the join at the spawn column is fine, the later flips back to it are not
+    spawn_line, cam_line = "[lod-ring] n 8 player (10, 16): 0 columns left", "[lod-ring] n 8 player (22, 25): 0 columns left"
+    log = "\n".join([spawn_line] + [cam_line] * 3 + [spawn_line]) + "\n"
+    assert ring_columns(log, 364.5, 407.5) == (3, 1, [(10, 16)]), ring_columns(log, 364.5, 407.5)
+    assert ring_columns(cam_line + "\n", 364.5, 407.5) == (1, 0, [])
     print("lod_look_shots selftest OK")
     return 0
 
@@ -307,6 +360,7 @@ def main():
         r.add_argument("--timeout", type=int, default=1800)
         r.add_argument("--v2", action="store_true", help="the five V2-0 scenes (OS,DS,FS,ZF,PL) with the diagnosis views " + V2_DIAG)
         r.add_argument("--zoom", type=int, default=4, help="the zoom amount of the ZF scene")
+        r.add_argument("--settle", type=int, default=0, help="up to N long priming runs per scene until the LOD reports settled (waiting 0, queued 0) before the pictures")
         r.add_argument("--ttd-cold", action="store_true", help="wipe the game folder's distant-terrain cache before the L run (a cold fill's ttd)")
     sp_ = sub.add_parser("spots")
     sp_.add_argument("--radius", type=int, default=384)
