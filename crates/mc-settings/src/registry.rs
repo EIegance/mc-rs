@@ -814,6 +814,12 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod_ring")
         .hint("How many chunks around you are drawn as full chunks; the distant terrain starts there.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    // LOD-LOOK LK-6: crossed-square plants of the finest level as cards
+    tog("lod_plants", DistantTerrain, "Distant Plants", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
+        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
         .vk()
         .needs("lod")

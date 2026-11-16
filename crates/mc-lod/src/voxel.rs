@@ -92,6 +92,8 @@ impl Default for ClassTable {
 const WATER_BIT: u8 = 4;
 /// LK-3: the block is leaves (the mip keeps a fill quartile for them, the mesher a depth).
 const LEAVES_BIT: u8 = 8;
+/// LK-6: the block is a plant drawn as crossed squares (render types 1 and 6): at level 0 the mesher gives it two cards.
+const CARD_BIT: u8 = 16;
 
 impl ClassTable {
     /// Every id is air until set.
@@ -113,6 +115,16 @@ impl ClassTable {
     pub fn set_leaves(&mut self, id: u16, leaves: bool) {
         let c = &mut self.cells[(id & 4095) as usize];
         *c = (*c & !LEAVES_BIT) | if leaves { LEAVES_BIT } else { 0 };
+    }
+    /// LK-6: marks (or unmarks) a block id as a crossed-squares plant; call after [`ClassTable::set`] (which clears it).
+    pub fn set_card(&mut self, id: u16, card: bool) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !CARD_BIT) | if card { CARD_BIT } else { 0 };
+    }
+    /// LK-6: whether the voxel is a plant the mesher draws as two crossed cards (level 0).
+    #[inline]
+    pub fn is_card(&self, v: Voxel) -> bool {
+        self.cell(v) & CARD_BIT != 0
     }
     #[inline]
     fn cell(&self, v: Voxel) -> u8 {
@@ -187,5 +199,9 @@ mod tests {
         assert_eq!(t.class(0), Class::Air);
         assert_eq!(t.class(pack(31 << 4, 0, 0)), Class::Plant);
         assert!(t.is_opaque(pack(1 << 4, 5, 5)));
+        t.set_card(31, true);
+        assert!(t.is_card(pack(31 << 4, 0, 0)) && !t.is_card(pack(1 << 4, 0, 0)) && !t.is_card(0));
+        t.set(31, Class::Plant, false);
+        assert!(!t.is_card(pack(31 << 4, 0, 0)), "set clears the card bit");
     }
 }

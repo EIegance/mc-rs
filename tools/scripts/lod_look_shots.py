@@ -84,10 +84,12 @@ def pose(a, scene):
     return x, y, z, yaw, pitch, {}, {}
 
 
-def gfx_text(view, lod, n):
+def gfx_text(view, lod, n, plants=None):
     lines = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
     if lod:
         lines += ["lod=on", f"lod_distance={min(256, view + 24)}", "lod_quality=balanced", "lod_ring=on", f"lod_ring_chunks={n}"]
+        # (Distant Plants is on by default since slice 5; `--no-plants` is the A/B without them)
+        lines.append("lod_plants=off" if plants is False else "lod_plants=on")
     return "\n".join(lines) + "\n"
 
 
@@ -105,7 +107,7 @@ def game_dir(tag, view):
 def run(a, tag, variant, scene, shots, lod, n, env_extra=None, fly=0):
     """One game run; `shots` is [(tick, file)]; returns the files made."""
     g = game_dir(tag, a.view)
-    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n), encoding="utf-8")
+    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n, False if getattr(a, "no_plants", False) else None), encoding="utf-8")
     x, y, z, yaw, pitch, extra, extra_env = pose(a, scene)
     spec = ss.WORK / f"spec-look-{tag}-{variant}-{scene}.txt"
     spec.write_text(ss.spec_text(x, y, z, a.warm, yaw, pitch, fly=fly, flyyaw=yaw + 90.0, extra=extra))
@@ -355,6 +357,7 @@ def main():
         r.add_argument("--pans", action="store_true")
         r.add_argument("--pan-scene", default="E")
         r.add_argument("--retake-truth", action="store_true")
+        r.add_argument("--no-plants", action="store_true", help="lod_plants=off (the A/B without the real plants past the seam)")
         r.add_argument("--warm", type=int, default=2000)
         r.add_argument("--size", default="1920x1080")
         r.add_argument("--timeout", type=int, default=1800)

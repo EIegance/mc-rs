@@ -150,6 +150,7 @@ mod real {
         animator: Option<crate::lod_tables::TableAnim>,
         /// LK-5: the ambient occlusion flag last sent to the renderer (the Smooth Lighting option; sent when it changes).
         ao_sent: Option<bool>,
+        plants_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
@@ -188,6 +189,8 @@ mod real {
         pub fancy: bool,
         /// LK-5: Smooth Lighting is on (the option's Minimum or Maximum): the distant terrain gets vanilla's corner ambient occlusion.
         pub smooth_lighting: bool,
+        /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
+        pub plants: bool,
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
@@ -229,6 +232,7 @@ mod real {
                 mask_key: None,
                 animator: None,
                 ao_sent: None,
+                plants_sent: None,
             })
         }
 
@@ -267,6 +271,11 @@ mod real {
                 self.ao_sent = Some(a.smooth_lighting);
                 let (l, on) = (self.renderer.clone(), a.smooth_lighting);
                 in_stream(move || l.set_ambient_occlusion(on));
+            }
+            if self.plants_sent != Some(a.plants) {
+                self.plants_sent = Some(a.plants);
+                let (l, on) = (self.renderer.clone(), a.plants);
+                in_stream(move || l.set_distant_plants(on));
             }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             let cover = match a.ring_chunks {

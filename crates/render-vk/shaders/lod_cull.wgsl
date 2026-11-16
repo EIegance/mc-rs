@@ -4,9 +4,11 @@
 //              counts its commands under key = arena * 64 + distance bin
 //   cs_scan    one invocation: exclusive prefix of the counts inside each arena's segment of the command buffer, the arena totals (the draw counts)
 //   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommands (one per run of visible faces, up to three) at their place
-// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]; mw = level | solid arena << 4 |
-// water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0).
-// binof[slot] = NONE, or key | face mask << 16.
+// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, 0]; mw = level | solid arena << 4 |
+// water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0); side = the side data
+// offset (lod.wgsl); cards (LK-6) = where the plant cards start (= solid_count when none): the quads from there on are drawn as one more run, when the section is
+// within `u.range.z` blocks (Chebyshev, the plants' band; 0 = no cards).
+// binof[slot] = NONE, or key | (face mask | cards << 6) << 16.
 //
 // LOD-G1 (occlusion, opaque layer, `u.hiz.x` = the phase; 0 = off: the dispatches above, once). The pass is run twice on two sets of buffers:
 //   phase 1  cs_cull as before, but a section that passes every test and was not seen last time (`seen`) is a candidate: its box (grown by `occ.x` blocks) goes to
@@ -27,7 +29,7 @@ struct CullU {
     cam_frac: vec4<f32>,
     // slots to test, layer (0 solid, 1 water), bins, arenas in use
     misc: vec4<u32>,
-    // range squared, range
+    // range squared, range, z: the plant cards' Chebyshev range in blocks (slice 5; 0 = the cards are not drawn)
     range: vec4<f32>,
     // the level selection: x = quality / focal, y = the plan's range
     sel: vec4<f32>,
@@ -217,7 +219,7 @@ fn face_start(h: u32, f: u32, count: u32) -> u32 {
         return 0u;
     }
     if (f >= 6u) {
-        return count;
+        return min(table[h + 14u], count);
     }
     return table[h + 7u + f];
 }
@@ -234,9 +236,10 @@ fn runs_of(h: u32, mask: u32, count: u32, want: u32) -> Runs {
     var r = Runs(0u, 0u, 0u, 0u);
     var rs = 0u;
     var re = 0u;
-    for (var f = 0u; f < 6u; f++) {
+    for (var f = 0u; f < 7u; f++) {
+        // (f = 6: the plant cards, up to the end of the solid quads)
         let a = face_start(h, f, count);
-        let b = face_start(h, f + 1u, count);
+        let b = select(face_start(h, f + 1u, count), count, f == 6u);
         if (((mask >> f) & 1u) == 0u || b <= a) {
             continue;
         }
@@ -308,6 +311,9 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (u.misc.y == 0u) {
         if (u.selu.w != 0u) {
             mask = face_mask(lo, hi);
+        }
+        if (u.range.z > 0.0 && max(dx, dz) <= u.range.z) {
+            mask |= 64u;
         }
         runs = runs_of(h, mask, count, 0u);
         if (runs.n == 0u) {
@@ -425,7 +431,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = runs_of(h, mask, count, 0u).n;
     let local = atomicAdd(&ctl[CURSORS + key], n);
     let pos0 = atomicLoad(&ctl[OFFSETS + key]) + local;
-    for (var k = 0u; k < 3u; k++) {
+    for (var k = 0u; k < 4u; k++) {
         let r = runs_of(h, mask, count, k);
         let pos = pos0 + k;
         if (k < r.n && pos < u.segs[a].x + u.segs[a].y) {
