@@ -444,11 +444,17 @@ mod tests {
         put(w, 0, 62, 0, 1, 0);
     }
 
+    /// (the test world gives every villager the same uuid: each one gets its own, as the game does)
     fn villager(w: &mut World, x: f64, z: f64, prof: Prof) -> u64 {
         let mut v = with_bed(24, 10);
         v.bell = Some([0, 61, 0]);
         v.prof = prof;
-        spawn(w, x, z, v)
+        let id = spawn(w, x, z, v);
+        let n = (x * 31.0 + z * 17.0) as i64;
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+            m.base.uuid = (n.wrapping_mul(0x9E37_79B9) ^ 0x5151, n.wrapping_mul(0x85EB_CA6B) ^ 0x7777 + id as i64);
+        }
+        id
     }
 
     fn player(w: &mut World) {
@@ -572,6 +578,28 @@ mod tests {
             let a = super::super::walk_tests::at(&w, *id);
             assert!(a.0.abs() <= 12.0 && a.2.abs() <= 12.0);
         }
+    }
+
+    #[test]
+    fn vox_a5_friends_share_a_group_of_the_meeting_area() {
+        let mut w = flat(VoxConfig { beats_friend_chance: 100, ..cfg0() });
+        bell(&mut w);
+        let ids: Vec<u64> = (0..6).map(|i| villager(&mut w, -6.5 + 2.0 * i as f64, 14.5, Prof::Unemployed)).collect();
+        player(&mut w);
+        run(&mut w, 9300, 300);
+        let rt = &w.vox.as_ref().unwrap().rt.beats;
+        let p = plaza_of(&w);
+        let mut shared = 0;
+        for a in &ids {
+            let pa = rt.pairs.get(a).expect("each found a friend");
+            for b in &ids {
+                if a < b && rt.pairs.get(b).is_some_and(|pb| pb.ph == pa.ph) {
+                    assert_eq!(p.slots[a].group, p.slots[b].group, "a pair stands in one group");
+                    shared += 1;
+                }
+            }
+        }
+        assert!(shared >= 1, "at least one mutual pair among six");
     }
 
     #[test]
