@@ -23,6 +23,7 @@ mod real {
     use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
     use crate::lod_tint::{TintShared, TintWorker};
+    use super::{mask_due, MaskKey};
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
     static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -49,8 +50,6 @@ mod real {
     }
     /// Sections resident before the fog moves out (a world with no cache yet keeps vanilla's fog).
     const MIN_RESIDENT: usize = 4;
-    /// The cover mask is made again this often (ticks).
-    const MASK_EVERY: u32 = 5;
 
     /// Runs `f` at this point of the emulator's command stream, or now without an emulator.
     fn in_stream(f: impl FnOnce() + Send + 'static) {
@@ -144,6 +143,8 @@ mod real {
         ring_key: Option<RingKey>,
         /// The cover mask last sent (the ring changes it every tick it moves; an equal one is not sent again).
         sent_mask: Option<([i32; 2], Vec<u32>)>,
+        /// What the mask was last made from (see `mask_key`): a change makes it again at once.
+        mask_key: Option<MaskKey>,
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
@@ -177,6 +178,8 @@ mod real {
         /// GP-1 R1: N (chunks) of the full detail ring; None with the ring off (the exact path of before).
         pub ring_chunks: Option<i32>,
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
+        /// LOD seam: moves whenever the exact renderer's meshes change (`WorldRenderer::mesh_epoch`): the cover mask follows at once.
+        pub mesh_epoch: u64,
         /// LK-4: the biomes (`z << 4 | x`, 255 = unknown) of a loaded real chunk.
         pub chunk_biomes: &'a dyn Fn(i32, i32) -> Option<Vec<u8>>,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
@@ -186,6 +189,11 @@ mod real {
         /// LK-5: Smooth Lighting is on (the option's Minimum or Maximum): the distant terrain gets vanilla's corner ambient occlusion.
         pub smooth_lighting: bool,
     }
+
+    pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
+        (a.mesh_epoch, player, a.window, a.served_radius, a.ring_chunks)
+    }
+
 
     /// The square the real chunks cover, blocks (end exclusive): the window, no farther than the server sends.
     pub fn cover_rect(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32) -> Option<(i64, i64, i64, i64)> {
@@ -218,6 +226,7 @@ mod real {
                 ring: None,
                 ring_key: None,
                 sent_mask: None,
+                mask_key: None,
                 animator: None,
                 ao_sent: None,
             })
@@ -269,7 +278,10 @@ mod real {
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
-            if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
+            // (events first: a chunk meshed or dropped, the player in another chunk, the window or the served radius moved; the 5th tick stays as the fallback)
+            let key = mask_key(a, player);
+            if mask_due(self.mask_key, key, self.age, ring_changed, a.ring_chunks.is_some() && self.ring.is_some()) {
+                self.mask_key = Some(key);
                 self.cover(a, player);
             }
             let blocks = if shown { (p.max_distance as u32).max(16) } else { 0 };
@@ -420,7 +432,7 @@ mod real {
             }
             self.meshed_columns = n;
             // (the ring moves the mask every tick: an equal one is not sent again; without it the mask goes out as it always did)
-            if self.ring.is_some() && self.sent_mask.as_ref().is_some_and(|(w, m)| *w == window && *m == self.mask) {
+            if self.sent_mask.as_ref().is_some_and(|(w, m)| *w == window && *m == self.mask) {
                 return;
             }
             self.sent_mask = Some((window, self.mask.clone()));
@@ -482,6 +494,19 @@ mod real {
 
 #[cfg(feature = "vulkan")]
 pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
+
+/// The cover mask is made again this often (ticks).
+const MASK_EVERY: u32 = 5;
+
+/// What the cover mask is made from: the exact renderer's mesh epoch, the player's chunk, the window, the served radius and the ring.
+pub type MaskKey = (u64, (i32, i32), Option<(i32, i32, i32, i32)>, i32, Option<i32>);
+
+/// Whether the cover mask is made again this tick: the ring moved or is on, what it is made from changed (an event), or it is the 5th tick (the fallback).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool, ring_on: bool) -> bool {
+    ring_moved || ring_on || prev != Some(now) || age % MASK_EVERY == 1
+}
+
 #[cfg(all(test, feature = "vulkan"))]
 pub use real::selection_of;
 
@@ -498,3 +523,27 @@ mod none {
 
 #[cfg(not(feature = "vulkan"))]
 pub use none::{fog_ease, fog_extent};
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn the_cover_mask_is_made_again_on_an_event_not_only_every_fifth_tick() {
+        let k: MaskKey = (7, (3, 4), Some((-10, 10, -10, 10)), 10, None);
+        assert!(mask_due(None, k, 2, false, false), "the first time");
+        // a quiet tick that is not the 5th: nothing to do
+        assert!(!mask_due(Some(k), k, 2, false, false));
+        assert!(!mask_due(Some(k), k, 3, false, false));
+        assert!(mask_due(Some(k), k, 6, false, false), "the fallback tick");
+        // a chunk meshed (the epoch moved), the player in another chunk, a new window or served radius, another ring: at once
+        assert!(mask_due(Some(k), (8, k.1, k.2, k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, (4, 4), k.2, k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, Some((-9, 11, -10, 10)), k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, 11, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, k.3, Some(4)), 2, false, false));
+        // the ring: every tick as before
+        assert!(mask_due(Some(k), k, 2, false, true));
+        assert!(mask_due(Some(k), k, 2, true, false));
+    }
+}

@@ -1364,6 +1364,12 @@ impl WorldRenderer {
         self.window_sorted
     }
 
+    /// LOD seam: a number that moves whenever a section's compiled lists are replaced (a chunk meshed or dropped): the distant terrain's cover mask is made
+    /// again at once when it moves, instead of at the next 5th tick.
+    pub fn mesh_epoch(&self) -> u64 {
+        self.mask_epoch
+    }
+
     /// The columns the window holds, `(x0, x1, z0, z1)` inclusive (the window is a square of consecutive columns); None before it is placed.
     #[cfg_attr(not(feature = "perf-layer"), allow(dead_code))]
     pub fn window_chunks(&self) -> Option<(i32, i32, i32, i32)> {

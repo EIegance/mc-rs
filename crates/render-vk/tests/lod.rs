@@ -11,7 +11,7 @@ use render_vk::lod::{self, DrawParams, Tables};
 use render_vk::terrain::pass::{Fog, FogMode};
 use render_vk::{Instance as VkInstance, VkError};
 
-use mc_lod::mesh::{mesh_section, Neighbors, SectionMesh};
+use mc_lod::mesh::{mesh_section, mesh_section_cut, Neighbors, SectionMesh};
 use mc_lod::section::{Section, Source};
 use mc_lod::voxel::{self, Class, ClassTable};
 use mc_lod::SectionKey;
@@ -138,7 +138,10 @@ fn tables() -> Tables {
     let mut faces = vec![0u32; lod::FACE_ENTRIES];
     for face in 0..6 {
         faces[((STONE as usize) << 4) * 6 + face] = 1;
-        faces[((WATER as usize) << 4) * 6 + face] = 2;
+        // (every fill of a coarse water voxel is its meta nibble)
+        for meta in 0..16 {
+            faces[(((WATER as usize) << 4) + meta) * 6 + face] = 2;
+        }
     }
     // tile 1: the checker, average purple; tile 2: green with the alpha of vanilla's water (0.70; LK-1: the pass blends with the texture's own alpha)
     // (LK-2: [layer, edge, mean, flags]; the layers are the tiles' own indices, 16 texels a side)
@@ -299,6 +302,121 @@ fn ground_is_drawn_with_its_block_texture_and_the_cover_mask_cuts_it() {
     let shown = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| !is_sky(px(&f3, x, y))).count();
     let full = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| !is_sky(px(&f, x, y))).count();
     assert!(shown > 0 && shown < full, "part of the ground remains: {shown} of {full}");
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
+/// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
+/// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.
+#[test]
+fn a_cut_wall_closes_the_cover_mask_cut_only_where_the_column_in_front_is_covered() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    let plain = mesh(&s);
+    let cut = mesh_section_cut(&s, &Neighbors::default(), &table(), &|_, _| false);
+    assert!(cut.solid.len() > plain.solid.len(), "the cut mesh has the walls on the chunk plane");
+    let p = params((10.0, 17.5, 8.0), [1.0, -0.5, 0.0], &lm);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    for cz in 0..2 {
+        lod::mask_set(&mut covered, window, 0, cz);
+    }
+    let uncovered = lod::new_mask();
+    let centre = |f: &render_vk::Frame| px(f, W / 2, H / 2);
+
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), 0, &plain.solid, &plain.water));
+    r.lod.set_cover(window, &covered);
+    let (f_plain, _) = r.render(SKY, &p).unwrap();
+    save("cut_plain.png", &f_plain);
+    assert!(is_sky(centre(&f_plain)), "without the wall the ray leaves through the open cut: {:?}", centre(&f_plain));
+    r.lod.set_cover(window, &uncovered);
+    let (f_plain_open, _) = r.render(SKY, &p).unwrap();
+
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), 0, &cut.solid, &cut.water));
+    r.lod.set_cover(window, &covered);
+    let (f_cut, _) = r.render(SKY, &p).unwrap();
+    save("cut_walled.png", &f_cut);
+    let c = centre(&f_cut);
+    assert!(!is_sky(c), "with the wall the ray ends on the stone: {c:?}");
+    r.lod.set_cover(window, &uncovered);
+    let (f_cut_open, _) = r.render(SKY, &p).unwrap();
+    assert_eq!(f_cut_open.rgba, f_plain_open.rgba, "nothing covered: the walls are discarded, the picture does not change");
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: a coarse water surface (level 2: a voxel is 4 blocks, the mip stores 12/16 of it = 63.0) snaps to the nearest `block + 8/9` = 62.889 in the vertex shader.
+/// A camera at 62.95 stands between the two: over a surface at 62.889 the water's top face is in front of the floor (blended, greenish); at 63.0 the camera would be
+/// under it and see the floor through no water at all (the top face is culled from below).
+#[test]
+fn a_coarse_water_surface_is_snapped_down_to_real_waters_height() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let key = SectionKey::new(0, 2, 0, 0, 0);
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..16 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = if y < 15 { voxel::pack(STONE << 4, 1, 0xF0) } else { voxel::pack(WATER << 4 | 12, 1, 0xF0) };
+            }
+        }
+    }
+    let s = Section::from_voxels(key, Source::Real, 1, v, &table());
+    let m = mesh(&s);
+    assert!(m.water.iter().any(|&q| q[0] & mc_lod::mesh::FLAG_WATER_TOP != 0));
+    assert!(r.lod.upload(key.raw(), key.origin(), 2, &m.solid, &m.water));
+    let p = params((64.0, 62.95, 64.0), [1.0, -0.1, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("water_snap.png", &f);
+    let c = px(&f, W / 2, H / 2 + 12);
+    assert!(c[1] > c[0] && c[1] > c[2], "the camera is over the water: greenish: {c:?}");
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: the fog is per pixel. One level-3 quad of 256 x 256 blocks, radial linear fog, the camera 54 blocks over it: the pixel at the centre of the screen sees the
+/// ground at a known distance, and the fog it shows is the exact factor of that distance (a per-vertex distance interpolated from the four corners is far off).
+#[test]
+fn the_fog_of_a_big_quad_is_exact_per_pixel_and_not_interpolated_from_its_corners() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 3, 0, 0, 0), 12, 12);
+    let m = upload(&r, &s);
+    assert!(m.solid.iter().any(|&q| mc_lod::mesh::unpack_quad(q).5 == mc_lod::mesh::FACE_UP && mc_lod::mesh::unpack_quad(q).3 == 32), "one top quad over the whole section");
+    let (cam, dir) = ((128.0f64, 150.0f64, -100.0f64), [0.0f32, -0.3, 1.0]);
+    let mut p = params(cam, dir, &lm);
+    p.fog = Fog { mode: FogMode::Linear, start: 1.0e6, end: 2.0e6, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true };
+    let (clear, _) = r.render(SKY, &p).unwrap();
+    p.fog = Fog { mode: FogMode::Linear, start: 50.0, end: 400.0, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true };
+    let (fogged, _) = r.render(SKY, &p).unwrap();
+    save("fog_big_quad.png", &fogged);
+    let (c0, c1) = (px(&clear, W / 2, H / 2), px(&fogged, W / 2, H / 2));
+    let fog_g = (SKY[1] * 255.0).round();
+    assert!(c0[1] as f32 + 100.0 < fog_g, "the ground has no green: {c0:?}");
+    let observed = (c1[1] as f32 - fog_g) / (c0[1] as f32 - fog_g);
+    // the ray through the pixel's centre (the same basis as `look`)
+    let n = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let f = n(dir);
+    let right = n(cross(f, [0.0, 1.0, 0.0]));
+    let up = cross(right, f);
+    let th = (35.0f32).to_radians().tan();
+    let (nx, ny) = ((W / 2) as f32 + 0.5, (H / 2) as f32 + 0.5);
+    let (nx, ny) = (nx / W as f32 * 2.0 - 1.0, 1.0 - ny / H as f32 * 2.0);
+    let a = W as f32 / H as f32;
+    let ray: [f32; 3] = std::array::from_fn(|i| f[i] + right[i] * nx * th * a + up[i] * ny * th);
+    let k = (cam.1 as f32 - 96.0) / -ray[1];
+    let dist = k * (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt();
+    let want = p.fog.factor(dist);
+    assert!((observed - want).abs() < 0.03, "fog factor {observed} at the centre pixel, the exact distance {dist} gives {want}");
     drop(r);
     e.finish();
 }

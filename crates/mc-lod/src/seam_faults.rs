@@ -106,7 +106,6 @@ fn the_wall_towards_a_refined_neighbour_reaches_its_ground() {
 /// one: the group is water") turns the whole group, beach included, into water: at levels >= 1 water spreads over the sand beside it and shows as a pale-blue
 /// outline round the shallows. The fix: water wins only when at least half of the group's top layer is water. FAILS today.
 #[test]
-#[ignore = "V2-1 seams pending"]
 fn a_beach_group_with_one_water_column_is_not_water() {
     let t = table();
     let g = [v(STONE), v(STONE), v(STONE), v(STONE), v(WATER), AIR, AIR, AIR];
@@ -127,6 +126,7 @@ fn control_water_keeps_its_surface_when_half_the_top_layer_is_water() {
 #[test]
 fn control_sand_still_beats_water_beside_it_in_the_top_layer() {
     let t = table();
-    let g = [v(STONE), v(STONE), v(STONE), v(STONE), v(WATER), v(WATER), v(STONE), AIR];
+    // (one water column beside two sand ones: sand; two water over one sand column is water since the seam fix)
+    let g = [v(STONE), v(STONE), v(STONE), v(STONE), v(WATER), v(STONE), v(STONE), AIR];
     assert_eq!(t.class(reduce_group(&g, &t)), Class::Opaque);
 }
