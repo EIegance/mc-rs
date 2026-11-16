@@ -1106,11 +1106,11 @@ class SweepStaleArtifacts(unittest.TestCase):
     def test_keeps_two_newest_hashes_per_stem(self):
         entries = [("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
                    ("foo-bbbbbbbbbbbbbbbb.rlib", 5)]
-        self.assertEqual(remote.stale_hashes(entries, self.OLD),
-                         {("foo", "0123456789abcdef"), ("foo", "bbbbbbbbbbbbbbbb")})
+        # the .rlib hash counts in the library group (own 2 newest), so only the bin hash 0123 goes
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("foo", "0123456789abcdef")})
 
     def test_hash_mtime_is_its_newest_file(self):
-        entries = [("foo-1111111111111111.d", 1), ("foo-1111111111111111.rlib", 40), ("foo-2222222222222222", 30),
+        entries = [("foo-1111111111111111.d", 1), ("foo-1111111111111111", 40), ("foo-2222222222222222", 30),
                    ("foo-3333333333333333", 20)]
         self.assertEqual(remote.stale_hashes(entries, self.OLD), {("foo", "3333333333333333")})
 
@@ -1167,6 +1167,51 @@ class SweepStaleArtifacts(unittest.TestCase):
                                            "t/debug/deps/foo-fedcba9876543210\t30\t200\n"
                                            "t/debug/deps/foo-aaaaaaaaaaaaaaaa\t20\t300\n"), ([], 0))
         self.assertEqual(remote.sweep_plan(""), ([], 0))
+
+    def test_lib_rlib_rmeta_d_and_bin_names_are_one_hash(self):
+        # cargo's names for one hash: libeframe-<h>.rlib / .rmeta, eframe-<h>.d, eframe-<h> (bin); judged ONCE by the newest
+        h1, h2, h3 = "1" * 16, "2" * 16, "3" * 16
+        entries = [(f"libeframe-{h1}.rlib", 1), (f"libeframe-{h1}.rmeta", 2), (f"eframe-{h1}.d", 90000),  # h1: .d is fresh
+                   (f"libeframe-{h2}.rlib", 10), (f"eframe-{h2}.d", 11),
+                   (f"libeframe-{h3}.rlib", 20), (f"libeframe-{h3}.rmeta", 21), (f"eframe-{h3}.d", 22)]
+        self.assertEqual(remote.stale_hashes(entries, self.OLD), {("eframe", h2)})
+
+    def test_sweep_plan_never_half_deletes_a_hash(self):
+        h1, h2, h3 = "a" * 16, "b" * 16, "c" * 16
+        files = [(f"libegui_glow-{h1}.rlib", 1), (f"libegui_glow-{h1}.rmeta", 2), (f"egui_glow-{h1}.d", 3),
+                 (f"libegui_glow-{h2}.rlib", 20), (f"libegui_glow-{h2}.rmeta", 21), (f"egui_glow-{h2}.d", 22),
+                 (f"libegui_glow-{h3}.rlib", 30), (f"libegui_glow-{h3}.rmeta", 31), (f"egui_glow-{h3}.d", 32)]
+        text = ("NOW 1000000\n" + "".join(f"t/debug/deps/{n}\t{t}\t10\n" for n, t in files)
+                + f"t/debug/.fingerprint/egui-glow-{h1}\t1\t0\nt/debug/.fingerprint/egui-glow-{h2}\t20\t0\n"
+                + f"t/debug/build/egui-glow-{h1}\t1\t0\n")
+        paths, total = remote.sweep_plan(text)
+        self.assertEqual(total, 30)
+        for n in (f"libegui_glow-{h1}.rlib", f"libegui_glow-{h1}.rmeta", f"egui_glow-{h1}.d"):
+            self.assertIn(f"t/debug/deps/{n}", paths)
+        self.assertIn(f"t/debug/.fingerprint/egui-glow-{h1}", paths)
+        self.assertIn(f"t/debug/build/egui-glow-{h1}", paths)
+        # a kept hash loses nothing: no file, fingerprint or build unit of h2 / h3
+        self.assertFalse(any(h2 in p or h3 in p for p in paths))
+
+    def test_sweep_plan_keeps_whole_hash_when_one_file_is_fresh(self):
+        h1 = "a" * 16
+        files = [(f"libfoo-{h1}.rlib", 1), (f"libfoo-{h1}.rmeta", 2), (f"foo-{h1}.d", 999999),
+                 ("libfoo-" + "b" * 16 + ".rlib", 20), ("libfoo-" + "c" * 16 + ".rlib", 30),
+                 ("libfoo-" + "d" * 16 + ".rlib", 40)]
+        text = "NOW 1000000\n" + "".join(f"t/debug/deps/{n}\t{t}\t10\n" for n, t in files)
+        paths, _ = remote.sweep_plan(text)
+        self.assertFalse(any(h1 in p for p in paths))
+        self.assertTrue(any("b" * 16 in p for p in paths))
+
+    def test_lib_prefix_only_stripped_from_library_artifacts(self):
+        self.assertEqual(remote.artifact_key("libc-" + "1" * 16 + ".d")[0], "libc")
+        self.assertEqual(remote.artifact_key("liblibc-" + "1" * 16 + ".rlib")[0], "libc")
+        self.assertEqual(remote.artifact_key("libfoo_derive-" + "1" * 16 + ".so")[:2], ("foo-derive", "1" * 16))
+
+    def test_no_sweep_env_skips_the_vm(self):
+        with mock.patch.dict(os.environ, {"MCRS_NO_SWEEP": "1"}), mock.patch.object(remote, "ssh") as ssh:
+            remote.sweep_target("gcp", "s-x")
+        ssh.assert_not_called()
 
     def test_missing_target_deletes_nothing(self):
         with mock.patch.object(remote, "ssh", return_value=(0, b"NOW 1\n", b"")) as ssh:

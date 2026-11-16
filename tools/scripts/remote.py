@@ -338,43 +338,76 @@ def job_id(kind):
 # Every rebuild after a merge leaves the previous hash's artifacts in <target>/<profile>/deps (8 copies of one test binary
 # were seen; agent targets reached 100-275 GB). Before a job, the deps dirs of this checkout's own target dirs keep the
 # SWEEP_KEEP newest hashes per artifact stem (by mtime). An older hash goes only when its newest file is older than
-# SWEEP_MIN_AGE_S (a live hash is touched by every build). A deleted hash also loses its <profile>/.fingerprint and
-# <profile>/build units, so cargo rebuilds them instead of trusting them (2026-11-15: rlibs of live hashes were deleted and
-# later builds failed with E0463). Other targets are never touched.
+# SWEEP_MIN_AGE_S (a live hash is touched by every build). One hash is judged ONCE, over all its files: cargo names one
+# hash's files differently (libfoo-<h>.rlib, libfoo-<h>.rmeta, foo-<h>.d, foo-<h> for a bin; fingerprint / build units
+# foo-<h>), so names are normalised first (leading "lib" off library artifacts, '_' -> '-'). A stale hash loses ALL its files
+# plus its <profile>/.fingerprint and <profile>/build units together, or none of them: an .rlib deleted while its fingerprint
+# stays makes later builds fail with E0463 (2026-11-15, twice). Other targets are never touched. MCRS_NO_SWEEP=1 turns the
+# sweep off.
 SWEEP_KEEP = 2
 SWEEP_MIN_AGE_S = 6 * 3600
 ARTIFACT_RE = re.compile(r"^(.+?)-([0-9a-f]{16})(\..*)?$")  # <stem>-<16-hex metadata hash>[.ext]
+LIB_EXTS = (".rlib", ".rmeta", ".so", ".dylib", ".a")
+UNIT_DIRS = (".fingerprint", "build")
 SWEEP_LIST_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 echo "NOW $(date +%s)"
 for t in TARGETS; do
   [ -d "$t" ] || continue
   for d in "$t"/*/deps "$t"/*/*/deps; do
-    [ -d "$d" ] && find "$d" -maxdepth 1 -type f -printf '%p\t%T@\t%s\n'
+    [ -d "$d" ] || continue
+    find "$d" -maxdepth 1 -type f -printf '%p\t%T@\t%s\n'
+    p="${d%/deps}"
+    for u in "$p/.fingerprint" "$p/build"; do
+      [ -d "$u" ] && find "$u" -mindepth 1 -maxdepth 1 -type d -printf '%p\t%T@\t0\n'
+    done
   done
 done
 """
 
 
+def artifact_key(name):
+    """(normalised stem, hash, is_library_artifact) of a file / unit name, or None without a hash. A library artifact
+    (.rlib / .rmeta / .so ...) loses its leading "lib"; '_' in the stem becomes '-'.
+    >>> artifact_key("libeframe-0123456789abcdef.rlib"), artifact_key("eframe-0123456789abcdef.d"), artifact_key("eframe-0123456789abcdef")
+    (('eframe', '0123456789abcdef', True), ('eframe', '0123456789abcdef', False), ('eframe', '0123456789abcdef', False))
+    >>> artifact_key("libegui_glow-0123456789abcdef.rmeta"), artifact_key("libc-0123456789abcdef.d"), artifact_key("libfoo.rlib")
+    (('egui-glow', '0123456789abcdef', True), ('libc', '0123456789abcdef', False), None)
+    """
+    m = ARTIFACT_RE.match(name)
+    if not m:
+        return None
+    stem, h, ext = m.group(1), m.group(2), m.group(3) or ""
+    lib = ext in LIB_EXTS
+    if lib and stem.startswith("lib"):
+        stem = stem[3:]
+    return stem.replace("_", "-"), h, lib
+
+
 def stale_hashes(entries, now, keep=SWEEP_KEEP, min_age=SWEEP_MIN_AGE_S):
-    """{(stem, hash)} to delete from one deps dir. `entries`: (file name, mtime) pairs of its files; a hash's mtime is its
-    newest file's. Per stem the `keep` newest hashes stay; of the others, only those whose mtime is at least `min_age` seconds
-    before `now` go. Names without a hash (libfoo.rlib, foo-fingerprint) never match.
+    """{(stem, hash)} to delete from one deps dir (stem normalised, see artifact_key). `entries`: (file name, mtime) pairs of
+    its files; a hash's mtime is the newest of ALL its files (libfoo-<h>.rlib, foo-<h>.d, foo-<h> ...). Per stem (libraries and
+    other artifacts counted apart) the `keep` newest hashes stay; of the others, only those whose mtime is at least `min_age`
+    seconds before `now` go. Names without a hash (libfoo.rlib, foo-fingerprint) never match.
     >>> sorted(stale_hashes([("foo-0123456789abcdef", 10), ("foo-fedcba9876543210.d", 30), ("foo-aaaaaaaaaaaaaaaa", 20),
     ...                       ("foo-bbbbbbbbbbbbbbbb.rlib", 5), ("bar-cccccccccccccccc", 1), ("libx.rlib", 99)], now=10**6))
-    [('foo', '0123456789abcdef'), ('foo', 'bbbbbbbbbbbbbbbb')]
+    [('foo', '0123456789abcdef')]
+    >>> sorted(stale_hashes([("libfoo-0123456789abcdef.rlib", 10), ("foo-0123456789abcdef.d", 900000), ("libfoo-aaaaaaaaaaaaaaaa.rlib", 20),
+    ...                       ("libfoo-bbbbbbbbbbbbbbbb.rlib", 30), ("libfoo-bbbbbbbbbbbbbbbb.rmeta", 31)], now=10**6))
+    [('foo', 'aaaaaaaaaaaaaaaa')]
     """
     newest = {}
     for name, mtime in entries:
-        m = ARTIFACT_RE.match(name)
-        if m:
-            key = (m.group(1), m.group(2))
-            newest[key] = max(newest.get(key, mtime), mtime)
-    by_stem = {}
-    for (stem, h), t in newest.items():
-        by_stem.setdefault(stem, []).append((t, h))
+        k = artifact_key(name)
+        if k:
+            stem, h, lib = k
+            t, was_lib = newest.get((stem, h), (mtime, False))
+            newest[(stem, h)] = (max(t, mtime), was_lib or lib)
+    groups = {}
+    for (stem, h), (t, lib) in newest.items():
+        groups.setdefault((stem, lib), []).append((t, h))
     out = set()
-    for stem, hs in by_stem.items():
+    for (stem, _lib), hs in groups.items():
         for t, h in sorted(hs, reverse=True)[keep:]:
             if now - t >= min_age:
                 out.add((stem, h))
@@ -383,13 +416,19 @@ def stale_hashes(entries, now, keep=SWEEP_KEEP, min_age=SWEEP_MIN_AGE_S):
 
 def sweep_plan(text):
     """(paths, bytes) to delete for a SWEEP_LIST_SH listing: a "NOW <epoch>" line (the VM clock) and "<path>\\t<mtime>\\t<bytes>"
-    lines (paths relative to ~/mcwt). Per deps dir: the stale files, plus the stale hash's <profile>/.fingerprint and
-    <profile>/build units (named <stem>-<hash>, and with the stem's '_' as '-': cargo names units after the package). No NOW
-    line means no clock to judge age by: nothing is deleted.
+    lines (paths relative to ~/mcwt; deps files, and the unit dirs of <profile>/.fingerprint and <profile>/build). Per deps dir:
+    every file of a stale hash (whatever its lib / bin name), plus that hash's fingerprint and build units (matched by
+    normalised name, and guessed as <stem>-<hash> with '-' or '_' for listings without unit dirs). No NOW line means no clock
+    to judge age by: nothing is deleted.
     >>> sweep_plan("NOW 1000000\\nt/debug/deps/foo-0123456789abcdef\\t10\\t100\\nt/debug/deps/foo-fedcba9876543210\\t30\\t200\\n"
     ...            "t/debug/deps/foo-aaaaaaaaaaaaaaaa\\t20\\t300\\nt/release/deps/foo-0123456789abcdef\\t10\\t1000\\n"
     ...            "t/release/deps/foo-fedcba9876543210\\t30\\t2000\\ngarbage\\n")
     (['t/debug/.fingerprint/foo-0123456789abcdef', 't/debug/build/foo-0123456789abcdef', 't/debug/deps/foo-0123456789abcdef'], 100)
+    >>> txt = ("NOW 1000000\\n" + "".join(f"t/debug/deps/{n}\\t{t}\\t10\\n" for n, t in [
+    ...   ("libfoo_bar-0123456789abcdef.rlib", 99), ("foo_bar-0123456789abcdef.d", 5000), ("libfoo_bar-aaaaaaaaaaaaaaaa.rlib", 10),
+    ...   ("libfoo_bar-aaaaaaaaaaaaaaaa.rmeta", 11), ("foo_bar-aaaaaaaaaaaaaaaa.d", 12), ("libfoo_bar-cccccccccccccccc.rlib", 30)]) + "t/debug/.fingerprint/foo-bar-aaaaaaaaaaaaaaaa\\t10\\t0\\n")
+    >>> sweep_plan(txt)
+    (['t/debug/.fingerprint/foo-bar-aaaaaaaaaaaaaaaa', 't/debug/.fingerprint/foo_bar-aaaaaaaaaaaaaaaa', 't/debug/build/foo-bar-aaaaaaaaaaaaaaaa', 't/debug/build/foo_bar-aaaaaaaaaaaaaaaa', 't/debug/deps/foo_bar-aaaaaaaaaaaaaaaa.d', 't/debug/deps/libfoo_bar-aaaaaaaaaaaaaaaa.rlib', 't/debug/deps/libfoo_bar-aaaaaaaaaaaaaaaa.rmeta'], 30)
     """
     now = None
     dirs = {}
@@ -409,18 +448,25 @@ def sweep_plan(text):
         return [], 0
     paths, total = set(), 0
     for d, files in dirs.items():
+        if d.rsplit("/", 1)[-1] in UNIT_DIRS:
+            continue
+        profile = d.rsplit("/", 1)[0] if "/" in d else None
         stale = stale_hashes([(b, t) for b, t, _ in files], now)
         for b, _, size in files:
-            m = ARTIFACT_RE.match(b)
-            if m and (m.group(1), m.group(2)) in stale:
+            k = artifact_key(b)
+            if k and k[:2] in stale:
                 paths.add(f"{d}/{b}")
                 total += size
-        profile = d.rsplit("/", 1)[0] if "/" in d else None
         if profile is None:
             continue
         for stem, h in stale:
-            for name in {f"{stem}-{h}", f"{stem.replace('_', '-')}-{h}"}:
-                for unit in (".fingerprint", "build"):
+            names = {f"{stem}-{h}", f"{stem.replace('-', '_')}-{h}"}
+            for unit in UNIT_DIRS:  # units listed in the profile: matched by normalised name (mixed '-' / '_' spellings)
+                for ub, _, _ in dirs.get(f"{profile}/{unit}", []):
+                    m = ARTIFACT_RE.match(ub)
+                    if m and m.group(2) == h and m.group(1).replace("_", "-") == stem:
+                        paths.add(f"{profile}/{unit}/{ub}")
+                for name in names:
                     paths.add(f"{profile}/{unit}/{name}")
     return sorted(paths), total
 
@@ -428,6 +474,8 @@ def sweep_plan(text):
 def sweep_target(vm, name):
     """Before a job of checkout `name` on `vm`: deletes the stale artifacts of this checkout's own target dirs (sweep_plan).
     A target that does not exist is skipped (nothing printed); otherwise prints "[sweep] freed N GB"."""
+    if os.environ.get("MCRS_NO_SWEEP") == "1":
+        return
     targets = [f"target-{name}", f"target-{name}-clippy", f"target-{name}-clippy-perf", f"target-{name}-perf"]
     script = SWEEP_LIST_SH.replace("TARGETS", " ".join(shlex.quote(t) for t in targets))
     rc, out, _ = ssh(vm, "bash -s", stdin=script.encode(), check=False)

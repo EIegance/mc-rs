@@ -290,8 +290,12 @@ fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
     let mut bytes = vec![254u8];
     bytes.extend_from_slice(&ping.buf);
     let (first, rest) = bytes.split_at(4);
+    // (no tick between the pieces: a partial ping that waited 1.5 s of wall clock is framed as it is, "swallowing the failure" like vanilla, and
+    // the rest becomes a second event: a tick that a loaded machine stretched past 1.5 s made the two transports disagree; a poll of the first
+    // bytes, with the threaded readers synced to them, is all the second piece needs to find them)
     bots[2].send_raw(first.to_vec());
-    pump(&mut server, &mut l, &mut bots);
+    sync(&mut l, &bots);
+    l.poll(&mut server);
     bots[2].send_raw(rest.to_vec());
     pump_until(&mut server, &mut l, &mut bots, "the ping answer", |_, _, b| b[2].inbuf.first() == Some(&255) && b[2].frames_peek());
     let (_, body) = bots[2].frames().remove(0);

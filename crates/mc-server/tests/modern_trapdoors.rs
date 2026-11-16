@@ -104,29 +104,50 @@ fn the_bottom_face_gives_a_top_half_trapdoor_hinged_on_the_far_side() {
     }
 }
 
+/// Puts the cells around the clicked stone (x 8..=12, y 69..=71, z 8..=12) back to the stage's: the stone floor at 69, air above.
+fn reset_ring(server: &mut Server) {
+    let t = server.net().ticks + 1;
+    server.world_edit_at(t, |w| {
+        for x in 8..=12 {
+            for y in 69..=71 {
+                for z in 8..=12 {
+                    w.set_block_with_metadata(x, y, z, if y < 70 { 1 } else { 0 }, 0, 3);
+                }
+            }
+        }
+    });
+    server.tick();
+}
+
+/// The cells of the ring after one wall click on a fresh ring of `s`.
+fn wall_click_ring(s: &mut Server, idx: usize, face: i32, cursor_y: u8) -> Vec<(i32, i32)> {
+    reset_ring(s);
+    put(s, 10, 70, 10, 1);
+    click(s, idx, 10, 70, 10, face, cursor_y);
+    let mut cells = Vec::new();
+    for x in 8..=12 {
+        for y in 69..=71 {
+            for z in 8..=12 {
+                cells.push(at(s, x, y, z));
+            }
+        }
+    }
+    cells
+}
+
 #[test]
 fn a_wall_click_places_the_same_trapdoor_as_vanilla_for_every_side_and_look() {
-    // side faces 2..5 keep vanilla's placement (the cell and the half from the hit height): the modern ring around the clicked stone matches the off ring
+    // side faces 2..5 keep vanilla's placement (the cell and the half from the hit height): the modern ring around the clicked stone matches the off ring.
+    // One staged world per (look, option) serves all eight clicks (the ring is reset between them): a stage costs seconds, 64 of them timed out under load.
     for yaw in [0.0, 90.0, 180.0, 270.0] {
+        let (mut modern, mi) = stage(true, yaw);
+        let (mut vanilla, vi) = stage(false, yaw);
         for face in 2..=5 {
             for cursor_y in [2u8, 13] {
-                let mut ring = Vec::new();
-                for modern in [true, false] {
-                    let (mut s, idx) = stage(modern, yaw);
-                    put(&mut s, 10, 70, 10, 1);
-                    click(&mut s, idx, 10, 70, 10, face, cursor_y);
-                    let mut cells = Vec::new();
-                    for x in 8..=12 {
-                        for y in 69..=71 {
-                            for z in 8..=12 {
-                                cells.push(at(&mut s, x, y, z));
-                            }
-                        }
-                    }
-                    ring.push(cells);
-                }
-                assert!(ring[0].iter().any(|&(id, _)| id == 96), "yaw {yaw} face {face}: a trapdoor is placed");
-                assert_eq!(ring[0], ring[1], "yaw {yaw} face {face} cursor {cursor_y}: modern matches vanilla on a side");
+                let on = wall_click_ring(&mut modern, mi, face, cursor_y);
+                let off = wall_click_ring(&mut vanilla, vi, face, cursor_y);
+                assert!(on.iter().any(|&(id, _)| id == 96), "yaw {yaw} face {face}: a trapdoor is placed");
+                assert_eq!(on, off, "yaw {yaw} face {face} cursor {cursor_y}: modern matches vanilla on a side");
             }
         }
     }
