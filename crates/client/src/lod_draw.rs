@@ -504,6 +504,25 @@ pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool,
     ring_moved || ring_on || prev != Some(now) || age % MASK_EVERY == 1
 }
 
+#[cfg(feature = "vulkan")]
+pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
+#[cfg(all(test, feature = "vulkan"))]
+pub use real::selection_of;
+
+#[cfg(not(feature = "vulkan"))]
+mod none {
+    /// Without the Vulkan renderer nothing is drawn: the fog stays vanilla's.
+    pub fn fog_extent() -> Option<f32> {
+        None
+    }
+    pub fn fog_ease() -> f32 {
+        0.0
+    }
+}
+
+#[cfg(not(feature = "vulkan"))]
+pub use none::{fog_ease, fog_extent};
+
 #[cfg(test)]
 mod mask_tests {
     use super::*;
@@ -527,22 +546,3 @@ mod mask_tests {
         assert!(mask_due(Some(k), k, 2, true, false));
     }
 }
-
-#[cfg(feature = "vulkan")]
-pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
-#[cfg(all(test, feature = "vulkan"))]
-pub use real::selection_of;
-
-#[cfg(not(feature = "vulkan"))]
-mod none {
-    /// Without the Vulkan renderer nothing is drawn: the fog stays vanilla's.
-    pub fn fog_extent() -> Option<f32> {
-        None
-    }
-    pub fn fog_ease() -> f32 {
-        0.0
-    }
-}
-
-#[cfg(not(feature = "vulkan"))]
-pub use none::{fog_ease, fog_extent};
