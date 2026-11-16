@@ -50,7 +50,8 @@ impl World {
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::Revenge { .. })) {
             ts.goals.push((1, TargetGoal::Revenge { call_others: false, last_attacked_time: 0, time_without_visibility: 0 }));
         }
-        if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. })) {
+        // (A5-9: an archer has the ranged goal in its place, fletcher.rs)
+        if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) {
             g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {

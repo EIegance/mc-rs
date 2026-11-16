@@ -218,6 +218,7 @@ impl World {
         match v.prof {
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => self.vox_food_work(cfg, ax, job, day),
             Prof::Armorer | Prof::Weaponsmith => self.vox_smith_work(cfg, ax, job, day),
+            Prof::Fletcher => self.vox_fletcher_work(cfg, ax, job, day),
             _ => {}
         }
     }
