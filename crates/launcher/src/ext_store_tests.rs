@@ -38,7 +38,8 @@ fn sample_map() -> HashMap<String, String> {
 /// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    for k in ["announce_achievements", "entity_parallel", "renderer"] {
+    // (defaults are not written: `server_relight` is on by default since the 0.7.13 playtest, the sample still says on)
+    for k in ["announce_achievements", "entity_parallel", "renderer", "server_relight"] {
         assert!(m.remove(k).is_some());
     }
     m
