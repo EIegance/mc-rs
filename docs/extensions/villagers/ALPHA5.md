@@ -236,3 +236,19 @@ the checklist into TEST-PLAN.md from the reports. Each builder: tests of its own
 5. **Villager UI look (V8):** (a) the grey vanilla panel with icon tabs like the creative inventory *rec*; (b) an open book (the Ledger as a book); (c) keep
    the dirt-list screens, tidied.
 6. **Hats (V9):** (a) one hat per profession, faces vary per villager *rec*; (b) also a level badge or rim per level (1.14 style); (c) hats random per villager.
+
+## User answers (2026-11-15, questionnaire; these override the recommendations above where they differ)
+- Meeting area: open walkable ground within ~10 blocks of the heart block; groups spread over it.
+- Broken workstation holding items: the items are LOST (not dropped).
+- UI: exactly like the 1.14 villager UI, plus the extra info and tabs we added ("aesthetically right now it's terrible").
+- Hats: one per profession + a level badge.
+- XP: trades only; the building requirement unlocks each level.
+- Village days: one shared frame (wake, work, gather, home, sleep) + profession hours + a per-villager duty of the day.
+- Moon week: "something involving the moon schedule sounds great" -> rest day at new moon + doubled watch at full moon (Fable proposal), more moon flavour welcome.
+- Stores: players can look (read-only) but not take.
+- Guard gear: smiths craft sets over days into the armoury, a set is lost only when its guard dies, fletchers supply bows; ALSO a durability system so smiths stay valuable (worn gear goes back for repair).
+- Guard hours: rotating watches, MORE guards at night than by day; armour on duty only, off + arms folded otherwise.
+- Broken links: essentials matter in proportion - an unfed village has BIG consequences (production suffers), no guards has consequences (smaller), a missing mason is no big deal. Weight each role by importance.
+- Elders: Masters act as elders (no ageing).
+- Porters: unemployed villagers (NOT nitwits) carry deliveries between stations; children follow workers to learn their trade; baby villagers take generally LONGER to grow up than most mobs.
+- Ledger: no bell distance requirement; an unset Ledger opens a setup screen (built 2026-11-15, branch worktree-agent-abcaa8af14d95519d).
