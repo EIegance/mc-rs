@@ -55,14 +55,16 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
-/// Commands a section can need: runs of contiguous visible faces among six faces are at most three.
-pub const CMDS_PER_SECTION: usize = 3;
+/// Commands a section can need: runs of contiguous visible parts among ten (six faces, four skirt sides: V2-1) are at most five.
+pub const CMDS_PER_SECTION: usize = 5;
 /// Commands the command buffer holds.
 pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
 /// The first table word of the face offsets (faces 1..5).
 pub const FACE_WORD: usize = 8;
 /// LK-5: the table word of the section's side-data offset (words into the side buffer, binding 9 of `lod.wgsl`), [`NO_SIDE`] when it has none.
 pub const SIDE_WORD: usize = 13;
+/// V2-1: the table word of the skirt counts: the quads of the solid part that are skirts, 8 bits per side (-Z, +Z, -X, +X), stored after the faces (LK-7 (c)).
+pub const SKIRT_WORD: usize = 15;
 /// LK-5: "no side data" in [`SIDE_WORD`].
 pub const NO_SIDE: u32 = u32::MAX;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
@@ -105,27 +107,64 @@ pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u
     e
 }
 
+/// V2-1: `e` with the skirt counts of the solid part's tail (per side -Z, +Z, -X, +X, at most 255 each) in [`SKIRT_WORD`].
+pub fn with_skirts(mut e: [u32; ENTRY_WORDS], skirts: [u32; 4]) -> [u32; ENTRY_WORDS] {
+    e[SKIRT_WORD] = skirts.iter().enumerate().fold(0, |w, (i, &c)| w | c.min(255) << (8 * i));
+    e
+}
+
+/// The skirt counts of an entry (see [`with_skirts`]).
+pub fn skirts_of(e: &[u32; ENTRY_WORDS]) -> [u32; 4] {
+    std::array::from_fn(|i| (e[SKIRT_WORD] >> (8 * i)) & 255)
+}
+
+/// V2-1: a quad is a skirt (`mc_lod::mesh::is_skirt`: the biome byte of word 1).
+pub fn quad_is_skirt(q: [u32; 2]) -> bool {
+    mc_lod::mesh::is_skirt(&q)
+}
+
 /// The face of a packed quad (`mc_lod::mesh`: bits 25..28 of word 0).
 pub fn quad_face(q: [u32; 2]) -> usize {
     ((q[0] >> 25) & 7) as usize
 }
 
-/// Faces of a section's solid quads sorted (a stable sort when they are not already) and the offsets where the faces 1..5 start.
-pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 5]) {
-    let sorted = quads.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1]));
-    let quads: std::borrow::Cow<'_, [[u32; 2]]> = if sorted {
+/// Faces of a section's solid quads sorted (a stable sort when they are not already), the offsets where the faces 1..5 start, and (V2-1) the counts of the skirts
+/// (the quads marked `FLAG_SKIRT`, sorted by side -Z, +Z, -X, +X after the faces; at most 255 a side, the rest are dropped).
+pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 5], [u32; 4]) {
+    let n_skirt = quads.iter().filter(|&&q| quad_is_skirt(q)).count();
+    let (main, tail) = quads.split_at(quads.len() - n_skirt);
+    let sorted = |v: &[[u32; 2]]| v.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1]));
+    let mut counts = [0u32; 4];
+    for q in tail.iter().filter(|&&q| matches!(quad_face(q), 2..=5)) {
+        counts[quad_face(*q) - 2] += 1;
+    }
+    let ordered = !main.iter().any(|&q| quad_is_skirt(q)) && sorted(main) && sorted(tail) && tail.iter().all(|&q| matches!(quad_face(q), 2..=5)) && counts.iter().all(|&c| c <= 255);
+    let quads: std::borrow::Cow<'_, [[u32; 2]]> = if ordered {
         std::borrow::Cow::Borrowed(quads)
     } else {
-        let mut v = quads.to_vec();
-        v.sort_by_key(|&q| quad_face(q));
-        std::borrow::Cow::Owned(v)
+        let mut main: Vec<[u32; 2]> = quads.iter().copied().filter(|&q| !quad_is_skirt(q)).collect();
+        main.sort_by_key(|&q| quad_face(q));
+        let mut tail: Vec<[u32; 2]> = quads.iter().copied().filter(|&q| quad_is_skirt(q) && matches!(quad_face(q), 2..=5)).collect();
+        tail.sort_by_key(|&q| quad_face(q));
+        counts = [0; 4];
+        let mut kept = Vec::with_capacity(tail.len());
+        for q in tail {
+            let side = quad_face(q) - 2;
+            if counts[side] < 255 {
+                counts[side] += 1;
+                kept.push(q);
+            }
+        }
+        main.extend(kept);
+        std::borrow::Cow::Owned(main)
     };
+    let main_len = quads.len() - counts.iter().sum::<u32>() as usize;
     let mut starts = [0u32; 5];
     // (face f + 1 starts after the quads of the faces up to f)
     for (f, st) in starts.iter_mut().enumerate() {
-        *st = quads.partition_point(|&q| quad_face(q) <= f) as u32;
+        *st = quads[..main_len].partition_point(|&q| quad_face(q) <= f) as u32;
     }
-    (quads, starts)
+    (quads, starts, counts)
 }
 
 /// Bit `f` is set when the faces of direction `f` (0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X) of a section can face the camera. `min` / `max` are the section's corners
@@ -135,14 +174,20 @@ pub fn face_mask(min: [f32; 3], max: [f32; 3]) -> u32 {
     u32::from(max[1] > 0.0) | u32::from(min[1] < 0.0) << 1 | u32::from(max[2] > 0.0) << 2 | u32::from(min[2] < 0.0) << 3 | u32::from(max[0] > 0.0) << 4 | u32::from(min[0] < 0.0) << 5
 }
 
-/// The `(start, length)` ranges of quads (inside the section's solid part) to draw for the faces of `mask`: empty faces are skipped and faces whose ranges touch
-/// are one range. At most three (no more than three runs of faces fit among six); also the number of ranges.
-pub fn face_runs(starts: &[u32; 5], count: u32, mask: u32) -> ([[u32; 2]; CMDS_PER_SECTION], usize) {
+/// The `(start, length)` ranges of quads (inside the section's solid part) to draw for the parts of `mask`: bits 0..5 the faces (as [`face_mask`]), bits 6..9 (V2-1) the
+/// skirt sides -Z, +Z, -X, +X ([`skirt_mask`]). `count` is the part's quads, the last `skirts.sum()` of them skirts. Empty parts are skipped and parts whose ranges
+/// touch are one range. At most [`CMDS_PER_SECTION`] (no more than five runs fit among ten parts); also the number of ranges.
+pub fn face_runs(starts: &[u32; 5], count: u32, skirts: [u32; 4], mask: u32) -> ([[u32; 2]; CMDS_PER_SECTION], usize) {
+    let main = count - skirts.iter().sum::<u32>().min(count);
     let mut out = [[0u32; 2]; CMDS_PER_SECTION];
     let mut n = 0;
-    for f in 0..6usize {
-        let a = if f == 0 { 0 } else { starts[f - 1] };
-        let b = if f == 5 { count } else { starts[f] };
+    for f in 0..10usize {
+        let (a, b) = if f < 6 {
+            (if f == 0 { 0 } else { starts[f - 1] }, if f == 5 { main } else { starts[f] })
+        } else {
+            let a = main + skirts[..f - 6].iter().sum::<u32>();
+            (a, a + skirts[f - 6])
+        };
         if (mask >> f) & 1 == 0 || b <= a {
             continue;
         }
@@ -154,6 +199,12 @@ pub fn face_runs(starts: &[u32; 5], count: u32, mask: u32) -> ([[u32; 2]; CMDS_P
         }
     }
     (out, n)
+}
+
+/// V2-1: the skirt sides (bits 6..9 of the run mask) a section draws: a side with skirts whose face can face the camera (`faces`, [`face_mask`]) and whose
+/// neighbouring node is not drawn at this level (`open`, [`CullPass::skirt_sides`]).
+pub fn skirt_mask(skirts: [u32; 4], faces: u32, open: u32) -> u32 {
+    (0..4).filter(|&s| skirts[s] > 0 && (faces >> (2 + s)) & 1 == 1 && (open >> s) & 1 == 1).fold(0, |m, s| m | 1 << (6 + s))
 }
 
 /// The side of a section of `level` in blocks.
@@ -527,6 +578,27 @@ impl CullPass {
     }
 }
 
+impl CullPass {
+    /// V2-1: bit `s` (sides -Z, +Z, -X, +X) is set when the node's neighbour on that side is **not** drawn at this level: it is not ready, or its parent is fine
+    /// enough to be drawn instead (it is coarser), or it refines (finer children are drawn). The skirts of that side then close the slit between the two grounds.
+    /// With the selection off (the CPU decides the levels) every side is open: a skirt is hidden inside the ground where it is not needed.
+    pub fn skirt_sides(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> u32 {
+        if !self.select.enabled {
+            return 15;
+        }
+        let mut m = 0;
+        for (s, (dx, dz)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
+            let (bx, bz) = (nx + dx, nz + dz);
+            let coarser = level < self.select.top_level && self.accepted(level + 1, node_dist(level + 1, bx >> 1, bz >> 1, self.cam_floor, self.cam_frac));
+            let finer = !self.accepted(level, node_dist(level, bx, bz, self.cam_floor, self.cam_frac));
+            if !nodes.contains(level, bx, bz) || coarser || finer {
+                m |= 1 << s;
+            }
+        }
+        m
+    }
+}
+
 /// What `cs_cull` keeps of one slot: the key, the ranges of quads to draw (one command each) and the quads of the whole layer part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keep {
@@ -566,7 +638,10 @@ pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> 
     }
     // (the water is drawn two-sided and stays one range)
     let runs: Vec<[u32; 2]> = if p.layer == 0 {
-        let (r, n) = face_runs(&[e[8], e[9], e[10], e[11], e[12]], count, if p.face_cull { face_mask(min, max) } else { 63 });
+        let faces = if p.face_cull { face_mask(min, max) } else { 63 };
+        let sk = skirts_of(e);
+        let mask = faces | if sk == [0; 4] { 0 } else { skirt_mask(sk, faces, p.skirt_sides(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level))) };
+        let (r, n) = face_runs(&[e[8], e[9], e[10], e[11], e[12]], count, sk, mask);
         r[..n].to_vec()
     } else {
         vec![[0, count]]
@@ -1024,10 +1099,11 @@ mod tests {
     #[test]
     fn segments_follow_the_live_counts() {
         let s = segments(&[3, 0, 5]);
-        // (room for three commands a section)
-        assert_eq!(s[0], [0, 9]);
-        assert_eq!(s[1], [9, 0]);
-        assert_eq!(s[2], [9, 15]);
+        // (room for CMDS_PER_SECTION commands a section)
+        let c = CMDS_PER_SECTION as u32;
+        assert_eq!(s[0], [0, 3 * c]);
+        assert_eq!(s[1], [3 * c, 0]);
+        assert_eq!(s[2], [3 * c, 5 * c]);
         assert_eq!(s[3], [0, 0]);
     }
 
@@ -1051,13 +1127,14 @@ mod tests {
     fn the_quads_are_split_into_face_ranges_and_sorted_when_they_are_not() {
         // already sorted: borrowed as they are, offsets of the faces 1..5 (face 0: 2 quads, face 1: none, face 2: 1, face 3: 3, face 4: none, face 5: 1)
         let q: Vec<[u32; 2]> = [0, 0, 2, 3, 3, 3, 5].iter().enumerate().map(|(i, &f)| quad(f, i as u32)).collect();
-        let (out, starts) = face_layout(&q);
+        let (out, starts, sk) = face_layout(&q);
+        assert_eq!(sk, [0; 4]);
         assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
         assert_eq!(starts, [2, 2, 3, 6, 6]);
         // shuffled: stable by face
         let mut mixed = q.clone();
         mixed.reverse();
-        let (out, s2) = face_layout(&mixed);
+        let (out, s2, _) = face_layout(&mixed);
         assert_eq!(s2, starts);
         assert!(out.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1])));
         let tags_of = |f: usize| out.iter().filter(|&&x| quad_face(x) == f).map(|x| x[1]).collect::<Vec<_>>();
@@ -1066,6 +1143,98 @@ mod tests {
         assert_eq!(face_layout(&[]).1, [0; 5]);
         assert_eq!(face_layout(&[quad(5, 0), quad(5, 1)]).1, [0, 0, 0, 0, 0]);
         assert_eq!(face_layout(&[quad(0, 0), quad(0, 1)]).1, [2, 2, 2, 2, 2]);
+    }
+
+    /// A skirt quad of side face `f` (2..=5).
+    fn skirt(f: u32, tag: u32) -> [u32; 2] {
+        let mut q = quad(f, tag);
+        q[1] |= (mc_lod::mesh::SKIRT_BIOME as u32) << 24;
+        q
+    }
+
+    #[test]
+    fn the_skirts_are_the_tail_of_the_solid_part_counted_per_side_and_capped() {
+        // faces: 0, 2, 5; skirts: -Z (face 2) twice, +X (face 5) once, after the faces: the mesher's order, borrowed as it is
+        let q = [quad(0, 0), quad(2, 1), quad(5, 2), skirt(2, 3), skirt(2, 4), skirt(5, 5)];
+        let (out, starts, sk) = face_layout(&q);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(sk, [2, 0, 0, 1]);
+        assert_eq!(starts, [1, 1, 2, 2, 2], "the offsets of the faces count the faces only");
+        // shuffled: the faces first (sorted), then the skirts by side, stable
+        let mut mixed = q.to_vec();
+        mixed.reverse();
+        let (out, s2, sk2) = face_layout(&mixed);
+        assert_eq!((s2, sk2), (starts, sk));
+        assert!(out[..3].iter().all(|&x| !quad_is_skirt(x)) && out[3..].iter().all(|&x| quad_is_skirt(x)));
+        assert_eq!(out[3..].iter().map(|x| x[1]).collect::<Vec<_>>(), vec![4, 3, 5]);
+        // more than 255 on a side: the rest are dropped
+        let many: Vec<[u32; 2]> = (0..300).map(|i| skirt(3, i)).collect();
+        let (out, _, sk3) = face_layout(&many);
+        assert_eq!((sk3, out.len()), ([0, 255, 0, 0], 255));
+        // the entry holds the counts in 8 bits a side
+        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 5]), [2, 0, 7, 255]);
+        assert_eq!(skirts_of(&e), [2, 0, 7, 255]);
+        assert_eq!(skirts_of(&with_skirts(e, [300, 0, 0, 0])), [255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_skirt_side_is_one_more_run_and_joins_the_part_before_it() {
+        // faces: -Y 4, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (14 quads), then the skirts -Z 2, +Z 0, -X 1, +X 3 (6): 20 quads
+        let starts = [4, 4, 6, 9, 9];
+        let sk = [2, 0, 1, 3];
+        let r = |mask: u32| {
+            let (v, n) = face_runs(&starts, 20, sk, mask);
+            v[..n].to_vec()
+        };
+        assert_eq!(r(63), vec![[0, 14]], "no skirt side asked: the faces only");
+        assert_eq!(r(1 << 6), vec![[14, 2]], "the -Z skirts alone");
+        assert_eq!(r(32 | 1 << 6), vec![[9, 7]], "the +X face runs into the first skirts");
+        assert_eq!(r(1 << 6 | 1 << 8 | 1 << 9), vec![[14, 6]], "-Z, then -X (the empty +Z is skipped), then +X: one run");
+        // the most separated sets: never more than the room
+        for mask in 0..1024u32 {
+            let (v, n) = face_runs(&[1, 2, 3, 4, 5], 10, [1, 1, 1, 1], mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:010b}: {n} runs");
+            let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
+            assert_eq!(drawn, mask.count_ones(), "one quad per part, mask {mask:010b}");
+        }
+    }
+
+    #[test]
+    fn a_skirt_side_is_drawn_when_its_face_can_be_seen_and_its_neighbour_is_not_drawn_at_this_level() {
+        // the -Z and +X sides have skirts; the camera sees the -Z face only; the neighbours of both are open
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b000100, 0b1111), 1 << 6);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b1111), 1 << 6 | 1 << 9);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b0001), 1 << 6, "the +X neighbour is drawn at this level: no skirt");
+        assert_eq!(skirt_mask([0; 4], 63, 15), 0);
+    }
+
+    #[test]
+    fn the_neighbour_rule_opens_a_side_for_a_missing_coarser_or_finer_neighbour_only() {
+        // a camera at the origin, quality 2 px at focal 771: accepted(l, d) = 2^l <= d / 385.5 (level 1 from 771 blocks, level 2 from 1542)
+        let mut p = pass(0);
+        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0 };
+        let mut nodes = NodeSet::default();
+        for x in 12..=16 {
+            for z in -1..=1 {
+                nodes.insert(1, x, z);
+            }
+        }
+        // the node (14, 0) at 896 blocks: its four neighbours are ready, accepted at level 1 (>= 771), and their parents are not (< 1542): all drawn at level 1
+        assert_eq!(p.skirt_sides(&nodes, 1, 14, 0), 0, "same-level neighbours on every side: no skirt");
+        // the neighbour (12, 0) lies at 768 blocks: a level 1 voxel is too big there, it refines (finer children are drawn): the -X side opens
+        assert_eq!(p.skirt_sides(&nodes, 1, 13, 0), 0b0100);
+        // a neighbour that is not ready opens its side
+        nodes.remove(1, 15, 0);
+        assert_eq!(p.skirt_sides(&nodes, 1, 14, 0), 0b1000);
+        // far away the parent of a neighbour is fine enough (2560 blocks: level 2 accepted): the coarser level is drawn there, every side opens
+        for x in 39..=41 {
+            for z in -1..=1 {
+                nodes.insert(1, x, z);
+            }
+        }
+        assert_eq!(p.skirt_sides(&nodes, 1, 40, 0), 0b1111);
+        // the selection off (the CPU picks the levels): every side
+        assert_eq!(pass(0).skirt_sides(&nodes, 1, 14, 0), 0b1111);
     }
 
     #[test]
@@ -1105,7 +1274,7 @@ mod tests {
         let starts = [4, 4, 6, 9, 9];
         let count = 14;
         let r = |mask: u32| {
-            let (v, n) = face_runs(&starts, count, mask);
+            let (v, n) = face_runs(&starts, count, [0; 4], mask);
             v[..n].to_vec()
         };
         assert_eq!(r(0), Vec::<[u32; 2]>::new());
@@ -1120,7 +1289,7 @@ mod tests {
         // the most separated sets
         let dense = [1, 2, 3, 4, 5];
         for mask in 0..64u32 {
-            let (v, n) = face_runs(&dense, 6, mask);
+            let (v, n) = face_runs(&dense, 6, [0; 4], mask);
             assert!(n <= CMDS_PER_SECTION, "mask {mask:06b}: {n} runs");
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
             assert_eq!(drawn, mask.count_ones(), "one quad per face, mask {mask:06b}");

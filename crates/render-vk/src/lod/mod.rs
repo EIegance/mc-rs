@@ -276,6 +276,8 @@ struct Sec {
     parts: [Part; 2],
     /// Where the faces 1..5 start in the solid quads (they are stored sorted by face).
     faces: [u32; 5],
+    /// V2-1: the skirt quads at the end of the solid part, per side (-Z, +Z, -X, +X).
+    skirts: [u32; 4],
     /// LK-5: the words of the section's side data in the side buffer (first word, count), if it has some.
     side: Option<(u32, u32)>,
 }
@@ -380,7 +382,7 @@ struct DrawItem {
     first: u32,
     count: u32,
     /// The ranges of quads to draw (offsets from `first`; LOD-G6) and how many there are.
-    runs: [[u32; 2]; 3],
+    runs: [[u32; 2]; cull::CMDS_PER_SECTION],
     n: u32,
     /// The push constants: the section's corner relative to the camera, blocks per voxel, layer, level.
     pc: [u32; 8],
@@ -1155,7 +1157,7 @@ impl Inner {
             return true;
         }
         // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
-        let (solid, faces) = cull::face_layout(solid);
+        let (solid, faces, skirts) = cull::face_layout(solid);
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
@@ -1216,7 +1218,7 @@ impl Inner {
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
         let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(o)) };
-        let mut entry = cull::pack_entry(origin, level, sp, wp, born, faces);
+        let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
         }
@@ -1225,7 +1227,7 @@ impl Inner {
         } else {
             self.pending_quads.push(PendingSec { key, slot, entry, copies });
         }
-        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, side });
+        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, skirts, side });
         true
     }
 
@@ -1597,9 +1599,19 @@ impl Inner {
             let (runs, n) = if layer == 0 {
                 let fmin = [min[0] as f32, min[1] as f32, min[2] as f32];
                 let fmax = [max[0] as f32, max[1] as f32, max[2] as f32];
-                cull::face_runs(&s.faces, part.count, if self.face_cull { cull::face_mask(fmin, fmax) } else { 63 })
+                let faces = if self.face_cull { cull::face_mask(fmin, fmax) } else { 63 };
+                let mask = if s.skirts == [0; 4] {
+                    faces
+                } else {
+                    faces | cull::skirt_mask(s.skirts, faces, walk.skirt_sides(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32))
+                };
+                cull::face_runs(&s.faces, part.count, s.skirts, mask)
             } else {
-                ([[0, part.count], [0, 0], [0, 0]], 1)
+                {
+                    let mut one = [[0u32; 2]; cull::CMDS_PER_SECTION];
+                    one[0] = [0, part.count];
+                    (one, 1)
+                }
             };
             if n == 0 {
                 stats.culled += 1;

@@ -88,10 +88,8 @@ fn control_the_coarse_voxels_round_the_ground_up() {
 
 /// FAULT 3 (dark gaps at sand terraces), headless form. A is drawn at level 1 with its east neighbour B refined to level 0 (the plan's border). B's ground
 /// is block 16 (its top at y = 17); the wall that closes A towards it must reach down to 17. Meshed against B as stored (level 1, top at y = 18) the wall
-/// starts at y = 18: a one-block slit through which the terrace's inside shows. FAILS today; V2-1 (a skirt for every exposed step, or the wall drawn
-/// against the refined side) fixes it.
+/// starts at y = 18: a one-block slit through which the terrace's inside shows. Fixed by the level skirts: the hidden wall of every exposed step is kept.
 #[test]
-#[ignore = "V2-1 seams pending"]
 fn the_wall_towards_a_refined_neighbour_reaches_its_ground() {
     let (a, b) = the_two_terrace_sections();
     let nb = Neighbors { sides: [None, None, None, None, None, Some(&b)] };

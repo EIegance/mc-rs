@@ -369,8 +369,8 @@ fn unit_axis(a: u32) -> vec3<i32> {
 // along the face's two axes (the same whichever way the corners are mirrored); the owner voxel is the quad's own plus that, and the layer in front of the face
 // is one step along the normal.
 fn ao_raw(in: VsOut) -> f32 {
-    // (a cut wall is hidden inside the ground: its front voxel is solid, no occlusion)
-    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u) {
+    // (a cut wall or a skirt is hidden inside the ground: its front voxel is solid, no occlusion; a skirt: the biome byte 0xFE, mc-lod `SKIRT_BIOME`)
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u || (in.word1 >> 24u) == 0xFEu) {
         return 1.0;
     }
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
@@ -463,7 +463,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     let state = in.word1 & 65535u;
     let light = (in.word1 >> 16u) & 255u;
-    let biome = in.word1 >> 24u;
+    // (a skirt's biome byte is its marker, not a biome)
+    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) == 0xFEu);
     let e = faces[state * 6u + in.face];
     let tile = tiles[e & 65535u];
     let kind = (e >> 16u) & 7u;
