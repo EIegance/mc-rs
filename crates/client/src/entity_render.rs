@@ -2490,7 +2490,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     }
     // VOX A5-8: the user's hat, face and badge layers of a villager (nothing without their files)
     if let (Kind::Villager { vox, .. }, false) = (k, base.invisible) {
-        draw_vox_looks(ctx, r, vox, bright);
+        draw_vox_looks(ctx, r, &vox, bright);
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look()) {
