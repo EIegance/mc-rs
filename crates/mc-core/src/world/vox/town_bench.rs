@@ -169,6 +169,11 @@ fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
         // A5-4: the gather window of the day AFTER a dawn (the villagers have their heart block then: the meeting area, the groups, the hand-outs), 33300..33800;
         // the first row is the dawn's flood; `TOWN_WORK=0` is the alpha-4 gather for the A/B
         let mut w = make();
+        // (the bench's bells lie on the ground and do nothing: hang them, so the villagers find a heart block)
+        for c in centres(&w) {
+            super::walk_tests::put(&mut w, c.0, 61, c.2, i32::from(mc_backports::ids::BELL), 1);
+            super::walk_tests::put(&mut w, c.0, 62, c.2, 1, 0);
+        }
         let rows = run(&mut w, 23000, 33800);
         out.push(line("  plaza gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 33400).collect::<Vec<_>>()));
     }
