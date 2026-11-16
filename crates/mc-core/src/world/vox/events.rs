@@ -42,7 +42,7 @@ fn night(tod: i32) -> bool {
 
 impl World {
     /// The index of the VOX record of a vanilla village (no record is made).
-    fn vox_rec_of_arena(&self, a: usize) -> Option<usize> {
+    pub(in crate::world) fn vox_rec_of_arena(&self, a: usize) -> Option<usize> {
         let vox = self.vox.as_ref()?;
         let v = self.villages.arena.get(a)?;
         let (c, lim) = (v.center, (v.radius + 16) as i64 * (v.radius + 16) as i64);

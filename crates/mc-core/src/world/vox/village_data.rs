@@ -139,6 +139,7 @@ impl World {
             bits: u32,
             bell: bool,
             nid: i32,
+            uuid: (i64, i64),
             morale: i32,
             /// It has had a dawn evaluation (a villager that has not, has no needs to count yet).
             judged: bool,
@@ -156,6 +157,7 @@ impl World {
                             bits: v.need_bits as u32,
                             bell: v.bell.is_some(),
                             nid: m.base.network_id,
+                            uuid: m.base.uuid,
                             morale: v.guard.as_ref().map_or(0, |g| g.morale),
                             judged: !v.report.is_empty() || v.need_bits != 0,
                         });
@@ -178,6 +180,7 @@ impl World {
             morale_sum: i32,
             leather: i32,
             profs: u32,
+            watch: Vec<u64>,
         }
         let mut accs: Vec<(usize, Acc)> = Vec::new();
         for r in &rows {
@@ -211,6 +214,7 @@ impl World {
                 Prof::Guard => {
                     a.guards += 1;
                     a.morale_sum += r.morale;
+                    a.watch.push(crate::vox_ext::beats::uuid_hash(r.uuid));
                 }
 
                 Prof::Nitwit => a.nitwits += 1,
@@ -267,6 +271,8 @@ impl World {
             touched.push(i);
             rec.adults = a.adults;
             rec.guards = a.guards;
+            rec.guard_watch = a.watch;
+            rec.guard_watch.sort_unstable();
             rec.smith_armour = a.armour;
             rec.smith_weapon = a.weapon;
             rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };
@@ -314,6 +320,12 @@ impl World {
             None => return false,
         };
         let guard_dead = snap.as_ref().is_some_and(|a| a.prof == crate::vox_ext::Prof::Guard);
+        if guard_dead && cfg.parts.work {
+            // alpha 5 (A5-1): the gear set of a guard is lost when the guard dies (the post's store; the body's gear never drops)
+            if let (Some(j), Some(v)) = (snap.as_ref().and_then(|a| a.job), self.vox.as_mut()) {
+                v.store_drop_at(j);
+            }
+        }
         let bandit = snap.as_ref().filter(|a| a.bandit).map(|a| a.guard.is_some());
         if let Some(v) = self.vox.as_mut() {
             v.dead = snap.map(|a| (e.network_id, a));

@@ -45,6 +45,11 @@ impl World {
         if !ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Guard) {
             return;
         }
+        // A5-1: a guard hit by a monster fights back (the revenge goal, priority 1; a guard never retaliates against a player through it, `vox_bandit_may_target`).
+        // One scan of the (3) target goals per tick.
+        if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::Revenge { .. })) {
+            ts.goals.push((1, TargetGoal::Revenge { call_others: false, last_attacked_time: 0, time_without_visibility: 0 }));
+        }
         if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. })) {
             g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
@@ -101,12 +106,35 @@ impl World {
     /// What a guard does now (alpha 1: by day at the post; at night a guard with morale and a way out patrols the ring, plan 1.8). With `vox_patrols` (E1): the
     /// guards sleep from `patrol.sleep-start` to `patrol.sleep-end` (in the billet or their bed; it counts as slept), and a member of a patrol musters at the
     /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
-    pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> (u8, (i32, i32, i32)) {
-        if cfg.parts.village_life {
-            if let Some(r) = self.vox_events_guard_pick(cfg, v, ax, tod) {
-                return r;
+    /// `None`: the guard is off duty (alpha 5) and lives the plain villager day.
+    pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        let duty = super::duty::duty_applies(cfg, v);
+        if duty {
+            if let Some(r) = self.vox_duty_pick(cfg, e, v, ax, tod) {
+                return Some(r);
             }
         }
+        let off = duty && v.duty != crate::vox_ext::types::duty::ON;
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_events_guard_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        if off {
+            // off duty: a billeted guard sleeps in its barracks bed in the sleep window, otherwise the plain day
+            let g = v.guard.as_ref();
+            if cfg.parts.patrols_on() && (tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end) {
+                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                    return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
+                }
+            }
+            return None;
+        }
+        Some(self.vox_guard_pick_on(cfg, e, v, ax, tod, duty))
+    }
+
+    /// The pick of a guard that is on duty (or not under the duty system): the alpha-1/2 day.
+    fn vox_guard_pick_on(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32, duty: bool) -> (u8, (i32, i32, i32)) {
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let g = v.guard.as_ref();
@@ -129,6 +157,10 @@ impl World {
         if let (true, Some(c)) = (!garrison && tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
             return (super::schedule::PHASE_PATROL, c);
         }
+        if duty && !(tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_end) {
+            // the day watch walks its rounds
+            return self.vox_day_rounds(cfg, e, v, ax);
+        }
         v.job.map_or(none, |j| (super::schedule::PHASE_WORK, pos(j)))
     }
 
@@ -144,6 +176,17 @@ impl World {
         let extra = if witch && vox.cfg.parts.patrols_on() { 1000 } else { 0 };
         *vox.kills.entry(killer).or_insert(0) += 1 + extra;
     }
+}
+
+/// The melee damage a guard deals now: the alpha-1/2 damage, or, with the duty system and no weapon in the hand (off duty, or a set without one), the unarmed damage
+/// `guard.unarmed-damage` + (level - 1) with the rank's bonus.
+pub fn guard_damage(cfg: &VoxConfig, v: &VoxVillager, l: &LivingBase) -> f64 {
+    let Some(g) = v.guard.as_ref() else { return damage_of(cfg, v.level, 0, cfg.morale_start) };
+    let armed = super::patrols::rank_damage(cfg, v.level, g);
+    if l.equipment[0].is_some() || !super::duty::duty_applies(cfg, v) {
+        return armed;
+    }
+    f64::from(cfg.guard_unarmed_damage + (v.level - 1).max(0)) + (armed - damage_of(cfg, v.level, g.weapon_tier, g.morale))
 }
 
 /// A new guard's record.

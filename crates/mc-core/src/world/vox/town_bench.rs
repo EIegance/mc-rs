@@ -113,6 +113,12 @@ fn tuned(mut w: World) -> World {
             (c.life_carry, c.life_rain, c.life_chatter, c.life_friends_home, c.life_dusk_watch) = (false, false, false, false, false);
         }
     }
+    // A5-1: `TOWN_WORK=0` turns `vox-village-work` off (guards without the duty system: the A/B of the duty cost; with `TOWN_GUARDS=1` every fourth villager is a guard)
+    if std::env::var("TOWN_WORK").as_deref() == Ok("0") {
+        if let Some(v) = w.vox.as_mut() {
+            std::sync::Arc::make_mut(&mut v.cfg).parts.work = false;
+        }
+    }
     let wx = std::env::var("TOWN_WEATHER").unwrap_or_default();
     if wx == "rain" || wx == "thunder" {
         let t = if wx == "thunder" { 1.0 } else { 0.0 };

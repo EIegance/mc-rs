@@ -137,7 +137,10 @@ fn a_villager_waits_for_the_village_pass_of_the_day() {
 
 /// A hall with the guard post at (0, 61, 0) and four beds, an armorer with an anvil and a kiln, and a guard.
 fn barracks_world() -> (World, u64) {
-    let mut w = world(VoxConfig::default());
+    // (alpha 2's gear of a billet: with the alpha-5 work switch the gear is the post store's)
+    let mut cfg = VoxConfig::default();
+    cfg.parts.work = false;
+    let mut w = world(cfg);
     village(&mut w, (5, 61, 5));
     for x in -1..=10 {
         for z in -1..=6 {
