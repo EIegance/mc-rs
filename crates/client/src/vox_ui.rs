@@ -381,7 +381,8 @@ pub fn on_message(data: &[u8]) {
                 s.titles.push(crate::vox_show::title_text(kind, tier, &name));
             }
         }
-        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } => {}
+        // (alpha 5 Progress and Stores are drawn by A5-7; Ask is the client's own request)
+        ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } | ch::Message::Progress { .. } | ch::Message::Stores { .. } | ch::Message::Ask { .. } => {}
     });
 }
 
