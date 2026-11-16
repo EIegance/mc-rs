@@ -246,14 +246,16 @@ impl World {
                 super::show::set_activity(ax, act::WORK);
                 self.vox_farm_act(cfg, e, l, ax, job, [cx, cy - 1, cz], f);
                 *spot = None;
-            } else if now - f.since > CELL_TICKS {
-                self.farm_drop_cell(f, [cx, cy - 1, cz]);
-                *spot = None;
-            } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
-                self.farm_drop_cell(f, [cx, cy - 1, cz]);
-                *spot = None;
             } else {
-                super::show::set_activity(ax, act::IDLE);
+                // (a cell it cannot reach, or has been after for too long, comes off today's list)
+                let stuck = now - f.since > CELL_TICKS
+                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id));
+                if stuck {
+                    self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                    *spot = None;
+                } else {
+                    super::show::set_activity(ax, act::IDLE);
+                }
             }
             return;
         }
