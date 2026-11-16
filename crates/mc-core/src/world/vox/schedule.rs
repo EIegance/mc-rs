@@ -32,6 +32,11 @@ pub const PHASE_CHEST: u8 = 11;
 pub const PHASE_POST: u8 = 12;
 /// Alpha 3 (A3-6): a beat of the village day (`beats.rs`): a work visit, the nitwit's loafing, a child's play or bed. The target is the beat's own.
 pub const PHASE_BEAT: u8 = 13;
+/// Alpha 5 (A5-0 contract; each goal tick is a hook of its slice, nothing picks them yet): 14 a delivery walk (A5-3 `vox_deliver_tick`), 15 standing in the meeting area
+/// with a group (A5-4 `vox_plaza_tick`), 16 a farmer tending the next field cell (A5-5 `vox_farm_goal_tick`).
+pub const PHASE_DELIVER: u8 = 14;
+pub const PHASE_PLAZA: u8 = 15;
+pub const PHASE_FARM: u8 = 16;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -154,7 +159,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST) { t } else { self.vox_approach(t) };
+        let goto = if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_PLAZA | PHASE_FARM) { t } else { self.vox_approach(t) };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -228,6 +233,18 @@ impl World {
             }
             PHASE_BEAT => {
                 self.vox_beat_tick(e, l, nav, look, ax, (tx, ty, tz), *goto, repath, *task);
+                return;
+            }
+            PHASE_DELIVER => {
+                self.vox_deliver_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_PLAZA => {
+                self.vox_plaza_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_FARM => {
+                self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             _ => {}

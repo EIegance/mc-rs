@@ -110,6 +110,11 @@ impl World {
         if p.hostile {
             self.vox_hostile_dawn(cfg, vi, day);
         }
+        // (alpha 5: the meeting area and the field lists)
+        if p.work {
+            self.vox_plaza_dawn(cfg, vi, day);
+            self.vox_fields_dawn(cfg, vi, day);
+        }
     }
 
     /// Once a day, at dawn: happiness of every village from its villagers' last reports (plan 1.6), the village slots (barracks, billets, forge caps...) and
@@ -389,7 +394,7 @@ impl World {
 
     /// `mcrs_villages.dat` of this world; None with VOX off.
     pub fn vox_villages_nbt(&self) -> Option<crate::nbt::NbtCompound> {
-        self.vox.as_ref().map(|v| vnbt::villages_to_nbt(&v.villages, &v.kingdoms))
+        self.vox.as_ref().map(|v| vnbt::villages_to_nbt(&v.villages, &v.kingdoms, &v.stores))
     }
 
     /// Loads `mcrs_villages.dat`; false when its version is newer than this build's (VOX then keeps no records of its own for the world).
@@ -399,6 +404,7 @@ impl World {
             Some((v, k)) => {
                 vox.villages = v;
                 vox.kingdoms = k;
+                vox.stores = vnbt::stores_from_nbt(n);
                 true
             }
             None => false,

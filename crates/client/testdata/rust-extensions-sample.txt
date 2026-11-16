@@ -47,6 +47,7 @@ vox_patrols=off
 vox_cleric_magic=off
 vox_village_life=off
 vox_hostile=off
+vox_village_work=off
 fix_traveller_position=off
 dry_nether_end=off
 announce_sleep=off

@@ -93,6 +93,7 @@ pub const KEYS: [&str; 94] = [
     "vox_cleric_magic",
     "vox_village_life",
     "vox_hostile",
+    "vox_village_work",
     "fix_traveller_position",
     "dry_nether_end",
     "announce_sleep",
@@ -276,6 +277,8 @@ pub struct ExtOptions {
     pub vox_cleric_magic: bool,
     pub vox_village_life: bool,
     pub vox_hostile: bool,
+    /// Alpha 5 (`vox-village-work`, A5-0; default on): the meeting area, food hand-outs, workstation stores, 1.14 farming, visible pens.
+    pub vox_village_work: bool,
     /// The single-player server gives a NEW world its own world generation settings (`worldgen`, WG-A4; default off): a `worldgen/` folder in
     /// the world, the preset chosen on Create World. Off: vanilla, nothing written. A world made without it keeps generating as before.
     pub world_gen: bool,
@@ -424,6 +427,7 @@ impl Default for ExtOptions {
             vox_cleric_magic: true,
             vox_village_life: true,
             vox_hostile: true,
+            vox_village_work: true,
             world_gen: false,
             content_packs: true,
             world_newer_warning: true,
@@ -542,6 +546,7 @@ impl ExtOptions {
             "vox_cleric_magic" => on_off(self.vox_cleric_magic),
             "vox_village_life" => on_off(self.vox_village_life),
             "vox_hostile" => on_off(self.vox_hostile),
+            "vox_village_work" => on_off(self.vox_village_work),
             "world_gen" => on_off(self.world_gen),
             "content_packs" => on_off(self.content_packs),
             "world_newer_warning" => on_off(self.world_newer_warning),
@@ -654,6 +659,7 @@ impl ExtOptions {
             "vox_cleric_magic" => parse_bool(value).map(|v| self.vox_cleric_magic = v).is_some(),
             "vox_village_life" => parse_bool(value).map(|v| self.vox_village_life = v).is_some(),
             "vox_hostile" => parse_bool(value).map(|v| self.vox_hostile = v).is_some(),
+            "vox_village_work" => parse_bool(value).map(|v| self.vox_village_work = v).is_some(),
             "world_gen" => parse_bool(value).map(|v| self.world_gen = v).is_some(),
             "content_packs" => parse_bool(value).map(|v| self.content_packs = v).is_some(),
             "world_newer_warning" => parse_bool(value).map(|v| self.world_newer_warning = v).is_some(),
@@ -1214,6 +1220,7 @@ mod tests {
             vox_cleric_magic: false,
             vox_village_life: false,
             vox_hostile: false,
+            vox_village_work: false,
             world_gen: true,
             content_packs: false,
             world_newer_warning: false,
@@ -1599,6 +1606,7 @@ taau_sharpness=30");
             want.vox_cleric_magic = true;
             want.vox_village_life = true;
             want.vox_hostile = true;
+            want.vox_village_work = true;
             // (nor does `far_chunks`: no launcher flag, no key in the file above: the game default, on)
             want.far_chunks = true;
             want

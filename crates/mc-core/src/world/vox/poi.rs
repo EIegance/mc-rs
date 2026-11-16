@@ -22,6 +22,8 @@ impl World {
 
     #[inline(never)]
     fn vox_poi_hook_slow(&mut self, x: i32, y: i32, z: i32) {
+        // (alpha 5: a store whose workstation is gone is lost; a lookup, none while there are no stores)
+        self.vox_stores_block_changed(x, y, z);
         let key = (x >> 4, z >> 4);
         let listed = self.vox.as_ref().is_some_and(|v| v.poi.chunks.contains_key(&key));
         if !listed {

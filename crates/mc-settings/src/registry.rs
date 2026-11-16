@@ -1137,6 +1137,11 @@ pub static SETTINGS: &[Setting] = &[
         .needs("villager_overhaul")
         .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
         .at(U::Gameplay, "Villagers"),
+    tog("vox_village_work", Villagers, "Village Work", "on", NextWorld)
+        .integrated("vox-village-work")
+        .needs("villager_overhaul")
+        .hint("Villagers gather on open ground, hand out food, keep workstation stores and deliver goods, farm like 1.14 and show their pens.")
+        .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
         .integrated("breakable-bedrock")

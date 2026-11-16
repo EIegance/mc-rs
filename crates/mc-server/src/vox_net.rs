@@ -174,6 +174,7 @@ pub fn needs_message(world: &World, eid: u64, network_id: i32) -> Option<Message
 /// The `Ui` flags of a server's alpha 4 explanation switches.
 pub fn ui_flags(cfg: &mc_core::vox_ext::VoxConfig) -> u8 {
     (if cfg.ui_need_hints { ch::ui::NEED_HINTS } else { 0 }) | (if cfg.ui_happy_parts { ch::ui::HAPPY_PARTS } else { 0 }) | (if cfg.ui_price_breakdown { ch::ui::PRICE } else { 0 })
+        | (if cfg.parts.work { ch::ui::VILLAGE_WORK } else { 0 })
 }
 
 /// The wire code of a happiness part.
@@ -808,11 +809,14 @@ mod tests {
     #[test]
     fn the_ui_flags_follow_the_three_switches() {
         let mut c = mc_core::vox_ext::VoxConfig::default();
-        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE);
+        assert_eq!(ui_flags(&c), ch::ui::NEED_HINTS | ch::ui::HAPPY_PARTS | ch::ui::PRICE | ch::ui::VILLAGE_WORK);
         c.ui_need_hints = false;
         c.ui_price_breakdown = false;
-        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS);
+        assert_eq!(ui_flags(&c), ch::ui::HAPPY_PARTS | ch::ui::VILLAGE_WORK);
         c.ui_happy_parts = false;
+        assert_eq!(ui_flags(&c), ch::ui::VILLAGE_WORK);
+        // the Village Work switch rides on the same flags byte (the Hello byte is full)
+        c.parts.work = false;
         assert_eq!(ui_flags(&c), 0);
     }
 
