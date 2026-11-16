@@ -246,8 +246,52 @@ pub fn insert_column_lit(
     Ok(ChunkEvent::Loaded(cx, cz))
 }
 
+/// LOD data audit L6: the chunks whose distant terrain is still to be made (an edit or a load the LOD client has not voxelized yet) are watched; when one
+/// unloads, its snapshot is taken here, before the chunk leaves the world, and the LOD client submits it (`LodClient::chunk_unloaded`).
+#[derive(Default)]
+struct UnloadTap {
+    watch: std::collections::HashSet<(i32, i32)>,
+    taken: Vec<mc_core::lod_vox::ChunkSnapshot>,
+}
+
+static UNLOAD_TAP: std::sync::LazyLock<std::sync::Mutex<UnloadTap>> = std::sync::LazyLock::new(Default::default);
+
+fn tap() -> std::sync::MutexGuard<'static, UnloadTap> {
+    UNLOAD_TAP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The LOD client waits to ingest this chunk: snapshot it if it unloads first.
+pub fn tap_watch(cx: i32, cz: i32) {
+    tap().watch.insert((cx, cz));
+}
+
+/// The LOD client no longer waits for this chunk.
+pub fn tap_unwatch(cx: i32, cz: i32) {
+    tap().watch.remove(&(cx, cz));
+}
+
+/// Drops everything the tap holds (a new LOD client).
+pub fn tap_clear() {
+    let mut t = tap();
+    t.watch.clear();
+    t.taken.clear();
+}
+
+/// The snapshots taken of watched chunks that unloaded since the last call.
+pub fn tap_take() -> Vec<mc_core::lod_vox::ChunkSnapshot> {
+    std::mem::take(&mut tap().taken)
+}
+
 /// `ClientWorld.updateChunk(x, z, false)`: the chunk goes.
 pub fn unload(world: &mut World, cx: i32, cz: i32) -> ChunkEvent {
+    {
+        let mut t = tap();
+        if t.watch.remove(&(cx, cz)) {
+            if let Some(c) = world.chunk(cx, cz) {
+                t.taken.push(mc_core::lod_vox::ChunkSnapshot::take(c));
+            }
+        }
+    }
     if world.remove_chunk(cx, cz) {
         crate::client_light::on_chunk_unloaded(world, cx, cz);
         ChunkEvent::Unloaded(cx, cz)

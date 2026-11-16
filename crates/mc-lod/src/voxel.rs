@@ -1,10 +1,18 @@
 //! The voxel and the block classification the mip rule needs.
 
-/// LK-1 / D7: air under the open sky (sky light 15, no block light, biome 0): what a part of a section that holds no block (an absent child of a mip, a chunk
-/// quarter or half section without blocks, a chunk not loaded yet) is filled with. The mesher already reads a section that is not there as open sky
-/// (`mesh.rs` `OPEN_LIGHT`); a stored section used to hold plain 0 there (air with light 0), so the faces beside it, above all the tops of a beach at the
-/// border of a hill's section, came out black. Light does not make a section non-empty ([`is_air`] looks at the state).
-pub const OPEN_AIR: Voxel = pack(0, 0, 0xF0);
+/// "No data here": air under the open sky with the reserved biome 255 that no real voxel has (a chunk's biomes are 0..=254; `ChunkSnapshot::take` maps 255 to
+/// plains). What a part of a section that holds no data (an absent child of a mip, a chunk quarter not read yet, the air of a seed section) is filled with:
+/// a mip keeps the base's seed block where its children say this, and the seed fills it. The mesher already reads a section that is not there as open sky
+/// (`mesh.rs` `OPEN_LIGHT`); a stored section used to hold plain 0 there (air with light 0), so the faces beside it came out black. Light does not make a
+/// section non-empty ([`is_air`] looks at the state). Real air over an ocean column (biome 0) is [`KNOWN_AIR`], not this (LOD data audit M3).
+pub const OPEN_AIR: Voxel = pack(0, NO_DATA_BIOME, 0xF0);
+
+/// The biome of [`OPEN_AIR`]: no real column has it.
+pub const NO_DATA_BIOME: u8 = 255;
+
+/// Air that real chunks reported (a row of a real chunk without a block, a drained ocean): "known empty", distinct from [`OPEN_AIR`] "no data", so a parent mip
+/// and the seed fill stop putting distant terrain where the real world has none (LOD data audit H1). Light 15 sky, biome 0.
+pub const KNOWN_AIR: Voxel = pack(0, 0, 0xF0);
 
 /// One LOD voxel: bits 0..16 `state` (block id << 4 | meta), 16..24 `biome`, 24..32 `light` (sky << 4 | block).
 /// Air is `state == 0`; an air voxel may still carry light and biome.

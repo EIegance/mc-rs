@@ -125,10 +125,13 @@ fn level_one_equals_the_mips_of_the_real_chain() {
         let mut compared = 0;
         for sy in 0..8 {
             let key = SectionKey::new(0, 1, x1, sy, z1);
-            let real = store.get(key).unwrap();
+            // (a row of real air is stored as known air now; the seed makes no section for it)
+            let real = store.get(key).unwrap().filter(|r| !r.is_all_air());
             match (mine.get(&sy), real) {
                 (Some(a), Some(b)) => {
-                    assert_eq!(a.to_dense(), b.to_dense(), "row {sy}");
+                    // (the air of the two differs in its biome, "no data" or known: only the blocks and the light have to agree)
+                    let norm = |s: &Section| s.to_dense().into_iter().map(|v| if voxel::is_air(v) { v & 0xFF00_0000 } else { v }).collect::<Vec<_>>();
+                    assert_eq!(norm(a), norm(&b), "row {sy}");
                     assert_eq!((a.source, b.source), (Source::Seed, Source::Real));
                     compared += 1;
                 }

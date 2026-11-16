@@ -59,6 +59,8 @@ struct Inner {
     budget: u64,
     clock: u64,
     evicted_files: u64,
+    /// Region files deleted by the budget since the last [`LodStore::take_evicted`] (the ingest forgets that their save regions were imported).
+    evicted_ids: Vec<RegionId>,
     open_clock: u64,
     max_open: usize,
 }
@@ -278,6 +280,7 @@ impl Inner {
                 self.total -= f.len;
             }
             self.evicted_files += 1;
+            self.evicted_ids.push(id);
         }
     }
 }
@@ -308,7 +311,7 @@ impl LodStore {
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, evicted_ids: Vec::new(), open_clock: 0, max_open: MAX_OPEN_REGIONS };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
@@ -351,6 +354,16 @@ impl LodStore {
         self.lock().files.len()
     }
     /// Files deleted by the budget since the store was opened.
+    /// The region files the budget deleted since the last call (LOD data audit M4): their sections are gone, so what was imported into them is not.
+    pub fn take_evicted(&self) -> Vec<RegionId> {
+        std::mem::take(&mut self.lock().evicted_ids)
+    }
+
+    /// The folder the store lives in.
+    pub fn root(&self) -> PathBuf {
+        self.lock().root.clone()
+    }
+
     pub fn evicted_files(&self) -> u64 {
         self.lock().evicted_files
     }
@@ -411,11 +424,12 @@ impl LodStore {
         Ok(Some(buf))
     }
 
-    /// Stores a section (replacing any older one). An all-air section is removed instead (empty sections do not exist). Returns false when
+    /// Stores a section (replacing any older one). A section that holds no data ([`Section::is_no_data`]) is removed instead (empty sections do not exist; one of
+    /// known real air is kept). Returns false when
     /// nothing was written because the stored copy has the same version, source and stamp.
     pub fn put(&self, s: &Section) -> io::Result<bool> {
         let key = s.key;
-        if s.is_all_air() {
+        if s.is_no_data() {
             return self.remove(key);
         }
         if self.meta(key) == Some(s.meta()) {
@@ -494,6 +508,20 @@ impl LodStore {
                     if m.source == Source::Seed && m.stamp != current && self.remove(k)? {
                         gone.push(k);
                     }
+                }
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Removes every `Mixed` section (LOD data audit H2): a section that mixes real voxels with the seed terrain of a worldgen config that is not the current
+    /// one cannot be told apart voxel by voxel, so it goes; the caller imports the real part again and rebuilds the mips. Returns the keys.
+    pub fn purge_mixed(&self) -> io::Result<Vec<SectionKey>> {
+        let mut gone = Vec::new();
+        for id in self.region_ids() {
+            for k in self.region_keys(id) {
+                if self.meta(k).is_some_and(|m| m.source == Source::Mixed) && self.remove(k)? {
+                    gone.push(k);
                 }
             }
         }
@@ -711,6 +739,8 @@ mod tests {
         st.put(&secs[3]).unwrap();
         assert_eq!(st.file_count(), 3);
         assert_eq!(st.evicted_files(), 1);
+        assert_eq!(st.take_evicted(), vec![keys[1].region()], "the evicted file's id is reported once");
+        assert!(st.take_evicted().is_empty());
         assert!(st.contains(keys[0]) && st.contains(keys[2]) && st.contains(keys[3]));
         assert!(!st.contains(keys[1]), "the least recently used file went");
         assert!(st.total_bytes() <= one * 3 + one / 2);
@@ -779,6 +809,41 @@ mod tests {
         let gone = st.purge_stale_seed(6).unwrap();
         assert_eq!(gone, vec![seed_old.key]);
         assert!(!st.contains(seed_old.key) && st.contains(seed_new.key) && st.contains(real.key));
+    }
+
+    #[test]
+    fn purge_mixed_removes_only_mixed_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let mut mixed = sect(SectionKey::new(0, 0, 0, 0, 0), 1, 0, &t);
+        mixed.source = Source::Mixed;
+        let real = sect(SectionKey::new(0, 0, 1, 0, 0), 1, 1, &t);
+        let mut seed = sect(SectionKey::new(0, 1, 0, 0, 0), 1, 2, &t);
+        seed.source = Source::Seed;
+        for s in [&mixed, &real, &seed] {
+            st.put(s).unwrap();
+        }
+        assert_eq!(st.purge_mixed().unwrap(), vec![mixed.key]);
+        assert!(!st.contains(mixed.key) && st.contains(real.key) && st.contains(seed.key));
+    }
+
+    /// LOD data audit H1: an all-air section of real air is kept (the mips above need to know), one of no data is not.
+    #[test]
+    fn a_section_of_known_air_is_stored_and_one_of_no_data_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let k = SectionKey::new(0, 0, 0, 3, 0);
+        let mut known = Section::empty(k, Source::Real, 4);
+        known.set(0, 0, 0, crate::voxel::KNOWN_AIR);
+        known.refresh(&t);
+        assert!(st.put(&known).unwrap());
+        assert!(st.contains(k));
+        assert!(st.get(k).unwrap().unwrap().same_content(&known));
+        let nothing = Section::empty(k, Source::Real, 5);
+        st.put(&nothing).unwrap();
+        assert!(!st.contains(k), "no data: removed");
     }
 
     #[test]
