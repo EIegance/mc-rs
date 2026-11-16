@@ -561,6 +561,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
             face_cull: true,
             hiz: Default::default(),
+            card_range: 0.0,
         };
         let kept: Vec<Node> = all.iter().copied().filter(|n| pass.keeps_node(&set, n.level as u32, n.x, n.z)).collect();
         let want: std::collections::HashSet<Node> = leaves.iter().copied().collect();
@@ -613,6 +614,7 @@ fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (C
         segs: cull::segments(&live),
         face_cull: true,
         hiz: Default::default(),
+        card_range: 0.0,
     };
     (pass, table, nodes)
 }
@@ -1391,6 +1393,112 @@ fn the_inner_corner_of_an_l_wall_darkens_with_ambient_occlusion() {
         }
     }
     r.lod.remove(key.raw());
+    drop(r);
+    e.finish();
+}
+
+// ----- LK-6: plant cards
+
+const FLOWER: u16 = 37;
+
+fn flower_table() -> ClassTable {
+    let mut t = table();
+    t.set(FLOWER, Class::Plant, false);
+    t.set_card(FLOWER, true);
+    t
+}
+
+/// A stone floor (y < 8) with one flower on it at voxel (10, 8, 10).
+fn flower_section() -> Section {
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..8 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = voxel::pack(STONE << 4, 1, 0xF0);
+            }
+        }
+    }
+    v[voxel::index(10, 8, 10)] = voxel::pack(FLOWER << 4, 1, 0xF0);
+    Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, &flower_table())
+}
+
+/// The rig with tile 3 = the flower's sprite (cut-out): opaque green in its left half, clear in its right half, and the section of `flower_section` uploaded.
+fn flower_rig(e: &Env) -> LodReplay {
+    let mut r = LodReplay::new(&e.device, W, H).unwrap();
+    let (rgba, w, h) = atlas();
+    r.set_atlas(w, h, &rgba).unwrap();
+    let mut t = tables();
+    for face in 0..6 {
+        t.faces[((FLOWER as usize) << 4) * 6 + face] = 3;
+    }
+    t.tiles.push([3, 16, 0xFF00_C800, 1]);
+    let mut chain = solid_chain([0, 200, 0, 128]);
+    for y in 0..16usize {
+        for x in 0..16usize {
+            chain[0][(y * 16 + x) * 4..][..4].copy_from_slice(&if x < 8 { [0, 200, 0, 255] } else { [0, 200, 0, 0] });
+        }
+    }
+    t.images.push(chain);
+    r.lod.set_tables(&t).unwrap();
+    let s = flower_section();
+    let m = mesh_section(&s, &Neighbors::default(), &flower_table(), &|_, _| false);
+    assert_eq!(m.solid.iter().filter(|q| (q[0] >> 25) & 7 >= 6).count(), 2, "two cards");
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &m.solid, &m.water));
+    r
+}
+
+fn is_green(c: [u8; 4]) -> bool {
+    c[1] > 150 && c[0] < 60 && c[2] < 60
+}
+
+/// `(count, mean x)` of the green pixels of a frame.
+fn green_of(f: &render_vk::Frame) -> (usize, f64) {
+    let (mut n, mut sx) = (0usize, 0.0f64);
+    for y in 0..H {
+        for x in 0..W {
+            if is_green(px(f, x, y)) {
+                n += 1;
+                sx += x as f64;
+            }
+        }
+    }
+    (n, if n > 0 { sx / n as f64 } else { 0.0 })
+}
+
+#[test]
+fn a_plant_card_faces_the_camera_from_every_side_is_not_mirrored_and_the_option_gates_it() {
+    let Some(e) = env() else { return };
+    let mut r = flower_rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // looking at the flower (centre 10.5, 8.5, 10.5) from the four sides and from a diagonal, 3 blocks away at its half height
+    let views: [((f64, f64, f64), [f32; 3]); 5] = [
+        ((10.5, 8.5, 13.5), [0.0, 0.0, -1.0]),
+        ((10.5, 8.5, 7.5), [0.0, 0.0, 1.0]),
+        ((13.5, 8.5, 10.5), [-1.0, 0.0, 0.0]),
+        ((7.5, 8.5, 10.5), [1.0, 0.0, 0.0]),
+        ((12.6, 8.5, 12.6), [-1.0, 0.0, -1.0]),
+    ];
+    // the option off: the section's cards are in the arena but never drawn
+    r.lod.set_distant_plants(false);
+    for (i, (cam, dir)) in views.iter().enumerate() {
+        let (f, _) = r.render(SKY, &params(*cam, *dir, &lm)).unwrap();
+        assert_eq!(green_of(&f).0, 0, "off: no card in view {i}");
+    }
+    r.lod.set_distant_plants(true);
+    for (i, (cam, dir)) in views.iter().enumerate() {
+        let (f, stats) = r.render(SKY, &params(*cam, *dir, &lm)).unwrap();
+        save(&format!("lk6_card{i}.png"), &f);
+        assert!(stats[0].drawn > 0);
+        let (n, mx) = green_of(&f);
+        assert!(n > 120, "view {i}: {n} green pixels (a card is about 25 x 28 px, its left half green)");
+        // the sprite's green half is the viewer's left half of the card from either side (centre column W / 2)
+        if i < 4 {
+            assert!(mx < W as f64 / 2.0 - 1.0 && mx > W as f64 / 2.0 - 20.0, "view {i}: the green half is on the left of the card ({mx:.1})");
+        }
+    }
+    // far away (no cover in this rig: the plants' band is 64 .. 96 blocks from the camera): beyond it the cull drops the cards
+    let (f, _) = r.render(SKY, &params((10.5, 8.5, 13.5 + 400.0), [0.0, 0.0, -1.0], &lm)).unwrap();
+    assert_eq!(green_of(&f).0, 0, "beyond the card range");
     drop(r);
     e.finish();
 }

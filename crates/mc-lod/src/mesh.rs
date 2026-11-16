@@ -28,6 +28,10 @@ pub const FACE_NORTH: u8 = 2;
 pub const FACE_SOUTH: u8 = 3;
 pub const FACE_WEST: u8 = 4;
 pub const FACE_EAST: u8 = 5;
+/// LK-6: the two crossed cards of a plant (level 0): the diagonal from (0.05, 0.05) to (0.95, 0.95) in x / z, and the one from (0.05, 0.95) to (0.95, 0.05). A card is
+/// a 1 x 1 quad of its voxel; they come after the six faces in `SectionMesh::solid` (all of [`FACE_CARD_A`], then all of [`FACE_CARD_B`]).
+pub const FACE_CARD_A: u8 = 6;
+pub const FACE_CARD_B: u8 = 7;
 
 /// A packed quad (see the module docs).
 pub type Quad = [u32; 2];
@@ -243,7 +247,7 @@ impl SectionMesh {
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn pack_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8, state: u16, light: u8, biome: u8) -> Quad {
-    debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 6);
+    debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 8);
     [x | y << 5 | z << 10 | (w - 1) << 15 | (h - 1) << 20 | (face as u32) << 25, state as u32 | (light as u32) << 16 | (biome as u32) << 24]
 }
 
@@ -432,6 +436,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
             }
         }
     }
+    cards(s, table, &mut out);
     out.surface = surface_of(s, n);
     skirts(s, n, table, &mut out);
     out
@@ -496,6 +501,55 @@ fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionM
             out.solid.append(&mut part.solid);
         }
     }
+}
+
+/// LK-6: the cards of the crossed-squares plants of a section (level 0 is the only level that holds plants): one 1 x 1 quad for each diagonal, with the plant's own
+/// state and light, appended after the faces (face 6 first, then face 7, so the quads stay sorted by face).
+fn cards(s: &Section, table: &ClassTable, out: &mut SectionMesh) {
+    let mut found: Vec<(u32, u32, u32, Voxel)> = Vec::new();
+    for y in 0..SECTION_DIM {
+        for z in 0..SECTION_DIM {
+            for x in 0..SECTION_DIM {
+                let a = s.get(x, y, z);
+                if table.is_card(a) {
+                    found.push((x as u32, y as u32, z as u32, a));
+                }
+            }
+        }
+    }
+    let o = s.key.origin();
+    for face in [FACE_CARD_A, FACE_CARD_B] {
+        for &(x, y, z, a) in &found {
+            let st = voxel::state(a);
+            let mut q = pack_quad(x, y, z, 1, 1, face, st, voxel::light(a), 0);
+            if st >> 4 == TALL_GRASS {
+                // the jitter of vanilla's tall grass (`tesselate_cross_world`): three nibbles of the position hash, in the unused w / h fields (x, z) and the biome field (y)
+                let [jx, jy, jz] = tall_grass_jitter((o[0] + x as i64) as i32, (o[1] + y as i64) as i32, (o[2] + z as i64) as i32);
+                q[0] |= jx << 15 | jz << 20;
+                q[1] |= jy << 24;
+            }
+            out.solid.push(q);
+        }
+    }
+}
+
+/// The block id of tall grass / ferns (the one plant vanilla jitters).
+pub const TALL_GRASS: u16 = 31;
+
+/// The nibbles `(x, y, z)` of vanilla's tall grass position hash (`BlockRenderer::tesselate_cross_world`): the card is shifted by `((n / 15) - 0.5) * 0.5` blocks in x and z and
+/// `((n / 15) - 1.0) * 0.2` in y. The shader does the shift ([`CARD_JITTER_XZ`], [`CARD_JITTER_Y`] mirror it).
+pub fn tall_grass_jitter(x: i32, y: i32, z: i32) -> [u32; 3] {
+    let mut l: i64 = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
+    l = l.wrapping_mul(l).wrapping_mul(42317861).wrapping_add(l.wrapping_mul(11));
+    [(l >> 16 & 15) as u32, (l >> 20 & 15) as u32, (l >> 24 & 15) as u32]
+}
+
+/// The shift of a jittered card for its nibble `n` (0..=15), in blocks: x / z, and y.
+pub fn card_jitter_xz(n: u32) -> f32 {
+    ((n as f32 / 15.0) - 0.5) * 0.5
+}
+pub fn card_jitter_y(n: u32) -> f32 {
+    ((n as f32 / 15.0) - 1.0) * 0.2
 }
 
 fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: usize, out: &mut SectionMesh) {
@@ -579,7 +633,7 @@ mod tests {
     use super::*;
     use crate::key::SectionKey;
     use crate::section::Source;
-    use crate::testutil::{table, v, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
 
     fn key() -> SectionKey {
         SectionKey::new(0, 0, 0, 0, 0)
@@ -966,6 +1020,85 @@ mod tests {
         assert!(mesh(&s).is_empty());
         let s = Section::empty(key(), Source::Real, 0);
         assert!(mesh(&s).is_empty());
+    }
+
+    #[test]
+    fn a_card_plant_gets_two_unmerged_cards_after_the_faces_and_other_plants_none() {
+        // stone floor with three flowers (two neighbours), one tall grass (no cards: not a crossed-squares plant in this table)
+        let s = section(|x, y, z| match (x, y, z) {
+            (_, 0, _) => v(STONE),
+            (3, 1, 3) | (4, 1, 3) => voxel::pack(FLOWER << 4 | 2, 7, 0xA5),
+            (9, 1, 9) => voxel::pack(FLOWER << 4, 7, 0x3C),
+            (6, 1, 6) => v(TALLGRASS),
+            _ => 0,
+        });
+        let m = mesh(&s);
+        let faces: Vec<u8> = m.solid.iter().map(|&q| unpack_quad(q).5).collect();
+        assert!(faces.windows(2).all(|w| w[0] <= w[1]), "sorted by face: {faces:?}");
+        assert_eq!(faces.iter().filter(|&&f| f == FACE_CARD_A).count(), 3);
+        assert_eq!(faces.iter().filter(|&&f| f == FACE_CARD_B).count(), 3);
+        // (the flowers add no faces of their own; the floor's top splits where the light above it differs, so only the cards and the sort are exact)
+        assert!(faces.iter().filter(|&&f| f < 6).count() >= 6);
+        let cards: Vec<_> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 >= 6).collect();
+        for c in &cards {
+            assert_eq!((c.3, c.4), (1, 1), "cards are 1 x 1");
+        }
+        let a: Vec<_> = cards.iter().filter(|c| c.5 == FACE_CARD_A).map(|c| (c.0, c.1, c.2, c.6, c.7, c.8)).collect();
+        assert!(a.contains(&(3, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(4, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(9, 1, 9, FLOWER << 4, 0x3C, 0)), "{a:?}");
+    }
+
+    #[test]
+    fn tall_grass_cards_carry_vanillas_position_jitter_and_other_plants_none() {
+        // tall grass (31) is a card plant here, in a section at (1, 0, 2): world blocks x 32.., z 64..
+        let mut t = table();
+        t.set(31, Class::Plant, false);
+        t.set_card(31, true);
+        let k = SectionKey::new(0, 0, 1, 0, 2);
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        vox[voxel::index(3, 1, 5)] = voxel::pack(31 << 4 | 1, 7, 0xF0);
+        vox[voxel::index(8, 2, 9)] = voxel::pack(FLOWER << 4, 7, 0xF0);
+        let s = Section::from_voxels(k, Source::Real, 1, vox, &t);
+        let mut t2 = t.clone();
+        t2.set_card(FLOWER, true);
+        let m = mesh_section(&s, &Neighbors::default(), &t2, &|_, _| false);
+        assert_eq!(m.solid.len(), 4, "two cards each");
+        let [jx, jy, jz] = tall_grass_jitter(32 + 3, 1, 64 + 5);
+        for q in &m.solid {
+            let (x, y, z, w, h, face, st, _, biome) = unpack_quad(q.to_owned());
+            assert!(face == FACE_CARD_A || face == FACE_CARD_B);
+            if (x, y, z) == (3, 1, 5) {
+                assert_eq!(st >> 4, 31);
+                // (the nibbles ride in the w, h and biome fields)
+                assert_eq!(((w - 1) & 15, (h - 1) & 15, biome as u32 & 15), (jx, jz, jy));
+                assert_eq!(q[0] >> 15 & 15, jx);
+                assert_eq!(q[0] >> 20 & 15, jz);
+                assert_eq!(q[1] >> 24, jy);
+            } else {
+                assert_eq!((w, h, biome), (1, 1, 0), "a flower is not jittered");
+            }
+        }
+        // the hash is vanilla's: three nibbles of l = x * 3129871 ^ z * 116129781 ^ y, l = l * l * 42317861 + l * 11
+        let l0 = (35i32.wrapping_mul(3129871) as i64) ^ 69i64.wrapping_mul(116129781) ^ 1;
+        let l = l0.wrapping_mul(l0).wrapping_mul(42317861).wrapping_add(l0.wrapping_mul(11));
+        assert_eq!([jx, jy, jz], [(l >> 16 & 15) as u32, (l >> 20 & 15) as u32, (l >> 24 & 15) as u32]);
+        // negative coordinates hash too (no panic, nibbles stay 0..=15)
+        for (x, y, z) in [(-1, 0, -1), (i32::MIN / 2, 255, i32::MAX / 2), (0, 0, 0)] {
+            assert!(tall_grass_jitter(x, y, z).iter().all(|&n| n < 16));
+        }
+        // the shift in blocks: x / z within +-0.25, y within -0.2..0
+        for n in 0..16 {
+            assert!(card_jitter_xz(n).abs() <= 0.25 + 1e-6 && card_jitter_y(n) <= 1e-6 && card_jitter_y(n) >= -0.2 - 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_section_without_card_plants_meshes_as_before() {
+        let s = section(|x, y, z| if y < 9 { v(STONE) } else if (x, y, z) == (6, 9, 6) { v(TALLGRASS) } else { 0 });
+        assert_eq!(mesh(&s).solid.len(), 6);
+        let s = section(|x, y, z| if (x, y, z) == (1, 1, 1) { v(FLOWER) } else { 0 });
+        let m = mesh(&s);
+        assert_eq!(m.solid.len(), 2, "a lone flower: two cards, nothing else");
+        assert!(m.water.is_empty());
     }
 
     #[test]

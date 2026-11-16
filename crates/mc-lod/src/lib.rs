@@ -51,6 +51,8 @@ pub(crate) mod testutil {
     pub const LEAVES: u16 = 18;
     pub const GLASS: u16 = 20;
     pub const TALLGRASS: u16 = 31;
+    /// LK-6: a plant drawn as crossed squares (the table marks it as a card plant).
+    pub const FLOWER: u16 = 37;
     /// A small hand-made classification: stone / grass opaque, water / leaves / glass translucent, tall grass a plant.
     pub fn table() -> ClassTable {
         let mut t = ClassTable::new();
@@ -62,6 +64,8 @@ pub(crate) mod testutil {
         t.set_leaves(LEAVES, true);
         t.set(GLASS, Class::Translucent, false);
         t.set(TALLGRASS, Class::Plant, false);
+        t.set(FLOWER, Class::Plant, false);
+        t.set_card(FLOWER, true);
         t
     }
     pub fn v(id: u16) -> u32 {

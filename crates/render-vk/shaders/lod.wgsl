@@ -18,6 +18,13 @@
 // section and a one-voxel apron (opaque blocks only, 34^3 bits per section, word 0 of a section's side data = flags): for each corner of the voxel face the two
 // side voxels and the diagonal one in the layer in front of the face give k = s1 + s2 + (s1 && s2 ? 1 : c) and an AO of 1 - 0.2 k, interpolated bilinearly over the
 // voxel face (vanilla's per-vertex AO); a voxel of 2^L blocks keeps the gradient one block wide. The factor multiplies the colour before the lightmap. Water gets none.
+// LK-6 plant cards (face values 6 and 7 of a quad, level 0 only; `mc-lod` mesh.rs): a plant drawn as crossed squares gets two 1 x 1 quads, the two diagonals of vanilla's
+// `drawCrossedSquares` (corners 0.5 +- 0.45 in x and z, one block high), each facing the eye (the corners run the other way when the eye is behind the card's plane, so the
+// back-face culling of the pass keeps it). The fragment shader treats a card as a side face with the plant's own tile (face 2 / 3 of its state), no directional shade and
+// no AO. Slice 5 (distant plants): the cards are the real plants of the first stretch of LOD beyond the real chunks: full weight up to frame.ao.y blocks from the camera (Chebyshev,
+// the real chunks' radius + 64), fading out (hashed, so the cut-out stays stable) to frame.ao.z (+ 96), where the cull drops them; tall grass keeps vanilla's position jitter (the
+// quad's w / h fields and biome field hold its three hash nibbles). The ground takes over with the same smoothstep: the grass top of a block mixes toward the tall grass tile's mean
+// colour by the column's plant cover (the alpha of the grass tint clipmap, from the biome's decorator count), so the far ground keeps the speckle's tone.
 // Clip space is the pass' reverse-Z (the CPU passes GL's matrices; the viewport has a negative height, as the particle pass does).
 
 struct Frame {
@@ -37,7 +44,8 @@ struct Frame {
     win: vec4<i32>,
     // LK-2: x the terrain's mip levels (0 = vanilla point sampling), y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias
     look: vec4<f32>,
-    // LK-5: x the ambient occlusion strength (0 off, 1 on), yzw spare
+    // LK-5: x the ambient occlusion strength (0 off, 1 on); slice 5: y, z the Chebyshev distances (blocks from the camera) where the plant cards start to fade and where they are gone
+    // (z = 0: Distant Plants off); w the Chebyshev distance up to which the pass point-samples like the real terrain without mip levels (0 = the usual tiers)
     ao: vec4<f32>,
     // the lightmap, ARGB, index = sky * 16 + block
     lightmap: array<vec4<u32>, 64>,
@@ -87,6 +95,10 @@ const CLIP_HALF_VALID: i32 = 120;
 const AO_STEP: f32 = 0.2;
 const OCC_EDGE: i32 = 34;
 const NO_SIDE: u32 = 0xFFFFFFFFu;
+// slice 5: the state (block 31, meta 1) whose tile's mean colour the far ground takes on (tall grass), the card's jitter in blocks (mc-lod mesh.rs `card_jitter_*`)
+const PLANT_STATE: u32 = 497u;
+const JITTER_XZ: f32 = 0.5 / 15.0;
+const JITTER_Y: f32 = 0.2 / 15.0;
 
 var<immediate> pc: Pc;
 
@@ -115,6 +127,8 @@ struct VsOut {
     // LK-5: the quad's word 0 (its owner voxel x, y, z) and the section's side data offset
     @location(9) @interpolate(flat) qx: u32,
     @location(10) @interpolate(flat) side_off: u32,
+    // LK-6: 0 a face, 1 the first plant card, 2 the second
+    @location(11) @interpolate(flat) card: u32,
 }
 
 @vertex
@@ -136,12 +150,16 @@ fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsO
 fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) -> VsOut {
     var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let c = corner_of[vi];
-    let face = (q.x >> 25u) & 7u;
+    let raw_face = (q.x >> 25u) & 7u;
+    let is_card = raw_face >= 6u;
+    // (a card is a side face of its voxel as far as the tables go: face 2 / 3, the same sprite on every side)
+    let face = select(raw_face, raw_face - 4u, is_card);
     let x = f32(q.x & 31u);
     let y = f32((q.x >> 5u) & 31u);
     let z = f32((q.x >> 10u) & 31u);
-    let w = f32(((q.x >> 15u) & 31u) + 1u);
-    let h = f32(((q.x >> 20u) & 31u) + 1u);
+    // (a card is 1 x 1: its w / h fields hold the jitter nibbles)
+    let w = select(f32(((q.x >> 15u) & 31u) + 1u), 1.0, is_card);
+    let h = select(f32(((q.x >> 20u) & 31u) + 1u), 1.0, is_card);
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
     var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
     var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
@@ -170,6 +188,26 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
     }
     p[au] = p[au] + cu * w;
     p[av] = p[av] + cv * h;
+    if (is_card) {
+        // the diagonal from (0.05, 0.05) to (0.95, 0.95) (first card) or from (0.05, 0.95) to (0.95, 0.05) (second); the eye vector from the voxel's centre decides the side
+        let centre = origin + vec3<f32>(x + 0.5, y + 0.5, z + 0.5) * scale;
+        let second = raw_face == 7u;
+        let n2 = select(vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0), second);
+        let back = dot(n2, -centre.xz) < 0.0;
+        let tt = 0.05 + 0.9 * select(cu, 1.0 - cu, back);
+        // tall grass: vanilla's position jitter (nibbles x, z in the w / h fields, y in the biome field)
+        var jx = 0.0;
+        var jy = 0.0;
+        var jz = 0.0;
+        if ((q.y & 0xFFFFu) >> 4u == 31u) {
+            jx = f32((q.x >> 15u) & 15u) * JITTER_XZ - 0.25;
+            jz = f32((q.x >> 20u) & 15u) * JITTER_XZ - 0.25;
+            jy = f32((q.y >> 24u) & 15u) * JITTER_Y - 0.2;
+        }
+        p[0] = x + tt + jx;
+        p[1] = y + cv + jy;
+        p[2] = z + select(tt, 1.0 - tt, second) + jz;
+    }
     // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
     // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
     // top edge of the side faces.
@@ -202,14 +240,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
     out.rel = rel;
     out.leaf = q.x >> 30u;
     out.qx = q.x;
-    out.side_off = side_off;
+    out.side_off = select(side_off, NO_SIDE, is_card);
+    out.card = select(0u, raw_face - 5u, is_card);
     let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
     // where the column test looks: the face nudged into its own voxel, so a face on a chunk boundary belongs to the chunk it is part of
     var wp = vec2<f32>(frame.cam.x + rel.x, frame.cam.z + rel.z);
     let nudge = 0.25 * scale;
-    if (an == 0u) {
+    if (is_card) {
+        // (a card lies inside its voxel: no nudge)
+    } else if (an == 0u) {
         wp.x = wp.x - select(-nudge, nudge, positive);
     } else if (an == 2u) {
         wp.y = wp.y - select(-nudge, nudge, positive);
@@ -297,7 +338,8 @@ fn hashed_threshold(plane: i32, face: u32, tp: vec2<f32>, lod: f32) -> f32 {
 // the world block a fragment belongs to (exact far from the origin; the nudge puts a face on a block boundary into its owner)
 fn world_block(in: VsOut) -> vec3<i32> {
     var n = array<vec3<f32>, 6>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0));
-    return vec3<i32>(floor(in.rel + frame.camf.xyz - n[in.face] * 0.5)) + frame.cami.xyz;
+    // (a card lies inside its voxel: no nudge)
+    return vec3<i32>(floor(in.rel + frame.camf.xyz - n[in.face] * select(0.5, 0.0, in.card != 0u))) + frame.cami.xyz;
 }
 
 fn plane_of(blk: vec3<i32>, face: u32) -> i32 {
@@ -314,13 +356,14 @@ fn clip_org(k: u32) -> vec2<i32> {
     return vec2<i32>(bitcast<i32>(tint_clip[2u * k]), bitcast<i32>(tint_clip[2u * k + 1u]));
 }
 
-fn clip_texel(k: u32, kind: u32, t: vec2<i32>) -> vec3<f32> {
+fn clip_texel(k: u32, kind: u32, t: vec2<i32>) -> vec4<f32> {
     let c = tint_clip[16u + (k * 3u + kind - 1u) * 65536u + u32(t.y & 255) * 256u + u32(t.x & 255)];
-    return vec3<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0;
+    return vec4<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u), f32(c >> 24u)) / 255.0;
 }
 
 // The tint of kind 1..3 (grass, foliage, water) at a fragment: `blk` the world block column, `rel` the camera-relative position, `lvl` the quad's level.
-fn clip_tint(blk: vec2<i32>, rel: vec2<f32>, kind: u32, lvl: u32) -> vec3<f32> {
+// (slice 5: the alpha of a grass texel is the column's plant cover, 1 for the other kinds)
+fn clip_tint(blk: vec2<i32>, rel: vec2<f32>, kind: u32, lvl: u32) -> vec4<f32> {
     var k = min(lvl, CLIP_LEVELS - 1u);
     loop {
         let d = abs((blk >> vec2<u32>(k)) - (clip_org(k) + vec2<i32>(CLIP_EDGE / 2)));
@@ -531,7 +574,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let edge_texels = f32(tile.y & 65535u);
     let avg = unpack4x8unorm(tile.z);
     let cut_out = (tile.w & 1u) != 0u;
-    let foliage = cut_out && (tile.w & 4u) != 0u && edge_texels > 0.5;
+    let is_card = in.card != 0u;
+    // LK-6: a plant card's cut-out goes through the foliage path as one layer, weighted by its distance (hashed: the holes sit still)
+    let foliage = cut_out && ((tile.w & 4u) != 0u || is_card) && edge_texels > 0.5;
+    var card_w = 1.0;
+    if (is_card) {
+        card_w = 1.0 - smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));
+    }
     var col = avg;
     var alpha_ref = frame.misc.y;
     var leaf_hashed = false;
@@ -552,7 +601,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let g_min = min(length(dx), length(dy));
         let rate = g * edge_texels;
         let mips = frame.look.x >= 0.5;
-        let tier_a = rate <= frame.look.z && !mips;
+        // slice 5 (texture filter match): with the terrain on vanilla's point sampling, the LOD point-samples too in the stretch beyond it (the seam and the plants' band), else by the rate
+        let near_point = frame.ao.w > 0.0 && max(abs(in.rel.x), abs(in.rel.z)) < frame.ao.w;
+        let tier_a = (rate <= frame.look.z || near_point) && !mips;
         let bias = select(frame.look.w, 1.0, mips);
         if (tier_a) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
@@ -588,10 +639,16 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             if (sc > 1.5) {
                 fill = 1.0 - f32((in.word1 >> 2u) & 3u) * 0.25;
             }
-            let layers = min(1.0 + frame.camf.w * f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX);
+            let layers = select(min(1.0 + frame.camf.w * f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX), 1.0, is_card);
             let tp = (vec2<f32>(in.anchor) + in.uvb) * edge_texels;
             let plane = plane_of(blk, in.face);
             if (tier_a) {
+                if (is_card && card_w < 1.0) {
+                    // (the card's fade at the end of the plant band: a hashed cut per world texel, it sits still)
+                    if (u01(hash4(vec3<i32>(vec2<i32>(floor(tp)), plane), in.face | 0x300u)) >= card_w) {
+                        discard;
+                    }
+                }
                 if (col.a <= alpha_ref) {
                     // a hole of the point-sampled texture: the leaves behind it (mean colour, a little darker) with the chance the deeper layers cover the texel
                     let top = textureLoad(tile_tex, vec2<i32>(0, 0), layer, i32(lg));
@@ -602,13 +659,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                     col = vec4<f32>(top.rgb * LEAF_BEHIND_SHADE, 1.0);
                 }
             } else {
-                leaf_a = 1.0 - pow(1.0 - col.a, layers);
+                leaf_a = (1.0 - pow(1.0 - col.a, layers)) * card_w;
                 leaf_hashed = true;
                 if (!msaa && leaf_a <= hashed_threshold(plane, in.face, tp, log2(max(rate * bias, 1.0)))) {
                     discard;
                 }
                 // (the part of the footprint the front leaves do not cover shows leaves deeper in, in shade: frame.cam.w, 1 = no shade)
-                col = vec4<f32>(col.rgb * mix(frame.cam.w, 1.0, col.a), 1.0);
+                col = vec4<f32>(col.rgb * select(mix(frame.cam.w, 1.0, col.a), 1.0, is_card), 1.0);
             }
         }
     }
@@ -616,7 +673,15 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     var tint_rgb = vec3<f32>(1.0);
     if (kind >= 1u && kind <= 3u) {
         let blk = world_block(in);
-        tint_rgb = clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z))));
+        let ct = clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z))));
+        tint_rgb = ct.rgb;
+        if (kind == 1u && in.face == 1u && frame.ao.z > 0.0 && frame.misc.w < 0.5) {
+            // slice 5: past the plants' band the grass top takes the tall grass' colour by the column's plant cover (complementary to the cards' fade)
+            let tw = smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));
+            let plant = unpack4x8unorm(tiles[faces[PLANT_STATE * 6u + 2u] & 65535u].z).rgb * ct.rgb;
+            col = vec4<f32>(mix(col.rgb * ct.rgb, plant, ct.a * tw), col.a);
+            tint_rgb = vec3<f32>(1.0);
+        }
     } else if (kind != 0u) {
         let t = tints[biome * 8u + kind];
         tint_rgb = vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0;
@@ -626,7 +691,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         col = vec4<f32>(col.rgb * tint_rgb, col.a);
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
-    var rgb = col.rgb * lm_color(light) * shade[in.face];
+    // (vanilla's crossed squares take no directional shade)
+    var rgb = col.rgb * lm_color(light) * select(shade[in.face], 1.0, is_card);
     var water = vec4<f32>(0.0);
     if (water_pass) {
         // the water pass: the exact renderer's colour formula (`parts/seam.wgsl`), so the two waters meet on the same numbers

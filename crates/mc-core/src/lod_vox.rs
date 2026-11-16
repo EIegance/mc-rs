@@ -57,6 +57,10 @@ pub fn class_table() -> &'static ClassTable {
             if block::by_id(id as i32).is_some_and(|b| matches!(b.material, Material::Leaves)) {
                 t.set_leaves(id, true);
             }
+            // (LK-6: the plants drawn as crossed squares get cards at level 0)
+            if block::by_id(id as i32).is_some_and(|b| !b.solid_render && matches!(b.render_type, 1 | 6)) && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Plant {
+                t.set_card(id, true);
+            }
         }
         t
     })
@@ -309,6 +313,21 @@ mod tests {
         assert_eq!(c(TALLGRASS), Class::Plant);
         assert_eq!(c(TORCH), Class::Plant);
         assert_eq!(c(78), Class::Opaque, "snow layer");
+    }
+
+    #[test]
+    fn the_crossed_square_plants_are_cards_and_the_other_plants_are_not() {
+        let t = class_table();
+        let card = |id: u16| t.is_card(voxel::pack(id << 4, 0, 0));
+        // tall grass, dandelion, rose, brown mushroom, saplings, dead bush, sugar cane, wheat
+        for id in [31u16, 37, 38, 39, 6, 32, 83, 59] {
+            assert!(card(id), "block {id}");
+            assert_eq!(t.class(voxel::pack(id << 4, 0, 0)), Class::Plant);
+        }
+        // torch, fire, rails, vines, stone, leaves, air
+        for id in [50u16, 51, 66, 106, 1, 18, 0] {
+            assert!(!card(id), "block {id}");
+        }
     }
 
     #[test]
