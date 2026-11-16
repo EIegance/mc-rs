@@ -645,6 +645,14 @@ impl LodClient {
         ))
     }
 
+    /// LOD-V2 V2-0: one progress line for the time-until-sharp measure: the plan's nodes and how many still wait for their sections, the mesh queue, the
+    /// upload counter (it stops moving when the drawn detail has settled).
+    #[cfg(feature = "vulkan")]
+    pub fn ttd_line(&self, age: u64) -> Option<String> {
+        let v = self.draw.as_ref()?.stats();
+        Some(ttd_format(age, crate::bench::tick_index(), v.wanted_nodes, v.waiting_nodes, v.queued, v.resident, v.uploads))
+    }
+
     /// Chunks waiting for their quiet time.
     pub fn waiting(&self) -> usize {
         self.pending.len()
@@ -936,5 +944,19 @@ mod tests {
         assert_eq!(lod.planned, Some((REPLAN_CHUNKS, 0)));
         lod.apply_settings(120, 512);
         assert_eq!(lod.planned, None, "a new reach plans again");
+    }
+}
+
+/// The `[lod-ttd]` line (see [`LodClient::ttd_line`]); `tools/scripts/lod_look_metrics.py` `ttd_from_log` parses exactly this.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn ttd_format(age: u64, bench_tick: u64, wanted: usize, waiting: usize, queued: usize, resident: usize, uploads: u64) -> String {
+    format!("[lod-ttd] age {age} bt {bench_tick} wanted {wanted} waiting {waiting} queued {queued} resident {resident} uploads {uploads}")
+}
+
+#[cfg(test)]
+mod ttd_tests {
+    #[test]
+    fn the_progress_line_has_the_fields_the_rig_parses() {
+        assert_eq!(super::ttd_format(40, 0, 120, 3, 7, 500, 77), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77");
     }
 }

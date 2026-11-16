@@ -95,7 +95,8 @@ impl Default for Options {
 
 /// Whether the zoom is asked for now: the option is on and the zoom key is down. The caller checks that no screen is open.
 pub fn held(ctx: &Ctx) -> bool {
-    crate::gfx_options::zoom_key() && ctx.keys_down.contains(&ctx.options.keys[KEY_INDEX].code)
+    // (LOD-V2 V2-0: the shot rig's `MC_BENCH_SPEC` `zoom=1` holds the key; false without a bench spec)
+    crate::bench::zoom_held() || crate::gfx_options::zoom_key() && ctx.keys_down.contains(&ctx.options.keys[KEY_INDEX].code)
 }
 
 /// `fov` divided by the zoom `divisor`; `fov` itself (the same bits) when the divisor is 1.

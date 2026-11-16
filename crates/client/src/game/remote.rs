@@ -1534,6 +1534,13 @@ impl Game {
             }
             #[cfg(feature = "vulkan")]
             l.seed_tick();
+            // LOD-V2 V2-0: the refine progress every second (`lod_look_shots.py` reads the time until the detail is sharp from these lines)
+            #[cfg(feature = "vulkan")]
+            if self.lod_age.is_multiple_of(20) && std::env::var_os("MC_LOD_LOG").is_some() {
+                if let Some(line) = l.ttd_line(u64::from(self.lod_age)) {
+                    eprintln!("{line}");
+                }
+            }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
                 eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
@@ -1732,6 +1739,16 @@ impl Game {
         world.time += 1;
         if world.game_rules.get_bool("doDaylightCycle") {
             world.day_time += 1;
+        }
+        // `MC_BENCH_SPEC` `daytime` / `clear` (LOD-V2 V2-0, the shot rig's deterministic sky; nothing without those keys)
+        if let Some(sky) = crate::bench::sky() {
+            if let Some(t) = sky.day_time {
+                world.day_time = t;
+            }
+            if sky.clear {
+                let wt = &mut world.weather;
+                (wt.raining, wt.thundering, wt.rain, wt.prev_rain, wt.thunder, wt.prev_thunder) = (false, false, 0.0, 0.0, 0.0, 0.0);
+            }
         }
         world.ambient_darkness = world.calculate_ambient_darkness(1.0);
         // (what the horse under the player reads of it, as the world's tick of the horse sees the rider: its angles of now)
