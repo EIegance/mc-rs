@@ -89,6 +89,13 @@ pub struct VoxWalk {
     /// No new path search before this world time (a failed search backs off 20 ticks).
     pub retry: i64,
     pub gave_up: bool,
+    /// AI-1: a path of this walk is running (a walk keeps it until it ends or the walker stops moving), and where the walker stood at the last check.
+    pub has_path: bool,
+    pub at: (f64, f64),
+    /// AI-1: the last search of this walk was a sidestep (the next one is a plain one), and a ring of the step cells whose path ended short of them.
+    pub sidestepped: bool,
+    pub failed: [(i32, i32, i32); 4],
+    pub failed_n: u8,
 }
 
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
@@ -118,6 +125,8 @@ pub struct VoxRuntime {
     pub leash_ok: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// AI-1: the targets a villager (entity id) gave up, per target kind (`world/vox/walk.rs` `unreach`): the world time each is tried again (0 = not given up).
+    pub unreach: std::collections::HashMap<u64, [i64; crate::world::vox::walk::unreach::N]>,
     /// A4-5: the path budget of each village (`world/vox/walk.rs`).
     pub path_budget: crate::world::vox::walk::PathBudgets,
     /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.

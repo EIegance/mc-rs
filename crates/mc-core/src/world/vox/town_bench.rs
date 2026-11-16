@@ -81,6 +81,25 @@ fn hash(w: &World) -> u64 {
     h
 }
 
+/// (villagers within 8 blocks of a village's centre, villagers with an unfinished path) now.
+fn census(w: &World) -> (usize, usize) {
+    let cs = centres(w);
+    let (mut near, mut walking) = (0, 0);
+    for e in w.entity_map.values() {
+        let Entity::PathMob(m) = e else { continue };
+        if m.kind != MobKind::Villager {
+            continue;
+        }
+        if cs.iter().any(|c| (m.base.x - f64::from(c.0)).hypot(m.base.z - f64::from(c.2)) <= 8.0) {
+            near += 1;
+        }
+        if !m.nav.is_done() {
+            walking += 1;
+        }
+    }
+    (near, walking)
+}
+
 fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)]) -> String {
     let n = rows.len().max(1) as f64;
     let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
@@ -90,7 +109,7 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
     top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
     let top5: Vec<String> = top.iter().take(6).map(|r| format!("{}:{}:{:.1}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
     format!(
-        "{name}: top6 {} | mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        "{name}: top6 {} | mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | path searches {} | at bell {} walking {} | hash {:016x}",
         top5.join(" "),
         si as f64 / n,
         si as f64 / n / f64::from(villagers),
@@ -100,6 +119,9 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
         peak.1,
         peak.0 % 24000,
         peak_ns as f64 / 1e6,
+        w.vox.as_ref().map_or(0, |v| v.rt.path_budget.searches),
+        census(w).0,
+        census(w).1,
         hash(w),
     )
 }
