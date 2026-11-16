@@ -91,7 +91,7 @@ impl World {
         if v.prof == Prof::Bandit {
             return self.vox_bandit_pick(e, v);
         }
-        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod, e.id, running) {
+        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod, e, running) {
             return r;
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
@@ -118,9 +118,15 @@ impl World {
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
     /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
-    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, id: u64, running: u8) -> Option<(u8, (i32, i32, i32))> {
+    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, e: &EntityBase, running: u8) -> Option<(u8, (i32, i32, i32))> {
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        if cfg.parts.work {
+            // alpha 5 (A5-3): a delivery walk (a smith's piece to a guard post, food to the larder); a carrier goes on with it
+            if let Some(r) = self.vox_deliver_pick(cfg, v, ax, e, tod, running) {
                 return Some(r);
             }
         }
@@ -132,7 +138,7 @@ impl World {
         if cfg.parts.village_life {
             // L9: the chest check (a chest read, the deposit split) at most once per 20 ticks of a villager that is not on its way to the chest already
             // (a running goal re-picks every 10 ticks)
-            if running != PHASE_NONE || (self.time + id as i64) % 20 == 0 {
+            if running != PHASE_NONE || (self.time + e.id as i64) % 20 == 0 {
                 if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
                     return Some(r);
                 }
@@ -315,6 +321,9 @@ impl World {
                 let prof = ax.vil.vox.as_ref().map_or(Prof::Unemployed, |v| v.prof);
                 if prof == Prof::Farmer {
                     self.vox_farm_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, *task);
+                    if cfg.parts.work && *task % 100 == 50 {
+                        self.vox_work_produce(&cfg, ax, day);
+                    }
                 } else if *task % 100 == 0 {
                     self.vox_produce(&cfg, ax, day);
                 }
@@ -431,6 +440,11 @@ impl World {
 
     /// Daily production of the food roles (plan 1.12 with round 17): a fisherman whose water exists brings fish, a butcher's pen is handled at dawn.
     fn vox_produce(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, day: i64) {
+        if cfg.parts.work {
+            // alpha 5 (A5-3): the producers store what they make (`stores.rs`)
+            self.vox_work_produce(cfg, ax, day);
+            return;
+        }
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if v.work_day == day || v.prof != Prof::Fisherman || v.flags & flag::WORKED == 0 {
             return;
