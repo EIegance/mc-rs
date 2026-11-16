@@ -537,6 +537,7 @@ mod none {
 pub use none::{fog_ease, fog_extent};
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod mask_tests {
     use super::*;
 

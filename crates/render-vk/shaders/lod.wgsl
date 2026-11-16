@@ -96,6 +96,7 @@ fn curve_pt(i: u32) -> vec2<f32> {
     return select(v.xy, v.zw, (i & 1u) == 1u);
 }
 //#include "parts/lod_fog.wgsl"
+//#include "parts/seam.wgsl"
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -611,15 +612,27 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             }
         }
     }
+    // the tint (kinds 1..3 from the clipmap, the others from the biome table)
+    var tint_rgb = vec3<f32>(1.0);
     if (kind >= 1u && kind <= 3u) {
         let blk = world_block(in);
-        col = vec4<f32>(col.rgb * clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z)))), col.a);
+        tint_rgb = clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z))));
     } else if (kind != 0u) {
         let t = tints[biome * 8u + kind];
-        col = vec4<f32>(col.rgb * (vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0), col.a);
+        tint_rgb = vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0;
+    }
+    let water_pass = frame.misc.w >= 0.5;
+    if (!water_pass) {
+        col = vec4<f32>(col.rgb * tint_rgb, col.a);
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     var rgb = col.rgb * lm_color(light) * shade[in.face];
+    var water = vec4<f32>(0.0);
+    if (water_pass) {
+        // the water pass: the exact renderer's colour formula (`parts/seam.wgsl`), so the two waters meet on the same numbers
+        water = water_rgba(col, tint_rgb, shade[in.face], vec4<f32>(lm_color(light), 1.0), frame.misc.z);
+        rgb = water.rgb;
+    }
     if (frame.ao.x > 0.5 && frame.misc.w < 0.5) {
         rgb = rgb * ao_raw(in);
     }
@@ -635,7 +648,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             a = 1.0;
         }
     } else {
-        a = frame.misc.z * col.a;
+        a = water.a;
     }
     // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
     let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, fog_dist(in.rel));
