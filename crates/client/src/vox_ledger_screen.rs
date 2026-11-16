@@ -44,6 +44,7 @@ pub mod lay {
     pub const HEADER_Y: i32 = 7;
     /// The line under the header.
     pub const SUB_Y: i32 = 22;
+    #[cfg(test)]
     pub const TEXT_H: i32 = 8;
     pub const FIELD_H: i32 = 16;
     pub const BTN_H: i32 = 16;
@@ -300,7 +301,7 @@ impl VoxLedgerScreen {
     }
 
     fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
-        let mut f = TextField::new(x, y, w, 16);
+        let mut f = TextField::new(x, y, w, lay::FIELD_H);
         f.set_max_length(max);
         f
     }
@@ -534,7 +535,7 @@ impl Screen for VoxLedgerScreen {
         // the title: the village, its kingdom and the tier word
         let tier = vox_ui::tier_word(v.village);
         let header = if tier.is_empty() { title_of(&v) } else { format!("{} ({tier})", title_of(&v)) };
-        vp::text(ctx, &cut(&ctx.font, &header, PW - 64), x + 8, y + 7, vp::TEXT);
+        vp::text(ctx, &cut(&ctx.font, &header, PW - 64), x + 8, y + lay::HEADER_Y, vp::TEXT);
         // what each button says and does now
         for id in [RENAME, SET_KINGDOM, LEAVE_KINGDOM, ADD_KING, ADD_MEMBER, REMOVE, INVITE_ONLY, JOIN, LEAVE, lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
             self.base.button(id).visible = false;
@@ -1203,9 +1204,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_panel_fits_a_vanilla_default_window_at_gui_scale_2() {
-        // 854 x 480 at scale 2 is 427 x 240 units; the tabs stick out TAB_UP over the panel
-        assert!(PH + vp::TAB_UP <= 240);
-    }
+    // 854 x 480 at GUI scale 2 is 427 x 240 units; the tabs stick out TAB_UP over the panel
+    const _: () = assert!(PH + vp::TAB_UP <= 240);
 }
