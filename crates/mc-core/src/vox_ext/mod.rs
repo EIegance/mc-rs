@@ -21,6 +21,7 @@ pub mod ranks;
 pub mod trades;
 pub mod types;
 pub mod view;
+pub mod work;
 
 pub use config::{VoxConfig, VoxParts};
 pub use types::{act, rank, tier, Kingdom, KingdomId, Mourning, Need, NeedReport, NeedState, Patrol, Prof, VoxGuardState, VoxOffer, VoxVillage, VoxVillager};
@@ -50,6 +51,8 @@ pub struct VoxWorld {
     pub kingdoms: Vec<Kingdom>,
     /// The POI index (runtime).
     pub poi: PoiIndex,
+    /// Alpha 5 (A5-0): the villager-only stores of the workstations, by position (`mcrs_villages.dat` `Stores`; `world/vox/stores.rs`).
+    pub stores: std::collections::HashMap<[i32; 3], work::Store>,
     /// The last `Vox` of each villager the AI ran (by network id), so a death can hand it to the zombie villager it becomes (runtime).
     pub snap: std::collections::HashMap<i32, Arc<VoxVillager>>,
     /// The `Vox` of a villager that just died (network id, state, village record index): the zombie that replaces it takes it.
@@ -133,6 +136,9 @@ pub struct VoxRuntime {
     pub spawn_at: Option<i64>,
     /// A4-2: the weddings' pairs and the birth visits.
     pub moments: chronicle::MomentRt,
+    /// Alpha 5 (A5-0): the meeting area of each village (by village id) and the farmland list of each farmer (by entity id); runtime, never saved.
+    pub plazas: std::collections::HashMap<i32, crate::world::vox::plaza::Plaza>,
+    pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
 }
 
 impl VoxRuntime {
@@ -157,6 +163,7 @@ impl VoxWorld {
             villages: Vec::new(),
             kingdoms: Vec::new(),
             poi: PoiIndex::default(),
+            stores: Default::default(),
             snap: Default::default(),
             dead: None,
             last_day_time: 0,

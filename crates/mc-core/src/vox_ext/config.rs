@@ -27,16 +27,19 @@ pub struct VoxParts {
     pub village_life: bool,
     /// `vox-hostile-villages`: bandit villages in new chunks, conquest.
     pub hostile: bool,
+    /// `vox-village-work` (alpha 5): the meeting area and groups, food hand-outs, workstation stores and deliveries, 1.14 farming, visible pens. Not a Hello bit
+    /// (the byte is full): a client learns it from the `Ui` flags (`vox_channel::ui::VILLAGE_WORK`).
+    pub work: bool,
 }
 
 impl Default for VoxParts {
     fn default() -> Self {
-        VoxParts { levels: true, economy: true, happiness: true, guards: true, patrols: true, cleric_magic: true, village_life: true, hostile: true }
+        VoxParts { levels: true, economy: true, happiness: true, guards: true, patrols: true, cleric_magic: true, village_life: true, hostile: true, work: true }
     }
 }
 
 impl VoxParts {
-    /// The bits the `MCRS|Vox` Hello carries (bit 0 levels, 1 economy, 2 happiness, 3 guards, 4 patrols, 5 cleric magic, 6 village life, 7 hostile).
+    /// The bits the `MCRS|Vox` Hello carries (`work` is not among them; bit 0 levels, 1 economy, 2 happiness, 3 guards, 4 patrols, 5 cleric magic, 6 village life, 7 hostile).
     pub fn bits(self) -> u8 {
         (self.levels as u8)
             | (self.economy as u8) << 1
@@ -63,6 +66,7 @@ impl VoxParts {
             cleric_magic: b & 32 != 0,
             village_life: b & 64 != 0,
             hostile: b & 128 != 0,
+            work: true,
         }
     }
 }
@@ -391,6 +395,122 @@ pub struct VoxConfig {
     pub vault_iron_max: i32,
     pub dawn_reads_per_tick: i32,
     pub dawn_read_budget: i32,
+    /// Alpha 5: Blocks around the heart block within which the open ground counts as the meeting area (A5-4).
+    pub plaza_radius: i32,
+    /// Alpha 5: Blocks up and down the meeting area's ground may differ from the heart block's.
+    pub plaza_vertical: i32,
+    /// Alpha 5: Most cells the meeting area's flood reads (the dawn read budget pays for it).
+    pub plaza_max_cells: i32,
+    /// Alpha 5: Most standing spots picked from the meeting area.
+    pub plaza_max_spots: i32,
+    /// Alpha 5: Least distance between two spots.
+    pub plaza_spot_spacing: i32,
+    /// Alpha 5: Villagers per group at the gathering (groups form of 2 to 4 around this).
+    pub plaza_group_size: i32,
+    /// Alpha 5: Ticks after which a group moves on to the next spot.
+    pub plaza_mingle_ticks: i32,
+    /// Alpha 5: Food items a farmer, butcher or fisherman takes from its store to hand out at the gathering.
+    pub handout_carry: i32,
+    /// Alpha 5: Blocks within which a food giver hands food to a hungry villager.
+    pub handout_range: i32,
+    /// Alpha 5: Ticks between two hand-outs of one giver.
+    pub handout_period: i32,
+    /// Alpha 5: Stacks a workstation's villager-only store holds (players can look, not take).
+    pub stores_slots: i32,
+    /// Alpha 5: Farmland cells a farmer remembers from the dawn scan.
+    pub farm_max_cells: i32,
+    /// Alpha 5: Cells a farmer checks per work check.
+    pub farm_cells_per_check: i32,
+    /// Alpha 5: Ticks between two work checks of a farmer.
+    pub farm_check_ticks: i32,
+    /// Alpha 5: Seeds a farmer keeps for planting; the rest goes to the composter.
+    pub farm_keep_seeds: i32,
+    /// Alpha 5: Percent chance a composted seed raises the composter's fill.
+    pub farm_compost_chance: i32,
+    /// Alpha 5: Gear pieces a smith makes per work day at levels 1 and 2.
+    pub smith_pieces_low: i32,
+    /// Alpha 5: Gear pieces a smith makes per work day at levels 3 and 4.
+    pub smith_pieces_mid: i32,
+    /// Alpha 5: Gear pieces a smith makes per work day at level 5.
+    pub smith_pieces_high: i32,
+    /// Alpha 5: Ticks a carrier may be on its way before it puts the item back in its store.
+    pub deliver_give_up: i32,
+    /// Alpha 5: Unemployed villagers (never nitwits) a village uses as porters; 0: none.
+    pub porter_max_per_village: i32,
+    /// Alpha 5: Time of day at which a Master (an elder) stops working.
+    pub elder_work_end: i32,
+    /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000).
+    pub growth_baby_ticks: i32,
+    /// Alpha 5: Percent of the guards on duty by day (the rest are off duty, arms folded).
+    pub duty_day_watch_share: i32,
+    /// Alpha 5: Percent of the guards on duty at night; never below the day share.
+    pub duty_night_watch_share: i32,
+    /// Alpha 5: Percent of the guards on duty on a full-moon night; never below the night share.
+    pub duty_full_moon_share: i32,
+    /// Alpha 5: A village with fewer guards has no rota: every guard is on duty as before.
+    pub duty_min_guards_for_rota: i32,
+    /// Alpha 5: Blocks within which an off-duty guard runs to its post to gear up at an alarm.
+    pub duty_gear_range: i32,
+    /// Alpha 5: Ticks a guard spends at its post putting its gear on or off.
+    pub duty_gear_ticks: i32,
+    /// Alpha 5: Ticks between two waypoints of a day-watch guard's round.
+    pub duty_round_ticks: i32,
+    /// Alpha 5: Damage of an unarmed guard at level 1 (plus 1 per level above).
+    pub guard_unarmed_damage: i32,
+    /// Alpha 5: Wear points of a piece of guard gear in full condition.
+    pub gear_durability: i32,
+    /// Alpha 5: Wear points a piece loses per night on duty.
+    pub gear_wear_night: i32,
+    /// Alpha 5: Wear points a piece loses per hit its guard takes or deals.
+    pub gear_wear_hurt: i32,
+    /// Alpha 5: Percent of condition below which a piece goes back to the smith for repair.
+    pub gear_repair_below: i32,
+    /// Alpha 5: Wear points a smith restores per work day.
+    pub gear_repair_per_day: i32,
+    /// Alpha 5: Trades give the villager XP; building unlocks each level (needs the villager overhaul's levels part).
+    pub levels_trade_xp: bool,
+    /// Alpha 5: Total XP at which level 2 can be reached.
+    pub levels_xp_2: i32,
+    /// Alpha 5: Total XP at which level 3 can be reached.
+    pub levels_xp_3: i32,
+    /// Alpha 5: Total XP at which level 4 can be reached.
+    pub levels_xp_4: i32,
+    /// Alpha 5: Total XP at which level 5 can be reached.
+    pub levels_xp_5: i32,
+    /// Alpha 5: XP a trade of tier 1 gives.
+    pub levels_trade_xp_1: i32,
+    /// Alpha 5: XP a trade of tier 2 gives.
+    pub levels_trade_xp_2: i32,
+    /// Alpha 5: XP a trade of tier 3 gives.
+    pub levels_trade_xp_3: i32,
+    /// Alpha 5: XP a trade of tier 4 gives.
+    pub levels_trade_xp_4: i32,
+    /// Alpha 5: XP a trade of tier 5 gives.
+    pub levels_trade_xp_5: i32,
+    /// Alpha 5: XP a guard gets for killing a hostile mob.
+    pub levels_xp_per_kill: i32,
+    /// Alpha 5: XP a guard gets for killing a witch.
+    pub levels_xp_per_kill_witch: i32,
+    /// Alpha 5: The day of the new moon is a rest day: work ends early, the gathering is long.
+    pub moon_rest_day: bool,
+    /// Alpha 5: Time of day at which work ends on a rest day.
+    pub moon_rest_work_end: i32,
+    /// Alpha 5: On a full-moon night every guard with morale is on duty and the villagers go home early.
+    pub moon_full_watch: bool,
+    /// Alpha 5: Ticks before the usual time that villagers go home on a full-moon night.
+    pub moon_full_early_home: i32,
+    /// Alpha 5: Time of day until which the guards sleep after a full-moon night.
+    pub moon_full_sleep_until: i32,
+    /// Alpha 5: Percent of the village's production lost while it is unfed (the biggest link).
+    pub essentials_food_loss: i32,
+    /// Alpha 5: Percent of the village's production lost while it has no guards.
+    pub essentials_guard_loss: i32,
+    /// Alpha 5: Percent of the village's production lost while it has no mason (a minor link).
+    pub essentials_mason_loss: i32,
+    /// Alpha 5: Percent lost per other missing profession.
+    pub essentials_other_loss: i32,
+    /// Alpha 5: The most percent of production all missing roles together cost.
+    pub essentials_max_loss: i32,
 }
 
 impl Default for VoxConfig {
@@ -712,6 +832,64 @@ impl Default for VoxConfig {
             vault_iron_max: 16,
             dawn_reads_per_tick: 4096,
             dawn_read_budget: 4096,
+            plaza_radius: 10,
+            plaza_vertical: 2,
+            plaza_max_cells: 400,
+            plaza_max_spots: 24,
+            plaza_spot_spacing: 3,
+            plaza_group_size: 3,
+            plaza_mingle_ticks: 600,
+            handout_carry: 8,
+            handout_range: 6,
+            handout_period: 40,
+            stores_slots: 9,
+            farm_max_cells: 128,
+            farm_cells_per_check: 8,
+            farm_check_ticks: 20,
+            farm_keep_seeds: 16,
+            farm_compost_chance: 30,
+            smith_pieces_low: 1,
+            smith_pieces_mid: 2,
+            smith_pieces_high: 3,
+            deliver_give_up: 2400,
+            porter_max_per_village: 4,
+            elder_work_end: 7000,
+            growth_baby_ticks: 48000,
+            duty_day_watch_share: 33,
+            duty_night_watch_share: 67,
+            duty_full_moon_share: 100,
+            duty_min_guards_for_rota: 3,
+            duty_gear_range: 24,
+            duty_gear_ticks: 20,
+            duty_round_ticks: 400,
+            guard_unarmed_damage: 2,
+            gear_durability: 100,
+            gear_wear_night: 6,
+            gear_wear_hurt: 1,
+            gear_repair_below: 30,
+            gear_repair_per_day: 40,
+            levels_trade_xp: true,
+            levels_xp_2: 10,
+            levels_xp_3: 70,
+            levels_xp_4: 150,
+            levels_xp_5: 250,
+            levels_trade_xp_1: 2,
+            levels_trade_xp_2: 5,
+            levels_trade_xp_3: 10,
+            levels_trade_xp_4: 15,
+            levels_trade_xp_5: 20,
+            levels_xp_per_kill: 3,
+            levels_xp_per_kill_witch: 6,
+            moon_rest_day: true,
+            moon_rest_work_end: 6000,
+            moon_full_watch: true,
+            moon_full_early_home: 1000,
+            moon_full_sleep_until: 7000,
+            essentials_food_loss: 40,
+            essentials_guard_loss: 20,
+            essentials_mason_loss: 3,
+            essentials_other_loss: 8,
+            essentials_max_loss: 70,
         }
     }
 }
@@ -1096,6 +1274,64 @@ impl VoxConfig {
             "vault.iron-max" => self.vault_iron_max = parse_int(v, 0, 64)?,
             "dawn.reads-per-tick" => self.dawn_reads_per_tick = parse_int(v, 64, 1000000)?,
             "dawn.read-budget" => self.dawn_read_budget = parse_int(v, 64, 1000000)?,
+            "plaza.radius" => self.plaza_radius = parse_int(v, 1, 32)?,
+            "plaza.vertical" => self.plaza_vertical = parse_int(v, 0, 8)?,
+            "plaza.max-cells" => self.plaza_max_cells = parse_int(v, 16, 4096)?,
+            "plaza.max-spots" => self.plaza_max_spots = parse_int(v, 1, 64)?,
+            "plaza.spot-spacing" => self.plaza_spot_spacing = parse_int(v, 1, 16)?,
+            "plaza.group-size" => self.plaza_group_size = parse_int(v, 2, 8)?,
+            "plaza.mingle-ticks" => self.plaza_mingle_ticks = parse_int(v, 100, 24000)?,
+            "handout.carry" => self.handout_carry = parse_int(v, 1, 64)?,
+            "handout.range" => self.handout_range = parse_int(v, 1, 32)?,
+            "handout.period" => self.handout_period = parse_int(v, 5, 1200)?,
+            "stores.slots" => self.stores_slots = parse_int(v, 1, 27)?,
+            "farm.max-cells" => self.farm_max_cells = parse_int(v, 8, 1024)?,
+            "farm.cells-per-check" => self.farm_cells_per_check = parse_int(v, 1, 64)?,
+            "farm.check-ticks" => self.farm_check_ticks = parse_int(v, 5, 400)?,
+            "farm.keep-seeds" => self.farm_keep_seeds = parse_int(v, 0, 64)?,
+            "farm.compost-chance" => self.farm_compost_chance = parse_int(v, 0, 100)?,
+            "smith.pieces-low" => self.smith_pieces_low = parse_int(v, 0, 9)?,
+            "smith.pieces-mid" => self.smith_pieces_mid = parse_int(v, 0, 9)?,
+            "smith.pieces-high" => self.smith_pieces_high = parse_int(v, 0, 9)?,
+            "deliver.give-up" => self.deliver_give_up = parse_int(v, 200, 24000)?,
+            "porter.max-per-village" => self.porter_max_per_village = parse_int(v, 0, 64)?,
+            "elder.work-end" => self.elder_work_end = parse_int(v, 0, 24000)?,
+            "growth.baby-ticks" => self.growth_baby_ticks = parse_int(v, 24000, 720000)?,
+            "duty.day-watch-share" => self.duty_day_watch_share = parse_int(v, 0, 100)?,
+            "duty.night-watch-share" => self.duty_night_watch_share = parse_int(v, 0, 100)?,
+            "duty.full-moon-share" => self.duty_full_moon_share = parse_int(v, 0, 100)?,
+            "duty.min-guards-for-rota" => self.duty_min_guards_for_rota = parse_int(v, 1, 16)?,
+            "duty.gear-range" => self.duty_gear_range = parse_int(v, 1, 128)?,
+            "duty.gear-ticks" => self.duty_gear_ticks = parse_int(v, 5, 200)?,
+            "duty.round-ticks" => self.duty_round_ticks = parse_int(v, 40, 6000)?,
+            "guard.unarmed-damage" => self.guard_unarmed_damage = parse_int(v, 0, 20)?,
+            "gear.durability" => self.gear_durability = parse_int(v, 10, 10000)?,
+            "gear.wear-night" => self.gear_wear_night = parse_int(v, 0, 1000)?,
+            "gear.wear-hurt" => self.gear_wear_hurt = parse_int(v, 0, 100)?,
+            "gear.repair-below" => self.gear_repair_below = parse_int(v, 0, 100)?,
+            "gear.repair-per-day" => self.gear_repair_per_day = parse_int(v, 1, 1000)?,
+            "levels.trade-xp" => self.levels_trade_xp = parse_bool(v)?,
+            "levels.xp-2" => self.levels_xp_2 = parse_int(v, 1, 100000)?,
+            "levels.xp-3" => self.levels_xp_3 = parse_int(v, 1, 100000)?,
+            "levels.xp-4" => self.levels_xp_4 = parse_int(v, 1, 100000)?,
+            "levels.xp-5" => self.levels_xp_5 = parse_int(v, 1, 100000)?,
+            "levels.trade-xp-1" => self.levels_trade_xp_1 = parse_int(v, 0, 1000)?,
+            "levels.trade-xp-2" => self.levels_trade_xp_2 = parse_int(v, 0, 1000)?,
+            "levels.trade-xp-3" => self.levels_trade_xp_3 = parse_int(v, 0, 1000)?,
+            "levels.trade-xp-4" => self.levels_trade_xp_4 = parse_int(v, 0, 1000)?,
+            "levels.trade-xp-5" => self.levels_trade_xp_5 = parse_int(v, 0, 1000)?,
+            "levels.xp-per-kill" => self.levels_xp_per_kill = parse_int(v, 0, 1000)?,
+            "levels.xp-per-kill-witch" => self.levels_xp_per_kill_witch = parse_int(v, 0, 1000)?,
+            "moon.rest-day" => self.moon_rest_day = parse_bool(v)?,
+            "moon.rest-work-end" => self.moon_rest_work_end = parse_int(v, 0, 24000)?,
+            "moon.full-watch" => self.moon_full_watch = parse_bool(v)?,
+            "moon.full-early-home" => self.moon_full_early_home = parse_int(v, 0, 6000)?,
+            "moon.full-sleep-until" => self.moon_full_sleep_until = parse_int(v, 0, 24000)?,
+            "essentials.food-loss" => self.essentials_food_loss = parse_int(v, 0, 100)?,
+            "essentials.guard-loss" => self.essentials_guard_loss = parse_int(v, 0, 100)?,
+            "essentials.mason-loss" => self.essentials_mason_loss = parse_int(v, 0, 100)?,
+            "essentials.other-loss" => self.essentials_other_loss = parse_int(v, 0, 100)?,
+            "essentials.max-loss" => self.essentials_max_loss = parse_int(v, 0, 100)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -1419,6 +1655,64 @@ impl VoxConfig {
         ("vault.iron-max", self.vault_iron_max.to_string()),
         ("dawn.reads-per-tick", self.dawn_reads_per_tick.to_string()),
         ("dawn.read-budget", self.dawn_read_budget.to_string()),
+        ("plaza.radius", self.plaza_radius.to_string()),
+        ("plaza.vertical", self.plaza_vertical.to_string()),
+        ("plaza.max-cells", self.plaza_max_cells.to_string()),
+        ("plaza.max-spots", self.plaza_max_spots.to_string()),
+        ("plaza.spot-spacing", self.plaza_spot_spacing.to_string()),
+        ("plaza.group-size", self.plaza_group_size.to_string()),
+        ("plaza.mingle-ticks", self.plaza_mingle_ticks.to_string()),
+        ("handout.carry", self.handout_carry.to_string()),
+        ("handout.range", self.handout_range.to_string()),
+        ("handout.period", self.handout_period.to_string()),
+        ("stores.slots", self.stores_slots.to_string()),
+        ("farm.max-cells", self.farm_max_cells.to_string()),
+        ("farm.cells-per-check", self.farm_cells_per_check.to_string()),
+        ("farm.check-ticks", self.farm_check_ticks.to_string()),
+        ("farm.keep-seeds", self.farm_keep_seeds.to_string()),
+        ("farm.compost-chance", self.farm_compost_chance.to_string()),
+        ("smith.pieces-low", self.smith_pieces_low.to_string()),
+        ("smith.pieces-mid", self.smith_pieces_mid.to_string()),
+        ("smith.pieces-high", self.smith_pieces_high.to_string()),
+        ("deliver.give-up", self.deliver_give_up.to_string()),
+        ("porter.max-per-village", self.porter_max_per_village.to_string()),
+        ("elder.work-end", self.elder_work_end.to_string()),
+        ("growth.baby-ticks", self.growth_baby_ticks.to_string()),
+        ("duty.day-watch-share", self.duty_day_watch_share.to_string()),
+        ("duty.night-watch-share", self.duty_night_watch_share.to_string()),
+        ("duty.full-moon-share", self.duty_full_moon_share.to_string()),
+        ("duty.min-guards-for-rota", self.duty_min_guards_for_rota.to_string()),
+        ("duty.gear-range", self.duty_gear_range.to_string()),
+        ("duty.gear-ticks", self.duty_gear_ticks.to_string()),
+        ("duty.round-ticks", self.duty_round_ticks.to_string()),
+        ("guard.unarmed-damage", self.guard_unarmed_damage.to_string()),
+        ("gear.durability", self.gear_durability.to_string()),
+        ("gear.wear-night", self.gear_wear_night.to_string()),
+        ("gear.wear-hurt", self.gear_wear_hurt.to_string()),
+        ("gear.repair-below", self.gear_repair_below.to_string()),
+        ("gear.repair-per-day", self.gear_repair_per_day.to_string()),
+        ("levels.trade-xp", self.levels_trade_xp.to_string()),
+        ("levels.xp-2", self.levels_xp_2.to_string()),
+        ("levels.xp-3", self.levels_xp_3.to_string()),
+        ("levels.xp-4", self.levels_xp_4.to_string()),
+        ("levels.xp-5", self.levels_xp_5.to_string()),
+        ("levels.trade-xp-1", self.levels_trade_xp_1.to_string()),
+        ("levels.trade-xp-2", self.levels_trade_xp_2.to_string()),
+        ("levels.trade-xp-3", self.levels_trade_xp_3.to_string()),
+        ("levels.trade-xp-4", self.levels_trade_xp_4.to_string()),
+        ("levels.trade-xp-5", self.levels_trade_xp_5.to_string()),
+        ("levels.xp-per-kill", self.levels_xp_per_kill.to_string()),
+        ("levels.xp-per-kill-witch", self.levels_xp_per_kill_witch.to_string()),
+        ("moon.rest-day", self.moon_rest_day.to_string()),
+        ("moon.rest-work-end", self.moon_rest_work_end.to_string()),
+        ("moon.full-watch", self.moon_full_watch.to_string()),
+        ("moon.full-early-home", self.moon_full_early_home.to_string()),
+        ("moon.full-sleep-until", self.moon_full_sleep_until.to_string()),
+        ("essentials.food-loss", self.essentials_food_loss.to_string()),
+        ("essentials.guard-loss", self.essentials_guard_loss.to_string()),
+        ("essentials.mason-loss", self.essentials_mason_loss.to_string()),
+        ("essentials.other-loss", self.essentials_other_loss.to_string()),
+        ("essentials.max-loss", self.essentials_max_loss.to_string()),
         ]
     }
 
@@ -1452,6 +1746,12 @@ impl VoxConfig {
         }
         if self.morale_low > self.morale_high {
             bad("morale.low", format!("{} is above morale.high ({})", self.morale_low, self.morale_high));
+        }
+        if self.duty_day_watch_share > self.duty_night_watch_share || self.duty_night_watch_share > self.duty_full_moon_share {
+            bad("duty.day-watch-share", "the watches must grow: day <= night <= full-moon share".to_string());
+        }
+        if !(self.levels_xp_2 < self.levels_xp_3 && self.levels_xp_3 < self.levels_xp_4 && self.levels_xp_4 < self.levels_xp_5) {
+            bad("levels.xp-2", "the XP thresholds must grow: levels.xp-2 < 3 < 4 < 5".to_string());
         }
         errs
     }
@@ -1567,5 +1867,37 @@ mod tests {
         let bad = VoxConfig::parse("patrol.size-min=7\n").unwrap_err();
         assert!(bad.iter().any(|e| e.key == "patrol.size-min"), "{bad:?}");
         assert!(VoxConfig::parse("hostile.one-in=0\n").is_err());
+    }
+
+    #[test]
+    fn vox_a5_the_village_work_switch_is_its_own_part_and_not_a_hello_bit() {
+        let all = VoxParts::default();
+        assert!(all.work);
+        // the Hello byte is full: `work` is not in it and survives a round trip as "on" (a client learns it from the Ui flags)
+        assert_eq!(VoxParts { work: false, ..all }.bits(), all.bits());
+        assert!(VoxParts::from_bits(0).work);
+    }
+
+    #[test]
+    fn vox_a5_the_new_keys_have_the_plan_defaults_and_cross_checks() {
+        let c = VoxConfig::default();
+        assert_eq!((c.plaza_radius, c.plaza_max_cells, c.plaza_max_spots, c.plaza_group_size, c.stores_slots), (10, 400, 24, 3, 9));
+        assert_eq!((c.duty_day_watch_share, c.duty_night_watch_share, c.duty_full_moon_share), (33, 67, 100));
+        assert_eq!((c.levels_xp_2, c.levels_xp_3, c.levels_xp_4, c.levels_xp_5), (10, 70, 150, 250));
+        assert!(c.levels_trade_xp && c.moon_rest_day && c.moon_full_watch);
+        assert!(c.growth_baby_ticks > 24000, "babies grow up slower than most mobs");
+        // fewer guards on watch at night than by day is refused; so are thresholds that do not grow
+        let e = VoxConfig::parse("duty.day-watch-share=80
+duty.night-watch-share=50
+").unwrap_err();
+        assert!(e.iter().any(|e| e.key == "duty.day-watch-share"), "{e:?}");
+        let e = VoxConfig::parse("levels.xp-3=5
+").unwrap_err();
+        assert!(e.iter().any(|e| e.key == "levels.xp-2"), "{e:?}");
+        assert_eq!(VoxConfig::parse("plaza.radius=14
+levels.trade-xp=false
+").map(|c| (c.plaza_radius, c.levels_trade_xp)), Ok((14, false)));
+        assert!(VoxConfig::parse("plaza.radius=0
+").is_err());
     }
 }

@@ -476,6 +476,7 @@ impl DedicatedSettings {
             cleric_magic: vox_part("vox-cleric-magic"),
             village_life: vox_part("vox-village-life"),
             hostile: vox_part("vox-hostile-villages"),
+            work: vox_part("vox-village-work"),
         };
         let illumination_enchant = if p.contains("illumination-enchant") { p.get_bool("illumination-enchant", true) } else { true };
         let worldgen = p.contains("worldgen") && p.get_bool("worldgen", false);

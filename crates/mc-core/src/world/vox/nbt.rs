@@ -11,10 +11,12 @@ use mc_jvm::JString;
 /// The version of both formats (2: alpha 2 added the guard ranks, the patrols, the tiers and the hostile-village fields; a V1 file loads with defaults).
 /// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
 /// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
-pub const VERSION: i32 = 3;
+/// 4: alpha 5 (A5-0) added `Xp`, `Duty`, `Carry` and `To` to the villager; a V3 record loads with `Xp` converted from its `Prog` (1.7), no duty, nothing carried.
+pub const VERSION: i32 = 4;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
-pub const VILLAGES_VERSION: i32 = 3;
+/// 4: alpha 5 (A5-0) added the top-level `Stores` (the workstations' villager-only stores); a V3 file loads with none.
+pub const VILLAGES_VERSION: i32 = 4;
 
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
@@ -148,6 +150,16 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     if v.bandit {
         n.put("Bandit", Nbt::Byte(1));
     }
+    n.put("Xp", Nbt::Int(v.xp));
+    if v.duty != crate::vox_ext::types::duty::OFF {
+        n.put("Duty", Nbt::Byte(v.duty as i8));
+    }
+    if let Some(c) = &v.carry {
+        n.put("Carry", Nbt::Compound(stack_to_nbt(c)));
+    }
+    if let Some(t) = v.to {
+        n.put("To", Nbt::IntArray(t.to_vec()));
+    }
     if v.origin_uuid != (0, 0) {
         n.put("OriginMost", Nbt::Long(v.origin_uuid.0));
         n.put("OriginLeast", Nbt::Long(v.origin_uuid.1));
@@ -227,6 +239,14 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.work_day = gl(n, "Work").unwrap_or(-1);
     v.moved_day = gl(n, "Moved").unwrap_or(-1);
     v.bandit = gi(n, "Bandit").unwrap_or(0) != 0;
+    // (alpha 5: a V3 record has no `Xp`; its progress towards the next level converts once, ALPHA5 1.7)
+    v.xp = match gi(n, "Xp") {
+        Some(x) if version >= 4 => x.max(0),
+        _ => crate::vox_ext::work::xp_from_progress(v.level, v.progress),
+    };
+    v.duty = gi(n, "Duty").map_or(0, |d| d.clamp(0, crate::vox_ext::types::duty::MAX as i32) as u8);
+    v.carry = n.get_compound("Carry").and_then(stack_from_nbt);
+    v.to = ga(n, "To");
     v.origin_uuid = (gl(n, "OriginMost").unwrap_or(0), gl(n, "OriginLeast").unwrap_or(0));
     if let Some(l) = n.get_list("Offers") {
         for e in &l.elements {
@@ -270,7 +290,7 @@ fn pos_arr(p: &BlockPos) -> Nbt {
 }
 
 /// `mcrs_villages.dat`.
-pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtCompound {
+pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store>) -> NbtCompound {
     let mut root = NbtCompound::new();
     root.put("V", Nbt::Int(VILLAGES_VERSION));
     let mut list = NbtList::new();
@@ -357,7 +377,39 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom]) -> NbtComp
         kl.add(Nbt::Compound(c));
     }
     root.put("Kingdoms", Nbt::List(kl));
+    root.put("Stores", stores_to_nbt(stores));
     root
+}
+
+/// The stores as `Stores:[{P:[I;x,y,z], Prof:b, Items:[stacks], Fill:b}]`, sorted by position (the file is the same whatever the map's order).
+fn stores_to_nbt(stores: &std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store>) -> Nbt {
+    let mut keys: Vec<&[i32; 3]> = stores.keys().collect();
+    keys.sort();
+    let mut l = NbtList::new();
+    for k in keys {
+        let s = &stores[k];
+        let mut c = NbtCompound::new();
+        c.put("P", Nbt::IntArray(k.to_vec()));
+        c.put("Prof", Nbt::Byte(s.prof as i8));
+        c.put("Items", stacks_to_list(&s.items));
+        c.put("Fill", Nbt::Byte(s.fill as i8));
+        l.add(Nbt::Compound(c));
+    }
+    Nbt::List(l)
+}
+
+/// The stores of a `mcrs_villages.dat` (none in a V3 file or older); a broken entry is skipped.
+pub fn stores_from_nbt(root: &NbtCompound) -> std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store> {
+    let mut out = std::collections::HashMap::new();
+    if let Some(l) = root.get_list("Stores") {
+        for e in &l.elements {
+            let Nbt::Compound(c) = e else { continue };
+            let Some(p) = ga(c, "P") else { continue };
+            let store = crate::vox_ext::work::Store { prof: gi(c, "Prof").unwrap_or(0).clamp(0, 255) as u8, items: stacks_from_list(c, "Items"), fill: gi(c, "Fill").unwrap_or(0).clamp(0, 255) as u8 };
+            out.insert(p, store);
+        }
+    }
+    out
 }
 
 /// None for an unknown higher version (VOX acts as off for that world's records; the host does not overwrite the file).
@@ -493,7 +545,7 @@ mod tests {
         let mut n = vox_to_nbt(&VoxVillager::fresh(1));
         n.put("V", Nbt::Byte(99));
         assert!(vox_from_nbt(&n).is_none());
-        let mut root = villages_to_nbt(&[], &[]);
+        let mut root = villages_to_nbt(&[], &[], &Default::default());
         root.put("V", Nbt::Int(VILLAGES_VERSION + 1));
         assert!(villages_from_nbt(&root).is_none());
     }
@@ -532,14 +584,14 @@ mod tests {
             ..Default::default()
         };
         let k = Kingdom { id: 2, name: "Realm".into(), kings: vec!["Ann".into()] };
-        let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k))).expect("reads");
+        let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k), &Default::default())).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
     }
 
     #[test]
     fn a_v2_file_has_no_chronicle_and_no_wedding() {
-        let mut root = villages_to_nbt(&[VoxVillage { id: 2, ..Default::default() }], &[]);
+        let mut root = villages_to_nbt(&[VoxVillage { id: 2, ..Default::default() }], &[], &Default::default());
         root.put("V", Nbt::Int(2));
         let (vs, _) = villages_from_nbt(&root).expect("a V2 file loads");
         assert!(vs[0].chronicle.is_empty() && !vs[0].wedding_due);
@@ -584,10 +636,137 @@ mod tests {
         assert_eq!((g.morale, g.dry, g.killed), (55, 0, false));
         // every villages-file version from 1 up to the current one loads (the villages file has one version number, VILLAGES_VERSION)
         for ver in 1..=VILLAGES_VERSION {
-            let mut root = villages_to_nbt(&[VoxVillage { id: 9, happiness: 40, ..Default::default() }], &[]);
+            let mut root = villages_to_nbt(&[VoxVillage { id: 9, happiness: 40, ..Default::default() }], &[], &Default::default());
             root.put("V", Nbt::Int(ver));
             let (vs, _) = villages_from_nbt(&root).unwrap_or_else(|| panic!("a V{ver} file loads"));
             assert_eq!((vs[0].id, vs[0].happiness), (9, 40));
         }
+    }
+    // ---- alpha 5 (A5-0): `Vox` V4 and `mcrs_villages.dat` V4
+
+    #[test]
+    fn vox_a5_a_v4_villager_round_trips_xp_duty_carry_and_destination() {
+        use crate::vox_ext::types::duty;
+        let mut v = VoxVillager::fresh(1);
+        v.prof = Prof::Armorer;
+        v.xp = 83;
+        v.duty = duty::GEARING;
+        v.carry = Some(ItemStack::new(306, 1, 17));
+        v.to = Some([-4, 65, 12]);
+        let n = vox_to_nbt(&v);
+        assert_eq!(gi(&n, "V"), Some(4));
+        let back = vox_from_nbt(&n).expect("reads");
+        assert_eq!((back.xp, back.duty, back.to, back.version), (83, duty::GEARING, Some([-4, 65, 12]), 4));
+        let c = back.carry.expect("the carried stack");
+        assert_eq!((c.id, c.size, c.metadata), (306, 1, 17));
+        // nothing carried / no duty writes no keys, and an out of range duty reads as the highest valid one
+        let plain = vox_to_nbt(&VoxVillager::fresh(1));
+        assert!(plain.get("Carry").is_none() && plain.get("To").is_none() && plain.get("Duty").is_none());
+        let mut odd = vox_to_nbt(&v);
+        odd.put("Duty", Nbt::Byte(99));
+        assert_eq!(vox_from_nbt(&odd).unwrap().duty, duty::MAX);
+        odd.put("Xp", Nbt::Int(-5));
+        assert_eq!(vox_from_nbt(&odd).unwrap().xp, 0);
+    }
+
+    #[test]
+    fn vox_a5_every_older_villager_format_loads_a_v3_converts_its_progress_to_xp() {
+        // V3 (alpha 4): Prog 1.0 of 2 days at level 2 -> halfway between 10 and 70 XP; no duty, nothing carried
+        let mut v = VoxVillager::fresh(1);
+        v.level = 2;
+        v.progress = 1.0;
+        for ver in 1..=3i8 {
+            let mut n = vox_to_nbt(&v);
+            for k in ["Xp", "Duty", "Carry", "To"] {
+                n.remove(k);
+            }
+            n.put("V", Nbt::Byte(ver));
+            let back = vox_from_nbt(&n).unwrap_or_else(|| panic!("a V{ver} villager loads"));
+            assert_eq!((back.xp, back.duty, back.carry.is_none(), back.to, back.version), (40, 0, true, None, ver as u8), "V{ver}");
+        }
+        // a V3 Master sits at the level-5 threshold; a V3 novice with no progress at 0
+        let mut m = VoxVillager::fresh(1);
+        m.level = 5;
+        let mut n = vox_to_nbt(&m);
+        n.remove("Xp");
+        n.put("V", Nbt::Byte(3));
+        assert_eq!(vox_from_nbt(&n).unwrap().xp, 250);
+        let mut n = vox_to_nbt(&VoxVillager::fresh(1));
+        n.remove("Xp");
+        n.put("V", Nbt::Byte(3));
+        assert_eq!(vox_from_nbt(&n).unwrap().xp, 0);
+        // a V4 record's own Xp wins over its Prog
+        let mut w = v.clone();
+        w.xp = 7;
+        assert_eq!(vox_from_nbt(&vox_to_nbt(&w)).unwrap().xp, 7);
+        // a V5 record is a newer build's: kept raw, not read
+        let mut newer = vox_to_nbt(&v);
+        newer.put("V", Nbt::Byte(5));
+        assert!(is_newer_version(&newer) && vox_from_nbt(&newer).is_none());
+        assert!(!is_newer_version(&vox_to_nbt(&v)));
+    }
+
+    #[test]
+    fn vox_a5_the_stores_round_trip_sorted_and_a_v3_file_has_none() {
+        use crate::vox_ext::work::Store;
+        let mut stores: std::collections::HashMap<[i32; 3], Store> = Default::default();
+        let mut a = Store::new(8);
+        a.put(9, &ItemStack::new(306, 1, 9));
+        a.put(9, &ItemStack::new(265, 12, 0));
+        let mut b = Store::new(1);
+        b.fill = 5;
+        stores.insert([30, 64, -2], a);
+        stores.insert([-7, 70, 4], b);
+        stores.insert([30, 63, -2], Store::new(209));
+        let root = villages_to_nbt(&[], &[], &stores);
+        assert_eq!(gi(&root, "V"), Some(VILLAGES_VERSION));
+        // sorted by position, whatever the map's order
+        let order: Vec<[i32; 3]> = root.get_list("Stores").unwrap().elements.iter().map(|e| match e { Nbt::Compound(c) => ga(c, "P").unwrap(), _ => panic!() }).collect();
+        assert_eq!(order, vec![[-7, 70, 4], [30, 63, -2], [30, 64, -2]]);
+        assert_eq!(root.get_list("Stores").unwrap().elements.len(), 3);
+        let back = stores_from_nbt(&root);
+        assert_eq!(back.len(), 3);
+        let a2 = &back[&[30, 64, -2]];
+        assert_eq!((a2.prof, a2.items.len(), a2.count(265, 0), a2.count(306, 9), a2.fill), (8, 2, 12, 1, 0));
+        assert_eq!((back[&[-7, 70, 4]].prof, back[&[-7, 70, 4]].fill), (1, 5));
+        // saved again from the loaded map the order is the same
+        let again = villages_to_nbt(&[], &[], &back);
+        let order2: Vec<[i32; 3]> = again.get_list("Stores").unwrap().elements.iter().map(|e| match e { Nbt::Compound(c) => ga(c, "P").unwrap(), _ => panic!() }).collect();
+        assert_eq!(order2, order);
+        // a V3 file has no `Stores`: none load, and the villages still do
+        let mut v3 = villages_to_nbt(&[VoxVillage { id: 4, happiness: 55, ..Default::default() }], &[], &Default::default());
+        v3.remove("Stores");
+        v3.put("V", Nbt::Int(3));
+        assert!(stores_from_nbt(&v3).is_empty());
+        assert_eq!(villages_from_nbt(&v3).unwrap().0[0].happiness, 55);
+        // a broken entry is skipped, a newer file is not read
+        let mut broken = villages_to_nbt(&[], &[], &Default::default());
+        let mut l = NbtList::new();
+        l.add(Nbt::Compound(NbtCompound::new()));
+        let mut short = NbtCompound::new();
+        short.put("P", Nbt::IntArray(vec![1, 2]));
+        l.add(Nbt::Compound(short));
+        broken.put("Stores", Nbt::List(l));
+        assert!(stores_from_nbt(&broken).is_empty());
+        let mut newer = villages_to_nbt(&[], &[], &Default::default());
+        newer.put("V", Nbt::Int(VILLAGES_VERSION + 1));
+        assert!(villages_from_nbt(&newer).is_none());
+    }
+
+    #[test]
+    fn vox_a5_a_world_saves_and_loads_its_stores_with_the_villages_file() {
+        use super::super::walk_tests::flat;
+        let mut w = flat(crate::vox_ext::VoxConfig::default());
+        w.vox.as_mut().unwrap().store_put([3, 61, 3], 8, &ItemStack::new(265, 5, 0));
+        let n = w.vox_villages_nbt().expect("saved");
+        let mut w2 = flat(crate::vox_ext::VoxConfig::default());
+        assert!(w2.vox_villages_load(&n));
+        assert_eq!(w2.vox.as_ref().unwrap().store_count([3, 61, 3], 265, 0), 5);
+        // a world loaded from a V3 file keeps no stores of an earlier load
+        let mut v3 = n.clone();
+        v3.remove("Stores");
+        v3.put("V", Nbt::Int(3));
+        assert!(w2.vox_villages_load(&v3));
+        assert!(w2.vox.as_ref().unwrap().stores.is_empty());
     }
 }
