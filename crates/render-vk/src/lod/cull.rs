@@ -1166,7 +1166,7 @@ mod tests {
         let (out, s2, sk2) = face_layout(&mixed);
         assert_eq!((s2, sk2), (starts, sk));
         assert!(out[..3].iter().all(|&x| !quad_is_skirt(x)) && out[3..].iter().all(|&x| quad_is_skirt(x)));
-        assert_eq!(out[3..].iter().map(|x| x[1]).collect::<Vec<_>>(), vec![4, 3, 5]);
+        assert_eq!(out[3..].iter().map(|x| x[1] & 0xFF_FFFF).collect::<Vec<_>>(), vec![4, 3, 5]);
         // more than 255 on a side: the rest are dropped
         let many: Vec<[u32; 2]> = (0..300).map(|i| skirt(3, i)).collect();
         let (out, _, sk3) = face_layout(&many);

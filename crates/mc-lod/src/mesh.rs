@@ -993,7 +993,7 @@ mod tests {
         for (i, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
             let q = tail[i];
             assert_eq!((q.1, q.3, q.4, q.5), (7, 32, 2, face), "side {i}: voxel rows 7 and 8, the whole border");
-            assert_ne!(m.solid[n - 4 + i][1] >> 24, SKIRT_BIOME as u32);
+            assert!(is_skirt(&m.solid[n - 4 + i]));
             assert_eq!(q.7, 0, "the light of the open voxel above the border (the test's air is dark; see the light test)");
         }
         assert!(m.solid[..n - 4].iter().all(|q| !is_skirt(q)), "the faces before the skirts are the ordinary ones");
