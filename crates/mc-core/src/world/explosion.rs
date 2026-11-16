@@ -1264,6 +1264,8 @@ impl World {
                 };
                 [0.0, y0 as f64, 0.0, 1.0, y1 as f64, 1.0]
             }
+            // the VOX bell: its box follows how it hangs
+            crate::bp_ext::vox_blocks::BELL => crate::bp_ext::vox_blocks::bell_shape(meta),
             // CUSTOM-ART's Easel and Disc Lathe: full cubes (the separate CRASH-NEWBLOCKS fix gives the same)
             crate::custom_art::EASEL | crate::custom_art::DISC_LATHE | crate::sonar::SONAR => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             _ if RAY_DEFAULT_SHAPE.contains(&id) => self.block_bounds.get(&id).unwrap_or(props.shape),

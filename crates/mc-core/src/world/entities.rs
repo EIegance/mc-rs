@@ -1945,7 +1945,9 @@ impl World {
             151 | 205 | 200 | 201 | 203 => Some(table(&props.shape)),
             // CUSTOM-ART's Easel and Disc Lathe: full cubes
             // (and the VOX kiln: its row is not a cube - it draws as a cauldron - but it is a solid full block, the hollow is lava; the VOX bell: its own small box)
-            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE | crate::sonar::SONAR | crate::bp_ext::vox_blocks::KILN | crate::bp_ext::vox_blocks::BELL => Some(table(&props.shape)),
+            crate::custom_art::EASEL | crate::custom_art::DISC_LATHE | crate::sonar::SONAR | crate::bp_ext::vox_blocks::KILN => Some(table(&props.shape)),
+            // (the bell's box follows how it hangs, `vox_blocks::bell_shape`)
+            crate::bp_ext::vox_blocks::BELL => Some(table(&crate::bp_ext::vox_blocks::bell_shape(self.get_block_metadata(x, y, z)))),
             _ if DEFAULT_COLLISION.contains(&id) => Some(table(&props.shape)),
             // a block of ours without an arm above: its bounds when it is a cube, else nothing to collide with
             other if block::is_extension_block(other) => if props.is_cube { Some(table(&props.shape)) } else { None },

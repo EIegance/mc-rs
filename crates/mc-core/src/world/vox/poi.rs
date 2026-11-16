@@ -152,7 +152,9 @@ impl World {
 
     /// The nearest bell within `r` of a point.
     pub(in crate::world) fn vox_nearest_bell(&mut self, x: i32, y: i32, z: i32, r: i32) -> Option<[i32; 3]> {
-        self.vox_poi_near(x, y, z, r, 24, |id| id == ids::BELL).first().map(|p| [p.x, p.y, p.z])
+        // (playtest 1115 V1: only a bell that is attached counts; one on the ground is inert)
+        let bells = self.vox_poi_near(x, y, z, r, 24, |id| id == ids::BELL);
+        bells.into_iter().find(|p| self.bell_functions(p.x, p.y, p.z)).map(|p| [p.x, p.y, p.z])
     }
 }
 

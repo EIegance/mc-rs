@@ -105,14 +105,16 @@ fn the_walk_reaches_through_a_door_and_stops_at_a_sealed_cell() {
     let mut w = flat();
     hut(&mut w, 0, 0, 4, 3, true);
     put(&mut w, 1, 61, 1, 26, 8);
-    put(&mut w, 10, 61, 1, 216, 0);
+    put(&mut w, 10, 61, 1, 216, 1);
+    put(&mut w, 10, 62, 1, 1, 0);
     let walk = w.vox_walk([1, 61, 1], &[[10, 61, 1]], ((5, 61, 5), 40), 3000);
     assert!(walk.reached[0], "{walk:?}");
     assert!(walk.cells >= 64);
     // a sealed hut: the bell is out of reach and the cell count is small
     let mut sealed = flat();
     hut(&mut sealed, 0, 0, 4, 3, false);
-    put(&mut sealed, 10, 61, 1, 216, 0);
+    put(&mut sealed, 10, 61, 1, 216, 1);
+    put(&mut sealed, 10, 62, 1, 1, 0);
     let walk = sealed.vox_walk([1, 61, 1], &[[10, 61, 1]], ((5, 61, 5), 40), 3000);
     assert!(!walk.reached[0] && walk.cells < 64 && !walk.capped);
 }
@@ -128,7 +130,8 @@ fn the_poi_index_lists_beds_and_workstations_and_follows_changes() {
     assert_eq!(near.iter().map(|p| p.id).collect::<Vec<_>>(), vec![26, 206]);
     // a block change after the list exists goes through the hook (`set_block` calls it for every write; the block table of this branch lacks the bell,
     // so the test writes the cell and calls the hook itself)
-    put(&mut w, 6, 61, 6, 216, 0);
+    put(&mut w, 6, 62, 6, 1, 0);
+    put(&mut w, 6, 61, 6, 216, 1);
     w.vox_poi_hook(6, 61, 6);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), Some([6, 61, 6]));
     put(&mut w, 6, 61, 6, 0, 0);
@@ -721,7 +724,8 @@ fn a_placed_bell_is_found_and_a_ledger_room_is_valid_only_next_to_one() {
     w.set_block_with_metadata(5, 61, 3, 218, 0, 3);
     assert_eq!(w.vox_nearest_bell(5, 61, 3, 16), None);
     assert!(!w.vox_ledger_valid(&cfg, [5, 61, 3]), "no bell: no Ledger");
-    w.set_block_with_metadata(10, 61, 4, 216, 0, 3);
+    w.set_block_with_metadata(10, 62, 4, 1, 0, 3);
+    w.set_block_with_metadata(10, 61, 4, 216, 1, 3);
     assert_eq!(w.vox_nearest_bell(0, 61, 0, 20), Some([10, 61, 4]), "the block table's own write reaches the POI index");
     assert!(w.vox_ledger_valid(&cfg, [5, 61, 3]), "the room is big enough and the bell is 5 blocks away");
     w.set_block_with_metadata(10, 61, 4, 0, 0, 3);
@@ -779,4 +783,26 @@ fn only_the_spawn_bed_is_off_limits() {
     let id = spawn_villager(&mut w, 5.5, 5.5);
     run(&mut w, 3000, 250);
     assert_eq!(vox_of(&w, id).bed, Some([8, 61, 12]));
+}
+
+/// Playtest 1115 V6: a villager asleep in its bed makes no idle sound (the delay and the draw still run); an awake one still does.
+#[test]
+fn a_sleeping_villager_makes_no_idle_sound() {
+    let mut w = flat();
+    vox(&mut w);
+    w.log_sounds = true;
+    let id = spawn_villager(&mut w, 5.5, 5.5);
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("the villager") };
+    let mut awake = m.clone();
+    let mut asleep = m.clone();
+    // (a delay far above any draw: the sound is due on the first tick)
+    awake.mob.ambient_sound_delay = 100_000;
+    asleep.mob.ambient_sound_delay = 100_000;
+    w.heard.clear();
+    w.mob_ambient_tick(&mut asleep, true);
+    let heard = |w: &mut World| std::mem::take(&mut w.heard).into_iter().filter(|e| matches!(e, EntityEvent::Sound { name, .. } if name.contains("villager"))).count();
+    assert_eq!(heard(&mut w), 0, "asleep: quiet");
+    assert_eq!(asleep.mob.ambient_sound_delay, -asleep.living.ambient_interval, "the delay is reset as ever");
+    w.mob_ambient_tick(&mut awake, false);
+    assert_eq!(heard(&mut w), 1, "awake: the idle sound");
 }

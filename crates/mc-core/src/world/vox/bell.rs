@@ -11,11 +11,19 @@
 //! (no alarm look, no gather). A village without a Ledger answers anyone, and a ring without a known ringer counts as a member's
 //! (`docs/decisions/pending/vox-a4-6-fairness.md`).
 //!
+//! Playtest 1115 V1: only an attached bell works (`bp_ext::vox_blocks::BELL_CEILING` and the fence mounts; [`World::bell_functions`]); one standing on the ground
+//! is inert (no ring, no gathering, no village heart; `docs/extensions/villagers/PLAN.md` section 8.3).
+//!
 //! No vanilla Random draw anywhere (a fixed pitch); a world without the overhaul only plays the sound.
 
 use super::*;
 use crate::bp_ext::vox_blocks::BELL_RING_SOUND;
 use crate::vox_ext::events::show_kind;
+use crate::bp_ext::vox_blocks as vb;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set after the first inert ground bell was logged (one line per run, not one per ring or scan).
+static GROUND_BELL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The key (`VoxRuntime::show_step`) of a village's called gather: which bell was rung (a hash of its position, so a villager with another bell stays put).
 const K_CALL: i32 = 5;
@@ -29,10 +37,63 @@ fn bell_hash(b: [i32; 3]) -> i32 {
 }
 
 impl World {
+    /// Whether the bell block at (x, y, z) is attached: hanging under a block or a fence, or hanging on the side of a fence (and the support is still there).
+    /// A bell standing on the ground (metadata 0, what old worlds hold) is not.
+    pub(in crate::world) fn bell_attached(&mut self, x: i32, y: i32, z: i32) -> bool {
+        let meta = self.get_block_metadata(x, y, z);
+        self.bell_mount_ok(meta, x, y, z)
+    }
+
+    /// Whether a bell of metadata `meta` at (x, y, z) has its support: a solid block or a fence above (hanging), the fence on its side (on a fence).
+    pub(in crate::world) fn bell_mount_ok(&mut self, meta: i32, x: i32, y: i32, z: i32) -> bool {
+        if meta == vb::BELL_CEILING {
+            let above = self.get_block(x, y + 1, z);
+            return vb::is_bell_fence(above) || crate::block::is_solid(above);
+        }
+        match vb::bell_fence_side(meta) {
+            Some((dx, dz)) => vb::is_bell_fence(self.get_block(x + dx, y, z + dz)),
+            None => false,
+        }
+    }
+
+    /// Whether the block at (x, y, z) is a bell that works. The first ground bell met is logged once.
+    pub(in crate::world) fn bell_functions(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.get_block(x, y, z) != vb::BELL {
+            return false;
+        }
+        if self.bell_attached(x, y, z) {
+            return true;
+        }
+        if !GROUND_BELL_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!("[vox] a bell at ({x}, {y}, {z}) is not attached (standing on the ground or its support is gone): it does nothing; hang it under a block or on a fence");
+        }
+        false
+    }
+
+    /// The metadata of a bell placed at (x, y, z) by a click on `face` of the neighbour: on the side of a fence it hangs from there; under a block or a fence it
+    /// hangs; else it stands on the ground (and is inert).
+    pub(in crate::world) fn bell_placement_meta(&mut self, x: i32, y: i32, z: i32, face: i32) -> i32 {
+        if (2..=5).contains(&face) && self.bell_mount_ok(face, x, y, z) {
+            return face;
+        }
+        if face != 1 && self.bell_mount_ok(vb::BELL_CEILING, x, y, z) {
+            return vb::BELL_CEILING;
+        }
+        vb::BELL_GROUND
+    }
+
+    /// A neighbour of the bell changed: a hanging bell that lost its support drops (a ground bell stays as it is).
+    pub(in crate::world) fn bell_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
+        let meta = self.get_block_metadata(x, y, z);
+        if meta != vb::BELL_GROUND && !self.bell_mount_ok(meta, x, y, z) {
+            self.break_block(x, y, z);
+        }
+    }
+
     /// A player (`ringer`, by name; `None` when not known) rang the bell at (x, y, z): the sound, then the village's answer (see the module doc). Does nothing if
     /// there is no bell there.
     pub(in crate::world) fn bell_ring(&mut self, x: i32, y: i32, z: i32, ringer: Option<&str>) {
-        if self.get_block(x, y, z) != i32::from(mc_backports::ids::BELL) {
+        if !self.bell_functions(x, y, z) {
             return;
         }
         if !self.is_multiplayer {
@@ -132,7 +193,8 @@ mod tests {
         w.vox = Some(Box::new(vox));
         w.time = 1_000;
         w.day_time = if day { 4_000 } else { 16_000 };
-        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 1, 3);
         w
     }
 
@@ -163,9 +225,30 @@ mod tests {
         w.bell_ring(11, 64, 11, None);
         assert!(w.vox.as_ref().unwrap().rt.show.is_empty());
         let mut plain = flat_world();
-        plain.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        plain.set_block_with_metadata(10, 65, 10, 1, 0, 3);
+        plain.set_block_with_metadata(10, 64, 10, BELL, 1, 3);
         plain.bell_ring(10, 64, 10, None);
         assert!(plain.vox.is_none());
+    }
+
+    #[test]
+    fn a_bell_on_the_ground_is_inert_no_ring_no_gather_no_village_heart() {
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        w.log_sounds = true;
+        w.bell_ring(10, 64, 10, None);
+        assert!(w.vox.as_ref().unwrap().rt.show.is_empty(), "no gather");
+        assert!(w.heard.is_empty(), "no ring");
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "the village has no bell");
+        // hanging it under the block above makes it work
+        w.set_block_with_metadata(10, 64, 10, BELL, 1, 3);
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
+        // and so does one on the side of a fence
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "no fence on its east side yet");
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
     }
 
     fn with_ledger(mut w: World) -> World {

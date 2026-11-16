@@ -1384,14 +1384,8 @@ impl Kind {
             Kind::ZombieVillager { .. } => "textures/entity/zombie/zombie_villager.png",
             Kind::ZombiePigman { .. } => "textures/entity/zombie_pigman.png",
             // VillagerRenderer.getTextureLocation
-            Kind::Villager { profession, .. } => match profession {
-                0 => "textures/entity/villager/farmer.png",
-                1 => "textures/entity/villager/librarian.png",
-                2 => "textures/entity/villager/priest.png",
-                3 => "textures/entity/villager/smith.png",
-                4 => "textures/entity/villager/butcher.png",
-                _ => "textures/entity/villager/villager.png",
-            },
+            // (VOX, playtest 1115 V4: with the overhaul only a nitwit is green, `vox_show::villager_texture`)
+            Kind::Villager { profession, vox, .. } => crate::vox_show::villager_texture(*profession, vox.prof),
             Kind::IronGolem { .. } => "textures/entity/iron_golem.png",
             Kind::SnowGolem => "textures/entity/snowman.png",
             Kind::MagmaCube { .. } => "textures/entity/slime/magmacube.png",
@@ -1470,7 +1464,9 @@ fn render_badge(ctx: &mut crate::entity_par::Ec, r: &Renderers, b: &crate::vox_s
 }
 
 /// VOX alpha 2: the item a villager holds (its main hand) in front of the folded arms.
-fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, item: &mc_core::item::ItemStack, baby: bool, bright: f32) {
+/// (Playtest 1115 V3: a work item is held down and forward in the hands, 5 pixels below and 1.5 in front of the place at the top of the folded arms, which is
+/// where a meal's food stays: at the mouth.)
+fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, item: &mc_core::item::ItemStack, baby: bool, bright: f32, in_hands: bool) {
     unsafe {
         gl::Color4f(bright, bright, bright, 1.0);
         gl::PushMatrix();
@@ -1482,6 +1478,10 @@ fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, it
             gl::Rotatef(-20.0, -1.0, 0.0, 0.0);
             gl::Scalef(s, s, s);
         }
+    }
+    if in_hands {
+        // (in the body's frame, before the arms' own turn: 5 pixels down and 1.5 forward; model y is down, the front is -z)
+        unsafe { gl::Translatef(0.0, 5.0 / 16.0, -1.5 / 16.0) };
     }
     villager.arms.transform(0.0625);
     unsafe {
@@ -2164,9 +2164,15 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         // (the model does not turn with the player while limp)
         body_yaw = lp.yaw0;
     }
+    // VOX (playtest 1115 V5): a villager in its bed is turned by its head yaw, which the server sets to the bed's orientation (the body yaw of a mob that
+    // does not move is not synced, and lay it across the bed)
+    let lying = k.lies_flat();
+    if lying {
+        body_yaw = head_yaw;
+    }
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
     let sleep = if matches!(k, Kind::Player) { ctx.look().and_then(|l| l.sleeping) } else { None };
-    let so = sleep.map_or((0.0f32, 0.0f32, 0.0f32), |s| s.offset);
+    let so = sleep.map_or_else(|| if lying { crate::vox_show::lie_offset(head_yaw) } else { (0.0f32, 0.0f32, 0.0f32) }, |s| s.offset);
     unsafe { gl::Translatef((d.0 + so.0 as f64) as f32, (dy + so.1 as f64) as f32, (d.2 + so.2 as f64) as f32) };
     let ticks = base.ticks as f32 + t;
     let bob = match k {
@@ -2182,6 +2188,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             // PlayerRenderer.applyRotation: along the bed, lying on its back
             gl::Rotatef(sleep.angle, 0.0, 1.0, 0.0);
             gl::Rotatef(k.death_yaw(), 0.0, 0.0, 1.0);
+            gl::Rotatef(270.0, 0.0, 1.0, 0.0);
+        } else if lying {
+            // VOX (playtest 1115 V5): the same turns as a sleeping player's (`PlayerRenderer.applyRotation`): along the bed with the head on the pillow end, on its back
+            gl::Rotatef(head_yaw, 0.0, 1.0, 0.0);
+            gl::Rotatef(90.0, 0.0, 0.0, 1.0);
             gl::Rotatef(270.0, 0.0, 1.0, 0.0);
         } else {
         match k {
@@ -2204,12 +2215,6 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
                 let mut rot_yaw = body_yaw;
                 rot_yaw += zombie_shake(&k, base.ticks);
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
-                // VOX (A3-4): a sleeping villager lies flat on its back in its bed (face up; not the dying mob's roll onto its side)
-                if k.lies_flat() {
-                    let lie = crate::vox_show::LIE_FLAT;
-                    gl::Translatef(0.0, lie.lift, lie.along);
-                    gl::Rotatef(lie.pitch, 1.0, 0.0, 0.0);
-                }
                 if l.death_ticks > 0 {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
                     let mut var6 = var5.sqrt();
@@ -2475,8 +2480,8 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         }
     }
     // VOX alpha 2: a villager's item in front of its folded arms (the food of a meal, what it carries to a show)
-    if let (Kind::Villager { .. }, Some(item)) = (k, &eq.held) {
-        render_villager_item(ctx, &r.villager, item, baby, bright);
+    if let (Kind::Villager { vox, .. }, Some(item)) = (k, &eq.held) {
+        render_villager_item(ctx, &r.villager, item, baby, bright, vox.activity != mc_core::vox_ext::types::act::MEAL);
     }
     if let (Kind::Witch { .. }, Some(item)) = (k, &eq.held) {
         render_witch_item(ctx.full(), &r.witch, item, baby);

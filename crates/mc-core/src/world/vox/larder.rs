@@ -312,7 +312,8 @@ mod tests {
     fn the_dawn_scan_finds_two_chests_near_the_bell_and_counts_their_food() {
         let mut w = flat();
         w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 1, center: (0, 61, 0), radius: 32, ..Default::default() });
-        put(&mut w, 0, 61, 0, 216, 0);
+        put(&mut w, 0, 61, 0, 216, 1);
+        put(&mut w, 0, 62, 0, 1, 0);
         for c in [[3, 61, 2], [-2, 61, 1], [4, 61, 4], [12, 61, 0]] {
             put(&mut w, c[0], c[1], c[2], 54, 0);
         }

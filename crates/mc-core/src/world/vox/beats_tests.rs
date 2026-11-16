@@ -43,7 +43,8 @@ fn phase(w: &World, id: u64) -> u8 {
 }
 
 fn bell(w: &mut World, x: i32, z: i32) {
-    put(w, x, 61, z, ids::BELL as i32, 0);
+    put(w, x, 61, z, ids::BELL as i32, 1);
+    put(w, x, 62, z, 1, 0);
 }
 
 fn builds() -> u32 {

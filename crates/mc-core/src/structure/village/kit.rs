@@ -87,15 +87,19 @@ impl VillagePiece {
         self.vox_kit_beds(world, &d, plan.beds, foot);
     }
 
-    /// The village's bell: on the middle of the well's roof (the cobblestone slab at local y 15; the hostile village's skulls sit on its corners), where the
-    /// village's centre is. Only with the overhaul on and `bp_vox_blocks` on (the block exists only then); draws no number from any Random.
+    /// The village's bell: hanging over the middle of the well's roof (the cobblestone slab at local y 15; the hostile village's skulls sit on its corners) from a
+    /// small gallows of fences, where the village's centre is. Only with the overhaul on and `bp_vox_blocks` on (the block exists only then); draws no number from any Random.
     pub(super) fn vox_well_bell(&mut self, world: &mut World, clip: &StructureBox) {
         if world.vox.is_none() || !world.backports.is(mc_backports::Feature::VoxBlocks) {
             return;
         }
         let base = self.base.clone();
         let d = Draw { b: &base, desert: self.desert, clip };
-        d.set(world, vox::BELL, 0, 2, 16, 2);
+        // (playtest 1115 V1: a bell works only hanging: a small gallows of fences on the roof, the bell under its arm; the bell keeps its cell)
+        for (x, y, z) in [(3, 16, 2), (3, 17, 2), (2, 17, 2)] {
+            d.set(world, FENCE, 0, x, y, z);
+        }
+        d.set(world, vox::BELL, vox::BELL_CEILING, 2, 16, 2);
     }
 
     fn vox_kit_beds(&self, world: &mut World, d: &Draw, beds: &[BedAt], foot: i32) {
@@ -297,7 +301,9 @@ mod tests {
         let b = piece.base.clone();
         let at = (b.transform_x(2, 2), b.transform_y(16), b.transform_z(2, 2));
         assert_eq!(on.get_block(at.0, at.1, at.2), vox::BELL);
-        assert_eq!(on.get_block(at.0, at.1 - 1, at.2), COBBLESTONE, "on the roof");
+        assert_eq!(on.get_block(at.0, at.1 - 1, at.2), COBBLESTONE, "over the roof");
+        assert_eq!(on.get_block_metadata(at.0, at.1, at.2), vox::BELL_CEILING, "hanging (a ground bell is inert)");
+        assert_eq!(on.get_block(at.0, at.1 + 1, at.2), FENCE, "from the arm of a gallows");
         let bells = |w: &mut World| (0..120).flat_map(|y| (0..30).flat_map(move |z| (0..30).map(move |x| (x, y, z)))).filter(|&(x, y, z)| w.get_block(x, y, z) == vox::BELL).count();
         assert_eq!(bells(&mut on), 1);
         assert_eq!(bells(&mut no_overhaul), 0, "the overhaul off: the vanilla well");
@@ -306,7 +312,11 @@ mod tests {
         for y in 60..80 {
             for z in 0..12 {
                 for x in 0..12 {
-                    if (x, y, z) != at {
+                    let gallows = |dx: i32, dz: i32| {
+                        let g = (b.transform_x(2 + dx, 2 + dz), b.transform_z(2 + dx, 2 + dz));
+                        (x, z) == g && (y == at.1 || y == at.1 + 1)
+                    };
+                    if (x, y, z) != at && !gallows(1, 0) && !gallows(0, 0) {
                         assert_eq!(on.get_block(x, y, z), no_overhaul.get_block(x, y, z), "({x}, {y}, {z})");
                     }
                 }
