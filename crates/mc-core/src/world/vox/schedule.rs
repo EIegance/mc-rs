@@ -66,7 +66,7 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         if ax.age < 0 {
             // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
-            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
+            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
         }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
@@ -85,7 +85,7 @@ impl World {
             return r;
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
-        let st = if cfg.parts.village_life { (tod + rules::offset_of(e.uuid, cfg.schedule_offset)).rem_euclid(24000) } else { tod };
+        let st = if cfg.parts.village_life { (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000) } else { tod };
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {

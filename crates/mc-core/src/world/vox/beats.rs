@@ -151,7 +151,7 @@ impl World {
             return base;
         }
         let day = self.day_time / 24000;
-        let uh = b::uuid_hash(e.uuid);
+        let uh = b::uuid_hash(super::rules::vox_key(e));
         // (A4-4) friends walk home together; the rain sends the outdoor beats and the wanderers home
         if let Some(p) = self.beat_home_together(cfg, e, v, day, uh, base) {
             return p;
@@ -304,7 +304,7 @@ impl World {
             return None;
         }
         let day = self.day_time / 24000;
-        let uh = b::uuid_hash(e.uuid);
+        let uh = b::uuid_hash(super::rules::vox_key(e));
         let key = b::mix(uh, b::mix(day as u64, 0xD05C_0A7C));
         if let Some(c) = self.beat_cur(e.id, key) {
             return (c.pt != DEAD).then(|| Self::beat_pick(c, none));
@@ -336,7 +336,7 @@ impl World {
             return none;
         }
         let day = self.day_time / 24000;
-        let uh = b::uuid_hash(e.uuid);
+        let uh = b::uuid_hash(super::rules::vox_key(e));
         // (A4-4) in the rain the children play at home: they wait at the family's bed
         let rain = !sleeping && cfg.life_rain && self.is_raining();
         // the bed is the night's target; a play spot lasts one hop (a pack's hop is the plain clock's, so the children of a pack change spot together)
@@ -525,7 +525,7 @@ impl World {
 
     fn beat_find_friend(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<[i32; 3]> {
         built();
-        let uh = b::uuid_hash(e.uuid);
+        let uh = b::uuid_hash(super::rules::vox_key(e));
         // the best pair: its hash, the friend's uuid hash, id and bed
         let mut best: Option<(u64, u64, u64, Option<[i32; 3]>)> = None;
         for id in self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0) {
@@ -537,7 +537,7 @@ impl World {
             if m.age < 0 || o.bell != Some(bell) || matches!(o.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) {
                 continue;
             }
-            let ouh = b::uuid_hash(m.base.uuid);
+            let ouh = b::uuid_hash(super::rules::vox_key(&m.base));
             let ph = b::pair_hash(uh, ouh);
             if best.is_none_or(|x| ph < x.0) {
                 best = Some((ph, ouh, id, o.bed));

@@ -233,3 +233,26 @@ fn the_claim_view_answers_like_the_box_scan() {
     assert!(asked > 100);
     assert!(probes.iter().any(|p| w.vox_claimed_by_other(false, *p, 0)), "some position is taken");
 }
+
+/// The villagers of a town have no uuid (zero), and still each its own day shift: the town does not gather, eat and go to bed in one tick.
+#[test]
+fn villagers_without_a_uuid_get_their_own_day_shift() {
+    let w = build_with(1, 40, 6, 28, true);
+    let mut offs: Vec<i32> = w
+        .entity_map
+        .values()
+        .filter_map(|e| match e {
+            Entity::PathMob(m) if m.kind == MobKind::Villager => Some(rules::offset_of(rules::vox_key(&m.base), 600)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offs.len(), 40);
+    offs.sort_unstable();
+    offs.dedup();
+    assert!(offs.len() >= 30, "{} different shifts of 40", offs.len());
+    assert!(offs[0] < -300 && offs[offs.len() - 1] > 300, "spread over the range: {offs:?}");
+    // a villager that has a uuid keeps it
+    let mut b = crate::entity::EntityBase::default();
+    b.uuid = (5, 6);
+    assert_eq!(rules::vox_key(&b), (5, 6));
+}
