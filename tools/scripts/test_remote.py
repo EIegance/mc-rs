@@ -1209,12 +1209,27 @@ class SweepStaleArtifacts(unittest.TestCase):
         self.assertEqual(remote.artifact_key("libfoo_derive-" + "1" * 16 + ".so")[:2], ("foo-derive", "1" * 16))
 
     def test_no_sweep_env_skips_the_vm(self):
-        with mock.patch.dict(os.environ, {"MCRS_NO_SWEEP": "1"}), mock.patch.object(remote, "ssh") as ssh:
+        env = {"MCRS_NO_SWEEP": "1", "MCRS_SWEEP": "1"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(remote, "ssh") as ssh:
+            remote.sweep_target("gcp", "s-x")
+        ssh.assert_not_called()
+
+    def test_sweep_is_off_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(remote, "ssh") as ssh, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            remote.sweep_target("gcp", "s-x")
+        ssh.assert_not_called()
+        self.assertEqual(out.getvalue(), "[sweep] off (set MCRS_SWEEP=1)\n")
+
+    def test_sweep_off_when_flag_is_not_one(self):
+        with mock.patch.dict(os.environ, {"MCRS_SWEEP": "0"}, clear=True), mock.patch.object(remote, "ssh") as ssh, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
             remote.sweep_target("gcp", "s-x")
         ssh.assert_not_called()
 
     def test_missing_target_deletes_nothing(self):
-        with mock.patch.object(remote, "ssh", return_value=(0, b"NOW 1\n", b"")) as ssh:
+        with mock.patch.dict(os.environ, {"MCRS_SWEEP": "1"}, clear=True), \
+                mock.patch.object(remote, "ssh", return_value=(0, b"NOW 1\n", b"")) as ssh:
             remote.sweep_target("gcp", "s-x")
         self.assertEqual(ssh.call_count, 1)
 
