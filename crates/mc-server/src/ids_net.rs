@@ -5,7 +5,7 @@
 //! sent again as block changes (a chunk full of them whole) and its windows are refreshed. Nothing is resent for a client that was at or above the ceiling already, and a client that never
 //! registers never pays for it.
 
-use crate::Net;
+use crate::{data, Net};
 use mc_core::fallback;
 use mc_core::world::World;
 use mc_net::{ext_channel, ids_channel};
@@ -80,9 +80,19 @@ impl Net {
             if spots.len() > MANY {
                 let pkt = crate::data::chunk_packet(world, cx, cz, true, 65535);
                 self.send(idx, tick, &pkt);
+                // (the client's full-chunk apply wiped the chunk's block entities: they follow as in the normal chunk send, audit 1115 #2)
+                for (x, y, z) in data::block_entities_in(world, cx * 16, 0, cz * 16, cx * 16 + 16, 256, cz * 16 + 16) {
+                    if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
+                        self.send(idx, tick, pkt.as_ref());
+                    }
+                }
             } else {
                 for (x, y, z, block, metadata) in spots {
                     self.send(idx, tick, &mc_net::packets_gen::BlockUpdate { x, y, z, block, metadata });
+                    // (the client makes a block entity of default data for the changed block)
+                    if let Some(pkt) = data::block_entity_packet(world, x, y, z) {
+                        self.send(idx, tick, pkt.as_ref());
+                    }
                 }
             }
         }
