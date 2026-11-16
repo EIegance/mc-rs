@@ -158,15 +158,24 @@ fn a_world_with_no_generated_chunks_switches_versions_without_a_frontier() {
     let mut store = WorldGenStore::create(w, &WorldgenConfig::vanilla()).unwrap();
     store.publish(&preset("wild-caves").unwrap()).unwrap();
     store.publish(&preset("rare-diamonds").unwrap()).unwrap();
-    assert_eq!(store.blend_status().state, BlendState::NoFrontier);
+    // (AUDIT-1115 #7: not a problem to report: the world had no chunks, everything it makes is the version's own)
+    assert_eq!(store.blend_status().state, BlendState::NothingOlder);
+    assert!(store.blend_status().is_fine());
     assert_eq!(store.ensure_frontier().unwrap(), None);
     assert!(!store.frontier_path(2).exists());
     // an empty region folder and region files without chunks are the same thing
     std::fs::create_dir_all(w.join("region")).unwrap();
     std::fs::write(w.join("region").join("r.0.0.mca"), vec![0u8; 8192]).unwrap();
     store.publish(&preset("wild-caves").unwrap()).unwrap();
-    assert_eq!(store.blend_status().state, BlendState::NoFrontier);
+    assert_eq!(store.blend_status().state, BlendState::NothingOlder);
     assert!(!store.frontier_path(1).exists());
+    // chunks the version made itself are not taken for old ones by a later pack apply
+    fake_region(w, 0, 0, &[(0, 0), (1, 0)]);
+    assert_eq!(store.ensure_frontier().unwrap(), None);
+    assert_eq!(store.blend_status().state, BlendState::NothingOlder);
+    // a deliberate re-take does take them
+    assert_eq!(store.retake_frontier().unwrap(), 2);
+    assert_eq!(store.blend_status().state, BlendState::On { chunks: 2 });
 }
 
 #[test]

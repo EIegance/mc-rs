@@ -295,6 +295,8 @@ add("Village UI", "ui.price-breakdown", ExtKind::Bool, "true", &["Hovering the p
     add("Village life", "events.alarm-end", int(20, 24000), "200", &["Ticks after the last hostile mob at which the alarm ends.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "events.alarm-rings", int(1, 20), "3", &["Rings of the alarm bell.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "events.alarm-range", int(4, 128), "32", &["Blocks from the bell within which a villager runs to ring it.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Village life", "events.moments", ExtKind::Bool, "true", &["Villagers show their milestones: a happy burst and a chime when one reaches a level (a frown when one loses it), a wedding at the village square after a birth, and the neighbours' visit to a newborn (alpha 4).", "Part of the villager overhaul alpha 4; see docs/extensions/villagers/PLAN.md (A4-2)."]);
+    add("Village life", "events.chronicle", ExtKind::Bool, "true", &["Each village keeps a chronicle of its last 64 events (deaths, tiers, weddings, births, feasts, high levels) that the Ledger shows on a History tab (alpha 4).", "Part of the villager overhaul alpha 4; see docs/extensions/villagers/PLAN.md (A4-2)."]);
     add("Village life", "tier.village-adults", int(2, 1000), "10", &["Adults from which a settlement is a Village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "tier.town-adults", int(2, 1000), "20", &["Adults from which a settlement is a Town.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "tier.town-professions", int(1, 16), "6", &["Professions a Town needs.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
@@ -389,7 +391,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 308);
+        assert_eq!(keys.len(), 310);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

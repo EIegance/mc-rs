@@ -84,12 +84,20 @@ fn int(d: &[u8], o: usize) -> i32 {
     i32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
+/// The highest LOD level (`mc_lod::MAX_LEVEL`; this crate does not depend on `mc-lod`). A level past it would shift a section's size to zero
+/// (`32 << level`) and divide by it in the client's selection (crash audit 1115 #8), so a message that names one is not decoded.
+const MAX_LEVEL: u8 = 7;
+
 fn get_nodes(d: &[u8], at: usize) -> Option<Vec<Node>> {
     let n = u16::from_be_bytes([*d.get(at)?, *d.get(at + 1)?]) as usize;
     if n > MAX_NODES || d.len() != at + 2 + n * 9 {
         return None;
     }
-    Some((0..n).map(|i| (d[at + 2 + i * 9], int(d, at + 3 + i * 9), int(d, at + 7 + i * 9))).collect())
+    let nodes: Vec<Node> = (0..n).map(|i| (d[at + 2 + i * 9], int(d, at + 3 + i * 9), int(d, at + 7 + i * 9))).collect();
+    if nodes.iter().any(|n| n.0 > MAX_LEVEL) {
+        return None;
+    }
+    Some(nodes)
 }
 
 impl ToServer {
@@ -132,12 +140,15 @@ impl ToServer {
                 if n > MAX_NODES || d.len() != 5 + n * 13 {
                     return None;
                 }
-                let nodes = (0..n)
+                let nodes: Vec<(Node, u32)> = (0..n)
                     .map(|i| {
                         let o = 5 + i * 13;
                         ((d[o], int(d, o + 1), int(d, o + 5)), u32::from_be_bytes([d[o + 9], d[o + 10], d[o + 11], d[o + 12]]))
                     })
                     .collect();
+                if nodes.iter().any(|(n, _)| n.0 > MAX_LEVEL) {
+                    return None;
+                }
                 Some(ToServer::Want { dim: d[2] as i8, nodes })
             }
             _ => None,
@@ -194,7 +205,7 @@ impl ToClient {
             return None;
         }
         match d[1] {
-            K_CAPS if d.len() == 13 => Some(ToClient::Caps {
+            K_CAPS if d.len() == 13 && d[12] <= MAX_LEVEL => Some(ToClient::Caps {
                 world_uid: u64::from_be_bytes(d[2..10].try_into().ok()?),
                 max_distance_chunks: u16::from_be_bytes([d[10], d[11]]),
                 top_level: d[12],
@@ -208,7 +219,7 @@ impl ToClient {
             }
             K_END if d.len() >= 17 => {
                 let n = d[16] as usize;
-                if n > MAX_ROWS || d.len() != 17 + n * 2 {
+                if n > MAX_ROWS || d.len() != 17 + n * 2 || d[3] > MAX_LEVEL {
                     return None;
                 }
                 let rows = (0..n).map(|i| i16::from_be_bytes([d[17 + i * 2], d[18 + i * 2]])).collect();
@@ -293,6 +304,20 @@ mod tests {
             ToClient::Dirty { dim: 0, nodes: vec![] },
         ] {
             assert_eq!(ToClient::decode(&m.encode()), Some(m.clone()), "{m:?}");
+        }
+    }
+
+    /// Crash audit 1115 #8: a node level past `mc_lod::MAX_LEVEL` (7) is not decoded (ColumnEnd, Same, Dirty, Want, Caps).
+    #[test]
+    fn a_level_past_the_top_is_refused() {
+        let end = |level: u8| ToClient::ColumnEnd { dim: 0, node: (level, 1, 2), version: 3, rows: vec![] }.encode();
+        assert!(ToClient::decode(&end(7)).is_some());
+        for level in [8u8, 27, 31, 255] {
+            assert!(ToClient::decode(&end(level)).is_none(), "ColumnEnd level {level}");
+            assert!(ToClient::decode(&ToClient::Same { dim: 0, nodes: vec![(level, 0, 0)] }.encode()).is_none());
+            assert!(ToClient::decode(&ToClient::Dirty { dim: 0, nodes: vec![(1, 0, 0), (level, 0, 0)] }.encode()).is_none());
+            assert!(ToClient::decode(&ToClient::Caps { world_uid: 1, max_distance_chunks: 8, top_level: level }.encode()).is_none());
+            assert!(ToServer::decode(&ToServer::Want { dim: 0, nodes: vec![((level, 0, 0), 0)] }.encode()).is_none());
         }
     }
 

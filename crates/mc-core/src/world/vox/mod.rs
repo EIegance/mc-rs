@@ -7,6 +7,7 @@
 // (`VoxVillager` holds item stacks, whose NBT tags use `Cell`s; the world is single-threaded, so the shared record is an `Arc` for its cheap clone)
 #![allow(clippy::arc_with_non_send_sync)]
 
+pub mod adopt;
 pub mod barracks;
 pub mod beats;
 pub mod bell;
@@ -33,6 +34,10 @@ pub mod tiers;
 pub mod village_data;
 pub mod walk;
 #[cfg(test)]
+mod audit1115_tests;
+#[cfg(test)]
+mod balance_report;
+#[cfg(test)]
 mod soak_tests;
 #[cfg(test)]
 mod tests;
@@ -40,6 +45,8 @@ mod tests;
 mod walk_tests;
 #[cfg(test)]
 mod beats_tests;
+#[cfg(test)]
+mod moments_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

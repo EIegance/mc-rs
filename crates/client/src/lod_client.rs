@@ -123,7 +123,49 @@ pub struct RemoteStart<'a> {
     pub cache_mb: u32,
     /// The server's answer to the Hello (`None`: it has no LOD service).
     pub caps: Option<crate::lod_remote::Caps>,
+    /// Without `caps`: start the client-built cache empty (the first start of a connection; a cache built from the chunks of one connection only: another
+    /// world on the same address must not inherit it). Later starts of the same connection (a dimension round trip, LOD off and on) keep it.
+    pub wipe: bool,
 }
+
+/// SESSION-AUDIT 1115: a cache being opened on a thread of its own ([`LodClient::open`], [`LodClient::open_remote`]); the game thread polls it each tick.
+pub struct LodOpening {
+    rx: std::sync::mpsc::Receiver<std::io::Result<LodIngest>>,
+    root: PathBuf,
+    dimension: i32,
+    build: Option<Box<dyn FnOnce(LodIngest) -> LodClient + Send>>,
+}
+
+/// The state of a [`LodOpening`].
+pub enum OpenPoll {
+    Waiting,
+    /// The cache could not be opened (reported once; the caller starts again later or not at all).
+    Failed,
+    Ready(Box<LodClient>),
+}
+
+impl LodOpening {
+    pub fn dimension(&self) -> i32 {
+        self.dimension
+    }
+
+    pub fn poll(&mut self) -> OpenPoll {
+        match self.rx.try_recv() {
+            Ok(Ok(ingest)) => match self.build.take() {
+                Some(b) => OpenPoll::Ready(Box::new(b(ingest))),
+                None => OpenPoll::Failed,
+            },
+            Ok(Err(e)) => {
+                eprintln!("[lod] the terrain cache {} could not be opened: {e}", self.root.display());
+                OpenPoll::Failed
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => OpenPoll::Waiting,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => OpenPoll::Failed,
+        }
+    }
+}
+
+type Build = Box<dyn FnOnce(LodIngest) -> LodClient + Send>;
 
 /// LOD-SERVER-CACHE: a server fills the cache over `MCRS|Lod` (see `lod_remote`).
 struct RemoteLink {
@@ -197,11 +239,93 @@ pub struct LodClient {
 
 impl LodClient {
     /// Opens the cache of the world and starts the workers; `None` when the dimension is not covered or the cache cannot be opened (logged once).
+    #[cfg(test)]
     pub fn start(site: &LodSite, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32) -> Option<LodClient> {
+        let (root, build) = Self::local_plan(site, dimension, has_sky, distance_chunks, cache_mb)?;
+        match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
+            Ok(ingest) => Some(build(ingest)),
+            Err(e) => {
+                eprintln!("[lod] the terrain cache {} could not be opened: {e}", root.display());
+                None
+            }
+        }
+    }
+
+    /// [`LodClient::start`] with the cache opened on a thread of its own (the game thread never waits for the close of the previous cache or the scan of
+    /// its files; SESSION-AUDIT 1115). `None`: the dimension is not covered or no thread.
+    pub fn open(site: &LodSite, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32) -> Option<LodOpening> {
+        let (root, build) = Self::local_plan(site, dimension, has_sky, distance_chunks, cache_mb)?;
+        Self::spawn_open(root, cache_mb, dimension, false, build)
+    }
+
+    fn spawn_open(root: PathBuf, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
+        let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;
+        Some(LodOpening { rx, root, dimension, build: Some(build) })
+    }
+
+    fn local_plan(site: &LodSite, dimension: i32, has_sky: bool, distance_chunks: u32, cache_mb: u32) -> Option<(PathBuf, Build)> {
         let region_dir = region_dir(&site.save_dir, dimension)?;
         let root = cache_root(site);
+        let build: Build = Box::new(move |ingest| LodClient {
+            #[cfg(feature = "vulkan")]
+            draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
+            #[cfg(feature = "vulkan")]
+            changed: Vec::new(),
+            #[cfg(feature = "vulkan")]
+            draw_wait: 0,
+            ingest: Some(ingest),
+            seed_info: None,
+            seed_async: SeedAsync::default(),
+            seed: None,
+            dim: dimension,
+            has_sky,
+            region_dir: Some(region_dir),
+            live: true,
+            remote: None,
+            pending: Debounce::default(),
+            planned: None,
+            distance: distance_chunks as i32,
+            cache_mb,
+            ring: None,
+            center: (0, 0),
+            submitted: 0,
+        });
+        Some((root, build))
+    }
+
+    /// LOD-SERVER-CACHE: the cache of a server (`lodcache/<server>/<world>`). With `caps` (the server answered the Hello) the server fills it and the client
+    /// ingests nothing of its own; without (the server has no LOD service) the client builds its own from the chunks it holds, like single player does but
+    /// without a save to import. `None` when the dimension is not covered or the cache cannot be opened.
+    #[cfg(test)]
+    pub fn start_remote(a: RemoteStart<'_>) -> Option<LodClient> {
+        let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
+        if wipe {
+            let _ = std::fs::remove_dir_all(&root);
+        }
         match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
-            Ok(ingest) => Some(LodClient {
+            Ok(ingest) => Some(build(ingest)),
+            Err(e) => {
+                eprintln!("[lod] the terrain cache {} could not be opened: {e}", root.display());
+                None
+            }
+        }
+    }
+
+    /// [`LodClient::start_remote`] with the wipe (when asked for) and the opening of the cache on a thread of its own, in that order, after the close of the
+    /// previous ingest of the root (SESSION-AUDIT 1115). `None`: the dimension is not covered or no thread.
+    pub fn open_remote(a: RemoteStart<'_>) -> Option<LodOpening> {
+        let dimension = a.dimension;
+        let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
+        Self::spawn_open(root, cache_mb, dimension, wipe, build)
+    }
+
+    fn remote_plan(a: RemoteStart<'_>) -> Option<(PathBuf, u32, bool, Build)> {
+        let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps, wipe } = a;
+        region_dir(Path::new(""), dimension)?;
+        let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
+        let build: Build = Box::new(move |ingest| {
+            #[cfg_attr(not(feature = "vulkan"), allow(unused_mut))]
+            let mut c = LodClient {
                 #[cfg(feature = "vulkan")]
                 draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
                 #[cfg(feature = "vulkan")]
@@ -214,9 +338,9 @@ impl LodClient {
                 seed: None,
                 dim: dimension,
                 has_sky,
-                region_dir: Some(region_dir),
-                live: true,
-                remote: None,
+                region_dir: None,
+                live: caps.is_none(),
+                remote: caps.map(|caps| RemoteLink { session: crate::lod_remote::Session::new(dimension as i8), caps, age: 0 }),
                 pending: Debounce::default(),
                 planned: None,
                 distance: distance_chunks as i32,
@@ -224,63 +348,14 @@ impl LodClient {
                 ring: None,
                 center: (0, 0),
                 submitted: 0,
-            }),
-            Err(e) => {
-                eprintln!("[lod] the terrain cache {} could not be opened: {e}", root.display());
-                None
+            };
+            #[cfg(feature = "vulkan")]
+            if let Some(d) = c.draw.as_mut() {
+                d.gate(c.remote.is_some());
             }
-        }
-    }
-
-    /// LOD-SERVER-CACHE: the cache of a server (`lodcache/<server>/<world>`). With `caps` (the server answered the Hello) the server fills it and the client
-    /// ingests nothing of its own; without (the server has no LOD service) the client builds its own from the chunks it holds, like single player does but
-    /// without a save to import. `None` when the dimension is not covered or the cache cannot be opened.
-    pub fn start_remote(a: RemoteStart<'_>) -> Option<LodClient> {
-        let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps } = a;
-        region_dir(Path::new(""), dimension)?;
-        let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
-        if caps.is_none() {
-            // (a cache built from the chunks of one session only: another world on the same address must not inherit it)
-            let _ = std::fs::remove_dir_all(&root);
-        }
-        match LodIngest::open(&root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL) {
-            Ok(ingest) => {
-                #[cfg_attr(not(feature = "vulkan"), allow(unused_mut))]
-                let mut c = LodClient {
-                    #[cfg(feature = "vulkan")]
-                    draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
-                    #[cfg(feature = "vulkan")]
-                    changed: Vec::new(),
-                    #[cfg(feature = "vulkan")]
-                    draw_wait: 0,
-                    ingest: Some(ingest),
-                    seed_info: None,
-                    seed_async: SeedAsync::default(),
-                    seed: None,
-                    dim: dimension,
-                    has_sky,
-                    region_dir: None,
-                    live: caps.is_none(),
-                    remote: caps.map(|caps| RemoteLink { session: crate::lod_remote::Session::new(dimension as i8), caps, age: 0 }),
-                    pending: Debounce::default(),
-                    planned: None,
-                    distance: distance_chunks as i32,
-                    cache_mb,
-                    ring: None,
-                    center: (0, 0),
-                    submitted: 0,
-                };
-                #[cfg(feature = "vulkan")]
-                if let Some(d) = c.draw.as_mut() {
-                    d.gate(c.remote.is_some());
-                }
-                Some(c)
-            }
-            Err(e) => {
-                eprintln!("[lod] the terrain cache {} could not be opened: {e}", root.display());
-                None
-            }
-        }
+            c
+        });
+        Some((root, cache_mb, wipe && caps.is_none(), build))
     }
 
     /// SEEDGEN-LOD: reads the save's seed and generator config (single player) on a thread of its own: it opens the save and the worldgen store, which must not hold a frame.
@@ -845,7 +920,7 @@ mod tests {
     fn a_cache_a_server_fills_takes_what_the_server_sends_and_ingests_nothing_of_its_own() {
         use mc_net::lod_channel as lc;
         let game = tempfile::tempdir().unwrap();
-        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "0000000000000005", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: Some(caps()) }).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "0000000000000005", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: Some(caps()), wipe: false }).expect("the cache opens");
         assert!(lod.is_server_fed());
         assert_eq!(lod.server_cap(), Some(80));
         assert!(game.path().join("lodcache").join("host_25565").join("0000000000000005").exists());
@@ -885,13 +960,59 @@ mod tests {
         drop(lod.ingest.take());
     }
 
+    fn wait_open(mut o: LodOpening) -> LodClient {
+        let t = Instant::now();
+        loop {
+            match o.poll() {
+                OpenPoll::Ready(c) => return *c,
+                OpenPoll::Failed => panic!("the cache did not open"),
+                OpenPoll::Waiting => {}
+            }
+            assert!(t.elapsed() < Duration::from_secs(30), "the cache opens in the background");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_client_built_cache_survives_a_restart_of_the_lod_client_and_is_wiped_only_on_the_first_start_of_a_connection() {
+        let game = tempfile::tempdir().unwrap();
+        let dir = mc_lod::key::client_cache_dir(game.path(), "host_25565", "client-built");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.txt"), b"from an earlier connection").unwrap();
+        let start = |wipe: bool, dimension: i32| {
+            LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe })
+        };
+        // the first start of the connection: empty (and the game thread did not wait for it)
+        let t = Instant::now();
+        let opening = start(true, 0).expect("the overworld is covered");
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert_eq!(opening.dimension(), 0);
+        let lod = wait_open(opening);
+        assert!(!dir.join("old.txt").exists());
+        // this connection's terrain
+        std::fs::write(dir.join("built-this-session.txt"), b"x").unwrap();
+        // a dimension round trip: the client is dropped (its cache closes in the background) and a new one starts at once, without a wipe
+        drop(lod);
+        let lod = wait_open(start(false, 0).unwrap());
+        assert!(dir.join("built-this-session.txt").exists(), "the cache built this session is kept across the restart");
+        drop(lod);
+        let lod = wait_open(start(false, 0).unwrap());
+        assert!(dir.join("built-this-session.txt").exists());
+        drop(lod);
+        // the Nether is not covered: nothing is started, nothing deleted
+        assert!(start(true, -1).is_none());
+        assert!(dir.join("built-this-session.txt").exists());
+        // (the close of the last client must be over before the temp dir goes)
+        drop(wait_open(start(false, 0).unwrap()));
+    }
+
     #[test]
     fn a_server_without_the_service_gets_a_cache_built_from_the_chunks_the_client_holds_and_started_empty() {
         let game = tempfile::tempdir().unwrap();
         let dir = mc_lod::key::client_cache_dir(game.path(), "host_25565", "client-built");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("old.txt"), b"from an earlier session").unwrap();
-        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None }).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).expect("the cache opens");
         assert!(!lod.is_server_fed() && lod.server_cap().is_none());
         assert!(!dir.join("old.txt").exists(), "another session's chunks are not this world's");
         let world = world_with(&[(0, 0)]);
@@ -901,7 +1022,7 @@ mod tests {
         assert_eq!(lod.submitted, 1, "the chunk the server sent is voxelized, as in single player");
         assert_eq!(lod.remote_message(&[1, 2, 3]), None, "no remote link: nothing to route");
         assert!(lod.remote_tick(now).is_empty());
-        assert!(LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "x", dimension: -1, has_sky: false, distance_chunks: 80, cache_mb: 256, caps: None }).is_none(), "the Nether is not covered");
+        assert!(LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "x", dimension: -1, has_sky: false, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).is_none(), "the Nether is not covered");
         drop(lod.ingest.take());
     }
 

@@ -45,8 +45,25 @@ pub fn stamp_dir() -> PathBuf {
     PathBuf::from("stamps")
 }
 
+/// The folder inside the stamp folder that keeps every version of every stamp by its content (`<sha>.stamp`): a library name points at the newest,
+/// but a saved config may still name an older one (Studio audit 1115: re-sculpting a stamp overwrote the bytes the old sha stood for).
+const VERSIONS: &str = "versions";
+
+/// Puts the kept versions in `dir` into the stamp library (not into the list the page shows). The count.
+fn register_versions(dir: &std::path::Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir.join(VERSIONS)) else { return 0 };
+    let mut n = 0;
+    for p in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "stamp")) {
+        if let Ok(bytes) = std::fs::read(&p) {
+            n += usize::from(stamps::register(&bytes).is_ok());
+        }
+    }
+    n
+}
+
 fn ensure_loaded() {
     LOADED.call_once(|| {
+        register_versions(&stamp_dir());
         let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(rd) = std::fs::read_dir(stamp_dir()) {
             let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "stamp")).collect();
@@ -145,10 +162,7 @@ fn save(name: &str, stamp: &Stamp) -> Result<String, String> {
     ensure_loaded();
     let bytes = stamp.encode();
     let sha = stamps::register(&bytes)?;
-    let dir = stamp_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(format!("{name}.stamp"));
-    std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_files(&stamp_dir(), name, &sha, &bytes)?;
     let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     match k.iter_mut().find(|x| x.name == name) {
         Some(x) => {
@@ -159,6 +173,18 @@ fn save(name: &str, stamp: &Stamp) -> Result<String, String> {
         None => k.push(Known { name: name.to_string(), sha: sha.clone(), kind: stamp.kind(), saved: true }),
     }
     Ok(sha)
+}
+
+/// `<name>.stamp` (the newest under that name) and `versions/<sha>.stamp` (kept for good: configs name stamps by content).
+fn write_files(dir: &std::path::Path, name: &str, sha: &str, bytes: &[u8]) -> Result<(), String> {
+    let vdir = dir.join(VERSIONS);
+    std::fs::create_dir_all(&vdir).map_err(|e| format!("{}: {e}", vdir.display()))?;
+    let kept = vdir.join(format!("{sha}.stamp"));
+    if !kept.exists() {
+        std::fs::write(&kept, bytes).map_err(|e| format!("{}: {e}", kept.display()))?;
+    }
+    let path = dir.join(format!("{name}.stamp"));
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn forget(name: &str) {
@@ -387,6 +413,11 @@ pub struct Env<'a> {
 }
 
 impl StampsPage {
+    /// A sculpt window is open with strokes that were not saved.
+    pub fn sculpt_dirty(&self) -> bool {
+        self.sculpt.as_ref().is_some_and(|s| s.dirty)
+    }
+
     fn thumb(&mut self, ctx: &egui::Context, sha: &str) -> Option<egui::TextureId> {
         if let Some(t) = self.thumbs.iter().find(|t| t.sha == sha) {
             return Some(t.tex.id());
@@ -521,7 +552,7 @@ impl StampsPage {
                     self.add_new(&format!("{}-copy", sel.name), (*s).clone());
                 }
             }
-            if ui.add_enabled(edit && sel.saved, egui::Button::new("Save to my library")).on_hover_text("Keeps a stamp that came with the config or a pack in the Studio's own folder.").clicked() {
+            if ui.add_enabled(edit && !sel.saved, egui::Button::new("Save to my library")).on_hover_text("Keeps a stamp that came with the config or a pack in the Studio's own folder.").clicked() {
                 if let Some(s) = stamps::lookup(&sel.sha) {
                     if let Err(e) = save(&sel.name, &s) {
                         self.status = Some((false, e));
@@ -579,6 +610,10 @@ impl StampsPage {
                 SculptOut::None => {}
                 SculptOut::Cancel => self.sculpt = None,
                 SculptOut::Save { name, stamp, orig, update_uses } => {
+                    // a new version that does not take over the old one's uses, while the old one is still used: a new name, so a pack
+                    // never meets two stamps called alike
+                    let still_used = orig.as_ref().is_some_and(|o| !uses_of(env.doc, o).is_empty());
+                    let name = if !update_uses && still_used && all.iter().any(|k| k.name == name && Some(&k.sha) == orig.as_ref()) { unique_name(&name) } else { name };
                     match save(&name, &stamp) {
                         Ok(sha) => {
                             self.status = Some((true, format!("Saved {name} ({}).", &sha[..8])));
@@ -1125,6 +1160,24 @@ mod tests {
         assert_eq!(uses_of(&doc, "x1"), vec!["band_biomes[0].stamps[0].stamp".to_string(), "carvers.extra[0].stamps[0].stamp".to_string()]);
         assert_eq!(uses_of(&doc, "x2").len(), 1);
         assert!(uses_of(&doc, "nope").is_empty());
+    }
+
+    #[test]
+    fn a_re_sculpted_stamp_keeps_the_old_versions_bytes_for_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = sculpt::new_height(HeightPreset::Cone, 32, 4, 20.0);
+        let new = sculpt::new_height(HeightPreset::Cone, 32, 4, 33.0);
+        let (old_bytes, new_bytes) = (old.encode(), new.encode());
+        let (old_sha, new_sha) = (mc_worldgen_config::canonical::sha256_hex(&old_bytes), mc_worldgen_config::canonical::sha256_hex(&new_bytes));
+        assert_ne!(old_sha, new_sha);
+        write_files(tmp.path(), "mesa", &old_sha, &old_bytes).unwrap();
+        write_files(tmp.path(), "mesa", &new_sha, &new_bytes).unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("mesa.stamp")).unwrap(), new_bytes, "the name points at the newest");
+        assert!(tmp.path().join(VERSIONS).join(format!("{old_sha}.stamp")).is_file(), "the old content is still there");
+        // a restart: the library is read again, and both shas are loadable
+        assert_eq!(register_versions(tmp.path()), 2);
+        assert!(stamps::raw(&old_sha).is_some() && stamps::raw(&new_sha).is_some());
+        assert_eq!(register_versions(&tmp.path().join("nothing")), 0);
     }
 
     #[test]

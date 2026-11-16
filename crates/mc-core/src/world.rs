@@ -3258,6 +3258,10 @@ pub struct ChunkSource {
     /// Extension `worldgen` (WG-C1): the frontier and old-chunk summaries of the active config version, for chunk blending (WG-C2).
     /// `None` (a new world, a world without a frontier, the extension off) = nothing to blend with = the generator runs as before.
     pub blend: Option<std::sync::Arc<crate::blend::BlendContext>>,
+    /// Extension `worldgen` (AUDIT-1115 #5b): a reader of the world's stored versions, independent of the blend context (which is `None` while
+    /// the frontier is missing or damaged), so the Deep of an old chunk is made from the config its stamp names whatever blending does.
+    pub(crate) loader: Option<mc_worldgen_config::ConfigLoader>,
+    loaded_configs: std::sync::Mutex<HashMap<String, Option<std::sync::Arc<crate::gen_config::GenConfig>>>>,
     /// The Nether's generator (then `structures` holds only the fortress): `NetherChunkGenerator`.
     pub nether: Option<crate::nether::NetherGenerator>,
     /// The End's generator: `TheEndChunkGenerator` (no structures).
@@ -3265,6 +3269,9 @@ pub struct ChunkSource {
     pub seed: i64,
     /// `placeStructures` (server.properties `generate-structures`).
     pub place_structures: bool,
+    /// The level's `generate-structures` flag as it was given, before a Beta config switched `place_structures` off (a live pack swap away
+    /// from Beta turns structures back on only when the level has them).
+    pub map_features: bool,
     /// Each biome object's `largeTree` (`Biome.largeTree`): persistent state, see `LargeOakTreeFeature` (D31).
     pub(crate) big_oaks: HashMap<i32, LargeOakTreeFeature>,
     /// Biomes whose `FeatureDecorator` is decorating (its `world` field is set): re-entering throws "Already
@@ -3308,6 +3315,7 @@ impl ChunkSource {
     ) -> Self {
         // (the Beta 1.7.3 mode has no villages, mineshafts, strongholds or temples)
         let beta = config.beta.as_ref().map(|_| std::sync::Arc::new(crate::beta::BetaGenerator::new(seed)));
+        let map_features = place_structures;
         let place_structures = place_structures && beta.is_none();
         Self {
             generator: OverworldGenerator::with_config(seed, config.clone()),
@@ -3315,6 +3323,7 @@ impl ChunkSource {
             end: None,
             seed,
             place_structures,
+            map_features,
             big_oaks: HashMap::new(),
             decorating: std::collections::HashSet::new(),
             load_order: Vec::new(),
@@ -3334,6 +3343,8 @@ impl ChunkSource {
             config,
             gen_stamp: None,
             blend: None,
+            loader: None,
+            loaded_configs: std::sync::Mutex::new(HashMap::new()),
             populating: 0,
             cascades: Vec::new(),
             generator_type,
@@ -3382,6 +3393,25 @@ impl ChunkSource {
         }
     }
 
+    /// Extension `worldgen`: the reader of the world's stored versions ([`config_for_stamp`](Self::config_for_stamp)).
+    pub fn set_config_loader(&mut self, loader: Option<mc_worldgen_config::ConfigLoader>) {
+        self.loader = loader;
+        self.loaded_configs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    }
+
+    /// The config an old chunk's stamp names, when it can be run again: the blend context's answer, else the world's stored versions.
+    pub fn config_for_stamp(&self, stamp: &crate::chunk::GenStamp) -> Option<std::sync::Arc<crate::gen_config::GenConfig>> {
+        if let Some(c) = self.blend.as_ref().and_then(|b| b.old_config(stamp)) {
+            return Some(c);
+        }
+        if stamp.engine != mc_worldgen_config::ENGINE_VERSION {
+            return None;
+        }
+        let loader = self.loader.as_ref()?;
+        let mut cache = self.loaded_configs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.entry(stamp.config.clone()).or_insert_with(|| loader.config_for_hash(&stamp.config).map(|c| std::sync::Arc::new(c.gen))).clone()
+    }
+
     /// Extension `worldgen` (chunk blending, WG-C2): new chunks near the chunks of the frontier are blended with them (`None`: no
     /// blending). The terrain workers' queue is dropped (their chunks were made without it).
     pub fn set_blend(&mut self, blend: Option<std::sync::Arc<crate::blend::BlendContext>>) {
@@ -3419,9 +3449,8 @@ impl ChunkSource {
         }
         // (WG-BETA-1: the Beta 1.7.3 mode makes its own chunks and has no structures)
         self.beta = config.beta.as_ref().map(|_| std::sync::Arc::new(crate::beta::BetaGenerator::new(self.seed)));
-        if self.beta.is_some() {
-            self.place_structures = false;
-        }
+        // (AUDIT-1115 #6: and back on when a swap leaves Beta; without this no structure started until the server restarted)
+        self.place_structures = self.map_features && self.beta.is_none();
         self.config = config;
         self.gen_stamp = stamp;
         #[cfg(feature = "perf-layer")]
