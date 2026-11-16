@@ -99,3 +99,71 @@ fn the_errand_flag_follows_the_schedule_goal() {
     }
     assert!(errand, "the walk to the bed is an errand");
 }
+
+/// A fence ring (x 7..=13, z -3..=3, y 61) round a pen with the only way in a closed fence gate at (7, 61, 0), a bed inside at (10, 61, 1).
+fn gated_pen(w: &mut World) {
+    for x in 7..=13 {
+        for z in -3..=3 {
+            if x == 7 || x == 13 || z == -3 || z == 3 {
+                put(w, x, 61, z, 85, 0);
+            }
+        }
+    }
+    put(w, 7, 61, 0, 107, 1);
+    bed(w, 10, 1);
+}
+
+fn last_node(w: &mut World, m: &crate::entity::PathMob, nav: &crate::world::ai::Navigation) -> (i32, i32, i32) {
+    let p = w.nav_find_path_xyz(&m.base, &m.living, nav, 10.5, 61.0, 1.5, 3).expect("a path");
+    *p.nodes.last().expect("a node")
+}
+
+/// The search: a vanilla mob stops at the fence; a VOX walker (the flag) goes through the closed gate.
+#[test]
+fn only_a_walker_with_the_gate_flag_plans_through_a_closed_fence_gate() {
+    let mut w = flat(VoxConfig::default());
+    gated_pen(&mut w);
+    let mut m = w.new_villager(0, 0.5, 61.0, 0.5);
+    World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 61.0, 0.5, 0.0, 0.0);
+    let mut nav = crate::world::ai::Navigation::new();
+    nav.can_open_doors = true;
+    let outside = last_node(&mut w, &m, &nav);
+    assert!(outside.0 <= 6, "{outside:?}");
+    nav.can_pass_gates = true;
+    let inside = last_node(&mut w, &m, &nav);
+    assert!(inside.0 >= 9, "{inside:?}");
+}
+
+/// A VOX villager walks to its bed in a pen whose only entrance is a gate: the gate opens for it and is shut again behind it (no animal gets out).
+#[test]
+fn a_vox_villager_opens_a_fence_gate_and_closes_it_behind_itself() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    gated_pen(&mut w);
+    let id = spawn(&mut w, 0.5, 0.5, with_bed(10, 1));
+    let mut opened = false;
+    for t in 13000..13700 {
+        run(&mut w, t, 1);
+        opened |= w.get_block_metadata(7, 61, 0) & 4 != 0;
+    }
+    let v = vox_of(&w, id);
+    assert!(dist(at(&w, id), 10.5, 0.5) <= 2.5, "{:?} {v:?}", at(&w, id));
+    assert!(opened, "the gate never opened");
+    assert_eq!(w.get_block_metadata(7, 61, 0) & 4, 0, "the gate is shut again");
+    assert_eq!(w.get_block(7, 61, 0), 107);
+    assert!(w.vox.as_ref().is_some_and(|v| v.rt.gates.is_empty()), "no gate is left on the list");
+}
+
+/// A gate with no villager near it is closed within a few ticks (also one a villager abandoned), and a vanilla-world gate someone else opened is left alone.
+#[test]
+fn an_abandoned_open_gate_is_closed_and_a_foreign_gate_is_not_touched() {
+    let mut w = flat(VoxConfig::default());
+    gated_pen(&mut w);
+    put(&mut w, 7, 61, 0, 107, 1 | 4);
+    put(&mut w, 13, 61, 0, 107, 1 | 4);
+    let now = 100;
+    w.vox.as_mut().expect("VOX").rt.gates.push((7, 61, 0, now));
+    w.time = 100;
+    w.vox_tick();
+    assert_eq!(w.get_block_metadata(7, 61, 0) & 4, 0);
+    assert_eq!(w.get_block_metadata(13, 61, 0) & 4, 4, "a player's open gate stays");
+}

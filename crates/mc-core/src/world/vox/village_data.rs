@@ -44,6 +44,7 @@ impl World {
 
     /// The per-tick VOX work of the world: the time-jump watch, the dusk hooks (muster, march-out) of the patrol groups, and every 100 ticks the village pass.
     pub(in crate::world) fn vox_tick(&mut self) {
+        self.vox_gates_close();
         let dt = self.day_time;
         let now = self.time;
         let Some(vox) = self.vox.as_mut() else { return };

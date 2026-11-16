@@ -21,7 +21,7 @@ pub(super) struct MemoKey {
     pub start: (i32, i32, i32),
     pub target: (i32, i32, i32),
     pub bounds: (i32, i32, i32),
-    /// can_float (as the search ran: false for a swimmer in water) | can_open_doors << 1 | can_walk_through_doors << 2
+    /// can_float (as the search ran: false for a swimmer in water) | can_open_doors << 1 | can_walk_through_doors << 2 | can_pass_gates << 3
     pub flags: u8,
     pub range: u32,
     pub safe_fall: i32,
