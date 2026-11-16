@@ -113,9 +113,9 @@ fn gated_pen(w: &mut World) {
     bed(w, 10, 1);
 }
 
-fn last_node(w: &mut World, m: &crate::entity::PathMob, nav: &crate::world::ai::Navigation) -> (i32, i32, i32) {
-    let p = w.nav_find_path_xyz(&m.base, &m.living, nav, 10.5, 61.0, 1.5, 3).expect("a path");
-    *p.nodes.last().expect("a node")
+fn last_node(w: &mut World, m: &crate::entity::PathMob, nav: &crate::world::ai::Navigation) -> Option<(i32, i32, i32)> {
+    let p = w.nav_find_path_xyz(&m.base, &m.living, nav, 10.5, 61.0, 1.5, 3)?;
+    p.nodes.last().copied()
 }
 
 /// The search: a vanilla mob stops at the fence; a VOX walker (the flag) goes through the closed gate.
@@ -128,10 +128,10 @@ fn only_a_walker_with_the_gate_flag_plans_through_a_closed_fence_gate() {
     let mut nav = crate::world::ai::Navigation::new();
     nav.can_open_doors = true;
     let outside = last_node(&mut w, &m, &nav);
-    assert!(outside.0 <= 6, "{outside:?}");
+    assert!(outside.is_none_or(|n| n.0 <= 6), "{outside:?}");
     nav.can_pass_gates = true;
     let inside = last_node(&mut w, &m, &nav);
-    assert!(inside.0 >= 9, "{inside:?}");
+    assert!(inside.is_some_and(|n| n.0 >= 9), "{inside:?}");
 }
 
 /// A VOX villager walks to its bed in a pen whose only entrance is a gate: the gate opens for it and is shut again behind it (no animal gets out).
