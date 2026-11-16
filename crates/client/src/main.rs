@@ -99,6 +99,7 @@ mod custom_painting;
 mod my_art;
 mod my_art_screen;
 mod vox_ledger_screen;
+mod vox_setup_screen;
 mod vox_show;
 mod vox_ui;
 mod creative;
@@ -2325,8 +2326,17 @@ impl App {
         }
         // VOX: a VillageInfo (the Ledger block, the Consul) opens the Ledger screen; an open one reads the refreshed data itself
         if vox_ui::take_open_ledger() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxLedgerScreen") {
+            // (a Ledger that was set up while its setup screen was open: the setup screen gives way)
+            if self.stack.last().is_some_and(|s| s.type_name() == "VoxSetupScreen") {
+                self.handle(Action::Close, event_loop);
+            }
             self.set_grab(false);
             self.handle(Action::Open(Box::new(vox_ledger_screen::VoxLedgerScreen::new())), event_loop);
+        }
+        // VOX: a SetupStatus (a Ledger that is not set up yet) opens the setup screen; an open one reads the refreshed status itself
+        if vox_ui::take_open_setup() && self.game.is_some() && !self.stack.last().is_some_and(|s| matches!(s.type_name(), "VoxSetupScreen" | "VoxLedgerScreen")) {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(vox_setup_screen::VoxSetupScreen::new())), event_loop);
         }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {

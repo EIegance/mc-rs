@@ -5,7 +5,9 @@
 use super::World;
 use crate::entity::{Entity, MobKind};
 use crate::vox_ext::view::{self, VillageStats};
-use crate::vox_ext::VoxVillager;
+use crate::vox_ext::ledger::{LedgerSetup, SetupConsul, SetupRoom, LEDGER_ROOM_MIN};
+use crate::vox_ext::{Prof, VoxVillager};
+use crate::world::vox::scan::RoomState;
 
 /// How far (blocks, horizontally) from its Ledger a villager still belongs to a village.
 pub const VOX_VILLAGE_REACH: f64 = 96.0;
@@ -75,6 +77,57 @@ impl World {
     /// The village whose Ledger block is exactly here.
     pub fn vox_village_with_ledger(&self, x: i32, y: i32, z: i32) -> Option<usize> {
         self.vox.as_ref()?.villages.iter().position(|v| v.ledger.is_some_and(|l| (l.x, l.y, l.z) == (x, y, z)))
+    }
+
+    /// Whether the cell is inside a village: the rule a Ledger's claim needs (a vanilla village within 32 blocks of its radius, the one `vox_village_at` records it in).
+    pub fn vox_ledger_in_village(&self, pos: [i32; 3]) -> bool {
+        self.vox.is_some() && self.villages.nearest_village(pos[0], pos[1], pos[2], 32).is_some()
+    }
+
+    /// The setup status of the Ledger block at `pos` (the three rules of a claim: inside a village, a big enough room, an unemployed villager to claim it). None with the
+    /// overhaul off. Reads the world (the room flood), so the server asks it at most about once a second per open setup screen.
+    pub fn vox_ledger_setup(&mut self, pos: (i32, i32, i32)) -> Option<LedgerSetup> {
+        let cfg = self.vox.as_ref()?.cfg.clone();
+        let p = [pos.0, pos.1, pos.2];
+        let inside = self.vox_ledger_in_village(p);
+        let (village_id, village_name) = match self.vox_village_by_centre(pos.0, pos.1, pos.2).and_then(|i| self.vox.as_ref()?.villages.get(i)) {
+            Some(v) if inside => (v.id, v.name.clone()),
+            _ => (-1, String::new()),
+        };
+        // the nearest village of the world, inside or not
+        let nearest = self.villages.list.iter().map(|&v| &self.villages.arena[v]).map(|v| {
+            let d = [v.center.0 - pos.0, v.center.1 - pos.1, v.center.2 - pos.2].map(f64::from);
+            ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(), v.radius)
+        });
+        let (distance, radius) = nearest.min_by(|a, b| a.0.total_cmp(&b.0)).map_or((-1, 0), |(d, r)| (d.round() as i32, r));
+        let (room, floor) = match self.vox_ledger_room(&cfg, p) {
+            None => (SetupRoom::NoSpace, 0),
+            Some(r) => match r.state {
+                RoomState::Unknown => (SetupRoom::Unknown, 0),
+                RoomState::NotInRoom => (SetupRoom::Open, 0),
+                RoomState::Ok if r.eff >= f64::from(LEDGER_ROOM_MIN) => (SetupRoom::Ok, r.eff as i32),
+                RoomState::Ok => (SetupRoom::TooSmall, r.eff as i32),
+            },
+        };
+        // who claims it: a villager already holding it, else the unemployed ones near (the claim search's reach)
+        let (mut claimed, mut free) = (false, 0);
+        for id in self.vox_villagers_near(f64::from(pos.0), f64::from(pos.1), f64::from(pos.2), f64::from(cfg.jobs_search_radius), f64::from(cfg.jobs_search_vertical)) {
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
+            let Some(v) = m.vil.vox.as_deref() else { continue };
+            if v.job == Some(p) && matches!(v.prof, Prof::Unemployed | Prof::Consul) {
+                claimed = true;
+            } else if v.prof == Prof::Unemployed && v.job.is_none() && m.age >= 0 {
+                free += 1;
+            }
+        }
+        let consul = if claimed {
+            SetupConsul::Claimed
+        } else if free > 0 {
+            SetupConsul::Free
+        } else {
+            SetupConsul::None
+        };
+        Some(LedgerSetup { inside, village_id, village_name, distance, radius, room, floor, consul, free })
     }
 
     /// The villagers (with VOX state) of village `vi`, in entity id order.

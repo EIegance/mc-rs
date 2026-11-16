@@ -264,6 +264,10 @@ pub struct ServerPlayer {
     pub vox_registered: bool,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
+    /// The client lists `MCRS|Vox.Setup`: it draws the Ledger setup screen (2026-11-15).
+    pub vox_setup: bool,
+    /// The world time of the last SetupAsk answered (an ask is answered at most every 5 ticks).
+    pub vox_setup_at: i64,
     /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
     pub vox_inspect_at: i64,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
@@ -373,6 +377,8 @@ impl ServerPlayer {
             ench_registered: false,
             vox_registered: false,
             vox_enter: None,
+            vox_setup: false,
+            vox_setup_at: i64::MIN,
             vox_inspect_at: i64::MIN,
             ench_capable: false,
             sort_registered: false,

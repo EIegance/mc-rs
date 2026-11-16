@@ -233,7 +233,7 @@ pub fn mark_tooltip(code: u8, met: bool, entity: i32) -> Vec<String> {
     vox_ui::need_tooltip(code, met, row.as_ref())
 }
 
-fn mark(ctx: &mut Ctx, x: i32, y: i32, ok: bool) {
+pub(crate) fn mark(ctx: &mut Ctx, x: i32, y: i32, ok: bool) {
     let colour = if ok { 0xFF22AA22u32 } else { 0xFFCC2222 };
     gui::fill(&mut ctx.tess, x, y, x + 7, y + 7, 0xFF000000u32 as i32);
     gui::fill(&mut ctx.tess, x + 1, y + 1, x + 6, y + 6, colour as i32);
