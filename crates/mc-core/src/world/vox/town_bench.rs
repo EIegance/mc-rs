@@ -86,8 +86,12 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
     let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
     let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0, 0));
     let peak_ns = rows.iter().map(|r| r.2).max().unwrap_or(0);
+    let mut top: Vec<&&(i64, u64, u128, u128)> = rows.iter().collect();
+    top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
+    let top5: Vec<String> = top.iter().take(6).map(|r| format!("{}:{}:{:.1}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
     format!(
-        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        "{name}: top6 {} | mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        top5.join(" "),
         si as f64 / n,
         si as f64 / n / f64::from(villagers),
         sn as f64 / n / 1000.0,
@@ -156,13 +160,13 @@ fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
     if want("gather") {
         // A4-4: the gather window with friends at the bell (chatter, the pairs found), 9300..9800
         let mut w = make();
-        let rows = run(&mut w, 9300, 9800);
+        let rows = run(&mut w, 9300, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(9800));
         out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>()));
     }
     if want("dusk") {
         // A4-4: the evening (friends walk home together, the children see the patrol off), 11500..13100
         let mut w = make();
-        let rows = run(&mut w, 11500, 13100);
+        let rows = run(&mut w, 11500, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(13100));
         out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>()));
     }
     if want("dawn") {
@@ -228,4 +232,27 @@ fn the_claim_view_answers_like_the_box_scan() {
     }
     assert!(asked > 100);
     assert!(probes.iter().any(|p| w.vox_claimed_by_other(false, *p, 0)), "some position is taken");
+}
+
+/// The villagers of a town have no uuid (zero), and still each its own day shift: the town does not gather, eat and go to bed in one tick.
+#[test]
+fn villagers_without_a_uuid_get_their_own_day_shift() {
+    let w = build_with(1, 40, 6, 28, true);
+    let mut offs: Vec<i32> = w
+        .entity_map
+        .values()
+        .filter_map(|e| match e {
+            Entity::PathMob(m) if m.kind == MobKind::Villager => Some(rules::offset_of(rules::vox_key(&m.base), 600)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offs.len(), 40);
+    offs.sort_unstable();
+    offs.dedup();
+    assert!(offs.len() >= 30, "{} different shifts of 40", offs.len());
+    assert!(offs[0] < -300 && offs[offs.len() - 1] > 300, "spread over the range: {offs:?}");
+    // a villager that has a uuid keeps it
+    let mut b = crate::entity::EntityBase::new();
+    b.uuid = (5, 6);
+    assert_eq!(rules::vox_key(&b), (5, 6));
 }
