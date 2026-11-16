@@ -334,6 +334,8 @@ struct Inner {
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
     window: [i32; 2],
+    /// The outer edge of the cover mask in blocks (`cover_rect`), for the terrain's light ramp.
+    seam: Option<[f32; 4]>,
     /// GP-1 R1: the full detail ring is on (the water surface of level 0 is lowered to vanilla's height, `lod.wgsl`).
     ring: bool,
     /// The newest frame serial recorded (the tag of a deferred free).
@@ -516,6 +518,22 @@ pub fn mask_get(mask: &[u32], window: [i32; 2], cx: i32, cz: i32) -> bool {
     }
 }
 
+/// The bounding rectangle of the marked chunk columns in blocks `[min x, min z, max x, max z]` (the outer edge of the real terrain, where the light ramp of
+/// the last chunk starts); None for an empty mask.
+pub fn cover_rect(window: [i32; 2], mask: &[u32]) -> Option<[f32; 4]> {
+    let (mut x0, mut x1, mut z0, mut z1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+    for (wi, w) in mask.iter().enumerate().take(MASK_WORDS) {
+        let mut bits = *w;
+        while bits != 0 {
+            let i = (wi << 5) | bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let (x, z) = (i % MASK_EDGE, i / MASK_EDGE);
+            (x0, x1, z0, z1) = (x0.min(x), x1.max(x), z0.min(z), z1.max(z));
+        }
+    }
+    (x0 != usize::MAX).then(|| [((window[0] + x0 as i32) * 16) as f32, ((window[1] + z0 as i32) * 16) as f32, ((window[0] + x1 as i32 + 1) * 16) as f32, ((window[1] + z1 as i32 + 1) * 16) as f32])
+}
+
 /// An empty mask (the right length for [`LodRenderer::set_cover`]).
 pub fn new_mask() -> Vec<u32> {
     vec![0; MASK_WORDS]
@@ -579,6 +597,7 @@ impl LodRenderer {
             mask: new_mask(),
             ring: false,
             window: [0, 0],
+            seam: None,
             serial: 0,
             resident_quads: 0,
             dropped: 0,
@@ -649,6 +668,12 @@ impl LodRenderer {
         g.mask.clear();
         g.mask.extend_from_slice(&mask[..mask.len().min(MASK_WORDS)]);
         g.mask.resize(MASK_WORDS, 0);
+        g.seam = cover_rect(window, &g.mask);
+    }
+
+    /// LOD seam (slice 4): the outer edge of the real terrain in blocks, `[min x, min z, max x, max z]` (None: no chunk column is drawn by the exact renderer).
+    pub fn seam_rect(&self) -> Option<[f32; 4]> {
+        self.lock().seam
     }
 
     /// GP-1 R1: the full detail ring is on or off. On, the still water surface of level 0 sits at vanilla's height (the real chunks beside it do); off, the
@@ -1732,6 +1757,21 @@ mod tests {
         // the camera lane holds the floored block position
         let at = 128 + 16 * 3;
         assert_eq!(f32::from_le_bytes(b[at..at + 4].try_into().unwrap()), 1.0);
+    }
+
+    #[test]
+    fn the_cover_rect_is_the_outer_edge_of_the_marked_columns() {
+        let w = [-10, 20];
+        let mut m = new_mask();
+        assert_eq!(cover_rect(w, &m), None, "an empty mask (a disconnect, another dimension): no seam");
+        mask_set(&mut m, w, -10, 20);
+        assert_eq!(cover_rect(w, &m), Some([-160.0, 320.0, -144.0, 336.0]), "one column: its own 16 x 16");
+        mask_set(&mut m, w, 3, 25);
+        mask_set(&mut m, w, -2, 22);
+        assert_eq!(cover_rect(w, &m), Some([-160.0, 320.0, 64.0, 416.0]), "the bounding box; holes inside it do not matter");
+        mask_set(&mut m, w, -10 + MASK_EDGE as i32 - 1, 20 + MASK_EDGE as i32 - 1);
+        let r = cover_rect(w, &m).unwrap();
+        assert_eq!([r[2], r[3]], [((w[0] + MASK_EDGE as i32) * 16) as f32, ((w[1] + MASK_EDGE as i32) * 16) as f32], "the last bit of the window");
     }
 
     #[test]

@@ -505,6 +505,7 @@ pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool,
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod mask_tests {
     use super::*;
 
