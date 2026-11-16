@@ -5,8 +5,9 @@
 //! blocks (`i32`) and `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | birth stamp (12..32). The quads of a layer live in the arenas
 //! of that layer; `first` is the index of the section's first quad in its arena. **LOD-G6:** the solid quads of a section are stored sorted by face (the mesher
 //! emits them that way; `upload` checks and sorts otherwise) and `f1..f5` are the offsets (from `solid_first`) where the faces 1..5 (+Y, -Z, +Z, -X, +X) start
-//! (face 0, -Y, starts at 0). **LK-6:** the plant cards (faces 6 and 7 of `mc_lod::mesh`, level 0) are the last quads of the solid part: `cards` (word 14) is where they
-//! start (= `solid_count` when there are none), face 5 ends there, and the cards are one more run, drawn when the section is within the cards' range ([`CullPass::card_range`]).
+//! (face 0, -Y, starts at 0). **LK-6:** the plant cards (faces 6 and 7 of `mc_lod::mesh`, level 0) follow the six faces: `cards` (word 14) is where they
+//! start (= where the faces end when there are none), face 5 ends there, and the cards are one more run, drawn when the section is within the cards' range ([`CullPass::card_range`]).
+//! **V2-1:** the skirts (word 15, counts) are the last quads, after the cards. Run mask bits: 0..5 faces, 6 cards, 7..10 the skirt sides.
 //! The water layer is drawn two-sided and stays one range.
 //!
 //! **A pass** (one per layer a frame, compute, outside the rendering scope): `cs_cull` tests every table slot against the frustum and the range and
@@ -1217,6 +1218,28 @@ mod tests {
             assert!(n <= CMDS_PER_SECTION, "mask {mask:011b}: {n} runs");
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
             assert_eq!(drawn, (mask & !CARD_MASK).count_ones(), "one quad per part (the cards are empty), mask {mask:011b}");
+        }
+    }
+
+    #[test]
+    fn the_plant_cards_sit_between_the_faces_and_the_skirts() {
+        // faces: -Y 1, +Y 0, -Z 1, +Z 1, -X 0, +X 1 (4 quads), then 2 plant cards, then the skirts -Z 1 and +X 1: 8 quads
+        let starts = [1, 1, 2, 3, 3, 4];
+        let sk = [1, 0, 0, 1];
+        let r = |mask: u32| {
+            let (v, n) = face_runs(&starts, 8, sk, mask);
+            v[..n].to_vec()
+        };
+        assert_eq!(r(CARD_MASK), vec![[4, 2]], "the cards alone");
+        assert_eq!(r(1 << 7), vec![[6, 1]], "the -Z skirt alone");
+        assert_eq!(r(32), vec![[3, 1]], "the +X face alone");
+        assert_eq!(r(32 | CARD_MASK | 1 << 7 | 1 << 10), vec![[3, 5]], "the +X face, the cards and both skirts run on");
+        assert_eq!(r(63 | CARD_MASK | 0b111_1000_0000), vec![[0, 8]], "everything is one range");
+        // the most separated sets still fit the room
+        for mask in 0..2048u32 {
+            let (v, n) = face_runs(&[1, 2, 3, 4, 5, 6], 12, [1, 1, 1, 1], mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:011b}: {n} runs");
+            assert_eq!(v[..n].iter().map(|x| x[1]).sum::<u32>(), (mask & !CARD_MASK).count_ones() + if mask & CARD_MASK != 0 { 2 } else { 0 });
         }
     }
 
