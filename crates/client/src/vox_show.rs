@@ -22,6 +22,8 @@ pub struct VoxLook {
     pub stir: bool,
     /// The villager's profession with the overhaul on (`None`: a vanilla villager); picks the texture, [`villager_texture`].
     pub prof: Option<Prof>,
+    /// The villager's level 1..=5 (`vox_looks`: picks its badge).
+    pub level: u8,
 }
 
 impl VoxLook {
@@ -34,6 +36,7 @@ impl VoxLook {
             salt,
             stir: is_stirring(v.prof),
             prof: Some(v.prof),
+            level: v.level.clamp(1, 5) as u8,
         }
     }
 }

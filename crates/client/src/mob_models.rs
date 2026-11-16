@@ -32,6 +32,47 @@ pub struct Villager {
     pub arms: Part,
     pub right_leg: Part,
     pub left_leg: Part,
+    /// VOX A5-8: the three look layers the user draws (hat, face, level badge) and where the head and the body were at the last render.
+    pub looks: VillagerLooks,
+}
+
+/// The look layers of a villager (`vox_looks`): boxes of their own over the head and the robe, textured by the user's files ([`LookLayer`]).
+pub struct VillagerLooks {
+    /// The head box inflated 0.5, read at 32,0 of the hat file.
+    hat: Part,
+    /// The head box (and the nose) inflated 0.02, read at 0,0 / 24,0 of the face file.
+    face: Part,
+    /// The robe box inflated 0.55, read at 0,38 of the badge file.
+    badge: Part,
+    /// `(head y, head x rotation, head y rotation, body y)` as the last `render` drew them (the pose included).
+    pose: [f32; 4],
+}
+
+/// Which of the look layers [`Villager::render_look`] draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookLayer {
+    Hat,
+    Face,
+    Badge,
+}
+
+impl VillagerLooks {
+    fn new(pivot: f32, t: (i32, i32)) -> Self {
+        let mut hat = Part::new(t, 0, 0);
+        hat.set_pos(0.0, pivot, 0.0);
+        hat.tex(32, 0).add_box(-4.0, -10.0, -4.0, 8, 10, 8, 0.5);
+        let mut face = Part::new(t, 0, 0);
+        face.set_pos(0.0, pivot, 0.0);
+        face.tex(0, 0).add_box(-4.0, -10.0, -4.0, 8, 10, 8, 0.02);
+        let mut nose = Part::new(t, 0, 0);
+        nose.set_pos(0.0, pivot - 2.0, 0.0);
+        nose.tex(24, 0).add_box(-1.0, -1.0, -6.0, 2, 4, 2, 0.02);
+        face.children.push(nose);
+        let mut badge = Part::new(t, 0, 0);
+        badge.set_pos(0.0, pivot, 0.0);
+        badge.tex(0, 38).add_box(-4.0, 0.0, -3.0, 8, 18, 6, 0.55);
+        Self { hat, face, badge, pose: [pivot, 0.0, 0.0, pivot] }
+    }
 }
 
 impl Villager {
@@ -43,7 +84,26 @@ impl Villager {
     /// `VillagerModel(reduction, pivotPoint, textureWidth, textureHeight)`.
     pub fn with(r: f32, pivot: f32, t: (i32, i32)) -> Self {
         let [head, body, arms, right_leg, left_leg] = mc_model::defs::villager(r, pivot, t);
-        Self { head, body, arms, right_leg, left_leg }
+        Self { head, body, arms, right_leg, left_leg, looks: VillagerLooks::new(pivot, t) }
+    }
+
+    /// VOX A5-8: draws one look layer in the pose of the last `render` / `render_posed` (the caller has bound the layer's texture).
+    pub fn render_look(&mut self, layer: LookLayer, scale: f32) {
+        let _region = mx::region();
+        let [head_y, rx, ry, body_y] = self.looks.pose;
+        match layer {
+            LookLayer::Hat | LookLayer::Face => {
+                let part = if layer == LookLayer::Hat { &mut self.looks.hat } else { &mut self.looks.face };
+                part.y = head_y;
+                part.rotation_x = rx;
+                part.rotation_y = ry;
+                part.render(scale);
+            }
+            LookLayer::Badge => {
+                self.looks.badge.y = body_y;
+                self.looks.badge.render(scale);
+            }
+        }
     }
 
     /// `VillagerModel.setupAnimation`.
@@ -80,6 +140,7 @@ impl Villager {
             self.right_leg.rotation_y = 0.2;
             self.left_leg.rotation_y = -0.2;
         }
+        self.looks.pose = [self.head.y, self.head.rotation_x, self.head.rotation_y, self.body.y];
         self.head.render(scale);
         self.body.render(scale);
         self.right_leg.render(scale);
@@ -97,6 +158,7 @@ impl Villager {
         // (N1b: the matrix calls here and in the parts are one native region)
         let _region = mx::region();
         self.setup(a);
+        self.looks.pose = [self.head.y, self.head.rotation_x, self.head.rotation_y, self.body.y];
         self.head.render(scale);
         self.body.render(scale);
         self.right_leg.render(scale);

@@ -101,6 +101,7 @@ mod my_art_screen;
 mod vox_ledger_screen;
 mod vox_panel;
 mod vox_setup_screen;
+mod vox_looks;
 mod vox_show;
 mod vox_ui;
 mod creative;
@@ -584,6 +585,13 @@ impl Ctx {
             if path.starts_with("ca:") || path.starts_with("content:") {
                 self.textures.mark_used(path, std::time::Instant::now());
             }
+            return;
+        }
+        if let Some(file) = path.strip_prefix(vox_looks::BIND_PREFIX) {
+            // VOX A5-8: a hat, face or badge file of the user's (`vox_looks`); one that went bad since the scan binds a clear texture
+            let t = Texture::upload(&vox_looks::bind_image(file));
+            t.bind();
+            self.textures.insert(path.to_string(), t);
             return;
         }
         if let Some(img) = self.remote_skins.image(path) {
