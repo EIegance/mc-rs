@@ -144,13 +144,20 @@ const fn itf(id: i32, key: &'static str, since: u32, to: i32, damage: Meta) -> I
     ItemFallback { id, key, since, to, damage, keep_tag: false }
 }
 
+/// A dispenser has the facings 0..=5; an observer placed vertically while looking east or west (6 down, 7 up) keeps its front face as down or up.
 fn dispenser_facing(m: i32) -> i32 {
-    m & 7
+    match m & 7 {
+        6 => 0,
+        7 => 1,
+        f => f,
+    }
 }
 
-/// A chest has the facings 2..=5; a barrel also faces up and down.
+/// A chest has the facings 2..=5; a barrel also faces up and down (0 / 1, which stay 2 here). The open bit (8) is masked off first, so an open barrel
+/// keeps the same stand-in as a closed one.
 fn chest_facing(m: i32) -> i32 {
-    if m < 2 { 2 } else { m & 7 }
+    let f = m & 7;
+    if f < 2 { 2 } else { f }
 }
 
 /// Every non-vanilla block id, in id order. The user may change any stand-in (2026-11-13: "the closest vanilla block for each").

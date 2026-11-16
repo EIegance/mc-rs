@@ -249,16 +249,27 @@ pub struct ServerSession {
     queue: VecDeque<(u8, u32)>,
     pub ready: bool,
     pub sent_bytes: u64,
+    /// `server-hardening` (audit 1115 #7): no more than this many bytes are sent in the session ([`ServerSession::limit_to_twice_the_packs`]): a client that asked
+    /// for every pack again after each download was served them for ever.
+    pub max_bytes: Option<u64>,
 }
 
 impl ServerSession {
     pub fn new(offer: Arc<ServerOffer>) -> Self {
-        Self { offer, queue: VecDeque::new(), ready: false, sent_bytes: 0 }
+        Self { offer, queue: VecDeque::new(), ready: false, sent_bytes: 0, max_bytes: None }
+    }
+
+    /// Caps the session at twice the size of the offered packs (a retry after a failed download still fits).
+    pub fn limit_to_twice_the_packs(&mut self) {
+        self.max_bytes = Some(self.offer.items.iter().map(|(_, b)| b.len() as u64).sum::<u64>().saturating_mul(2));
     }
 
     /// The client's `Need`: queue the packs (a pack already queued is not queued twice; an index out of range is ignored).
     pub fn on_need(&mut self, indices: &[u8]) {
         for &i in indices {
+            if self.max_bytes.is_some_and(|m| self.sent_bytes >= m) {
+                return;
+            }
             if (i as usize) < self.offer.items.len() && !self.queue.iter().any(|(q, _)| *q == i) && !self.offer.items[i as usize].1.is_empty() {
                 self.queue.push_back((i, 0));
             }
@@ -277,6 +288,11 @@ impl ServerSession {
     pub fn next_payloads(&mut self, max: usize) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         while out.len() < max {
+            if self.max_bytes.is_some_and(|m| self.sent_bytes >= m) {
+                // (over the cap: what is queued is dropped)
+                self.queue.clear();
+                break;
+            }
             let Some(&(index, offset)) = self.queue.front() else { break };
             let data = &self.offer.items[index as usize].1;
             let end = (offset as usize + CHUNK).min(data.len());

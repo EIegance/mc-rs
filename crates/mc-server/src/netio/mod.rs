@@ -84,6 +84,9 @@ pub struct Listener {
     pub login_timeout: Duration,
     /// Whether loopback addresses count for `max_connections_per_ip` as well (false: they never do; a test sets it).
     pub limit_loopback: bool,
+    /// `server-hardening` (the dedicated server sets it): a loopback address is still exempt from the per-address limits and the throttle, but its connections in the login
+    /// phase count for `max_pending_logins` (a local tunnel or proxy agent makes every player a loopback one: one client could open connections without end).
+    pub cap_loopback_pending: bool,
     /// A record of what the ticks applied (poll, connection, event, id, hash of the packet, tick tag): None (the default) records nothing.
     pub trace: Option<Vec<TraceRow>>,
     /// Audit #6 (threaded transport): the milliseconds a non-loopback address must wait between two connections (0: no throttle).
@@ -271,7 +274,7 @@ impl Listener {
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
         let th = if mode == IoMode::Threaded { Some(threaded::ThListener::start(&listener)?) } else { None };
-        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0 })
+        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, cap_loopback_pending: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0 })
     }
 
     /// Sets `max-pending-logins` and `max-pending-per-ip` (0: no cap) at once, also on the threaded accept thread (which would otherwise learn them at the
@@ -386,12 +389,13 @@ impl Listener {
     /// socket is dropped; no `Conn` is made for it).
     fn refuse_for_limit(&self, stream: &mut TcpStream, ip: std::net::IpAddr) -> bool {
         // (inline: the pending-login caps; the threaded transport's accept thread has applied them already, counting from the accept)
-        if self.th.is_none() && (self.limit_loopback || !ip.is_loopback()) {
+        let capped_lo = self.cap_loopback_pending && ip.is_loopback() && !self.limit_loopback;
+        if self.th.is_none() && (self.limit_loopback || !ip.is_loopback() || capped_lo) {
             let key = threaded::addr_key(ip);
             let pending = |c: &&Conn| c.state == State::Login;
             let total = self.conns.iter().filter(pending).count();
             let mine = self.conns.iter().filter(pending).filter(|c| c.peer.map(threaded::addr_key) == Some(key)).count();
-            if (self.max_pending_per_ip > 0 && mine >= self.max_pending_per_ip) || (self.max_pending_logins > 0 && total >= self.max_pending_logins) {
+            if (!capped_lo && self.max_pending_per_ip > 0 && mine >= self.max_pending_per_ip) || (self.max_pending_logins > 0 && total >= self.max_pending_logins) {
                 eprintln!("{ip} refused: too many connections that have not logged in");
                 let _ = stream.write(&frame(&Disconnect { reason: JString::from("Too many connections") }));
                 return true;
@@ -451,6 +455,7 @@ impl Listener {
         let Some(th) = &self.th else { return };
         th.acc.throttle_ms.store(self.throttle_ms, Release);
         th.acc.limit_loopback.store(self.limit_loopback, Release);
+        th.acc.cap_loopback.store(self.cap_loopback_pending, Release);
         th.acc.max_pending.store(self.max_pending_logins, Release);
         th.acc.max_pending_per_ip.store(self.max_pending_per_ip, Release);
         th.acc.stall_ms.store(self.write_stall.as_millis() as u64, Release);

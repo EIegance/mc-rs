@@ -10,13 +10,17 @@
 //! * **Friends** (`vox_beat_friend`, called by the gather goal's loiter step): two villagers whose pair hash is the lowest for both stand together at one spot
 //!   by the bell.
 //!
+//! Alpha 4 (A4-4, `docs/decisions/pending/vox-a4-4-daily-life.md`): the villagers carry the goods of their trade on a work visit (`life.carry`), shelter at home in the rain and
+//! skip the gather in thunder (`life.rain`), chatter now and then where two friends stand (`life.chatter`), walk home together after the evening meal
+//! (`life.friends-home`) and the children see the dusk patrol off at the bell (`life.dusk-watch`). All of it under the same audience rule and the same caches.
+//!
 //! Every choice is a hash (`vox_ext::beats`): no `Random` draw. The beat of a villager is cached (`rt.beats.cur`) so its target stays the same through the
 //! slot and the schedule goal does not restart; the workstations around an anchor, a child's home and a friend's spot are looked up once a day (the POI index,
 //! one entity query), never per tick. Walks go through `vox_walk_to`.
 
-use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_NONE, PHASE_WORK};
+use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_SLEEP, PHASE_WORK};
 use super::*;
-use crate::vox_ext::beats::{self as b, Cur, Home, DEAD, K_BED, K_PLAY, K_SIT, K_WATCH, K_WORK};
+use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_WATCH, K_WORK};
 use crate::vox_ext::types::{act, flag};
 use super::super::ai::{LookControl, Navigation};
 use super::super::beds::BED_OFFSETS;
@@ -148,6 +152,13 @@ impl World {
         }
         let day = self.day_time / 24000;
         let uh = b::uuid_hash(e.uuid);
+        // (A4-4) friends walk home together; the rain sends the outdoor beats and the wanderers home
+        if let Some(p) = self.beat_home_together(cfg, e, v, day, uh, base) {
+            return p;
+        }
+        if let Some(p) = self.beat_rain(cfg, e, v, st, day, uh, base) {
+            return p;
+        }
         if v.prof == Prof::Nitwit {
             if base.0 != PHASE_NONE || st < cfg.schedule_work_start || st >= cfg.schedule_gather_start {
                 return base;
@@ -184,7 +195,7 @@ impl World {
             }
             None => DEAD,
         };
-        let c = Cur { key: h, pt, kind: K_WORK };
+        let c = Cur { key: h, pt, kind: K_WORK, aim: DEAD };
         self.beat_set(e.id, c);
         Self::beat_pick(c, base)
     }
@@ -211,9 +222,101 @@ impl World {
             };
             (pt, K_WATCH)
         };
-        let c = Cur { key: h, pt, kind };
+        let c = Cur { key: h, pt, kind, aim: DEAD };
         self.beat_set(e.id, c);
         Self::beat_pick(c, base)
+    }
+
+    /// Rain and thunder (A4-4, `life.rain`; `Some` replaces the pick): in rain no work visit starts (the work itself goes on at its station), and whoever would
+    /// wander (a villager without a job, a nitwit, the morning) walks home to its bed and waits there; in thunder the gather at the bell is cancelled the same way
+    /// (a villager without a bed does the vanilla goals then). The social need's flag rule of 1 day in 2 covers a cancelled gather. A bell call is not touched.
+    #[allow(clippy::too_many_arguments)]
+    fn beat_rain(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, st: i32, day: i64, uh: u64, base: Pick) -> Option<Pick> {
+        if !cfg.life_rain || !self.is_raining() {
+            return None;
+        }
+        if base.0 == PHASE_WORK {
+            return Some(base);
+        }
+        let wander = base.0 == PHASE_NONE && st < cfg.schedule_gather_start;
+        let cancelled = base.0 == PHASE_GATHER && self.is_thundering();
+        if !(wander || cancelled) || !self.vox_beat_player(e, cfg.beats_player_range) {
+            return None;
+        }
+        let fallback = if cancelled { (PHASE_NONE, (0, 0, 0)) } else { base };
+        let Some(bed) = v.bed.filter(|_| v.flags & flag::UNREACH_BED == 0) else { return Some(fallback) };
+        let key = b::mix(uh, b::mix(day as u64, 0x5A17_E5C1));
+        if let Some(c) = self.beat_cur(e.id, key) {
+            return Some(Self::beat_pick(c, fallback));
+        }
+        let c = Cur { key, pt: bed, kind: K_SHELTER, aim: DEAD };
+        self.beat_set(e.id, c);
+        Some(Self::beat_pick(c, fallback))
+    }
+
+    /// Friends walk home together (A4-4, `life.friends-home`): from 300 ticks before the sleep start (plain clock, so both leave together whatever their own
+    /// offsets) to 300 after it a villager that has eaten (or is not in bed yet) with a friend of today walks to the home of the pair, the bed of the one with the
+    /// lower uuid hash; then each goes to its own bed. The pair is the one the gather found (`beat_find_friend`).
+    fn beat_home_together(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, day: i64, uh: u64, base: Pick) -> Option<Pick> {
+        if !cfg.life_friends_home || !matches!(base.0, PHASE_MEAL | PHASE_SLEEP) {
+            return None;
+        }
+        let tod = (self.day_time % 24000) as i32;
+        if !b::in_home_window(cfg, tod) || v.flags & (flag::SLEEPING_NOW | flag::WOKEN) != 0 || (base.0 == PHASE_MEAL && v.flags & flag::ATE == 0) {
+            return None;
+        }
+        let home = self.vox.as_ref().and_then(|w| w.rt.beats.pairs.get(&e.id)).filter(|p| p.day == day).and_then(|p| p.home)?;
+        if !self.vox_beat_player(e, cfg.beats_player_range) {
+            return None;
+        }
+        let key = b::mix(uh, b::mix(day as u64, 0xF0E5_0001));
+        if let Some(c) = self.beat_cur(e.id, key) {
+            return (c.pt != DEAD).then(|| Self::beat_pick(c, base));
+        }
+        let c = Cur { key, pt: home, kind: K_HOME, aim: DEAD };
+        self.beat_set(e.id, c);
+        Some(Self::beat_pick(c, base))
+    }
+
+    /// Whether the village of a bell sends a patrol out tonight (a guard of the village in a patrol that is eligible); one entity query a day per bell.
+    fn beat_patrol_tonight(&mut self, cfg: &VoxConfig, bell: [i32; 3], day: i64) -> bool {
+        if let Some((d, yes)) = self.vox.as_ref().and_then(|w| w.rt.beats.watch.get(&bell)) {
+            if *d == day {
+                return *yes;
+            }
+        }
+        built();
+        let near = self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0);
+        let yes = near.into_iter().any(|id| {
+            matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).is_some_and(|g| g.patrol != 0 && super::patrols::eligible(cfg, g)))
+        });
+        if let Some(w) = self.vox.as_mut() {
+            w.rt.beats.prune();
+            w.rt.beats.watch.insert(bell, (day, yes));
+        }
+        yes
+    }
+
+    /// The dusk watch of a child (A4-4, `life.dusk-watch`): in the last 500 ticks before the guards march out, a child of a village with a patrol tonight stands 3..5
+    /// blocks from the bell, faces it and waves. `None`: the child's own rules (bed, play).
+    fn beat_dusk_watch(&mut self, cfg: &VoxConfig, e: &EntityBase, none: Pick) -> Option<Pick> {
+        if self.is_raining() || !self.vox_beat_player(e, cfg.beats_player_range) {
+            return None;
+        }
+        let day = self.day_time / 24000;
+        let uh = b::uuid_hash(e.uuid);
+        let key = b::mix(uh, b::mix(day as u64, 0xD05C_0A7C));
+        if let Some(c) = self.beat_cur(e.id, key) {
+            return (c.pt != DEAD).then(|| Self::beat_pick(c, none));
+        }
+        let bell = self.beat_home(cfg, e, day).bell?;
+        if !self.beat_patrol_tonight(cfg, bell, day) {
+            return None;
+        }
+        let pt = self.beat_ring_spot(bell, b::mix(uh, day as u64), 3, 5).unwrap_or(DEAD);
+        let c = Cur { key, pt, kind: K_GATE, aim: bell };
+        self.beat_set(e.id, c);
+        (pt != DEAD).then(|| Self::beat_pick(c, none))
     }
 
     /// The pick of a child (`vox_pick`, under `vox_village_life`; `st` is the shifted time of day, `tod` the plain one): in bed from the sleep start, at play in the
@@ -223,15 +326,22 @@ impl World {
         if cfg.beats_player_range <= 0 {
             return none;
         }
+        if cfg.life_dusk_watch && cfg.parts.patrols_on() && b::in_watch_window(cfg, tod) {
+            if let Some(p) = self.beat_dusk_watch(cfg, e, none) {
+                return p;
+            }
+        }
         let sleeping = st >= cfg.schedule_sleep_start;
         if !sleeping && !b::in_play(cfg, st) {
             return none;
         }
         let day = self.day_time / 24000;
         let uh = b::uuid_hash(e.uuid);
+        // (A4-4) in the rain the children play at home: they wait at the family's bed
+        let rain = !sleeping && cfg.life_rain && self.is_raining();
         // the bed is the night's target; a play spot lasts one hop (a pack's hop is the plain clock's, so the children of a pack change spot together)
         let hop = (tod / cfg.beats_child_hop_ticks.max(1)) as u64;
-        let key = if sleeping { b::mix(uh, day as u64 ^ 0x5EED_BED0) } else { b::mix(b::mix(uh, day as u64), hop + 1) };
+        let key = if sleeping { b::mix(uh, day as u64 ^ 0x5EED_BED0) } else if rain { b::mix(uh, b::mix(day as u64, 0x5A17_E5C2)) } else { b::mix(b::mix(uh, day as u64), hop + 1) };
         if !self.vox_beat_player(e, cfg.beats_player_range) {
             return none;
         }
@@ -241,10 +351,12 @@ impl World {
         let home = self.beat_home(cfg, e, day);
         let (pt, kind) = if sleeping {
             (home.bed.unwrap_or(DEAD), K_BED)
+        } else if rain {
+            (home.bed.unwrap_or(DEAD), K_SHELTER)
         } else {
             (self.beat_play_spot(&home, day, hop, key), K_PLAY)
         };
-        let c = Cur { key, pt, kind };
+        let c = Cur { key, pt, kind, aim: DEAD };
         self.beat_set(e.id, c);
         Self::beat_pick(c, none)
     }
@@ -283,11 +395,17 @@ impl World {
         repath: &mut i32,
         task: i32,
     ) {
-        let kind = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).map_or(K_WORK, |c| c.kind);
+        let cur = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).copied();
+        let kind = cur.map_or(K_WORK, |c| c.kind);
+        let aim = cur.map_or(DEAD, |c| c.aim);
+        // (A4-4) the goods of the trade in the hands for the whole visit (`show::tick_held` draws them; the goal's stop puts them away)
+        if kind == K_WORK && self.vox.as_ref().is_some_and(|w| w.cfg.life_carry) && ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY == 0) {
+            vox_mut(ax).flags |= flag::CARRY;
+        }
         let (tx, ty, tz) = target;
         let near = match kind {
             K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
-            K_PLAY | K_SIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
+            K_PLAY | K_SIT | K_GATE => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
         if !near {
@@ -295,7 +413,7 @@ impl World {
             *repath -= 1;
             if *repath <= 0 || nav.is_done() {
                 *repath = 40;
-                let speed = if kind == K_PLAY { 0.7 } else { 0.55 };
+                let speed = if matches!(kind, K_PLAY | K_GATE | K_SHELTER) { 0.7 } else { 0.55 };
                 let (gx, gy, gz) = goto;
                 if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), speed, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     self.beat_kill(e.id);
@@ -311,7 +429,14 @@ impl World {
                 }
             }
             K_SIT => super::show::set_activity(ax, act::SIT),
-            K_PLAY => super::show::set_activity(ax, act::IDLE),
+            K_PLAY | K_SHELTER | K_HOME => super::show::set_activity(ax, act::IDLE),
+            K_GATE => {
+                // a wave at the bell
+                super::show::set_activity(ax, act::CELEBRATE);
+                if aim != DEAD {
+                    look.look_at(aim[0] as f64 + 0.5, aim[1] as f64 + 1.0, aim[2] as f64 + 0.5, 10.0, 30.0);
+                }
+            }
             _ => {
                 super::show::set_activity(ax, act::IDLE);
                 look.look_at(tx as f64 + 0.5, ty as f64 + 0.5, tz as f64 + 0.5, 10.0, 30.0);
@@ -362,19 +487,23 @@ impl World {
         }
         let Some(v) = ax.vil.vox.as_deref() else { return false };
         let Some(bell) = v.bell else { return false };
-        if matches!(v.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) || !self.vox_beat_player(e, cfg.beats_player_range) {
+        if matches!(v.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) || (cfg.life_rain && self.is_raining()) || !self.vox_beat_player(e, cfg.beats_player_range) {
             return false;
         }
         let day = self.day_time / 24000;
         let cached = self.vox.as_ref().and_then(|w| w.rt.beats.friends.get(&e.id)).copied().filter(|(d, _)| *d == day);
         let spot = match cached {
             Some((_, s)) => s,
-            None => self.beat_find_friend(cfg, e, bell, day),
+            None => self.beat_find_friend(cfg, e, bell, day, v.bed),
         };
         let Some(s) = spot else { return false };
         let (dx, dz) = (e.x - (s[0] as f64 + 0.5), e.z - (s[2] as f64 + 0.5));
         if dx * dx + dz * dz <= 2.25 {
             nav.path = None;
+            // (A4-4) the pair's lead speaks, once in 200 ticks (a phase of its own, so the pairs of a crowd do not talk in step)
+            if cfg.life_chatter && (self.time + e.id as i64) % 200 == 0 {
+                self.beat_chatter(e, day);
+            }
             return true;
         }
         if nav.is_done() && !self.vox_walk_to(e, l, nav, (s[0] as f64 + 0.5, s[1] as f64, s[2] as f64 + 0.5), 0.5, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
@@ -383,10 +512,22 @@ impl World {
         true
     }
 
-    fn beat_find_friend(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64) -> Option<[i32; 3]> {
+    /// Two friends standing together talk (A4-4, `life.chatter`): the lead of the pair (the lower uuid hash, then id) makes the villager's haggle sound when its friend is
+    /// within 3.5 blocks; no `Random` draw (the pitch is the pair hash's).
+    fn beat_chatter(&mut self, e: &EntityBase, day: i64) {
+        let Some(p) = self.vox.as_ref().and_then(|w| w.rt.beats.pairs.get(&e.id)).copied().filter(|p| p.day == day && p.lead) else { return };
+        if self.vox_villagers_near(e.x, e.y, e.z, 3.5, 2.0).is_empty() {
+            return;
+        }
+        let pitch = 0.9 + ((p.ph >> 9) % 21) as f32 * 0.01;
+        self.living_sound(e, "mob.villager.haggle", 0.6, pitch);
+    }
+
+    fn beat_find_friend(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<[i32; 3]> {
         built();
         let uh = b::uuid_hash(e.uuid);
-        let mut best: Option<u64> = None;
+        // the best pair: its hash, the friend's uuid hash, id and bed
+        let mut best: Option<(u64, u64, u64, Option<[i32; 3]>)> = None;
         for id in self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0) {
             if id == e.id {
                 continue;
@@ -396,13 +537,19 @@ impl World {
             if m.age < 0 || o.bell != Some(bell) || matches!(o.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) {
                 continue;
             }
-            let ph = b::pair_hash(uh, b::uuid_hash(m.base.uuid));
-            best = Some(best.map_or(ph, |x| x.min(ph)));
+            let ouh = b::uuid_hash(m.base.uuid);
+            let ph = b::pair_hash(uh, ouh);
+            if best.is_none_or(|x| ph < x.0) {
+                best = Some((ph, ouh, id, o.bed));
+            }
         }
+        let mut pair = None;
         let spot = match best {
-            Some(ph) => {
+            Some((ph, ouh, oid, obed)) => {
                 let ph = b::mix(ph, day as u64);
                 if (ph >> 7) % 100 < cfg.beats_friend_chance as u64 {
+                    let lead = (uh, e.id) < (ouh, oid);
+                    pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
                     self.beat_ring_spot(bell, ph, 2, 3)
                 } else {
                     None
@@ -413,6 +560,9 @@ impl World {
         if let Some(v) = self.vox.as_mut() {
             v.rt.beats.prune();
             v.rt.beats.friends.insert(e.id, (day, spot));
+            if let Some(p) = pair.filter(|_| spot.is_some()) {
+                v.rt.beats.pairs.insert(e.id, p);
+            }
         }
         spot
     }

@@ -18,6 +18,21 @@ pub mod fxaa;
 pub mod smaa;
 pub mod taau;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Bumped whenever the world target's images (and so their views) are destroyed and re-created. The post passes cache "this descriptor set
+/// names this view handle"; a driver may reuse the handle value of a destroyed view for its successor, so the cache is keyed on the view AND
+/// this generation (process wide: a bump only costs one extra descriptor rewrite for every device).
+static WORLD_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn world_generation() -> u64 {
+    WORLD_GENERATION.load(Ordering::Acquire)
+}
+
+pub(crate) fn bump_world_generation() {
+    WORLD_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 use std::sync::Arc;
 
 use ash::vk;
@@ -212,6 +227,16 @@ mod tests {
     use super::*;
 
     const ALL: u32 = 1 | 2 | 4 | 8 | 16;
+
+    #[test]
+    fn a_world_target_rebuild_changes_the_descriptor_cache_key() {
+        // the post passes compare (view handle, generation): the same handle value after a rebuild must not match
+        let view = ash::vk::Handle::from_raw(0x1234u64);
+        let view: ash::vk::ImageView = view;
+        let before = (view, world_generation());
+        bump_world_generation();
+        assert_ne!(before, (view, world_generation()));
+    }
 
     #[test]
     fn the_modes_parse_from_and_print_as_the_options_file_texts() {

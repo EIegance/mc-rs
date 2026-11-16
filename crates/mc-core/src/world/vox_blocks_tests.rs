@@ -184,6 +184,30 @@ fn a_barrel_nobody_closed_is_counted_again_and_closes() {
 }
 
 #[test]
+fn a_comparator_reads_a_barrel_by_its_stacks_like_a_chest() {
+    let (mut w, mut p) = plateau(on());
+    place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);
+    // 27 slots: the vanilla InventoryMenu.getAnalogSignal (0 empty, 1 with one stack, 3 with five, 15 full)
+    assert_eq!(w.analog_signal(vox::BARREL, 12, 64, 12), Some(0), "empty");
+    if let Some(BlockEntity::Chest(c)) = w.get_block_entity(12, 64, 12) {
+        c.inventory[0] = Some(ItemStack::new(1, 64, 0));
+    }
+    assert_eq!(w.analog_signal(vox::BARREL, 12, 64, 12), Some(1), "one stack");
+    if let Some(BlockEntity::Chest(c)) = w.get_block_entity(12, 64, 12) {
+        for slot in c.inventory.iter_mut().take(5) {
+            *slot = Some(ItemStack::new(1, 64, 0));
+        }
+    }
+    assert_eq!(w.analog_signal(vox::BARREL, 12, 64, 12), Some(3), "five stacks");
+    if let Some(BlockEntity::Chest(c)) = w.get_block_entity(12, 64, 12) {
+        for slot in c.inventory.iter_mut() {
+            *slot = Some(ItemStack::new(1, 64, 0));
+        }
+    }
+    assert_eq!(w.analog_signal(vox::BARREL, 12, 64, 12), Some(15), "full");
+}
+
+#[test]
 fn breaking_a_barrel_scatters_its_contents_and_drops_the_barrel() {
     let (mut w, mut p) = plateau(on());
     place(&mut w, &mut p, vox::BARREL, 0.0, 0.0);

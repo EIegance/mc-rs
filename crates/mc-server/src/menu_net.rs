@@ -899,8 +899,12 @@ impl Net {
                 _ => None,
             });
         }
-        let custom = names.iter().any(|n| n.is_some());
-        let name = names.into_iter().flatten().next().unwrap_or_else(|| mc_net::JString::from(inv.name));
+        let mut custom = names.iter().any(|n| n.is_some());
+        let mut name = names.into_iter().flatten().next().unwrap_or_else(|| mc_net::JString::from(inv.name));
+        // (a vanilla client has no `container.barrel` key and would show the raw key: the barrel's English title goes as its name)
+        if !custom && inv.name == "container.barrel" && self.players[idx].fb_level < mc_core::fallback::LEGACY_LEVEL {
+            (name, custom) = (mc_net::JString::from("Barrel"), true);
+        }
         self.send(idx, tick, &OpenInventoryMenu { menuId: id, type_: 0, displayName: name, size, hasCustomName: custom, ownerId: 0 });
         world.chest_viewer(&inv.parts, true);
         // (a trapped chest powers its neighbours at once: a TNT beside it is primed and tracked before the contents go out)

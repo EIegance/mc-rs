@@ -204,10 +204,14 @@ impl Net {
 
     /// `MCRS|Proto2` from player `idx`: the echo of the bounds announced; anything else is ignored.
     pub(crate) fn proto2_message(&mut self, idx: usize, data: Option<&[u8]>) {
-        let v2 = &mut self.players[idx].v2;
+        let (ticks, hardening) = (self.ticks, self.hardening);
+        let player = &mut self.players[idx];
+        let (v2, last) = (&mut player.v2, &mut player.deep_toggle_tick);
         if let Some([p2::VERSION, flags]) = data {
             let on = flags & p2::DEEP_VIEW_FLAG != 0;
-            if v2.registered && v2.deep_view != on {
+            // (`server-hardening`: a toggle resets the pass throttle, so a client toggling every tick had a window pass every tick)
+            if v2.registered && v2.deep_view != on && !(hardening && ticks.wrapping_sub(*last) < crate::hardening::DEEP_TOGGLE_GAP) {
+                *last = ticks;
                 v2.deep_view = on;
                 v2.poke();
             }

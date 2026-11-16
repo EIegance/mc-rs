@@ -1,0 +1,231 @@
+//! A4-5 town bench (runs only with the env `TOWN_BENCH=1`, and then ends by panicking with its result lines, which is what `remote.py test --summary` prints;
+//! `remote.py test --summary --no-goldens -- --profile release -p mc-core -k town_bench --env TOWN_BENCH=1`): one 200-villager town with the player at its
+//! heart block, and 4 villages of 50 with 4 parked players. Each layout runs four phases on a fresh world: a day, a night, an alarm night (20 zombies at the
+//! plaza) and the dawn (the window tod 0..2000). Per phase: the tick thread's user-space instructions per tick (Linux `perf_event_open`, see `dawn_bench`), per
+//! villager, the peak tick (instructions and thread CPU time; the CPU time where the VM has no PMU) and a hash of every villager's cell at the end (a pure optimisation keeps it).
+
+use super::dawn_bench::{build_with, hw};
+use super::*;
+
+/// The scenario's rows: (world time, instructions, wall ns) per tick.
+type Rows = Vec<(i64, u64, u128, u128)>;
+
+fn player(w: &mut World, x: f64, z: f64) {
+    let mut p = w.new_server_player("bench", (0, 60, 0), 0, 0);
+    World::set_position_and_angles(&mut p.base, &mut p.living, x, 61.0, z, 0.0, 0.0);
+    p.base.on_ground = true;
+    p.spawn_protection_ticks = 0;
+    p.living.max_health = 1000.0;
+    p.living.health = 1000.0;
+    let id = w.add_player_entity(Entity::Player(Box::new(p)));
+    w.player_ids.push(id);
+    // (the entity tick idles without a player position)
+    w.players.push((x, 61.0, z));
+}
+
+fn centres(w: &World) -> Vec<(i32, i32, i32)> {
+    w.vox.as_ref().expect("VOX").villages.iter().map(|v| v.center).collect()
+}
+
+/// `n` villages of `per` villagers (`cols` huts per row, `radius`), a player at each village's heart block.
+fn layout(n: i32, per: i32, cols: i32, radius: i32) -> World {
+    let mut w = build_with(n, per, cols, radius, true);
+    for c in centres(&w) {
+        player(&mut w, f64::from(c.0) + 0.5, f64::from(c.2) + 3.5);
+    }
+    w
+}
+
+fn zombies(w: &mut World, total: i32) {
+    let cs = centres(w);
+    for i in 0..total {
+        let c = cs[i as usize % cs.len()];
+        let (x, z) = (f64::from(c.0) - 28.5 + 3.0 * f64::from(i / cs.len() as i32), f64::from(c.2) - 3.0);
+        let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+    }
+}
+
+fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
+    let mut rows = Rows::new();
+    for t in t0..t1 {
+        w.time = t;
+        w.day_time = t;
+        let i0 = hw::instructions();
+        let c0 = hw::thread_cpu_ns();
+        w.vox_tick();
+        let vox_ns = hw::thread_cpu_ns() - c0;
+        w.tick_entities();
+        let ns = hw::thread_cpu_ns() - c0;
+        let ins = match (i0, hw::instructions()) {
+            (Some(a), Some(b)) => b - a,
+            _ => 0,
+        };
+        rows.push((t, ins, ns, vox_ns));
+    }
+    rows
+}
+
+/// FNV over every villager's id and cell (an eighth of a block) in id order.
+fn hash(w: &World) -> u64 {
+    let mut ids: Vec<u64> = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager)).map(|(i, _)| *i).collect();
+    ids.sort_unstable();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for i in ids {
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&i) else { continue };
+        for v in [i, (m.base.x * 8.0) as i64 as u64, (m.base.y * 8.0) as i64 as u64, (m.base.z * 8.0) as i64 as u64] {
+            h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)]) -> String {
+    let n = rows.len().max(1) as f64;
+    let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
+    let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0, 0));
+    let peak_ns = rows.iter().map(|r| r.2).max().unwrap_or(0);
+    format!(
+        "{name}: mean {:.0} instr ({:.0} per villager) {:.0} us (vox_tick {:.0} us, {:.2} us per villager) | peak {} instr at tod {} | max cpu {:.2} ms | hash {:016x}",
+        si as f64 / n,
+        si as f64 / n / f64::from(villagers),
+        sn as f64 / n / 1000.0,
+        sv as f64 / n / 1000.0,
+        sn as f64 / n / 1000.0 / f64::from(villagers),
+        peak.1,
+        peak.0 % 24000,
+        peak_ns as f64 / 1e6,
+        hash(w),
+    )
+}
+
+/// A4-4: `TOWN_LIFE=0` turns the five `life.*` switches off (the A/B of the daily-life features in one binary); `TOWN_WEATHER=rain|thunder` sets the weather (it stays: the
+/// bench does not tick the weather).
+fn tuned(mut w: World) -> World {
+    if std::env::var("TOWN_LIFE").as_deref() == Ok("0") {
+        if let Some(v) = w.vox.as_mut() {
+            let c = std::sync::Arc::make_mut(&mut v.cfg);
+            (c.life_carry, c.life_rain, c.life_chatter, c.life_friends_home, c.life_dusk_watch) = (false, false, false, false, false);
+        }
+    }
+    let wx = std::env::var("TOWN_WEATHER").unwrap_or_default();
+    if wx == "rain" || wx == "thunder" {
+        let t = if wx == "thunder" { 1.0 } else { 0.0 };
+        w.weather.raining = true;
+        w.weather.thundering = wx == "thunder";
+        (w.weather.rain, w.weather.prev_rain, w.weather.thunder, w.weather.prev_thunder) = (1.0, 1.0, t, t);
+    }
+    w
+}
+
+fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
+    if std::env::var_os("TOWN_BENCH").is_none() {
+        return;
+    }
+    let make = &|| tuned(make0());
+    // (`TOWN_BENCH=dawn` runs one phase: day, vanilla, night, alarm, dawn; `1` runs all)
+    let only = std::env::var("TOWN_BENCH").unwrap_or_default();
+    let want = |p: &str| only == "1" || only.contains(p);
+    let mut out = vec![format!("TOWN {tag} villagers={villagers}")];
+    if want("day") {
+        let mut w = make();
+        let rows = run(&mut w, 6000, 6500);
+        out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+    }
+    if want("vanilla") {
+        // the same day with the overhaul off (the vanilla villager ticks: what VOX adds is the difference)
+        let mut w = make();
+        w.vox = None;
+        let rows = run(&mut w, 6000, 6500);
+        out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+    }
+    if want("night") {
+        let mut w = make();
+        let rows = run(&mut w, 14000, 14500);
+        out.push(line("  night", &w, villagers, &rows.iter().filter(|r| r.0 >= 14100).collect::<Vec<_>>()));
+    }
+    if want("alarm") {
+        // 20 zombies at the plazas
+        let mut w = make();
+        run(&mut w, 14000, 14100);
+        zombies(&mut w, 20);
+        let rows = run(&mut w, 14100, 14500);
+        out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>()));
+    }
+    if want("gather") {
+        // A4-4: the gather window with friends at the bell (chatter, the pairs found), 9300..9800
+        let mut w = make();
+        let rows = run(&mut w, 9300, 9800);
+        out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>()));
+    }
+    if want("dusk") {
+        // A4-4: the evening (friends walk home together, the children see the patrol off), 11500..13100
+        let mut w = make();
+        let rows = run(&mut w, 11500, 13100);
+        out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>()));
+    }
+    if want("dawn") {
+        // the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
+        let mut w = make();
+        let end = std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(26000);
+        let rows = run(&mut w, 23000, end);
+        let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
+        out.push(line("  dawn ", &w, villagers, &win));
+        let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
+        let mut top: Vec<&(i64, u64, u128, u128)> = win.clone();
+        top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
+        let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
+        out.push(format!("  dawn tod-1 tick {} instr {:.2} ms | top5 {}", t1.1, t1.2 as f64 / 1e6, top5.join(" ")));
+    }
+    panic!("{}", out.join("\n"));
+}
+
+#[test]
+fn town_bench_one_town_of_200() {
+    phases("1x200", &|| layout(1, 200, 14, 100), 200);
+}
+
+#[test]
+fn town_bench_four_villages_of_50() {
+    phases("4x50", &|| layout(4, 50, 6, 28), 200);
+}
+
+/// A4-5: the claim view of a pass answers like `vox_claimed_by_other` for every job and bed position of a town (taken, free, near and far), for every asker.
+#[test]
+fn the_claim_view_answers_like_the_box_scan() {
+    let mut w = build_with(1, 24, 6, 28, true);
+    let ids: Vec<u64> = w.entity_map.keys().copied().collect();
+    let mut taken = Vec::new();
+    for (k, id) in ids.iter().enumerate() {
+        let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) else { continue };
+        let (x, z) = (m.base.x as i32, m.base.z as i32);
+        let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().expect("a VOX villager"));
+        v.bed = (k % 3 != 0).then_some([x - 1, 61, z]);
+        if k % 4 == 1 {
+            v.job = Some([x + 2, 61, z + 1]);
+        }
+        taken.push((v.bed, v.job));
+    }
+    let mut probes: Vec<[i32; 3]> = Vec::new();
+    for (b, j) in &taken {
+        for p in [b, j].into_iter().flatten() {
+            probes.push(*p);
+            probes.push([p[0] + 1, p[1], p[2]]);
+            probes.push([p[0] + 70, p[1], p[2]]);
+            probes.push([p[0], p[1] + 30, p[2]]);
+        }
+    }
+    let mut asked = 0;
+    for me in [0u64, ids[0], ids[5]] {
+        let mut view = ClaimView { at: (0, 61, 0), rh: 48, rv: 16, rows: None };
+        for p in &probes {
+            for job in [false, true] {
+                assert_eq!(w.vox_claimed(&mut view, job, *p, me), w.vox_claimed_by_other(job, *p, me), "job {job} at {p:?} asked by {me}");
+                asked += 1;
+            }
+        }
+    }
+    assert!(asked > 100);
+    assert!(probes.iter().any(|p| w.vox_claimed_by_other(false, *p, 0)), "some position is taken");
+}

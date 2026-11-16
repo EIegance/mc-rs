@@ -51,6 +51,14 @@ thread_local! {
 
 /// Total decoded size a client-sent NBT tree may have (an element is charged its in-memory size, arrays and strings their payload).
 pub const NET_MAX_BYTES: i64 = 2 * 1024 * 1024;
+/// `server-hardening` (audit 11-13 row 8): the dedicated server lowers the budget to this ([`set_net_bytes_cap`]); a written book of 50 full pages is about 60 KB, and
+/// 32 KB of gzip inflated and parsed up to 2 MB, twice, for every item packet.
+pub const NET_HARDENED_BYTES: i64 = 256 * 1024;
+static NET_BYTES_CAP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NET_MAX_BYTES);
+/// Sets the decoded-size budget of [`read_compressed_net`] for the whole process (the server's start; [`NET_MAX_BYTES`] is the default).
+pub fn set_net_bytes_cap(bytes: i64) {
+    NET_BYTES_CAP.store(bytes.clamp(1024, NET_MAX_BYTES), std::sync::atomic::Ordering::Relaxed);
+}
 /// Nesting depth a client-sent NBT tree may have (items nest a few levels; each level is a few stack frames).
 pub const NET_MAX_DEPTH: i32 = 64;
 /// What one decoded element is charged (about its size in memory, with the map entry that holds it).
@@ -75,7 +83,11 @@ struct NetLimits;
 
 impl NetLimits {
     fn set() -> Self {
-        BUDGET.with(|c| c.set(NET_MAX_BYTES));
+        Self::set_with(NET_BYTES_CAP.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn set_with(bytes: i64) -> Self {
+        BUDGET.with(|c| c.set(bytes));
         MAX_DEPTH.with(|c| c.set(NET_MAX_DEPTH));
         NetLimits
     }
@@ -605,6 +617,12 @@ pub fn read_compressed_net(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
     read_compressed(bytes)
 }
 
+/// [`read_compressed_net`] with the decoded size budget `bytes` (the test of the hardened limit; the process-wide one is [`set_net_bytes_cap`]).
+pub fn read_compressed_net_capped(bytes_in: &[u8], bytes: i64) -> Result<NamedCompound, NbtError> {
+    let _limits = NetLimits::set_with(bytes);
+    read_compressed(bytes_in)
+}
+
 /// A region chunk as `AnvilChunkStorage` reads it:
 /// `NbtIo.read(DataInputStream(BufferedInputStream(InflaterInputStream(ByteArrayInputStream(data)))))`.
 pub fn read_zlib(bytes: &[u8]) -> Result<NamedCompound, NbtError> {
@@ -719,6 +737,15 @@ mod net_limit_tests {
         b.extend_from_slice(&(len as i32).to_be_bytes());
         b.extend(std::iter::repeat_n(7u8, len));
         root(&b)
+    }
+
+    /// Audit 11-13 row 8: the hardened budget refuses what the default one takes.
+    #[test]
+    fn a_lower_budget_refuses_a_big_item_tag() {
+        let big = byte_array(300_000);
+        assert!(read_compressed_net_capped(&big, NET_MAX_BYTES).is_ok());
+        assert_eq!(read_compressed_net_capped(&big, NET_HARDENED_BYTES).unwrap_err(), NbtError::OutOfMemory);
+        assert!(read_compressed_net_capped(&byte_array(60_000), NET_HARDENED_BYTES).is_ok(), "a 50-page book fits");
     }
 
     #[test]

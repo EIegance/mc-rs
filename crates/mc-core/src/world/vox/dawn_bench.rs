@@ -8,7 +8,7 @@ use crate::chunk::{Chunk, Section};
 use crate::vox_ext::{VoxVillage, VoxWorld};
 
 #[cfg(target_os = "linux")]
-mod hw {
+pub(super) mod hw {
     use std::cell::Cell;
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
@@ -22,6 +22,22 @@ mod hw {
         attr[1] = 1; // INSTRUCTIONS
         attr[5] = (1 << 5) | (1 << 6); // exclude_kernel, exclude_hv
         unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 }
+    }
+
+    #[repr(C)]
+    struct Ts {
+        s: i64,
+        ns: i64,
+    }
+    extern "C" {
+        fn clock_gettime(id: i32, ts: *mut Ts) -> i32;
+    }
+
+    /// The CPU time of this thread (CLOCK_THREAD_CPUTIME_ID): unlike the wall time it does not grow when the VM's cores are busy with other jobs.
+    pub fn thread_cpu_ns() -> u128 {
+        let mut t = Ts { s: 0, ns: 0 };
+        unsafe { clock_gettime(3, &mut t) };
+        t.s as u128 * 1_000_000_000 + t.ns as u128
     }
 
     pub fn instructions() -> Option<u64> {
@@ -45,13 +61,17 @@ mod hw {
 }
 
 #[cfg(not(target_os = "linux"))]
-mod hw {
+pub(super) mod hw {
     pub fn instructions() -> Option<u64> {
         None
     }
+
+    pub fn thread_cpu_ns() -> u128 {
+        0
+    }
 }
 
-fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
+pub(super) fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let c = w.chunks.get_mut(&(x >> 4, z >> 4)).expect("chunk");
     let s = c.sections[(y >> 4) as usize].get_or_insert_with(|| Box::new(Section::new((y >> 4) << 4, true)));
     s.set_block(x & 15, y & 15, z & 15, id);
@@ -63,10 +83,18 @@ fn put(w: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
 /// `n` villages in a row, 80 blocks apart, `per` villagers each: a hut with a door, a bed and a villager (every second one a mason at its stonecutter)
 /// per villager, around a bell.
 fn build(n: i32, per: i32) -> World {
+    build_with(n, per, 6, 28, false)
+}
+
+/// `build` with `cols` huts per row (a free row across the plaza after four rows), the villages' radius and, with `bell`, the village heart block at each
+/// village centre (the alarm look needs one; the dawn bench has none: its walk roots at the village centre).
+pub(super) fn build_with(n: i32, per: i32, cols: i32, radius: i32, bell: bool) -> World {
     let mut w = World::new(true);
-    let half = (n * 40 + 70) / 16;
+    let (hx, rows) = ((5 * cols + 10).max(40), (per + cols - 1) / cols + 1);
+    let hz = (26 + 6 * rows + 10).max(40);
+    let half = (n * 40 + hx + 30) / 16;
     for cx in -half..=half {
-        for cz in -5..=5 {
+        for cz in -(hz / 16 + 2)..=(hz / 16 + 2) {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
@@ -75,21 +103,23 @@ fn build(n: i32, per: i32) -> World {
     let mut id = 0;
     for k in 0..n {
         let (x0, z0) = ((k - (n - 1) / 2) * 80 - if n % 2 == 0 { 40 } else { 0 }, 0);
-        for x in x0 - 40..x0 + 40 {
-            for z in z0 - 40..z0 + 40 {
+        for x in x0 - hx..x0 + hx {
+            for z in z0 - hz..z0 + hz {
                 put(&mut w, x, 60, z, 1, 0);
             }
         }
-        // (no bell block: the path finder panics on ids the block table lacks until A3-1; the walk roots at the village centre)
+        if bell {
+            put(&mut w, x0, 61, z0, i32::from(mc_backports::ids::BELL), 0);
+        }
         let v = w.villages.new_village();
         w.villages.arena[v].center = (x0, 61, z0);
-        w.villages.arena[v].radius = 28;
+        w.villages.arena[v].radius = radius;
         w.villages.list.push(v);
-        w.vox.as_mut().expect("VOX").villages.push(VoxVillage { id: k + 1, happiness: 50, last_day: -1, last_cycle: -1, center: (x0, 61, z0), radius: 28, ..Default::default() });
+        w.vox.as_mut().expect("VOX").villages.push(VoxVillage { id: k + 1, happiness: 50, last_day: -1, last_cycle: -1, center: (x0, 61, z0), radius, ..Default::default() });
         for i in 0..per {
-            // (6 columns, a free row across the plaza where the bell stands)
-            let row = i / 6 + i32::from(i / 6 >= 4);
-            let (ox, oz) = (x0 - 30 + 10 * (i % 6), z0 - 26 + 6 * row);
+            // (a free row across the plaza)
+            let row = i / cols + i32::from(i / cols >= 4);
+            let (ox, oz) = (x0 - 5 * cols + 10 * (i % cols), z0 - 26 + 6 * row);
             for x in -1..=4 {
                 for z in -1..=3 {
                     for y in 61..=64 {

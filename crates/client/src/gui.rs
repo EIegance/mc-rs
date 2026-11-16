@@ -199,6 +199,13 @@ impl Button {
                 return;
             }
             ctx.options.set_float(o, value);
+            // (vanilla's `GameOptions.set` resets the chat for these five: every line is split again at the new width, scale and heights)
+            if matches!(
+                o,
+                crate::options::Opt::ChatOpacity | crate::options::Opt::ChatHeightFocused | crate::options::Opt::ChatHeightUnfocused | crate::options::Opt::ChatWidth | crate::options::Opt::ChatScale
+            ) {
+                ctx.chat.borrow_mut().reset(&ctx.font, &ctx.options);
+            }
             self.message = ctx.options.get_as_string(o, &ctx.lang);
         }
     }
