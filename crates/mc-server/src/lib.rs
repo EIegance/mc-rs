@@ -280,6 +280,8 @@ pub struct ServerPlayer {
     pub vox_setup_at: i64,
     /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
     pub vox_inspect_at: i64,
+    /// VOX (A5-7): the village record of the Ledger UI this player has open (-1: none); a Stores Ask answers for it.
+    pub vox_ledger_village: i32,
     /// `MCRS|Sort` (EXT-SORT-8, extension): the client registered the channel and was sent `Hello`, and the tick of its last accepted or refused Apply.
     pub sort_registered: bool,
     pub sort_last_tick: i32,
@@ -398,6 +400,7 @@ impl ServerPlayer {
             vox_setup: false,
             vox_setup_at: i64::MIN,
             vox_inspect_at: i64::MIN,
+            vox_ledger_village: -1,
             ench_capable: false,
             sort_registered: false,
             sort_last_tick: i32::MIN / 2,

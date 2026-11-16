@@ -8,6 +8,7 @@
 use crate::container::{item_tooltip_lines, render_tooltip, ContainerState};
 use crate::gui;
 use crate::player::SharedPlayer;
+use crate::vox_panel as vp;
 use crate::vox_ui::{self, HappyInfo, NeedsInfo, Trader};
 use crate::Ctx;
 use mc_core::item::ItemStack;
@@ -298,13 +299,56 @@ fn render_row_items(ctx: &mut Ctx, st: &mut ContainerState, trader: &Trader, s: 
     }
 }
 
+/// The bar's state: the filled fraction (0 to 1) and whether it is locked. From the Progress message (alpha 5: the villager's trade XP between its level's bounds), else from the
+/// Needs message's days towards the next level (an older server, or one without the Village Work switch).
+pub fn bar_state(prog: Option<&vox_ui::ProgressInfo>, needs: Option<&NeedsInfo>) -> Option<(f32, bool)> {
+    if let Some(p) = prog {
+        return Some((p.fraction(), p.locked));
+    }
+    needs.map(|n| ((n.progress / (n.progress + f32::from(n.days_next).max(0.01))).clamp(0.0, 1.0), false))
+}
+
+/// The line under the title: the XP in this level (and the lock), else the days line of the Needs message.
+pub fn xp_line(prog: Option<&vox_ui::ProgressInfo>, needs: Option<&NeedsInfo>, level: u8) -> String {
+    match (prog, needs) {
+        // (a villager at risk of losing a level says so first)
+        (_, Some(n)) if n.bad_days > 0 && level > 1 => vox_ui::progress_line(n, level),
+        (_, _) if level >= 5 => "Highest level".to_string(),
+        (Some(p), _) if p.locked => format!("XP {0}/{0} - locked", (p.to - p.from).max(0)),
+        (Some(p), _) => format!("XP {}/{}", (p.xp - p.from).clamp(0, (p.to - p.from).max(0)), (p.to - p.from).max(0)),
+        (None, Some(n)) => vox_ui::progress_line(n, level),
+        (None, None) => String::new(),
+    }
+}
+
+/// The tooltip of the bar: what fills it, or what the lock waits for.
+pub fn xp_tooltip(prog: Option<&vox_ui::ProgressInfo>, level: u8) -> Vec<String> {
+    let Some(p) = prog.filter(|_| level < 5) else { return Vec::new() };
+    if p.locked {
+        let mut v = vec!["\u{a7}cLocked: the village must grow first".to_string(), "\u{a7}7The next level needs:".to_string()];
+        v.extend(p.needs.iter().map(|n| format!("\u{a7}7- {}", vox_ui::need_name(n.need))));
+        v
+    } else {
+        vec![format!("\u{a7}7Trade XP {}/{}", (p.xp - p.from).clamp(0, (p.to - p.from).max(0)), (p.to - p.from).max(0)), "\u{a7}7Every trade adds to it".to_string()]
+    }
+}
+
+/// A 7 x 8 padlock at (x, y) (the locked bar's end): a shackle over a gold body.
+fn lock_icon(ctx: &mut Ctx, x: i32, y: i32) {
+    let t = &mut ctx.tess;
+    gui::fill(t, x + 1, y, x + 6, y + 4, 0xFF000000u32 as i32);
+    gui::fill(t, x + 2, y + 1, x + 5, y + 4, COL_BG);
+    gui::fill(t, x, y + 3, x + 7, y + 8, 0xFF000000u32 as i32);
+    gui::fill(t, x + 1, y + 4, x + 6, y + 7, 0xFFD0A030u32 as i32);
+}
+
 /// The right half: the title, the progress bar and its line, and the selected offer's red cross.
-fn render_head(ctx: &mut Ctx, st: &ContainerState, trader: &Trader, needs: Option<&NeedsInfo>, selected_sold_out: bool) {
+fn render_head(ctx: &mut Ctx, st: &ContainerState, trader: &Trader, needs: Option<&NeedsInfo>, prog: Option<&vox_ui::ProgressInfo>, selected_sold_out: bool) {
     let (x, y) = (st.x, st.y);
     let title = vox_ui::title(trader.prof, trader.level);
     let tw = ctx.font.width(&title);
     gui::draw_string(ctx, &title, x + 188 - tw / 2, y + 6, 0x404040);
-    // the progress bar (the modern one, from level 5 on none): the days towards the next level
+    // the progress bar (the modern one, from level 5 on none): the XP towards the next level; amber when locked or when a level is at risk
     let (bx, by, bw, bh) = (x + XP_BAR.0, y + XP_BAR.1, XP_BAR.2, XP_BAR.3);
     if trader.level < 5 {
         let modern = sprite(ctx, XP_BACKGROUND, bx, by, bw, bh, 1.0);
@@ -312,22 +356,25 @@ fn render_head(ctx: &mut Ctx, st: &ContainerState, trader: &Trader, needs: Optio
             gui::fill(&mut ctx.tess, bx, by, bx + bw, by + bh + 1, 0xFF000000u32 as i32);
             gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + bw - 1, by + bh, 0xFF373737u32 as i32);
         }
-        if let Some(n) = needs {
-            let done = (n.progress / (n.progress + f32::from(n.days_next).max(0.01))).clamp(0.0, 1.0);
+        let state = bar_state(prog, needs);
+        let amber = needs.is_some_and(|n| n.bad_days > 0) || state.is_some_and(|s| s.1);
+        if let Some((done, locked)) = state {
             let fill = bar_fill_px(done);
             if fill > 0 {
-                // (a level at risk tints the bar)
-                unsafe { gl::Color4f(1.0, if n.bad_days > 0 { 0.7 } else { 1.0 }, if n.bad_days > 0 { 0.3 } else { 1.0 }, 1.0) };
+                unsafe { gl::Color4f(1.0, if amber { 0.7 } else { 1.0 }, if amber { 0.3 } else { 1.0 }, 1.0) };
                 if !(modern && sprite(ctx, XP_CURRENT, bx, by, fill.min(bw), bh, fill.min(bw) as f32 / bw as f32)) {
-                    let colour = if n.bad_days > 0 { 0xFFD0A030u32 } else { 0xFF55CC55 };
+                    let colour = if amber { 0xFFD0A030u32 } else { 0xFF55CC55 };
                     gui::fill(&mut ctx.tess, bx + 1, by + 1, bx + fill.min(bw - 1), by + bh, colour as i32);
                 }
                 unsafe { gl::Color4f(1.0, 1.0, 1.0, 1.0) };
             }
+            if locked {
+                lock_icon(ctx, bx + bw + 3, by - 2);
+            }
         }
     }
-    if let Some(n) = needs {
-        let line = vox_ui::progress_line(n, trader.level);
+    let line = xp_line(prog, needs, trader.level);
+    if !line.is_empty() {
         let lw = ctx.font.width(&line);
         gui::draw_string(ctx, &line, x + 188 - lw / 2, y + 23, 0x606060);
     }
@@ -349,13 +396,14 @@ fn render_needs(ctx: &mut Ctx, st: &mut ContainerState, needs: Option<&NeedsInfo
     let mut first_unmet: Option<String> = None;
     for (i, r) in n.needs.iter().enumerate() {
         let ry = y + LIST_Y + 3 + i as i32 * 12;
-        let (tick, colour) = match r.state {
-            0 => (true, 0xFF22AA22u32),
-            3 => (false, 0xFFD09020),
-            _ => (false, 0xFFCC2222),
+        // (the same boxes as the Ledger's Villagers tab)
+        let state = match r.state {
+            0 => vp::Box9::Met,
+            3 => vp::Box9::Warn,
+            _ => vp::Box9::Unmet,
         };
-        mark(ctx, x + LIST_X + 3, ry, tick, colour as i32);
-        gui::draw_string(ctx, vox_ui::need_name(r.need), x + LIST_X + 14, ry, if r.state == 0 { 0x205020 } else { 0x402020 });
+        vp::need_box(ctx, x + LIST_X + 2, ry - 1, state);
+        gui::draw_string(ctx, vox_ui::need_name(r.need), x + LIST_X + 15, ry, if r.state == 0 { 0x205020 } else { 0x402020 });
         let hovered = mouse_x >= x + LIST_X && mouse_x < x + LIST_X + ROW_W + 8 && mouse_y >= ry - 1 && mouse_y < ry + 11;
         if hovered {
             hovered_hint = Some(vox_ui::hint_text(r));
@@ -421,14 +469,51 @@ pub fn wrap(ctx: &Ctx, text: &str, w: i32) -> Vec<String> {
     lines
 }
 
-/// The village tab.
-fn render_village(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>) {
+/// The village tab: the lines on the left; on the right the happiness bars and the villager's station store as slots (alpha 5, A5-7).
+fn render_village(ctx: &mut Ctx, st: &ContainerState, needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>, store: Option<&mc_net::vox_channel::StoreRow>) {
     let (x, y) = (st.x, st.y);
     gui::fill(&mut ctx.tess, x + LIST_X, y + LIST_Y, x + LIST_X + ROW_W + 8, y + LIST_Y + BAR_H, 0xFF8B8B8Bu32 as i32);
     let lines = village_lines(needs, happy);
     for (i, (text, colour)) in lines.iter().enumerate() {
         gui::draw_string(ctx, text, x + LIST_X + 4, y + LIST_Y + 4 + i as i32 * 10, *colour);
     }
+    for (i, (label, points, max)) in village_bars(needs, happy).iter().enumerate() {
+        let by = y + 30 + i as i32 * 10;
+        gui::draw_string(ctx, label, x + 112, by, 0x404040);
+        vp::bar(ctx, x + 160, by + 1, 70, 6, *points as f32 / (*max).max(1) as f32, crate::vox_ledger_screen::bar_colour(*points, *max));
+        gui::draw_string(ctx, &format!("{points}/{max}"), x + 234, by, 0x404040);
+    }
+    if let Some(s) = store {
+        gui::draw_string(ctx, "Store", x + 112, y + 68, 0x404040);
+        for i in 0..store_slots(s) {
+            let (sx, sy) = store_slot_pos(i);
+            slot_frame(ctx, x + sx, y + sy);
+        }
+    }
+}
+
+/// The happiness bars of the village tab: the three parts when the Happy message is this happiness's, else the one number out of 100; none without a village.
+pub fn village_bars(needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>) -> Vec<(&'static str, i32, i32)> {
+    let Some(n) = needs.filter(|n| n.happiness != 255) else { return Vec::new() };
+    match happy.filter(|h| h.total() == i32::from(n.happiness)) {
+        Some(h) => vec![("Needs", i32::from(h.needs), i32::from(h.needs_max)), ("Safety", i32::from(h.safety), 25), ("Leisure", i32::from(h.leisure), 25)],
+        None => vec![("Happiness", i32::from(n.happiness), 100)],
+    }
+}
+
+/// How many slots the station store shows (seven fit the panel's width).
+pub fn store_slots(s: &mc_net::vox_channel::StoreRow) -> usize {
+    s.items.len().min(7)
+}
+
+/// The station store's slot `i` (relative to the panel).
+pub fn store_slot_pos(i: usize) -> (i32, i32) {
+    (144 + i as i32 * 18, 64)
+}
+
+/// The villager's own station store: the one row of the Stores message that is its profession's.
+pub fn trader_store(prof: u8) -> Option<mc_net::vox_channel::StoreRow> {
+    vox_ui::stores().and_then(|s| s.stores.into_iter().find(|r| r.prof == prof))
 }
 
 /// The lines of the village tab (text, colour).
@@ -439,12 +524,8 @@ pub fn village_lines(needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>) -> Ve
     let mut v = vec![
         (format!("Happiness {}", n.happiness), 0x205020),
     ];
-    // alpha 4 (A4-1): the three parts of the happiness (only when they are the ones of this happiness: the Happy message follows the Needs message)
-    if let Some(h) = happy.filter(|h| h.total() == i32::from(n.happiness)) {
-        v.push((format!("  Needs {}/{}", h.needs, h.needs_max), 0x505050));
-        v.push((format!("  Safety {}/25", h.safety), 0x505050));
-        v.push((format!("  Leisure {}/25", h.leisure), 0x505050));
-    }
+    // (alpha 4, A4-1: the three parts of the happiness are the bars on the right: `village_bars`)
+    let _ = happy;
     v.extend([
         (format!("Prices {}", signed(total as i16)), 0x202020),
         (format!("  size {}", signed(n.size_pct)), 0x505050),
@@ -469,7 +550,8 @@ pub fn render_overlay(ctx: &mut Ctx, st: &mut ContainerState, player: &SharedPla
     let needs = vox_ui::needs().filter(|n| trader.entity == n.entity);
     let selected = selected_index(player);
     let sold = trader.offers.get(selected).is_some_and(vox_ui::Offer::sold_out);
-    render_head(ctx, st, &trader, needs.as_ref(), sold);
+    let prog = vox_ui::progress().filter(|p| p.entity == trader.entity);
+    render_head(ctx, st, &trader, needs.as_ref(), prog.as_ref(), sold);
     match s.tab {
         Tab::Trades => {
             render_rows(ctx, st, &trader, s, selected);
@@ -498,11 +580,63 @@ pub fn render_overlay(ctx: &mut Ctx, st: &mut ContainerState, player: &SharedPla
             }
         }
         Tab::Needs => render_needs(ctx, st, needs.as_ref(), mouse_x, mouse_y),
-        Tab::Village => render_village(ctx, st, needs.as_ref(), vox_ui::happy().as_ref()),
+        Tab::Village => {
+            let store = trader_store(trader.prof);
+            render_village(ctx, st, needs.as_ref(), vox_ui::happy().as_ref(), store.as_ref());
+            if let Some(s) = &store {
+                render_store_items(ctx, st, s, mouse_x, mouse_y);
+            }
+        }
     }
     if trader.offers.is_empty() && s.tab == Tab::Trades {
         gui::draw_string(ctx, "No trades", st.x + LIST_X + 4, st.y + LIST_Y + 4, 0x404040);
         // (an unemployed villager: the needs panel is the whole screen)
+    }
+    // alpha 5 (A5-7): the bar says what fills it, or what the lock waits for
+    let (bx, by, bw, bh) = (st.x + XP_BAR.0, st.y + XP_BAR.1, XP_BAR.2 + 12, XP_BAR.3);
+    if (bx - 2..bx + bw).contains(&mouse_x) && (by - 3..by + bh + 3).contains(&mouse_y) {
+        let lines = xp_tooltip(prog.as_ref(), trader.level);
+        if !lines.is_empty() {
+            render_tooltip(ctx, st, &lines, mouse_x, mouse_y);
+            unsafe {
+                gl::Enable(gl::DEPTH_TEST);
+                gl::Enable(gl::LIGHTING);
+                crate::item_render::lighting::turn_on();
+            }
+        }
+    }
+}
+
+/// The station store's stacks over their slots (read-only: the player cannot take from it), and the tooltip of the one under the mouse.
+fn render_store_items(ctx: &mut Ctx, st: &mut ContainerState, s: &mc_net::vox_channel::StoreRow, mouse_x: i32, mouse_y: i32) {
+    unsafe {
+        gl::PushMatrix();
+        crate::item_render::lighting::turn_on_gui();
+        gl::Disable(gl::LIGHTING);
+        gl::Enable(crate::item_render::RESCALE_NORMAL);
+        gl::Enable(0x0B57); // GL_COLOR_MATERIAL
+        gl::Enable(gl::LIGHTING);
+    }
+    st.items.z_offset = 100.0;
+    let mut tip = None;
+    for (i, it) in s.items.iter().take(store_slots(s)).enumerate() {
+        let (sx, sy) = store_slot_pos(i);
+        let stack = ItemStack::new(i32::from(it.item), i32::from(it.count).max(1), i32::from(it.damage));
+        draw_stack(ctx, st, &stack, st.x + sx, st.y + sy);
+        if (st.x + sx..st.x + sx + 16).contains(&mouse_x) && (st.y + sy..st.y + sy + 16).contains(&mouse_y) {
+            tip = Some(item_tooltip_lines(ctx, &stack));
+        }
+    }
+    st.items.z_offset = 0.0;
+    unsafe { gl::Disable(gl::LIGHTING) };
+    if let Some(lines) = tip {
+        render_tooltip(ctx, st, &lines, mouse_x, mouse_y);
+    }
+    unsafe {
+        gl::PopMatrix();
+        gl::Enable(gl::LIGHTING);
+        gl::Enable(gl::DEPTH_TEST);
+        crate::item_render::lighting::turn_on();
     }
 }
 
@@ -687,13 +821,62 @@ mod tests {
         let h = HappyInfo { village: 1, needs: 38, needs_max: 50, safety: 15, leisure: 9, rows: vec![] };
         let lines = village_lines(Some(&n), Some(&h));
         assert_eq!(lines[0].0, "Happiness 62");
-        assert_eq!((lines[1].0.as_str(), lines[2].0.as_str(), lines[3].0.as_str()), ("  Needs 38/50", "  Safety 15/25", "  Leisure 9/25"));
-        assert_eq!(lines[4].0, "Prices +15 %");
+        // (the parts are the bars on the right)
+        assert_eq!(lines[1].0, "Prices +15 %");
+        assert_eq!(village_bars(Some(&n), Some(&h)), vec![("Needs", 38, 50), ("Safety", 15, 25), ("Leisure", 9, 25)]);
         // parts of another happiness (a message of another village) are not shown
         let other = HappyInfo { needs: 10, ..h };
         assert_eq!(village_lines(Some(&n), Some(&other))[1].0, "Prices +15 %");
+        assert_eq!(village_bars(Some(&n), Some(&other)), vec![("Happiness", 62, 100)]);
+        assert!(village_bars(None, None).is_empty() && village_bars(Some(&NeedsInfo { happiness: 255, ..n.clone() }), None).is_empty());
         // without the Happy message (the setting is off, or an older server) the tab is the alpha 3 one
         assert_eq!(village_lines(Some(&n), None)[1].0, "Prices +15 %");
+    }
+
+    fn progress(xp: i32, locked: bool) -> vox_ui::ProgressInfo {
+        vox_ui::ProgressInfo { window: 1, entity: 1, xp, from: 70, to: 150, locked, needs: vec![mc_net::vox_channel::ProgressNeed { need: 0, have: 0, want: 0 }] }
+    }
+
+    #[test]
+    fn the_bar_fills_from_the_xp_and_locks_when_a_need_is_unmet() {
+        let p = progress(110, false);
+        assert_eq!(bar_state(Some(&p), None), Some((0.5, false)));
+        assert_eq!(bar_state(Some(&progress(150, true)), None), Some((1.0, true)));
+        assert_eq!(bar_state(Some(&progress(30, false)), None), Some((0.0, false)), "below the level's start is empty");
+        // without the message the Needs message's days make the bar
+        let n = NeedsInfo { entity: 1, progress: 1.0, days_next: 1, bad_days: 0, needs: vec![], happiness: 70, size_pct: 0, happy_pct: 0, mourn_pct: 0, mourn_days: 0, days_to_reroll: 0, supply_iron: 0, supply_diamond: 0 };
+        assert_eq!(bar_state(None, Some(&n)), Some((0.5, false)));
+        assert_eq!(bar_state(None, None), None);
+    }
+
+    #[test]
+    fn the_line_under_the_title_says_the_xp_the_lock_or_the_top_level() {
+        assert_eq!(xp_line(Some(&progress(110, false)), None, 2), "XP 40/80");
+        assert_eq!(xp_line(Some(&progress(150, true)), None, 2), "XP 80/80 - locked");
+        assert_eq!(xp_line(Some(&progress(999, false)), None, 5), "Highest level");
+        assert_eq!(xp_line(None, None, 1), "");
+        let n = NeedsInfo { entity: 1, progress: 0.0, days_next: 2, bad_days: 0, needs: vec![], happiness: 70, size_pct: 0, happy_pct: 0, mourn_pct: 0, mourn_days: 0, days_to_reroll: 0, supply_iron: 0, supply_diamond: 0 };
+        assert_eq!(xp_line(None, Some(&n), 2), "Next level in 2 days", "an older server's line");
+    }
+
+    #[test]
+    fn the_bar_tooltip_names_what_the_lock_waits_for() {
+        let t = xp_tooltip(Some(&progress(150, true)), 2);
+        assert!(t[0].contains("Locked") && t.iter().any(|l| l.ends_with("Bed")), "{t:?}");
+        assert!(xp_tooltip(Some(&progress(100, false)), 2)[0].contains("30/80"));
+        assert!(xp_tooltip(Some(&progress(100, false)), 5).is_empty(), "the top level has no bar");
+        assert!(xp_tooltip(None, 2).is_empty());
+    }
+
+    #[test]
+    fn the_station_store_shows_at_most_seven_slots_inside_the_panel() {
+        let item = mc_net::vox_channel::StoreItem { item: 297, damage: 0, count: 3 };
+        let row = |n: usize| mc_net::vox_channel::StoreRow { x: 0, y: 0, z: 0, prof: 1, carrying: false, items: vec![item; n] };
+        assert_eq!((store_slots(&row(0)), store_slots(&row(3)), store_slots(&row(9))), (0, 3, 7));
+        for i in 0..7 {
+            let (x, y) = store_slot_pos(i);
+            assert!(x + 16 <= WIDTH - 3 && y + 16 < 84, "slot {i} fits above the inventory");
+        }
     }
 
     #[test]

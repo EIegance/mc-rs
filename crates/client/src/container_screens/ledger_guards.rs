@@ -11,9 +11,6 @@ pub const PIN: i32 = 31;
 pub const GARRISON: i32 = 32;
 pub const RENAME: i32 = 33;
 
-/// The height of one guard row (two lines).
-pub const ROW_H: i32 = 20;
-
 /// The 16 directions from east, turning towards south (the server counts a sector from +x towards +z): the eight compass points and the points between them.
 const WIND16: [&str; 16] = ["East", "ESE", "South-east", "SSE", "South", "SSW", "South-west", "WSW", "West", "WNW", "North-west", "NNW", "North", "NNE", "North-east", "ENE"];
 const GEAR: [&str; 4] = ["leather", "chain", "iron", "diamond"];
