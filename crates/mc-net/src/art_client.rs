@@ -799,7 +799,7 @@ mod tests {
     #[test]
     fn a_damaged_cache_file_is_deleted_and_downloaded_again() {
         let t = Tmp::new();
-        let mut c = client(&t);
+        let c = client(&t);
         let bytes = data(500, 3);
         let hash = ch::sha256(&bytes);
         c.cache().put(&hash, Kind::Painting, &bytes).unwrap();
