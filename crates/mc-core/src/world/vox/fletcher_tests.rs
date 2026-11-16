@@ -121,8 +121,12 @@ fn vox_a59_a_fletcher_walks_the_bow_and_then_the_arrows_to_the_post() {
     assert_eq!(count(&w, POST, BOW), 1, "post {:?}", w.vox.as_ref().unwrap().store_view(POST).map(|s| s.items.clone()));
     assert_eq!(bows(&w, TABLE).len(), 0, "the bow left the station");
     assert!(vox_of(&w, id).carry.is_none());
-    // a later day's walk (one a day) brings the arrows, 16 of the 20 the station holds or whatever it made since
-    for _ in 0..500 {
+    // the next day's walk (one a day: the dawn evaluation clears the flag, which this village-less test world has none of) brings the arrows
+    let mut v = vox_of(&w, id);
+    v.flags &= !flag::DELIVERED;
+    let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!() };
+    m.vil.vox = Some(share(v));
+    for _ in 0..60 {
         run(&mut w, t, 100);
         t += 100;
         if count(&w, POST, ARROW) > 0 {
