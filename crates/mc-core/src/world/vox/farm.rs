@@ -326,8 +326,12 @@ impl World {
                 self.do_event(None, 2001, x, y, z, id | (meta << 12));
                 let n = 1 + l.random.next_int_bounded(2);
                 let extra = l.random.next_int_bounded(3);
+                // (A5-3: an unfed village harvests less; hashed by the cell and the day, no extra Random draw)
+                let n = super::stores::thin(n, self.vox_prod_loss(job), super::stores::pos_hash(c), self.day_time / 24000);
                 let v = vox_mut(ax);
-                add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
+                if n > 0 {
+                    add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
+                }
                 // (a stalk always leaves one seed for the replanting: the farmer does not run out)
                 if id == 59 {
                     add_item(cfg, &mut v.inventory, ItemStack::new(295, extra.max(1), 0));
