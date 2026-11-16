@@ -601,6 +601,9 @@ pub struct World {
     pub villages: crate::village::VillageSet,
     /// The `Random` behind `Collections.shuffle(list)` (a static, unseeded in vanilla; the oracle pins it).
     pub shuffle_random: mc_jvm::JavaRandom,
+    /// The source of entity UUIDs (`UUID.randomUUID()` in `Entity.<init>`): `None` in the oracle and test worlds (a zero UUID, as
+    /// the probes zero theirs), set by [`World::seed_unpinned`] in live play.
+    pub uuid_random: Option<mc_jvm::JavaRandom>,
     /// Animals added by `NaturalSpawner.populateChunk` in spawn order (entities are not ported, D47): registry name,
     /// position, yaw, and the sheep colour (else -1).
     pub spawned_animals: Vec<(&'static str, f64, f64, f64, f32, i32)>,
@@ -1181,6 +1184,21 @@ impl World {
         self.explosion_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x3C03);
         // the static Random behind Collections.shuffle(list) (the villagers' offers): clock-seeded in vanilla
         self.shuffle_random = JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x7A11);
+        // entity UUIDs (`UUID.randomUUID()`: the JDK's SecureRandom, no pinned Random); one stream for all dimensions (a shared static, see `SharedStatics`)
+        self.uuid_random = Some(JavaRandom::new(seed ^ 0x0005_DEEC_E66D ^ 0x3C05));
+    }
+
+    /// `Entity.<init>`'s `UUID.randomUUID()` (an RFC 4122 version 4 id) for an entity that has none: a zero UUID is a fresh entity or one
+    /// from an older save of ours, which wrote zeros. Does nothing in a world without a live seed (the oracle's).
+    pub(crate) fn assign_uuid(&mut self, b: &mut crate::entity::EntityBase) {
+        if b.uuid != (0, 0) {
+            return;
+        }
+        if let Some(r) = self.uuid_random.as_mut() {
+            let most = (r.next_long() & !0xF000) | 0x4000;
+            let least = (r.next_long() & 0x3FFF_FFFF_FFFF_FFFF) | i64::MIN;
+            b.uuid = (most, least);
+        }
     }
 
     /// The next seed for a lazily made unseeded Random (live play only).
@@ -1226,6 +1244,7 @@ impl World {
             spawned_villagers: Vec::new(),
             villages: crate::village::VillageSet::default(),
             shuffle_random: mc_jvm::JavaRandom::new(0),
+            uuid_random: None,
             spawned_animals: Vec::new(),
             entity_order: Vec::new(),
             network_index: Default::default(),
@@ -3713,6 +3732,9 @@ mod f2_unknown_ids_tests;
 #[cfg(test)]
 #[path = "world/bp7_tests.rs"]
 mod bp7_tests;
+#[cfg(test)]
+#[path = "world/uuid_tests.rs"]
+mod uuid_tests;
 #[cfg(test)]
 #[path = "world/bp8_tests.rs"]
 mod bp8_tests;

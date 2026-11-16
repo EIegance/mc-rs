@@ -844,7 +844,10 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
                         id: (get_long(mc, "UUIDMost").ok()?, get_long(mc, "UUIDLeast").ok()?),
                     };
                     // (SharedMonsterAttributes.loadAttributes: a modifier with the id of one already on the attribute replaces it)
-                    mods.retain(|x: &AttrMod| x.id != m.id);
+                    // (our own older saves wrote a zero id for every random-id modifier: those never replace each other)
+                    if m.id != (0, 0) {
+                        mods.retain(|x: &AttrMod| x.id != m.id);
+                    }
                     mods.push(m);
                 }
             }
@@ -854,7 +857,9 @@ fn read_living(l: &mut LivingBase, n: &NbtCompound) -> Option<()> {
             let with = |old: &ModList, mods: ModList| {
                 let mut all = old.clone();
                 for m in mods.iter() {
-                    all.retain(|x: &AttrMod| x.id != m.id);
+                    if m.id != (0, 0) {
+                        all.retain(|x: &AttrMod| x.id != m.id);
+                    }
                     all.push(m.clone());
                 }
                 all

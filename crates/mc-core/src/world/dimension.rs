@@ -23,6 +23,7 @@ pub struct SharedStatics {
     dispense_flags: (bool, bool),
     shuffle_random: JavaRandom,
     live_seed: Option<i64>,
+    uuid_random: Option<JavaRandom>,
     scoreboard: crate::scoreboard::Scoreboard,
     /// `LeavesBlock.decayRegion`'s centre cell: the one static array of the one `Block.LEAVES`, whatever world ticks.
     decay_center: i32,
@@ -51,6 +52,7 @@ impl World {
             dispense_flags: (self.dispense_ignited, self.dispense_dyed),
             shuffle_random: self.shuffle_random.clone(),
             live_seed: self.live_seed,
+            uuid_random: self.uuid_random.clone(),
             scoreboard: self.scoreboard.clone(),
             decay_center: self.decay_center,
         }
@@ -71,6 +73,7 @@ impl World {
         (self.dispense_ignited, self.dispense_dyed) = s.dispense_flags;
         self.shuffle_random = s.shuffle_random;
         self.live_seed = s.live_seed;
+        self.uuid_random = s.uuid_random;
         self.scoreboard = s.scoreboard;
         self.decay_center = s.decay_center;
     }
@@ -183,6 +186,7 @@ impl World {
     /// Random are kept, nothing is constructed): added whether or not its chunk is loaded (`getChunkAt` loads or generates
     /// it). The caller adds it to `players` / `player_ids`. Returns the world's id of the entity.
     pub fn add_player_entity(&mut self, mut e: Entity) -> u64 {
+        self.assign_uuid(e.base_mut());
         let (cx, cz) = (floor_d(e.base().x / 16.0), floor_d(e.base().z / 16.0));
         self.chunk_at(cx, cz);
         self.next_entity_id += 1;
@@ -308,6 +312,7 @@ impl World {
     /// finds it, but in no list the world walks (no `entity_order`, no chunk section, no `players`, no event: no tracker
     /// knows it).
     pub fn add_limbo_player_entity(&mut self, mut e: Entity) -> u64 {
+        self.assign_uuid(e.base_mut());
         self.next_entity_id += 1;
         e.base_mut().id = self.next_entity_id;
         let id = e.base().id;
