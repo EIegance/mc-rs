@@ -170,6 +170,8 @@ mod real {
         pub now: Instant,
         pub dim: i8,
         pub pos: (f64, f64, f64),
+        /// The camera's yaw (degrees): what is in front of the eye is refined first.
+        pub yaw: f32,
         pub distance_chunks: u32,
         pub quality_px: f64,
         /// How far the server was seen to send, chunks.
@@ -253,6 +255,21 @@ mod real {
             self.view.node_stale(Node { level: n.0, x: n.1, z: n.2 });
         }
 
+        /// V2-2 (T7): the horizon field follows the seed source (`gen`: which seed info it was made from).
+        pub fn sync_horizon_seed(&mut self, gen: Option<u64>, seed: &Option<mc_core::lod_seed::SeedInfo>) {
+            self.view.sync_horizon_seed(gen, seed);
+        }
+
+        /// V2-2: the seed source's queue in the order the horizon gives.
+        pub fn order_seed_asks(&self, nodes: &mut [(u8, i32, i32)], center: (i32, i32)) {
+            self.view.order_seed_asks(nodes, center);
+        }
+
+        /// V2-2: the player is under the ground.
+        pub fn underground(&self) -> bool {
+            self.view.underground()
+        }
+
         /// The nodes of the plan to ask the server for (up to `max`), with the version the cache holds.
         pub fn asks(&self, skip: &dyn Fn((u8, i32, i32)) -> bool, max: usize) -> Vec<((u8, i32, i32), u32)> {
             self.view.asks(&|n| skip((n.level, n.x, n.z)), max).into_iter().map(|(n, v)| ((n.level, n.x, n.z), v)).collect()
@@ -283,6 +300,7 @@ mod real {
                 None => cover_rect(a.window, player, a.served_radius),
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
+            self.view.set_look(a.pos, a.yaw);
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;

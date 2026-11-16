@@ -21,17 +21,50 @@ use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::Section;
 use mc_lod::mesh::{mesh_section_cut, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
+use crate::lod_horizon::{HorizonCtl, HorizonStats};
+use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
 use mc_lod::{JobPool, SectionKey};
 
-/// Meshes taken from the workers and handed to the target in one [`LodView::update`].
-pub const MAX_UPLOADS: usize = 6;
+/// Meshes taken from the workers and handed to the target in one [`LodView::update`] (V2-2; [`LEGACY_MAX_UPLOADS`] with `MC_LOD_V22=0`).
+pub const MAX_UPLOADS: usize = 32;
 /// Quad bytes handed over in one update (one mesh may exceed it: at least one goes).
-pub const MAX_UPLOAD_BYTES: usize = 1 << 20;
+pub const MAX_UPLOAD_BYTES: usize = 3 << 20;
+/// The frame thread spends at most this long in the hand-over of one update (at least one mesh goes): the target's `upload` copies the quads, and a
+/// slow machine must not stall a tick for a burst of big meshes.
+pub const UPLOAD_TIME: Duration = Duration::from_micros(2500);
+/// The budgets of before V2-2 (6 meshes and 1 MiB a tick: 120 sections a second, the reason a fill took over a minute).
+pub const LEGACY_MAX_UPLOADS: usize = 6;
+pub const LEGACY_MAX_UPLOAD_BYTES: usize = 1 << 20;
 /// The camera moved this far (blocks) since the last plan: plan again.
 pub const REPLAN_BLOCKS: f64 = 16.0;
 /// New or changed sections are looked for at most this often.
-pub const REPLAN_DIRTY: Duration = Duration::from_millis(1000);
+pub const REPLAN_DIRTY: Duration = Duration::from_millis(500);
+/// The legacy value (one plan a second while data lands).
+pub const LEGACY_REPLAN_DIRTY: Duration = Duration::from_millis(1000);
+
+/// LOD v2 slice V2-2 (fast refine + the horizon field) is on unless `MC_LOD_V22=0` (A/B measurements and a way back; no settings row: it changes no picture).
+pub fn v22() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_LOD_V22").ok().as_deref() != Some("0"))
+}
+
+/// The horizon field (T7) is on with `MC_LOD_HORIZON=1`; V2-2's budgets and orders do not need it (see the decision note).
+pub fn horizon_on() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_LOD_HORIZON").ok().as_deref() == Some("1"))
+}
+
+/// Mesh workers for a machine with `logical` cores: 2 before V2-2; now a quarter of the cores (2 to 6, the discrete-GPU desktops the standard LOD is for).
+/// `MC_LOD_MESH_THREADS` overrides.
+pub fn mesh_workers(logical: usize) -> usize {
+    if let Some(n) = std::env::var("MC_LOD_MESH_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return n.clamp(1, 16);
+    }
+    if v22() { (logical / 4).clamp(2, 6) } else { 2 }
+}
 
 /// Where finished meshes go.
 pub trait LodTarget {
@@ -116,6 +149,11 @@ pub struct ViewStats {
     pub waiting_nodes: usize,
     /// Wall nanoseconds the mesh workers ran (the measurements of LOD-SERVER-CACHE).
     pub mesh_ns: u64,
+    /// V2-2: wanted nodes that wait and are not `Hidden` (what the eye can see or is about to see: the "sharp in view" measure).
+    pub waiting_view: usize,
+    pub horizon: HorizonStats,
+    /// Frame-thread nanoseconds spent in: applying plans, the horizon tick, the upload hand-over, the readiness check (the V2-2 measurements).
+    pub prof: [u64; 4],
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -197,6 +235,16 @@ pub struct LodView {
     landed: FxMap<Node, u64>,
     land_seq: u64,
     have: FxMap<Node, u32>,
+    /// V2-2: the horizon field's worker and classes, the eye and look direction (blocks, (dx, dz)) the queues are ordered by, the mesh workers allowed.
+    horizon: HorizonCtl,
+    eye: (f64, f64, f64),
+    look: Option<(f64, f64)>,
+    max_distance: f64,
+    mesh_limit: usize,
+    horizon_seed_gen: Option<u64>,
+    prof: [u64; 4],
+    /// Where the camera was when the mesh queue was last built from scratch, and the epoch it was built in.
+    queue_cam: Option<(f64, f64)>,
 }
 
 impl LodView {
@@ -204,7 +252,7 @@ impl LodView {
         LodView {
             store,
             plans: JobPool::new("lod-plan", 1),
-            meshes: JobPool::new("lod-mesh", 2),
+            meshes: JobPool::new("lod-mesh", mesh_workers(std::thread::available_parallelism().map_or(2, |n| n.get()))),
             layers: Layers::default(),
             queued: FxSet::default(),
             sections: Arc::new(SectionCache::default()),
@@ -230,7 +278,60 @@ impl LodView {
             landed: FxMap::default(),
             land_seq: 0,
             have: FxMap::default(),
+            horizon: HorizonCtl::new(),
+            eye: (0.0, 0.0, 0.0),
+            look: None,
+            max_distance: 0.0,
+            mesh_limit: usize::MAX,
+            horizon_seed_gen: None,
+            prof: [0; 4],
+            queue_cam: None,
         }
+    }
+
+    /// V2-2 (T7): the seed whose heights give the horizon field (`gen` names it: the same one is not set twice); without it (a server-fed cache, a world the
+    /// sampler cannot make) every node counts as seen.
+    pub fn sync_horizon_seed(&mut self, gen: Option<u64>, seed: &Option<mc_core::lod_seed::SeedInfo>) {
+        if self.horizon_seed_gen == gen {
+            return;
+        }
+        self.horizon_seed_gen = gen;
+        self.horizon.set_seed(if gen.is_some() && v22() && horizon_on() { seed.clone() } else { None });
+    }
+
+    /// V2-2: the eye (blocks, the height of the eye) and the yaw (degrees, vanilla's) the queues are ordered by.
+    pub fn set_look(&mut self, eye: (f64, f64, f64), yaw_deg: f32) {
+        self.eye = eye;
+        let r = f64::from(yaw_deg).to_radians();
+        self.look = Some((-r.sin(), r.cos()));
+    }
+
+    /// V2-2: the player is under the ground (the refine goes on as if standing on the surface, with fewer workers: the game comes first).
+    pub fn underground(&self) -> bool {
+        self.horizon.underground()
+    }
+
+    /// V2-2: the seed source's queue order: the pinned base first (coarse levels first, then the nearest), then what the horizon says is seen, about to be
+    /// seen, and last the hidden land; within a class the coarser level, then what is in front of the eye, then the nearest. `center`: the player's chunk.
+    pub fn order_seed_asks(&self, nodes: &mut [(u8, i32, i32)], center: (i32, i32)) {
+        let c = center;
+        let on = v22();
+        let key = |&(level, x, z): &(u8, i32, i32)| {
+            let (cx, cz) = ((((x as i64) * 32 + 16) << level) >> 4, (((z as i64) * 32 + 16) << level) >> 4);
+            let (dx, dz) = (cx - i64::from(c.0), cz - i64::from(c.1));
+            let class = if on { self.horizon.class(Node { level, x, z }) } else { Vis::Seen };
+            let behind = on && self.behind(((cx << 4) as f64, (cz << 4) as f64));
+            (class, std::cmp::Reverse(level), behind, dx * dx + dz * dz)
+        };
+        nodes.sort_by_cached_key(key);
+    }
+
+    /// Whether a block position is clearly behind the look direction (over 100 degrees away from it).
+    fn behind(&self, at: (f64, f64)) -> bool {
+        let Some(l) = self.look else { return false };
+        let (dx, dz) = (at.0 - self.eye.0, at.1 - self.eye.2);
+        let len = dx.hypot(dz);
+        len > 96.0 && (dx * l.0 + dz * l.1) / len < -0.17
     }
 
     /// LOD-SERVER-CACHE: the cache is a server's; a node is ready only once [`LodView::node_landed`] was told for it.
@@ -284,8 +385,10 @@ impl LodView {
     }
 
     pub fn stats(&self) -> ViewStats {
-        let waiting = self.wanted.iter().filter(|(_, keys)| !keys.iter().all(|k| self.layers.contains(*k))).count();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, ..self.stats }
+        let waits = |keys: &Vec<SectionKey>| !keys.iter().all(|k| self.layers.contains(*k));
+        let waiting = self.wanted.iter().filter(|(_, keys)| waits(keys)).count();
+        let waiting_view = self.wanted.iter().filter(|(n, keys)| waits(keys) && self.horizon.class(*n) != Vis::Hidden).count();
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -351,6 +454,8 @@ impl LodView {
         self.plan_in_flight = false;
         self.last_plan = None;
         self.dirty = true;
+        self.horizon.reset();
+        self.queue_cam = None;
     }
 
     fn priority(key: SectionKey, cam: (f64, f64)) -> u64 {
@@ -363,11 +468,24 @@ impl LodView {
     fn request(&mut self, key: SectionKey, cam: (f64, f64)) {
         // (the ancestors first, coarsest first: they are what the walk falls back to while the finer nodes load; then the leaves, nearest first)
         let node = Node::of_key(key);
-        let prio = if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
+        let mut prio = if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
             16 + Self::priority(key, cam)
         } else {
             (mc_lod::DEFAULT_TOP_LEVEL - key.level().min(mc_lod::DEFAULT_TOP_LEVEL)) as u64
         };
+        if v22() {
+            // (V2-2: what the eye can see goes first, what it is about to see next, hidden land when nothing else waits; in front of the eye before behind it)
+            let o = key.origin();
+            let s = key.block_size() as f64 * 0.5;
+            if self.behind((o[0] as f64 + s, o[2] as f64 + s)) {
+                prio += 1 << 12;
+            }
+            prio += match self.horizon.class(node) {
+                Vis::Seen => 0,
+                Vis::Near => 1 << 20,
+                Vis::Hidden => 1 << 40,
+            };
+        }
         if !self.queued.insert(key) {
             return;
         }
@@ -378,6 +496,7 @@ impl LodView {
 
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
     pub fn update(&mut self, now: Instant, cam: (f64, f64), p: &ViewParams, changed: &[SectionKey], target: &mut dyn LodTarget) {
+        self.max_distance = p.max_distance;
         // 1. changed sections: a resident one is meshed again (and its resident neighbours, whose boundary faces may differ); new ones wait for a plan
         for &k in changed {
             if k.dim() != p.dim {
@@ -397,7 +516,7 @@ impl LodView {
         let due = match &self.last_plan {
             None => true,
             Some((at, x, z, k)) => {
-                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS || *k != key || (self.dirty && now.duration_since(*at) >= REPLAN_DIRTY)
+                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS || *k != key || (self.dirty && now.duration_since(*at) >= if v22() { REPLAN_DIRTY } else { LEGACY_REPLAN_DIRTY })
             }
         };
         if due && !self.plan_in_flight {
@@ -414,13 +533,23 @@ impl LodView {
         while let Some(r) = self.plans.poll() {
             self.plan_in_flight = false;
             if r.epoch == self.epoch {
+                let t = Instant::now();
                 self.apply_plan(r, cam, target);
+                self.prof[0] += t.elapsed().as_nanos() as u64;
             }
         }
-        // 4. finished meshes, within the budget
+        // 3b. V2-2: the horizon (what the eye sees), and the worker budget while underground
+        if v22() {
+            let t = Instant::now();
+            self.horizon_tick(now, cam);
+            self.prof[1] += t.elapsed().as_nanos() as u64;
+        }
+        // 4. finished meshes, within the budget (V2-2: a count, bytes and a time; before: 6 meshes and 1 MiB)
+        let (max_uploads, max_bytes) = if v22() { (MAX_UPLOADS, MAX_UPLOAD_BYTES) } else { (LEGACY_MAX_UPLOADS, LEGACY_MAX_UPLOAD_BYTES) };
+        let spent = Instant::now();
         let mut bytes = 0usize;
         let mut taken = 0usize;
-        while taken < MAX_UPLOADS && bytes < MAX_UPLOAD_BYTES {
+        while taken < max_uploads && bytes < max_bytes && (taken == 0 || !v22() || spent.elapsed() < UPLOAD_TIME) {
             let Some(r) = self.meshes.poll() else { break };
             self.queued.remove(&r.key);
             self.stats.mesh_ns += r.ns;
@@ -467,9 +596,12 @@ impl LodView {
                 self.dirty = true;
             }
         }
+        self.prof[2] += spent.elapsed().as_nanos() as u64;
         // 5. nodes whose sections are all resident are ready for the GPU walk
         if self.check_all || !self.touched.is_empty() {
+            let t = Instant::now();
             self.update_ready(target);
+            self.prof[3] += t.elapsed().as_nanos() as u64;
         }
     }
 
@@ -491,8 +623,14 @@ impl LodView {
     }
 
     fn apply_plan(&mut self, r: PlanResult, cam: (f64, f64), target: &mut dyn LodTarget) {
-        self.meshes.cancel_queued();
-        self.queued.clear();
+        // (V2-2: the queue is put in order again from scratch only when the camera moved: its priorities are distances. A plan that only lists new data
+        // adds the sections that are not queued yet: resubmitting thousands of jobs a plan was most of the frame thread's time)
+        let moved = self.queue_cam.is_none_or(|c| (cam.0 - c.0).hypot(cam.1 - c.1) >= REPLAN_BLOCKS * 0.5);
+        if moved || !v22() {
+            self.meshes.cancel_queued();
+            self.queued.clear();
+            self.queue_cam = Some(cam);
+        }
         // (the nodes answered before this plan started are in its key lists now)
         self.landed.retain(|_, s| *s > r.seq);
         self.have = r.nodes.iter().zip(r.have.iter()).map(|((n, _), v)| (*n, *v)).collect();
@@ -516,6 +654,20 @@ impl LodView {
             self.stats.removed += 1;
         }
         // what is not resident yet (the pool's priority puts the ancestors first, then the nearest), and what changed under the old meshes
+        self.horizon.plan_changed();
+        self.request_missing(cam);
+        // nodes that left the plan are not ready any more
+        let gone: Vec<Node> = self.ready_nodes.iter().copied().filter(|n| !self.wanted_set.contains(n)).collect();
+        for n in gone {
+            self.ready_nodes.remove(&n);
+            target.ready(n, false);
+        }
+        self.ready_gen += 1;
+        self.check_all = true;
+    }
+
+    /// Queues a mesh job for every wanted section that is not resident or changed under its mesh (the queue was cleared before).
+    fn request_missing(&mut self, cam: (f64, f64)) {
         let mut todo: Vec<SectionKey> = Vec::new();
         for (_, keys) in &self.wanted {
             for &k in keys {
@@ -527,14 +679,26 @@ impl LodView {
         for k in todo {
             self.request(k, cam);
         }
-        // nodes that left the plan are not ready any more
-        let gone: Vec<Node> = self.ready_nodes.iter().copied().filter(|n| !self.wanted_set.contains(n)).collect();
-        for n in gone {
-            self.ready_nodes.remove(&n);
-            target.ready(n, false);
+    }
+
+    /// V2-2: starts and takes the horizon sweeps, puts the queue in order again when classes changed, and sizes the mesh workers.
+    fn horizon_tick(&mut self, now: Instant, cam: (f64, f64)) {
+        if self.horizon.has_seed() {
+            if self.last_plan.is_some() && self.max_distance > 0.0 {
+                let wanted = &self.wanted;
+                self.horizon.tick(now, self.eye, self.max_distance, &mut || wanted.iter().map(|(n, _)| *n).collect());
+            }
+            if self.horizon.poll(now) {
+                self.meshes.cancel_queued();
+                self.queued.clear();
+                self.request_missing(cam);
+            }
         }
-        self.ready_gen += 1;
-        self.check_all = true;
+        let want = if self.horizon.underground() { 1 } else { usize::MAX };
+        if want != self.mesh_limit {
+            self.mesh_limit = want;
+            self.meshes.set_limit(want);
+        }
     }
 
     /// Tells the target about the nodes that became ready or stopped being so.
@@ -1220,6 +1384,343 @@ mod tests {
         }
         let s = view.stats();
         eprintln!("[lodbench] flying fill: {} ms, {} plans, {} mesh jobs for {} resident sections ({} meshed again), mesh_ns {}", t.elapsed().as_millis(), s.plans, s.mesh_jobs, s.resident, s.mesh_jobs as i64 - s.resident as i64, s.mesh_ns);
+    }
+
+    fn node_of_key(x: i32, z: i32) -> Node {
+        Node { level: 0, x, z }
+    }
+
+    /// V2-2: what the horizon calls hidden is meshed after everything in view (one worker: the pool's order is the order of the uploads), and is still
+    /// all there in the end: the field only orders, it never drops.
+    #[test]
+    fn hidden_land_is_meshed_after_what_is_in_view_and_is_never_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -4, 4, -4, 4, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let hidden: Vec<(Node, Vis)> = (-4..=4).flat_map(|z| (0..=4).map(move |x| (node_of_key(x, z), Vis::Hidden))).collect();
+        let near: Vec<(Node, Vis)> = (-4..=4).map(|z| (node_of_key(-1, z), Vis::Near)).collect();
+        // (underground: one mesh worker, so the pool's priority order is the order of the uploads)
+        view.horizon.inject(&hidden, true);
+        view.horizon.inject(&near, true);
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        });
+        let rank = |k: &SectionKey| match view.horizon.class(Node::of_key(*k)) {
+            Vis::Seen => 0,
+            Vis::Near => 1,
+            Vis::Hidden => 2,
+        };
+        let classes: Vec<i32> = rec.uploads.iter().filter(|k| k.level() == 0).map(rank).collect();
+        assert!(classes.contains(&0) && classes.contains(&1) && classes.contains(&2), "{classes:?}");
+        // (the first jobs start the moment they are submitted, before the rest of the plan is in the queue and before the one-worker limit applies: they may be out of order)
+        assert!(classes[8..].windows(2).all(|w| w[0] <= w[1]), "seen, then near, then hidden: {classes:?}");
+        let all: HashSet<SectionKey> = (-4..=4).flat_map(|z| (-4..=4).map(move |x| SectionKey::new(0, 0, x, 0, z))).collect();
+        assert!(all.iter().all(|k| rec.live.contains(k)), "every section of every class is resident in the end");
+        assert!(rec.removes.is_empty(), "nothing was dropped");
+    }
+
+    #[test]
+    fn the_underground_refines_with_one_mesh_worker_and_the_surface_gets_them_all_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        let full = view.mesh_limit;
+        assert_eq!(full, usize::MAX);
+        view.horizon.inject(&[], true);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert_eq!(view.mesh_limit, 1);
+        assert!(view.underground());
+        view.horizon.inject(&[], false);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert_eq!(view.mesh_limit, usize::MAX);
+    }
+
+    #[test]
+    fn the_seed_source_is_asked_for_the_base_first_then_what_is_in_view_then_hidden_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.horizon.inject(&[(Node { level: 0, x: 5, z: 5 }, Vis::Hidden), (Node { level: 1, x: 3, z: 3 }, Vis::Near)], false);
+        let mut nodes = vec![(0u8, 5, 5), (0, 1, 1), (1, 3, 3), (4, 0, 0), (2, 9, 9), (0, 0, 1)];
+        view.order_seed_asks(&mut nodes, (0, 0));
+        assert_eq!(nodes, vec![(4, 0, 0), (2, 9, 9), (0, 0, 1), (0, 1, 1), (1, 3, 3), (0, 5, 5)]);
+        // in front of the eye before behind it, at the same class and level (yaw 0 looks along +z)
+        view.set_look((0.0, 90.0, 0.0), 0.0);
+        let mut nodes = vec![(0u8, 0, -6), (0, 0, 8), (0, 0, 3), (0, 0, -5)];
+        view.order_seed_asks(&mut nodes, (0, 0));
+        assert_eq!(nodes[0], (0, 0, 3));
+        assert_eq!(nodes[1], (0, 0, 8));
+        assert!(nodes[2..].contains(&(0, 0, -5)) && nodes[2..].contains(&(0, 0, -6)));
+    }
+
+    #[test]
+    fn a_node_seen_a_moment_ago_stays_seen_for_five_seconds() {
+        use crate::lod_horizon::{Applied, HorizonCtl, HYSTERESIS};
+        let t0 = Instant::now();
+        let a = Applied { vis: Vis::Hidden, last_seen: Some(t0) };
+        assert_eq!(HorizonCtl::effective(&a, t0 + Duration::from_secs(1)), Vis::Seen);
+        assert_eq!(HorizonCtl::effective(&a, t0 + HYSTERESIS + Duration::from_millis(1)), Vis::Hidden);
+        assert_eq!(HorizonCtl::effective(&Applied { vis: Vis::Near, last_seen: None }, t0), Vis::Near);
+    }
+
+    /// V2-2: the classes come from the seed's heights on the horizon worker; a world without a seed classifies nothing (all `Seen`).
+    #[test]
+    fn the_horizon_classes_the_fine_nodes_of_the_plan_from_the_seed_heights() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_look((8.0, 120.0, 8.0), 0.0);
+        let mut rec = Rec::default();
+        let p = params(600.0, None);
+        // no seed: nothing is classified
+        for _ in 0..20 {
+            view.update(Instant::now(), (8.0, 8.0), &p, &[], &mut rec);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.stats().horizon.sweeps, 0);
+        // (the horizon is off unless `MC_LOD_HORIZON=1`: the test turns it on for this view)
+        view.horizon.set_seed(Some(mc_core::lod_seed::SeedInfo::vanilla(1)));
+        let t0 = Instant::now();
+        loop {
+            view.update(Instant::now(), (8.0, 8.0), &p, &[], &mut rec);
+            let h = view.stats().horizon;
+            if h.sweeps > 0 {
+                assert!(h.tiles >= 1, "the field has tiles: {h:?}");
+                assert_eq!(h.seen + h.near + h.hidden, view.wanted.iter().filter(|(n, _)| n.level < crate::lod_horizon::HIDDEN_LEVEL).count(), "every fine node has a class: {h:?}");
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "no sweep: {:?}", view.stats());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // clearing forgets the field
+        view.clear(&mut rec);
+        assert_eq!(view.stats().horizon.tiles, 0);
+    }
+
+    /// V2-2 bench (`MC_LOD_BENCH=1`, release, on a VM; `MC_LOD_V22=0` is the A side): a join of a single-player world, headless: the seed source, the view
+    /// and a recording target, ticked at 20 Hz like the game. Prints the time until the plan is sharp (all nodes answered, meshed, resident) and until
+    /// what the horizon calls seen is, the frame thread's ns per tick, and the workers' wall ms. The result goes in the panic message so a summary run shows it.
+    /// `MC_LOD_BENCH_CHUNKS` (default 48), `MC_LOD_BENCH_GROUND=1` puts the eye 2 blocks over the ground instead of 100 up.
+    #[test]
+    fn lod_refine_bench() {
+        if std::env::var("MC_LOD_BENCH").ok().as_deref() != Some("1") {
+            return;
+        }
+        use mc_core::lod_seed::{Sampler, SeedInfo};
+        use mc_core::lod_seed_src::{thread_count, SeedSource};
+        let chunks: f64 = std::env::var("MC_LOD_BENCH_CHUNKS").ok().and_then(|v| v.parse().ok()).unwrap_or(48.0);
+        let ground = std::env::var("MC_LOD_BENCH_GROUND").ok().as_deref() == Some("1");
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let info = SeedInfo::vanilla(1);
+        let eye_y = if ground {
+            let h = Sampler::new(&info).unwrap().heights(4, 0, 0);
+            f64::from(h[0].1) + 3.6
+        } else {
+            100.0
+        };
+        let eye = (8.0, eye_y, 8.0);
+        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let src = SeedSource::start(info.clone(), ing.seed_sink(), thread_count(0, logical), Duration::ZERO).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        view.sync_horizon_seed(Some(1), &Some(info));
+        let p = params(chunks * 16.0, None);
+        let mut rec = Rec::default();
+        let (mut ticks, mut frame_ns, mut worst_ns, mut stable, mut stable_view) = (0u64, 0u128, 0u128, 0u32, 0u32);
+        let mut seed_part_ns = 0u128;
+        let (mut t_all, mut t_view) = (None, None);
+        let start = Instant::now();
+        let center = (0i32, 0i32);
+        let mut next = start;
+        let mut lines: Vec<String> = Vec::new();
+        loop {
+            let t = Instant::now();
+            view.set_look(eye, 0.0);
+            for (dim, level, x, z) in ing.take_remote_done() {
+                if dim == 0 {
+                    view.node_landed(Node { level, x, z });
+                }
+            }
+            rec.per_call = 0;
+            view.update(t, (eye.0, eye.2), &p, &[], &mut rec);
+            let upd_ns = t.elapsed().as_nanos();
+            ticks += 1;
+            let unanswered: Vec<Node> = view.asks(&|_| false, usize::MAX).into_iter().map(|(n, _)| n).collect();
+            let seed_t = Instant::now();
+            if ticks % if v22() { 8 } else { 4 } == 0 {
+                let asks = if v22() { 1500 } else { 256 };
+                let mut nodes: Vec<(u8, i32, i32)> = view.asks(&|_| false, asks).into_iter().map(|(n, _)| (n.level, n.x, n.z)).collect();
+                view.order_seed_asks(&mut nodes, center);
+                src.want(&nodes);
+                src.set_limit(if view.underground() { 1 } else { src.threads() });
+            }
+            seed_part_ns += seed_t.elapsed().as_nanos();
+            let spent = upd_ns + seed_t.elapsed().as_nanos();
+            frame_ns += spent;
+            worst_ns = worst_ns.max(spent);
+            let s = view.stats();
+            let all_ok = s.wanted_nodes > 0 && unanswered.is_empty() && s.waiting_nodes == 0 && s.queued == 0;
+            let view_ok = s.wanted_nodes > 0 && unanswered.iter().all(|n| view.horizon.class(*n) == Vis::Hidden) && s.waiting_view == 0;
+            stable = if all_ok { stable + 1 } else { 0 };
+            stable_view = if view_ok { stable_view + 1 } else { 0 };
+            // (a hold of 2 s: a plan lists the newest sections up to a second after they landed; the time is the start of the hold)
+            if stable_view >= 40 && t_view.is_none() {
+                t_view = Some(start.elapsed().as_secs_f64() - 2.0);
+            }
+            if stable >= 40 {
+                t_all = Some(start.elapsed().as_secs_f64() - 2.0);
+                break;
+            }
+            if ticks % 100 == 0 {
+                lines.push(format!("t {:.0}s wanted {} unanswered {} waiting {} view_waiting {} queued {} resident {} uploads {} horizon {:?}", start.elapsed().as_secs_f64(), s.wanted_nodes, unanswered.len(), s.waiting_nodes, s.waiting_view, s.queued, s.resident, s.uploads, s.horizon.hidden));
+            }
+            if start.elapsed() > Duration::from_secs(170) {
+                break;
+            }
+            next += Duration::from_millis(50);
+            if let Some(d) = next.checked_duration_since(Instant::now()) {
+                std::thread::sleep(d);
+            }
+        }
+        let s = view.stats();
+        let st = src.stats();
+        let up_per_s = s.uploads as f64 / start.elapsed().as_secs_f64();
+        panic!(
+            "[lodrefine-result] v22={} chunks={} eye_y={:.0} threads(seed)={} mesh_workers={}: sharp_all={:?} s, sharp_view={:?} s | frame thread {} us a tick (worst {} us) over {} ticks | mesh workers {} ms, seed gen {} ms ({} nodes), horizon {} ms in {} sweeps, tiles {} | nodes seen/near/hidden {}/{}/{} | {} resident, {:.0} uploads/s | frame thread ms in apply_plan {} / horizon {} / uploads {} / ready {} | seed part of the tick {} ms\n{}",
+            v22(),
+            chunks,
+            eye_y,
+            src.threads(),
+            mesh_workers(logical),
+            t_all,
+            t_view,
+            frame_ns / u128::from(ticks) / 1000,
+            worst_ns / 1000,
+            ticks,
+            s.mesh_ns / 1_000_000,
+            st.gen_ns / 1_000_000,
+            st.made,
+            s.horizon.total_ns / 1_000_000,
+            s.horizon.sweeps,
+            s.horizon.tiles,
+            s.horizon.seen,
+            s.horizon.near,
+            s.horizon.hidden,
+            s.resident,
+            up_per_s,
+            s.prof[0] / 1_000_000,
+            s.prof[1] / 1_000_000,
+            s.prof[2] / 1_000_000,
+            s.prof[3] / 1_000_000,
+            seed_part_ns / 1_000_000,
+            lines.join("\n")
+        );
+    }
+
+    /// V2-2 bench (`MC_LOD_BENCH=1`): how much of the fine plan the horizon calls hidden on seed terrain, eyes 3.6 blocks over the ground at random places of
+    /// three seeds (48 chunks of reach). The result goes in the panic message.
+    #[test]
+    fn lod_horizon_yield_bench() {
+        if std::env::var("MC_LOD_BENCH").ok().as_deref() != Some("1") {
+            return;
+        }
+        use mc_core::lod_seed::{Sampler, SeedInfo};
+        use mc_lod::horizon::{self, HeightField, CELL, TILE};
+        let reach = 768i64;
+        let mut out = String::new();
+        let (mut tot, mut hid, mut nea) = ([0u64; 24], [0u64; 24], [0u64; 24]);
+        let mut names: Vec<String> = Vec::new();
+        let (mut sweep_ns, mut sweeps, mut tile_ns, mut tiles) = (0u128, 0u64, 0u128, 0u64);
+        let (mut above, mut eyes_n) = (0.0f64, 0.0f64);
+        for (idx, (preset, variant, seed)) in [("vanilla", 0, 1i64), ("vanilla", 1, 1), ("more-mountains", 0, 1), ("more-mountains", 1, 1), ("grand-range", 0, 1), ("grand-range", 1, 1), ("grand-range", 0, 2), ("grand-range", 1, 2)].into_iter().enumerate() {
+            let info = SeedInfo::preset(seed, preset).unwrap();
+            let cfg = idx / 2;
+            if idx % 2 == 0 {
+                names.push(format!("{preset} s{seed}"));
+            }
+            let mut sampler = Sampler::new(&info).unwrap();
+            let mut f = HeightField::new();
+            for tz in -4..4 {
+                for tx in -4..4 {
+                    let t = Instant::now();
+                    let mut tile = sampler.horizon_tile(tx, tz);
+                    tile_ns += t.elapsed().as_nanos();
+                    if variant == 1 {
+                        for v in tile.lo.iter_mut() {
+                            *v += 8;
+                        }
+                        for v in tile.hi.iter_mut() {
+                            *v -= 40;
+                        }
+                    }
+                    f.set_tile(tx, tz, tile);
+                    tiles += 1;
+                }
+            }
+            let mut r = 0x9E37_79B9u64 ^ seed as u64;
+            for _ in 0..8 {
+                // (the eye of the hilliest of 40 candidates: valleys and foot hills, where hiding can happen; the random eyes of before sit in the lowlands)
+                let (mut ex, mut ez, mut best) = (0i64, 0i64, -1.0f64);
+                for _ in 0..80 {
+                    r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let cx = ((r >> 33) % 1800) as i64 - 900;
+                    r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let cz = ((r >> 33) % 1800) as i64 - 900;
+                    let (ccx, ccz) = (cx.div_euclid(16) as i32, cz.div_euclid(16) as i32);
+                    let g = f32::from(f.cell(ccx, ccz).0 + 8) + 3.6;
+                    let w = f.window(ccx, ccz, 50);
+                    let share = w.lo.iter().filter(|&&v| f32::from(v) > g + 12.0).count() as f64 / w.lo.len() as f64;
+                    if share > best {
+                        (ex, ez, best) = (cx, cz, share);
+                    }
+                }
+                let (ecx, ecz) = (ex.div_euclid(16) as i32, ez.div_euclid(16) as i32);
+                let ground = f.cell(ecx, ecz).0 + 8;
+                let eye = [(ex - i64::from(ecx) * 16) as f32, f32::from(ground) + 3.6, (ez - i64::from(ecz) * 16) as f32];
+                let t = Instant::now();
+                let win = f.window(ecx, ecz, 50);
+                let hz = horizon::sweep(&win, eye);
+                above += win.lo.iter().filter(|&&v| f32::from(v) > eye[1] + 12.0).count() as f64 / win.lo.len() as f64;
+                eyes_n += 1.0;
+                sweep_ns += t.elapsed().as_nanos();
+                sweeps += 1;
+                for level in 0..3u8 {
+                    let size = 32i64 << level;
+                    let (x0, x1, z0, z1) = ((ex - reach).div_euclid(size), (ex + reach).div_euclid(size), (ez - reach).div_euclid(size), (ez + reach).div_euclid(size));
+                    for nz in z0..=z1 {
+                        for nx in x0..=x1 {
+                            let n = Node { level, x: nx as i32, z: nz as i32 };
+                            let (a, b, c, d) = n.rect();
+                            let hi = hz.hi_of_chunks(a >> 4, b >> 4, c >> 4, d >> 4);
+                            let o = (i64::from(ecx) * i64::from(CELL), i64::from(ecz) * i64::from(CELL));
+                            let rect = [(a - o.0) as f32, (b - o.1) as f32, (c - o.0) as f32, (d - o.1) as f32];
+                            let k = level as usize + 3 * (variant + 2 * cfg);
+                            tot[k] += 1;
+                            match hz.classify(rect, hi) {
+                                Vis::Hidden => hid[k] += 1,
+                                Vis::Near => nea[k] += 1,
+                                Vis::Seen => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = TILE;
+        for k in 0..24 {
+            if k % 3 == 0 {
+                out += &format!("\n{} {}: ", names[k / 6], if (k / 3) % 2 == 0 { "as built" } else { "no margins" });
+            }
+            out += &format!("L{}: {} nodes, hidden {:.1} %, near {:.1} % | ", k % 3, tot[k], 100.0 * hid[k] as f64 / tot[k] as f64, 100.0 * nea[k] as f64 / tot[k] as f64);
+        }
+        panic!("[lodyield-result] eyes 3.6 over the ground, the hilliest of 40 candidates, 72 places, {:.1} % of the cells of the window 12+ over the eye: {out}sweep {:.2} ms (window r=50), tile {:.1} ms each ({} tiles)", 100.0 * above / eyes_n, sweep_ns as f64 / sweeps as f64 / 1e6, tile_ns as f64 / tiles as f64 / 1e6, tiles);
     }
 
     #[test]

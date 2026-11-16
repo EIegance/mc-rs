@@ -58,6 +58,16 @@ impl SeedInfo {
         SeedInfo { seed, config, bounds }
     }
 
+    /// A world of a built-in worldgen preset (`more-mountains`, `grand-range`, ...; benches of the view).
+    pub fn preset(seed: i64, id: &str) -> Option<SeedInfo> {
+        mc_worldgen_config::presets::preset(id).map(|w| SeedInfo::new(seed, Arc::new(w.gen), WorldBounds::VANILLA))
+    }
+
+    /// The vanilla 1.6.4 default world of a seed (benches and tests of the view).
+    pub fn vanilla(seed: i64) -> SeedInfo {
+        SeedInfo::new(seed, Arc::new(GenConfig::vanilla(crate::biome_layer::WorldGeneratorType::Default)), WorldBounds::VANILLA)
+    }
+
     /// The seed and the generator config of a single-player save: `level.dat`'s seed and generator type, and the active config and bounds of its `worldgen/`
     /// folder when it has one (else the vanilla config of the type). `None` for a superflat world or a save that cannot be read.
     pub fn from_save(save_dir: &Path) -> Option<SeedInfo> {
@@ -364,6 +374,13 @@ impl Sampler {
     /// world block each was sampled at. A voxel column is sampled at its corner (level 2) or its middle (level 3 and up; the density grid's columns are 4 blocks apart).
     pub fn heights(&mut self, level: u8, x: i32, z: i32) -> Vec<(u16, u16)> {
         self.sample_cols(level, x, z).into_iter().map(|(g, s, _)| (g, s)).collect()
+    }
+
+    /// V2-2 (T7): the horizon field's tile of the level-4 node `(x, z)` (512 blocks, 32 x 32 chunk cells): conservative `lo` / `hi` of each cell from
+    /// [`Sampler::heights`] (see [`mc_lod::horizon::Tile::from_heights`]). One call is the cost of one level-4 seed node's height pass (no sections made).
+    pub fn horizon_tile(&mut self, x: i32, z: i32) -> mc_lod::horizon::Tile {
+        let h = self.heights(4, x, z);
+        mc_lod::horizon::Tile::from_heights(&h, self.info.config.terrain.sea_level)
     }
 
     /// [`Sampler::heights`] with the column's biome where it is not the 1.6.4 layers' (a Beta world, the Beta chunks of a region world: those chunks are made

@@ -1562,6 +1562,7 @@ impl Game {
                     now,
                     dim: dimension as i8,
                     pos: self.pos,
+                    yaw: self.yaw,
                     distance_chunks: p.distance_for(l.server_cap()),
                     quality_px: p.quality.pixels() as f64,
                     served_radius: self.served_radius,

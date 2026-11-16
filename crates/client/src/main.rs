@@ -45,6 +45,8 @@ mod lod_client;
 mod lod_remote;
 mod lod_draw;
 #[cfg(feature = "vulkan")]
+mod lod_horizon;
+#[cfg(feature = "vulkan")]
 mod lod_render;
 mod lod_ring;
 #[cfg(all(test, feature = "vulkan"))]

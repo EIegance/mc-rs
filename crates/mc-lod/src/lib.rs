@@ -9,11 +9,13 @@
 //! - [`store`]: one append-log file per 32x32-chunk region with an in-memory index, an LRU byte budget, compaction.
 //! - [`mesh`] (L3): a section and its neighbours to packed 8-byte quads (greedy, per face direction).
 //! - [`select`] (L3): which column nodes are drawn at which level (distance and `lod_quality`), and the resident-set bookkeeping.
+//! - [`horizon`] (V2-2, T7): a conservative terrain-horizon visibility field that only orders LOD work (never culls).
 //! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
 
 pub mod codec;
 pub mod column;
 pub mod hash;
+pub mod horizon;
 pub mod key;
 pub mod mesh;
 pub mod mip;
