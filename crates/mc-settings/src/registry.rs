@@ -874,7 +874,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
         .at(U::Interface, "Screens"),
     tog("vox_looks", Villagers, "Villager Looks", "on", Live)
-        .hint("Villagers wear the hats, faces and level badges you draw (hat_<profession>.png, face_<name>.png, badge_<level>.png); without the files nothing changes.")
+        .hint("Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes.")
         .at(U::Gameplay, "Villagers"),
     tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
         .hint("Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion.")
