@@ -14,7 +14,7 @@
 use crate::animal_models::{Horse, HorseAnim, Wolf, WolfAnim};
 use crate::entity_model::{Anim, Bat, Chicken, Creeper, Humanoid, Part, PartDraw, Quadruped, Slime, Spider, Squid, DEG};
 use crate::mob_models::{self, Blaze, Ghast, GolemAnim, IronGolem, MagmaCube, Ocelot, Silverfish, SnowGolem, Villager, Witch};
-use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_held, render_helmet, set_armor_visibility, Equip, Holder};
+use crate::equipment_render::{armor_piece, armor_texture, mob_equip, player_equip, render_helmet, set_armor_visibility, Equip, Holder};
 use crate::entity_sink::mx;
 use crate::item_render::{self, lighting, RESCALE_NORMAL};
 use crate::entity_par::Ec;

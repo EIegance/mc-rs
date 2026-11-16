@@ -105,10 +105,6 @@ impl GuardGear {
     pub fn tunic(&self) -> bool {
         self.armour[1] || self.armour[2]
     }
-    /// Whether any armour layer is drawn.
-    pub fn dressed(&self) -> bool {
-        self.armour.iter().any(|p| *p)
-    }
 }
 
 /// The weapons a guard holds out: swords, axes and the bow (1.6.4 ids). Food in the hand of a guard at a meal is not one.
@@ -426,7 +422,7 @@ mod tests {
     #[test]
     fn a_guard_off_duty_has_folded_arms_and_no_layers() {
         let g = guard_gear(None, [false; 4], false);
-        assert_eq!((g.arms, g.dressed(), g.tunic()), (ArmsMode::Folded, false, false));
+        assert_eq!((g.arms, g.armour, g.tunic()), (ArmsMode::Folded, [false; 4], false));
         // a villager's own item (food at a meal, a work tool) is not a weapon
         assert_eq!(guard_gear(Some(297), [false; 4], false).arms, ArmsMode::Folded);
         assert_eq!(guard_gear(Some(296), [false; 4], false).arms, ArmsMode::Folded);
@@ -439,7 +435,7 @@ mod tests {
         assert_eq!(guard_gear(None, [false, false, false, true], false).arms, ArmsMode::Hang);
         assert_eq!(guard_gear(Some(297), IRON, false).arms, ArmsMode::Hang);
         let full = guard_gear(SWORD, IRON, false);
-        assert!(full.arms == ArmsMode::Weapon && full.dressed() && full.tunic());
+        assert!(full.arms == ArmsMode::Weapon && full.armour == IRON && full.tunic());
     }
 
     #[test]

@@ -261,12 +261,7 @@ pub enum Holder {
 /// How far down the arm (model y, in blocks) the hand is, for the 12-pixel arms of the humanoids.
 pub const HAND_Y: f32 = 0.4375;
 
-/// The right-hand item of `renderMore`, drawn at the right arm's transform.
-pub fn render_held(ctx: &mut crate::entity_par::Ec, arm: &Part, stack: &ItemStack, holder: Holder, eq: &Equip, bright: f32) {
-    render_held_at(ctx, arm, stack, holder, eq, bright, HAND_Y);
-}
-
-/// [`render_held`] with the hand `hand_y` blocks down the arm (the villager's 8-pixel arms: 0.1875, A5-2).
+/// The right-hand item of `renderMore`, drawn at the right arm's transform, the hand `hand_y` blocks down the arm ([`HAND_Y`]; the villager's 8-pixel arms: 0.1875, A5-2).
 pub fn render_held_at(ctx: &mut crate::entity_par::Ec, arm: &Part, stack: &ItemStack, holder: Holder, eq: &Equip, bright: f32, hand_y: f32) {
     unsafe { gl::PushMatrix() };
     if let Holder::Mob { baby: true, .. } = holder {
