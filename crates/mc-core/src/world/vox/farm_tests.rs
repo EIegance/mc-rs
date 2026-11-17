@@ -178,22 +178,34 @@ fn fill(w: &mut World, block: i32, meta: i32) {
     }
 }
 
+/// Every crop block of the field ripens again (what growth does over a day), so a farmer harvests round after round inside one work window.
+fn ripen(w: &mut World) {
+    for x in 4..=8 {
+        for z in -1..=1 {
+            let id = w.get_block(x, 61, z);
+            if matches!(id, 59 | 141 | 142) && w.get_block_metadata(x, 61, z) < 7 {
+                crop(w, x, z, id, 7);
+            }
+        }
+    }
+}
+
 #[test]
-fn vox_h1_a_carrot_field_stays_full_and_the_pocket_grows() {
+fn vox_h1_a_carrot_field_stays_full_over_many_harvest_rounds_and_the_pocket_grows() {
     let (mut w, id) = rig(cfg0(), 1, vec![]);
     // the review's case: a village around the composter that lost 40 % of its production
     super::super::chain_tests::village(&mut w, 0, 40);
     assert_eq!(w.vox_prod_loss(JOB), 40);
-    let mut t = 4000;
-    for round in 0..10 {
-        fill(&mut w, 141, 7);
-        // (a new day per round: the list is rebuilt and the rest after the last pass is over)
-        w.time = t;
-        w.day_time = t;
-        run(&mut w, t, 3000);
-        assert_eq!(crops(&mut w, 141), 15, "round {round}: every cell replanted");
-        t += 24000;
+    fill(&mut w, 141, 7);
+    let mut t = 2500;
+    for step in 0..60 {
+        ripen(&mut w);
+        run(&mut w, t, 100);
+        t += 100;
+        assert_eq!(crops(&mut w, 141), 15, "step {step}: every harvested cell is replanted, the field never thins");
     }
+    // (a break event for each harvest: ten rounds of the 15 cells)
+    assert!(events(&w, 2001) >= 150, "{} harvests", events(&w, 2001));
     assert!(count(&w, id, 391) > 0, "the pocket grows: {:?}", vox_of(&w, id).inventory);
 }
 
@@ -202,25 +214,25 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
     // user 2026-11-16: no free seeds; the harvest's seeds plant the bare cells, the pocket holds at most farm.keep-seeds
     let cfg = VoxConfig { farm_keep_seeds: 4, ..cfg0() };
     let (mut w, id) = rig(cfg, 1, vec![]);
-    let mut t = 4000;
-    let mut trace = Vec::new();
-    for _ in 0..6 {
-        // eight ripe stalks, seven bare cells at the start
-        for x in 4..=8 {
-            for z in -1..=1 {
-                if w.get_block(x, 61, z) == 59 || (x + z) % 2 == 0 {
-                    crop(&mut w, x, z, 59, 7);
-                }
+    // seven ripe stalks, eight bare cells at the start
+    for x in 4..=8 {
+        for z in -1..=1 {
+            if (x + z) % 2 == 0 {
+                crop(&mut w, x, z, 59, 7);
             }
         }
-        w.time = t;
-        w.day_time = t;
-        run(&mut w, t, 3000);
-        assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
-        trace.push((stalks(&mut w), crops(&mut w, 59), (4..=8).flat_map(|x| (-1..=1).map(move |z| (x, z))).filter(|(x, z)| w.get_block_metadata(*x, 61, *z) == 7).count(), count(&w, id, 296), count(&w, id, 295), w.vox.as_ref().unwrap().store_view(JOB).map(|s| (s.items.clone(), s.fill))));
-        t += 24000;
     }
-    assert!(stalks(&mut w) > 8, "bare farmland got planted from the harvest's seeds ({} stalks)", stalks(&mut w));
+    assert_eq!(stalks(&mut w), 7);
+    let mut t = 2500;
+    let mut trace = Vec::new();
+    for _ in 0..60 {
+        ripen(&mut w);
+        run(&mut w, t, 100);
+        t += 100;
+        assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
+        trace.push((stalks(&mut w), count(&w, id, 295)));
+    }
+    assert!(stalks(&mut w) > 7, "bare farmland got planted from the harvest's seeds: {trace:?}");
     // the surplus went into the composter's store and its fill: seeds still waiting, the fill, or bone meal made from it
     let s = w.vox.as_ref().unwrap().store_view(JOB).unwrap_or_else(|| panic!("the composter's store: {trace:?}"));
     let stored: i32 = s.items.iter().filter(|st| st.id == 295 || st.id == 351).map(|st| if st.id == 351 { 8 * st.size } else { st.size }).sum::<i32>() + i32::from(s.fill);

@@ -24,6 +24,9 @@ const FOOD_MIN: i32 = 10;
 /// H2: the delivery walks a food role or a porter may start per work day (user 2026-11-16: part of the overhaul, no setting).
 const WALKS_FOOD: i32 = 3;
 
+/// Squared horizontal distance within which a producer takes its goods out of its station's store for a walk.
+const STATION_REACH2: f64 = 6.0 * 6.0;
+
 /// Ticks a producer or porter whose pick found nothing to carry waits before it looks again.
 const IDLE_RECHECK: i64 = 600;
 
@@ -39,6 +42,11 @@ pub fn walks_allowed(cfg: &VoxConfig, v: &VoxVillager) -> u8 {
         _ => WALKS_FOOD,
     };
     n.clamp(1, 200) as u8
+}
+
+/// A producer within reach of its station (the goods a fresh walk takes out of the store are there).
+fn at_station(v: &VoxVillager, e: &EntityBase) -> bool {
+    v.job.is_none_or(|j| (e.x - (j[0] as f64 + 0.5)).powi(2) + (e.z - (j[2] as f64 + 0.5)).powi(2) <= STATION_REACH2 && (e.y - j[1] as f64).abs() <= 3.0)
 }
 
 /// Today's walks are used up (or nothing was left to carry: `walks` is `u8::MAX`).
@@ -183,6 +191,10 @@ impl World {
         if porter && st < (cfg.schedule_work_start + cfg.schedule_gather_start) / 2 {
             return None;
         }
+        // (H2: the next walk of the day starts at the station, where the goods are: a producer that handed over at the larder walks back first)
+        if producer && !at_station(v, e) {
+            return None;
+        }
         if running != PHASE_DELIVER && (self.time / 10 + e.id as i64) % 4 != 0 {
             return None;
         }
@@ -231,6 +243,10 @@ impl World {
                 return;
             }
             let porter = v.prof == Prof::Unemployed;
+            if !porter && !at_station(v, e) {
+                // (H2: not at the station: the goods stay in the store, the pick sends the villager back to work first)
+                return;
+            }
             let Some(plan) = self.vox_deliver_plan(cfg, v, porter) else {
                 vox_mut(ax).walks = u8::MAX;
                 return;
