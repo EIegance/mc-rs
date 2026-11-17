@@ -19,6 +19,7 @@ pub mod levels;
 pub mod needs;
 pub mod prof;
 pub mod ranks;
+pub mod threat;
 pub mod trades;
 pub mod types;
 pub mod view;

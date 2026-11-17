@@ -107,6 +107,8 @@ impl World {
         }
         if p.village_life {
             self.vox_events_dawn(cfg, vi, day);
+            // VOX-THREATS hook: the threat director and the damage ledger's day
+            self.vox_threat_dawn(cfg, vi, day);
         }
         if p.hostile {
             self.vox_hostile_dawn(cfg, vi, day);
