@@ -52,3 +52,32 @@ Under each custom tree's rows: "Preview". 4 samples of the tree are grown by the
 each from its own seed) and drawn on a grass plate by the software rasteriser of the entity turntable. A value must rest 150 ms
 before the samples regrow; "Another sample" reseeds at once. Drag to turn, wheel to zoom (the page does not scroll while the pointer is
 on the preview), double-click to reset. Works for every base. Not the Vulkan 3D page: that scene belongs to its own window.
+
+## Slice T1: more knobs on the vanilla bases and tree decorations (2026-11-17)
+
+Every new field is optional; with all of them unset a tree is block for block the tree it was (tests: `mc-core/tests/wg_trees.rs`, `tree_t1.rs`).
+
+### New knobs
+| Key | Bases | Meaning |
+|---|---|---|
+| `leaf_radius` | + pine (1-6), giant jungle (1-5), big oak (2-4) | pine: the crown's widest layer (the vanilla draw is still made, so the rest draws the same); giant jungle: the top canopy ring (2); big oak: the middle layers of each leaf cluster (3, the ends one less) |
+| `height` | + jungle bush (1-4) | the number of logs of the bush (vanilla 1); the leaves sit on the last log; a range of one number draws nothing |
+| `leaf_keep` | every leafy base but the shape | the share of leaves that grow, 0-1 (absent = all). Dropped by a random of its own seeded from the *state* of the decorator's random: the tree and the random stay vanilla |
+
+### Decorations: `decor` (any base, the shape and the huge mushroom included)
+`{"decor": {"vines": {...}, "cocoa": {...}, ...}}`, a group absent = off; every number has a frozen default and the Studio writes all of them when a
+decoration is switched on. They run after the tree grew, on the tree's own logs and leaves (the area is listed before and after, the difference is the
+tree), each from its own random (seeded from the random's state: nothing is consumed, the tree and the later trees are unchanged), only in loaded
+chunks.
+
+| Group | Numbers (default) | What |
+|---|---|---|
+| `vines` | `trunk` 0.3, `leaves` 0.15, `length` 4 (1-10) | vines on free sides of upright logs above the first row; vines hanging from free leaf sides |
+| `cocoa` | `chance` 0.2 | pods on the free sides of upright jungle logs (log 17, meta 3), from the third row up, at most 6 |
+| `mushrooms` | `chance` 0.3, `kind` brown/red/both, `at` base/trunk/both | base: small mushrooms on the ground within 2 blocks (at most 6); trunk: mushroom blocks (meta 14) against the lower 4 rows (at most 4) |
+| `snow` | `mode` cold/always, `chance` 1 | a snow layer on every leaf with air above it; cold = biome temperature 0.15 or less (the preview always shows it) |
+| `fallen_leaves` | `chance` 0.4, `radius` 3 (1-6) | the tree's leaf block with the no-decay bit on the ground |
+| `fallen_logs` | `count` 1 (1-4), `chance` 0.7 | logs of the tree's own block, 2-3 long, lying 2-4 blocks away on level ground |
+| `base_block` | `block` 48:0, `radius` 1 (0-3), `chance` 0.6 | the block under the trunk always, the ring around it by chance |
+
+The Studio editor shows the new rows under each custom tree ("Decorations"), and the preview regrows with them.
