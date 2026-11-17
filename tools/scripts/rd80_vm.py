@@ -30,7 +30,7 @@ SPEC = {
     "farfast80": {"warm": 3600, "spin": 0, "fly": 600, "tail": 0, "speed": 1.0, "flyyaw": -90, "back": 1},
 }
 PROPS = f"max-lod-render-distance=80\\nextended-view-distance=true"
-BASE = "$HOME/mcwt/rd80"  # on the VM: world80, the run dirs
+BASE = "$HOME/mcwt/rd80data"  # on the VM: world80, the run dirs
 
 
 def spec_text(name, spawn):
@@ -39,8 +39,9 @@ def spec_text(name, spawn):
 
 
 def build_body(label):
-    return (f"export CARGO_BUILD_JOBS={{jobs}}\ncargo build --release -p client -p mc-server --features {FEATURES} --target-dir \"$HOME/mcwt/target-rd80-{label}\" 2>&1 | tail -5\n"
-            f"ls -l \"$HOME/mcwt/target-rd80-{label}/release/mc-client\" \"$HOME/mcwt/target-rd80-{label}/release/mc_serve\"")
+    """One shared target dir and snapshot (each label is an incremental build of the one before), the two binaries copied to bin-<label>/release/ (flight_repro.sh's TARGET_DIR layout)."""
+    return (f"export CARGO_BUILD_JOBS={{jobs}}\nset -e\ncargo build --release -p client -p mc-server --features {FEATURES} --target-dir \"$HOME/mcwt/target-rd80\" 2>&1 | tail -5\n"
+            f"d={BASE}/bin-{label}/release; rm -rf {BASE}/bin-{label}; mkdir -p $d; cp \"$HOME/mcwt/target-rd80/release/mc-client\" \"$HOME/mcwt/target-rd80/release/mc_serve\" $d/; ls -l $d")
 
 
 def run_body(labels, scenarios, reps, spawn, out):
@@ -55,7 +56,7 @@ def run_body(labels, scenarios, reps, spawn, out):
                 secs = (SPEC[sc]["warm"] + SPEC[sc]["fly"] + SPEC[sc]["tail"]) // 20 + 60
                 lines.append(f"echo \"== {run} $(date +%T) load $(cut -d' ' -f1 /proc/loadavg)\"")
                 lines.append(f"PF_HOME={BASE} PF_WORLD=world80 PF_PROPS='{PROPS}' PF_SPEC={BASE}/spec-{sc}.txt "
-                             f"bash tools/scripts/flight_repro.sh \"$SNAPDIR\" \"$HOME/mcwt/target-rd80-{label}\" {run} {RD} {SERVER_VIEW} {secs} "
+                             f"bash tools/scripts/flight_repro.sh \"$SNAPDIR\" \"{BASE}/bin-{label}\" {run} {RD} {SERVER_VIEW} {secs} "
                              f"MC_OPT_EXTENDED_VIEW_DISTANCE=on MC_GFX_LOD=on MC_GFX_LOD_DISTANCE=104 2>&1 | tail -3")
                 lines.append(f"mkdir -p {out}/{run} && cp {BASE}/{run}/frames.txt {out}/{run}/ 2>/dev/null; cp {BASE}/{run}/client.log {out}/{run}/ 2>/dev/null; rm -rf {BASE}/{run}/game {BASE}/{run}/files")
     return "\n".join(lines)
@@ -89,20 +90,20 @@ def main(argv):
         remote.ssh(vm, f"mkdir -p {BASE}")
         key, dest = remote._ssh_base(vm)
         print(f"[rd80] uploading {a.world_from} to {vm} ...", flush=True)
-        p = subprocess.run(["scp", "-r", *remote._opts(key), str(a.world_from), f"{dest}:mcwt/rd80/world80.tmp"])
+        p = subprocess.run(["scp", "-r", *remote._opts(key), str(a.world_from), f"{dest}:mcwt/rd80data/world80.tmp"])
         if p.returncode != 0:
             raise SystemExit("rd80_vm: the upload failed")
         remote.ssh(vm, f"cd {BASE} && rm -rf world80 && mv world80.tmp world80")
     if not a.no_build:
         for lab, sha in zip(labels, shas):
             body = build_body(lab).replace("{jobs}", str(remote.vm_jobs(vm)))
-            job, rc = remote.run(vm, "test", f"rd80-{lab}", sha, body)
+            job, rc = remote.run(vm, "test", "rd80", sha, body)
             if rc != 0:
                 raise SystemExit(f"rd80_vm: the build of {lab} failed (job {job})")
     stamp = time.strftime("%m%d-%H%M")
     out_dir = f"$HOME/mcwt/rd80-out/{a.tag}-{stamp}"
     # (the run job's snapshot is the last label's: its tools/scripts/flight_repro.sh and vendor-private jar)
-    job, rc = remote.run(vm, "test", f"rd80-{labels[-1]}", shas[-1], run_body(labels, scenarios, a.reps, spawn, out_dir))
+    job, rc = remote.run(vm, "test", "rd80", shas[-1], run_body(labels, scenarios, a.reps, spawn, out_dir))
     local = remote.REPORTS / "rd80-vm" / f"{a.tag}-{stamp}"
     local.parent.mkdir(parents=True, exist_ok=True)
     key, dest = remote._ssh_base(vm)
