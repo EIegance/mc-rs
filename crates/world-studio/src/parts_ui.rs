@@ -503,8 +503,8 @@ mod tests {
         let (k1, k2) = (ui_state.next_key(), ui_state.next_key());
         assert_ne!(k1, k2);
         // both within one second: never merged into one step
-        assert!(apply_edits(&mut e, &edits(63), &k1, 10.0).unwrap());
-        assert!(apply_edits(&mut e, &edits(64), &k2, 10.2).unwrap());
+        assert!(apply_edits(&mut e, &edits(65), &k1, 10.0).unwrap());
+        assert!(apply_edits(&mut e, &edits(66), &k2, 10.2).unwrap());
         assert_eq!(e.undo_steps().len(), 2);
         // the first import cannot be undone while the second is the newest step
         assert!(!undo_doc(&mut e, &k1));

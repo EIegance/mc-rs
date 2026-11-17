@@ -1613,8 +1613,10 @@ mod tests {
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("needs the biome"));
         let plan2 = plan_import(&lone, &[formation], &target(Editor::new(WorldgenConfig::vanilla()).doc(), &[], Names::default()));
-        assert_eq!(plan2.problems.len(), 1);
-        assert_eq!(plan2.added, 1, "the formation itself came");
+        // (a formation that names a biome that is not in the file is not put into whatever biome has that id here)
+        assert!(plan2.problems.iter().any(|p| p.contains("not imported with it")), "{:?}", plan2.problems);
+        assert_eq!(plan2.added, 0);
+        assert!(plan2.edits.is_empty());
     }
 
     fn loot_table(name_ref: Option<&str>) -> LootTable {
@@ -1839,8 +1841,7 @@ mod tests {
         let plan = plan_import(&part, &only, &target(target_ed.doc(), &[], Names::default()));
         assert!(plan.edits.is_empty(), "the formation must not land in the unrelated biome 40: {:?}", plan.edits);
         assert!(plan.content.spawns.is_empty(), "nor the spawn rule");
-        assert_eq!(plan.problems.len(), 2, "{:?}", plan.problems);
-        assert!(plan.problems.iter().all(|p| p.contains("not imported with it")), "{:?}", plan.problems);
+        assert_eq!(plan.problems.iter().filter(|p| p.contains("not imported with it")).count(), 2, "{:?}", plan.problems);
         // with the biome ticked the ids follow it
         let all = closure(&cat, &only);
         let full = roundtrip(&build_part(&cat, &all, &meta()).unwrap());
