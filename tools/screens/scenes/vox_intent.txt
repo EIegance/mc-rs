@@ -1,0 +1,24 @@
+# VOX AI-4 (intent body language): a Rust-only scene, left to right: a plain villager, one on the way to work with the tool already in hand (voxint=1, held hoe),
+# the arrival nod (voxint=129: bit 7), the walk to bed (voxint=3: head hanging, a yawn every 90 ticks, `ticks` picks the phase), the alarm run (voxint=9: arms up),
+# a carrier with its stack in hand (voxint=4, held bread). `vox` is metadata 17 (profession 1 | level 1 << 8); `voxint` is metadata 20. Poses and held items only:
+# no text, no particles. `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.4
+z=24.5
+yaw=0
+pitch=6
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 12.5 4 28.5 yaw=180 profession=0 vox=257
+e2=villager 14.0 4 28.5 yaw=180 profession=0 vox=257 voxint=1 held=292
+e3=villager 15.5 4 28.5 yaw=180 profession=0 vox=257 voxint=129 ticks=3
+e4=villager 17.0 4 28.5 yaw=180 profession=0 vox=257 voxint=3 ticks=10
+e5=villager 18.5 4 28.5 yaw=180 profession=0 vox=257 voxint=9
+e6=villager 20.0 4 28.5 yaw=180 profession=0 vox=257 voxint=4 held=297

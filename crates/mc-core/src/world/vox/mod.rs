@@ -68,6 +68,8 @@ mod chain_tests;
 mod fletcher_tests;
 #[cfg(test)]
 mod doors_tests;
+#[cfg(test)]
+mod intent_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

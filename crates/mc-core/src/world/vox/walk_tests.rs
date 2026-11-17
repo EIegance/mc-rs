@@ -433,16 +433,12 @@ fn a_blocked_bed_is_retried_after_the_expiry() {
 
 /// AI-1: the hurry rules (pure) and the late walker.
 #[test]
-fn the_pace_rises_on_the_alarm_in_the_rain_and_when_late() {
+fn the_pace_rises_on_the_alarm_and_in_the_rain() {
     assert_eq!(rules::hurry(0.6, false, false), 0.6);
     assert_eq!(rules::hurry(0.6, true, false), 0.85);
     assert_eq!(rules::hurry(0.6, true, true), 0.85);
     assert!((rules::hurry(0.6, false, true) - 0.7).abs() < 1e-9);
     assert_eq!(rules::hurry(1.0, true, true), 1.0);
-    let c = VoxConfig::default();
-    assert!(!rules::late(&c, c.schedule_sleep_start + 10));
-    assert!(rules::late(&c, c.schedule_sleep_start + 500));
-    assert!(!rules::late(&c, 100));
 }
 
 /// AI-1: the stuck ladder follows `walk.giveup` (600: a sidestep from 100 ticks, the other side from 250).

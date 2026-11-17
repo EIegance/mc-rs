@@ -226,6 +226,25 @@ pub mod act {
     pub const MAX: u8 = 11;
 }
 
+/// The intent byte of a villager (metadata index 20, `VoxVillager::intent`; AI-4): where the walk it is on leads, for the client's body language only (head, gait,
+/// the item in the hand). Bit 7 ([`NOD`]) is the short nod on arrival. Runtime, never saved; an old client ignores the index.
+pub mod intent {
+    pub const NONE: u8 = 0;
+    pub const TO_WORK: u8 = 1;
+    pub const TO_MEET: u8 = 2;
+    pub const TO_BED: u8 = 3;
+    pub const CARRYING: u8 = 4;
+    pub const TO_FIELD: u8 = 5;
+    pub const ON_WATCH: u8 = 6;
+    pub const TO_POST: u8 = 7;
+    pub const SHELTER: u8 = 8;
+    pub const ALARM: u8 = 9;
+    /// The highest valid code (without the nod bit).
+    pub const MAX: u8 = 9;
+    /// Set for a few ticks when the villager arrives at its place: the client nods.
+    pub const NOD: u8 = 0x80;
+}
+
 /// Guard ranks (`VoxGuardState::rank`; metadata index 17 carries it in 2 bits).
 pub mod rank {
     pub const NONE: u8 = 0;
@@ -364,6 +383,9 @@ pub struct VoxVillager {
     pub work_day: i64,
     /// Alpha 2: what the client animates ([`act`]); runtime, never saved (rebuilt by the schedule and the events).
     pub activity: u8,
+    /// AI-4: where the current walk leads ([`intent`]) and the ticks left of the arrival nod; runtime, never saved.
+    pub intent: u8,
+    pub nod: u8,
     /// The world day it last moved house (E3: at most one move per 2 days; -1 never).
     pub moved_day: i64,
     /// A bandit of a hostile village (E5; `prof` is [`Prof::Bandit`] unless it is a bandit guard, which is a guard with this flag).
@@ -412,6 +434,8 @@ impl VoxVillager {
             bred_day: -1,
             work_day: -1,
             activity: 0,
+            intent: 0,
+            nod: 0,
             moved_day: -1,
             bandit: false,
             xp: 0,

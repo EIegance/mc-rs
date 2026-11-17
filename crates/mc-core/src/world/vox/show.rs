@@ -4,7 +4,9 @@
 use super::*;
 use crate::entity::FireworkEntity;
 use crate::nbt::{Nbt, NbtCompound, NbtList};
-use crate::vox_ext::types::act;
+use crate::vox_ext::types::{act, intent};
+use super::super::ai::{LookControl, Navigation};
+use super::rules;
 
 /// The activity the schedule sets for a goal phase when the villager is at its place; `IDLE` otherwise.
 pub fn phase_activity(phase: u8) -> u8 {
@@ -16,6 +18,60 @@ pub fn phase_activity(phase: u8) -> u8 {
         _ => act::IDLE,
     }
 }
+
+/// AI-4: what a phase's walk is for (the intent byte, [`intent`]); pure. An alarm turns every walk into the run to the bell or the bed; rain sends the walks to the
+/// meeting area and the fields to shelter, while the walks to work, to bed and with a load keep their cue (the rain only speeds them up, [`walk_speed`]).
+pub fn phase_intent(phase: u8, alarm: bool, rain: bool) -> u8 {
+    use super::schedule::*;
+    if phase == PHASE_NONE {
+        return intent::NONE;
+    }
+    if alarm {
+        return intent::ALARM;
+    }
+    let base = match phase {
+        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT => intent::TO_WORK,
+        PHASE_GATHER | PHASE_MEAL | PHASE_PLAZA | PHASE_EVENT | PHASE_MUSTER => intent::TO_MEET,
+        PHASE_SLEEP => intent::TO_BED,
+        PHASE_DELIVER => intent::CARRYING,
+        PHASE_FARM => intent::TO_FIELD,
+        PHASE_PATROL | PHASE_SUPPORT => intent::ON_WATCH,
+        PHASE_POST => intent::TO_POST,
+        _ => intent::NONE,
+    };
+    if rain && matches!(base, intent::TO_MEET | intent::TO_FIELD) {
+        intent::SHELTER
+    } else {
+        base
+    }
+}
+
+/// AI-4: the walking speed of a VOX villager (replaces the 0.6 literals): a run on the alarm, a quicker walk in rain or when late for work or bed, else 0.6.
+pub fn walk_speed(it: u8, late: bool, rain: bool) -> f64 {
+    let it = it & !intent::NOD;
+    match it {
+        intent::ALARM => 0.85,
+        intent::SHELTER => 0.7,
+        _ if rain || (late && matches!(it, intent::TO_WORK | intent::TO_BED)) => 0.7,
+        _ => 0.6,
+    }
+}
+
+/// Ticks past the start of its work or sleep window after which a villager that still walks to it is late (its own clock, offset included).
+pub const LATE_TICKS: i32 = 300;
+
+/// Whether the villager's own clock `st` is `LATE_TICKS` past the start of the window `it` walks to (work or bed); pure.
+pub fn is_late(cfg: &VoxConfig, st: i32, it: u8) -> bool {
+    let start = match it {
+        intent::TO_WORK => cfg.schedule_work_start,
+        intent::TO_BED => cfg.schedule_sleep_start,
+        _ => return false,
+    };
+    st >= start + LATE_TICKS && matches!((it, rules::activity(cfg, st)), (intent::TO_WORK, rules::Activity::Work) | (intent::TO_BED, rules::Activity::Sleep))
+}
+
+/// The ticks of the arrival nod (the nod bit of the intent byte stays set this long).
+pub const NOD_TICKS: u8 = 12;
 
 /// What the schedule may write over `cur`: the schedule owns 0..=5 (idle .. sit) and clears the event activities of E4 (mourn, celebrate, ring) when the villager goes
 /// on with its day; the activities of the guards and the bandits (march, throw, surrender) belong to their own code, which sets and clears them.
@@ -34,6 +90,71 @@ pub(in crate::world) fn set_activity(ax: &mut AnimalCtx, next: u8) {
     let want = schedule_activity(v.activity, next);
     if want != v.activity {
         super::schedule::vox_mut(ax).activity = want;
+    }
+}
+
+/// AI-4: sets the intent of the running schedule goal (a write only when it changes, so the shared record is not copied every tick).
+pub(in crate::world) fn set_intent(ax: &mut AnimalCtx, next: u8) {
+    if ax.vil.vox.as_deref().is_some_and(|v| v.intent != next) {
+        super::schedule::vox_mut(ax).intent = next;
+    }
+}
+
+impl World {
+    /// The intent a goal of `phase` has now: [`phase_intent`] with the alarm and the weather of the world. A delivery without its stack in hand (a porter on its way
+    /// to the station) walks to work, not with a load.
+    pub(in crate::world) fn vox_intent_now(&self, ax: &AnimalCtx, phase: u8) -> u8 {
+        let Some(v) = ax.vil.vox.as_deref() else { return intent::NONE };
+        let it = phase_intent(phase, self.vox_alarm_any(), self.is_raining());
+        if it == intent::CARRYING && v.carry.is_none() {
+            intent::TO_WORK
+        } else {
+            it
+        }
+    }
+
+    /// The walking speed of the villager now (AI-4): its intent, the weather and the clock. 0.6 outside `vox_village_life`.
+    pub(in crate::world) fn vox_pace(&self, e: &EntityBase, ax: &AnimalCtx) -> f64 {
+        let (Some(vox), Some(v)) = (self.vox.as_ref(), ax.vil.vox.as_deref()) else { return 0.6 };
+        if !vox.cfg.parts.village_life {
+            return 0.6;
+        }
+        let cfg = &vox.cfg;
+        let tod = (self.day_time % 24000) as i32;
+        let st = (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000);
+        let st = self.vox_frame_st(cfg, v, st);
+        walk_speed(v.intent, is_late(cfg, st, v.intent), self.is_raining())
+    }
+
+    /// The per-tick part of the intent of a running goal (first thing in `vox_goal_tick`): the byte, the arrival nod's countdown, and the head: along the path, then to
+    /// the goal on the last 6 blocks (a later look of the phase's own tick wins).
+    pub(in crate::world) fn vox_intent_tick(&mut self, e: &EntityBase, nav: &Navigation, look: &mut LookControl, ax: &mut AnimalCtx, phase: u8, target: (i32, i32, i32)) {
+        if !self.vox.as_ref().is_some_and(|v| v.cfg.parts.village_life) {
+            return;
+        }
+        let it = self.vox_intent_now(ax, phase);
+        set_intent(ax, it);
+        if ax.vil.vox.as_deref().is_some_and(|v| v.nod > 0) {
+            super::schedule::vox_mut(ax).nod -= 1;
+        }
+        if it == intent::NONE || ax.vil.vox.as_deref().is_some_and(|v| v.activity == act::SLEEP) {
+            return;
+        }
+        let goal = (target.0 as f64 + 0.5, target.1 as f64 + 1.0, target.2 as f64 + 0.5);
+        let d2 = (goal.0 - e.x).powi(2) + (goal.2 - e.z).powi(2);
+        let ahead = nav.path.as_ref().filter(|p| !p.is_done() && p.len() > 0).map(|p| p.pos(e.width, (p.current + 2).min(p.len() - 1)));
+        match ahead {
+            Some((x, y, z)) if d2 > 36.0 => look.look_at(x, y + 1.5, z, 10.0, 30.0),
+            _ if d2 > 0.25 => look.look_at(goal.0, goal.1 + 0.5, goal.2, 10.0, 30.0),
+            _ => {}
+        }
+    }
+
+    /// The arrival at the place of a walk: the nod runs for [`NOD_TICKS`] ticks (a walk to work, to the meeting area, a field, a post).
+    pub(in crate::world) fn vox_intent_arrived(ax: &mut AnimalCtx) {
+        if ax.vil.vox.as_deref().is_some_and(|v| matches!(v.intent, intent::TO_WORK | intent::TO_MEET | intent::SHELTER | intent::TO_FIELD | intent::TO_POST) && v.nod == 0) {
+            super::schedule::vox_mut(ax).nod = NOD_TICKS;
+        }
     }
 }
 
@@ -78,8 +199,18 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
     if matches!(v.prof, Prof::Guard | Prof::Bandit) || ax.vil.vox_feed {
         return;
     }
-    // (A5-3) a carrier holds the piece of gear it brings to a guard post
     let cur = l.equipment[0].as_ref().map(|s| s.id);
+    // (AI-4) a carrier holds the stack it carries (a load of food, a tool; the piece of gear it brings to a guard post is shown below)
+    if let Some(c) = v.carry.as_ref().filter(|c| v.intent == intent::CARRYING && super::gear::gear_of(c.id).is_none()) {
+        if cur != Some(c.id) && (cur.is_none() || l.drop_chances[0] == 0.0) {
+            let mut one = c.copy();
+            one.size = 1;
+            l.equipment[0] = Some(one);
+            l.drop_chances[0] = 0.0;
+        }
+        return;
+    }
+    // (A5-3) a carrier holds the piece of gear it brings to a guard post
     if let Some(c) = v.carry.as_ref().filter(|c| super::gear::gear_of(c.id).is_some()) {
         if cur != Some(c.id) {
             let mut one = c.copy();
@@ -93,7 +224,8 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
         l.equipment[0] = None;
     }
     // (A4-4) the goods of a work visit: the bit is set by the beat's tick and cleared by the goal's stop
-    let want = if v.activity == act::WORK {
+    let want = if v.activity == act::WORK || (v.intent == intent::TO_WORK && v.activity == act::IDLE) {
+        // (AI-4: the tool is in the hand already on the way to work)
         held_item(v.prof)
     } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 && v.activity == act::GATHER {
         // (A5-4) a food role at its stall of the meeting area holds the food it hands out (the plaza tick sets the bit while it has some)
@@ -109,7 +241,8 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
         None
     };
     let cur = l.equipment[0].as_ref().map(|s| s.id);
-    if cur == want || cur.is_some_and(|c| !is_show_item(c)) {
+    // (what a show put in the hand has drop chance 0, whatever the item: a stack a carrier handed over goes away too)
+    if cur == want || cur.is_some_and(|c| !is_show_item(c) && l.drop_chances[0] != 0.0) {
         return;
     }
     l.equipment[0] = want.map(|id| ItemStack::new(id, 1, 0));
@@ -177,6 +310,61 @@ mod tests {
         assert_eq!(seen.len(), 13);
         assert_eq!((held_item(Prof::Guard), held_item(Prof::Nitwit), held_item(Prof::Unemployed)), (None, None, None));
         assert!(is_show_item(292) && !is_show_item(276));
+    }
+
+    #[test]
+    fn phase_intent_table() {
+        use super::super::schedule::*;
+        let t = |p, a, r| phase_intent(p, a, r);
+        assert_eq!(t(PHASE_NONE, true, true), intent::NONE);
+        assert_eq!(t(PHASE_WORK, false, false), intent::TO_WORK);
+        assert_eq!(t(PHASE_CLAIM, false, false), intent::TO_WORK);
+        assert_eq!(t(PHASE_GATHER, false, false), intent::TO_MEET);
+        assert_eq!(t(PHASE_MEAL, false, false), intent::TO_MEET);
+        assert_eq!(t(PHASE_SLEEP, false, false), intent::TO_BED);
+        assert_eq!(t(PHASE_DELIVER, false, false), intent::CARRYING);
+        assert_eq!(t(PHASE_FARM, false, false), intent::TO_FIELD);
+        assert_eq!(t(PHASE_PATROL, false, false), intent::ON_WATCH);
+        assert_eq!(t(PHASE_POST, false, false), intent::TO_POST);
+        assert_eq!(t(PHASE_PEN, false, false), intent::NONE);
+        // the alarm beats everything; rain turns the walks to the meeting area and the fields into shelter walks, the others keep their cue
+        for p in [PHASE_WORK, PHASE_SLEEP, PHASE_DELIVER, PHASE_GATHER, PHASE_EVENT, PHASE_PATROL] {
+            assert_eq!(t(p, true, false), intent::ALARM, "{p}");
+            assert_eq!(t(p, true, true), intent::ALARM, "{p}");
+        }
+        assert_eq!(t(PHASE_GATHER, false, true), intent::SHELTER);
+        assert_eq!(t(PHASE_FARM, false, true), intent::SHELTER);
+        assert_eq!(t(PHASE_WORK, false, true), intent::TO_WORK);
+        assert_eq!(t(PHASE_DELIVER, false, true), intent::CARRYING);
+        assert_eq!(t(PHASE_SLEEP, false, true), intent::TO_BED);
+    }
+
+    #[test]
+    fn walk_speed_table() {
+        assert_eq!(walk_speed(intent::NONE, false, false), 0.6);
+        assert_eq!(walk_speed(intent::TO_WORK, false, false), 0.6);
+        assert_eq!(walk_speed(intent::CARRYING, true, false), 0.6, "only work and bed are late");
+        assert_eq!(walk_speed(intent::TO_WORK, true, false), 0.7);
+        assert_eq!(walk_speed(intent::TO_BED, true, false), 0.7);
+        assert_eq!(walk_speed(intent::TO_MEET, false, true), 0.7, "rain");
+        assert_eq!(walk_speed(intent::CARRYING, false, true), 0.7, "rain");
+        assert_eq!(walk_speed(intent::SHELTER, false, false), 0.7);
+        assert_eq!(walk_speed(intent::ALARM, false, false), 0.85);
+        assert_eq!(walk_speed(intent::ALARM, true, true), 0.85);
+        assert_eq!(walk_speed(intent::TO_WORK | intent::NOD, false, false), 0.6, "the nod bit is no intent");
+        assert!(walk_speed(intent::ALARM, false, false) > 0.7 && walk_speed(intent::TO_WORK, true, false) <= 0.7);
+    }
+
+    #[test]
+    fn late_is_judged_on_the_own_clock_in_the_window_walked_to() {
+        let c = VoxConfig::default();
+        let (w, s) = (c.schedule_work_start, c.schedule_sleep_start);
+        assert!(!is_late(&c, w + LATE_TICKS - 1, intent::TO_WORK));
+        assert!(is_late(&c, w + LATE_TICKS, intent::TO_WORK));
+        assert!(is_late(&c, s + LATE_TICKS, intent::TO_BED));
+        assert!(!is_late(&c, s + LATE_TICKS, intent::TO_WORK), "past the work window: that is the sleep window now");
+        assert!(!is_late(&c, w + 5000, intent::TO_MEET));
+        assert!(!is_late(&c, 100, intent::TO_BED));
     }
 
     #[test]

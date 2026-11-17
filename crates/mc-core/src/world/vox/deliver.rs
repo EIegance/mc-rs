@@ -246,7 +246,7 @@ impl World {
             }
             if nav.is_done() || *timer % 40 == 1 {
                 let (x, y, z) = spot.unwrap_or(dest);
-                self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall);
             }
             return;
         }

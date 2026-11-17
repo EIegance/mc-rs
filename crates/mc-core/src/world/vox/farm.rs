@@ -232,7 +232,7 @@ impl World {
                 f.idle = 0;
                 f.rest_until = now + REST_TICKS;
                 super::show::set_activity(ax, act::WORK);
-            } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+            } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                 // (cannot reach the composter: the next round after the rest)
                 f.composting = false;
                 f.rest_until = now + REST_TICKS;
@@ -249,7 +249,7 @@ impl World {
             } else {
                 // (a cell it cannot reach, or has been after for too long, comes off today's list)
                 let stuck = now - f.since > CELL_TICKS
-                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id));
+                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id));
                 if stuck {
                     self.farm_drop_cell(f, [cx, cy - 1, cz]);
                     *spot = None;
