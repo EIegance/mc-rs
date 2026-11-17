@@ -198,7 +198,7 @@ impl World {
         if let Some(c) = self.beat_cur(e.id, h) {
             return Self::beat_pick(c, base);
         }
-        built();
+        // (not counted by `built()`: a free-time slot decides once when it starts, and a slot is never decided twice in play)
         let mut friends: Option<Vec<Friend>> = None;
         let mut c = Cur { key: h, pt: DEAD, kind: K_SIT, aim: DEAD };
         for rot in 0..4 {
