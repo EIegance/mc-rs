@@ -189,8 +189,8 @@ impl LootPage {
     }
 
     /// Takes back what [`Self::add_imported`] added.
-    pub fn remove_imported(&mut self, names: &[String]) {
-        self.items.retain(|i| !names.contains(&i.name));
+    pub fn remove_imported(&mut self, added: &[(String, LootTable)]) {
+        self.items.retain(|i| !added.iter().any(|(n, t)| *n == i.name && *t == i.table));
         self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
     }
 

@@ -48,6 +48,7 @@ pub struct Env<'a> {
     pub hash: &'a str,
     pub reg: &'a [(String, i32)],
     pub pack_id: &'a str,
+    pub base: mc_worldgen_config::BaseKind,
     pub names: Names,
     pub read_only: bool,
 }
@@ -69,21 +70,34 @@ pub struct PartsUi {
     pub done: Option<Done>,
     /// What the last import added, for "Undo this import".
     pub undo: Option<UndoInfo>,
+    imports: u64,
     /// What the last import left out or found wrong (the Problems list shows them).
     pub problems: Vec<String>,
 }
 
-/// What an import added to the pages, so one button takes it all back.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What an import added to the pages, so one button takes it all back. The pieces are kept whole: only an item that still equals what the import
+/// added is removed, so what the person made or changed since stays.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct UndoInfo {
-    /// The editor's undo steps before the import, and whether the import made one.
-    pub steps_before: usize,
+    /// The key of the editor's undo step the import made (unique per import), and whether it made one.
+    pub key: String,
     pub doc_step: bool,
-    pub entities: Vec<String>,
-    pub textures: Vec<String>,
-    pub structures: Vec<String>,
-    pub loot: Vec<String>,
-    pub rules: usize,
+    pub entities: Vec<(String, mc_content::entities::EntityDef)>,
+    pub textures: Vec<(String, Vec<u8>)>,
+    pub structures: Vec<(String, mc_content::structures::StructureDef, Vec<u8>)>,
+    pub loot: Vec<(String, mc_content::loot::LootTable)>,
+    pub rules: Vec<mc_content::entities::SpawnRule>,
+}
+
+/// Puts an import's world gen edit into the editor as one undo step of its own (`key` is unique per import: two imports in a row never merge).
+/// `Ok(true)`: the document changed.
+pub fn apply_edits(editor: &mut crate::model::Editor, edits: &[(String, Value)], key: &str, now: f64) -> Result<bool, String> {
+    editor.set_many(edits, key, now)
+}
+
+/// Takes the import's step back, only while it is the newest step of the history. `false`: it is not (other edits followed) or it was never made.
+pub fn undo_doc(editor: &mut crate::model::Editor, key: &str) -> bool {
+    editor.undo_steps().last().is_some_and(|s| s.key == key) && editor.undo()
 }
 
 #[derive(Default)]
@@ -121,6 +135,12 @@ struct ImportView {
 }
 
 impl PartsUi {
+    /// The undo key of the next import.
+    pub fn next_key(&mut self) -> String {
+        self.imports += 1;
+        format!("parts-import:{}", self.imports)
+    }
+
     pub fn is_open(&self) -> bool {
         !matches!(self.state, State::Idle) || self.done.is_some()
     }
@@ -414,7 +434,7 @@ fn import_form(ui: &mut egui::Ui, v: &mut ImportView, env: &Env, run: &mut bool,
     // the plan, recomputed when the picks, the tree's biome or the document change
     let stale = v.plan.as_ref().is_none_or(|(t, b, h, _)| *t != ticked || *b != v.tree_biome || h != env.hash);
     if stale {
-        let target = Target { doc: env.doc, reg: env.reg, pack_id: env.pack_id, names: env.names.clone(), tree_biome: v.tree_biome.as_deref() };
+        let target = Target { doc: env.doc, reg: env.reg, pack_id: env.pack_id, base: env.base, names: env.names.clone(), tree_biome: v.tree_biome.as_deref() };
         let plan = parts::plan_import(&v.part, &ticked, &target);
         v.plan = Some((ticked.clone(), v.tree_biome.clone(), env.hash.to_string(), plan));
     }
@@ -452,7 +472,7 @@ mod tests {
     use serde_json::json;
 
     fn env<'a>(doc: &'a Value, reg: &'a [(String, i32)]) -> Env<'a> {
-        Env { doc, hash: "h", reg, pack_id: "mine", names: Names::default(), read_only: false }
+        Env { doc, hash: "h", reg, pack_id: "mine", base: mc_worldgen_config::BaseKind::VanillaDefault, names: Names::default(), read_only: false }
     }
 
     fn one_ore_part() -> Part {
@@ -470,6 +490,87 @@ mod tests {
             }],
             ..Part::default()
         }
+    }
+
+    fn edits(v: i64) -> Vec<(String, Value)> {
+        vec![("terrain.sea_level".to_string(), json!(v))]
+    }
+
+    #[test]
+    fn two_imports_in_a_row_are_two_undo_steps_and_undo_works_with_a_full_history() {
+        let mut e = crate::model::Editor::new(mc_worldgen_config::WorldgenConfig::vanilla());
+        let mut ui_state = PartsUi::default();
+        let (k1, k2) = (ui_state.next_key(), ui_state.next_key());
+        assert_ne!(k1, k2);
+        // both within one second: never merged into one step
+        assert!(apply_edits(&mut e, &edits(63), &k1, 10.0).unwrap());
+        assert!(apply_edits(&mut e, &edits(64), &k2, 10.2).unwrap());
+        assert_eq!(e.undo_steps().len(), 2);
+        // the first import cannot be undone while the second is the newest step
+        assert!(!undo_doc(&mut e, &k1));
+        assert!(undo_doc(&mut e, &k2));
+        assert!(undo_doc(&mut e, &k1));
+        assert!(e.undo_steps().is_empty());
+        // a full history (the oldest steps fall off): the step count does not grow, the import is still the newest and goes
+        for i in 0..520 {
+            e.set("terrain.sea_level", json!(60 + (i % 2)), 100.0 + 5.0 * i as f64).unwrap();
+        }
+        let full = e.undo_steps().len();
+        let k3 = ui_state.next_key();
+        assert!(apply_edits(&mut e, &edits(70), &k3, 9_000.0).unwrap());
+        assert_eq!(e.undo_steps().len(), full, "the history is full: the count stays");
+        assert!(undo_doc(&mut e, &k3), "undo must still work");
+        assert_eq!(i64::from(e.cfg().gen.terrain.sea_level), 60 + ((520 - 1) % 2) as i64);
+        // an import that changed nothing made no step
+        assert!(!apply_edits(&mut e, &edits(i64::from(e.cfg().gen.terrain.sea_level)), &ui_state.next_key(), 9_100.0).unwrap());
+    }
+
+    #[test]
+    fn undo_removes_only_what_the_import_added() {
+        use mc_content::entities::{EntityDef, SpawnRule};
+        let ctx_rule = |m: &str, w: i32| SpawnRule { mob: m.into(), weight: w, ..SpawnRule::default() };
+        let def = |n: &str| EntityDef { name: n.into(), base: "zombie".into(), ..EntityDef::default() };
+        let mut ents = crate::entities_ui::EntityContent::default();
+        // the person has one variant and one rule already
+        ents.items.push(crate::entities_ui::VariantItem { name: "mine".into(), def: def("Mine") });
+        ents.rules.push(ctx_rule("mine", 10));
+        let imported_rule = ctx_rule("cave_zombie", 20);
+        let problems = ents.add_imported(vec![("cave_zombie".into(), def("Cave Zombie"))], Vec::new(), vec![imported_rule.clone()]);
+        assert!(problems.is_empty());
+        // afterwards the person adds a rule of their own (and one equal to an older one), and edits the imported variant
+        ents.rules.push(ctx_rule("later", 30));
+        ents.rules.push(ctx_rule("mine", 10));
+        let added_def = def("Cave Zombie");
+        ents.items.iter_mut().find(|i| i.name == "cave_zombie").unwrap().def.scale = 2.0;
+        ents.remove_imported(&[("cave_zombie".into(), added_def.clone())], &[], std::slice::from_ref(&imported_rule));
+        let mobs: Vec<&str> = ents.rules.iter().map(|r| r.mob.as_str()).collect();
+        assert_eq!(mobs, vec!["mine", "later", "mine"], "only the imported rule went");
+        assert!(ents.items.iter().any(|i| i.name == "cave_zombie"), "a variant the person edited since stays");
+        // an untouched import goes completely
+        let mut clean = crate::entities_ui::EntityContent::default();
+        clean.add_imported(vec![("cave_zombie".into(), added_def.clone())], Vec::new(), vec![imported_rule.clone()]);
+        clean.remove_imported(&[("cave_zombie".into(), added_def)], &[], &[imported_rule]);
+        assert!(clean.items.is_empty() && clean.rules.is_empty());
+        // loot tables and structures: the same name made again by the person stays
+        let table = mc_content::loot::LootTable::parse(br#"{"pools":[{"rolls":1,"entries":[{"type":"item","name":"minecraft:bread","weight":1}]}]}"#).unwrap();
+        let mut loot = crate::loot_ui::LootPage::default();
+        loot.add_imported(vec![("food".into(), table.clone())]);
+        loot.items[0].table.pools[0].rolls = mc_content::loot::Num::Const(3.0);
+        loot.remove_imported(&[("food".into(), table.clone())]);
+        assert_eq!(loot.items.len(), 1, "edited since: stays");
+        loot.items[0].table = table.clone();
+        loot.remove_imported(&[("food".into(), table)]);
+        assert!(loot.items.is_empty());
+        let schem = mc_core::schematic::Schematic::new(3, 3, 3).write();
+        let sdef = mc_content::structures::StructureDef { title: "S".into(), ..Default::default() };
+        let mut structs = crate::structures_ui::StructuresPage::default();
+        assert!(structs.add_imported(vec![("hut".into(), sdef.clone(), schem.clone())]).is_empty());
+        structs.items[0].def.title = "Mine now".into();
+        structs.remove_imported(&[("hut".into(), sdef.clone(), schem.clone())]);
+        assert_eq!(structs.items.len(), 1);
+        structs.items[0].def = sdef.clone();
+        structs.remove_imported(&[("hut".into(), sdef, schem)]);
+        assert!(structs.items.is_empty());
     }
 
     #[test]

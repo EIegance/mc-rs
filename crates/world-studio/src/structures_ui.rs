@@ -229,8 +229,8 @@ impl StructuresPage {
     }
 
     /// Takes back what [`Self::add_imported`] added.
-    pub fn remove_imported(&mut self, names: &[String]) {
-        self.items.retain(|i| !names.contains(&i.name));
+    pub fn remove_imported(&mut self, added: &[(String, StructureDef, Vec<u8>)]) {
+        self.items.retain(|i| !added.iter().any(|(n, d, f)| *n == i.name && *d == i.def && *f == i.file));
         self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
         self.touch();
     }

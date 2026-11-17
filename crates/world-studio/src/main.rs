@@ -2681,7 +2681,7 @@ impl App {
         let pack_id = self.pack_page.effective_id();
         let read_only = self.read_only();
         let hash = self.editor.hash().to_string();
-        let env = parts_ui::Env { doc: self.editor.doc(), hash: &hash, reg: &self.reg_names, pack_id: &pack_id, names, read_only };
+        let env = parts_ui::Env { doc: self.editor.doc(), hash: &hash, reg: &self.reg_names, pack_id: &pack_id, base: self.editor.cfg().base, names, read_only };
         let outcome = self.parts.show(ctx, &env);
         match outcome {
             parts_ui::Outcome::None => {}
@@ -2703,25 +2703,31 @@ impl App {
                 problems.push(format!("the stamp {n} could not be saved: {e}"));
             }
         }
-        let steps_before = self.editor.undo_steps().len();
+        let key = self.parts.next_key();
+        let mut doc_step = false;
         if !plan.edits.is_empty() {
             let now = ctx.input(|i| i.time);
-            self.apply(vec![Op::Many(plan.edits.clone(), "parts-import".into())], now);
+            match parts_ui::apply_edits(&mut self.editor, &plan.edits, &key, now) {
+                Ok(changed) => doc_step = changed,
+                Err(e) => {
+                    self.message = Some((false, format!("Nothing was imported: {e}")));
+                    return;
+                }
+            }
         }
-        let doc_step = self.editor.undo_steps().len() > steps_before;
         let c = plan.content.clone();
-        let rules_before = self.ents.rules.len();
         problems.extend(self.ents.add_imported(c.entities.clone(), c.textures.clone(), c.spawns.clone()));
         problems.extend(self.structs.add_imported(c.structures.clone()));
         self.loot.add_imported(c.loot.clone());
         self.parts.undo = Some(parts_ui::UndoInfo {
-            steps_before,
+            key,
             doc_step,
-            entities: c.entities.iter().map(|(n, _)| n.clone()).collect(),
-            textures: c.textures.iter().map(|(n, _)| n.clone()).collect(),
-            structures: c.structures.iter().map(|(n, _, _)| n.clone()).collect(),
-            loot: c.loot.iter().map(|(n, _)| n.clone()).collect(),
-            rules: self.ents.rules.len() - rules_before,
+            // (the textures as the page stored them)
+            textures: c.textures.iter().filter_map(|(n, _)| self.ents.texture_png(n).map(|p| (n.clone(), p))).collect(),
+            entities: c.entities,
+            structures: c.structures,
+            loot: c.loot,
+            rules: c.spawns,
         });
         self.parts.problems = problems.clone();
         self.message = Some((problems.is_empty(), format!("Imported {} piece{} from \"{name}\".{}", plan.added, if plan.added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" {} problem{}: see Problems.", problems.len(), if problems.len() == 1 { "" } else { "s" }) })));
@@ -2733,14 +2739,11 @@ impl App {
         let Some(u) = self.parts.undo.take() else { return };
         let mut note = "Took the import back.".to_string();
         if u.doc_step {
-            let still_top = self.editor.undo_steps().len() == u.steps_before + 1 && self.editor.undo_steps().last().is_some_and(|s| s.key == "parts-import");
-            if still_top {
-                self.editor.undo();
-            } else {
+            if !parts_ui::undo_doc(&mut self.editor, &u.key) {
                 note = "Took back the entities, structures and loot tables; the world gen edit was followed by other edits, so use Undo / the history for it.".into();
             }
         }
-        self.ents.remove_imported(&u.entities, &u.textures, u.rules);
+        self.ents.remove_imported(&u.entities, &u.textures, &u.rules);
         self.structs.remove_imported(&u.structures);
         self.loot.remove_imported(&u.loot);
         self.parts.done = None;
