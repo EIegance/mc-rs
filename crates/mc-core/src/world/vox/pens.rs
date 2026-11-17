@@ -50,6 +50,15 @@ fn meat_of(kind: MobKind) -> i32 {
     }
 }
 
+/// What the keeper of a kind holds on its way to the pair (wheat for cows and sheep, carrots for pigs, seeds for chickens).
+fn feed_of(kind: MobKind) -> i32 {
+    match kind {
+        MobKind::Pig => 391,
+        MobKind::Chicken => 295,
+        _ => 296,
+    }
+}
+
 /// A breeding plan: the kind, the two adults, where the first one is.
 type PenPlan = (MobKind, [u64; 2], (f64, f64, f64));
 
@@ -124,16 +133,38 @@ impl World {
         let day = self.day_time / 24000;
         let Some(prof) = ax.vil.vox.as_deref().map(|v| v.prof) else { return };
         let job = [target.0, target.1, target.2];
+        // alpha 5 (A5-5, `vox-village-work`): with a player to see it the butcher walks to its victim and strikes it (`vox_cull_step`)
+        if cfg.parts.work && prof == Prof::Butcher && self.vox_cull_step(cfg, e, l, nav, ax, spot, *timer) {
+            return;
+        }
         if *timer == 1 && prof == Prof::Butcher && ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::SLAUGHTERED == 0) {
             super::schedule::vox_mut(ax).flags |= flag::SLAUGHTERED;
-            self.vox_slaughter(cfg, l, ax, job);
+            if cfg.parts.work && self.vox_cull_audience(cfg, e) {
+                if let Some((victim, _)) = self.vox_slaughter_pick(cfg, l, job) {
+                    if let Some(v) = self.vox.as_mut() {
+                        v.rt.cull.insert(e.id, victim);
+                    }
+                    return;
+                }
+            } else {
+                self.vox_slaughter(cfg, l, ax, job);
+            }
         }
         if *timer % 20 == 1 {
             match self.vox_pen_plan(cfg, prof, job, (e.x, e.y, e.z)) {
-                Some((_, ids, pos)) => {
+                Some((kind, ids, pos)) => {
                     *spot = Some((floor_d(pos.0), floor_d(pos.1), floor_d(pos.2)));
                     let d2 = (pos.0 - e.x).powi(2) + (pos.1 - e.y).powi(2) + (pos.2 - e.z).powi(2);
+                    // alpha 5 (A5-5): with an audience the keeper holds the animals' feed on the way to its pair
+                    if cfg.parts.work && !ax.vil.vox_feed && self.vox_cull_audience(cfg, e) {
+                        l.equipment[0] = Some(ItemStack::new(feed_of(kind), 1, 0));
+                        l.drop_chances[0] = 0.0;
+                        ax.vil.vox_feed = true;
+                    }
                     if d2 <= 3.0 * 3.0 {
+                        if cfg.parts.work && ax.vil.vox_feed {
+                            self.vox_swing(e, l);
+                        }
                         for id in ids {
                             if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&id) {
                                 m.in_love = cfg.pens_love_ticks;
@@ -233,6 +264,16 @@ impl World {
     /// The butcher's slaughter: of the kinds above their target the most numerous one gives one adult `VoxBred`, unnamed animal (no drops); the cooked meat
     /// goes to its inventory (leather, feathers and wool are discarded).
     pub(in crate::world) fn vox_slaughter(&mut self, cfg: &VoxConfig, l: &mut LivingBase, ax: &mut AnimalCtx, job: [i32; 3]) {
+        let Some((victim, kind)) = self.vox_slaughter_pick(cfg, l, job) else { return };
+        if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&victim) {
+            m.base.removed = true;
+        }
+        let n = 1 + l.random.next_int_bounded(3);
+        super::schedule::add_item(cfg, &mut super::schedule::vox_mut(ax).inventory, ItemStack::new(meat_of(kind), n, 0));
+    }
+
+    /// The victim of today's cull: of the kinds above their target the most numerous one gives one adult `VoxBred`, unnamed animal (one Random draw).
+    pub(in crate::world) fn vox_slaughter_pick(&mut self, cfg: &VoxConfig, l: &mut LivingBase, job: [i32; 3]) -> Option<(u64, MobKind)> {
         let pens = self.vox_pen_kinds(cfg, kept_kinds(Prof::Butcher), job);
         let mut pick: Option<(usize, MobKind, Vec<u64>)> = None;
         for p in pens {
@@ -250,13 +291,66 @@ impl World {
                 pick = Some((p.adults.len(), p.kind, victims));
             }
         }
-        let Some((_, kind, victims)) = pick else { return };
+        let (_, kind, victims) = pick?;
         let victim = victims[l.random.next_int_bounded(victims.len() as i32) as usize];
-        if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&victim) {
-            m.base.removed = true;
+        Some((victim, kind))
+    }
+
+    /// A player is near enough to see the butcher (`beats.player-range`): the cull is a walk and a blow, not an instant removal.
+    pub(in crate::world) fn vox_cull_audience(&self, cfg: &VoxConfig, e: &EntityBase) -> bool {
+        cfg.beats_player_range > 0 && self.nearest_player(e.x, e.y, e.z, cfg.beats_player_range as f64).is_some()
+    }
+
+    /// The visible cull (`vox-village-work`, with an audience): the butcher walks to the victim it picked, swings, and the animal dies through the normal damage path
+    /// (hurt and death animation and sound) without a drop; the cooked meat goes to the butcher's pocket (the A5-3 producers carry it to the store). True while it
+    /// is on the cull (the pen goal's tick is used up); false when there is none, it is done, the animal is gone or the walk was given up.
+    #[allow(clippy::too_many_arguments)]
+    fn vox_cull_step(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, spot: &mut Option<(i32, i32, i32)>, timer: i32) -> bool {
+        let Some(victim) = self.vox.as_ref().and_then(|v| v.rt.cull.get(&e.id).copied()) else { return false };
+        let end = |w: &mut World| {
+            if let Some(v) = w.vox.as_mut() {
+                v.rt.cull.remove(&e.id);
+            }
+        };
+        let (pos, kind) = match self.entity_map.get(&victim) {
+            Some(Entity::PathMob(m)) if !m.base.removed && !m.living.dead && m.living.health > 0.0 => ((m.base.x, m.base.y, m.base.z), m.kind),
+            _ => {
+                end(self);
+                return false;
+            }
+        };
+        if timer > 900 {
+            // (it never got there: the animal lives, tomorrow is another day)
+            end(self);
+            return false;
         }
-        let n = 1 + l.random.next_int_bounded(3);
-        super::schedule::add_item(cfg, &mut super::schedule::vox_mut(ax).inventory, ItemStack::new(meat_of(kind), n, 0));
+        let (dx, dy, dz) = (pos.0 - e.x, pos.1 - e.y, pos.2 - e.z);
+        if dx * dx + dz * dz <= 2.2 * 2.2 && dy.abs() < 2.0 {
+            nav.path = None;
+            self.vox_swing(e, l);
+            if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&victim) {
+                // (the mark that drops nothing: no loot table)
+                m.living.loot = crate::entity::Loot::None;
+            }
+            let attacker = super::super::mobs::Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
+            let hit = self.mob_deal_damage(attacker, victim, 1000.0);
+            end(self);
+            *spot = None;
+            if hit {
+                let n = 1 + l.random.next_int_bounded(3);
+                super::schedule::add_item(cfg, &mut super::schedule::vox_mut(ax).inventory, ItemStack::new(meat_of(kind), n, 0));
+            }
+            return true;
+        }
+        *spot = Some((floor_d(pos.0), floor_d(pos.1), floor_d(pos.2)));
+        if nav.is_done() || timer % 20 == 1 {
+            let ok = self.vox_walk_to(e, l, nav, pos, 0.6, ax.safe_fall);
+            if !ok && self.vox_walk_gave_up(e.id) {
+                end(self);
+                return false;
+            }
+        }
+        true
     }
 
     /// Alpha 1: pens (round 17): once a pair is in the work area the villager keeps it stocked; a butcher thins an over-full pen and keeps the meat.
@@ -359,3 +453,7 @@ mod tests {
         assert_eq!(meat_of(MobKind::Pig), 320);
     }
 }
+
+#[cfg(test)]
+#[path = "pens_tests.rs"]
+mod tests_cull;

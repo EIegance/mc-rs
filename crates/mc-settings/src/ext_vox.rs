@@ -359,6 +359,8 @@ add("Performance", "dawn.read-budget", int(64, 1000000), "4096", &["Block reads 
     add("Village work", "deliver.give-up", int(200, 24000), "2400", &["Ticks a carrier may be on its way before it puts the item back in its store.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "porter.max-per-village", int(0, 64), "4", &["Unemployed villagers (never nitwits) a village uses as porters; 0: none.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "elder.work-end", int(0, 24000), "7000", &["Time of day at which a Master (an elder) stops working.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "hours.early-start", int(0, 12000), "500", &["Time of day at which a fisherman starts work; its whole day moves with it.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "hours.late-start", int(0, 12000), "3000", &["Time of day at which a librarian, cartographer or nitwit starts the day.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "growth.baby-ticks", int(24000, 720000), "48000", &["Ticks a baby villager takes to grow up (most mobs take 24000).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Guard duty", "duty.day-watch-share", int(0, 100), "33", &["Percent of the guards on duty by day (the rest are off duty, arms folded).", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Guard duty", "duty.night-watch-share", int(0, 100), "67", &["Percent of the guards on duty at night; never below the day share.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
@@ -464,7 +466,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 373);
+        assert_eq!(keys.len(), 375);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);

@@ -73,7 +73,17 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         if ax.age < 0 {
             // alpha 3 (A3-6, `vox_village_life`): a child's bed and play windows
-            return if cfg.parts.village_life { self.vox_beat_child(&cfg, e, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000), tod) } else { none };
+            if !cfg.parts.village_life {
+                return none;
+            }
+            // alpha 5 (A5-6): the moon week bends the children's day too, and on a shadow day a child follows a worker
+            let cst = self.vox_child_st(&cfg, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000));
+            if cfg.parts.work {
+                if let Some(p) = self.vox_child_shadow(&cfg, e, cst) {
+                    return p;
+                }
+            }
+            return self.vox_beat_child(&cfg, e, cst, tod);
         }
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
@@ -91,11 +101,13 @@ impl World {
         if v.prof == Prof::Bandit {
             return self.vox_bandit_pick(e, v);
         }
-        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod, e.id, running) {
+        if let Some(r) = self.vox_override_pick(&cfg, v, ax, tod, e, running) {
             return r;
         }
         // alpha 3 (`vox_village_life`): each villager's day is shifted by its own offset of up to `schedule.offset` ticks (a stable hash of its uuid)
         let st = if cfg.parts.village_life { (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000) } else { tod };
+        // alpha 5 (A5-6): the profession's hours, an elder's short day and the moon week move the villager's clock in the village's frame (a no-op without `vox-village-work`)
+        let st = self.vox_frame_st(&cfg, v, st);
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
         let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {
@@ -103,24 +115,39 @@ impl World {
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
             Activity::Sleep => v.bed.map_or(none, |b| reach(flag::UNREACH_BED, (PHASE_SLEEP, pos(b)))),
             Activity::Meal => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_MEAL, m))),
-            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_GATHER, m))),
+            // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
+            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, self.vox_plaza_gather(&cfg, e, v).unwrap_or((PHASE_GATHER, m)))),
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
                 // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
                 (Prof::Guard, _) if cfg.parts.work && cfg.parts.guards => none,
                 (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
+                // alpha 5 (A5-5): a farmer tends its fields (`farm.rs`) while its list has work, else it works at the composter
+                (Prof::Farmer, Some(j)) if cfg.parts.work && self.vox_farm_wanted(e.id) => reach(flag::UNREACH_JOB, (PHASE_FARM, pos(j))),
                 (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
             },
         };
         // alpha 3 (A3-6): the work visits and the nitwit's loafing (`beats.rs`)
-        if cfg.parts.village_life { self.vox_beat_adult(&cfg, e, v, st, base) } else { base }
+        if cfg.parts.village_life {
+            let picked = self.vox_beat_adult(&cfg, e, v, st, base);
+            // alpha 5 (A5-6): the duty of the day (a round or a fitting in the last slot of the work window)
+            self.vox_duty_visit(&cfg, e, v, st, picked)
+        } else {
+            base
+        }
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
     /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
-    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, id: u64, running: u8) -> Option<(u8, (i32, i32, i32))> {
+    fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, e: &EntityBase, running: u8) -> Option<(u8, (i32, i32, i32))> {
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        if cfg.parts.work {
+            // alpha 5 (A5-3): a delivery walk (a smith's piece to a guard post, food to the larder); a carrier goes on with it
+            if let Some(r) = self.vox_deliver_pick(cfg, v, ax, e, tod, running) {
                 return Some(r);
             }
         }
@@ -132,7 +159,7 @@ impl World {
         if cfg.parts.village_life {
             // L9: the chest check (a chest read, the deposit split) at most once per 20 ticks of a villager that is not on its way to the chest already
             // (a running goal re-picks every 10 ticks)
-            if running != PHASE_NONE || (self.time + id as i64) % 20 == 0 {
+            if running != PHASE_NONE || (self.time + e.id as i64) % 20 == 0 {
                 if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
                     return Some(r);
                 }
@@ -195,6 +222,8 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (A5-5: a keeper's hand goes empty with its walk to the pen)
+        ax.vil.vox_feed = false;
         // (A4-4: the goods of a work visit are put away)
         if ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY != 0) {
             vox_mut(ax).flags &= !flag::CARRY;
@@ -247,7 +276,7 @@ impl World {
                 return;
             }
             PHASE_PLAZA => {
-                self.vox_plaza_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_plaza_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             PHASE_FARM => {
@@ -315,6 +344,9 @@ impl World {
                 let prof = ax.vil.vox.as_ref().map_or(Prof::Unemployed, |v| v.prof);
                 if prof == Prof::Farmer {
                     self.vox_farm_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, *task);
+                    if cfg.parts.work && *task % 100 == 50 {
+                        self.vox_work_produce(&cfg, ax, day);
+                    }
                 } else if *task % 100 == 0 {
                     self.vox_produce(&cfg, ax, day);
                 }
@@ -326,9 +358,13 @@ impl World {
                 }
             }
             PHASE_GATHER | PHASE_MEAL => {
-                if *task % 20 == 0 {
-                    let met = self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0).len() as i32;
-                    if met >= cfg.needs_social_villagers && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::MET == 0) {
+                if *task % 20 == 0 && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::MET == 0) {
+                    // (A5-4: inside the meeting area is "met", no entity query; without an area the alpha-4 count of the neighbours)
+                    let met = match self.vox_plaza_met(&cfg, e, ax) {
+                        Some(inside) => inside,
+                        None => self.vox_villagers_near(e.x, e.y, e.z, 6.0, 3.0).len() as i32 >= cfg.needs_social_villagers,
+                    };
+                    if met {
                         vox_mut(ax).flags |= flag::MET;
                     }
                 }
@@ -343,8 +379,13 @@ impl World {
                     self.vox_share(&cfg, e, ax);
                     self.vox_try_breed(&cfg, e, l, ax, day);
                 }
+                // alpha 5 (A5-6): an elder has its seat at the gathering (the librarian on its reading day sits to read): no loitering
+                let seated = *phase == PHASE_GATHER && ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(&cfg, e, v));
+                if seated {
+                    super::show::set_activity(ax, crate::vox_ext::types::act::SIT);
+                }
                 // loiter around the bell
-                if !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
+                if !seated && !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
                     if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
                         self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.5, ax.safe_fall);
                     }
@@ -385,6 +426,10 @@ impl World {
     /// The farmer's work (plan 1.12): harvest a ripe crop within the large box of the composter and replant it from the inventory.
     #[allow(clippy::too_many_arguments)]
     fn vox_farm_tick(&mut self, cfg: &VoxConfig, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: (i32, i32, i32), crop: &mut Option<(i32, i32, i32)>, task: i32) {
+        if cfg.parts.work {
+            // alpha 5 (A5-5): the field phase (`farm.rs`) tends the fields; at the composter the farmer only works
+            return;
+        }
         if let Some((cx, cy, cz)) = *crop {
             if dist2(e, cx as f64 + 0.5, cy as f64, cz as f64 + 0.5) <= 6.25 {
                 *crop = None;
@@ -431,6 +476,11 @@ impl World {
 
     /// Daily production of the food roles (plan 1.12 with round 17): a fisherman whose water exists brings fish, a butcher's pen is handled at dawn.
     fn vox_produce(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, day: i64) {
+        if cfg.parts.work {
+            // alpha 5 (A5-3): the producers store what they make (`stores.rs`)
+            self.vox_work_produce(cfg, ax, day);
+            return;
+        }
         let Some(v) = ax.vil.vox.as_deref() else { return };
         if v.work_day == day || v.prof != Prof::Fisherman || v.flags & flag::WORKED == 0 {
             return;

@@ -609,10 +609,11 @@ impl World {
         let mut age = ax.age;
         self.set_breeding_age(e, l, MobKind::Villager, &mut age, 6000);
         ax.age = age;
+        let baby_age = self.vox_baby_age();
         {
             let PathMob { base, living, age, kind, .. } = &mut child;
             let k = *kind;
-            self.set_breeding_age(base, living, k, age, -24000);
+            self.set_breeding_age(base, living, k, age, baby_age);
         }
         Self::set_position_and_angles(&mut child.base, &mut child.living, e.x, e.y, e.z, 0.0, 0.0);
         if let Some(id) = self.add_entity_id(Entity::PathMob(child)) {
