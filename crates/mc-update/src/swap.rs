@@ -175,8 +175,16 @@ pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_fil
     }
 }
 
-/// Removes the `.old` files an earlier update left (best effort). An `X.exe.old` whose `X.exe` is missing is the only copy of that program (the
-/// swap was cut between moving the old file aside and placing the new one): it is put back, never deleted (update audit 2026-11-16, finding 4).
+/// The executable an `.old` / `.oldN` file belongs to (`mc-client.exe.old2` -> `mc-client.exe`, and the number), if the name is an executable's or a DLL's.
+fn old_target(name: &str) -> Option<(&str, u32)> {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let n = name[stem.len()..].parse().unwrap_or(0);
+    let base = stem.strip_suffix(".old")?;
+    (base.ends_with(".exe") || base.ends_with(".dll")).then_some((base, n))
+}
+
+/// Removes the `.old` files an earlier update left (best effort). An update killed between "rename the file to `.old`" and "put the new file
+/// in place" leaves an `.old` and no file: that copy is the only one, so it is renamed back instead of deleted (update audit 2026-11-16, finding 4).
 pub fn cleanup_old(install: &Path) {
     cleanup_old_keeping(install, None);
 }
@@ -185,23 +193,25 @@ pub fn cleanup_old(install: &Path) {
 /// shown a window yet (it is deleted when it has, see the launcher's `self_update::mark_started`).
 pub fn cleanup_old_keeping(install: &Path, keep: Option<&str>) {
     let Ok(rd) = std::fs::read_dir(install) else { return };
+    let mut olds: Vec<(String, u32, PathBuf)> = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-        if let Some(target_name) = stem.strip_suffix(".old") {
-            if keep.is_some_and(|k| k.eq_ignore_ascii_case(target_name)) {
+        if let Some((base, n)) = old_target(&name) {
+            if keep.is_some_and(|k| k.eq_ignore_ascii_case(base)) {
                 continue;
             }
-            if target_name.ends_with(".exe") || target_name.ends_with(".dll") {
-                let target = install.join(target_name);
-                if target.exists() {
-                    let _ = std::fs::remove_file(e.path());
-                } else if name == stem {
-                    // (the plain `.old`: the one the swap made; numbered ones are older leftovers)
-                    let _ = std::fs::rename(e.path(), &target);
-                }
-            }
+            olds.push((base.to_string(), n, e.path()));
         }
+    }
+    // (the highest number is the newest copy: `apply_files` takes the first free name)
+    olds.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut restored: Option<String> = None;
+    for (base, _, path) in olds {
+        if restored.as_deref() != Some(base.as_str()) && !install.join(&base).exists() && std::fs::rename(&path, install.join(&base)).is_ok() {
+            restored = Some(base);
+            continue;
+        }
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -321,9 +331,36 @@ pub fn updater_main_with(install: &Path, staging: &Path, then_connect: Option<&s
         }
         Err(e) => {
             log(install, &format!("NOT installed: {e}"));
+            // (an in-game update must not end the game: the old files are back, so the client starts again, on the title screen, with the reason)
+            if start_client {
+                let mut r = read_relaunch(staging).unwrap_or_default();
+                r.connect = None;
+                let mut cmd = std::process::Command::new(install.join(client_exe()));
+                cmd.args(failed_client_args(&r, &e.to_string()));
+                cmd.current_dir(r.cwd.as_deref().map(Path::new).filter(|p| p.is_dir()).unwrap_or(install));
+                match cmd.spawn() {
+                    Ok(_) => log(install, "started the old client (update failed)"),
+                    Err(e2) => log(install, &format!("could not start the client: {e2}")),
+                }
+            }
             1
         }
     }
+}
+
+/// The client's flag that carries the reason of a failed in-game update to the title screen.
+pub const UPDATE_FAILED_ARG: &str = "--update-failed";
+
+/// The command line of the client after a failed update: the old one without `--connect` (the player is not sent back to the server), then the reason.
+pub fn failed_client_args(relaunch: &Relaunch, reason: &str) -> Vec<String> {
+    let mut args = Relaunch { connect: None, ..relaunch.clone() }.client_args();
+    // (a reason from an earlier failure in the same command line is replaced)
+    if let Some(i) = args.iter().position(|a| a == UPDATE_FAILED_ARG) {
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    args.push(UPDATE_FAILED_ARG.into());
+    args.push(reason.chars().take(300).collect());
+    args
 }
 
 #[cfg(test)]
@@ -599,4 +636,49 @@ mod tests {
         assert!(d.path().join("mc-launcher.exe.old").exists());
         assert!(!d.path().join("mc-client.exe.old").exists());
     }
+
+    #[test]
+    fn cleanup_restores_the_only_copy_of_an_executable_and_deletes_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = d.path();
+        // killed between the rename and the placing: the `.old` is all that is left of the client
+        std::fs::write(inst.join("mc-client.exe.old"), b"the only client").unwrap();
+        // the launcher is there, so its `.old`s are leftovers
+        std::fs::write(inst.join("mc-launcher.exe"), b"launcher").unwrap();
+        std::fs::write(inst.join("mc-launcher.exe.old"), b"older launcher").unwrap();
+        // two copies of a missing DLL: the newer (higher number) comes back
+        std::fs::write(inst.join("x.dll.old"), b"stale").unwrap();
+        std::fs::write(inst.join("x.dll.old1"), b"newest").unwrap();
+        std::fs::write(inst.join("readme.old"), b"keep").unwrap();
+        cleanup_old(inst);
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"the only client");
+        assert!(!inst.join("mc-client.exe.old").exists());
+        assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"launcher", "an existing file is never replaced");
+        assert!(!inst.join("mc-launcher.exe.old").exists());
+        assert_eq!(std::fs::read(inst.join("x.dll")).unwrap(), b"newest");
+        assert!(!inst.join("x.dll.old").exists() && !inst.join("x.dll.old1").exists());
+        assert!(inst.join("readme.old").exists());
+        // (a second pass changes nothing)
+        cleanup_old(inst);
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"the only client");
+    }
+
+    #[test]
+    fn a_failed_update_starts_the_client_again_with_the_reason_and_without_connect() {
+        let r = Relaunch { args: vec!["--username".into(), "Bob".into(), "--connect".into(), "old:1".into()], cwd: None, connect: Some("play.example.com:25565".into()) };
+        let args = failed_client_args(&r, "the bundle is stale");
+        assert_eq!(args, ["--username", "Bob", "--update-failed", "the bundle is stale"], "no --connect: the game opens on the title screen");
+        // an earlier reason in the command line is replaced, not stacked
+        let r2 = Relaunch { args: args.clone(), ..Relaunch::default() };
+        assert_eq!(failed_client_args(&r2, "again"), ["--username", "Bob", "--update-failed", "again"]);
+        // the updater does not panic or hang when the client cannot be started either (no client in the install), and still returns 1
+        let d = tempfile::tempdir().unwrap();
+        let inst = d.path().join("install");
+        std::fs::create_dir_all(&inst).unwrap();
+        let st = d.path().join(STAGING_DIR);
+        assert_eq!(updater_main_with(&inst, &st, None, None, true, 1), 1);
+        let log = std::fs::read_to_string(inst.join(LOG_FILE)).unwrap();
+        assert!(log.contains("NOT installed") && log.contains("could not start the client"), "{log}");
+    }
+
 }

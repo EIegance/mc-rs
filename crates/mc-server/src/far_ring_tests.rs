@@ -527,3 +527,35 @@ fn the_pool_reads_a_job_for_a_missing_directory_as_absent() {
     assert!(matches!(r.read(1, 2, true), mc_core::far_read::FarRead::Absent));
     let _: HashMap<i32, i32> = HashMap::new();
 }
+
+/// A live view distance change (single player: Render Distance / Server View) with a far ring: raising it sends the new real chunks and the far ring
+/// is made again for the new inner radius (what the ring held inside the new view is replaced by real chunks, the rest stays); lowering it drops the
+/// real ring chunks to far chunks (no unload packet for a chunk the ring still wants).
+#[test]
+fn a_live_view_change_moves_the_edge_between_the_real_chunks_and_the_far_ring() {
+    let tmp = Temp::new("live-view");
+    save_world(&tmp.0, 12);
+    let mut s = stage(&tmp.0, 10, 10, true);
+    let (cx, cz) = s.center;
+    assert!(tick_until(&mut s, 60, |s| s.server.net().players[s.idx].pending_chunks.is_empty()));
+    assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= cells(s.center, 10).len()));
+    assert_eq!(s.server.net().chunk_map.view_distance, VIEW);
+    // raise: view 5
+    let from = sent_len(&mut s);
+    s.server.set_view_distance(5);
+    assert!(tick_until(&mut s, 60, |s| s.server.net().chunk_map.view_distance == 5 && s.server.net().players[s.idx].pending_chunks.is_empty()));
+    let raised = got(&mut s, from);
+    let real: HashSet<(i32, i32)> = raised.iter().filter_map(|g| if let Got::Bulk(k) = g { Some(k.clone()) } else { None }).flatten().collect();
+    assert!(real.contains(&(cx + 5, cz)) && real.contains(&(cx - 4, cz + 5)), "the new real ring was sent");
+    assert!(!raised.iter().any(|g| matches!(g, Got::Unload(..))), "nothing the ring wants was unloaded: {raised:?}");
+    assert_eq!(s.server.net().chunk_map.holders.len(), 121, "11 x 11 chunks are held now");
+    // lower: view 3 again: the chunks that left the real view stay as far chunks
+    let from = sent_len(&mut s);
+    s.server.set_view_distance(VIEW);
+    assert!(tick_until(&mut s, 60, |s| s.server.net().chunk_map.view_distance == VIEW));
+    tick_until(&mut s, 2, |_| false);
+    let lowered = got(&mut s, from);
+    assert!(!lowered.iter().any(|g| matches!(g, Got::Unload(x, z) if fr::distance((cx, cz), *x, *z) <= 10)), "a chunk the ring still wants is kept: {lowered:?}");
+    assert!(lowered.iter().any(|g| matches!(g, Got::Mark(fr::Mark::Demote, _))), "the client is told they are far now");
+    assert_eq!(s.server.net().chunk_map.holders.len(), 49);
+}

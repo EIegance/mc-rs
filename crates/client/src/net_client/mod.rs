@@ -929,11 +929,9 @@ impl Remote {
                 channels.push(mc_net::far_ring::CHANNEL);
                 self.far_registered = true;
             }
-            // (MOB-WALL-SNAP: with Smooth Mob Movement off at login no exact position is asked for or sent, and the bodies are the vanilla ones)
-            self.entities.smooth = crate::ext_options::current().entity_net_smooth;
-            if self.entities.smooth {
-                channels.push(mc_net::prec_channel::CHANNEL);
-            }
+            // (MOB-WALL-SNAP: the client always lists the channel; the SERVER's `entity-net-smooth` decides whether it sends exact positions. Until the
+            // first one arrives the bodies are the vanilla ones, `Entities::smooth` is set by it)
+            channels.push(mc_net::prec_channel::CHANNEL);
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
             let ids = mc_net::ids_channel::encode(mc_update::COMPAT);
@@ -1964,6 +1962,7 @@ impl Remote {
                 if p.channel.to_string() == mc_net::prec_channel::CHANNEL {
                     // the exact positions behind this tick's position packets (MOB-WALL-SNAP; a message that does not decode is ignored)
                     if let Some(es) = p.data.as_deref().and_then(mc_net::prec_channel::decode) {
+                        self.entities.smooth = true;
                         for e in es {
                             self.entities.precise(e.id, e.r);
                         }

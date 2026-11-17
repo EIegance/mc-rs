@@ -590,6 +590,9 @@ pub struct Net {
     pub(crate) far_credit: i64,
     pub(crate) far_credit_tick: i32,
     pub(crate) far_share: i64,
+    /// The view distance the server should have now: a live change ([`Server::set_view_distance`]) is made by every dimension's chunk map at its next
+    /// tick (`chunk_map_resize_view`); equal to the chunk map's own while nothing changes.
+    pub wanted_view: i32,
     /// Reader threads of the far ring.
     pub far_threads: usize,
     /// The far ring's brake: it follows the server's tick times.
@@ -820,6 +823,7 @@ impl Net {
             far_credit: 0,
             far_credit_tick: i32::MIN,
             far_share: i64::MAX,
+            wanted_view: view_distance,
             far_threads: 2,
             far_brake: Default::default(),
             far_pool: None,
@@ -1978,6 +1982,12 @@ impl Server {
             o.world.modern_trapdoors = on;
         }
         self.net().modern_trapdoors = on;
+    }
+
+    /// A live change of the view distance (single player: Render Distance and Server View change while the world runs; like 1.8's
+    /// `PlayerManager.setPlayerViewRadius`). Limited to 3..=80; every dimension's chunk map adds or removes the ring of chunks at its next tick.
+    pub fn set_view_distance(&mut self, view: i32) {
+        self.net().wanted_view = view.clamp(3, settings::MAX_VIEW_DISTANCE);
     }
 
     /// The extension `craft-shift-into-grid`: sets [`World::craft_shift_grid`] on the overworld, the Nether and the End, and whether clients are told.

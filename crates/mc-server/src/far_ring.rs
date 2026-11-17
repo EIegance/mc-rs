@@ -452,6 +452,14 @@ impl Net {
         link.st = if same { FarState { sent: old.sent, demoted_at: old.demoted_at, demoted: old.demoted, unload: old.unload, ..Default::default() } } else { FarState::default() };
     }
 
+    /// The real view distance changed live (`Net::chunk_map_resize_view`): the ring is made again for the new inner radius at the next far tick (what the
+    /// client holds as far chunks inside the new view is replaced by the real chunks, what left the view stays as far chunks).
+    pub(crate) fn far_view_changed(&mut self, idx: usize) {
+        if self.far_max > 0 {
+            self.players[idx].far.st.center = None;
+        }
+    }
+
     /// `chunk_map_move_player` is about to remove the chunks the player left for the new chunk (cx, cz).
     pub(crate) fn far_begin_move(&mut self, idx: usize, cx: i32, cz: i32) {
         if self.far_max <= 0 {

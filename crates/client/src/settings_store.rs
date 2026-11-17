@@ -438,12 +438,6 @@ pub fn update_auto() -> bool {
     with(|s| s.effective("update_auto", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(false)
 }
 
-/// The prompt's "Always update automatically" switch: the key goes to the file (on) or back to its default (off).
-pub fn set_update_auto(on: bool) {
-    with(|s| s.set("update_auto", on.then_some("on")));
-    save_if_dirty();
-}
-
 /// Option Hints (the screens of `settings_screens.rs` read it; off by default): the registry key `option_hints` has no typed view. `MC_OPT_OPTION_HINTS` wins
 /// over the file until the key is edited in the game.
 pub fn option_hints() -> bool {

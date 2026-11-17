@@ -30,9 +30,11 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 /// The single-player server's natural spawning caps per kind, 0 to 1000 (the `mob-cap-*` keys), and its monster spawn light, 0 to 15 (`monster-spawn-max-light`).
 pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
 pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
-/// The single-player server's view distance in chunks, and vanilla's.
+/// The single-player server's view distance in chunks.
 pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 80);
-pub const VANILLA_SERVER_VIEW_DISTANCE: u32 = 10;
+/// The single-player server's view distance when nothing is set: the cap on the chunks it loads, like a dedicated server's `view-distance`
+/// (Render Distance above it is drawn from saved chunks by the far ring and by Distant Terrain).
+pub const DEFAULT_SERVER_VIEW_DISTANCE: u32 = 20;
 /// The single-player server's chunks sent per tick (`chunk-send-rate`; vanilla 5, the registry's default 12).
 pub const CHUNK_SEND_RATE_RANGE: (u32, u32) = (5, 40);
 /// ... and 0 is Auto (HZ-2): the server follows this client's mesh backlog (`MCRS|Chunks`).
@@ -388,7 +390,7 @@ impl Default for ExtOptions {
             background_fps: 0,
             uncapped_fps: false,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
-            server_view_distance: VANILLA_SERVER_VIEW_DISTANCE,
+            server_view_distance: DEFAULT_SERVER_VIEW_DISTANCE,
             tick_limit_to_view: true,
             chunk_send_rate: 0,
             local_chunks_raw: true,
@@ -980,11 +982,6 @@ pub fn command_suggestions() -> bool {
     current().command_suggestions
 }
 
-/// The Illumination helmet cones are drawn (`illumination_enchant`).
-pub fn illumination_enchant() -> bool {
-    current().illumination_enchant
-}
-
 /// Shift-click into the crafting grid (`craft_shift_into_grid`).
 pub fn craft_shift_into_grid() -> bool {
     current().craft_shift_into_grid
@@ -1443,7 +1440,7 @@ taau_sharpness=30");
         let o = resolve(&[], &no_env, &HashMap::new());
         assert_eq!(o, ExtOptions::default());
         assert!(!o.ctrl_sprint && o.instant_travel && o.stats_per_world && o.share_skin && o.perf_layer && !o.fast_fill && !o.uncapped_fps);
-        assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (100, 0, 7, 10));
+        assert_eq!((o.entity_distance, o.background_fps, o.simulation_distance, o.server_view_distance), (100, 0, 7, 20));
         assert_eq!((o.flight_recorder, o.flight_seconds, o.flight_key), (true, 30, 'R'));
     }
 

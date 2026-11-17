@@ -60,6 +60,12 @@ impl Integrated {
         self.pipe.set_paused(paused);
     }
 
+    /// Render Distance or Server View changed while the world runs: the server's chunk map adds or removes the ring at its next tick (a plain store
+    /// every frame is the same, the server acts on a change only).
+    pub fn set_view_distance(&self, chunks: i32) {
+        self.pipe.set_view_distance(chunks);
+    }
+
     /// `IntegratedServer.publish(mode, allowCommands)` (the Open to LAN screen's button): the server thread opens the listener on its next
     /// pass, [`App::poll_publish`] shows its answer.
     pub fn publish(&mut self, game_mode: i32, allow_commands: bool) {
@@ -78,10 +84,26 @@ pub(crate) fn hung_stop_message(why: &str) -> String {
     format!("Save and Quit could not finish: {why}. The game ends now; the world keeps its last save (see crash-reports for the server's state).")
 }
 
-/// The view distance the integrated server runs with: the Vulkan Render Distance's chunks when it is set (VK-RD), else the Server View option.
-/// Always 3..=80, which is what `ChunkMap::new` asserts.
-pub(crate) fn sp_view_distance(server_view: i32, render_distance: Option<i32>) -> i32 {
-    render_distance.unwrap_or(server_view).clamp(3, mc_server::settings::MAX_VIEW_DISTANCE)
+/// The view distance the integrated server runs with: single player is capped like a dedicated server (user 2026-11-16). The Server View option is
+/// the cap (default 20) on the chunks the world loads and sends; a Render Distance below it is all that is needed (what is not drawn is not sent).
+/// Render Distance above the cap is drawn from saved chunks by the far ring ([`sp_far_max`]) and by Distant Terrain. Always 3..=80, which is what
+/// `ChunkMap::new` asserts. Called again while the world runs ([`Integrated::set_view_distance`]): both numbers are live.
+pub(crate) fn sp_view_distance(server_view: i32, render_distance: i32) -> i32 {
+    server_view.min(render_distance).clamp(3, mc_server::settings::MAX_VIEW_DISTANCE)
+}
+
+/// The far ring of a single-player world (`max-lod-render-distance`, automatic: 80 with Far Chunks on, none without).
+pub(crate) fn sp_far_max(far_chunks: bool) -> i32 {
+    if far_chunks {
+        mc_server::settings::MAX_LOD_RENDER_DISTANCE
+    } else {
+        0
+    }
+}
+
+/// The view distance to ask of a running world now: Server View against the Render Distance as the options say. Read every frame, so it is cheap.
+pub(crate) fn wanted_view_now(options: &crate::options::GameOptions) -> i32 {
+    sp_view_distance(crate::ext_options::current().server_view_distance as i32, options.render_distance_value())
 }
 
 /// The server's settings for a world the client opens (`IntegratedServer.init` / `loadWorld`): the client's difficulty, animals on,
@@ -111,9 +133,8 @@ fn host_config(
     mc_core::sonar::set_active(ext.sonar);
     let view = ext.server_view_distance as i32;
     let simulation = ext.simulation_distance as i32;
-    // VK-RD (an extension): with the Vulkan renderer's `render_distance` the server sends what is drawn, up to 32 chunks (vanilla's integrated
-    // server stays at 10, and `MC_INTEGRATED_VIEW` at 15 at most)
-    let view = sp_view_distance(view, ctx.options.render_distance_chunks());
+    // single player is capped like a dedicated server: the Server View option, never more than the Render Distance (live: `Integrated::set_view_distance`)
+    let view = sp_view_distance(view, ctx.options.render_distance_value());
     let cfg = HostConfig {
         clock_seed: None,
         seed: level.seed,
@@ -131,7 +152,8 @@ fn host_config(
         spectator_mode: ext.spectator_mode,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
-        craft_shift_grid: ext.craft_shift_into_grid,
+        // (Shift-Click to Grid is the player's own choice: the single-player server always serves the button, the client asks or not)
+        craft_shift_grid: true,
         sort_assist: ext.sort_assist,
         backports: crate::backport::current(),
         snow_golem_damage: ext.snow_golem_damage as i32,
@@ -304,8 +326,9 @@ impl App {
         let setting = crate::ext_options::current().chunk_send_rate as i32;
         let raw_chunks = crate::ext_options::current().local_chunks_raw;
         let (chunk_send_rate, chunk_send_auto) = (mc_server::chunk_send_rate_for(setting), mc_server::chunk_send_auto_for(setting));
-        // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, at most 32 chunks out; one reader thread)
-        let far_max = if crate::ext_options::current().far_chunks { crate::gfx_options::render_distance_range().1.max(crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX) } else { 0 };
+        // (SRV-RD, Far Chunks: past the server's view distance the render distance is filled from the save, up to 80 chunks out: the single-player
+        // server gets `max-lod-render-distance` 80 by itself; one reader thread)
+        let far_max = sp_far_max(crate::ext_options::current().far_chunks);
         // (VOICE: a LAN world runs the voice relay when Open to LAN happens, only if both `voice_enabled` and `voice_lan` are on; the dedicated defaults apply)
         let voice_lan = {
             let s = crate::voice::Settings::current();
@@ -637,12 +660,19 @@ mod server_rules_tests {
         assert_eq!((r.perf, r.deep, r.caps, r.light, r.enderman, r.relight), (MobPerf::OFF, DeepRules::OFF, MobCaps::VANILLA, 7, true, false));
     }
 
+    /// Single player is capped like a dedicated server: Server View is the cap, Render Distance above it is the far ring's (80 chunks out, automatic).
     #[test]
-    fn the_server_view_goes_to_80_without_a_switch() {
-        assert_eq!((sp_view_distance(10, None), sp_view_distance(15, None), sp_view_distance(32, None), sp_view_distance(1, None)), (10, 15, 32, 3));
-        assert_eq!((sp_view_distance(10, None), sp_view_distance(24, None), sp_view_distance(99, None)), (10, 24, 80));
-        // the Vulkan Render Distance decides when it is set
-        assert_eq!((sp_view_distance(10, Some(64)), sp_view_distance(10, Some(99)), sp_view_distance(10, Some(1)), sp_view_distance(10, Some(40))), (64, 80, 3, 40));
+    fn single_player_loads_server_view_and_the_far_ring_takes_the_rest() {
+        // the default Server View 20 with Render Distance 80: the world loads 20 chunks, the far ring serves 20..80
+        let (view, far) = (sp_view_distance(20, 80), sp_far_max(true));
+        assert_eq!((view, far), (20, 80));
+        assert!(far > view, "a far ring exists: the client's render distance 80 is past the view of {view}");
+        // a Render Distance under the cap is all that is loaded; the cap and the range limits
+        assert_eq!((sp_view_distance(20, 8), sp_view_distance(20, 20), sp_view_distance(30, 80), sp_view_distance(99, 99), sp_view_distance(1, 80), sp_view_distance(20, 2)), (8, 20, 30, 80, 3, 3));
+        // Far Chunks off: no ring
+        assert_eq!(sp_far_max(false), 0);
+        // the defaults of the options: Server View 20
+        assert_eq!(ExtOptions::default().server_view_distance, 20);
     }
 
     /// The registry's slider and the options agree on 3..=80; the removed `extended_view_distance` key is no setting any more.
@@ -654,7 +684,7 @@ mod server_rules_tests {
         // a Host opens with 80 chunks (no assert in `ChunkMap::new`)
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path(), &ExtOptions::default());
-        cfg.view_distance = sp_view_distance(80, None);
+        cfg.view_distance = sp_view_distance(80, 80);
         let mut host = Host::open_integrated(cfg, |_, _| {}).expect("the world opens");
         assert_eq!(host.server.with_net(|net, _| net.chunk_map.view_distance), 80);
     }

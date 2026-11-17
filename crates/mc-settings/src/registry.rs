@@ -22,6 +22,7 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
 /// tests see no change. `(setting key, the server's default, why)`. Like `enderman-griefing` and `snow-golem-damage`, the key is never written
 /// to a file that lacks it.
 pub const SERVER_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("server_view_distance", "10", "a dedicated server keeps vanilla's view-distance 10; the single-player default of 20 is the cap of the built-in server"),
 ];
 
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
@@ -1048,9 +1049,8 @@ pub static SETTINGS: &[Setting] = &[
     choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
-    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", NextWorld)
-        .integrated("craft-shift-into-grid")
-        .hint("Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it.")
+    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+        .hint("Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click.")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
         .needs("craft_shift_into_grid")
@@ -1066,10 +1066,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "20", Live)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: chunks around you the server sends, up to 80; vanilla is 10.")
+        .hint("Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks.")
         .at(U::World, "Simulation"),
     tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
         .integrated("tick-limit-to-view")
@@ -1081,7 +1081,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Statistics"),
     tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
         .integrated("entity-net-smooth")
-        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks.")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions. Your worlds only; a server decides for itself.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
@@ -1093,7 +1093,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Enchanting"),
     tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
         .integrated("illumination-enchant")
-        .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer).")
+        .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan). Your worlds only; a server decides for itself.")
         .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
@@ -1475,12 +1475,12 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
-        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks.")
+        .hint("A server that runs a newer version of the game says so in the chat when you join; the launcher offers the update. Off says nothing.")
         .at(U::Gameplay, "Multiplayer"),
     // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
     tog("update_auto", Gameplay, "Update Automatically", "off", Live)
         .shown(Shown::FileOnly)
-        .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel.")
+        .hint("After you join a server that runs a newer version, the update downloads in the background and installs at the next start; it is checked first.")
         .at(U::Gameplay, "Multiplayer"),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
