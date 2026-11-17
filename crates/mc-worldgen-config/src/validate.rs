@@ -227,6 +227,7 @@ impl Validator<'_> {
         self.deep(c);
         self.bands(c);
         self.formations(c);
+        self.custom_features(c);
     }
 
     fn terrain(&mut self, c: &GenConfig) {
@@ -1351,6 +1352,18 @@ impl Validator<'_> {
         let known = |id: i32| ctx.knows(id) || ids.contains(&id);
         let region_known = |n: &str| c.layers.regions.iter().any(|r| r.name == n);
         for (path, message) in crate::formations::problems(&c.formations, &known, &region_known) {
+            self.err(&path, message);
+        }
+    }
+
+    /// Custom features (the feature builder): ranges, blocks, the biome ids the placement names.
+    fn custom_features(&mut self, c: &GenConfig) {
+        if c.custom_features.is_empty() {
+            return;
+        }
+        let (ctx, ids) = (self.ctx, self.defined.clone());
+        let known = |id: i32| ctx.knows(id) || ids.contains(&id);
+        for (path, message) in crate::custom_features::problems(&c.custom_features, &known) {
             self.err(&path, message);
         }
     }
