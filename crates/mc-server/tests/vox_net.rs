@@ -541,6 +541,8 @@ fn a_client_of_a_lower_ids_level_is_sent_stand_ins_in_the_stores() {
     s.with_net(|net, w| {
         // a store holding a Ledger block item (an extension id) inside the village
         w.vox.as_mut().unwrap().stores.insert([1, 64, 1], mc_core::vox_ext::work::Store { prof: 1, items: vec![mc_core::item::ItemStack::new(218, 3, 0)], fill: 0 });
+        // (a client that only listed MCRS|Vox is at the lowest level by itself: Steve is made a current one)
+        net.players[steve].fb_level = mc_core::fallback::sub_ceiling();
         net.players[alex].fb_level = mc_core::fallback::VANILLA_LEVEL;
     });
     let stores = |m: &[ch::Message]| -> Vec<i16> {
