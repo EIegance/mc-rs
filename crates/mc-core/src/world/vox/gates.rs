@@ -240,6 +240,6 @@ impl World {
         if matches!(id, 85 | 113 | 139) {
             return false;
         }
-        block::by_id(id).is_none_or(|b| !b.material.props().blocks_movement)
+        crate::block::by_id(id).is_none_or(|b| !b.material.props().blocks_movement)
     }
 }
