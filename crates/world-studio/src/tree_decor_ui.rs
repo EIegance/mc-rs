@@ -52,8 +52,11 @@ fn group(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, key: &str, label:
     ui.end_row();
 }
 
-fn default_json<T: serde::Serialize>(v: T) -> Value {
-    serde_json::to_value(v).unwrap_or(Value::Null)
+/// A group's default numbers as a document value.
+macro_rules! default_json {
+    ($e:expr) => {
+        serde_json::to_value($e).unwrap_or(Value::Null)
+    };
 }
 
 /// The decoration rows of custom tree `i` (`t` is its document value), in the editor's two column grid.
@@ -71,11 +74,11 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "vines",
         "Vines",
         &format!("Vines on the free sides of the trunk and hanging from the leaves{natural}"),
-        default_json(VineDecor::default()),
+        default_json!(VineDecor::default()),
         &[("trunk", "trunk", CHANCE), ("leaves", "leaves", CHANCE), ("length", "longest", Kind::Int { lo: 1, hi: 10 })],
         ops,
     );
-    group(ui, cx, tp, sel, i, "cocoa", "Cocoa pods", "Cocoa pods on the trunk: only on jungle logs (log 17, metadata 3), at most 6 a tree", default_json(CocoaDecor::default()), &[("chance", "chance", CHANCE)], ops);
+    group(ui, cx, tp, sel, i, "cocoa", "Cocoa pods", "Cocoa pods on the trunk: only on jungle logs (log 17, metadata 3), at most 6 a tree", default_json!(CocoaDecor::default()), &[("chance", "chance", CHANCE)], ops);
     group(
         ui,
         cx,
@@ -85,7 +88,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "mushrooms",
         "Mushrooms",
         "Small mushrooms on the ground by the trunk, and/or shelf-like mushroom blocks on the lower trunk. Small ones may pop off in bright light",
-        default_json(MushroomDecor::default()),
+        default_json!(MushroomDecor::default()),
         &[("chance", "chance", CHANCE), ("kind", "kind", Kind::Choice(&MUSHROOM_KINDS)), ("at", "where", Kind::Choice(&MUSHROOM_SPOTS))],
         ops,
     );
@@ -98,7 +101,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "snow",
         "Snow cap",
         "A snow layer on the top leaves, in cold biomes or always. The preview shows it as if cold",
-        default_json(SnowDecor::default()),
+        default_json!(SnowDecor::default()),
         &[("mode", "when", Kind::Choice(&SNOW_MODES)), ("chance", "chance", CHANCE)],
         ops,
     );
@@ -111,7 +114,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "fallen_leaves",
         "Fallen leaves",
         "Leaf blocks (that do not decay) lying on the ground around the tree",
-        default_json(FallenLeaves::default()),
+        default_json!(FallenLeaves::default()),
         &[("chance", "chance", CHANCE), ("radius", "radius", Kind::Int { lo: 1, hi: 6 })],
         ops,
     );
@@ -124,7 +127,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "fallen_logs",
         "Fallen logs",
         "Logs of the tree's own block, 2 or 3 long, lying on the ground 2 to 4 blocks from the trunk",
-        default_json(FallenLogs::default()),
+        default_json!(FallenLogs::default()),
         &[("count", "up to", Kind::Int { lo: 1, hi: 4 }), ("chance", "chance each", CHANCE)],
         ops,
     );
@@ -137,7 +140,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, _t: &Value, ba
         "base_block",
         "Foot block",
         "Mossy cobblestone, or another block, in the ground under the trunk and (with a chance) around it",
-        default_json(BaseBlock::default()),
+        default_json!(BaseBlock::default()),
         &[("block.id", "block", Kind::Block), ("block.meta", "meta", Kind::Int { lo: 0, hi: 15 }), ("radius", "radius", Kind::Int { lo: 0, hi: 3 }), ("chance", "chance", CHANCE)],
         ops,
     );
@@ -191,13 +194,13 @@ mod tests {
         let tp = "band_biomes[0].decoration.custom_trees[0]";
         let groups = ["vines", "cocoa", "mushrooms", "snow", "fallen_leaves", "fallen_logs", "base_block"];
         let defaults = [
-            default_json(VineDecor::default()),
-            default_json(CocoaDecor::default()),
-            default_json(MushroomDecor::default()),
-            default_json(SnowDecor::default()),
-            default_json(FallenLeaves::default()),
-            default_json(FallenLogs::default()),
-            default_json(BaseBlock::default()),
+            default_json!(VineDecor::default()),
+            default_json!(CocoaDecor::default()),
+            default_json!(MushroomDecor::default()),
+            default_json!(SnowDecor::default()),
+            default_json!(FallenLeaves::default()),
+            default_json!(FallenLogs::default()),
+            default_json!(BaseBlock::default()),
         ];
         for (n, (g, d)) in groups.iter().zip(defaults).enumerate() {
             run(&mut e, |doc| set_custom_decor(doc, 0, 0, g, Some(d.clone())), 2.0 + n as f64);
@@ -231,7 +234,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut e = editor();
         run(&mut e, |d| add_custom_tree(d, 0, "oak"), 1.0);
-        run(&mut e, |d| set_custom_decor(d, 0, 0, "mushrooms", Some(default_json(MushroomDecor::default()))), 2.0);
+        run(&mut e, |d| set_custom_decor(d, 0, 0, "mushrooms", Some(default_json!(MushroomDecor::default()))), 2.0);
         let tp = "band_biomes[0].decoration.custom_trees[0]";
         let doc = e.doc().clone();
         let issues = e.issues().to_vec();
