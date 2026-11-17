@@ -200,7 +200,7 @@ fn add_sheep(w: &mut World, x: f64, z: f64) -> u64 {
     w.next_entity_id
 }
 
-fn gate_open(w: &World, x: i32) -> bool {
+fn gate_open(w: &mut World, x: i32) -> bool {
     w.get_block_metadata(x, 61, 21) & 4 != 0
 }
 
@@ -228,7 +228,7 @@ fn a_gate_closes_behind_its_opener_and_waits_for_the_sheep_in_the_gateway() {
         place(&mut w, keeper, 16.5, 21.5);
         World::set_position_and_angles(&mut k.base, &mut k.living, 16.5, 61.0, 21.5, 0.0, 0.0);
         w.vox_gate_walk(&k.base, &k.nav);
-        assert!(!gate_open(&w, 18), "visit {visit}: too far to open");
+        assert!(!gate_open(&mut w, 18), "visit {visit}: too far to open");
         // the keeper walks up to the gate, through the sheep's cell, and past it
         for (step, x) in [17.5f64, 18.0, 18.5, 19.2, 19.7, 20.5].into_iter().enumerate() {
             place(&mut w, keeper, x, 21.5);
@@ -243,17 +243,17 @@ fn a_gate_closes_behind_its_opener_and_waits_for_the_sheep_in_the_gateway() {
                 w.vox_gates_close();
             }
             if step < 3 {
-                assert!(gate_open(&w, 18), "visit {visit} step {step}: the gate is open while the keeper is at it");
+                assert!(gate_open(&mut w, 18), "visit {visit} step {step}: the gate is open while the keeper is at it");
             }
         }
         // (the sheep in the gateway keeps it open even when the keeper is well past it)
-        assert!(gate_open(&w, 18), "visit {visit}: the gate shut on a sheep in the gateway");
+        assert!(gate_open(&mut w, 18), "visit {visit}: the gate shut on a sheep in the gateway");
         // the sheep in the gateway steps back into the pen: the gate closes, the bystander next to it never held it
         place(&mut w, sheep[0], 20.5, 21.5);
         t += 5;
         w.time = t - t % 5;
         w.vox_gates_close();
-        assert!(!gate_open(&w, 18), "visit {visit}: the gate closes behind the keeper");
+        assert!(!gate_open(&mut w, 18), "visit {visit}: the gate closes behind the keeper");
         assert!(w.vox.as_ref().is_some_and(|v| v.rt.gates.is_empty()));
         for &s in &sheep {
             assert!(w.entity_map[&s].base().x >= 19.0, "visit {visit}: a sheep left the pen");
@@ -273,12 +273,12 @@ fn a_gate_is_not_shut_on_its_opener_standing_in_it() {
     for t in (1000..1700).step_by(5) {
         w.time = t;
         w.vox_gates_close();
-        assert!(gate_open(&w, 18), "tick {t}: shut on the villager in it");
+        assert!(gate_open(&mut w, 18), "tick {t}: shut on the villager in it");
     }
     place(&mut w, keeper, 21.5, 21.5);
     w.time = 1700;
     w.vox_gates_close();
-    assert!(!gate_open(&w, 18));
+    assert!(!gate_open(&mut w, 18));
 }
 
 /// A villager inside a gated pen gets the gate ability without a goal (also after a load), and its wander takes it out; one in the open has none.
@@ -345,11 +345,11 @@ fn a_save_closes_the_gates_a_villager_opened() {
     };
     gates(&mut w);
     w.autosave_chunks();
-    assert!(!gate_open(&w, 18), "the free gate is closed by an autosave");
-    assert!(gate_open(&w, 24), "the gate with a sheep in it is not");
+    assert!(!gate_open(&mut w, 18), "the free gate is closed by an autosave");
+    assert!(gate_open(&mut w, 24), "the gate with a sheep in it is not");
     assert_eq!(w.vox.as_ref().map(|v| v.rt.gates.len()), Some(1));
     w.save_all_chunks().expect("save");
-    assert!(!gate_open(&w, 24), "a save-all closes every gate");
+    assert!(!gate_open(&mut w, 24), "a save-all closes every gate");
     gates(&mut w);
     put(&mut w, 18, 61, 21, 107, 1 | 4);
     put(&mut w, 24, 61, 21, 107, 1 | 4);

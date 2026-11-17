@@ -189,7 +189,7 @@ impl World {
     }
 
     /// Whether the villager's cell lies in a closed space of at most `ENCLOSURE_CELLS` cells (doors count as open) that has a closed fence gate in its wall.
-    pub(in crate::world) fn vox_inside_gated_fence(&self, e: &EntityBase) -> bool {
+    pub(in crate::world) fn vox_inside_gated_fence(&mut self, e: &EntityBase) -> bool {
         let start = (floor_d(e.x), floor_d(e.shape.min_y + 0.5), floor_d(e.z));
         let mut seen: HashSet<(i32, i32, i32)> = HashSet::new();
         let mut stack = vec![start];
@@ -224,12 +224,12 @@ impl World {
     }
 
     /// A cell a villager can stand in: feet and head free, something under it.
-    fn vox_cell_stand(&self, x: i32, y: i32, z: i32) -> bool {
+    fn vox_cell_stand(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.vox_cell_pass(x, y, z) && self.vox_cell_pass(x, y + 1, z) && !self.vox_cell_pass(x, y - 1, z)
     }
 
     /// A cell a villager passes through (air, a door, an open gate, plants...); a fence, a wall, a closed gate and anything solid does not let it.
-    fn vox_cell_pass(&self, x: i32, y: i32, z: i32) -> bool {
+    fn vox_cell_pass(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if id <= 0 || id == 64 {
             return true;
