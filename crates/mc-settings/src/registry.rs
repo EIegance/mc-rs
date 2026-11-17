@@ -984,7 +984,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Screens"),
     // F3 day counter (client only): the modern debug screen's "Day N" counts the days played (time with a player online, skipped nights included) instead of the time of day
     tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
-        .hint("The F3 screen counts the days played: time with a player online, a slept night included, not changed by /time; off counts the time of day.")
+        .hint("The F3 screen counts the days played (time with a player online, slept nights count); off counts the time of day.")
         .at(U::Interface, "Screens"),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
