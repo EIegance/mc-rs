@@ -448,20 +448,28 @@ fn the_stuck_ladder_has_three_stages() {
 }
 
 #[test]
-fn zz_dbg_walk() {
-    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
-    bed(&mut w, 25, 0);
-    let id = spawn(&mut w, -35.5, 0.5, with_bed(25, 0));
-    let mut log = String::new();
-    for t in 11900..11960 {
-        run(&mut w, t, 1);
-        let s = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
-        let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
-        let g = m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, goto, repath, task, .. } = g { Some((*phase, *goto, *repath, *task)) } else { None });
-        let active = m.goals.active.len();
-        let path = m.nav.path.as_ref().map(|p| (p.len(), p.current, p.is_done()));
-        let wk = w.vox.as_ref().unwrap().rt.walks.get(&id).map(|k| (k.has_path, k.since, k.at.0 as i32));
-        log += &format!("t{t} s{s} x{:.1} z{:.1} spd{:.2} g{:?} act{active} path{:?} wk{:?} | ", m.base.x, m.base.z, m.nav.speed, g, path, wk);
+fn zz_dbg_walk3() {
+    let mut out = String::new();
+    for k in 0..8 {
+        let z0 = 0.5 + k as f64 * 1.5;
+        let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+        bed(&mut w, 25, 0);
+        let id = spawn(&mut w, -35.5, z0, with_bed(25, 0));
+        let mut marks = Vec::new();
+        for t in 11900..13400 {
+            run(&mut w, t, 1);
+            if t % 20 == 0 {
+                marks.push(at(&w, id));
+            }
+        }
+        let searches = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
+        let moves: Vec<(f64, f64)> = marks.windows(2).map(|p| (p[1].0 - p[0].0, p[1].2 - p[0].2)).filter(|m| m.0 * m.0 + m.1 * m.1 > 0.25).collect();
+        let turns = moves.windows(2).filter(|p| {
+            let c = (p[0].0 * p[1].0 + p[0].1 * p[1].1) / ((p[0].0.hypot(p[0].1)) * (p[1].0.hypot(p[1].1)));
+            c < 0.7
+        }).count();
+        let far = marks.iter().map(|m| m.2.abs()).fold(0.0f64, f64::max);
+        out += &format!("k{k} z0 {z0} searches {searches} turns {turns} maxdz {far:.1} end {:?}; ", at(&w, id));
     }
-    panic!("DBG {log}");
+    panic!("DBG {out}");
 }
