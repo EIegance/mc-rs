@@ -193,6 +193,8 @@ fn ripen(w: &mut World) {
 #[test]
 fn vox_h1_a_carrot_field_stays_full_over_many_harvest_rounds_and_the_pocket_grows() {
     let (mut w, id) = rig(VoxConfig { farm_check_ticks: 2, ..cfg0() }, 1, vec![]);
+    // (the entity tick idles after 1200 ticks without a player position)
+    w.players.push((0.0, 61.0, 0.0));
     // the review's case: a village around the composter that lost 40 % of its production
     super::super::chain_tests::village(&mut w, 0, 40);
     assert_eq!(w.vox_prod_loss(JOB), 40);
@@ -220,6 +222,7 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
     // user 2026-11-16: no free seeds; the harvest's seeds plant the bare cells, the pocket holds at most farm.keep-seeds
     let cfg = VoxConfig { farm_keep_seeds: 4, ..cfg0() };
     let (mut w, id) = rig(cfg, 1, vec![]);
+    w.players.push((0.0, 61.0, 0.0));
     // seven ripe stalks, eight bare cells at the start
     for x in 4..=8 {
         for z in -1..=1 {

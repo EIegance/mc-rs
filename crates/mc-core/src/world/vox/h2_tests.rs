@@ -97,6 +97,8 @@ fn count_in(w: &World, at: [i32; 3], pred: impl Fn(&ItemStack) -> bool) -> i32 {
 }
 
 fn kiln_for(w: &mut World, level: i32) -> u64 {
+    // (the entity tick idles after 1200 ticks without a player position)
+    w.players.push((0.0, 61.0, 0.0));
     super::chain_tests::village(w, 1, 0);
     super::chain_tests::post_with(w, &[stack(272, 0)]);
     super::chain_tests::smith(w, Prof::Armorer, level)
@@ -110,6 +112,7 @@ fn vox_h2_an_l5_armorer_delivers_three_pieces_in_one_day_and_an_l1_armorer_one()
         let mut t = 6000;
         let mut trace = Vec::new();
         let mut walk = Vec::new();
+        let _ = &mut walk;
         for _ in 0..60 {
             run(&mut w, t, 100);
             t += 100;
@@ -130,6 +133,7 @@ fn vox_h2_an_l5_armorer_delivers_three_pieces_in_one_day_and_an_l1_armorer_one()
 fn vox_h2_a_farmer_moves_96_bread_to_the_larder_in_one_day() {
     use crate::block_entity::BlockEntity;
     let mut w = flat(VoxConfig::default());
+    w.players.push((0.0, 61.0, 0.0));
     super::chain_tests::village(&mut w, 0, 0);
     put(&mut w, 0, 61, 0, 216, 1);
     put(&mut w, 0, 62, 0, 1, 0);
