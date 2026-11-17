@@ -190,6 +190,8 @@ struct Rule<'a> {
     record: bool,
     /// The new kinds change only these rows.
     clip: Option<(i32, i32)>,
+    /// Blocks the carver cuts besides stone, dirt and grass (`ExtraCarver::carves`; empty = the three, as ever).
+    also: &'a [i32],
 }
 
 impl<'a> Rule<'a> {
@@ -211,6 +213,7 @@ impl<'a> Rule<'a> {
                 (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))),
                 (a, b) => a.or(b),
             },
+            also: &e.carves,
         }
     }
 }
@@ -232,7 +235,7 @@ impl Sink<'_> {
         }
         let idx = ((x * 16 + z) * self.col_h + row) as usize;
         let b = self.blocks[idx];
-        if b != block::STONE && b != block::DIRT && b != block::GRASS {
+        if b != block::STONE && b != block::DIRT && b != block::GRASS && !(b > block::LAVA && rule.also.contains(&(b as i32))) {
             return;
         }
         let new = if row < rule.fill_level { rule.fill } else { rule.new };
@@ -1121,5 +1124,58 @@ mod tests {
         e.band_biome = None;
         let mut b = stone_chunk(128);
         assert!(carve_extras(12345, &cfg(e), (0, 0), &mut b, None, &|_, _| block::GRASS).is_none());
+    }
+}
+
+/// `ExtraCarver::carves` (WG-PRESETS-E): the extra blocks a carver may cut.
+#[cfg(test)]
+mod carves_tests {
+    use super::*;
+
+    const SAND: u8 = 12;
+
+    fn run(e: ExtraCarver, filled: u8) -> Vec<Vec<u8>> {
+        let k = CarverConfig { extra: vec![e], ..CarverConfig::default() };
+        [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .iter()
+            .map(|&chunk| {
+                let mut b = vec![filled; 256 * 128];
+                carve_extras(12345, &k, chunk, &mut b, None, &|_, _| block::GRASS);
+                b
+            })
+            .collect()
+    }
+
+    fn cheese(carves: Vec<i32>) -> ExtraCarver {
+        let mut e = ExtraCarver::new(ExtraKind::Cheese, false);
+        e.frequency = 0.5;
+        e.carves = carves;
+        e
+    }
+
+    #[test]
+    fn a_carver_cuts_only_stone_dirt_and_grass_unless_it_lists_more() {
+        // sand stays whole for a carver without the list (as ever)
+        assert!(run(cheese(Vec::new()), SAND).iter().all(|b| b.iter().all(|&c| c == SAND)));
+        // with sand in the list the same carver hollows it, and makes nothing but air
+        let cut = run(cheese(vec![SAND as i32]), SAND);
+        let air: usize = cut.iter().map(|b| b.iter().filter(|&&c| c == block::AIR).count()).sum();
+        assert!(air > 200, "{air} cells cut");
+        assert!(cut.iter().all(|b| b.iter().all(|&c| c == SAND || c == block::AIR)));
+        // the cells are the ones the carver cuts in stone
+        let stone = run(cheese(Vec::new()), block::STONE);
+        for (a, b) in cut.iter().zip(&stone) {
+            assert!(a.iter().zip(b).all(|(x, y)| (*x == block::AIR) == (*y == block::AIR)));
+        }
+        // deterministic
+        assert_eq!(cut, run(cheese(vec![SAND as i32]), SAND));
+    }
+
+    #[test]
+    fn bedrock_and_fluids_are_never_cut_even_when_listed() {
+        for id in [block::BEDROCK, block::WATER, block::FLOWING_WATER, block::LAVA, block::FLOWING_LAVA] {
+            let out = run(cheese(vec![id as i32]), id);
+            assert!(out.iter().all(|b| b.iter().all(|&c| c == id)), "block {id}");
+        }
     }
 }

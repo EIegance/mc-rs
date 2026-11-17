@@ -10,6 +10,10 @@
 //! * **Painting.** A chunk visits every candidate whose reach touches it, in lattice order, evaluates the shape in its own box and writes the
 //!   cells that are air or water (solid ground stays). The pass runs after the surface rules and before the strata, so a formation is not
 //!   dressed by the biome's top block: it carries its own `top` dressing, and a stone body in a strata biome gets the biome's bands.
+//! * **The kinds of WG-PRESETS-E.** A *yardang* and a *crater* are bodies like the rest (a crater also writes its pool into the air of its
+//!   bowl, which its rim seals). A *sinkhole* is the one kind that removes: it empties the cells of its shape whatever they are, except bedrock
+//!   and fluids, leaves every column that holds water at the sea level alone, never stands where the centre is under water, and writes its pool
+//!   and floor dressing into its own columns only. Like the bodies it is a function of the column and the lattice, so chunk order never matters.
 
 use super::{regions, rows_for, surface2, OverworldGenerator};
 use crate::biome::block;
@@ -76,6 +80,8 @@ struct Compiled {
     top: Option<CTop>,
     /// The region definitions (indices of `layers.regions`) the filter allows; empty = anywhere.
     regions: Vec<usize>,
+    /// The wind of the definition (radians): its yardangs point this way, give or take a quarter radian.
+    wind: f64,
 }
 
 /// The formations of a config, compiled, with the cache of the verdicts.
@@ -136,7 +142,8 @@ impl FormationSet {
             for d in &f.filter.distance {
                 distances.ensure(&d.to, d.range().cap());
             }
-            forms.push(Compiled { f: f.clone(), idx, reach: f.reach(), taper: f.taper_or_default() as f64, material, top, regions });
+            let wind = u01(mix64(seed as u64 ^ SALT ^ 0x5714D ^ mix64(idx as u64 + 1))) * std::f64::consts::TAU;
+            forms.push(Compiled { f: f.clone(), idx, reach: f.reach(), taper: f.taper_or_default() as f64, material, top, regions, wind });
         }
         if forms.is_empty() {
             return None;
@@ -214,6 +221,20 @@ struct Shape<'a> {
 
 impl<'a> Shape<'a> {
     fn new(c: &'a Compiled, d: &'a Draft, ground: i32, sea: i32, height: i32) -> Option<Self> {
+        if c.f.kind == FormationKind::Sinkhole {
+            // `base` is the floor (the lowest emptied row), `top` the highest row the flared mouth trims
+            let floor = match c.f.height_from {
+                HeightFrom::Ground => ground as f64 - d.h,
+                HeightFrom::Sea => (sea - 1) as f64 - d.h,
+                HeightFrom::Absolute => d.h,
+            }
+            .round() as i32;
+            let base = floor.max(SINK_MIN_Y);
+            if ground - base < 3 {
+                return None;
+            }
+            return Some(Self { c, d, ground, top: (ground + SINK_FLARE).min(height - 1), base, half: 0.0, yc: 0.0, ha: 1.0, t_r: 0.0, cos: 1.0, sin: 0.0 });
+        }
         let top = match c.f.height_from {
             HeightFrom::Ground => ground as f64 + d.h,
             HeightFrom::Sea => (sea - 1) as f64 + d.h,
@@ -233,7 +254,37 @@ impl<'a> Shape<'a> {
             t_r = d.r / (0.5 * (half + rise));
             ha = rise / (1.0 + t_r);
         }
-        Some(Self { c, d, ground, top, base, half, yc, ha, t_r, cos: mc_jvm::det_math::cos(d.angle), sin: mc_jvm::det_math::sin(d.angle) })
+        let mut angle = d.angle;
+        if c.f.kind == FormationKind::Yardang {
+            half = (d.span * 0.5).max(d.r);
+            angle = c.wind + (d.angle / std::f64::consts::TAU - 0.5) * 0.5;
+        }
+        Some(Self { c, d, ground, top, base, half, yc, ha, t_r, cos: mc_jvm::det_math::cos(angle), sin: mc_jvm::det_math::sin(angle) })
+    }
+
+    /// A crater's bowl: `(radius at the rim, depth)`. A bowl with a pool is one block deeper than the pool, so the fluid fills it from its
+    /// bottom to one block under the rim. The bowl never reaches the foot of the cone, so the body closes it from below.
+    fn bowl(&self) -> (f64, f64) {
+        let r = self.d.r;
+        let rc = (r * self.c.f.neck as f64).clamp(1.0, (r - 2.0).max(1.0));
+        let span = ((self.top - self.ground) as f64).max(1.0);
+        let pool = self.c.f.pool as f64;
+        let depth = if pool > 0.0 { pool + 1.0 } else { (0.7 * span).max(1.5) };
+        let depth = depth.clamp(1.0, ((self.top - self.base - 1) as f64).max(1.0));
+        (rc, depth)
+    }
+
+    /// Whether the cell is in the bowl of a crater (the hollow the body leaves).
+    fn in_bowl(&self, x: i32, y: i32, z: i32) -> bool {
+        let (rc, depth) = self.bowl();
+        let dy = (self.top - y) as f64;
+        let (ex, ez) = ((x - self.d.wx) as f64, (z - self.d.wz) as f64);
+        dy >= 0.0 && dy < depth && ex * ex + ez * ez < rc * rc * (1.0 - dy / depth)
+    }
+
+    /// Whether the cell of a crater's bowl holds the pool: every row of the bowl under the rim's own.
+    fn pool_at(&self, x: i32, y: i32, z: i32) -> bool {
+        self.c.f.kind == FormationKind::Crater && self.c.f.pool > 0 && y < self.top && self.in_bowl(x, y, z)
     }
 
     fn wobble(&self, x: i32, y: i32, z: i32) -> f64 {
@@ -312,6 +363,68 @@ impl<'a> Shape<'a> {
                 let e = ((u / self.half).powi(2) + ((y as f64 - self.yc) / self.ha).powi(2)).sqrt();
                 return (e - 1.0).abs() <= self.t_r * w;
             }
+            FormationKind::Yardang => {
+                // u runs down the wind from the nose (s = 0) to the tail (s = 1), v across
+                let (u, v) = (ex * self.cos + ez * self.sin, -ex * self.sin + ez * self.cos);
+                let s = (u + self.half) / (2.0 * self.half);
+                if !(0.0..=1.0).contains(&s) {
+                    return false;
+                }
+                // the plan: a blunt nose, the widest point a fifth of the way down, a tail that narrows to a point
+                let plan = if s < 0.22 {
+                    (s / 0.22).sqrt()
+                } else {
+                    let q = (s - 0.22) / 0.78;
+                    1.0 - q * q
+                };
+                // the crest: the nose stands at over half the height, the top is just behind it, the tail sinks to a fifth
+                let crest = if s < 0.15 { 0.55 + 0.45 * (s / 0.15) } else { 1.0 - 0.8 * (s - 0.15) / 0.85 };
+                let w = r * plan * self.wobble(x, y, z);
+                let hgt = (span * crest).max(1.0);
+                let yy = (y - self.ground) as f64;
+                // the waist the sand cuts into the foot
+                let waist = 1.0 - 0.4 * taper;
+                let half_width = if yy <= 0.0 {
+                    w * waist
+                } else if yy > hgt {
+                    return false;
+                } else {
+                    let k = yy / hgt;
+                    let cross = (1.0 - k * k * k).max(0.0).sqrt();
+                    let cut = if k < 0.3 { waist + (1.0 - waist) * (k / 0.3) } else { 1.0 };
+                    w * cross * cut
+                };
+                return half_width >= 0.5 && v.abs() <= half_width;
+            }
+            FormationKind::Crater => {
+                let rho2 = ex * ex + ez * ez;
+                let (rc, _) = self.bowl();
+                // the cone: a concave slope from the foot to a rim a block and a half thick (the rim's radius is exact, so it holds the pool)
+                let rim = rc + 1.5;
+                let fall = (1.0 - t) * (0.5 + 0.5 * (1.0 - t));
+                let outer = rim + (r - rim).max(0.0) * fall * self.wobble(x, y, z);
+                return rho2 <= outer * outer && !self.in_bowl(x, y, z);
+            }
+            FormationKind::Sinkhole => {
+                // rows under the ground at the centre: the throat, the bell (wider by `taper`), a rounded floor; over it the mouth flares
+                let below = (self.ground - y) as f64;
+                let k = if below < 0.0 {
+                    1.0 - 0.06 * below
+                } else {
+                    let q = (below / ((self.ground - self.base) as f64).max(1.0)).clamp(0.0, 1.0);
+                    let s = ((q - 0.12) / 0.6).clamp(0.0, 1.0);
+                    let bell = s * s * (3.0 - 2.0 * s);
+                    let round = if q > 0.85 {
+                        let e = (q - 0.85) / 0.15;
+                        1.0 - 0.45 * e * e
+                    } else {
+                        1.0
+                    };
+                    (1.0 + 1.5 * taper * bell) * round
+                };
+                let rr = r * k * self.wobble(x, y, z);
+                return ex * ex + ez * ez <= rr * rr;
+            }
             FormationKind::Boulder => {
                 let w = self.wobble(x, y, z);
                 let hh = (self.top - self.ground) as f64;
@@ -365,6 +478,24 @@ impl CMaterial {
 #[inline]
 fn writable(b: u8) -> bool {
     matches!(b, 0 | 8 | 9)
+}
+
+/// The lowest row a sinkhole empties.
+const SINK_MIN_Y: i32 = 6;
+/// Rows over the ground at its centre that a sinkhole's mouth trims (hummocks at the rim).
+const SINK_FLARE: i32 = 5;
+
+/// The blocks a sinkhole never changes: bedrock and the fluids.
+#[inline]
+fn sink_keeps(b: u8) -> bool {
+    matches!(b, block::BEDROCK | block::FLOWING_WATER | block::WATER | block::FLOWING_LAVA | block::LAVA)
+}
+
+fn fluid_block(f: &Formation) -> u8 {
+    match f.fluid {
+        mc_worldgen_config::FormationFluid::Water => block::WATER,
+        mc_worldgen_config::FormationFluid::Lava => block::LAVA,
+    }
 }
 
 fn put(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, idx: usize, b: u8, m: u8) {
@@ -471,6 +602,10 @@ impl OverworldGenerator {
         let ground = ground_at(i, j)?;
         let sea = self.config.terrain.sea_level;
         let water = ((sea - 1) - ground).max(0) as f32;
+        // a hole is never cut under water, nor into ground too low to hold one
+        if c.f.kind.carves() && (ground < sea || ground < SINK_MIN_Y + 4) {
+            return None;
+        }
         if fl.depth.is_some_and(|r| !r.holds(water)) || fl.ground_y.is_some_and(|r| !r.holds(ground as f32)) {
             return None;
         }
@@ -513,7 +648,11 @@ impl OverworldGenerator {
         let mut meta = self.last_meta.take();
         self.visit_formations(fs, x0, z0, x0 + 15, z0 + 15, height, |_, c, d, ground| {
             if let Some(shape) = Shape::new(c, d, ground, sea, height) {
-                paint(&shape, x0, z0, height, blocks, &mut meta);
+                if c.f.kind.carves() {
+                    paint_sinkhole(&shape, x0, z0, height, sea, blocks, &mut meta);
+                } else {
+                    paint(&shape, x0, z0, height, blocks, &mut meta);
+                }
             }
         });
         self.last_meta = meta;
@@ -537,6 +676,10 @@ fn paint(s: &Shape, x0: i32, z0: i32, height: i32, blocks: &mut [u8], meta: &mut
             let (mut run_len, mut first, mut run_open) = (0usize, None::<i32>, true);
             for y in (s.base..=y_hi).rev() {
                 if !s.inside(x, y, z, erosion) {
+                    // (a crater's pool: the air of the bowl under the rim)
+                    if s.pool_at(x, y, z) && blocks[col + y as usize] == block::AIR {
+                        put(blocks, meta, col + y as usize, fluid_block(&c.f), 0);
+                    }
                     continue;
                 }
                 let idx = col + y as usize;
@@ -565,6 +708,65 @@ fn paint(s: &Shape, x0: i32, z0: i32, height: i32, blocks: &mut [u8], meta: &mut
                             let (b, m) = if k == 0 { (t.block, t.meta) } else { (t.filler, t.filler_meta) };
                             put(blocks, meta, col + y as usize, b, m);
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A sinkhole in a chunk: the cells of its shape are emptied (the lowest `pool` rows take the fluid), whatever they were, except bedrock and
+/// fluids. A column that holds water at the sea level (the sea, a river, a lake basin) is left whole. The `top` dressing is laid on the floor:
+/// the ground under the lowest emptied cell of a column, when that cell lies under the mouth.
+fn paint_sinkhole(s: &Shape, x0: i32, z0: i32, height: i32, sea: i32, blocks: &mut [u8], meta: &mut Option<Vec<u8>>) {
+    let reach = s.c.reach;
+    let (d, c) = (s.d, s.c);
+    let y_hi = s.top.min(height - 2);
+    let y_lo = s.base.max(1);
+    let pool_top = y_lo + c.f.pool as i32;
+    let fluid = fluid_block(&c.f);
+    let sea_row = (sea - 1).clamp(0, height - 1) as usize;
+    for x in (x0.max(d.wx - reach))..=(x0 + 15).min(d.wx + reach) {
+        for z in (z0.max(d.wz - reach))..=(z0 + 15).min(d.wz + reach) {
+            let (dx, dz) = ((x - d.wx) as i64, (z - d.wz) as i64);
+            if dx * dx + dz * dz > (reach as i64) * (reach as i64) {
+                continue;
+            }
+            let col = (((x - x0) * 16 + (z - z0)) * height) as usize;
+            if matches!(blocks[col + sea_row], block::FLOWING_WATER | block::WATER) {
+                continue;
+            }
+            let mut lowest = None::<i32>;
+            for y in (y_lo..=y_hi).rev() {
+                if !s.inside(x, y, z, 0.0) {
+                    continue;
+                }
+                let idx = col + y as usize;
+                let b = blocks[idx];
+                if sink_keeps(b) {
+                    continue;
+                }
+                let new = if y < pool_top { fluid } else { block::AIR };
+                if b != new {
+                    put(blocks, meta, idx, new, 0);
+                }
+                lowest = Some(y);
+            }
+            // the floor: only under the hole itself, not under a hummock the mouth trimmed
+            if let (Some(t), Some(low)) = (&c.top, lowest) {
+                if low < s.ground - 1 {
+                    for k in 0..t.depth {
+                        let y = low - 1 - k;
+                        if y < 1 {
+                            break;
+                        }
+                        let idx = col + y as usize;
+                        let b = blocks[idx];
+                        if b == block::AIR || sink_keeps(b) {
+                            break;
+                        }
+                        let (nb, nm) = if k == 0 { (t.block, t.meta) } else { (t.filler, t.filler_meta) };
+                        put(blocks, meta, idx, nb, nm);
                     }
                 }
             }

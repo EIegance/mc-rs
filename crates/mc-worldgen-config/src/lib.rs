@@ -53,8 +53,8 @@ pub use custom_trees::*;
 pub use plateau::{PlateauSpec, PlateauStep, MAX_PLATEAU_STEPS};
 pub use cone::{Cavity, CavityLava, ConeGeom, ConeSpec, Ledges, RegionDraws, LEDGE_LAVA_GAP};
 pub use formations::{
-    Formation, FormationFilter, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT, MAX_FORMATION_RADIUS,
-    MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
+    Formation, FormationFilter, FormationFluid, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT,
+    MAX_FORMATION_POOL, MAX_FORMATION_RADIUS, MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
 };
 pub use decoration::*;
 pub use shaping::*;

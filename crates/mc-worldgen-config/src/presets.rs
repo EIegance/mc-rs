@@ -9,6 +9,7 @@ mod chalk;
 mod extra;
 mod fjord;
 mod frontier;
+mod hollows;
 mod kit;
 mod lands;
 mod peaks;
@@ -26,7 +27,7 @@ pub struct PresetInfo {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetInfo; 42] = [
+pub const PRESETS: [PresetInfo; 48] = [
     PresetInfo { id: "vanilla", title: "Vanilla", description: "Exactly the 1.6.4 world generation." },
     PresetInfo { id: "vanilla-large-biomes", title: "Large Biomes", description: "Vanilla with the large biomes layer stack (biome zoom 6)." },
     PresetInfo { id: "more-mountains", title: "More Mountains", description: "Extreme hills are four times as likely as any other land biome." },
@@ -212,11 +213,42 @@ pub const PRESETS: [PresetInfo; 42] = [
         title: "Ice Needles",
         description: "One new biome in the ice plains: a snowfield of ice spikes, a few towers with a crowd of small ones round them.",
     },
+    // WG-PRESETS-E: six biomes whose ground is opened up, one preset each (`presets/hollows.rs`)
+    PresetInfo {
+        id: "cenote-jungle",
+        title: "Cenote Jungle",
+        description: "One new biome in the jungles: a flat jungle shelf pocked with round cenotes, turquoise water deep in each, and flooded tunnels under it at the same water level.",
+    },
+    PresetInfo {
+        id: "hollow-hills",
+        title: "Hollow Hills",
+        description: "One new biome in the forests: round green hills that are hollow, their sides open into pillared chambers with grass on the floor.",
+    },
+    PresetInfo {
+        id: "geyser-basin",
+        title: "Geyser Basin",
+        description: "One new biome in the taiga: a pale mineral flat with rimmed hot pools, a few lava vents and bleached snags, over lava tubes whose steam vents reach the air.",
+    },
+    PresetInfo {
+        id: "windcut-steppe",
+        title: "Windcut Steppe",
+        description: "One new biome in the deserts: a dry grass plain with rows of banded sandstone whalebacks all cut by one wind, over low wind caves.",
+    },
+    PresetInfo {
+        id: "crevasse-glacier",
+        title: "Crevasse Glacier",
+        description: "One new biome in the ice plains: a snowfield over blue ice cut by narrow crevasses, wind-packed snow ridges, meltwater tunnels in the ice.",
+    },
+    PresetInfo {
+        id: "sunken-groves",
+        title: "Sunken Groves",
+        description: "One new biome in the forests: an open upland meadow with wide collapsed hollows, a dense grove or a pond down in each, over the caverns still standing.",
+    },
 ];
 
 /// The presets of the places (WG-PRESETS-A): they use layers, regions, formations, extra carvers and band biomes, which the older presets and their
 /// "the document is what it was" tests do not. Those tests walk [`older_preset_ids`].
-pub const PLACE_PRESET_IDS: [&str; 35] = [
+pub const PLACE_PRESET_IDS: [&str; 41] = [
     "chalk-coasts",
     "grand-range",
     "grand-range-tall",
@@ -255,6 +287,13 @@ pub const PLACE_PRESET_IDS: [&str; 35] = [
     "fungal-hollow",
     "dune-sea",
     "ice-needles",
+    // WG-PRESETS-E
+    "cenote-jungle",
+    "hollow-hills",
+    "geyser-basin",
+    "windcut-steppe",
+    "crevasse-glacier",
+    "sunken-groves",
 ];
 
 /// The ids of the presets that existed before the places, `vanilla` first.
@@ -370,6 +409,10 @@ pub fn preset(id: &str) -> Option<WorldgenConfig> {
         // WG-PRESETS-D: the wild biomes, one per preset
         id if wilds::IDS.contains(&id) => make(default, &|g| {
             wilds::add(g, &mut Ids(40), id);
+        }),
+        // WG-PRESETS-E: the hollow lands, one biome per preset
+        id if hollows::IDS.contains(&id) => make(default, &|g| {
+            hollows::add(g, &mut Ids(40), id);
         }),
         _ => return None,
     })
