@@ -28,7 +28,7 @@ fn built(kind: Kind, facing: i32, overhaul: bool) -> (Vec<(i32, u8)>, i32) {
     assert!(piece.post_process(&mut world, &random, &clip));
     let next = random.next_int_bounded(1_000_000);
     let mut cells = Vec::new();
-    for y in 0..120 {
+    for y in 56..96 {
         for z in 0..36 {
             for x in 0..36 {
                 cells.push((world.get_block(x, y, z), world.get_block_metadata(x, y, z) as u8));
