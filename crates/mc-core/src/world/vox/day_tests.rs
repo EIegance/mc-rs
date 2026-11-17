@@ -329,6 +329,9 @@ fn a5_6_guards_sleep_in_after_a_full_moon() {
     assert!(!w(1, 6000).vox_guard_asleep(&off, 6000));
 }
 
+/// Day 1 is an ordinary day (day 0 is a full moon: the village is in bed early).
+const DAY1: i64 = 24_000;
+
 // ---- AI-3: commitment and ETA in the pick -----------------------------------------------------------------------------------------------------------------------
 
 /// An armorer at `x` with the helmet in its hands on the way to the post (its bed at (10, 0)).
@@ -362,7 +365,7 @@ fn ai3_a_carrier_keeps_its_delivery_through_the_start_of_the_meal_until_the_hand
     post_with(&mut w, &half_set());
     let id = ai3_carrier(&mut w, -10.5);
     let mut done = None;
-    for t in 10_900..11_400 {
+    for t in DAY1 + 10_900..DAY1 + 11_400 {
         run(&mut w, t, 1);
         if store_ids(&w, POST).iter().any(|s| s.0 == 302) {
             done = Some(t);
@@ -373,7 +376,7 @@ fn ai3_a_carrier_keeps_its_delivery_through_the_start_of_the_meal_until_the_hand
         }
     }
     let done = done.expect("the helmet reaches the post");
-    assert!(done > 11_000, "the walk was long enough to cross the start of the meal (done at {done})");
+    assert!(done > DAY1 + 11_000, "the walk was long enough to cross the start of the meal (done at {done})");
     assert!(vox_of(&w, id).to.is_none() && vox_of(&w, id).carry.is_none());
 }
 
@@ -393,7 +396,7 @@ fn ai3_no_new_delivery_starts_in_the_evening_meal() {
             let v = std::sync::Arc::make_mut(v);
             (v.carry, v.to) = (None, None);
         }
-        ai3_phases(&mut w, id, t0, 300).contains(&PHASE_DELIVER)
+        ai3_phases(&mut w, id, DAY1 + t0, 300).contains(&PHASE_DELIVER)
     };
     assert!(started(9_500), "control: a producer with a piece in its store delivers in the gathering");
     assert!(!started(11_100), "in the meal it does not leave the table");
@@ -419,10 +422,10 @@ fn ai3_the_pace_constant_is_the_measured_walking_speed() {
     let mut w = ai3_bell_world();
     let id = ai3_walker(&mut w, -45.5);
     let mut ticks = 0;
-    for t in 11_000..11_800 {
+    for t in DAY1 + 11_000..DAY1 + 11_800 {
         run(&mut w, t, 1);
         if dist(at(&w, id), 0.5, 0.5) < 5.0 {
-            ticks = t - 11_000;
+            ticks = t - DAY1 - 11_000;
             break;
         }
     }
@@ -436,9 +439,8 @@ fn ai3_a_villager_80_blocks_from_the_bell_100_ticks_before_the_gathering_ends_go
     let mut w = ai3_bell_world();
     let far = ai3_walker(&mut w, -59.5);
     let near = ai3_walker(&mut w, 9.5);
-    let day = 24_000;
     let (mut far_ph, mut near_ph) = (Vec::new(), Vec::new());
-    for t in day + 10_900..day + 11_000 {
+    for t in DAY1 + 10_900..DAY1 + 11_000 {
         run(&mut w, t, 1);
         far_ph.push(phase(&w, far));
         near_ph.push(phase(&w, near));
@@ -453,7 +455,7 @@ fn ai3_a_work_visit_holds_off_the_gathering_for_its_commitment() {
     let mut w = flat(cfg0());
     put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
     let id = worker(&mut w, Prof::Armorer, 3, KILN, Some([0, 61, 0]), 4.5, 4.5);
-    let ph = ai3_phases(&mut w, id, 8_950, 700);
+    let ph = ai3_phases(&mut w, id, DAY1 + 8_950, 700);
     // the gathering starts at 9000: the visit that began at 8950 runs on for 400 goal ticks, then the pick has its way
     assert_eq!(ph[100], PHASE_WORK, "tick 9050 is still the work visit");
     assert!(ph[..300].iter().all(|p| *p == PHASE_WORK || *p == PHASE_NONE), "no gathering before the commitment ends");
@@ -467,6 +469,7 @@ fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
     post_with(&mut w, &half_set());
     bed(&mut w, 10, 0);
     let a = w.villages.new_village();
+    w.villages.list.push(a);
     w.villages.arena[a].center = (0, 61, 0);
     w.villages.arena[a].radius = 40;
     put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
@@ -479,11 +482,11 @@ fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
             m.vil.village = Some(a);
         }
     }
-    run(&mut w, 6_000, 100);
+    run(&mut w, DAY1 + 6_000, 100);
     assert_eq!((phase(&w, worker), phase(&w, carrier)), (PHASE_WORK, PHASE_DELIVER), "before the alarm");
-    w.vox.as_mut().expect("VOX").rt.alarm.insert(1, (6_100 + 600, 0));
+    w.vox.as_mut().expect("VOX").rt.alarm.insert(1, (DAY1 + 6_100 + 600, 0));
     let mut seen = [0i64; 2];
-    for t in 6_100..6_110 {
+    for t in DAY1 + 6_100..DAY1 + 6_110 {
         run(&mut w, t, 1);
         for (i, id) in [worker, carrier].into_iter().enumerate() {
             if seen[i] == 0 && matches!(phase(&w, id), PHASE_SLEEP | PHASE_EVENT) {
