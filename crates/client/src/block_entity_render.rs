@@ -1112,9 +1112,11 @@ fn tables_in(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<Pos> {
     found
 }
 
+type TablesAt = ((usize, u64, u64), Vec<Pos>);
+
 thread_local! {
     /// RD80-1: the enchanting tables of the map (its address), the chunk-set generation and the block-entity generation they were listed at.
-    static TABLES_AT: RefCell<Option<((usize, u64, u64), Vec<Pos>)>> = const { RefCell::new(None) };
+    static TABLES_AT: RefCell<Option<TablesAt>> = const { RefCell::new(None) };
 }
 
 /// [`tables_in`], kept while no chunk came or went and no block-entity map changed its keys (a walk over 26 000 chunks every tick otherwise).

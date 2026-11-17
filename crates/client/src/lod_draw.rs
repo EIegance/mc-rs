@@ -145,7 +145,7 @@ mod real {
         /// The cover mask last sent (the ring changes it every tick it moves; an equal one is not sent again).
         sent_mask: Option<([i32; 2], Vec<u32>)>,
         /// RD80-1: what the last `cover` (made without the ring) was made from: (`DrawArgs::meshed_gen`, the window, the player's column). The same again: the mask is the same.
-        cover_key: Option<(u64, Option<(i32, i32, i32, i32)>, (i32, i32))>,
+        cover_key: Option<CoverKey>,
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
@@ -164,6 +164,9 @@ mod real {
         window: (i32, i32, i32, i32),
         ready_gen: u64,
     }
+
+    /// RD80-1: (the renderer's meshed generation, its window, the player's column) a cover mask was made from.
+    type CoverKey = (u64, Option<(i32, i32, i32, i32)>, (i32, i32));
 
     /// What one tick gives the view.
     pub struct DrawArgs<'a> {
