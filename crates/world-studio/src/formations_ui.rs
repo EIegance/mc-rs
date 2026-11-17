@@ -152,6 +152,25 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         FormationKind::Hoodoo => {
                             ui.add(egui::DragValue::new(&mut e.neck).range(0.2..=0.9).speed(0.01).prefix("neck ")).on_hover_text("The radius of the neck as a share of the cap's.");
                         }
+                        FormationKind::Yardang => {
+                            ui.horizontal(|ui| {
+                                ui.label("Length");
+                                range_f32(ui, &mut e.span, 4.0, 64.0, 0.5, "The length of a yardang, nose to tail. All yardangs of one formation point the same way.", " blocks");
+                            });
+                        }
+                        FormationKind::Crater | FormationKind::Sinkhole => {
+                            ui.horizontal(|ui| {
+                                if e.kind == FormationKind::Crater {
+                                    ui.add(egui::DragValue::new(&mut e.neck).range(0.2..=0.9).speed(0.01).prefix("bowl ")).on_hover_text("The radius of the bowl as a share of the radius.");
+                                }
+                                ui.add(egui::DragValue::new(&mut e.pool).range(0..=mc_worldgen_config::MAX_FORMATION_POOL).prefix("pool ").suffix(" blocks"))
+                                    .on_hover_text("Blocks of fluid in the hollow (0 = dry). A crater's pool stays one block under its rim; a sinkhole's fills its lowest rows.");
+                                let mut lava = e.fluid == mc_worldgen_config::FormationFluid::Lava;
+                                if ui.checkbox(&mut lava, "lava").on_hover_text("The pool holds lava instead of water.").changed() {
+                                    e.fluid = if lava { mc_worldgen_config::FormationFluid::Lava } else { mc_worldgen_config::FormationFluid::Water };
+                                }
+                            });
+                        }
                         _ => {}
                     }
                     ui.horizontal(|ui| {

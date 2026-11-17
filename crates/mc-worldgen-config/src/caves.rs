@@ -251,7 +251,14 @@ pub struct ExtraCarver {
     /// Cavity (WG-VOLC): the hollow of a volcano. Left out of the file and the hash while `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cavity: Option<crate::cone::Cavity>,
+    /// Blocks this carver cuts besides stone, dirt and grass (WG-PRESETS-E; 1.6.4 ids, at most [`MAX_CARVES`]): with sand, snow or clay in the
+    /// list its caves break through the surface of a biome made of them. Left out of the file and the hash while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carves: Vec<i32>,
 }
+
+/// The most extra blocks one carver may cut (`ExtraCarver::carves`).
+pub const MAX_CARVES: usize = 8;
 
 /// The rarity presets of the Studio's dropdown: label and `1 in N`.
 pub const RARITY_PRESETS: [(&str, f64); 5] = [("Everywhere", 1.0), ("Common (1 in 2)", 2.0), ("Uncommon (1 in 4)", 4.0), ("Rare (1 in 10)", 10.0), ("Very rare (1 in 30)", 30.0)];
@@ -388,6 +395,7 @@ impl ExtraCarver {
             stamps: Vec::new(),
             placement: None,
             cavity: None,
+            carves: Vec::new(),
         };
         match kind {
             ExtraKind::Cavity => e.cavity = Some(crate::cone::Cavity::new(crate::cone::ConeSpec::default())),

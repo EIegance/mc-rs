@@ -427,6 +427,17 @@ impl Validator<'_> {
     fn cave_kinds(&mut self, q: &str, e: &crate::caves::ExtraCarver, rows: i32) {
         use crate::caves::ExtraKind;
         self.float(&format!("{q}.pillars"), e.pillars, 0.0, 1.0);
+        if e.carves.len() > crate::caves::MAX_CARVES {
+            self.err(&format!("{q}.carves"), format!("at most {} blocks (got {})", crate::caves::MAX_CARVES, e.carves.len()));
+        }
+        for (j, &b) in e.carves.iter().enumerate() {
+            // (bedrock and the fluids are never cut)
+            if matches!(b, 7..=11) {
+                self.err(&format!("{q}.carves[{j}]"), format!("block {b} is never carved (bedrock, water and lava stay)"));
+            } else {
+                self.block(&format!("{q}.carves[{j}]"), b);
+            }
+        }
         if e.scale != 0.0 {
             self.float(&format!("{q}.scale"), e.scale, 8.0, 512.0);
         }
