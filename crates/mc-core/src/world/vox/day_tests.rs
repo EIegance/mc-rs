@@ -349,6 +349,18 @@ fn ai3_carrier(w: &mut World, x: f64) -> u64 {
     spawn(w, x, 0.5, v)
 }
 
+/// A run-length summary of a phase list, for failure messages.
+fn ai3_rle(ph: &[u8]) -> String {
+    let mut out: Vec<(u8, usize)> = Vec::new();
+    for &p in ph {
+        match out.last_mut() {
+            Some(l) if l.0 == p => l.1 += 1,
+            _ => out.push((p, 1)),
+        }
+    }
+    out.iter().map(|(p, n)| format!("{p}x{n}")).collect::<Vec<_>>().join(" ")
+}
+
 fn ai3_phases(w: &mut World, id: u64, from: i64, ticks: i64) -> Vec<u8> {
     (from..from + ticks)
         .map(|t| {
@@ -457,7 +469,7 @@ fn ai3_a_work_visit_holds_off_the_gathering_for_its_commitment() {
     let id = worker(&mut w, Prof::Armorer, 3, KILN, Some([0, 61, 0]), 4.5, 4.5);
     let ph = ai3_phases(&mut w, id, DAY1 + 8_950, 700);
     // the gathering starts at 9000: the visit that began at 8950 runs on for 400 goal ticks, then the pick has its way
-    assert_eq!(ph[100], PHASE_WORK, "tick 9050 is still the work visit");
+    assert_eq!(ph[100], PHASE_WORK, "tick 9050 is still the work visit: {}", ai3_rle(&ph));
     assert!(ph[..300].iter().all(|p| *p == PHASE_WORK || *p == PHASE_NONE), "no gathering before the commitment ends");
     assert!(matches!(ph[699], PHASE_GATHER | PHASE_PLAZA), "later it gathers: {:?}", ph[699]);
 }
@@ -486,13 +498,15 @@ fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
     assert_eq!((phase(&w, worker), phase(&w, carrier)), (PHASE_WORK, PHASE_DELIVER), "before the alarm");
     w.vox.as_mut().expect("VOX").rt.alarm.insert(1, (DAY1 + 6_100 + 600, 0));
     let mut seen = [0i64; 2];
+    let mut log: Vec<(u8, u8)> = Vec::new();
     for t in DAY1 + 6_100..DAY1 + 6_110 {
         run(&mut w, t, 1);
+        log.push((phase(&w, worker), phase(&w, carrier)));
         for (i, id) in [worker, carrier].into_iter().enumerate() {
             if seen[i] == 0 && matches!(phase(&w, id), PHASE_SLEEP | PHASE_EVENT) {
                 seen[i] = t;
             }
         }
     }
-    assert!(seen[0] > 0 && seen[1] > 0, "both left their phase for the alarm's bed or bell within 10 ticks: {seen:?}");
+    assert!(seen[0] > 0 && seen[1] > 0, "both left their phase for the alarm's bed or bell within 10 ticks: {seen:?} {log:?}");
 }
