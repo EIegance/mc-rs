@@ -555,7 +555,7 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
             Section::BandBiomes => crate::vertical::biomes(ui, cx, ops),
             Section::SurfaceBiomes => {
                 crate::surface::new_biome_button(ui, cx, ops);
-                crate::vertical::biomes(ui, cx, ops);
+                crate::vertical::biomes_titled(ui, cx, ops, "Biome editor", "sec-surface-biomes");
             }
             Section::Placement => {
                 crate::surface::placements(ui, cx, ops);

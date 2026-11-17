@@ -645,8 +645,13 @@ const NEW_BIOME_KEY: &str = "band-biome-new";
 /// Passes a pending [`focus_new_biome`] waits for its edit (a refused edit, a read-only document, never shows the biome).
 const NEW_BIOME_PASSES: u64 = 30;
 
-/// The band biome editor.
+/// The band biome editor (the Vertical page's section).
 pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    biomes_titled(ui, cx, ops, "Band biomes", "sec-vertical-biomes");
+}
+
+/// The same editor under another title and fold state (the Surface page calls it "Biome editor").
+pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &str) {
     let new_key = egui::Id::new(NEW_BIOME_KEY);
     let now = ui.ctx().cumulative_pass_nr();
     let mut pending: Option<(String, u64)> = ui.data(|d| d.get_temp(new_key));
@@ -655,7 +660,7 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
         pending = None;
     }
     let force_open = pending.is_some().then_some(true);
-    egui::CollapsingHeader::new(RichText::new("Band biomes").strong()).id_salt("sec-vertical-biomes").default_open(true).open(force_open).show(ui, |ui| {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).open(force_open).show(ui, |ui| {
         let list = arr(cx.cur, "band_biomes");
         let sel_key = egui::Id::new("band-biome-sel");
         let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0).min(list.len().saturating_sub(1));
