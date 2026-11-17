@@ -297,13 +297,14 @@ pub fn class(phase: u8) -> u8 {
 }
 
 /// AI-3: the goal ticks a running phase is kept against a less urgent pick: a delivery with the stack in hand until the hand-over, a plaza group 200, a work
-/// visit 400, the rest none.
+/// visit 400 (not a farm visit), the rest none.
 pub fn commit_ticks(phase: u8, carrying: bool) -> i32 {
     use super::schedule::*;
     match phase {
         PHASE_DELIVER if carrying => i32::MAX,
         PHASE_PLAZA => 200,
-        PHASE_WORK | PHASE_FARM => 400,
+        // (a farm visit has none: the field phase ends into the plain work phase when its list is empty)
+        PHASE_WORK => 400,
         _ => 0,
     }
 }
@@ -498,6 +499,7 @@ mod tests {
         assert!(class(PHASE_MEAL) < class(PHASE_DELIVER) && class(PHASE_DELIVER) < class(PHASE_WORK) && class(PHASE_WORK) < class(PHASE_GATHER));
         assert_eq!(commit_ticks(PHASE_DELIVER, true), i32::MAX);
         assert_eq!((commit_ticks(PHASE_DELIVER, false), commit_ticks(PHASE_PLAZA, false), commit_ticks(PHASE_WORK, false), commit_ticks(PHASE_MEAL, true)), (0, 200, 400, 0));
+        assert_eq!(commit_ticks(PHASE_FARM, false), 0);
         // a work visit holds off the gathering for 400 ticks, never an alarm, a retarget or the end of the pick
         assert!(keep_running(PHASE_WORK, PHASE_GATHER, 399, false));
         assert!(!keep_running(PHASE_WORK, PHASE_GATHER, 400, false));
