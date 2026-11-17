@@ -65,6 +65,12 @@ impl TextField {
         }
     }
 
+    /// Moves the field (a screen that shows it at another place on another tab).
+    pub fn set_pos(&mut self, x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+    }
+
     pub fn tick(&mut self) {
         self.focused_ticks += 1;
     }

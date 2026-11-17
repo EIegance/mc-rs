@@ -36,6 +36,45 @@ const LIST_W: i32 = 244;
 /// Ticks between two asks for the stores (about 3 seconds).
 const STORES_EVERY: i32 = 60;
 
+/// Where everything sits, relative to the panel's top left (the screen draws and places from these; the layout test checks them for overlaps and clipping).
+pub mod lay {
+    use super::PW;
+    /// Done button: x, y, w, h.
+    pub const DONE: (i32, i32, i32, i32) = (PW - 48, 4, 42, 14);
+    pub const HEADER_Y: i32 = 7;
+    /// The line under the header.
+    pub const SUB_Y: i32 = 22;
+    #[cfg(test)]
+    pub const TEXT_H: i32 = 8;
+    pub const FIELD_H: i32 = 16;
+    pub const BTN_H: i32 = 16;
+    pub const FIELD_W: i32 = 150;
+    /// The Overview: three happiness bars, the six-cell grid, then the two name fields with their labels.
+    pub const BAR_Y0: i32 = 34;
+    pub const BAR_STEP: i32 = 11;
+    pub const GRID_Y0: i32 = 69;
+    pub const GRID_STEP: i32 = 19;
+    pub const GRID_COL: i32 = 130;
+    pub const NAME_LABEL_Y: i32 = 130;
+    pub const NAME_Y: i32 = 141;
+    pub const KINGDOM_LABEL_Y: i32 = 162;
+    pub const KINGDOM_Y: i32 = 173;
+    /// The Guards tab (a King): the sector line, the button row, then the patrol name.
+    pub const G_SECTOR_Y: i32 = 126;
+    pub const G_BUTTONS_Y: i32 = 138;
+    pub const G_LABEL_Y: i32 = 160;
+    pub const G_NAME_Y: i32 = 172;
+    /// The People tab.
+    pub const P_BUTTONS_Y: i32 = 120;
+    pub const P_LABEL_Y: i32 = 140;
+    pub const P_NAME_Y: i32 = 150;
+    pub const P_BOTTOM_Y: i32 = 172;
+    /// The Villagers tab: the hint lines under the list.
+    pub const V_HINT_Y: i32 = 160;
+    /// The room for the text on the right of a villager row, right of the 11 need boxes.
+    pub const V_ROW_TEXT_W: i32 = super::LIST_W - 4 - 136;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Overview,
@@ -262,7 +301,7 @@ impl VoxLedgerScreen {
     }
 
     fn field(x: i32, y: i32, w: i32, max: usize) -> TextField {
-        let mut f = TextField::new(x, y, w, 16);
+        let mut f = TextField::new(x, y, w, lay::FIELD_H);
         f.set_max_length(max);
         f
     }
@@ -334,7 +373,7 @@ pub fn guard_buttons_shown(v: &VillageInfo, on_guards_tab: bool) -> bool {
 /// The line under a villager's title: when the next level comes, or the bad days.
 pub fn villager_line(r: &ch::VillagerRow) -> String {
     if r.bad_days > 0 && r.level > 1 {
-        format!("Unmet needs: bad day {}", r.bad_days)
+        format!("Bad day {}", r.bad_days)
     } else if r.level >= 5 || r.prof == 17 || r.prof == 14 {
         String::new()
     } else if r.days_next > 0 {
@@ -411,12 +450,12 @@ impl Screen for VoxLedgerScreen {
         let f = Frame::centered(width, height);
         self.frame = f;
         let (x, y) = (f.x, f.y);
-        self.base.buttons.push(Button::sized(DONE, x + PW - 48, y + 4, 42, 14, &ctx.lang.translate("gui.done")));
+        self.base.buttons.push(Button::sized(DONE, x + lay::DONE.0, y + lay::DONE.1, lay::DONE.2, lay::DONE.3, &ctx.lang.translate("gui.done")));
         // the overview: rename and kingdom (a field and its button each)
         let old = (self.rename.take(), self.kingdom.take(), self.player.take());
-        let mut rename = Self::field(x + 8, y + 146, 150, 24);
-        let mut kingdom = Self::field(x + 8, y + 172, 150, 24);
-        let mut player = Self::field(x + 8, y + 150, 150, 16);
+        let mut rename = Self::field(x + 8, y + lay::NAME_Y, lay::FIELD_W, 24);
+        let mut kingdom = Self::field(x + 8, y + lay::KINGDOM_Y, lay::FIELD_W, 24);
+        let mut player = Self::field(x + 8, y + lay::P_NAME_Y, lay::FIELD_W, 16);
         for (fld, o) in [(&mut rename, old.0), (&mut kingdom, old.1), (&mut player, old.2)] {
             if let Some(o) = o {
                 fld.set_text(&ctx.font, &o.text());
@@ -425,21 +464,21 @@ impl Screen for VoxLedgerScreen {
         self.rename = Some(rename);
         self.kingdom = Some(kingdom);
         self.player = Some(player);
-        self.base.buttons.push(Button::sized(RENAME, x + 164, y + 146, 50, 16, "Rename"));
-        self.base.buttons.push(Button::sized(SET_KINGDOM, x + 164, y + 172, 50, 16, "Set"));
-        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, x + 216, y + 172, 52, 16, "Leave"));
+        self.base.buttons.push(Button::sized(RENAME, x + 164, y + lay::NAME_Y, 50, lay::BTN_H, "Rename"));
+        self.base.buttons.push(Button::sized(SET_KINGDOM, x + 164, y + lay::KINGDOM_Y, 50, lay::BTN_H, "Set"));
+        self.base.buttons.push(Button::sized(LEAVE_KINGDOM, x + 216, y + lay::KINGDOM_Y, 52, lay::BTN_H, "Leave"));
         // the people: add, remove, invite-only, join, leave
-        self.base.buttons.push(Button::sized(ADD_KING, x + 8, y + 120, 80, 16, "Add King"));
-        self.base.buttons.push(Button::sized(ADD_MEMBER, x + 94, y + 120, 80, 16, "Add member"));
-        self.base.buttons.push(Button::sized(REMOVE, x + 180, y + 120, 80, 16, "Remove"));
-        self.base.buttons.push(Button::sized(INVITE_ONLY, x + 164, y + 150, 104, 16, "Invite"));
-        self.base.buttons.push(Button::sized(JOIN, x + 8, y + 172, 126, 16, "Join village"));
-        self.base.buttons.push(Button::sized(LEAVE, x + 142, y + 172, 126, 16, "Leave village"));
+        self.base.buttons.push(Button::sized(ADD_KING, x + 8, y + lay::P_BUTTONS_Y, 80, lay::BTN_H, "Add King"));
+        self.base.buttons.push(Button::sized(ADD_MEMBER, x + 94, y + lay::P_BUTTONS_Y, 80, lay::BTN_H, "Add member"));
+        self.base.buttons.push(Button::sized(REMOVE, x + 180, y + lay::P_BUTTONS_Y, 80, lay::BTN_H, "Remove"));
+        self.base.buttons.push(Button::sized(INVITE_ONLY, x + 164, y + lay::P_NAME_Y, 104, lay::BTN_H, "Invite"));
+        self.base.buttons.push(Button::sized(JOIN, x + 8, y + lay::P_BOTTOM_Y, 126, lay::BTN_H, "Join village"));
+        self.base.buttons.push(Button::sized(LEAVE, x + 142, y + lay::P_BOTTOM_Y, 126, lay::BTN_H, "Leave village"));
         // the guards (alpha 2): the King's buttons for the selected guard
-        self.base.buttons.push(Button::sized(lg::MOVE, x + 8, y + 140, 80, 16, "Move"));
-        self.base.buttons.push(Button::sized(lg::PIN, x + 94, y + 140, 80, 16, "Pin sector"));
-        self.base.buttons.push(Button::sized(lg::GARRISON, x + 180, y + 140, 80, 16, "Garrison"));
-        self.base.buttons.push(Button::sized(lg::RENAME, x + 164, y + 168, 104, 16, "Rename patrol"));
+        self.base.buttons.push(Button::sized(lg::MOVE, x + 8, y + lay::G_BUTTONS_Y, 80, lay::BTN_H, "Move"));
+        self.base.buttons.push(Button::sized(lg::PIN, x + 94, y + lay::G_BUTTONS_Y, 80, lay::BTN_H, "Pin sector"));
+        self.base.buttons.push(Button::sized(lg::GARRISON, x + 180, y + lay::G_BUTTONS_Y, 80, lay::BTN_H, "Garrison"));
+        self.base.buttons.push(Button::sized(lg::RENAME, x + 164, y + lay::G_NAME_Y, 104, lay::BTN_H, "Rename patrol"));
         for l in [&mut self.vlist, &mut self.elist, &mut self.glist, &mut self.plist, &mut self.hlist, &mut self.happy_list] {
             l.place(x + LIST_X, y + LIST_Y, LIST_W);
         }
@@ -496,7 +535,7 @@ impl Screen for VoxLedgerScreen {
         // the title: the village, its kingdom and the tier word
         let tier = vox_ui::tier_word(v.village);
         let header = if tier.is_empty() { title_of(&v) } else { format!("{} ({tier})", title_of(&v)) };
-        vp::text(ctx, &cut(&ctx.font, &header, PW - 64), x + 8, y + 7, vp::TEXT);
+        vp::text(ctx, &cut(&ctx.font, &header, PW - 64), x + 8, y + lay::HEADER_Y, vp::TEXT);
         // what each button says and does now
         for id in [RENAME, SET_KINGDOM, LEAVE_KINGDOM, ADD_KING, ADD_MEMBER, REMOVE, INVITE_ONLY, JOIN, LEAVE, lg::MOVE, lg::PIN, lg::GARRISON, lg::RENAME] {
             self.base.button(id).visible = false;
@@ -535,30 +574,30 @@ impl Screen for VoxLedgerScreen {
         }
         match self.tab {
             Tab::Overview => {
-                vp::text(ctx, role_line(&v), x + 8, y + 22, if king { vp::GOOD } else { vp::TEXT });
+                vp::text(ctx, &cut(&ctx.font, role_line(&v), PW - 16), x + 8, y + lay::SUB_Y, if king { vp::GOOD } else { vp::TEXT });
                 // the happiness bars (alpha 4, A4-1: the hover names the inputs behind the three parts)
                 let bars = happy_bars(&v, happy);
                 for (i, (label, points, max)) in bars.iter().enumerate() {
-                    let by = y + 36 + i as i32 * 12;
+                    let by = y + lay::BAR_Y0 + i as i32 * lay::BAR_STEP;
                     vp::text(ctx, label, x + 8, by, vp::TEXT);
                     vp::bar(ctx, x + 60, by + 1, 130, 7, *points as f32 / (*max).max(1) as f32, bar_colour(*points, *max));
                     vp::text(ctx, &format!("{points}/{max}"), x + 196, by, vp::TEXT);
                 }
                 if let Some(h) = happy {
-                    let (bx, by) = (x + 8, y + 36);
-                    if mouse_x >= bx && mouse_x < bx + 220 && mouse_y >= by - 1 && mouse_y < by + 36 {
+                    let (bx, by) = (x + 8, y + lay::BAR_Y0);
+                    if mouse_x >= bx && mouse_x < bx + 220 && mouse_y >= by - 1 && mouse_y < by + 3 * lay::BAR_STEP {
                         tip = vox_ui::happy_tooltip(h);
                     }
                 }
                 // the grid: an icon and a value, two columns
                 for (i, c) in overview_cells(&v).iter().enumerate() {
-                    let (cx, cy) = (x + 8 + (i as i32 % 2) * 130, y + 78 + (i as i32 / 2) * 20);
+                    let (cx, cy) = (x + 8 + (i as i32 % 2) * lay::GRID_COL, y + lay::GRID_Y0 + (i as i32 / 2) * lay::GRID_STEP);
                     vp::slot(ctx, cx + 1, cy + 1);
                     self.icons.push(c.icon.0, c.icon.1, 1, cx + 1, cy + 1);
                     vp::text(ctx, &cut(&ctx.font, &c.text, 106), cx + 22, cy + 6, c.colour);
                 }
-                vp::text(ctx, if king { "Village name" } else { "Only a King renames the village" }, x + 8, y + 136, vp::DIM);
-                vp::text(ctx, "Kingdom (a new name makes one)", x + 8, y + 162, vp::DIM);
+                vp::text(ctx, if king { "Village name" } else { "Only a King renames the village" }, x + 8, y + lay::NAME_LABEL_Y, vp::DIM);
+                vp::text(ctx, "Kingdom (a new name makes one)", x + 8, y + lay::KINGDOM_LABEL_Y, vp::DIM);
                 for fld in [self.rename.as_mut(), self.kingdom.as_mut()].into_iter().flatten() {
                     fld.render(ctx);
                 }
@@ -620,13 +659,13 @@ impl Screen for VoxLedgerScreen {
                             tip = mark_tooltip(code, met, r.entity);
                         }
                     }
-                    let line = villager_line(r);
+                    let line = cut(&ctx.font, &villager_line(r), lay::V_ROW_TEXT_W);
                     vp::text_right(ctx, &line, l.x + l.w - 4, ry + 11, if r.bad_days > 0 { vp::WARN } else { vp::SUB });
                 }
                 l.draw_bar(ctx, rows.len());
                 // the hints of the selected villager (the two worst, then its XP towards the next level)
                 if let Some(n) = vox_ui::needs().filter(|n| Some(n.entity) == self.selected) {
-                    let mut ty = y + 160;
+                    let mut ty = y + lay::V_HINT_Y;
                     for r in n.needs.iter().filter(|r| r.state != 0).take(3) {
                         let text = format!("{}: {}", vox_ui::need_name(r.need), vox_ui::hint_text(r));
                         vp::text(ctx, &cut(&ctx.font, &text, PW - 20), x + 8, ty, vp::WARN);
@@ -636,7 +675,7 @@ impl Screen for VoxLedgerScreen {
                         vp::text(ctx, "All needs met", x + 8, ty, vp::GOOD);
                     }
                 } else if !rows.is_empty() {
-                    vp::text(ctx, "Click a villager to see what it misses", x + 8, y + 160, vp::DIM);
+                    vp::text(ctx, "Click a villager to see what it misses", x + 8, y + lay::V_HINT_Y, vp::DIM);
                 }
             }
             Tab::Economy => {
@@ -732,11 +771,12 @@ impl Screen for VoxLedgerScreen {
                 if king {
                     if let Some(p) = selected.and_then(|i| info.patrols.iter().find(|p| p.id == info.guards[i].patrol)) {
                         let n = lg::sector_count(&info);
-                        vp::text(ctx, &cut(&ctx.font, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), PW - 20), x + 8, y + 126, vp::DIM);
+                        vp::text(ctx, &cut(&ctx.font, &format!("{}: pinned {}, tonight {}", p.name, lg::sector_name(p.pin, n), lg::sector_name(p.sector, n)), PW - 20), x + 8, y + lay::G_SECTOR_Y, vp::DIM);
                     }
-                    vp::text(ctx, "Patrol name", x + 8, y + 158, vp::DIM);
+                    vp::text(ctx, "Patrol name", x + 8, y + lay::G_LABEL_Y, vp::DIM);
                     // (the name field sits under the buttons)
                     if let Some(fld) = self.player.as_mut() {
+                        fld.set_pos(x + 8, y + lay::G_NAME_Y);
                         fld.render(ctx);
                     }
                 }
@@ -762,8 +802,9 @@ impl Screen for VoxLedgerScreen {
                     }
                 }
                 l.draw_bar(ctx, lines.len());
-                vp::text(ctx, "Player name", x + 8, y + 140, vp::DIM);
+                vp::text(ctx, "Player name", x + 8, y + lay::P_LABEL_Y, vp::DIM);
                 if let Some(fld) = self.player.as_mut() {
+                    fld.set_pos(x + 8, y + lay::P_NAME_Y);
                     fld.render(ctx);
                 }
             }
@@ -1081,7 +1122,88 @@ mod tests {
         assert_eq!(villager_line(&row(5, 2, 3, 0)), "Next level in 3d");
         assert_eq!(villager_line(&row(5, 5, 0, 0)), "");
         assert_eq!(villager_line(&row(17, 1, 1, 0)), "", "the Consul has no levels");
-        assert_eq!(villager_line(&row(5, 3, 2, 2)), "Unmet needs: bad day 2");
+        assert_eq!(villager_line(&row(5, 3, 2, 2)), "Bad day 2");
         assert_eq!(villager_line(&row(5, 1, 1, 2)), "Next level in 1d", "level 1 cannot fall");
     }
+
+    type R = (&'static str, i32, i32, i32, i32);
+
+    fn overlaps(a: &R, b: &R) -> bool {
+        a.1 < b.1 + b.3 && b.1 < a.1 + a.3 && a.2 < b.2 + b.4 && b.2 < a.2 + a.4
+    }
+
+    /// Every widget of a tab (x, y, w, h relative to the panel; a text is as wide as its longest line can be, a field with its 1 px frame).
+    fn rects(tab: Tab, king: bool) -> Vec<R> {
+        use lay::*;
+        let list = |rows: i32, row_h: i32, y: i32| -> Vec<R> { vec![("list", LIST_X - 1, y - 1, LIST_W + 2, rows * row_h + 2), ("scroll", LIST_X + LIST_W + 2, y, 6, rows * row_h)] };
+        let field = |y: i32| -> R { ("field", 7, y - 1, FIELD_W + 2, FIELD_H + 2) };
+        let btn = |n: &'static str, x: i32, y: i32, w: i32| -> R { (n, x, y, w, BTN_H) };
+        let mut v: Vec<R> = vec![("done", DONE.0, DONE.1, DONE.2, DONE.3), ("header", 8, HEADER_Y, PW - 64, TEXT_H)];
+        match tab {
+            Tab::Overview => {
+                v.push(("role", 8, SUB_Y, PW - 16, TEXT_H));
+                for i in 0..3 {
+                    let by = BAR_Y0 + i * BAR_STEP;
+                    v.extend([("bar label", 8, by, 44, TEXT_H), ("bar", 60, by + 1, 130, 7), ("bar value", 196, by, 34, TEXT_H)]);
+                }
+                for i in 0..6 {
+                    let (cx, cy) = (8 + (i % 2) * GRID_COL, GRID_Y0 + (i / 2) * GRID_STEP);
+                    v.extend([("cell", cx, cy, 19, 19), ("cell text", cx + 22, cy + 6, 106, TEXT_H)]);
+                }
+                v.extend([("name label", 8, NAME_LABEL_Y, 170, TEXT_H), field(NAME_Y), btn("rename", 164, NAME_Y, 50)]);
+                v.extend([("kingdom label", 8, KINGDOM_LABEL_Y, 170, TEXT_H), field(KINGDOM_Y), btn("set", 164, KINGDOM_Y, 50), btn("leave", 216, KINGDOM_Y, 52)]);
+            }
+            Tab::Villagers => {
+                v.extend([("count", 8, SUB_Y, 70, TEXT_H), ("order", PW - 22 - 90, SUB_Y, 90, TEXT_H)]);
+                v.extend(list(6, 20, LIST_Y));
+                v.push(("hints", 8, V_HINT_Y, PW - 20, 3 * 10 - 2));
+            }
+            Tab::Guards => {
+                v.push(("header2", 8, SUB_Y, PW - 20, TEXT_H));
+                if king {
+                    v.extend(list(4, 22, LIST_Y));
+                    v.extend([("sector", 8, G_SECTOR_Y, PW - 20, TEXT_H), btn("move", 8, G_BUTTONS_Y, 80), btn("pin", 94, G_BUTTONS_Y, 80), btn("garrison", 180, G_BUTTONS_Y, 80)]);
+                    v.extend([("patrol label", 8, G_LABEL_Y, 70, TEXT_H), field(G_NAME_Y), btn("rename patrol", 164, G_NAME_Y, 104)]);
+                } else {
+                    v.extend(list(7, 22, LIST_Y));
+                }
+            }
+            Tab::People => {
+                v.extend(list(8, 10, LIST_Y + 1));
+                v.extend([btn("add king", 8, P_BUTTONS_Y, 80), btn("add member", 94, P_BUTTONS_Y, 80), btn("remove", 180, P_BUTTONS_Y, 80)]);
+                v.extend([("player label", 8, P_LABEL_Y, 70, TEXT_H), field(P_NAME_Y), btn("invite", 164, P_NAME_Y, 104), btn("join", 8, P_BOTTOM_Y, 126), btn("leave", 142, P_BOTTOM_Y, 126)]);
+            }
+            _ => {}
+        }
+        v
+    }
+
+    #[test]
+    fn no_ledger_tab_overlaps_or_leaves_the_panel() {
+        for tab in [Tab::Overview, Tab::Villagers, Tab::Guards, Tab::People] {
+            for king in [true, false] {
+                let v = rects(tab, king);
+                for r in &v {
+                    // the panel's bevel is 3 px
+                    assert!(r.1 >= 3 && r.2 >= 3 && r.1 + r.3 <= PW - 3 && r.2 + r.4 <= PH - 3, "{tab:?}: {r:?} outside the {PW} x {PH} panel");
+                }
+                for (i, a) in v.iter().enumerate() {
+                    for b in &v[i + 1..] {
+                        assert!(!overlaps(a, b), "{tab:?} king {king}: {a:?} overlaps {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_villager_row_text_fits_beside_the_need_boxes() {
+        // the longest line is "Next level in 4d" / "Bad day 5"; 6 px a glyph is wider than the game font
+        for line in ["Next level in 4d", "Bad day 5"] {
+            assert!(line.chars().count() as i32 * 6 <= lay::V_ROW_TEXT_W, "{line}");
+        }
+    }
+
+    // 854 x 480 at GUI scale 2 is 427 x 240 units; the tabs stick out TAB_UP over the panel
+    const _: () = assert!(PH + vp::TAB_UP <= 240);
 }

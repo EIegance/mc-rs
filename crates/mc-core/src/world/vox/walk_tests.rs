@@ -327,7 +327,8 @@ fn departures_spread_over_twice_the_offset_and_the_switch_off_shifts_nothing() {
 
 #[test]
 fn with_village_life_off_the_day_is_the_alpha_1_one() {
-    let mut cfg = VoxConfig::default();
+    // (day 0 is a full moon, which sends the village to bed early: alpha 5)
+    let mut cfg = VoxConfig { moon_full_watch: false, ..VoxConfig::default() };
     cfg.parts.village_life = false;
     let mut w = flat(cfg);
     bed(&mut w, 3, 3);

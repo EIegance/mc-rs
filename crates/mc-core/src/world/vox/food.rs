@@ -199,6 +199,10 @@ impl World {
         tidy(cfg, &mut inv);
         eaten += eat_points(cfg, &mut inv, want - eaten);
         if eaten < want {
+            // alpha 5 (A5-3): a producer's own station store feeds it first
+            eaten += self.vox_store_meal(cfg, v.job, want - eaten);
+        }
+        if eaten < want {
             if let Some(c) = self.vox_bell_chest(bell) {
                 let got = self.vox_chest_take(cfg, c, &mut inv, want - eaten);
                 let _ = got;
@@ -212,6 +216,23 @@ impl World {
         if eaten >= want {
             v.flags |= flag::ATE;
         }
+    }
+
+    /// A5-3: eats up to `points` out of the store at the villager's workstation (a producer's food); returns the points eaten. Nothing without a store or the work switch.
+    pub(in crate::world) fn vox_store_meal(&mut self, cfg: &VoxConfig, job: Option<[i32; 3]>, points: i32) -> i32 {
+        let (Some(job), true) = (job, cfg.parts.work) else { return 0 };
+        let Some(s) = self.vox.as_mut().and_then(|w| w.stores.get_mut(&job)) else { return 0 };
+        let mut got = 0;
+        while got < points {
+            let Some(st) = s.items.iter().filter(|st| points_of(cfg, st.id) > 0).min_by_key(|st| points_of(cfg, st.id)).map(|st| (st.id, st.metadata)) else { break };
+            if s.take(st.0, st.1, 1) == 0 {
+                break;
+            }
+            let mut one = vec![ItemStack::new(st.0, 1, st.1)];
+            got += eat_points(cfg, &mut one, points - got);
+        }
+        s.items.retain(|st| st.size > 0);
+        got
     }
 
     /// The food roles stock the chest at the bell with what they have beyond their ration, the breeding spare and a margin (round 17).
@@ -339,6 +360,7 @@ impl World {
 
     /// A newborn villager (age -24000) carrying a `Vox` record.
     pub(in crate::world) fn vox_spawn_baby(&mut self, x: f64, y: f64, z: f64, vox: VoxVillager) -> Option<u64> {
+        let baby_age = self.vox_baby_age();
         let mut child = self.new_villager(0, 0.0, 0.0, 0.0);
         Self::mob_initialize(&mut child);
         // (the vanilla draw stays; VOX-JOBLESS: the look is the record's profession, generic for a newborn)
@@ -347,7 +369,7 @@ impl World {
         {
             let PathMob { base, living, age, kind, .. } = &mut child;
             let k = *kind;
-            self.set_breeding_age(base, living, k, age, -24000);
+            self.set_breeding_age(base, living, k, age, baby_age);
         }
         Self::set_position_and_angles(&mut child.base, &mut child.living, x, y, z, 0.0, 0.0);
         child.vil.vox = Some(Arc::new(vox));

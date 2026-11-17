@@ -181,6 +181,10 @@ impl World {
             leather: i32,
             profs: u32,
             watch: Vec<u64>,
+            /// A5-3: the unemployed adults (porter candidates), and the judged adults with the Food need unmet.
+            idle: Vec<u64>,
+            judged: i32,
+            unfed: i32,
         }
         let mut accs: Vec<(usize, Acc)> = Vec::new();
         for r in &rows {
@@ -210,6 +214,9 @@ impl World {
             if !matches!(r.prof, Prof::Unemployed | Prof::Nitwit | Prof::Bandit) {
                 a.profs |= 1 << r.prof.id();
             }
+            if crate::vox_ext::work::is_porter(r.prof) {
+                a.idle.push(crate::vox_ext::beats::uuid_hash(r.uuid));
+            }
             match r.prof {
                 Prof::Guard => {
                     a.guards += 1;
@@ -219,6 +226,10 @@ impl World {
 
                 Prof::Nitwit => a.nitwits += 1,
                 _ if r.judged => {
+                    a.judged += 1;
+                    if r.bits & rules::bit(Need::Food) == 0 {
+                        a.unfed += 1;
+                    }
                     let mask = rules::required_mask((r.level + 1).min(5));
                     a.ratio_sum += (r.bits & mask).count_ones() as f64 / mask.count_ones().max(1) as f64;
                     a.ratio_n += 1;
@@ -234,7 +245,7 @@ impl World {
         }
         let now = self.time;
         let mut touched = Vec::new();
-        for (i, a) in accs {
+        for (i, mut a) in accs {
             // (audit 1115 #3: the pass of this day already ran for this village before a save and reload: `last_pass_day` is runtime only)
             if self.vox.as_ref().is_some_and(|v| v.villages[i].last_day == day) {
                 continue;
@@ -273,6 +284,14 @@ impl World {
             rec.guards = a.guards;
             rec.guard_watch = a.watch;
             rec.guard_watch.sort_unstable();
+            if cfg.parts.work {
+                // alpha 5 (A5-3): the porters and the production the village's missing links cost
+                a.idle.sort_unstable();
+                a.idle.truncate(cfg.porter_max_per_village.max(0) as usize);
+                rec.porters = a.idle;
+                rec.unfed_pct = if a.judged > 0 { (a.unfed * 100 / a.judged) as u8 } else { 0 };
+                rec.prod_loss = super::stores::village_loss(&cfg, a.profs, a.guards, a.judged, a.unfed) as u8;
+            }
             rec.smith_armour = a.armour;
             rec.smith_weapon = a.weapon;
             rec.guard_morale = if a.guards > 0 { a.morale_sum / a.guards } else { 0 };

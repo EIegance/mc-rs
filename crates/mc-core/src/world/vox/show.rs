@@ -67,19 +67,42 @@ pub fn held_item(prof: Prof) -> Option<i32> {
 }
 
 fn is_show_item(id: i32) -> bool {
-    Prof::ALL.iter().any(|p| held_item(*p) == Some(id) || crate::vox_ext::beats::carried_item(*p) == Some(id))
+    // (A5-5: a keeper's feed, wheat, seeds or a carrot, goes away like the rest)
+    matches!(id, 295 | 296 | 391 | 297 | 320 | 350) || Prof::ALL.iter().any(|p| held_item(*p) == Some(id) || crate::vox_ext::beats::carried_item(*p) == Some(id))
 }
 
 /// The show of the work (every 10 ticks, from `vox_villager_tick`): the villager at its job site holds its profession's item, and puts it away when it leaves.
 /// A guard, a bandit and a villager that holds something else are left alone; nothing drops.
 pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
     let Some(v) = ax.vil.vox.as_deref() else { return };
-    if matches!(v.prof, Prof::Guard | Prof::Bandit) {
+    if matches!(v.prof, Prof::Guard | Prof::Bandit) || ax.vil.vox_feed {
         return;
+    }
+    // (A5-3) a carrier holds the piece of gear it brings to a guard post
+    let cur = l.equipment[0].as_ref().map(|s| s.id);
+    if let Some(c) = v.carry.as_ref().filter(|c| super::gear::gear_of(c.id).is_some()) {
+        if cur != Some(c.id) {
+            let mut one = c.copy();
+            one.size = 1;
+            l.equipment[0] = Some(one);
+            l.drop_chances[0] = 0.0;
+        }
+        return;
+    }
+    if v.carry.is_none() && cur.is_some_and(|c| super::gear::gear_of(c).is_some()) {
+        l.equipment[0] = None;
     }
     // (A4-4) the goods of a work visit: the bit is set by the beat's tick and cleared by the goal's stop
     let want = if v.activity == act::WORK {
         held_item(v.prof)
+    } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 && v.activity == act::GATHER {
+        // (A5-4) a food role at its stall of the meeting area holds the food it hands out (the plaza tick sets the bit while it has some)
+        match v.prof {
+            Prof::Farmer => Some(297),
+            Prof::Butcher => Some(320),
+            Prof::Fisherman => Some(350),
+            _ => None,
+        }
     } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 {
         crate::vox_ext::beats::carried_item(v.prof)
     } else {
