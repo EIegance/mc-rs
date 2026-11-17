@@ -238,13 +238,19 @@ fn vox_a59_a_guard_on_duty_with_a_bow_and_arrows_shoots_the_zombie_and_the_bow_w
     let z = zombie_at(&mut w, 11.5, 0.5);
     let mut shot = 0usize;
     let mut hand_seen = false;
+    let mut in_store = count(&w, POST, ARROW);
     for t in 0..300 {
         run(&mut w, 6000 + t, 1);
+        // (a shot is an arrow leaving the post store in the tick the arrow entity is made: at point-blank range the zombie is hit before the tick ends, so the entity
+        // itself is not always there to be seen at the end of a tick)
+        let now = count(&w, POST, ARROW);
+        shot += usize::from(now < in_store);
+        in_store = now;
         shot = shot.max(arrows_flying(&w));
         hand_seen |= mob(&w, g).living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
     }
     assert!(hand_seen, "the bow was in the guard's hand");
-    assert!(shot > 0, "an arrow entity flew");
+    assert!(shot > 0, "an arrow was shot");
     let left = count(&w, POST, ARROW);
     assert!(left < 12, "arrows left the post store: {left}");
     assert_eq!(bows(&w, POST).len(), 1, "the bow stays in the store");
@@ -304,25 +310,4 @@ fn vox_a59_a_guard_without_the_overhaul_parts_is_untouched() {
     run(&mut w, 6000, 200);
     assert_eq!(count(&w, POST, ARROW), 8, "nothing shot");
     assert_ne!(mob(&w, g).living.equipment[0].as_ref().map(|s| s.id), Some(BOW));
-}
-
-#[test]
-fn zz_dbg_guard_archer() {
-    let mut w = flat(VoxConfig::default());
-    village_at_post(&mut w);
-    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 12, 0)]);
-    let _z = zombie_at(&mut w, 11.5, 0.5);
-    let mut log = String::new();
-    let mut last_arrows = 12;
-    for t in 0..300 {
-        run(&mut w, 6000 + t, 1);
-        let a = count(&w, POST, ARROW);
-        let others: Vec<String> = w.entity_map.values().filter(|e| !matches!(e, Entity::PathMob(_) | Entity::Player(_))).map(|e| format!("{e:?}").chars().take(10).collect::<String>()).collect();
-        if a != last_arrows || !others.is_empty() {
-            let m = mob(&w, g);
-            log += &format!("t{t} store{a} others{others:?} g({:.1},{:.1}); ", m.base.x, m.base.z);
-            last_arrows = a;
-        }
-    }
-    panic!("DBG {log}");
 }
