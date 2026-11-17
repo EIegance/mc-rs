@@ -454,6 +454,7 @@ pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this feature").small()).clicked() {
                         ops.push(crate::surface::remove_entry(cx.cur, "custom_features", i));
                     }
+                    crate::parts_ui::export_button(ui, crate::parts::Kind::Feature, &crate::parts::named(crate::parts::Kind::Feature, &f.name, i));
                     if ui.add_enabled(!cx.read_only && list.len() < MAX_CUSTOM_FEATURES, egui::Button::new("Duplicate").small()).clicked() {
                         let mut copy = f.clone();
                         copy.name = format!("{} copy", copy.name);

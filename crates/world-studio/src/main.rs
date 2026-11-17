@@ -37,6 +37,8 @@ mod open;
 mod ore_g1;
 mod ore_stats;
 mod pack_ui;
+mod parts;
+mod parts_ui;
 mod profile;
 mod region_pick;
 mod schema;
@@ -250,6 +252,8 @@ struct App {
     /// ST-6: the loot tables of the pack (the Loot page).
     loot: loot_ui::LootPage,
     stamps: stamps_ui::StampsPage,
+    /// Parts (`.mcpart`): the export / import windows and the last import.
+    parts: parts_ui::PartsUi,
     /// MC_STUDIO_EXPORT_TO=<.mcwg>: once the map is drawn, export the open config (with the map as preview) there and close (a test of the export).
     export_to: Option<PathBuf>,
     /// ST-1: sidebar, search, dock size, history and help windows.
@@ -378,6 +382,7 @@ impl App {
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
             stamps: stamps_ui::StampsPage::default(),
+            parts: parts_ui::PartsUi::default(),
             export_to: None,
             shell: Shell::default(),
             tools: tools::Tools::default(),
@@ -1625,6 +1630,7 @@ impl App {
         let read_only = self.read_only();
         // (the problems of the document, and the clashes of its biomes' names and ids with the world's registry)
         let reg_issues = biome_refs::registry_issues(self.editor.doc(), &self.reg_names);
+        let reg_issues: Vec<mc_worldgen_config::Issue> = reg_issues.into_iter().chain(self.parts.problems.iter().map(|m| mc_worldgen_config::Issue { path: "part import".into(), message: m.clone() })).collect();
         let all_issues: std::borrow::Cow<[mc_worldgen_config::Issue]> = if reg_issues.is_empty() {
             std::borrow::Cow::Borrowed(self.editor.issues())
         } else {
@@ -2077,6 +2083,14 @@ impl App {
                 if ui.button("Import pack ...").on_hover_text("Read a .mcwg pack: a summary first, then it loads into the editor (undoable)").clicked() {
                     let ctx = ui.ctx().clone();
                     self.import_pack(&ctx);
+                    ui.close();
+                }
+                if ui.button("Export parts ...").on_hover_text("Pick biomes, formations, features, structures, loot ... of this pack and write them (with what they need) into a .mcpart file").clicked() {
+                    parts_ui::request(ui.ctx(), parts_ui::Request::Export(Vec::new()));
+                    ui.close();
+                }
+                if ui.add_enabled(!read_only, egui::Button::new("Import parts ...")).on_hover_text("Add the pieces of a .mcpart file to this pack (one undo step); you can also drop the file on the window").clicked() {
+                    parts_ui::request(ui.ctx(), parts_ui::Request::Import);
                     ui.close();
                 }
                 ui.separator();
@@ -2614,6 +2628,126 @@ impl App {
         }
     }
 
+    /// The content the pages would write into a pack (what a part export reads); `Err`: the first thing wrong on a page.
+    fn parts_content(&self) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
+        let mut m = self.structs.pack_entries()?;
+        m.extend(self.ents.pack_entries()?);
+        m.extend(self.loot.pack_entries()?);
+        Ok(m)
+    }
+
+    /// The names the pages already use (an import renames what clashes).
+    fn parts_names(&self) -> parts::Names {
+        parts::Names {
+            entities: self.ents.items.iter().map(|i| i.name.clone()).collect(),
+            textures: self.ents.textures.iter().map(|t| t.stem.clone()).collect(),
+            structures: self.structs.items.iter().map(|i| i.name.clone()).collect(),
+            loot: self.loot.items.iter().map(|i| i.name.clone()).collect(),
+            stamps: stamps_ui::known().into_iter().map(|k| k.name).collect(),
+        }
+    }
+
+    /// Parts (`.mcpart`): a request from a button or a dropped file, the windows, and what an import does.
+    fn parts_dialog(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(parts::EXTENSION))).collect());
+        if let Some(p) = dropped.into_iter().next() {
+            parts_ui::request(ctx, parts_ui::Request::ImportFile(p));
+        }
+        match parts_ui::take_request(ctx) {
+            Some(parts_ui::Request::Export(picked)) => match self.parts_content() {
+                Ok(content) => {
+                    stamps_ui::note_refs(self.editor.doc());
+                    let stamps: Vec<(String, String)> = stamps_ui::known().into_iter().map(|k| (k.name, k.sha)).collect();
+                    let pack_id = self.pack_page.effective_id();
+                    let src = parts::Source { doc: self.editor.doc(), vanilla: &self.vanilla.1, content: &content, pack_id: &pack_id, stamps: &stamps };
+                    let cat = parts::catalogue(&src);
+                    self.parts.start_export(cat, &picked, &self.pack_page.name, &self.pack_author);
+                }
+                Err(e) => self.message = Some((false, format!("Fix the pages first, a part is made of valid pieces: {e}"))),
+            },
+            Some(parts_ui::Request::Import) => {
+                let dialog = rfd::FileDialog::new().set_title("Import parts").add_filter("World Studio part", &[parts::EXTENSION]);
+                if let Some(path) = dialog.pick_file() {
+                    self.parts.start_import(&path);
+                }
+            }
+            Some(parts_ui::Request::ImportFile(path)) => self.parts.start_import(&path),
+            None => {}
+        }
+        if !self.parts.is_open() {
+            return;
+        }
+        let names = self.parts_names();
+        let pack_id = self.pack_page.effective_id();
+        let read_only = self.read_only();
+        let hash = self.editor.hash().to_string();
+        let env = parts_ui::Env { doc: self.editor.doc(), hash: &hash, reg: &self.reg_names, pack_id: &pack_id, names, read_only };
+        let outcome = self.parts.show(ctx, &env);
+        match outcome {
+            parts_ui::Outcome::None => {}
+            parts_ui::Outcome::Message(ok, text) => self.message = Some((ok, text)),
+            parts_ui::Outcome::Apply(plan, name) => self.apply_parts(ctx, *plan, &name),
+            parts_ui::Outcome::Undo => self.undo_parts(),
+        }
+    }
+
+    /// Puts an import plan into the pack: stamps into the library, the world gen edit as one undo step, the content onto the pages.
+    fn apply_parts(&mut self, ctx: &egui::Context, plan: parts::Plan, name: &str) {
+        if self.read_only() {
+            self.message = Some((false, "The game has this world open: read-only. Nothing was imported.".into()));
+            return;
+        }
+        let mut problems = plan.problems.clone();
+        for (n, bytes) in &plan.stamps {
+            if let Err(e) = stamps_ui::import_bytes(n, bytes) {
+                problems.push(format!("the stamp {n} could not be saved: {e}"));
+            }
+        }
+        let steps_before = self.editor.undo_steps().len();
+        if !plan.edits.is_empty() {
+            let now = ctx.input(|i| i.time);
+            self.apply(vec![Op::Many(plan.edits.clone(), "parts-import".into())], now);
+        }
+        let doc_step = self.editor.undo_steps().len() > steps_before;
+        let c = plan.content.clone();
+        let rules_before = self.ents.rules.len();
+        problems.extend(self.ents.add_imported(c.entities.clone(), c.textures.clone(), c.spawns.clone()));
+        problems.extend(self.structs.add_imported(c.structures.clone()));
+        self.loot.add_imported(c.loot.clone());
+        self.parts.undo = Some(parts_ui::UndoInfo {
+            steps_before,
+            doc_step,
+            entities: c.entities.iter().map(|(n, _)| n.clone()).collect(),
+            textures: c.textures.iter().map(|(n, _)| n.clone()).collect(),
+            structures: c.structures.iter().map(|(n, _, _)| n.clone()).collect(),
+            loot: c.loot.iter().map(|(n, _)| n.clone()).collect(),
+            rules: self.ents.rules.len() - rules_before,
+        });
+        self.parts.problems = problems.clone();
+        self.message = Some((problems.is_empty(), format!("Imported {} piece{} from \"{name}\".{}", plan.added, if plan.added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" {} problem{}: see Problems.", problems.len(), if problems.len() == 1 { "" } else { "s" }) })));
+        self.parts.done = Some(parts_ui::Done { part: name.to_string(), lines: parts::summary(&plan), problems, undoable: true });
+    }
+
+    /// "Undo this import": the world gen edit (when nothing was edited after it) and the content the import added.
+    fn undo_parts(&mut self) {
+        let Some(u) = self.parts.undo.take() else { return };
+        let mut note = "Took the import back.".to_string();
+        if u.doc_step {
+            let still_top = self.editor.undo_steps().len() == u.steps_before + 1 && self.editor.undo_steps().last().is_some_and(|s| s.key == "parts-import");
+            if still_top {
+                self.editor.undo();
+            } else {
+                note = "Took back the entities, structures and loot tables; the world gen edit was followed by other edits, so use Undo / the history for it.".into();
+            }
+        }
+        self.ents.remove_imported(&u.entities, &u.textures, u.rules);
+        self.structs.remove_imported(&u.structures);
+        self.loot.remove_imported(&u.loot);
+        self.parts.done = None;
+        self.parts.problems.clear();
+        self.message = Some((true, note));
+    }
+
     /// "Save workspace as": a name box.
     fn workspace_dialog(&mut self, ctx: &egui::Context) {
         let Some(name) = self.shell.ws_dialog.as_mut() else { return };
@@ -2666,6 +2800,7 @@ impl App {
         self.layers_dialog(ctx);
         self.upgrade_dialog(ctx);
         self.pack_dialog(ctx);
+        self.parts_dialog(ctx);
         let Some(action) = self.confirm.clone() else { return };
         let mut done = None;
         egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -2749,6 +2884,7 @@ mod tests {
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
             stamps: stamps_ui::StampsPage::default(),
+            parts: parts_ui::PartsUi::default(),
             export_to: None,
             shell: Shell::default(),
             tools: tools::Tools::default(),
@@ -2816,6 +2952,7 @@ mod tests {
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
             stamps: stamps_ui::StampsPage::default(),
+            parts: parts_ui::PartsUi::default(),
             export_to: None,
             shell: Shell::default(),
             tools: tools::Tools::default(),
@@ -2985,6 +3122,7 @@ mod tests {
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
             stamps: stamps_ui::StampsPage::default(),
+            parts: parts_ui::PartsUi::default(),
             export_to: None,
             shell: Shell::default(),
             tools: tools::Tools::default(),

@@ -188,6 +188,22 @@ impl LootPage {
         self.base_fp = self.fingerprint();
     }
 
+    /// Takes back what [`Self::add_imported`] added.
+    pub fn remove_imported(&mut self, names: &[String]) {
+        self.items.retain(|i| !names.contains(&i.name));
+        self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
+    }
+
+    /// Parts import (`.mcpart`): add tables that were checked and renamed by the import plan.
+    pub fn add_imported(&mut self, list: Vec<(String, LootTable)>) {
+        for (name, table) in list {
+            self.items.push(LootItem { name, table });
+        }
+        if self.sel.is_none() && !self.items.is_empty() {
+            self.sel = Some(0);
+        }
+    }
+
     /// Add what the world's pack `pack_id` holds (the tables the page does not have yet).
     pub fn load_from_world(&mut self, folder: &Path, pack_id: &str) -> Result<String, String> {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };
@@ -949,6 +965,7 @@ fn edit_table(ui: &mut egui::Ui, it: &mut LootItem, simulate_it: &mut bool, remo
         if ui.button("Simulate this table").on_hover_text("Roll it many times (see the Simulator above)").clicked() {
             *simulate_it = true;
         }
+        crate::parts_ui::export_button(ui, crate::parts::Kind::Loot, &it.name);
         if ui.button("Remove table").on_hover_text("Delete this table from the pack").clicked() {
             *remove = true;
         }

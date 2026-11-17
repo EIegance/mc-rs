@@ -225,6 +225,7 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this formation").small()).clicked() {
                     ops.push(crate::surface::remove_entry(cx.cur, "formations", i));
                 }
+                crate::parts_ui::export_button(ui, crate::parts::Kind::Formation, &crate::parts::named(crate::parts::Kind::Formation, &f.name, i));
                 for p in cx.issues.iter().filter(|p| p.path.starts_with(&format!("formations[{i}]"))) {
                     ui.colored_label(ui.visuals().error_fg_color, format!("{}: {}", p.path, p.message));
                 }
