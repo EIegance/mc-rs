@@ -852,6 +852,7 @@ pub struct Target<'a> {
     /// The custom biomes (name, id) the world's registry already gave out: never reused.
     pub reg: &'a [(String, i32)],
     pub pack_id: &'a str,
+    pub base: mc_worldgen_config::BaseKind,
     pub names: Names,
     /// Where a tree goes when its own biome is not imported with it: the name of a biome of the open document.
     pub tree_biome: Option<&'a str>,
@@ -945,19 +946,64 @@ fn titled(label: &str, k: u32) -> String {
     }
 }
 
-/// Adds `item` to the list at `path` of `work` when the result still reads as a config. `Err`: why not (the work is left as it was).
-fn try_push(work: &mut Value, path: &str, item: Value) -> Result<(), String> {
+/// The document an import builds up, with the validator's issues it had before the piece being added (a piece may not bring new ones).
+struct Work {
+    doc: Value,
+    base: mc_worldgen_config::BaseKind,
+    issues: BTreeSet<String>,
+}
+
+impl std::ops::Deref for Work {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.doc
+    }
+}
+
+/// The validator's issues of a document as text; `None` when it does not read as a config.
+fn issue_set(doc: &Value, base: mc_worldgen_config::BaseKind) -> Option<BTreeSet<String>> {
+    let gen: GenConfig = serde_json::from_value(doc.clone()).ok()?;
+    Some(mc_worldgen_config::WorldgenConfig::new("part", base, gen).validate().iter().map(ToString::to_string).collect())
+}
+
+impl Work {
+    fn new(doc: &Value, base: mc_worldgen_config::BaseKind) -> Work {
+        Work { doc: doc.clone(), base, issues: issue_set(doc, base).unwrap_or_default() }
+    }
+}
+
+/// Adds `item` to the list at `path` of `work` when the result still reads as a config and the validator finds nothing new. `Err`: why not (the
+/// work is left as it was).
+fn try_push(work: &mut Work, path: &str, item: Value) -> Result<(), String> {
     let mut list = arr(work, path).to_vec();
     list.push(item);
     try_set(work, path, Value::Array(list))
 }
 
-fn try_set(work: &mut Value, path: &str, value: Value) -> Result<(), String> {
-    let mut next = work.clone();
+fn try_set(work: &mut Work, path: &str, value: Value) -> Result<(), String> {
+    let mut next = work.doc.clone();
     crate::model::set(&mut next, path, value)?;
-    serde_json::from_value::<GenConfig>(next.clone()).map_err(|e| e.to_string())?;
-    *work = next;
+    let gen: GenConfig = serde_json::from_value(next.clone()).map_err(|e| e.to_string())?;
+    let after: BTreeSet<String> = mc_worldgen_config::WorldgenConfig::new("part", work.base, gen).validate().iter().map(ToString::to_string).collect();
+    let new: Vec<&String> = after.difference(&work.issues).collect();
+    if !new.is_empty() {
+        return Err(format!("it would make the pack invalid: {}", new.iter().take(3).map(|m| m.as_str()).collect::<Vec<_>>().join("; ")));
+    }
+    work.doc = next;
+    work.issues = after;
     Ok(())
+}
+
+/// A piece that names a custom biome (40 and up) that is not imported with it would land in whatever biome has that id here: it is left out.
+fn dangling(plan: &mut Plan, idmap: &BTreeMap<i64, i64>, what: &str, v: &Value) -> bool {
+    let mut ids = BTreeSet::new();
+    collect_ids(v, &mut ids);
+    let bad: Vec<String> = ids.into_iter().filter(|i| !idmap.contains_key(i)).map(|i| i.to_string()).collect();
+    if bad.is_empty() {
+        return false;
+    }
+    plan.problems.push(format!("{what} names the biome id {} of the file's pack, which is not imported with it: left out (tick the biome too)", bad.join(", ")));
+    true
 }
 
 fn short_err(e: &str) -> String {
@@ -971,7 +1017,7 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     plan.problems.extend(missing);
     let items: Vec<&PartItem> = chosen.iter().filter_map(|r| part.get(r)).collect();
     let of = |k: Kind| items.iter().copied().filter(move |i| i.kind == k);
-    let mut work = t.doc.clone();
+    let mut work = Work::new(t.doc, t.base);
     let mut touched: Vec<String> = Vec::new();
     fn touch(p: &str, touched: &mut Vec<String>) {
         if !touched.iter().any(|x| x == p) {
@@ -1033,12 +1079,17 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
         if k > 0 {
             plan.lines.push(format!("stamp {} -> {name} (the name was taken)", s.name));
         }
+        // (the library is keyed by content: registering now lets the validator see the stamps the biomes name)
+        let _ = stamps::register(bytes);
         plan.stamps.push((name, bytes.clone()));
         plan.added += 1;
     }
 
     // ---- biomes and the rows that place them
     for (b, id, name, k, title) in &new_biomes {
+        if dangling(&mut plan, &idmap, &format!("the biome \"{}\"", b.name), &b.data) {
+            continue;
+        }
         let mut v = b.data.clone();
         remap_ids(&mut v, &idmap);
         v["id"] = json!(id);
@@ -1058,10 +1109,15 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
             }
             Err(e) => {
                 plan.problems.push(format!("the biome \"{}\" does not fit this Studio's config and was left out: {}", b.name, short_err(&e)));
+                // (nothing else may point at it)
+                idmap.remove(&b.data.get("id").and_then(Value::as_i64).unwrap_or(-1));
                 continue;
             }
         }
         for r in &b.rows {
+            if dangling(&mut plan, &idmap, &format!("a placement row of the biome \"{}\" ({})", b.name, r.path), &r.row) {
+                continue;
+            }
             let mut row = r.row.clone();
             remap_ids(&mut row, &idmap);
             if r.path == "bands" {
@@ -1080,6 +1136,9 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     let mut region_map: BTreeMap<String, String> = BTreeMap::new();
     let mut taken_regions: BTreeSet<String> = arr(&work, "layers.regions").iter().map(|r| str_of(r, "name").to_string()).filter(|n| !n.is_empty()).collect();
     for r in of(Kind::Region) {
+        if dangling(&mut plan, &idmap, &format!("the region \"{}\"", r.name), &r.data) {
+            continue;
+        }
         let mut v = r.data.clone();
         remap_ids(&mut v, &idmap);
         let old = str_of(&r.data, "name").to_string();
@@ -1096,6 +1155,9 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     }
     let mut taken_formations: BTreeSet<String> = arr(&work, "formations").iter().map(|r| str_of(r, "name").to_string()).filter(|n| !n.is_empty()).collect();
     for f in of(Kind::Formation) {
+        if dangling(&mut plan, &idmap, &format!("the formation \"{}\"", f.name), &f.data) {
+            continue;
+        }
         let mut v = f.data.clone();
         remap_ids(&mut v, &idmap);
         if let Some(rs) = v.get_mut("filter").and_then(|x| x.get_mut("regions")).and_then(Value::as_array_mut) {
@@ -1118,6 +1180,9 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     }
     let mut taken_features: BTreeSet<String> = arr(&work, "custom_features").iter().map(|r| str_of(r, "name").to_string()).filter(|n| !n.is_empty()).collect();
     for f in of(Kind::Feature) {
+        if dangling(&mut plan, &idmap, &format!("the custom feature \"{}\"", f.name), &f.data) {
+            continue;
+        }
         let mut v = f.data.clone();
         remap_ids(&mut v, &idmap);
         let old = str_of(&f.data, "name").to_string();
@@ -1132,6 +1197,9 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
         add_piece(&mut work, "custom_features", v, f, &mut plan, &mut touched);
     }
     for s in of(Kind::ShoreVariant) {
+        if dangling(&mut plan, &idmap, &format!("the shore variant \"{}\"", s.name), &s.data) {
+            continue;
+        }
         let mut v = s.data.clone();
         remap_ids(&mut v, &idmap);
         add_piece(&mut work, "layers.shore_variants", v, s, &mut plan, &mut touched);
@@ -1188,7 +1256,7 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     plan
 }
 
-fn add_piece(work: &mut Value, path: &str, v: Value, item: &PartItem, plan: &mut Plan, touched: &mut Vec<String>) {
+fn add_piece(work: &mut Work, path: &str, v: Value, item: &PartItem, plan: &mut Plan, touched: &mut Vec<String>) {
     match try_push(work, path, v) {
         Ok(()) => {
             if !touched.iter().any(|x| x == path) {
@@ -1347,6 +1415,9 @@ fn plan_content(part: &Part, items: &[&PartItem], t: &Target, idmap: &BTreeMap<i
                 def.title = titled(&def.title, k);
             }
         }
+        if dangling(plan, idmap, &format!("the structure \"{}\"", s.name), &json!({"biomes": def.standalone.biomes})) {
+            continue;
+        }
         for b in &mut def.standalone.biomes {
             if let Some(&nb) = idmap.get(&i64::from(*b)) {
                 *b = nb as i32;
@@ -1368,6 +1439,9 @@ fn plan_content(part: &Part, items: &[&PartItem], t: &Target, idmap: &BTreeMap<i
                 continue;
             }
         };
+        if dangling(plan, idmap, &format!("the spawn rule \"{}\"", s.name), &json!({"biomes": rule.biomes})) {
+            continue;
+        }
         for b in &mut rule.biomes {
             if let Some(&nb) = idmap.get(&i64::from(*b)) {
                 *b = nb as i32;
@@ -1426,7 +1500,7 @@ mod tests {
     }
 
     fn target<'a>(doc: &'a Value, reg: &'a [(String, i32)], names: Names) -> Target<'a> {
-        Target { doc, reg, pack_id: "mine", names, tree_biome: None }
+        Target { doc, reg, pack_id: "mine", base: mc_worldgen_config::BaseKind::VanillaDefault, names, tree_biome: None }
     }
 
     fn source<'a>(e: &'a Editor, vanilla: &'a Value, content: &'a BTreeMap<String, Vec<u8>>, stamps: &'a [(String, String)]) -> Source<'a> {
@@ -1582,7 +1656,7 @@ mod tests {
         // the target already has a loot table called extra and a structure called hut
         let names = Names { loot: vec!["extra".into()], structures: vec!["hut".into()], ..Names::default() };
         let t = Editor::new(WorldgenConfig::vanilla());
-        let plan = plan_import(&part, &[hut], &Target { doc: t.doc(), reg: &[], pack_id: "other", names, tree_biome: None });
+        let plan = plan_import(&part, &[hut], &Target { doc: t.doc(), reg: &[], pack_id: "other", base: mc_worldgen_config::BaseKind::VanillaDefault, names, tree_biome: None });
         assert!(plan.problems.is_empty(), "{:?}", plan.problems);
         let c = &plan.content;
         assert_eq!(c.structures.len(), 1);
@@ -1647,7 +1721,7 @@ mod tests {
         let none = plan_import(&part, std::slice::from_ref(&tr), &target(t.doc(), &[], Names::default()));
         assert_eq!(none.problems.len(), 1);
         // into the picked one
-        let plan = plan_import(&part, &[tr], &Target { doc: t.doc(), reg: &[], pack_id: "x", names: Names::default(), tree_biome: Some("surface_biome") });
+        let plan = plan_import(&part, &[tr], &Target { doc: t.doc(), reg: &[], pack_id: "x", base: mc_worldgen_config::BaseKind::VanillaDefault, names: Names::default(), tree_biome: Some("surface_biome") });
         assert!(plan.problems.is_empty(), "{:?}", plan.problems);
         apply_plan(&mut t, &plan, 1.0);
         let trees = &t.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees;
@@ -1745,6 +1819,65 @@ mod tests {
         bad.files.insert("worldgen/stamps/flat.stamp".into(), b"junk".to_vec());
         let plan = plan_import(&bad, &[ItemRef::new(Kind::Stamp, "flat")], &target(e.doc(), &[], Names::default()));
         assert!(plan.stamps.is_empty() && plan.problems.len() == 1);
+    }
+
+    #[test]
+    fn a_piece_that_names_a_biome_that_is_not_imported_is_left_out() {
+        // a pack with biome 40, a formation that stands in it and a spawn rule for it
+        let mut e = editor_with_biomes(1);
+        e.set("formations", json!([{"name": "stack1", "kind": "pillar", "filter": {"biomes": [40]}}]), 5.0).unwrap();
+        let mut content = BTreeMap::new();
+        let rule = SpawnRule { mob: "cave_zombie".into(), biomes: vec![40], ..SpawnRule::default() };
+        content.insert("spawns.json".into(), mc_content::entities::SpawnsFile { rules: vec![rule], ..Default::default() }.to_json().into_bytes());
+        let vanilla = vanilla_doc();
+        let cat = catalogue(&source(&e, &vanilla, &content, &[]));
+        // exported WITHOUT the biome (its dependency unticked)
+        let only = [ItemRef::new(Kind::Formation, "stack1"), ItemRef::new(Kind::Spawn, "spawn_1")];
+        let part = roundtrip(&build_part(&cat, &only, &meta()).unwrap());
+        // the target has an unrelated custom biome with the same id 40
+        let target_ed = editor_with_biomes(1);
+        let plan = plan_import(&part, &only, &target(target_ed.doc(), &[], Names::default()));
+        assert!(plan.edits.is_empty(), "the formation must not land in the unrelated biome 40: {:?}", plan.edits);
+        assert!(plan.content.spawns.is_empty(), "nor the spawn rule");
+        assert_eq!(plan.problems.len(), 2, "{:?}", plan.problems);
+        assert!(plan.problems.iter().all(|p| p.contains("not imported with it")), "{:?}", plan.problems);
+        // with the biome ticked the ids follow it
+        let all = closure(&cat, &only);
+        let full = roundtrip(&build_part(&cat, &all, &meta()).unwrap());
+        let plan = plan_import(&full, &only, &target(target_ed.doc(), &[], Names::default()));
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        assert_eq!(plan.content.spawns[0].biomes, vec![41]);
+    }
+
+    #[test]
+    fn an_import_never_leaves_the_pack_invalid() {
+        let e = editor_with_biomes(1);
+        let vanilla = vanilla_doc();
+        let content = empty_content();
+        let cat = catalogue(&source(&e, &vanilla, &content, &[]));
+        let r = ItemRef::new(Kind::Biome, "surface_biome");
+        let mut part = roundtrip(&build_part(&cat, std::slice::from_ref(&r), &meta()).unwrap());
+        // a biome the validator refuses (a registry name has no spaces)
+        part.items[0].data["name"] = json!("Bad Name");
+        let mut t = Editor::new(WorldgenConfig::vanilla());
+        let plan = plan_import(&part, &[part.items[0].item_ref()], &target(t.doc(), &[], Names::default()));
+        assert!(plan.edits.is_empty(), "{:?}", plan.edits);
+        assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+        assert!(plan.problems[0].contains("invalid"), "{}", plan.problems[0]);
+        // its good twin comes in and the document still validates (Fly / Apply stay on)
+        let good = roundtrip(&build_part(&cat, &[r.clone()], &meta()).unwrap());
+        let plan = plan_import(&good, &[r], &target(t.doc(), &[], Names::default()));
+        apply_plan(&mut t, &plan, 1.0);
+        assert!(t.issues().is_empty(), "{:?}", t.issues());
+        // a pack that was already invalid before is not made worse, and not blamed for what it had
+        let mut broken = Editor::new(WorldgenConfig::vanilla());
+        broken.set("terrain.sea_level", json!(100_000), 0.0).ok();
+        if !broken.issues().is_empty() {
+            let before = broken.issues().len();
+            let plan = plan_import(&good, &[ItemRef::new(Kind::Biome, "surface_biome")], &target(broken.doc(), &[], Names::default()));
+            apply_plan(&mut broken, &plan, 1.0);
+            assert_eq!(broken.issues().len(), before, "{:?}", broken.issues());
+        }
     }
 
     #[test]

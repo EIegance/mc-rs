@@ -233,12 +233,21 @@ impl EntityContent {
         problems
     }
 
-    /// Takes back what [`Self::add_imported`] added: the named variants and textures and the last `rules` spawn rules.
-    pub fn remove_imported(&mut self, variants: &[String], textures: &[String], rules: usize) {
-        self.items.retain(|i| !variants.contains(&i.name));
-        self.textures.retain(|t| !textures.contains(&t.stem));
-        let keep = self.rules.len().saturating_sub(rules);
-        self.rules.truncate(keep);
+    /// The PNG a texture of the page is stored as (what an import's undo compares with).
+    pub fn texture_png(&self, stem: &str) -> Option<Vec<u8>> {
+        self.textures.iter().find(|t| t.stem == stem).map(|t| t.png.clone())
+    }
+
+    /// Takes back what [`Self::add_imported`] added: the variants and textures that are still as imported and one spawn rule equal to each added.
+    pub fn remove_imported(&mut self, variants: &[(String, EntityDef)], textures: &[(String, Vec<u8>)], rules: &[SpawnRule]) {
+        // (only what still equals what the import added: a variant the person edited or made again under the name stays)
+        self.items.retain(|i| !variants.iter().any(|(n, d)| *n == i.name && *d == i.def));
+        self.textures.retain(|t| !textures.iter().any(|(s, p)| *s == t.stem && *p == t.png));
+        for r in rules {
+            if let Some(at) = self.rules.iter().rposition(|x| x == r) {
+                self.rules.remove(at);
+            }
+        }
         self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
         self.sel_tex = self.sel_tex.filter(|i| *i < self.textures.len());
         self.biome_edit = None;
