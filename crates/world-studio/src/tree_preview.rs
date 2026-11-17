@@ -356,7 +356,8 @@ impl TreePreview {
 pub fn panel(ui: &mut egui::Ui, id: egui::Id, tree: &serde_json::Value) {
     let state: Arc<Mutex<TreePreview>> = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(TreePreview::default()))).clone());
     let parsed: Result<CustomTree, String> = serde_json::from_value(tree.clone()).map_err(|e| e.to_string());
-    if let Ok(mut p) = state.lock() {
+    let guard = state.lock();
+    if let Ok(mut p) = guard {
         p.show(ui, parsed.as_ref().map_err(String::clone));
     }
 }

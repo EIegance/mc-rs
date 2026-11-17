@@ -124,12 +124,12 @@ mod tests {
     fn editor() -> Editor {
         let mut e = Editor::new(WorldgenConfig::vanilla());
         let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
-        run(&mut e, Some(op), 0.0);
+        run(&mut e, |_| Some(op), 0.0);
         e
     }
 
-    fn run(e: &mut Editor, op: Option<Op>, now: f64) {
-        match op.expect("an edit") {
+    fn run(e: &mut Editor, op: impl FnOnce(&Value) -> Option<Op>, now: f64) {
+        match op(e.doc()).expect("an edit") {
             Op::Set(p, v) => {
                 e.set(&p, v, now).unwrap();
             }
@@ -157,27 +157,27 @@ mod tests {
     #[test]
     fn a_shape_tree_is_added_edited_validated_and_survives_a_base_change() {
         let mut e = editor();
-        run(&mut e, add_custom_tree(e.doc(), 0, "shape"), 1.0);
+        run(&mut e, |d| add_custom_tree(d, 0, "shape"), 1.0);
         let tp = "band_biomes[0].decoration.custom_trees[0]";
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         assert!(e.doc()["band_biomes"][0]["decoration"]["custom_trees"][0].get("shape").is_some());
         // the rows' edits are plain sets under shape.*
-        run(&mut e, Some(Op::Set(format!("{tp}.shape.canopy.shape"), json!("cone"))), 2.0);
-        run(&mut e, Some(Op::Set(format!("{tp}.shape.canopy.radius[1]"), json!(5))), 3.0);
-        run(&mut e, Some(Op::Set(format!("{tp}.shape.trunk.style"), json!("forked"))), 4.0);
+        run(&mut e, |_| Some(Op::Set(format!("{tp}.shape.canopy.shape"), json!("cone"))), 2.0);
+        run(&mut e, |_| Some(Op::Set(format!("{tp}.shape.canopy.radius[1]"), json!(5))), 3.0);
+        run(&mut e, |_| Some(Op::Set(format!("{tp}.shape.trunk.style"), json!("forked"))), 4.0);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         let t = &e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees[0];
         let s = t.shape.as_ref().unwrap();
         assert_eq!((s.canopy.shape, s.canopy.radius, s.trunk.style), (CanopyShape::Cone, [2, 5], TrunkStyle::Forked));
         // a number out of range is refused on its field
-        run(&mut e, Some(Op::Set(format!("{tp}.shape.canopy.density"), json!(3.0))), 5.0);
+        run(&mut e, |_| Some(Op::Set(format!("{tp}.shape.canopy.density"), json!(3.0))), 5.0);
         assert!(e.issues().iter().any(|i| i.path == format!("{tp}.shape.canopy.density")), "{:?}", e.issues());
-        run(&mut e, Some(Op::Set(format!("{tp}.shape.canopy.density"), json!(0.7))), 6.0);
+        run(&mut e, |_| Some(Op::Set(format!("{tp}.shape.canopy.density"), json!(0.7))), 6.0);
         // another base takes the shape away; going back to the shape base brings the defaults
-        run(&mut e, set_custom_base(e.doc(), 0, 0, "oak"), 7.0);
+        run(&mut e, |d| set_custom_base(d, 0, 0, "oak"), 7.0);
         assert!(e.doc()["band_biomes"][0]["decoration"]["custom_trees"][0].get("shape").is_none());
         assert!(e.issues().is_empty(), "{:?}", e.issues());
-        run(&mut e, set_custom_base(e.doc(), 0, 0, "shape"), 8.0);
+        run(&mut e, |d| set_custom_base(d, 0, 0, "shape"), 8.0);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         let t = &e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees[0];
         assert_eq!(t.shape, Some(TreeShape::default()));
@@ -187,7 +187,7 @@ mod tests {
     fn the_rows_draw_headless_with_and_without_a_shape() {
         let ctx = egui::Context::default();
         let mut e = editor();
-        run(&mut e, add_custom_tree(e.doc(), 0, "shape"), 1.0);
+        run(&mut e, |d| add_custom_tree(d, 0, "shape"), 1.0);
         let tp = "band_biomes[0].decoration.custom_trees[0]";
         let doc = e.doc().clone();
         let issues = e.issues().to_vec();
