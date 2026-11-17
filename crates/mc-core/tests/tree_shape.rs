@@ -1,6 +1,8 @@
 //! The free-form tree base (`TreeBase::Shape`): every trunk, canopy and root style grows logs and leaves, the same seed grows the same tree, the
 //! size cap holds, and a tree without clear space (or on bad ground) does not grow.
 
+#![allow(clippy::field_reassign_with_default)]
+
 use mc_core::tree_custom::place_custom;
 use mc_core::tree_shape::{plan, Need};
 use mc_core::world::{ChunkSource, World};
