@@ -38,7 +38,7 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
     orientation meta of its axis (kept right through a quarter turn). Leaves (18, 161) get the no-decay bit. Refused as materials (2026-11-17
     audit): fluids (allowed only in a `surface` or `sea_floor` copy with `replace` = ground), fire, portals, tile-entity blocks (chests,
     spawners, signs...), attached blocks (torches, rails, doors, buttons...) and the anvil and dragon egg. Sand and gravel are allowed: one that
-    a copy leaves hanging over air, a fluid or fire becomes sandstone or cobblestone (`settle`; a carver that undercuts it later leaves it
+    a copy leaves hanging over air, a fluid or fire becomes sandstone or stone (`settle`; a carver that undercuts it later leaves it
     floating, as vanilla sand does). Plants stay allowed.
   - `chance`: the primitive is only part of some copies.
 - **Variation** `{ rotate, mirror, scale[2], erosion }`: rotate = random quarter turn, mirror = random x flip, scale multiplies sizes and offsets,

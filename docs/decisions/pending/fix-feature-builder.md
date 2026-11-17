@@ -6,5 +6,5 @@
   memo per candidate), scratch chunks 32 keyed by (cx, cz, height) (was a FIFO of 8). No validation bound on count x cluster.
 - Materials (#6): `material_problem` refuses fluids (except surface/sea floor with replace = ground), fire, portals, tile-entity blocks,
   attached blocks, anvil/dragon egg. Sand and gravel stay allowed (the presets use gravel): `settle` turns one hanging over air, a fluid or
-  fire into sandstone/cobblestone after each pass. Plants stay allowed (bushes, meadow patches) although they pop off when floating.
+  fire into sandstone/stone after each pass. Plants stay allowed (bushes, meadow patches) although they pop off when floating.
 - Leaves in a mix get the no-decay bit (#7). Studio sample stats cached by the feature's JSON (#21).

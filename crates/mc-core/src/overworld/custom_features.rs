@@ -416,13 +416,13 @@ fn falls(b: u8) -> bool {
     matches!(b, 12 | 13)
 }
 
-/// What a falling block a copy wrote becomes when nothing holds it up (the stand-ins later versions use: sandstone for sand, cobblestone
-/// for gravel).
+/// What a falling block a copy wrote becomes when nothing holds it up: sandstone for sand, stone for gravel (as the extra carvers do with
+/// the sand and gravel they undercut).
 fn stand_in(b: u8) -> u8 {
     if b == 12 {
         24
     } else {
-        4
+        1
     }
 }
 

@@ -601,7 +601,7 @@ pub fn sea_floor_rocks() -> CustomFeature {
 /// its first update (a fluid flows, fire spreads, a torch or rail without its support pops off, a portal breaks) or one that needs a tile
 /// entity (a chest, a spawner, a sign: none is made) would not stay as built. A fluid is allowed in a copy on the ground or the sea floor
 /// that is cut into the ground (`replace` = Ground), where the terrain holds it. Sand and gravel are allowed: the generator turns one that
-/// hangs over air into sandstone or cobblestone. Plants (flowers, grass, vines) stay allowed: a bush or a meadow patch wants them.
+/// hangs over air into sandstone or stone. Plants (flowers, grass, vines) stay allowed: a bush or a meadow patch wants them.
 pub fn material_problem(id: i32, place: Where, replace: Replace) -> Option<&'static str> {
     match id {
         8..=11 if matches!(place, Where::Surface | Where::SeaFloor) && replace == Replace::Ground => None,

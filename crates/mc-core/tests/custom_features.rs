@@ -408,7 +408,7 @@ fn a_dense_feature_is_the_same_from_the_caches() {
     assert!(once.iter().map(|r| count(&r.blocks, MARK)).sum::<usize>() > 100);
 }
 
-/// Audit #6: sand and gravel that a copy hangs over air are held up as sandstone and cobblestone; resting on something they stay.
+/// Audit #6: sand and gravel that a copy hangs over air are held up as sandstone and stone; resting on something they stay.
 #[test]
 fn floating_sand_and_gravel_are_held_up() {
     let mut f = marker(Where::Floating);
@@ -431,7 +431,7 @@ fn floating_sand_and_gravel_are_held_up() {
                         kept += 1;
                         assert!(!matches!(col[y - 1], 0 | 8..=11 | 51), "sand or gravel over {} at y {y}", col[y - 1]);
                     }
-                    24 | 4 => held += 1,
+                    24 | 1 => held += 1,
                     _ => {}
                 }
             }
