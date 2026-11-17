@@ -40,6 +40,8 @@ pub mod tiers;
 pub mod village_data;
 pub mod walk;
 #[cfg(test)]
+mod a5_audit_tests;
+#[cfg(test)]
 mod audit1115_tests;
 #[cfg(test)]
 mod balance_report;

@@ -118,10 +118,10 @@ pub fn days_for(cfg: &VoxConfig, level: i32) -> i32 {
 
 // ---- alpha 5 (A5-6): trade XP gates the levels -------------------------------------------------------------------------------------------------------------
 
-/// Whether the villager levels by trade XP (`levels.trade-xp` under the work switch and the levels part): its profession trades. A Consul, a nitwit and an unemployed
+/// Whether the villager levels by trade XP (`levels.trade-xp` under the work switch and the levels part): its profession trades. XP comes from the trades of the economy (a guard's from its kills): with the economy off the good-day progress levels it. A Consul, a nitwit and an unemployed
 /// villager have no trades and keep the good-day progress (user: "trades only", the building requirement unlocks each level).
 pub fn xp_mode(cfg: &VoxConfig, prof: Prof) -> bool {
-    cfg.parts.levels && cfg.parts.work && cfg.levels_trade_xp && crate::vox_ext::prof::trades(prof)
+    cfg.parts.levels && cfg.parts.work && cfg.levels_trade_xp && crate::vox_ext::prof::trades(prof) && (cfg.parts.economy || prof == Prof::Guard)
 }
 
 /// `xp` after `gain` more, held at the next level's threshold (the bar shows full and locked until the building catches up) and never below the level's own.

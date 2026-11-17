@@ -9,8 +9,9 @@
 
 use super::super::ai::Navigation;
 use super::gear::{condition_pct, gear_of};
+use super::rules::{self, Activity};
 use super::schedule::{vox_mut, PHASE_DELIVER};
-use super::stores::{choose_delivery, post_accepts, smith_slots};
+use super::stores::{choose_delivery, deliverable, post_accepts, smith_slots};
 use super::*;
 use crate::vox_ext::types::flag;
 use crate::vox_ext::work::Store;
@@ -19,6 +20,9 @@ use crate::vox_ext::work::Store;
 const CARRY_FOOD: i32 = 16;
 /// Food points a store must hold before its producer carries some to the larder.
 const FOOD_MIN: i32 = 10;
+
+/// Ticks a producer or porter whose pick found nothing to carry waits before it looks again.
+const IDLE_RECHECK: i64 = 600;
 
 /// One planned walk: where it goes, and what it takes from which store first (a porter first goes to the station, `stack` none).
 struct Plan {
@@ -64,6 +68,9 @@ impl World {
                 let vox = self.vox.as_ref()?;
                 let cap = i32::from(if armour { vox.villages[vi].forge_armour } else { vox.villages[vi].forge_weapon });
                 let own = vox.stores.get(&job)?;
+                if !own.items.iter().any(|s| deliverable(cfg, s)) {
+                    return None;
+                }
                 let (post, piece) = choose_delivery(cfg, own, &self.vox_post_stores(vi), armour, cap)?;
                 Some(Plan { to: post, from: Some(job), stack: Some(piece) })
             }
@@ -100,7 +107,7 @@ impl World {
                         let vox = self.vox.as_ref()?;
                         (i32::from(if armour { vox.villages[vi].forge_armour } else { vox.villages[vi].forge_weapon }), vox.stores.get(&pos)?)
                     };
-                    if choose_delivery(cfg, own, &self.vox_post_stores(vi), armour, cap).is_some() {
+                    if own.items.iter().any(|s| deliverable(cfg, s)) && choose_delivery(cfg, own, &self.vox_post_stores(vi), armour, cap).is_some() {
                         return Some(Plan { to: pos, from: None, stack: None });
                     }
                 }
@@ -122,10 +129,16 @@ impl World {
         if !cfg.parts.work || ax.age < 0 || tod < cfg.schedule_work_start || tod >= cfg.schedule_sleep_start {
             return None;
         }
+        // (alpha 5 audit: the villager's own clock, as the schedule pick reads it: the offset and the profession's frame move the work window)
+        let st = if cfg.parts.village_life { (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000) } else { tod };
+        let st = self.vox_frame_st(cfg, v, st);
+        let act = rules::activity(cfg, st);
         if let Some(to) = v.to {
-            return Some((PHASE_DELIVER, (to[0], to[1], to[2])));
+            // a carrier goes on through the work window and the gathering, not through the meal or the night
+            return matches!(act, Activity::Work | Activity::Gather).then_some((PHASE_DELIVER, (to[0], to[1], to[2])));
         }
-        if v.flags & flag::DELIVERED != 0 {
+        // a fresh walk starts only in the villager's own work time
+        if v.flags & flag::DELIVERED != 0 || act != Activity::Work {
             return None;
         }
         let producer = v.job.is_some() && v.flags & flag::WORKED != 0 && matches!(v.prof, Prof::Armorer | Prof::Weaponsmith | Prof::Farmer | Prof::Fisherman | Prof::Butcher);
@@ -133,13 +146,23 @@ impl World {
         if !producer && !porter {
             return None;
         }
-        if porter && tod < (cfg.schedule_work_start + cfg.schedule_gather_start) / 2 {
+        if porter && st < (cfg.schedule_work_start + cfg.schedule_gather_start) / 2 {
             return None;
         }
         if running != PHASE_DELIVER && (self.time / 10 + e.id as i64) % 4 != 0 {
             return None;
         }
-        let plan = self.vox_deliver_plan(cfg, v, porter)?;
+        // (nothing to carry: not looked at again for `IDLE_RECHECK` ticks; a store fills at the work, not every few ticks)
+        let now = self.time;
+        if self.vox.as_ref().is_some_and(|w| w.rt.deliver_cd.get(&e.id).is_some_and(|t| *t > now)) {
+            return None;
+        }
+        let Some(plan) = self.vox_deliver_plan(cfg, v, porter) else {
+            if let Some(w) = self.vox.as_mut() {
+                w.rt.deliver_cd.insert(e.id, now + IDLE_RECHECK);
+            }
+            return None;
+        };
         Some((PHASE_DELIVER, (plan.to[0], plan.to[1], plan.to[2])))
     }
 
@@ -203,7 +226,7 @@ impl World {
         let d2 = (dest.0 as f64 + 0.5 - e.x).powi(2) + (dest.1 as f64 - e.y).powi(2) + (dest.2 as f64 + 0.5 - e.z).powi(2);
         if d2 > 3.5 * 3.5 {
             if *timer >= cfg.deliver_give_up {
-                self.vox_deliver_abort(cfg, ax);
+                self.vox_deliver_abort(cfg, e, ax);
                 return;
             }
             if spot.is_none() {
@@ -289,7 +312,7 @@ impl World {
         if left > 0 {
             let mut rest = carry.copy();
             rest.size = left;
-            self.vox_deliver_keep(cfg, ax, rest);
+            self.vox_deliver_keep(cfg, e, ax, rest, Some(to));
         }
         self.entity_notify(EntityEvent::Sound { name: "random.pop", x: e.x, y: e.y, z: e.z, volume: 0.3, pitch: 1.0, except: None });
         let v = vox_mut(ax);
@@ -329,26 +352,41 @@ impl World {
         vox.stores.iter().filter(|(p, s)| s.prof == want && self.vox_rec_near(**p) == Some(vi)).map(|(p, _)| *p).min()
     }
 
-    /// What a carrier could not hand over goes back into its own store (a smith) or its pocket.
-    fn vox_deliver_keep(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, st: ItemStack) {
+    /// What a carrier could not hand over goes back into its own store (a smith), else a smith's store of the right trade near `near`, else its pocket. Gear never goes
+    /// into the pocket (nothing there ever uses it, and a full pocket drops the rest): what no store takes lies on the ground where the carrier stands.
+    fn vox_deliver_keep(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx, st: ItemStack, near: Option<[i32; 3]>) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
-        let (job, prof) = (v.job, v.prof.id());
-        let left = match (job, self.vox.as_mut()) {
+        let (job, prof, bell) = (v.job, v.prof.id(), v.bell);
+        let is_gear = gear_of(st.id).is_some();
+        let mut left = match (job, self.vox.as_mut()) {
             (Some(j), Some(w)) if w.stores.contains_key(&j) => w.store_put(j, prof, &st),
             _ => st.size,
         };
+        if left > 0 && is_gear {
+            let mut rest = st.copy();
+            rest.size = left;
+            let station = near.or(bell).or(job).and_then(|at| self.vox_repair_station(at, &rest));
+            if let (Some(s), Some(w)) = (station, self.vox.as_mut()) {
+                let sprof = w.stores.get(&s).map_or(prof, |x| x.prof);
+                left = w.store_put(s, sprof, &rest);
+            }
+        }
         if left > 0 {
             let mut rest = st;
             rest.size = left;
-            super::schedule::add_item(cfg, &mut vox_mut(ax).inventory, rest);
+            if is_gear {
+                self.add_entity(Entity::Item(crate::entity::ItemEntity::new(e.x, e.y + 0.5, e.z, rest)));
+            } else {
+                super::schedule::add_item(cfg, &mut vox_mut(ax).inventory, rest);
+            }
         }
     }
 
     /// The walk did not get there in `deliver.give-up` ticks: the stack is kept, the walk is over for today.
-    fn vox_deliver_abort(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx) {
+    fn vox_deliver_abort(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx) {
         let carry = ax.vil.vox.as_deref().and_then(|v| v.carry.clone());
         if let Some(c) = carry {
-            self.vox_deliver_keep(cfg, ax, c);
+            self.vox_deliver_keep(cfg, e, ax, c, None);
         }
         let v = vox_mut(ax);
         (v.carry, v.to) = (None, None);

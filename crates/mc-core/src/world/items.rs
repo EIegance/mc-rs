@@ -493,7 +493,7 @@ pub(super) fn small_take_damage(base: &mut crate::entity::EntityBase, health: &m
 /// stack merges into the larger (by calling it the other way round); if they fit, `item` takes the sum, the longer
 /// pickup delay and the lower age, and `this` is removed.
 fn item_merge_with(this: &mut ItemEntity, item: &mut ItemEntity) -> bool {
-    if this.base.removed || item.base.removed {
+    if this.base.removed || item.base.removed || this.is_show() || item.is_show() {
         return false;
     }
     let (mine, theirs) = (&this.stack, &item.stack);

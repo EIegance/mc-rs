@@ -759,7 +759,15 @@ pub struct ItemEntity {
     pub hover_start: f32,
 }
 
+/// The pickup delay of a village show item (a thrown hand-out that is only drawn): it never reaches 0 in its 12 ticks.
+pub const SHOW_PICKUP_DELAY: i32 = 32767;
+
 impl ItemEntity {
+    /// A village show item (alpha 5 hand-out): not for merging, hoppers or pickup.
+    pub fn is_show(&self) -> bool {
+        self.pickup_delay > SHOW_PICKUP_DELAY - 1000
+    }
+
     /// `new ItemEntity(world, x, y, z, stack)`: 0.25 x 0.25, rising at 0.2; yaw and x / z velocity come from
     /// `Math.random` in vanilla and are set when it is added.
     pub fn new(x: f64, y: f64, z: f64, stack: crate::item::ItemStack) -> Self {
