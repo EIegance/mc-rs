@@ -15,7 +15,8 @@ Decisions (the audit left these open):
   that has just gone is thus pruned within 30 s at worst (it was 1 s).
 - Cover mask: skipped only without the full detail ring (the ring changes the mask every tick); the key is (meshed generation, window, player column).
 - Visible-mirror log: window^2 / 4 columns, at least 1024.
-- Chunk table: `reserve_chunk_table` asks for (window + 2)^2 chunks every 20 ticks (a no-op once it has them), so a new world / other render distance is covered without a hook.
+- Chunk-table reserve (`reserve_chunk_table`, commit 8a73a68a9): SHELVED (reverted, helpers removed). The fill's worst main-thread frames did not measurably change (worst 28-43 ms
+  with and without it; frames over 20 ms fewer in the quiet single-player rounds, not with a dedicated server), and it cannot be told apart from the other items in the A/B.
 - Not done (left in the audit): `extent` incrementally in `fill_gate::scan` (the bit-test scan is cheap; measure first), boxing `Chunk` (M-L, mc-core).
 
 Measurement path: `stress.py` scenarios `far80` / `farfly80` / `farfast80` (PC GPU, needs `rd_extreme_bench.py gen --view 80`); `rd80_vm.py` + `rd80_report.py`
