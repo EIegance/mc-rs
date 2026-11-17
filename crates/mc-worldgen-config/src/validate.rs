@@ -728,6 +728,9 @@ impl Validator<'_> {
             for (j, b) in t.soil.iter().enumerate() {
                 self.block(&format!("{q}.soil[{j}]"), *b);
             }
+            if let Some(b) = t.decor.as_ref().and_then(|d| d.base_block) {
+                self.block(&format!("{q}.decor.base_block.block.id"), b.block.id);
+            }
         }
         if !d.custom_trees.is_empty() {
             let total: u64 = d.trees.iter().map(|t| u64::from(t.weight)).sum::<u64>() + d.custom_trees.iter().map(|t| u64::from(t.weight)).sum::<u64>();

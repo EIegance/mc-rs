@@ -43,6 +43,7 @@ mod sculpt;
 mod stamps_ui;
 mod structures_ui;
 mod decoration_ui;
+mod tree_decor_ui;
 mod tree_preview;
 mod tree_shape_ui;
 mod formations_ui;

@@ -4,12 +4,12 @@
 //!
 //! The panel re-grows the samples 150 ms after the last change of a value ("debounce": dragging a number does not grow a tree per frame);
 //! "Another sample" picks new seeds. Drag turns the view, the wheel zooms (and is taken from the page, which would scroll under it), double click
-//! resets. Every base works, the vanilla ones included: the samples go through `place_custom` like the decorator's trees.
+//! resets. Every base works, the vanilla ones included: the samples go through `place_custom` like the decorator's trees (decorations included).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use mc_core::tree_custom::place_custom;
+use mc_core::tree_custom::place_custom_in;
 use mc_core::world::{ChunkSource, World};
 use mc_jvm::JavaRandom;
 use mc_worldgen_config::CustomTree;
@@ -113,10 +113,15 @@ fn base_color(id: i32, meta: i32, face: usize) -> [f32; 3] {
             _ => [0.28, 0.56, 0.17],
         },
         5 => [0.62, 0.50, 0.31],
+        39 => [0.55, 0.42, 0.30],
+        40 => [0.78, 0.18, 0.15],
+        48 => [0.36, 0.50, 0.34],
+        78 => [0.96, 0.98, 1.0],
         99 => [0.58, 0.43, 0.29],
         100 => [0.75, 0.15, 0.12],
         106 => [0.25, 0.50, 0.18],
         110 => [0.42, 0.34, 0.40],
+        127 => [0.50, 0.30, 0.12],
         _ => [0.62, 0.62, 0.62],
     }
 }
@@ -179,7 +184,8 @@ pub fn grow_scene(tree: &CustomTree, seed: i64, samples: usize) -> Scene {
     let mut grew = 0;
     for (i, &x) in xs.iter().enumerate() {
         let rnd = JavaRandom::new(seed.wrapping_mul(7919).wrapping_add(i as i64 * 104_729 + 13));
-        if place_custom(&mut w, &rnd, tree, x, ty, Z0) {
+        // (the preview has no biome: a snow cap that waits for a cold one is shown)
+        if place_custom_in(&mut w, &rnd, tree, x, ty, Z0, true) {
             grew += 1;
         }
     }

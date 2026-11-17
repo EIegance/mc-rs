@@ -558,6 +558,27 @@ pub fn set_custom_key(cur: &Value, idx: usize, i: usize, key: &str, value: Optio
     })
 }
 
+/// Puts decoration group `group` (`vines`, `cocoa`, ...) of custom tree `i` to `value` (`None` switches it off); the `decor` key leaves the tree with
+/// its last group.
+pub fn set_custom_decor(cur: &Value, idx: usize, i: usize, group: &str, value: Option<Value>) -> Option<Op> {
+    with_decoration(cur, idx, |d| {
+        let mut v = items(d, "custom_trees");
+        let t = v.get_mut(i)?.as_object_mut()?;
+        let mut decor = t.get("decor").and_then(Value::as_object).cloned().unwrap_or_default();
+        match value {
+            Some(x) => decor.insert(group.to_string(), x),
+            None => decor.remove(group),
+        };
+        if decor.is_empty() {
+            t.remove("decor");
+        } else {
+            t.insert("decor".into(), Value::Object(decor));
+        }
+        d.insert("custom_trees".into(), Value::Array(v));
+        Some(())
+    })
+}
+
 /// Custom tree `i` rebuilt on another base: its name and weight stay, the parameters go (they belong to the old generator).
 pub fn set_custom_base(cur: &Value, idx: usize, i: usize, base: &str) -> Option<Op> {
     with_decoration(cur, idx, |d| {
@@ -776,7 +797,9 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
     let block = Kind::Block;
     let meta = Kind::Int { lo: 0, hi: 15 };
     if base.takes(P::Height) {
-        let tip = if matches!(base, TreeBase::Jungle | TreeBase::GiantJungle) {
+        let tip = if base == TreeBase::JungleBush {
+            "How many logs the bush's trunk has (min, max); the leaves sit on top of the last one"
+        } else if matches!(base, TreeBase::Jungle | TreeBase::GiantJungle) {
             "Height range (min, max). The generator picks a size from min up to max - 2 and adds 0 to 2"
         } else {
             "Height range (min, max), both included"
@@ -812,8 +835,17 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
         }
     }
     if base.takes(P::LeafRadius) {
-        let hi = if base == TreeBase::JungleBush { 3 } else { 4 };
-        opt_number(ui, cx, tp, sel, i, t, set_custom_key, "leaf_radius", "Leaf radius", "How far the widest layer of leaves reaches from the trunk", i64::from(base.default_leaf_radius()), Kind::Int { lo: 1, hi }, ops);
+        let (lo, hi) = base.leaf_radius_range();
+        let tip = match base {
+            TreeBase::Pine => "How wide the crown gets at its widest (off: a random width up to the crown length)",
+            TreeBase::GiantJungle => "How far the top canopy ring reaches from the trunk",
+            TreeBase::BigOak => "How wide the middle layers of each leaf cluster are (the end layers are one less)",
+            _ => "How far the widest layer of leaves reaches from the trunk",
+        };
+        opt_number(ui, cx, tp, sel, i, t, set_custom_key, "leaf_radius", "Leaf radius", tip, i64::from(base.default_leaf_radius()), Kind::Int { lo, hi }, ops);
+    }
+    if base.takes(P::LeafKeep) {
+        opt_number(ui, cx, tp, sel, i, t, set_custom_key, "leaf_keep", "Leaf density", "The share of leaves that grow (0 to 1): the rest are left out at random. Off: all of them, as vanilla", 1, Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }, ops);
     }
     if base.takes(P::Vines) {
         ui.label("Vines").on_hover_text("Vines on the trunk and hanging from the leaves (on the jungle tree also cocoa pods)");
@@ -880,6 +912,7 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
     if base == TreeBase::Shape {
         crate::tree_shape_ui::rows(ui, cx, tp, t, ops);
     }
+    crate::tree_decor_ui::rows(ui, cx, tp, sel, i, t, base, ops);
 }
 
 fn structures(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
