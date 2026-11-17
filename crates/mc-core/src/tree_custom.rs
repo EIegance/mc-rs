@@ -108,6 +108,7 @@ pub fn place_custom(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i
         TreeBase::MegaSpruce => mega_spruce(world, rnd, &p, x, y, z),
         TreeBase::FallenLog => fallen_log(world, rnd, &p, x, y, z),
         TreeBase::DeadTree => dead_tree(world, rnd, &p, x, y, z),
+        TreeBase::Shape => crate::tree_shape::place_shape(world, rnd, tree, x, y, z),
     }
 }
 

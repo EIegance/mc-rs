@@ -90,6 +90,7 @@ pub mod stats_store;
 pub mod structure;
 pub mod tree;
 pub mod tree_custom;
+pub mod tree_shape;
 pub mod placement_ext;
 pub mod view_order;
 pub mod variants;
