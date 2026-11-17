@@ -23,7 +23,7 @@ use mc_lod::mip::downsample;
 use mc_lod::select::column_y_range;
 use mc_lod::voxel::{self, Voxel};
 use mc_lod::{Section, SectionKey, Source, MAX_LEVEL};
-use mc_worldgen_config::{GenConfig, WorldBounds, ENGINE_VERSION};
+use mc_worldgen_config::{BaseKind, GenConfig, WorldBounds, WorldgenConfig, ENGINE_VERSION};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -142,7 +142,10 @@ impl SeedInfo {
     /// config's cache folder, not of the stamp). A different value means the cached seed sections are stale ([`mc_lod::LodStore::purge_stale_seed`]).
     pub fn stamp(&self) -> u32 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        let text = format!("{:?}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", self.config, self.bounds.min_y, self.bounds.max_y, self.seed);
+        // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
+        // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
+        let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
+        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
         for b in text.bytes() {
             h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
         }

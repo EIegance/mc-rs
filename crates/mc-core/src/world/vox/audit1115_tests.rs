@@ -209,3 +209,24 @@ fn a_village_without_a_ledger_still_lists_its_villagers() {
     let (_, villagers) = w.vox_village_stats(0).expect("stats");
     assert_eq!(villagers.iter().map(|v| v.eid).collect::<Vec<_>>(), vec![id]);
 }
+
+/// COMPAT audit 1116 (8): a `Vox` record that does not parse (not newer, not an unknown profession: here it has no keys at all) is kept raw and saved back unchanged.
+#[test]
+fn compat_a_a_vox_record_that_fails_to_parse_is_saved_back_unchanged() {
+    let mut on = world(true);
+    let id = spawn(&mut on, 5.5, 5.5, |m| m.vil.vox = Some(share(VoxVillager::fresh(-1))));
+    let mut saved = crate::entity_nbt::write_entity(&on.entity_map[&id]).expect("saved");
+    let mut broken = NbtCompound::new();
+    broken.put("Mystery", Nbt::Int(7));
+    assert!(crate::world::vox::nbt::vox_from_nbt(&broken).is_none(), "the compound does not parse");
+    saved.put("Vox", Nbt::Compound(broken.clone()));
+    let mut w = world(true);
+    let e = w.read_entity(&saved).expect("loads");
+    w.add_loaded_entity(e);
+    let id = w.next_entity_id;
+    assert!(mob(&w, id).vil.vox.is_none() && mob(&w, id).vil.vox_raw.is_some(), "kept raw");
+    let again = crate::entity_nbt::write_entity(&w.entity_map[&id]).expect("saved again");
+    let back = again.get_compound("Vox").expect("the record is written back");
+    assert_eq!(back.get_int("Mystery"), Some(7));
+    assert!(!back.contains("V"));
+}

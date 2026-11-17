@@ -320,6 +320,9 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &s
         }
         c.put("Kings", str_list(&v.kings));
         c.put("Members", str_list(&v.members));
+        if v.invite_only {
+            c.put("Invite", Nbt::Byte(1));
+        }
         if let Some(l) = &v.ledger {
             c.put("Ledger", pos_arr(l));
         }
@@ -440,6 +443,7 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             v.kingdom = gi(c, "Kingdom");
             v.kings = read_strs(c, "Kings");
             v.members = read_strs(c, "Members");
+            v.invite_only = gi(c, "Invite").unwrap_or(0) != 0;
             v.ledger = ga(c, "Ledger").map(|a| BlockPos { x: a[0], y: a[1], z: a[2] });
             if let Some(a) = ga(c, "Center") {
                 v.center = (a[0], a[1], a[2]);
@@ -561,6 +565,7 @@ mod tests {
             kingdom: Some(2),
             kings: vec!["Ann".into()],
             members: vec!["Bob".into(), "Cy".into()],
+            invite_only: true,
             ledger: Some(BlockPos { x: 3, y: 70, z: 5 }),
             center: (10, 64, 10),
             radius: 20,
@@ -587,6 +592,26 @@ mod tests {
         let (vs, ks) = villages_from_nbt(&villages_to_nbt(std::slice::from_ref(&v), std::slice::from_ref(&k), &Default::default())).expect("reads");
         assert_eq!(vs, vec![v]);
         assert_eq!(ks, vec![k]);
+    }
+
+    #[test]
+    fn compat_a_invite_only_survives_a_save_and_a_file_without_the_key_is_off() {
+        let on = VoxVillage { id: 1, invite_only: true, ..Default::default() };
+        let off = VoxVillage { id: 2, ..Default::default() };
+        let root = villages_to_nbt(&[on, off], &[], &Default::default());
+        let (vs, _) = villages_from_nbt(&root).expect("reads");
+        assert!(vs[0].invite_only && !vs[1].invite_only);
+        // An older V4 file never wrote the key: off.
+        let mut older = root.clone();
+        if let Some(Nbt::List(l)) = older.get_mut("Villages") {
+            for e in &mut l.elements {
+                if let Nbt::Compound(c) = e {
+                    c.remove("Invite");
+                }
+            }
+        }
+        let (vs, _) = villages_from_nbt(&older).expect("reads");
+        assert!(vs.iter().all(|v| !v.invite_only));
     }
 
     #[test]

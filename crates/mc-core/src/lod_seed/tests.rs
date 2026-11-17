@@ -348,6 +348,29 @@ fn the_stamp_follows_the_config_the_bounds_and_the_seed() {
     assert_ne!(a.stamp(), b.stamp());
 }
 
+/// COMPAT audit 1116 (2): the stamp hashes the default-stripped config text, so it does not move when a config field that holds its default is added
+/// (a stripped document, which an older build wrote, reads back with the default filled in and stamps the same), and it is not the Debug text's hash.
+#[test]
+fn the_stamp_ignores_default_fields_and_is_not_the_debug_hash() {
+    let a = vanilla(1);
+    let doc = WorldgenConfig::new("x", BaseKind::VanillaDefault, (*a.config).clone());
+    let stripped: serde_json::Value = serde_json::from_str(&doc.version_file_json()).unwrap();
+    let back = WorldgenConfig::from_value(stripped).expect("a stripped version file reads");
+    let b = SeedInfo::new(1, Arc::new(back.gen), a.bounds);
+    assert_eq!(a.stamp(), b.stamp());
+    let fnv = |text: &str| {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        (h ^ (h >> 32)) as u32
+    };
+    let debug = format!("{:?}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", a.config, a.bounds.min_y, a.bounds.max_y, a.seed);
+    assert_ne!(a.stamp(), fnv(&debug));
+    let hashed = format!("{}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", doc.hash_input(), a.bounds.min_y, a.bounds.max_y, a.seed);
+    assert_eq!(a.stamp(), fnv(&hashed));
+}
+
 /// The highest non-air voxel of the column `(vx, vz)` of a node, `(row, y)` as a voxel row index.
 fn top_voxel(node: &BTreeMap<i32, Section>, vx: usize, vz: usize) -> Option<Voxel> {
     node.iter().rev().find_map(|(_, sec)| (0..32usize).rev().map(|vy| sec.get(vx, vy, vz)).find(|&v| !voxel::is_air(v)))

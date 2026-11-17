@@ -200,3 +200,17 @@ fn the_surface_ruins_flag_is_invisible_while_off_and_round_trips_when_on() {
     let old = plain.version_file_json();
     assert!(!WorldgenConfig::from_json_str(&old).unwrap().gen.structures.surface_ruins);
 }
+
+/// COMPAT audit 1116 (7): a version file without `deep` or `carvers.builder` keys is completed from today's `Default`, and the hash strips do not cover
+/// that completion. Changing one of these defaults would change the Deep (or the caves) of every old world while its hash stays the same: such a change
+/// must come with a new engine version and a deliberate edit of the pinned text here.
+#[test]
+fn the_default_deep_and_cave_builder_are_pinned() {
+    let g = GenConfig::default();
+    let deep = serde_json::to_string(&g.deep).unwrap();
+    let carvers = serde_json::to_string(&g.carvers).unwrap();
+    let deep_carvers = serde_json::to_string(&g.deep.carvers).unwrap();
+    assert_eq!(deep, "PIN_DEEP");
+    assert_eq!(carvers, "PIN_CARVERS");
+    assert_eq!(deep_carvers, "PIN_DEEP_CARVERS");
+}
