@@ -74,6 +74,9 @@ pub const FAR_MAX_UNACKED: usize = 2;
 const GLOBAL_BURST_TICKS: i64 = 4;
 /// What a far packet costs on the wire besides its data (the packet id, the counts and the arrays).
 const PACKET_OVERHEAD: usize = 24;
+/// Test hook (the far-ring bench's before / after): the per-connection caps are skipped.
+#[cfg(test)]
+pub(crate) static FAR_CAPS_OFF: AtomicBool = AtomicBool::new(false);
 /// The save time of a demoted chunk (the client holds the live copy, not a save): `FarState::demoted_at` says since when.
 const DEMOTED: i32 = i32::MIN;
 
@@ -661,6 +664,10 @@ impl Net {
     fn far_affordable(&self, idx: usize, st: &FarState, budget: usize) -> usize {
         let n = budget.min(st.ready.len());
         let p = &self.players[idx];
+        #[cfg(test)]
+        if FAR_CAPS_OFF.load(Ordering::Relaxed) {
+            return n;
+        }
         if p.memory {
             return n;
         }

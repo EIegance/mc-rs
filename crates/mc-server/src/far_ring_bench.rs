@@ -534,10 +534,17 @@ fn describe(label: &str, r: &Run) -> String {
     )
 }
 
-/// The fill's milestones: the tick (and seconds of game time) at which 50 %, 90 % and 100 % of `total` far chunks had been sent.
-fn milestones(r: &Run, total: u64) -> String {
-    let at = |p: u64| r.rows.iter().position(|t| t.sent_cum >= total * p / 100).map_or("not reached".to_string(), |i| format!("tick {} ({:.0} s)", i + 1, (i + 1) as f64 * 0.05));
-    format!("   milestones of {total} chunks: 50 % {}, 90 % {}, 100 % {}", at(50), at(90), at(100))
+/// The fill is over: something was sent, and nothing in the last 300 ticks.
+fn stalled(rows: &[Tick]) -> bool {
+    let n = rows.len();
+    n > 300 && rows[n - 1].sent_cum > 0 && rows[n - 1].sent_cum == rows[n - 301].sent_cum
+}
+
+/// The fill's milestones: the tick (and seconds of game time) at which 50 %, 90 % and 100 % of the far chunks the fill reached had been sent.
+fn milestones(r: &Run) -> String {
+    let total = r.rows.last().map_or(0, |t| t.sent_cum);
+    let at = |p: u64| r.rows.iter().position(|t| t.sent_cum >= total * p / 100).map_or("not reached".to_string(), |i| format!("{:.0} s", (i + 1) as f64 * 0.05));
+    format!("   {total} chunks reached; 50 % at {}, 90 % at {}, 100 % at {}", at(50), at(90), at(100))
 }
 
 fn link_line(s: &Stage) -> String {
@@ -642,9 +649,9 @@ fn far_ring_cost() {
         let mut s = stage(&dir.0, spawn, &[(0, 0)], false);
         warm(&mut s, &cnt);
         s.server.net().far_max = RING;
-        let fill = run(&mut s, &cnt, 4000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
+        let fill = run(&mut s, &cnt, 4000, 50, None, true, &mut |_, rows| stalled(rows));
         log(describe("ON fixed 12/tick, FILL", &fill));
-        log(milestones(&fill, total));
+        log(milestones(&fill));
         log(link_line(&s));
         log(ring_memory(&mut s));
         let steady = run(&mut s, &cnt, 900, 5, None, true, &mut |_, _| false);
@@ -656,47 +663,45 @@ fn far_ring_cost() {
         log(format!("   far stats after all: sent {} unloaded {} reads {} absent {} demoted {}; parse errors {}", st.sent, st.unloaded, st.reads, st.absent, st.demoted, s.parse_errors));
     }
 
-    // ring on, HZ-2 pacer (the default): an ideal client, then links of 100 and 20 Mbit/s
-    if want("auto") {
-        for (name, rate) in [("ideal link", None), ("4 Mbit/s link", Some(25_000u64)), ("2 Mbit/s link", Some(12_500))] {
-            let mut s = stage(&dir.0, spawn, &[(0, 0)], true);
-            s.links[0].rate = rate;
-            warm(&mut s, &cnt);
-            s.server.net().far_max = RING;
-            let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
-            log(describe(&format!("ON auto pacer, {name}, FILL"), &fill));
-            log(milestones(&fill, total));
-            log(link_line(&s));
+    // slice C, before / after (`FAR_CAPS_OFF` in `far_ring`): the pacer on an ideal link and on links of 4 and 2 Mbit/s, the fixed rate on the thin links, four players.
+    // The fill ends when nothing was sent for 300 ticks (the chunks the world has not populated are never sent, so the ring is not whole); the milestones count
+    // from what was reached.
+    if want("auto") || want("four") {
+        for caps in [false, true] {
+            let tag = if caps { "AFTER (caps on)" } else { "BEFORE (caps off)" };
+            crate::far_ring::FAR_CAPS_OFF.store(!caps, std::sync::atomic::Ordering::SeqCst);
+            let limit = if caps { crate::far_upload_bytes_per_tick(8) } else { 0 };
+            if want("auto") {
+                let cases: [(&str, bool, Option<u64>); 5] = [
+                    ("auto pacer, ideal link", true, None),
+                    ("auto pacer, 4 Mbit/s link", true, Some(25_000)),
+                    ("auto pacer, 2 Mbit/s link", true, Some(12_500)),
+                    ("fixed 12/tick, 4 Mbit/s link", false, Some(25_000)),
+                    ("fixed 12/tick, 2 Mbit/s link", false, Some(12_500)),
+                ];
+                for (name, auto, rate) in cases {
+                    let mut s = stage(&dir.0, spawn, &[(0, 0)], auto);
+                    s.links[0].rate = rate;
+                    s.server.net().far_upload_bytes_per_tick = limit;
+                    warm(&mut s, &cnt);
+                    s.server.net().far_max = RING;
+                    let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |_, rows| stalled(rows));
+                    log(describe(&format!("{tag}: {name}, FILL"), &fill));
+                    log(milestones(&fill));
+                    log(link_line(&s));
+                }
+            }
+            if want("four") {
+                let mut s = stage(&dir.0, spawn, &[(0, 0), (OFF, 0), (0, OFF), (OFF, OFF)], true);
+                s.server.net().far_upload_bytes_per_tick = limit;
+                warm(&mut s, &cnt);
+                s.server.net().far_max = RING;
+                let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |_, rows| stalled(rows));
+                log(describe(&format!("{tag}: FOUR players, auto pacer, ideal links, FILL"), &fill));
+                log(milestones(&fill));
+            }
         }
-    }
-
-    // the fixed rate on a thin link (before slice C nothing slowed it down: an unbounded queue)
-    if want("auto") {
-        for (name, rate) in [("4 Mbit/s link", 25_000u64), ("2 Mbit/s link", 12_500)] {
-            let mut s = stage(&dir.0, spawn, &[(0, 0)], false);
-            s.links[0].rate = Some(rate);
-            warm(&mut s, &cnt);
-            s.server.net().far_max = RING;
-            let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
-            log(describe(&format!("ON fixed 12/tick, {name}, FILL"), &fill));
-            log(milestones(&fill, total));
-            log(link_line(&s));
-        }
-    }
-
-    // four players at different spots
-    if want("four") {
-        let mut s = stage(&dir.0, spawn, &[(0, 0), (OFF, 0), (0, OFF), (OFF, OFF)], true);
-        warm(&mut s, &cnt);
-        let off = run(&mut s, &cnt, 300, 50, None, false, &mut |_, _| false);
-        log(describe("FOUR players, ring off, still (300 ticks)", &off));
-        s.server.net().far_max = RING;
-        let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= 4 * total);
-        log(describe("FOUR players, auto pacer, ideal links, FILL", &fill));
-        log(milestones(&fill, 4 * total));
-        log(ring_memory(&mut s));
-        let steady = run(&mut s, &cnt, 300, 20, None, true, &mut |_, _| false);
-        log(describe("FOUR players, ring on, steady (300 ticks)", &steady));
+        crate::far_ring::FAR_CAPS_OFF.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     drop(log);
