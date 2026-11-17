@@ -146,8 +146,8 @@ impl World {
         let st = self.vox_frame_st(cfg, v, st);
         let act = rules::activity(cfg, st);
         if let Some(to) = v.to {
-            // a carrier goes on through the work window and the gathering, not through the meal or the night
-            return matches!(act, Activity::Work | Activity::Gather).then_some((PHASE_DELIVER, (to[0], to[1], to[2])));
+            // a carrier goes on through the work window, the gathering and the start of the meal (AI-3: the stack in hand is handed over first), not through the night
+            return matches!(act, Activity::Work | Activity::Gather | Activity::Meal).then_some((PHASE_DELIVER, (to[0], to[1], to[2])));
         }
         // a fresh walk starts only in the villager's own work time
         if v.flags & flag::DELIVERED != 0 || act != Activity::Work {

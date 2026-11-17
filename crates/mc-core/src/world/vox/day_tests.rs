@@ -410,7 +410,8 @@ fn ai3_no_new_delivery_starts_in_the_evening_meal() {
         }
         ai3_phases(&mut w, id, DAY1 + t0, 300).contains(&PHASE_DELIVER)
     };
-    assert!(started(9_500), "control: a producer with a piece in its store delivers in the gathering");
+    // (a fresh walk starts in the villager's own work window only: the frame gate of the alpha 5 audit, which also keeps it out of the meal)
+    assert!(started(6_000), "control: a producer with a piece in its store delivers in its work window");
     assert!(!started(11_100), "in the meal it does not leave the table");
 }
 
