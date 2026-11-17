@@ -815,6 +815,57 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
     });
 }
 
+/// A per-biome lake chance (`decorators[i].water_lake_chance`): empty while the biome follows the world-wide value, so the
+/// document leaves the key out; the box turns it into a number, and 0 means no lakes of that kind here.
+fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, all_biomes: bool) {
+    let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
+    let path = format!("decorators[{sel}].{field}");
+    let cur = get(cx.cur, &path).filter(|v| v.is_number());
+    let problems = cx.problems(&path, spec);
+    let tip = schema::row_tip(spec, None);
+    let mut label = RichText::new(spec.label);
+    if cur.is_some() {
+        label = label.strong().color(accent(ui));
+    }
+    ui.label(label).on_hover_text(&tip);
+    let mut edit = |v: Value| {
+        let all = if all_biomes { all_biomes_edit(cx.cur, &path, &v) } else { None };
+        ops.push(all.unwrap_or_else(|| Op::Set(path.clone(), v)));
+    };
+    ui.add_enabled_ui(!cx.read_only, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let mut on = cur.is_some();
+            if ui.checkbox(&mut on, "").on_hover_text("Off: this biome uses the world value. On: this biome has its own number.").changed() {
+                // (the world value is the natural start)
+                let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
+                edit(if on { dec_json(start) } else { Value::Null });
+            }
+            match cur {
+                Some(c) => {
+                    if let Some(v) = control_ex(ui, &path, spec.kind, c, !problems.is_empty(), true) {
+                        edit(v);
+                    }
+                    ui.weak("0 = none");
+                }
+                None => {
+                    ui.weak("world value");
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text(&tip);
+    ui.label("");
+    ui.vertical(|ui| {
+        ui.set_max_width(300.0);
+        for p in problems {
+            ui.colored_label(ui.visuals().error_fg_color, &p.message);
+        }
+    });
+    ui.end_row();
+}
+
 fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
     collapsing_open(ui, Section::Decorators.title(), "sec-decorators", |ui| {
         let Some(list) = get(cx.cur, "decorators").and_then(Value::as_array) else { return };
@@ -858,6 +909,9 @@ fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
         grid(ui, ("dec-grid", sel), |ui| {
             for n in rows.into_iter().filter(|n| n.pattern != "decorators[].biome") {
                 row(ui, cx, n, ops, all);
+            }
+            for spec in &schema::BIOME_LAKE_ROWS {
+                lake_row(ui, cx, sel, spec, ops, all);
             }
         });
     });

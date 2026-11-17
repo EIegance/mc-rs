@@ -66,7 +66,7 @@ fn a_pack_round_trips_to_the_same_config_and_hash() {
     assert_eq!(pack.manifest.name, "Tall peaks");
     assert_eq!(pack.manifest.author, "Alex");
     assert!(pack.manifest.description.contains('\n'));
-    assert_eq!((pack.manifest.pack_format, pack.manifest.config_format, pack.manifest.engine), (PACK_FORMAT, FORMAT_VERSION, ENGINE_VERSION));
+    assert_eq!((pack.manifest.pack_format, pack.manifest.config_format, pack.manifest.engine), (PACK_FORMAT, cfg.format(), ENGINE_VERSION));
     assert_eq!(pack.manifest.created_by, "World Studio 0.6.0");
     assert_eq!(pack.preview.as_deref(), Some(png.as_slice()));
     assert_eq!(pack.biomes.iter().map(|b| (b.name.as_str(), b.id)).collect::<Vec<_>>(), [("deep_caverns", 40), ("frozen_peaks", 41)]);

@@ -524,6 +524,10 @@ pub fn apply_detail(gen: &GenConfig, d: Detail) -> GenConfig {
     if population {
         g.features.water_lake_chance = NEVER;
         g.features.lava_lake_chance = NEVER;
+        for dec in g.decorators.iter_mut().chain(g.band_biomes.iter_mut().map(|b| &mut b.decorator)) {
+            dec.water_lake_chance = Some(NEVER);
+            dec.lava_lake_chance = Some(NEVER);
+        }
         g.features.dungeon_attempts = NONE;
         g.features.water_spring.count = NONE;
         g.features.lava_spring.count = NONE;

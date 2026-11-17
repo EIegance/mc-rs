@@ -72,6 +72,18 @@ pub fn place_structures_only(world: &mut World, cx: i32, cz: i32) {
     }
 }
 
+/// The water and lava lake chances (1 chunk in N, 0 = none) of a chunk whose population biome is `biome`. A biome's own number
+/// replaces the world-wide one (and vanilla's no-water-lakes-in-deserts rule); 0 draws nothing.
+pub(crate) fn lake_chances(cfg: &GenConfig, biome: i32) -> (f64, f64) {
+    let bd = cfg.decorator(biome);
+    let water = match bd.water_lake_chance {
+        Some(c) => c,
+        None if biome == DESERT || biome == DESERT_HILLS => 0.0,
+        None => cfg.features.water_lake_chance,
+    };
+    (water, bd.lava_lake_chance.unwrap_or(cfg.features.lava_lake_chance))
+}
+
 /// `OverworldChunkGenerator.populateChunk(source, chunkX, chunkZ)` with the generator's shared Random.
 pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
     let mut stage = crate::gen_timing::scope(crate::gen_timing::Stage::Populate);
@@ -103,13 +115,14 @@ pub fn populate_chunk(world: &mut World, cx: i32, cz: i32) {
         }
     }
     stage.switch(crate::gen_timing::Stage::Lakes);
-    if biome != DESERT && biome != DESERT_HILLS && !village && crate::gen_draw::one_in(rnd, ft.water_lake_chance) {
+    let (water_chance, lava_chance) = lake_chances(&cfg, biome);
+    if water_chance > 0.0 && !village && crate::gen_draw::one_in(rnd, water_chance) {
         let lx = x + rnd.next_int_bounded(16) + 8;
         let ly = rnd.next_int_bounded(ft.water_lake_y);
         let lz = z + rnd.next_int_bounded(16) + 8;
         LakeFeature { liquid: WATER }.place(world, rnd, lx, ly, lz);
     }
-    if !village && crate::gen_draw::one_in(rnd, ft.lava_lake_chance) {
+    if lava_chance > 0.0 && !village && crate::gen_draw::one_in(rnd, lava_chance) {
         let lx = x + rnd.next_int_bounded(16) + 8;
         let inner = rnd.next_int_bounded(ft.lava_lake_span) + ft.lava_lake_off;
         let ly = rnd.next_int_bounded(inner);
@@ -1336,5 +1349,39 @@ mod custom_animal_tests {
         assert!(w.entity_order.is_empty(), "nothing was made");
         w.population_spawn("Pig", 1.5, 64.0, 1.5, 0.0, -1);
         assert_eq!(w.entity_order.len(), 1, "a pig is");
+    }
+}
+
+#[cfg(test)]
+mod lake_chance_tests {
+    use super::*;
+
+    #[test]
+    fn unset_is_vanilla_and_a_biome_number_replaces_the_world_one() {
+        let mut cfg = GenConfig::default();
+        // unset: the world-wide values, and no water lakes in deserts
+        assert_eq!(lake_chances(&cfg, 1), (4.0, 8.0));
+        assert_eq!(lake_chances(&cfg, DESERT), (0.0, 8.0));
+        assert_eq!(lake_chances(&cfg, DESERT_HILLS), (0.0, 8.0));
+        // set: the biome's own, a desert included; 0 = none; the other biomes keep the world value
+        for d in cfg.decorators.iter_mut() {
+            match d.biome {
+                1 => d.water_lake_chance = Some(1.0),
+                4 => d.water_lake_chance = Some(0.0),
+                2 => d.water_lake_chance = Some(2.5),
+                3 => d.lava_lake_chance = Some(0.0),
+                _ => {}
+            }
+        }
+        assert_eq!(lake_chances(&cfg, 1), (1.0, 8.0));
+        assert_eq!(lake_chances(&cfg, 4), (0.0, 8.0));
+        assert_eq!(lake_chances(&cfg, DESERT), (2.5, 8.0));
+        assert_eq!(lake_chances(&cfg, 3), (4.0, 0.0));
+        assert_eq!(lake_chances(&cfg, 5), (4.0, 8.0));
+        // world-wide 0 is none for every biome that does not say otherwise
+        cfg.features.water_lake_chance = 0.0;
+        cfg.features.lava_lake_chance = 0.0;
+        assert_eq!(lake_chances(&cfg, 5), (0.0, 0.0));
+        assert_eq!(lake_chances(&cfg, 1), (1.0, 0.0));
     }
 }

@@ -47,7 +47,7 @@ pub use biome_registry::{BiomeRegistry, FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME, V
 pub use bounds::WorldBounds;
 pub use frontier::Frontier;
 pub use store::{BlendState, BlendStatus, ConfigLoader, GenStamp, StoreError, VersionInfo, WorldGenStore, ENGINE_VERSION};
-pub use document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
+pub use document::{ConfigError, MigrationStep, WorldgenConfig, BASE_FORMAT, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{older_preset_ids, preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PLACE_PRESET_IDS, PRESETS};
 pub use custom_trees::*;
 pub use plateau::{PlateauSpec, PlateauStep, MAX_PLATEAU_STEPS};

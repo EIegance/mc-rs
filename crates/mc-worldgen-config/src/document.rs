@@ -9,17 +9,27 @@ use crate::canonical;
 use crate::types::{BaseKind, GenConfig};
 use crate::validate::{self, Context, Issue};
 
-/// The format version this code writes and reads natively.
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest format version this code reads. A config is written in the OLDEST format that holds it ([`WorldgenConfig::format`]):
+/// 1 for everything older builds understand, 2 once it uses the lake switches (a chance of 0, a per-biome lake chance), which an
+/// older build would misread (0 as "1 in 0": a lake in every chunk), so it refuses the file as newer instead.
+pub const FORMAT_VERSION: u32 = 2;
 
-/// The oldest format `MIGRATIONS` can upgrade from. Only v1 exists, so there are no steps yet.
+/// The format of a config that uses nothing newer.
+pub const BASE_FORMAT: u32 = 1;
+
+/// The oldest format `MIGRATIONS` can upgrade from.
 pub const FIRST_FORMAT: u32 = 1;
 
 /// One migration step: rewrites the raw JSON object of format `n` into format `n + 1` (the loader sets `format`).
 pub type MigrationStep = fn(&mut Map<String, Value>) -> Result<(), String>;
 
 /// `MIGRATIONS[i]` upgrades format `FIRST_FORMAT + i` to the next one; `FIRST_FORMAT + MIGRATIONS.len() == FORMAT_VERSION`.
-pub const MIGRATIONS: &[MigrationStep] = &[];
+pub const MIGRATIONS: &[MigrationStep] = &[v1_to_v2];
+
+/// Format 2 only adds the lake switches (keys that are absent in a v1 file): nothing to rewrite.
+fn v1_to_v2(_: &mut Map<String, Value>) -> Result<(), String> {
+    Ok(())
+}
 
 /// Why a config could not be loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +84,20 @@ impl WorldgenConfig {
         Self::new("vanilla", BaseKind::VanillaDefault, GenConfig::default())
     }
 
+    /// The format this config is written in: [`BASE_FORMAT`], or 2 when it switches lakes off (a world-wide chance of 0) or sets a
+    /// per-biome lake chance, so that an older build refuses the file instead of reading 0 as "always". The hash covers it.
+    pub fn format(&self) -> u32 {
+        let g = &self.gen;
+        let uses = g.features.water_lake_chance == 0.0
+            || g.features.lava_lake_chance == 0.0
+            || g.decorators.iter().chain(g.band_biomes.iter().map(|b| &b.decorator)).any(|d| d.water_lake_chance.is_some() || d.lava_lake_chance.is_some());
+        if uses {
+            2
+        } else {
+            BASE_FORMAT
+        }
+    }
+
     /// The generation keys as a JSON value (no `format` / `name` / `base`). Float fields go through their own
     /// shortest text so an `f32` prints as `0.2`, not `0.20000000298023224`.
     fn gen_value(&self) -> Value {
@@ -84,7 +108,7 @@ impl WorldgenConfig {
     /// The whole document as JSON: `format`, `name`, `base` and every generation key.
     pub fn to_value(&self) -> Value {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
-        map.insert("format".into(), Value::from(FORMAT_VERSION));
+        map.insert("format".into(), Value::from(self.format()));
         map.insert("name".into(), Value::from(self.name.clone()));
         map.insert("base".into(), Value::from(self.base.name()));
         Value::Object(map)
@@ -109,7 +133,7 @@ impl WorldgenConfig {
     pub fn version_file_json(&self) -> String {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
         strip_defaults(&mut map, true);
-        map.insert("format".into(), Value::from(FORMAT_VERSION));
+        map.insert("format".into(), Value::from(self.format()));
         map.insert("name".into(), Value::from(self.name.clone()));
         map.insert("base".into(), Value::from(self.base.name()));
         if Self::from_value(Value::Object(map.clone())).is_ok_and(|back| back == *self) {
@@ -131,7 +155,7 @@ impl WorldgenConfig {
         let Value::Object(mut map) = self.gen_value() else { unreachable!("GenConfig is a struct") };
         strip_defaults(&mut map, strip_ruins);
         strip_graph_ui(&mut map);
-        map.insert("format".into(), Value::from(FORMAT_VERSION));
+        map.insert("format".into(), Value::from(self.format()));
         canonical::canonical(&Value::Object(map))
     }
 
@@ -206,7 +230,7 @@ impl WorldgenConfig {
     /// [`from_value`](Self::from_value) with an explicit migration table (`steps[i]` upgrades `first + i`); the table
     /// must end at [`FORMAT_VERSION`]. The mechanism is tested with a fake v0.
     pub fn from_value_with_migrations(mut value: Value, first: u32, steps: &[MigrationStep]) -> Result<Self, ConfigError> {
-        debug_assert_eq!(first as usize + steps.len(), FORMAT_VERSION as usize, "the migration table must end at FORMAT_VERSION");
+        debug_assert!(first as usize + steps.len() <= FORMAT_VERSION as usize, "the migration table must not end past FORMAT_VERSION");
         let Value::Object(map) = &mut value else {
             return Err(ConfigError::Structure("the config must be a JSON object".into()));
         };

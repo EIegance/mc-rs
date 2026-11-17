@@ -275,8 +275,8 @@ fn bad_files_give_readable_errors() {
 
 #[test]
 fn newer_and_too_old_formats_are_refused() {
-    let e = WorldgenConfig::load(r#"{"format":2}"#).unwrap_err().to_string();
-    assert!(e.contains("newer version") && e.contains("up to format 1"), "{e}");
+    let e = WorldgenConfig::load(r#"{"format":3}"#).unwrap_err().to_string();
+    assert!(e.contains("newer version") && e.contains("up to format 2"), "{e}");
     let e = WorldgenConfig::load(r#"{"format":0}"#).unwrap_err().to_string();
     assert!(e.contains("too old"), "{e}");
 }
@@ -284,7 +284,7 @@ fn newer_and_too_old_formats_are_refused() {
 #[test]
 fn the_real_migration_table_ends_at_the_current_format() {
     assert_eq!(FIRST_FORMAT as usize + MIGRATIONS.len(), FORMAT_VERSION as usize);
-    assert_eq!(FORMAT_VERSION, 1);
+    assert_eq!((FORMAT_VERSION, BASE_FORMAT), (2, 1));
     assert_eq!(WorldgenConfig::vanilla().to_value()["format"], json!(1));
 }
 
@@ -464,4 +464,96 @@ fn an_unknown_biome_id_has_the_plains_decorator_instead_of_a_panic() {
     for id in [23, 255, -1] {
         assert_eq!(g.decorator(id), g.decorator(1), "biome {id}");
     }
+}
+
+// ---- per-biome lake chances (biome-lakes) -----------------------------------------------------------------------------------
+
+#[test]
+fn lake_chances_accept_zero_as_none_and_refuse_the_rest_of_the_gap() {
+    let bad = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        c.validate().iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+    };
+    assert!(bad(&|g| g.features.water_lake_chance = 0.0).is_empty());
+    assert!(bad(&|g| g.features.lava_lake_chance = 0.0).is_empty());
+    assert!(bad(&|g| g.features.water_lake_chance = 1.0).is_empty() && bad(&|g| g.features.water_lake_chance = 1_000_000.0).is_empty());
+    assert_eq!(bad(&|g| g.features.water_lake_chance = 0.5), ["features.water_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.lava_lake_chance = -1.0), ["features.lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.water_lake_chance = 1_000_001.0), ["features.water_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.lava_lake_chance = f64::NAN), ["features.lava_lake_chance"]);
+    // per biome
+    assert!(bad(&|g| g.decorators[4].water_lake_chance = Some(0.0)).is_empty());
+    assert!(bad(&|g| g.decorators[4].lava_lake_chance = Some(1.0)).is_empty());
+    assert_eq!(bad(&|g| g.decorators[4].water_lake_chance = Some(0.5)), ["decorators[4].water_lake_chance"]);
+    assert_eq!(bad(&|g| g.decorators[2].lava_lake_chance = Some(-3.0)), ["decorators[2].lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.decorators[1].water_lake_chance = Some(2_000_000.0)), ["decorators[1].water_lake_chance"]);
+}
+
+#[test]
+fn per_biome_lake_chances_are_absent_when_unset_and_round_trip_when_set() {
+    // an old config (no such keys) loads with both unset, and writes back without them (the pinned vanilla hash is unchanged)
+    let v = WorldgenConfig::vanilla();
+    assert!(v.gen.decorators.iter().all(|d| d.water_lake_chance.is_none() && d.lava_lake_chance.is_none()));
+    assert!(!v.canonical_json().contains("\"water_lake_chance\":null") && !v.canonical_json().contains("\"lava_lake_chance\":null"));
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.decorators[1].water_lake_chance = Some(0.0);
+    c.gen.decorators[1].lava_lake_chance = Some(2.5);
+    assert_ne!(c.content_hash(), v.content_hash());
+    let back = roundtrip(&c);
+    assert_eq!(back, c);
+    assert_eq!(back.gen.decorators[1].water_lake_chance, Some(0.0));
+    assert_eq!(back.gen.decorators[1].lava_lake_chance, Some(2.5));
+    assert_eq!(back.gen.decorators[2].water_lake_chance, None);
+    // a whole number is written as an integer, like the other chances
+    assert!(c.canonical_json().contains("\"water_lake_chance\":0"));
+    // a null is the same as absent (the Studio's "world value")
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["water_lake_chance"] = Value::Null;
+    let loaded = WorldgenConfig::load(&doc.to_string()).unwrap();
+    assert_eq!(loaded.gen.decorators[3].water_lake_chance, None);
+    // a band biome's own decorator takes them too
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["lava_lake_chance"] = json!(5);
+    assert_eq!(WorldgenConfig::load(&doc.to_string()).unwrap().gen.decorators[3].lava_lake_chance, Some(5.0));
+}
+
+// ---- the lake switches need format 2, so an older build refuses them (compat audit 2026-11-16, item 5) -----------------------
+
+#[test]
+fn a_config_with_lakes_switched_off_is_written_in_format_2_and_everything_else_stays_in_format_1() {
+    let v = WorldgenConfig::vanilla();
+    assert_eq!(v.format(), 1);
+    assert_eq!(v.to_value()["format"], json!(1));
+    for (what, edit) in [
+        ("water 0", (&|g: &mut GenConfig| g.features.water_lake_chance = 0.0) as &dyn Fn(&mut GenConfig)),
+        ("lava 0", &|g| g.features.lava_lake_chance = 0.0),
+        ("a biome's water chance", &|g| g.decorators[4].water_lake_chance = Some(2.0)),
+        ("a biome's lava chance", &|g| g.decorators[4].lava_lake_chance = Some(0.0)),
+    ] {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        assert_eq!(c.format(), 2, "{what}");
+        assert_eq!(c.to_value()["format"], json!(2), "{what}");
+        assert!(c.canonical_json().contains("\"format\":2"), "{what}");
+        assert!(c.pretty_json().contains("\"format\": 2"), "{what}");
+        assert!(c.version_file_json().contains("\"format\": 2"), "{what}");
+        // this build reads it back
+        assert_eq!(roundtrip(&c), c, "{what}");
+        assert_eq!(WorldgenConfig::load(&c.pretty_json()).unwrap(), c, "{what}");
+        // the hash covers the format: it differs from vanilla's
+        assert_ne!(c.content_hash(), v.content_hash());
+        // an older build (it reads up to format 1: a table of no steps from format 1) refuses the file as newer
+        let e = WorldgenConfig::from_value_with_migrations(c.to_value(), 1, &[]).unwrap_err();
+        assert!(matches!(e, ConfigError::Format(_)) && e.to_string().contains("newer version of the game"), "{what}: {e}");
+    }
+    // a world-wide chance that is not 0 stays in format 1, and an older build reads it
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.features.water_lake_chance = 2.0;
+    assert_eq!(c.format(), 1);
+    assert_eq!(WorldgenConfig::from_value_with_migrations(c.to_value(), 1, &[]).unwrap(), c);
+    // and a vanilla config is read by the old table too (the format-1 files of existing worlds)
+    assert_eq!(WorldgenConfig::from_value_with_migrations(v.to_value(), 1, &[]).unwrap(), v);
+    // this build still loads a format-1 file written before the switches existed
+    assert_eq!(WorldgenConfig::load(r#"{"format":1}"#).unwrap().gen.features.water_lake_chance, 4.0);
 }
