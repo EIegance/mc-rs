@@ -235,7 +235,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks drawn, up to 80; past 32 needs Extended View Distance (World > Simulation) and a server that allows it.")
+        .hint("Chunks drawn, 2 to 80; a server may send fewer (it shows its max).")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -986,6 +986,13 @@ pub static SETTINGS: &[Setting] = &[
     tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
         .hint("The F3 screen counts the days the world has run, not changed by /time; off counts the time of day.")
         .at(U::Interface, "Screens"),
+    // HIRES-SHOT: the High-Res Screenshot key (Shift + F2, set in Controls) draws one frame at this many times the window's size. The slider has
+    // the notches 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 (the game's row snaps to them; the launcher's generic slider moves in quarters and the game
+    // takes the nearest of the eight).
+    Setting::new("screenshot_scale", Zoom, "Screenshot Scale", Control::Slider { min: 100, max: 400, step: 25, unit: "%", low: None, high: None, file_div: 100 }, Fixed("2"), Live)
+        .vk()
+        .hint("The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size.")
+        .at(U::Interface, "Camera"),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
@@ -1062,7 +1069,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
+        .hint("Single-player: chunks around you the server sends, up to 80; vanilla is 10.")
         .at(U::World, "Simulation"),
     tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
         .integrated("tick-limit-to-view")
@@ -1280,10 +1287,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
         .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
-        .at(U::World, "Simulation"),
-    tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
-        .integrated("extended-view-distance")
-        .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
     // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
     tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
@@ -1510,15 +1513,15 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
         .at(U::Server, "Server"),
-    slider("max-connections-per-ip", Server, "Connections per IP", 0, 100, 1, "", "32", Restart)
+    slider("max-connections-per-ip", Server, "Connections per IP", 0, 10000, 1, "", "32", Restart)
         .dedicated()
         .hint("The most connections one address may have open at once, 0 for no limit; loopback is never limited.")
         .at(U::Server, "Server"),
-    slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
+    slider("login-timeout", Server, "Login Timeout", 0, 3600, 5, " s", "60", Restart)
         .dedicated()
         .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
         .at(U::Server, "Server"),
-    slider("max-pending-logins", Server, "Pending Logins", 0, 1024, 16, "", "256", Restart)
+    slider("max-pending-logins", Server, "Pending Logins", 0, 100000, 16, "", "256", Restart)
         .dedicated()
         .hint("Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt.")
         .at(U::Server, "Server"),

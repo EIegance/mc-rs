@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use mc_worldgen_config::canonical::sha256_hex;
 use mc_worldgen_config::pack::{self as wg, ImportPlan};
-use mc_worldgen_config::{BiomeRegistry, FORMAT_VERSION};
+use mc_worldgen_config::BiomeRegistry;
 
 use crate::lock::{Lock, PackRecord};
 use crate::pack::{self, ContentPack, PackError, Summary};
@@ -550,7 +550,7 @@ fn as_wg_pack(pack: &ContentPack) -> Option<wg::Pack> {
             name: m.name.clone(),
             author: m.author.clone(),
             description: m.description.clone(),
-            config_format: FORMAT_VERSION,
+            config_format: part.config.format(),
             engine: m.engine,
             config_hash: part.config.content_hash_full(),
             created_by: m.created_by.clone(),

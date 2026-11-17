@@ -19,7 +19,9 @@ mod gradient;
 mod gen3d;
 mod farfeed;
 mod farfield;
+mod biome_preset;
 mod regen_bench;
+mod wheel;
 mod blend_preview;
 mod live;
 mod look;
@@ -460,6 +462,20 @@ impl App {
     }
 
     /// WG-F3: hands the shaping rows' height profiles the document of the frame (the last valid one while there are problems) and the preview seed.
+    /// The folders the biome editor's "New from preset" looks in for the user's other packs: where the recent packs and the open one are.
+    fn publish_pack_folders(&self, ctx: &egui::Context) {
+        let current = if let Source::Pack(p) = &self.source { Some(p.clone()) } else { None };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for p in self.shell.recent.0.iter().filter(|r| r.kind == start::RecentKind::Pack).map(|r| &r.path).chain(current.iter()) {
+            if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                if !dirs.iter().any(|x| x == d) {
+                    dirs.push(d.to_path_buf());
+                }
+            }
+        }
+        biome_preset::publish_folders(ctx, biome_preset::PackFolders { dirs, current });
+    }
+
     fn publish_profiles(&mut self, ctx: &egui::Context) {
         let valid = self.editor.issues().is_empty();
         if valid && self.profile_gen.0 != self.editor.hash() {
@@ -1278,12 +1294,14 @@ impl App {
             format!("stats={}", u8::from(self.shell.show_stats)),
             format!("changed_only={}", u8::from(self.shell.changed_only)),
         ];
+        parts.push(format!("lookv={}", shell::LOOK_VERSION));
         parts.push(format!("look={}", shell::look_spec(&self.view3d.look)));
         parts.join(";")
     }
 
     /// Reads [`Self::ui_state`] back (unknown or broken parts are skipped).
     fn restore_ui(&mut self, text: &str) {
+        let (mut look, mut look_version) = (None, 0u32);
         for part in text.split(';') {
             let Some((k, v)) = part.split_once('=') else { continue };
             let on = v == "1";
@@ -1292,9 +1310,13 @@ impl App {
                 "follow" => self.follow_page = on,
                 "stats" => self.shell.show_stats = on,
                 "changed_only" => self.shell.changed_only = on,
-                "look" => shell::apply_look_spec(&mut self.view3d.look, v),
+                "look" => look = Some(v),
+                "lookv" => look_version = v.parse().unwrap_or(0),
                 _ => {}
             }
+        }
+        if let Some(spec) = look {
+            shell::restore_look(&mut self.view3d.look, spec, look_version);
         }
     }
 
@@ -1456,6 +1478,7 @@ impl App {
         self.follow_page_change();
         self.publish_profiles(ctx);
         self.shell.publish_flags(ctx);
+        self.publish_pack_folders(ctx);
         self.refresh_advice();
 
         // (the tree's and the inspector's page counts are worked out once per edit, not once per frame)
@@ -2304,12 +2327,14 @@ impl App {
                     let all = surface::all_biomes(cx.cur);
                     let custom = surface::custom_biomes(cx.cur);
                     let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
+                    builder.sync_look(&v3.look);
                     builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom, gizmo_doc: Some((cx.cur, cx.read_only)) }, first_surface);
                     ops.extend(builder.take_ops());
                 }
                 PreviewTab::Structures => {
                     map.follow(&input, ui.ctx());
                     let spec = structs.spec();
+                    structs.bed.sync_look(&v3.look);
                     structs.bed.show(ui, spec, &structures_ui::BedInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed() });
                 }
                 PreviewTab::View3d => {

@@ -80,7 +80,6 @@ mob_cap_deep_animals=14
 mob_cap_deep_ambient=18
 mob_cap_deep_water=7
 server_relight=on
-extended_view_distance=on
 sort_assist=off
 flight_recorder=off
 flight_seconds=60

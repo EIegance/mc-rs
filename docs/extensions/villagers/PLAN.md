@@ -302,7 +302,9 @@ The first time a villager without `Vox` loads with VOX on:
 - its 1.6.4 `Offers` stay untouched (they are used again if VOX is switched off);
 - its look stays the 1.6.4 one, by family.
 
-New villages generated under VOX get the **village kit** (alpha 1, WP-B):
+**Removed (user 2026-11-16): the village kit and the well bell. Villages generate vanilla (block for block, VOX on or off); the player places beds, workstations and bells. Hostile villages (ALPHA2.md E5) are kept. The old-world bell migration stays.**
+
+~~New villages generated under VOX get the **village kit** (alpha 1, WP-B):~~ (historical, removed)
 - a bell on the well;
 - one bed per villager the piece spawns;
 - the workstation of each piece's role: library -> lectern, smithy -> blast furnace or grindstone or smithing table (piece RNG

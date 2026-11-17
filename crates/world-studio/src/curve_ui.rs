@@ -398,7 +398,9 @@ pub fn graph(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
     }
     // Ctrl + wheel zooms the plot about its middle
     if resp.hovered() {
-        let (ctrl, scroll) = ui.input(|i| (i.modifiers.command, i.smooth_scroll_delta.y));
+        // (only with Ctrl: the plain wheel still scrolls the page past the plot)
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let scroll = if ctrl { crate::wheel::take(ui.ctx()) } else { 0.0 };
         if ctrl && scroll != 0.0 {
             st.zoom = (st.zoom * (scroll as f64 * 0.003).exp()).clamp(0.25, 16.0);
         }
