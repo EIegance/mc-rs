@@ -66,7 +66,7 @@ pub const KEYS: &[KeyDef] = &[
     k("spawn-monsters", Kind::Bool, "true", "Monsters spawn."),
     k("spawn-npcs", Kind::Bool, "true", "Villagers spawn."),
     k("spawn-protection", Kind::Int(0, 1000), "16", "Radius around the world spawn in which only operators build."),
-    k("view-distance", Kind::Int(3, 80), "10", "Chunks sent around a player. Vanilla stops at 15; above that (up to 80) needs extended-view-distance=true."),
+    k("view-distance", Kind::Int(3, 80), "10", "Chunks sent around a player, up to 80 (vanilla stops at 15)."),
     k("max-build-height", Kind::Int(64, 256), "256", "Build height."),
     k("op-permission-level", Kind::Int(1, 4), "4", "Permission level of operators."),
     k("player-idle-timeout", Kind::Int(0, 100000), "0", "Minutes of idling before a player is kicked (0 = never)."),
@@ -487,7 +487,6 @@ mod tests {
         }
         // the defaults the server has always had (no behaviour change)
         let default = |k: &str| find(k).unwrap().default;
-        assert_eq!(default("extended-view-distance"), "false");
         assert_eq!(default("max-lod-render-distance"), "0");
         assert_eq!(default("simulation-distance"), "7");
         assert_eq!(default("monster-spawn-max-light"), "7");
@@ -523,7 +522,7 @@ mod tests {
         for (i, a) in keys.iter().enumerate() {
             assert!(!keys[i + 1..].contains(a), "{a}");
         }
-        for key in ["extended-view-distance", "max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "stats-survival-only", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
+        for key in ["max-lod-render-distance", "enable-rcon", "enable-query", "simulation-distance", "monster-spawn-max-light", "mob-cap-monsters", "mob-cap-split-monsters", "mob-cap-monsters-surface", "mob-cap-monsters-underground", "mob-cap-animals", "mob-cap-ambient", "mob-cap-water", "server-relight", "announce-achievements", "stats-survival-only", "enchanting-rework", "modern-trapdoors", "enderman-griefing", "snow-golem-damage"] {
             assert!(find(key).is_some(), "{key}");
         }
         for a in KEYS.iter() {

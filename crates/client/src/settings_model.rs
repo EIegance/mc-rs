@@ -178,13 +178,13 @@ struct Notches {
     high: Option<End>,
     unit: &'static str,
     div: i32,
-    /// Render Dist.: the memory estimate follows the number above 32 chunks (`rd_state::memory_label`).
-    memory: bool,
+    /// Render Dist.: the label says when a server sends fewer chunks (`rd_state::cap_label`).
+    server_cap: bool,
 }
 
 fn notches(s: &Setting) -> Option<Notches> {
     let Control::Slider { min, max, step, unit, low, high, file_div } = s.control else { return None };
-    Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div, memory: s.key == "render_distance" })
+    Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div, server_cap: s.key == "render_distance" })
 }
 
 impl Notches {
@@ -244,16 +244,13 @@ impl Notches {
         if let (true, Some(end)) = (notch == self.total() - 1, self.high) {
             return end.label().to_string();
         }
-        if self.memory {
+        if self.server_cap {
             let asked = self.number(notch);
-            if let Some(l) = crate::rd_state::cap_label(asked, crate::ext_options::extended_view_distance(), crate::rd_state::served_radius()) {
+            if let Some(l) = crate::rd_state::cap_label(asked, crate::rd_state::served_radius()) {
                 return l;
             }
         }
-        match self.memory.then(|| crate::rd_state::memory_label(self.number(notch))).flatten() {
-            Some(m) => format!("{}{} ({m})", self.number(notch), self.unit),
-            None => format!("{}{}", self.number(notch), self.unit),
-        }
+        format!("{}{}", self.number(notch), self.unit)
     }
 }
 

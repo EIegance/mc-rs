@@ -35,7 +35,6 @@ const OVERRIDES: &[(&str, &str)] = &[
     ("entity-net-smooth", "performance"),
     ("server-relight", "performance"),
     ("network-io-threads", "performance"),
-    ("extended-view-distance", "performance"),
     ("max-lod-render-distance", "performance"),
     ("lod-server-cache", "performance"),
     ("server-hardening", "network"),

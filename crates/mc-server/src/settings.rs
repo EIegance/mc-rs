@@ -53,22 +53,20 @@ pub fn world_type_key(prop: &str) -> &'static str {
     }
 }
 
-/// The largest `view-distance` vanilla 1.6.4 accepts (`ChunkMap`: "Too big view radius!" above 15).
-pub const VANILLA_MAX_VIEW_DISTANCE: i32 = 15;
 /// The extension `chunk-send-rate`'s default (the registry's `chunk_send_rate`): 0 is Auto (HZ-2, the rate follows the client's acks).
 pub const DEFAULT_CHUNK_SEND_RATE: i32 = 0;
-/// The largest `view-distance` with the extension `extended-view-distance=true` (SRV-RD; the owner's choice: 32, since 2026-11-13 80 for stress tests and freedom).
-pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 80;
+/// The largest `view-distance` (vanilla 1.6.4 stops at 15; here 80, the render distance slider's end: the owner's decision 2026-11-16, no separate switch).
+pub const MAX_VIEW_DISTANCE: i32 = 80;
 /// `lod-server-cache` when the file lacks the key (the registry row's default is the same).
 pub const LOD_SERVER_CACHE_DEFAULT: bool = false;
 
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
 pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
 
-/// The view distance a server runs with: `requested` limited above to vanilla's 15, or 80 with the extension. Below the range nothing
+/// The view distance a server runs with: `requested` limited above to 80. Below the range nothing
 /// changes: `ChunkMap` refuses a view distance under 3 as vanilla does ("Too small view radius!").
-pub fn clamp_view_distance(requested: i32, extended: bool) -> i32 {
-    requested.min(if extended { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE })
+pub fn clamp_view_distance(requested: i32) -> i32 {
+    requested.min(MAX_VIEW_DISTANCE)
 }
 
 /// `max-lod-render-distance` limited to 0..=80.
@@ -94,13 +92,10 @@ pub struct DedicatedSettings {
     pub gamemode: i32,
     /// None when the command line gave the port (`getServerPort() >= 0`: the property is not read).
     pub server_port: Option<i32>,
-    /// `view-distance` as the server runs with it: limited to vanilla's 15 unless [`Self::extended_view_distance`] ([`clamp_view_distance`]).
+    /// `view-distance` as the server runs with it: limited to 80 ([`clamp_view_distance`]).
     pub view_distance: i32,
     /// `view-distance` as the file says (differs from [`Self::view_distance`] when it was limited: [`Self::notices`] says so).
     pub view_distance_requested: i32,
-    /// The extension `extended-view-distance` (SRV-RD, not a vanilla property): allows `view-distance` up to 80 (the owner's choice; 32 before 2026-11-13). Default false
-    /// (vanilla); read only when the file has it, and never written to a file that lacks it.
-    pub extended_view_distance: bool,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): the brightness at most which hostile mobs spawn, 0..=15.
     /// Vanilla is 7 (its `nextInt(8)` threshold); read only when the file has the key, and never written back.
     pub monster_spawn_block_light_limit: i32,
@@ -372,7 +367,6 @@ impl DedicatedSettings {
         let gamemode = p.get_int("gamemode", 0);
         let server_port = if cl.port_given { None } else { Some(p.get_int("server-port", 25565)) };
         let view_distance_requested = p.get_int("view-distance", 10);
-        let extended_view_distance = p.contains("extended-view-distance") && p.get_bool("extended-view-distance", false);
         let monster_spawn_block_light_limit = if p.contains("monster-spawn-max-light") { p.get_int("monster-spawn-max-light", 7).clamp(0, 15) } else { 7 };
         let mob_caps = {
             // (each key is read only when present: an absent key keeps vanilla's value and the file does not gain it)
@@ -414,7 +408,7 @@ impl DedicatedSettings {
             hunt: !p.contains("deep-hunt") || p.get_bool("deep-hunt", true),
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
-        let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
+        let view_distance = clamp_view_distance(view_distance_requested);
         let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -524,7 +518,6 @@ impl DedicatedSettings {
             server_port,
             view_distance,
             view_distance_requested,
-            extended_view_distance,
             monster_spawn_block_light_limit,
             mob_caps,
             server_relight,
@@ -616,10 +609,8 @@ impl DedicatedSettings {
         let mut v = Vec::new();
         if self.view_distance != self.view_distance_requested {
             v.push(format!(
-                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 refuses more than 15; extended-view-distance=true allows up to 80)",
-                self.view_distance_requested,
-                if self.extended_view_distance { EXTENDED_MAX_VIEW_DISTANCE } else { VANILLA_MAX_VIEW_DISTANCE },
-                self.view_distance
+                "view-distance={} is above the {} this server allows: using {} (vanilla 1.6.4 stops at 15)",
+                self.view_distance_requested, MAX_VIEW_DISTANCE, self.view_distance
             ));
         }
         if self.monster_spawn_block_light_limit != mc_core::world::VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT {
@@ -657,9 +648,6 @@ impl DedicatedSettings {
         }
         // (no line for modern-trapdoors or craft-shift-into-grid: they are on by default, so a line would print at every start)
         // (no line for server-relight: it is on by default, so a line would print at every start)
-        if self.extended_view_distance {
-            v.push("extended-view-distance=true is an extension: view-distance may go up to 80 (vanilla 1.6.4 stops at 15; vanilla clients still work)".to_string());
-        }
         if self.max_lod_render_distance > 0 && self.lod_server_cache {
             v.push("lod-server-cache=true: an extension: the server keeps a LOD store of the world under lod/ and sends distant terrain to Rust clients that ask".to_string());
         }
@@ -1104,33 +1092,30 @@ login-timeout=soon
     }
 
     #[test]
-    fn view_distance_is_limited_to_vanillas_range_unless_extended() {
-        // vanilla: the default and anything up to 15 are honoured; more is limited to 15 (vanilla's ChunkMap refuses it), with a notice
+    fn view_distance_goes_up_to_80_and_the_old_extended_key_is_ignored() {
         assert_eq!(read_text(b"").0.view_distance, 10);
         assert_eq!(read_text(b"view-distance=15\n").0.view_distance, 15);
+        // no switch: 24, 32 and 80 are honoured as they are
         let s = read_text(b"view-distance=24\n").0;
-        assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (15, 24, false));
-        assert!(s.notices().iter().any(|n| n.contains("view-distance=24") && n.contains("using 15")), "{:?}", s.notices());
-        assert_eq!(read_text(b"view-distance=99999\n").0.view_distance, 15);
-        // the extension: honoured up to 80, more is limited to 80
-        let s = read_text(b"view-distance=24\nextended-view-distance=true\n").0;
-        assert_eq!((s.view_distance, s.view_distance_requested, s.extended_view_distance), (24, 24, true));
+        assert_eq!((s.view_distance, s.view_distance_requested), (24, 24));
         assert!(s.notices().iter().all(|n| !n.contains("using")), "{:?}", s.notices());
-        assert_eq!(read_text(b"view-distance=32\nextended-view-distance=true\n").0.view_distance, 32);
-        assert_eq!(read_text(b"view-distance=80\nextended-view-distance=true\n").0.view_distance, 80);
-        let s = read_text(b"view-distance=81\nextended-view-distance=true\n").0;
+        assert_eq!(read_text(b"view-distance=32\n").0.view_distance, 32);
+        assert_eq!(read_text(b"view-distance=80\n").0.view_distance, 80);
+        // more than 80 is limited to 80, with a notice
+        let s = read_text(b"view-distance=81\n").0;
         assert_eq!(s.view_distance, 80);
         assert!(s.notices().iter().any(|n| n.contains("view-distance=81") && n.contains("using 80")), "{:?}", s.notices());
-        // a false or bad value of the extension is vanilla
-        assert_eq!(read_text(b"view-distance=24\nextended-view-distance=false\n").0.view_distance, 15);
-        assert_eq!(read_text(b"view-distance=24\nextended-view-distance=perhaps\n").0.view_distance, 15);
+        assert_eq!(read_text(b"view-distance=99999\n").0.view_distance, 80);
+        // the removed `extended-view-distance` key changes nothing, whatever it says
+        for v in ["true", "false", "perhaps"] {
+            let text = format!("view-distance=24\nextended-view-distance={v}\n");
+            assert_eq!(read_text(text.as_bytes()).0.view_distance, 24, "{v}");
+        }
         // an absent key is never written: a vanilla file stays what vanilla writes
         let file = read_text(b"view-distance=8\n").1;
         assert!(!file.contains("extended-view-distance") && !file.contains("max-lod"), "{file}");
         // the limit as a function; below the range nothing changes (ChunkMap refuses it, as vanilla does)
-        assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 40));
-        assert_eq!((clamp_view_distance(80, true), clamp_view_distance(99, true), clamp_view_distance(99, false)), (80, 80, 15));
-        assert_eq!(clamp_view_distance(1, true), 1);
+        assert_eq!((clamp_view_distance(3), clamp_view_distance(16), clamp_view_distance(40), clamp_view_distance(80), clamp_view_distance(99), clamp_view_distance(1)), (3, 16, 40, 80, 80, 1));
     }
 
     #[test]

@@ -3,7 +3,7 @@
     python -I tools/scripts/native80_truth.py --exe mc-client.exe --world <a world made by rd_extreme_bench.py gen> [--scenes S,E,N,W] [--warm 3000]
 
 The same cameras as the LOD look rig (`lod_look_shots.py`, scenes S / E / N / W round the bench world's spawn, 100 blocks up, 1920x1080), but with the real
-chunks to 80 chunks (`extended_view_distance=on`, `render_distance=80`, `lod` off): the truth the 80-chunk LOD is compared with. Pictures go to
+chunks to 80 chunks (`render_distance=80`, `lod` off): the truth the 80-chunk LOD is compared with. Pictures go to
 `U:/mcwt/reports/lod-look/native80/<scene>-rd80-T.png`. Not a benchmark and not a per-run step.
 """
 import argparse
@@ -38,7 +38,7 @@ def main(argv):
     def fresh_world(g):
         orig(g)
         # (Extended View Distance on: the Render Dist. slider and the integrated server go to 80)
-        (g / "rust-extensions.txt").write_text("# written by the launcher\nextended_view_distance=on\n", encoding="utf-8")
+        (g / "rust-extensions.txt").write_text("# written by the launcher\n", encoding="utf-8")
 
     ss.fresh_world = fresh_world
     lk.ss.fresh_world = fresh_world
