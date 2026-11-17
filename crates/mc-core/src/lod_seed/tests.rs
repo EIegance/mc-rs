@@ -72,15 +72,29 @@ fn shaded(sy: i32, slab: &[Voxel]) -> Vec<Voxel> {
         .collect()
 }
 
+fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
+    let min_sy = c.min_sy;
+    for (i, slab) in c.slabs.iter_mut().enumerate() {
+        if let Some(v) = slab {
+            *v = shaded(min_sy + i as i32, v).into_boxed_slice();
+        }
+    }
+    c
+}
+
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
     assert_eq!(SAMPLER_VERSION, 2, "the shade floor changed the cached seed sections");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
-    for seed in 1..=6i64 {
-        let i = amplified(seed * 104729);
+    for seed in 1..=3i64 {
+        let i = tall(seed * 104729);
         let mut s = Sampler::new(&i).unwrap();
-        for (cx, cz) in [(0, 0), (-5, 3), (20, -17), (7, 7)] {
+        // (hills of 4x the height have overhangs; chunks are scanned until a few are found)
+        for (cx, cz) in (-8..8).flat_map(|x| (-8..8).map(move |z| (x, z))) {
+            if covered >= 50 && seed > 1 {
+                break;
+            }
             let c = s.column_with(cx, cz, false);
             for col in 0..256usize {
                 let (x, z) = (col & 15, col >> 4);
@@ -115,7 +129,7 @@ fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
             }
         }
     }
-    assert!(covered > 0, "the amplified terrain has overhangs: {covered}");
+    assert!(covered > 0, "the tall hills have overhangs: {covered}");
     assert!(open_air > 0);
     let _ = water_dim; // (deep water stays under the floor: the falloff is the old one, level_zero_equals... compares it)
 }
@@ -182,7 +196,8 @@ fn level_one_equals_the_mips_of_the_real_chain() {
         let dir = tempfile::tempdir().unwrap();
         let store = LodStore::open(dir.path(), 0).unwrap();
         let (x1, z1) = (-1, 2);
-        let cols: Vec<ChunkColumn> = (0..16).map(|k| reference(&i, x1 * 4 + (k & 3), z1 * 4 + (k >> 2))).collect();
+        // (the real chain here is the voxelizer's chunks with the sampler's shade floor on their air: the one difference of the two)
+        let cols: Vec<ChunkColumn> = (0..16).map(|k| shade_column(reference(&i, x1 * 4 + (k & 3), z1 * 4 + (k >> 2)))).collect();
         commit_columns(&store, &cols, 1).unwrap();
         let mut s = Sampler::new(&i).unwrap();
         s.freeze = false;
