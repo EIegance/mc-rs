@@ -172,7 +172,7 @@ fn a_render_distance_down_and_up_again_leaves_no_hole() {
 #[test]
 fn reader_results_are_routed_by_ticket_and_a_dead_ticket_gets_nothing() {
     let pool = FarPool::new(2);
-    let job = |ticket, cx| Job { ticket, dir: PathBuf::from("no/such/dir"), cx, cz: 0, has_sky: true, zstd: false, known: None };
+    let job = |ticket, cx| Job { ticket, dir: PathBuf::from("no/such/dir"), cx, cz: 0, has_sky: true, zstd: false, known: None, region: false };
     pool.submit(job(1, 11));
     pool.submit(job(2, 22));
     let end = std::time::Instant::now() + Duration::from_secs(10);

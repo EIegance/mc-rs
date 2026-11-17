@@ -2,6 +2,7 @@
 //! too, a chunk stored at another position is not read, and a reader that panics is counted once and skipped. (A child module of `far_ring`.)
 
 use super::*;
+use std::time::Duration;
 use crate::far_ring_tests::{cells, far_keys, got, save_world, sent_len, stage, tick, tick_until, Stage, Temp};
 
 fn run(s: &mut Stage, ticks: usize) {
