@@ -59,11 +59,18 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
   chunk's blocks from before this pass, or a scratch generator of the same config without custom features for another chunk.
 - Off = vanilla: no custom features means `None`, no code runs, no Random draw; the config hash and document are unchanged.
 
-## Preview hook (for the tree preview follow-up)
+## Live 3D preview
 
-`mc_core::custom_feature::grow_samples(&CustomFeature, world_seed, n) -> BlockGrid` grows N samples (different seeds and variants) side by side
-along x (gap 2) into one small block grid (`cells[(y * d + z) * w + x] = block << 8 | meta`, 0 = empty). The Studio shows only a one-line sample
-size for now ("sample copy: N blocks, W x H x D").
+Each feature group shows a small 3D view beside its settings (above them when the page is narrower than 720 points): 4 sample copies
+(`mc_core::custom_feature::sample`, the copies of the `grow_samples` hook, with their own sink and lift draws) in a row, gap 3, on the ground of
+the placement: a grass plate (surface, floating), a sand floor under water (sea floor or `water: only`, depth = the middle of `water_depth`,
+1..12), a stone cave floor, or a stone ceiling the copies hang from (seen from below). The copies are written like the generator paints them:
+anchor `ground + 1 - sink` (floating: `+ lift`, at most 24 in the preview), upside down from a ceiling, the replace rule against the plate, foot
+rooting. Not shown: clusters, biome / slope / y-range tests (a sample always stands). It re-grows 150 ms after the last change; "Another sample"
+draws new seeds; drag orbits, the wheel zooms (the page does not scroll under it), double click resets.
+
+The view is the Studio's generic block preview (`world-studio/src/block_preview.rs`), shared with the tree editor's preview
+(`tree_preview.rs`): a grower closure writes blocks into a small flat world (`Stage`), the panel meshes and rasterises it in software.
 
 ## Known limits (alpha)
 

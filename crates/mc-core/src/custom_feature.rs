@@ -10,7 +10,7 @@
 //!   same blocks.
 //! * [`grow_samples`] is the hook of the Studio's preview: N samples of a feature side by side in one small [`BlockGrid`].
 
-use mc_worldgen_config::custom_features::{Axis, CustomFeature, PrimKind, PrimMode, Primitive, Spread, FEATURE_HALF, FEATURE_Y_CELLS, FEATURE_Y_MIN};
+use mc_worldgen_config::custom_features::{Axis, CustomFeature, PrimKind, PrimMode, Primitive, Replace, Spread, FEATURE_HALF, FEATURE_Y_CELLS, FEATURE_Y_MIN};
 
 const SALT: u64 = 0xFEA7_0B01_D3A5_0001;
 /// Cells along x and z of a grid (-12..=12) and along y.
@@ -428,17 +428,45 @@ impl BlockGrid {
     }
 }
 
+/// Whether a copy may overwrite the block `b` under the rule `rule` (the generator's paint and the Studio's preview).
+pub fn writable(b: u8, rule: Replace) -> bool {
+    let soft = matches!(b, 0 | 6 | 8 | 9 | 31 | 32 | 37 | 38 | 39 | 40 | 83 | 106);
+    match rule {
+        Replace::Soft => soft,
+        Replace::Ground => soft || matches!(b, 1 | 2 | 3 | 12 | 13 | 14 | 15 | 16 | 21 | 24 | 56 | 73 | 78 | 79 | 80 | 82 | 110 | 159 | 172),
+        Replace::Anything => b != 7,
+    }
+}
+
+/// One sample copy of the preview: its grid and its own draws of the sink and the lift (floating height).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sample {
+    pub grid: FeatureGrid,
+    pub sink: i32,
+    pub lift: i32,
+}
+
+/// Sample `k` of a feature for the preview seed `world_seed` (the copy `grow_samples` puts in slot `k`).
+pub fn sample(f: &CustomFeature, world_seed: u64, k: usize) -> Sample {
+    let h0 = mix64(world_seed ^ SALT ^ (k as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407));
+    let variant = pick_variant(f, u01(h0));
+    let grid = build_grid(f, variant, mix64(h0));
+    let mut s = Stream(mix64(h0 ^ 0x5A3B_1E0F));
+    let sink = irange(&mut s, f.placement.sink);
+    let lift = irange(&mut s, f.placement.height);
+    Sample { grid, sink, lift }
+}
+
 /// The preview hook: grows `n` samples of a feature (different seeds, so different copies) side by side along x with a gap of 2, ground at row
-/// `FEATURE_HALF`... y 0 of the grid is the layer `FEATURE_Y_MIN` of a copy. A later 3D preview (the tree preview's renderer) reads this grid.
+/// `FEATURE_HALF`... y 0 of the grid is the layer `FEATURE_Y_MIN` of a copy. The Studio's 3D preview (`world-studio/src/feature_preview.rs`)
+/// places the [`sample`]s one by one instead (with their sink and lift, on the ground of the placement).
 pub fn grow_samples(f: &CustomFeature, world_seed: u64, n: usize) -> BlockGrid {
     let n = n.max(1);
     let gap = 2usize;
     let (w, h, d) = (n * GX + (n - 1) * gap, GY, GX);
     let mut cells = vec![0u16; w * h * d];
     for k in 0..n {
-        let h0 = mix64(world_seed ^ SALT ^ (k as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407));
-        let variant = pick_variant(f, u01(h0));
-        let grid = build_grid(f, variant, mix64(h0));
+        let grid = sample(f, world_seed, k).grid;
         for (x, y, z, b, m) in grid.blocks() {
             let (ix, iy, iz) = (k * (GX + gap) + (x + FEATURE_HALF) as usize, (y - FEATURE_Y_MIN) as usize, (z + FEATURE_HALF) as usize);
             cells[(iy * d + iz) * w + ix] = (b as u16) << 8 | m as u16;

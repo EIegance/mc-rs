@@ -377,3 +377,23 @@ fn unknown_keys_are_refused_at_every_level_like_the_rest_of_the_config() {
     v["custom_features"][0]["placement"]["typo"] = serde_json::json!(1);
     assert!(serde_json::from_value::<mc_worldgen_config::GenConfig>(v).is_err());
 }
+
+#[test]
+fn a_sample_is_the_copy_of_its_slot_and_draws_sink_and_lift_in_range() {
+    let mut f = one(PrimKind::Blob, [5.0; 3]);
+    f.placement.sink = [-2, 3];
+    f.placement.height = [6, 9];
+    let b = grow_samples(&f, 7, 3);
+    for k in 0..3 {
+        let s = sample(&f, 7, k);
+        assert_eq!(s, sample(&f, 7, k));
+        assert!((-2..=3).contains(&s.sink) && (6..=9).contains(&s.lift), "{} {}", s.sink, s.lift);
+        for (x, y, z, bl, m) in s.grid.blocks() {
+            let cell = b.get(k * (GX + 2) + (x + FEATURE_HALF) as usize, (y - FEATURE_Y_MIN) as usize, (z + FEATURE_HALF) as usize);
+            assert_eq!(cell, (bl as u16) << 8 | m as u16);
+        }
+    }
+    // the rule of what a copy may overwrite
+    assert!(writable(0, Replace::Soft) && writable(9, Replace::Soft) && !writable(2, Replace::Soft));
+    assert!(writable(2, Replace::Ground) && !writable(4, Replace::Ground) && writable(4, Replace::Anything) && !writable(7, Replace::Anything));
+}

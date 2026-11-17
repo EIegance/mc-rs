@@ -4,6 +4,8 @@
 //! (`add_feature_op`, `edit`, `preset_op`) are tested without a window.
 //!
 //! The block pickers list the common blocks by name and take any other id by number (the Studio has no full block name table yet).
+//!
+//! Beside the settings each feature shows its live 3D preview (`feature_preview.rs`): sample copies on the ground of its placement.
 
 use egui::{self, Ui};
 use mc_worldgen_config::custom_features::{
@@ -383,6 +385,69 @@ fn placement_editor(ui: &mut Ui, e: &mut CustomFeature, i: usize, biomes: &[(i64
     });
 }
 
+/// The settings of one feature (name, variants, variation, placement); edits go into `e`.
+fn feature_editor(ui: &mut Ui, e: &mut CustomFeature, i: usize, biomes: &[(i64, String)]) {
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(170.0).hint_text("name"));
+        ui.checkbox(&mut e.hidden, "hidden").on_hover_text("A hidden feature stays in the document but is not generated.");
+        if let Some((n, w, h, d)) = sample_stats(e) {
+            ui.weak(format!("sample copy: {n} blocks, {w} x {h} x {d}"));
+        }
+    });
+    let mut vrow: Option<(usize, RowAction)> = None;
+    let nv = e.variants.len();
+    for (vi, v) in e.variants.iter_mut().enumerate() {
+        let title = format!("Variant {}{}", vi + 1, if v.name.is_empty() { String::new() } else { format!(": {}", v.name) });
+        egui::CollapsingHeader::new(title).id_salt(("cf-variant", i, vi)).default_open(nv == 1 || vi == 0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut v.name).desired_width(120.0).hint_text("variant name"));
+                ui.add(egui::DragValue::new(&mut v.weight).range(0.0..=1000.0).speed(0.1).prefix("weight ")).on_hover_text(TIP_WEIGHT);
+                if ui.add_enabled(vi > 0, egui::Button::new("up").small()).clicked() {
+                    vrow = Some((vi, RowAction::Up));
+                }
+                if ui.add_enabled(vi + 1 < nv, egui::Button::new("down").small()).clicked() {
+                    vrow = Some((vi, RowAction::Down));
+                }
+                if ui.add_enabled(nv < MAX_FEATURE_VARIANTS, egui::Button::new("copy").small()).clicked() {
+                    vrow = Some((vi, RowAction::Copy));
+                }
+                if ui.add_enabled(nv > 1, egui::Button::new("remove").small()).clicked() {
+                    vrow = Some((vi, RowAction::Remove));
+                }
+            });
+            let np = v.primitives.len();
+            let mut prow: Option<(usize, RowAction)> = None;
+            for (k, p) in v.primitives.iter_mut().enumerate() {
+                if let Some(a) = primitive_editor(ui, &format!("cf{i}-{vi}-{k}"), p, np, k) {
+                    prow = Some((k, a));
+                }
+            }
+            if let Some((k, a)) = prow {
+                apply_row(&mut v.primitives, k, a);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Add");
+                for kind in PrimKind::ALL {
+                    if ui.add_enabled(np < MAX_FEATURE_PRIMITIVES, egui::Button::new(kind.title()).small()).clicked() {
+                        v.primitives.push(Primitive::new(kind));
+                    }
+                }
+            });
+        });
+    }
+    if let Some((vi, a)) = vrow {
+        apply_row(&mut e.variants, vi, a);
+    }
+    if ui.add_enabled(nv < MAX_FEATURE_VARIANTS, egui::Button::new("Add a variant").small()).on_hover_text("Another shape of the same feature; each copy picks one by weight.").clicked() {
+        e.variants.push(FeatureVariant::new(vec![Primitive::new(PrimKind::Sphere)]));
+    }
+    ui.collapsing("Variation", |ui| variation_editor(ui, e));
+    ui.collapsing("Where it stands", |ui| placement_editor(ui, e, i, biomes));
+}
+
+/// A feature group at least this wide shows its preview beside the settings (narrower: above them).
+const WIDE: f32 = 720.0;
+
 /// The "Custom features" block of the placement page.
 pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     let list: Vec<CustomFeature> = get(cx.cur, "custom_features").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect()).unwrap_or_default();
@@ -392,64 +457,26 @@ pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
         for (i, f) in list.iter().enumerate() {
             let mut e = f.clone();
             ui.group(|ui| {
-                ui.add_enabled_ui(!cx.read_only, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(170.0).hint_text("name"));
-                        ui.checkbox(&mut e.hidden, "hidden").on_hover_text("A hidden feature stays in the document but is not generated.");
-                        if let Some((n, w, h, d)) = sample_stats(&e) {
-                            ui.weak(format!("sample copy: {n} blocks, {w} x {h} x {d}"));
-                        }
-                    });
-                    let mut vrow: Option<(usize, RowAction)> = None;
-                    let nv = e.variants.len();
-                    for (vi, v) in e.variants.iter_mut().enumerate() {
-                        let title = format!("Variant {}{}", vi + 1, if v.name.is_empty() { String::new() } else { format!(": {}", v.name) });
-                        egui::CollapsingHeader::new(title).id_salt(("cf-variant", i, vi)).default_open(nv == 1 || vi == 0).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut v.name).desired_width(120.0).hint_text("variant name"));
-                                ui.add(egui::DragValue::new(&mut v.weight).range(0.0..=1000.0).speed(0.1).prefix("weight ")).on_hover_text(TIP_WEIGHT);
-                                if ui.add_enabled(vi > 0, egui::Button::new("up").small()).clicked() {
-                                    vrow = Some((vi, RowAction::Up));
-                                }
-                                if ui.add_enabled(vi + 1 < nv, egui::Button::new("down").small()).clicked() {
-                                    vrow = Some((vi, RowAction::Down));
-                                }
-                                if ui.add_enabled(nv < MAX_FEATURE_VARIANTS, egui::Button::new("copy").small()).clicked() {
-                                    vrow = Some((vi, RowAction::Copy));
-                                }
-                                if ui.add_enabled(nv > 1, egui::Button::new("remove").small()).clicked() {
-                                    vrow = Some((vi, RowAction::Remove));
-                                }
-                            });
-                            let np = v.primitives.len();
-                            let mut prow: Option<(usize, RowAction)> = None;
-                            for (k, p) in v.primitives.iter_mut().enumerate() {
-                                if let Some(a) = primitive_editor(ui, &format!("cf{i}-{vi}-{k}"), p, np, k) {
-                                    prow = Some((k, a));
-                                }
-                            }
-                            if let Some((k, a)) = prow {
-                                apply_row(&mut v.primitives, k, a);
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Add");
-                                for kind in PrimKind::ALL {
-                                    if ui.add_enabled(np < MAX_FEATURE_PRIMITIVES, egui::Button::new(kind.title()).small()).clicked() {
-                                        v.primitives.push(Primitive::new(kind));
-                                    }
-                                }
-                            });
+                let preview_id = egui::Id::new(("feature-preview", i));
+                if ui.available_width() >= WIDE {
+                    // the settings on the left, the live preview beside them
+                    let pw = (ui.available_width() * 0.38).clamp(260.0, 520.0);
+                    ui.horizontal_top(|ui| {
+                        let sw = (ui.available_width() - pw - ui.spacing().item_spacing.x * 3.0).max(240.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(sw);
+                            ui.add_enabled_ui(!cx.read_only, |ui| feature_editor(ui, &mut e, i, &biomes));
                         });
-                    }
-                    if let Some((vi, a)) = vrow {
-                        apply_row(&mut e.variants, vi, a);
-                    }
-                    if ui.add_enabled(nv < MAX_FEATURE_VARIANTS, egui::Button::new("Add a variant").small()).on_hover_text("Another shape of the same feature; each copy picks one by weight.").clicked() {
-                        e.variants.push(FeatureVariant::new(vec![Primitive::new(PrimKind::Sphere)]));
-                    }
-                    ui.collapsing("Variation", |ui| variation_editor(ui, &mut e));
-                    ui.collapsing("Where it stands", |ui| placement_editor(ui, &mut e, i, &biomes));
-                });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.set_width(pw);
+                            crate::feature_preview::panel(ui, preview_id, &e);
+                        });
+                    });
+                } else {
+                    egui::CollapsingHeader::new("Preview").id_salt(("cf-preview", i)).default_open(true).show(ui, |ui| crate::feature_preview::panel(ui, preview_id, &e));
+                    ui.add_enabled_ui(!cx.read_only, |ui| feature_editor(ui, &mut e, i, &biomes));
+                }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this feature").small()).clicked() {
                         ops.push(crate::surface::remove_entry(cx.cur, "custom_features", i));
@@ -544,5 +571,30 @@ mod tests {
         assert_eq!(block_label(48), "Mossy cobblestone (48)");
         assert_eq!(block_label(99), "Block 99");
         assert_eq!(preset_title("mossy_boulder"), "Mossy boulder");
+    }
+
+    #[test]
+    fn a_feature_shows_its_live_preview_beside_or_above_its_settings() {
+        use crate::feature_preview::FeaturePreview;
+        use std::sync::{Arc, Mutex};
+        let Some(Op::Set(_, list)) = preset_op(&json!({}), "mossy_boulder") else { panic!() };
+        let (cur, vanilla) = (json!({ "custom_features": list }), json!({}));
+        let cx = Cx { cur: &cur, vanilla: &vanilla, issues: &[], read_only: false, focus_ore: None, reg_names: &[] };
+        let ctx = egui::Context::default();
+        for narrow in [false, true] {
+            let mut ops = Vec::new();
+            crate::ui_pages::test_frame(&ctx, |ui| {
+                if narrow {
+                    ui.set_max_width(400.0);
+                }
+                features_section(ui, &cx, &mut ops);
+            });
+            assert!(ops.is_empty(), "drawing the section (narrow {narrow}) edits nothing: {:?}", ops.len());
+        }
+        let state: Option<Arc<Mutex<FeaturePreview>>> = ctx.data_mut(|d| d.get_temp(egui::Id::new(("feature-preview", 0usize))));
+        let state = state.expect("the preview keeps its state");
+        let p = state.lock().unwrap();
+        assert_eq!(p.view.grown, 1, "grown once, the second frame shows the same feature");
+        assert!(p.view.scene.grew >= 1);
     }
 }

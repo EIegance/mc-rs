@@ -13,7 +13,7 @@
 //!   or water is extended down by `foot` blocks.
 
 use super::{rows_for, surface2, OverworldGenerator};
-use crate::custom_feature::{build_grid, candidates, Candidate, FeatureGrid};
+use crate::custom_feature::{build_grid, candidates, writable, Candidate, FeatureGrid};
 use crate::gen_config::GenConfig;
 use mc_worldgen_config::custom_features::{CustomFeature, Replace, Water, Where, FEATURE_HALF};
 use std::collections::HashMap;
@@ -144,15 +144,6 @@ pub(super) fn cave_runs(col: &[u8]) -> Vec<(i32, i32)> {
         }
     }
     out
-}
-
-fn writable(b: u8, rule: Replace) -> bool {
-    let soft = matches!(b, 0 | 6 | 8 | 9 | 31 | 32 | 37 | 38 | 39 | 40 | 83 | 106);
-    match rule {
-        Replace::Soft => soft,
-        Replace::Ground => soft || matches!(b, 1 | 2 | 3 | 12 | 13 | 14 | 15 | 16 | 21 | 24 | 56 | 73 | 78 | 79 | 80 | 82 | 110 | 159 | 172),
-        Replace::Anything => b != 7,
-    }
 }
 
 fn put(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, idx: usize, b: u8, m: u8) {
