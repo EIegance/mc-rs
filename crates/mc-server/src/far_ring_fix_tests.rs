@@ -66,6 +66,11 @@ fn teleport_chunks(s: &mut Stage, dx: i32) {
             p.base.x += f64::from(dx) * 16.0;
         }
         net.chunk_map_move_player(world, eid);
+        // (a teleport loads the chunk the player lands in: the world ticks only players standing in a loaded chunk)
+        if let Some(mc_core::entity::Entity::Player(p)) = world.entity_map.get(&eid) {
+            let (cx, cz) = ((p.base.x as i32) >> 4, (p.base.z as i32) >> 4);
+            world.load_chunk(cx, cz);
+        }
     });
 }
 
