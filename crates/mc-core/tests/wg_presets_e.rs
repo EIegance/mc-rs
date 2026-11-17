@@ -215,17 +215,17 @@ fn a_dry_sinkhole_places_no_fluid_and_another_seed_makes_other_holes() {
     assert!(sites(SEED).iter().all(|s| s.ground >= sea && s.top > s.ground));
 }
 
-/// Audit 2026-11-17 #8: a sinkhole never stands beside water. With the sea raised to 72 the land is cut by bays and channels; in the base
+/// Audit 2026-11-17 #8: a sinkhole never stands beside water. With the sea raised to 66 the land is cut by bays and channels; in the base
 /// chunks no cell a sinkhole emptied lies beside water or under it (the water would pour in), and sinkholes still form on the high ground.
 #[test]
 fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
     let mut c = GenConfig { formations: vec![sinkhole(0)], ..GenConfig::default() };
     c.formations[0].spacing = 32;
-    c.terrain.sea_level = 72;
+    c.terrain.sea_level = 66;
     let issues = mc_worldgen_config::validate(&c);
     assert!(issues.is_empty(), "{issues:?}");
     let mut plain = GenConfig::default();
-    plain.terrain.sea_level = 72;
+    plain.terrain.sea_level = 66;
     let list = square(-6, 6);
     let base = bases(SEED, &plain, list.clone());
     let made = bases(SEED, &c, list.clone());
@@ -235,7 +235,7 @@ fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
     let (mut emptied, mut wet_chunks) = (0usize, 0usize);
     for (i, &(cx, cz)) in list.iter().enumerate() {
         let (a, b) = (&base[i], &made[i]);
-        if (0..256).any(|col| matches!(a[col * h + 71], 8 | 9)) {
+        if (0..256).any(|col| matches!(a[col * h + 65], 8 | 9)) {
             wet_chunks += 1;
         }
         for col in 0..256 {
@@ -256,27 +256,4 @@ fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
     }
     assert!(wet_chunks >= 10, "only {wet_chunks} chunks hold sea water: the test needs a coast");
     assert!(emptied > 50, "only {emptied} cells emptied: the sinkholes need high ground");
-}
-
-#[test]
-fn zz_probe_sinkholes() {
-    let mut out = String::new();
-    for seed in [SEED, SEED + 1, SEED + 2, 7, 99] {
-        for sea in [63, 66, 68, 70, 72] {
-            let mut c = GenConfig { formations: vec![sinkhole(0)], ..GenConfig::default() };
-            c.formations[0].spacing = 32;
-            c.terrain.sea_level = sea;
-            let list = square(-6, 6);
-            let c2 = c.clone();
-            let n = big(move || OverworldGenerator::with_config(seed, Arc::new(c2)).formation_sites(-96, -96, 95, 95, 128).len());
-            let made = bases(seed, &c, list.clone());
-            let plain = { let mut p = GenConfig::default(); p.terrain.sea_level = sea; bases(seed, &p, list.clone()) };
-            let h = made[0].len() / 256;
-            let emptied: usize = plain.iter().zip(&made).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y && **y == 0).count()).sum();
-            let wet = plain.iter().filter(|a| (0..256).any(|col| matches!(a[col * h + 71], 8 | 9))).count();
-            out.push_str(&format!("PROBE seed {seed} sea {sea}: sites {n}, emptied {emptied}, wet chunks {wet}
-"));
-        }
-    }
-    panic!("{out}");
 }

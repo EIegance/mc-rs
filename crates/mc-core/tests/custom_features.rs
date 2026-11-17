@@ -415,7 +415,8 @@ fn floating_sand_and_gravel_are_held_up() {
     f.variants[0].primitives[0].material = vec![MixEntry::new(12, 0, 1.0), MixEntry::new(13, 0, 1.0)];
     f.placement.height = [12, 16];
     let c = cfg(vec![f]);
-    let list = square(-2, 2);
+    // (a floating copy is placed on a few of the lattice cells only: the area holds a dozen of them)
+    let list = square(-10, 10);
     // (the chunks before the carvers: a cave cut through a floating copy later may undercut it, as vanilla caves do with any sand)
     let made = bases(SEED, &c, list.clone());
     let plain = bases(SEED, &GenConfig::default(), list);
@@ -478,31 +479,4 @@ fn unstable_materials_are_refused() {
     for (name, f) in presets() {
         assert!(mc_worldgen_config::validate(&GenConfig { custom_features: vec![f], ..GenConfig::default() }).is_empty(), "preset {name}");
     }
-}
-
-#[test]
-fn zz_probe_held() {
-    let mut out = String::new();
-    for place in [Where::Floating] {
-        for mix in [0, 1] {
-            let mut f = marker(place);
-            if mix == 1 {
-                f.variants[0].primitives[0].material = vec![MixEntry::new(12, 0, 1.0), MixEntry::new(13, 0, 1.0)];
-            }
-            f.placement.height = [12, 16];
-            let c = cfg(vec![f]);
-            let c2 = c.clone();
-            let n = big(move || {
-                let mut g = gen_with(SEED, &c2);
-                let h = g.column_height();
-                g.custom_feature_sites(-32, -32, 31, 31, h).len()
-            });
-            let made = bases(SEED, &c, square(-2, 2));
-            let plain = bases(SEED, &GenConfig::default(), square(-2, 2));
-            let diff: usize = plain.iter().zip(&made).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).count()).sum();
-            out.push_str(&format!("PROBE mix {mix}: sites {n}, differing cells {diff}
-"));
-        }
-    }
-    panic!("{out}");
 }
