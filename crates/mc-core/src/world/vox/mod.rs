@@ -57,6 +57,8 @@ mod walk_tests;
 #[cfg(test)]
 mod beats_tests;
 #[cfg(test)]
+mod free_time_tests;
+#[cfg(test)]
 mod daily_life_tests;
 #[cfg(test)]
 mod moments_tests;

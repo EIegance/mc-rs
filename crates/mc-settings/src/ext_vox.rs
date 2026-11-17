@@ -47,6 +47,7 @@ add("Schedule", "beats.max-ticks", int(20, 12000), "1200", &["Longest beat in ti
 add("Schedule", "beats.work-chance", int(0, 100), "40", &["Percent of work slots in which a villager that has worked today walks to another workstation (fisherman, shepherd, librarian, cartographer, mason, toolsmith) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
 add("Schedule", "beats.nitwit-chance", int(0, 100), "70", &["Percent of day slots in which a nitwit sits at the bell or watches others work (else it wanders as in 1.6.4) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
 add("Schedule", "beats.friend-chance", int(0, 100), "70", &["Percent of villagers that meet a friend at the bell in the gather window (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
+add("Schedule", "beats.free-chance", int(0, 100), "50", &["Percent of free-time slots (the morning and a job-less villager's work hours) in which a villager with a player near stands at its own door, sits near the bell, watches a friend work or visits a friend's door (else it wanders as in 1.6.4) (AI-6).", "Part of the villager overhaul AI-6; see docs/decisions/pending/vox-ai-6-free-time.md."]);
 add("Schedule", "beats.child-hop-ticks", int(20, 2400), "200", &["Ticks between the running targets of the children's play (tag near the bell or the homes) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
 add("Schedule", "beats.family-bed-radius", int(4, 128), "24", &["Blocks around a child in which it looks for the bed of an adult to sleep with (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
 add("Schedule", "beats.points-radius", int(8, 128), "32", &["Blocks around the bell whose workstations a village's beats may visit (looked up once a day from the POI index) (alpha 3).", "Part of the villager overhaul alpha 3; see docs/decisions/pending/vox-a3-6-beats.md."]);
@@ -469,7 +470,7 @@ mod tests {
     #[test]
     fn every_key_has_a_tooltip_a_valid_default_and_is_listed_once() {
         let keys = keys();
-        assert_eq!(keys.len(), 378);
+        assert_eq!(keys.len(), 379);
         let mut seen = std::collections::BTreeSet::new();
         for k in &keys {
             assert!(seen.insert(k.key.clone()), "{} twice", k.key);
