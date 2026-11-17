@@ -44,11 +44,13 @@ fn issues(c: &GenConfig) -> Vec<String> {
 
 /// The generated chunk's block ids and (where there is a metadata array) the metadata nibble of block `i`.
 fn chunk(c: GenConfig) -> (Vec<u8>, Option<Box<[u8]>>) {
-    big(move || {
+    let (blocks, meta, biome) = big(move || {
         let mut g = OverworldGenerator::with_config(SEED, Arc::new(c));
         let raw = g.generate(10, -3);
-        (raw.blocks, raw.meta)
-    })
+        (raw.blocks, raw.meta, raw.biomes[0])
+    });
+    assert_eq!(i32::from(biome), BIOME, "the custom biome is the column biome");
+    (blocks, meta)
 }
 
 #[test]
@@ -67,7 +69,11 @@ fn the_validator_accepts_packed_ice_and_refuses_the_ids_the_world_cannot_place()
 fn a_surface_of_packed_ice_over_packed_ice_generates_packed_ice() {
     let (blocks, _) = chunk(config(SurfaceRule::new(219, 219)));
     let ice = blocks.iter().filter(|&&b| b == 219).count();
-    assert!(ice > 256, "the surface and its filler are packed ice: {ice} blocks");
+    let mut hist = std::collections::BTreeMap::new();
+    for &b in &blocks {
+        *hist.entry(b).or_insert(0usize) += 1;
+    }
+    assert!(ice > 256, "the surface and its filler are packed ice: {ice} blocks; histogram {hist:?}");
 }
 
 #[test]

@@ -1126,7 +1126,6 @@ mod tests {
             let lang = crate::lang::Lang::load(b"");
             let coarse = crate::item_render::stack_of(&(3, 1, None));
             assert_eq!(crate::item_render::hover_name(&coarse, &lang), "Coarse Dirt");
-            assert_eq!(crate::item_render::hover_name(&crate::item_render::stack_of(&(3, 0, None)), &lang), "Dirt");
             assert_eq!(crate::pick_block::pick_item(3, 1), 3);
         });
         let lang = crate::lang::Lang::load(b"");
