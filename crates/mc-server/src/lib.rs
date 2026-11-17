@@ -575,6 +575,8 @@ pub struct Net {
     /// The far ring's brake: it follows the server's tick times.
     pub far_brake: mc_net::far_ring::Brake,
     pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
+    /// The last ring ticket handed out (`far_ring`: reader results are routed by it; unique over every player and dimension).
+    pub(crate) far_ticket: u64,
     pub far_stats: far_ring::FarStats,
     /// Set around the one send of a packet that needs no `fallback_sub` rewrite (a far chunk of vanilla ids only).
     pub(crate) fb_skip: bool,
@@ -796,6 +798,7 @@ impl Net {
             far_threads: 2,
             far_brake: Default::default(),
             far_pool: None,
+            far_ticket: 0,
             far_stats: Default::default(),
             fb_skip: false,
             lod_cache: false,
@@ -1324,6 +1327,7 @@ impl Net {
         // go to its closed handler (S2: an item falling 20 ticks after the player was kicked for "flying" while dead still sends its
         // velocity and teleport packets there, and the departed connection's list shows them). `tracker_send` and the other users of
         // a viewer's connection look the player up and fall back to the departed list.
+        self.far_release(idx);
         let mut gone = self.players.remove(idx);
         gone.disconnected = true;
         if self.net_mode {
@@ -1486,7 +1490,7 @@ impl Net {
             }
         }
         real_busy |= !self.players[idx].pending_chunks.is_empty();
-        self.far_tick(world, idx, p.base.x, p.base.z, real_busy);
+        self.far_tick(world, idx, real_busy);
         self.lod_tick(world, idx, p.base.x, p.base.z);
         // WG-D5: a world with bands: the bounds are announced, and the band sections in the player's vertical window are sent
         self.proto2_tick(world, idx, (p.base.x, p.base.y, p.base.z));
@@ -1638,6 +1642,7 @@ impl Net {
         self.handle_incoming(world, idx, bytes);
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
             assert_eq!(self.players[i].eid, eid, "a respawn of a removed player is not ported");
+            self.far_release(i);
             let sp = self.players.remove(i);
             self.departed.push(sp);
         }
