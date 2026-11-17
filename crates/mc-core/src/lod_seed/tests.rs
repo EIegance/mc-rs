@@ -623,7 +623,7 @@ fn the_level_two_canopy_covers_what_the_level_zero_trees_cover() {
     }
     let near_cover = under as f32 / cols as f32;
     assert!(near_cover > 0.02, "the near forest covers {near_cover}");
-    assert!(far_cover >= near_cover - 0.05 && far_cover <= (near_cover * 4.0).min(1.0), "level 2 covers {far_cover}, level 0 {near_cover}");
+    assert!((near_cover - 0.05..=(near_cover * 4.0).min(1.0)).contains(&far_cover), "level 2 covers {far_cover}, level 0 {near_cover}");
 }
 
 #[test]

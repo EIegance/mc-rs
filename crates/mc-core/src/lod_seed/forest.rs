@@ -276,7 +276,11 @@ impl Canopy {
             return None;
         }
         let i = ((vy - self.vy0) as usize * 32 + vz) * 32 + vx;
-        (self.blocks[i] > 0.0).then(|| (self.blocks[i], self.leaf[i]))
+        if self.blocks[i] > 0.0 {
+            Some((self.blocks[i], self.leaf[i]))
+        } else {
+            None
+        }
     }
 }
 
@@ -313,7 +317,7 @@ mod tests {
         // (the count is the tries: a try under an earlier canopy grows nothing, so a chunk holds fewer, and no trunk stands under another tree's canopy square)
         for (biome, tries, least) in [(4u8, 10usize, 4usize), (19, 10, 4), (6, 2, 1), (22, 50, 5)] {
             let t = trees_of_chunk(1, 5, 5, biome);
-            assert!(t.len() <= tries && t.len() >= least, "biome {biome}: {} trees of {tries} tries", t.len());
+            assert!((least..=tries).contains(&t.len()), "biome {biome}: {} trees of {tries} tries", t.len());
             for (k, a) in t.iter().enumerate() {
                 for b in &t[..k] {
                     assert!((a.x as i32 - b.x as i32).abs().max((a.z as i32 - b.z as i32).abs()) > b.radius(), "biome {biome}: a trunk under an earlier canopy");
