@@ -319,8 +319,8 @@ fn tarn(seed: i64) -> Tarn {
     let _ = sea;
     // a map of the region, one char per 16 blocks: '~' water, ' ' outside, else the ground above the sea in 8s (0..9)
     let mut map = String::new();
-    for jj in (0..n).step_by(8) {
-        for ii in (0..n).step_by(8) {
+    for jj in (0..n).step_by(16) {
+        for ii in (0..n).step_by(16) {
             let k = ii * n + jj;
             map.push(if !inside[(2 * ii / 16).min(m - 1) * m + (2 * jj / 16).min(m - 1)] { ' ' } else if water[k] { '~' } else { char::from_digit(((ground[k] - sea).max(0) / 8).min(9) as u32, 10).unwrap() });
         }
@@ -336,13 +336,17 @@ fn tarn(seed: i64) -> Tarn {
 fn the_alpine_tarns_region_holds_one_or_two_large_lakes() {
     big(|| {
         let sea = initial_config("alpine-tarns", WorldGeneratorType::Default).expect("preset").gen.terrain.sea_level;
-        let all: Vec<Tarn> = [12345i64, 7, 42, 1001].into_iter().map(tarn).collect();
+        let seeds: Vec<i64> = match std::env::var("WILD_SEED") { Ok(v) => vec![v.parse().unwrap()], Err(_) => vec![12345, 7, 42, 1001] };
+        let all: Vec<Tarn> = seeds.into_iter().map(tarn).collect();
         let lines: Vec<String> = all
             .iter()
-            .map(|t| format!("seed {} r {}: lakes {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, t.lakes, t.deepest, t.rim_max, t.rim_mean, t.max_ground))
+            .map(|t| format!("seed {} r {}: lakes {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, &t.lakes[..t.lakes.len().min(8)], t.deepest, t.rim_max, t.rim_mean, t.max_ground))
             .collect();
         if std::env::var_os("WILD_PROBE").is_some() {
-            panic!("tarn report:\n{}\n{}", lines.join("\n"), all.iter().take(2).map(|t| format!("seed {}:\n{}", t.seed, t.map)).collect::<Vec<_>>().join("\n"));
+            panic!("tarn report: {}
+{}", all.iter().take(1).map(|t| t.map.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("
+")).collect::<String>(), lines.join("
+"));
         }
         for t in &all {
             let ctx = lines.join("\n");
