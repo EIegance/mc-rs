@@ -164,6 +164,8 @@ pub struct VoxRuntime {
     pub cull: std::collections::HashMap<u64, u64>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
+    /// VOX-TACTICS hook: the guards' fight stances (`world/vox/tactics.rs`), runtime only.
+    pub tactics: crate::world::vox::tactics::TacticsRt,
 }
 
 impl VoxRuntime {
