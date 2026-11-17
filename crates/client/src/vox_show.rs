@@ -22,6 +22,8 @@ pub struct VoxLook {
     pub time: f32,
     /// The villager's own salt (its entity id): staggers the work bursts.
     pub salt: i32,
+    /// The server's fixed look (metadata 19) of the villager: picks its face; `None` from a server that sends none (the face then follows `salt`).
+    pub look: Option<u8>,
     /// A work pose of stirring / writing (a slow, small motion, the head bent) instead of hammering.
     pub stir: bool,
     /// The villager's profession with the overhaul on (`None`: a vanilla villager); picks the texture, [`villager_texture`].
@@ -44,6 +46,7 @@ impl VoxLook {
             bandit: is_bandit(v),
             time: ticks as f32 + partial,
             salt,
+            look: v.look,
             stir: is_stirring(v.prof),
             prof: Some(v.prof),
             guard: is_guard(v),

@@ -396,6 +396,8 @@ pub struct VoxVillager {
     pub duty: u8,
     pub carry: Option<ItemStack>,
     pub to: Option<[i32; 3]>,
+    /// The fixed look the server sent (metadata 19, a byte of the uuid hash): picks the face, so it survives a chunk reload and a restart. Client-side only, never saved; `None`: no server value.
+    pub look: Option<u8>,
 }
 
 impl VoxVillager {
@@ -442,6 +444,7 @@ impl VoxVillager {
             duty: duty::OFF,
             carry: None,
             to: None,
+            look: None,
         }
     }
 }

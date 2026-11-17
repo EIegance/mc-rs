@@ -338,7 +338,7 @@ impl World {
         if !taken {
             take_item(&mut vox_mut(ax).inventory, item.id, 1);
         }
-        if self.nearest_player(e.x, e.y, e.z, f64::from(cfg.beats_player_range)).is_some() {
+        if self.nearest_audience(e.x, e.y, e.z, f64::from(cfg.beats_player_range)).is_some() {
             let mut it = crate::entity::ItemEntity::new(e.x, e.y + 1.0, e.z, item);
             let (dx, dz) = (rx - e.x, rz - e.z);
             let len = (dx * dx + dz * dz).sqrt().max(0.5);
@@ -424,7 +424,7 @@ impl World {
         // the lead of a group (member 0) speaks once in 200 ticks while a player is near
         if cfg.life_chatter && t % 200 == 0 && !food {
             let lead = self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).is_some_and(|p| p.slots.get(&e.id).is_some_and(|s| s.idx == 0 && p.members.get(s.group as usize).copied().unwrap_or(0) >= 2));
-            if lead && self.nearest_player(e.x, e.y, e.z, f64::from(cfg.beats_player_range)).is_some() {
+            if lead && self.nearest_audience(e.x, e.y, e.z, f64::from(cfg.beats_player_range)).is_some() {
                 let pitch = 0.9 + ((b::uuid_hash(e.uuid) >> 9) % 21) as f32 * 0.01;
                 self.living_sound(e, "mob.villager.haggle", 0.6, pitch);
             }

@@ -57,8 +57,8 @@ fn pos_hash(p: [i32; 3]) -> u64 {
 
 impl World {
     /// A player within `range` blocks of the villager.
-    fn vox_beat_player(&self, e: &EntityBase, range: i32) -> bool {
-        self.nearest_player(e.x, e.y, e.z, range as f64).is_some()
+    pub(in crate::world) fn vox_beat_player(&self, e: &EntityBase, range: i32) -> bool {
+        self.nearest_audience(e.x, e.y, e.z, range as f64).is_some()
     }
 
     /// The cached beat of a villager when it was made for `key`.

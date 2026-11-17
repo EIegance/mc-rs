@@ -52,7 +52,7 @@ impl World {
 
     /// A player within `range` of a block.
     fn vox_player_near(&self, p: [i32; 3], range: i32) -> bool {
-        self.nearest_player(p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5, range as f64).is_some()
+        self.nearest_audience(p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5, range as f64).is_some()
     }
 
     /// One step of a stepped show action of a village (see [`ev::step_due`]): true when it is due now (and counted).
@@ -162,7 +162,7 @@ impl World {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         let up = v.flags & flag::LEVEL_UP_SHOW != 0;
         let down = v.flags & flag::LEVEL_DOWN_SHOW != 0;
-        if !(up || down) || !cfg.events_moments || (self.time + e.id as i64) % 20 != 0 || self.nearest_player(e.x, e.y, e.z, 24.0).is_none() {
+        if !(up || down) || !cfg.events_moments || (self.time + e.id as i64) % 20 != 0 || self.nearest_audience(e.x, e.y, e.z, 24.0).is_none() {
             return;
         }
         super::schedule::vox_mut(ax).flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
