@@ -36,7 +36,9 @@ impl Key {
     }
 }
 
-/// The signature of a set of columns: `(count, sum of a mix of each coordinate pair)`.
+/// The signature of a set of columns: `(count, sum of a mix of each coordinate pair)`. (RD80-1: the game uses the world's chunk-set generation, which is O(1); this walk stays
+/// the tests' definition of "the same columns".)
+#[cfg(test)]
 pub fn column_signature(keys: impl Iterator<Item = (i32, i32)>) -> (usize, u64) {
     let (mut n, mut sum) = (0usize, 0u64);
     for (x, z) in keys {

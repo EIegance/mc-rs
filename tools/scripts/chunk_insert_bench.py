@@ -54,8 +54,13 @@ def spec(x, y, z, warm):
     return f"x={x}\ny={y}\nz={z}\nwarm={warm}\nspin=0\nfly=0\ntail=0\n"
 
 
+def client_jar():
+    """The 1.6.4 client jar (`MC_CLIENT_JAR` overrides it: a checkout whose vendor-private has no 1.6.4 folder, a sandbox that hides it)."""
+    return os.environ.get("MC_CLIENT_JAR") or str(s.GAME / "client.jar")
+
+
 def client_cmd(exe, game, width=1280, height=720):
-    return [exe, "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--username", "Bench", "--no-tips", "--width", str(width), "--height", str(height)]
+    return [exe, "--jar", client_jar(), "--gameDir", str(game), "--username", "Bench", "--no-tips", "--width", str(width), "--height", str(height)]
 
 
 def env_for(spec_path, frames, view, extra=()):

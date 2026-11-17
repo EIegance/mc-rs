@@ -31,6 +31,7 @@ Mojang files (client.jar, sounds) never go to the VM: the VM builds only our own
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -142,7 +143,9 @@ def cargo_args(profile, packages=PACKAGES):
     a = ["--profile", profile, "--target", TARGET]
     for p in packages:
         a += ["-p", p]
-    return a + ["--features", ",".join(FEATURES)]
+    # (MC_CROSS_EXTRA_FEATURES=client/memstat: an experiment build with a diagnostics feature; not for packaging)
+    extra = [f for f in os.environ.get("MC_CROSS_EXTRA_FEATURES", "").split(",") if f]
+    return a + ["--features", ",".join([*FEATURES, *extra])]
 
 
 def icon_dir():

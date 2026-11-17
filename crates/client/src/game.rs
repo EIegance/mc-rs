@@ -71,8 +71,11 @@ fn reach(creative: bool) -> f64 {
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
-/// How often (ticks) `prune_render_window` runs.
+/// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
+/// RD80-1: it runs only when a chunk was removed or the window moved since its last run, or after this many looks regardless (a compile that finished for a column that
+/// had gone while it ran: the window and the loaded set did not change again, so nothing else would send it).
+const PRUNE_LOOKS_MAX: u32 = 30;
 
 /// A `setupFog` call has set `GL_FOG_DISTANCE_MODE_NV` to `GL_EYE_RADIAL_NV` (GL context state: it outlives the world that set it).
 static NV_RADIAL_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -642,6 +645,9 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
+    /// RD80-1: what `prune_render_window` last ran at (the world's removed chunks, the renderer's window epoch) and how many looks have skipped since.
+    prune_at: Option<(u64, u64)>,
+    prune_skipped: u32,
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
@@ -1006,6 +1012,8 @@ impl Game {
             last_eased_pitch: 0.0,
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
+            prune_at: None,
+            prune_skipped: 0,
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
             face_gen: crate::face_cull::generation(),
@@ -1308,6 +1316,16 @@ impl Game {
                 v.push((name, n));
             }
         }
+        // Slice M0: bytes per structure (KB), far columns apart from the real ones, the live heap (the counting allocator, `memstat` builds) and the process
+        let far_set = self.remote.as_ref().map(|r| &r.net.far);
+        let far = |x: i32, z: i32| far_set.is_some_and(|f| f.is_far((x, z)));
+        v.extend(self.renderer.mem_bytes(&far));
+        if let Some(w) = self.world.as_ref() {
+            let [fn_, fkb, rn, rkb, table] = w.chunk_bytes(&far);
+            v.extend([("chunks_far_n", fn_), ("chunks_far_KB", fkb), ("chunks_real_n", rn), ("chunks_real_KB", rkb), ("chunk_table_KB", table)]);
+        }
+        let mem = crate::debug_info::memory();
+        v.extend([("ws_MB", (mem.used >> 20) as usize), ("private_MB", (mem.allocated >> 20) as usize), ("live_heap_MB", mc_core::memstat::live_bytes() >> 20)]);
         v.push(("pickups", self.pickups.len()));
         v.push(("particles", self.particles.counts().iter().sum()));
         if let Some(r) = self.remote.as_ref() {
@@ -1331,10 +1349,19 @@ impl Game {
         if !self.renderer.window_known() {
             return;
         }
-        let chunks = w.chunk_map();
+        // RD80-1: a column can only have become "gone" by a chunk leaving the map or the window moving off it (the walk over every column and every section of an RD 80
+        // window took 5-15 ms of the one frame a second it ran in)
+        let stamp = (w.chunk_removals(), self.renderer.window_epoch());
+        if self.prune_at == Some(stamp) && self.prune_skipped < PRUNE_LOOKS_MAX {
+            self.prune_skipped += 1;
+            return;
+        }
+        self.prune_at = Some(stamp);
+        self.prune_skipped = 0;
         let renderer = &self.renderer;
-        self.mesh.prune_columns(|x, z| !chunks.contains_key(&(x, z)) && !renderer.in_window(x, z));
-        self.renderer.drop_outside_window(|x, z| chunks.contains_key(&(x, z)));
+        // (the cheap test first: nearly every column is in the window)
+        self.mesh.prune_columns(|x, z| !renderer.in_window(x, z) && !w.column_loaded(x, z));
+        self.renderer.drop_outside_window(|x, z| w.column_loaded(x, z));
     }
 
     /// `TextureAtlas.bindAndTick` of the blocks atlas: every animated sprite ticks and a changed frame is uploaded (nothing with `animated_textures` off).
@@ -1452,7 +1479,7 @@ impl Game {
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
-            self.prune_render_window();
+            crate::frame_log::span("prune", || self.prune_render_window());
         }
         if mc_core::memstat::enabled() && self.age % 600 == 0 {
             mc_core::memstat::report(&format!("client age={}", self.age), &self.mem_counts());
@@ -1504,7 +1531,8 @@ impl Game {
                 Some(w) => w.chunk_map(),
                 None => &self.view_chunks,
             };
-            crate::block_entity_render::tick_tables(chunks, &players);
+            let world_gen = self.world.as_ref().map(|w| w.chunk_set_generation());
+            crate::frame_log::span("be_tick", || crate::block_entity_render::tick_tables(chunks, world_gen, &players));
         }
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -2193,7 +2221,7 @@ impl Game {
         if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
             let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
             let key = crate::cull_memo::Key::new(&frustum, cam, self.mesh.span(), self.mesh.state_rev(), flags);
-            if self.cull_memo.skip(key, || crate::cull_memo::column_signature(w.chunk_map().keys().copied())) {
+            if self.cull_memo.skip(key, || (0, w.chunk_set_generation())) {
                 self.mesh.skip_cull();
                 crate::frame_log::count("#cull_skipped", 1);
                 return frustum;
@@ -2213,6 +2241,8 @@ impl Game {
                 thread_local! {
                     static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                     static COLS_ALL: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                    /// RD80-1: the chunk-set generation `COLS_ALL` lists the columns of (0: none): a walk over the 46 MB table only when a chunk came or went.
+                    static COLS_ALL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
                 }
                 // (below this many loaded columns the hand-over to a worker costs more than half the work)
                 const PAR_MIN_COLUMNS: usize = 1500;
@@ -2227,8 +2257,12 @@ impl Game {
                     let par = chunks.len() >= PAR_MIN_COLUMNS && !crate::cp3_switch::off("cullpar");
                     if par {
                         let mut all = COLS_ALL.with(|c| std::mem::take(&mut *c.borrow_mut()));
-                        all.clear();
-                        all.extend(chunks.keys().copied());
+                        let set_gen = w.chunk_set_generation();
+                        if COLS_ALL_GEN.get() != set_gen || all.len() != chunks.len() {
+                            all.clear();
+                            all.extend(chunks.keys().copied());
+                            COLS_ALL_GEN.set(set_gen);
+                        }
                         let (a, b) = all.split_at(all.len() / 2);
                         let (view, fr) = (self.mesh.cull_view(), &frustum);
                         let vis_in = |key| {
@@ -2587,7 +2621,8 @@ impl Game {
             return;
         }
         let Some(w) = self.world.as_ref() else { return };
-        let chunks = w.chunk_map();
+        // (RD80-1: the loaded bitmap answers, not the 46 MB table at RD 80)
+        let loaded = |x: i32, z: i32| w.column_loaded(x, z);
         let confirmed = self.mesh.gate_confirmed();
         // (the window of the render distance, or the radius the server was seen to send, and a ring more)
         let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(84);
@@ -2599,16 +2634,16 @@ impl Game {
             let (x, z) = (x as f64 * 16.0, z as f64 * 16.0);
             frustum.is_visible(cam, [x - 6.0, lo_y, z - 6.0], [x + 22.0, hi_y, z + 22.0])
         };
-        let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, |x, z| chunks.contains_key(&(x, z)), seen);
+        let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, loaded, seen);
         if !flow && scan.extent > 0 {
             self.mesh.gate_confirm(scan.extent);
         }
         let limits = crate::fill_gate::Limits { slack: crate::fill_gate::SLACK, ..scan.limits };
         // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
-        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        let ring_ready = |x: i32, z: i32| loaded(x, z) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
         self.mesh.set_ring_always(confirmed > 0);
-        let beyond = |x: i32, z: i32| !chunks.contains_key(&(x, z)) && confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed;
+        let beyond = |x: i32, z: i32| !loaded(x, z) && confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed;
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready, &beyond);
     }
 
@@ -2622,10 +2657,9 @@ impl Game {
             return;
         }
         let Some(w) = self.world.as_ref() else { return };
-        let chunks = w.chunk_map();
         let confirmed = self.mesh.gate_confirmed();
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
-        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        let ring_ready = |x: i32, z: i32| w.column_loaded(x, z) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
         self.mesh.release_settled(now, self.pos, &ring_ready);
     }
 
@@ -2664,7 +2698,9 @@ impl Game {
             if let Some(hashes) = self.mesh_hashes.as_mut() {
                 hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
             }
-            crate::frame_log::span("mesh_upload", || self.renderer.replace(key, mesh.as_ref()));
+            // (RD80-MEM-1: a far column's section keeps no cull data)
+            let far = self.remote.as_ref().is_some_and(|r| r.net.far.is_far((key.0, key.2)));
+            crate::frame_log::span("mesh_upload", || self.renderer.replace_far(key, mesh.as_ref(), far));
             // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
             // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
             if self.remote.is_some() {
@@ -3547,7 +3583,7 @@ impl Game {
                 crate::block_entity_render::update_chest_shapes(w, cam);
             }
             // `MobSpawner.getDisplayEntity()`: the mobs the spawners show (made at the first draw)
-            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()));
+            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()), self.world.as_ref().map(|w| w.chunk_set_generation()));
             if !to_make.is_empty() {
                 crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make);
             }
@@ -3570,6 +3606,7 @@ impl Game {
                 ctx,
                 &crate::block_entity_render::View {
                     chunks,
+                    world_gen: self.world.as_ref().map(|w| w.chunk_set_generation()),
                     cam,
                     partial,
                     has_sky,

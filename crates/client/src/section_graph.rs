@@ -357,8 +357,29 @@ impl SectionVis {
         Self { reach: vec![1], faces: vec![FULL; 6], blocked: [NONE; 6], comps: vec![[!0u64; 64]] }
     }
 
+    /// Slice M0 (`MC_MEMSTAT`): the bytes of one `Arc<SectionVis>`, and of them the part `comps` holds: `(all, comps)`.
+    pub fn heap_bytes(&self) -> (usize, usize) {
+        let comps = self.comps.capacity() * 512;
+        (16 + std::mem::size_of::<Self>() + self.reach.capacity() * 8 + self.faces.capacity() * std::mem::size_of::<Layer>() + comps, comps)
+    }
+
+    /// Slice M1: the same section without its `comps` (RD80-MEM-1): for a far section, whose cells no entity box is ever tested against.
+    /// [`cells_of_components`](Self::cells_of_components) answers every cell for it, so the walk's reach of it stays the conservative "reached".
+    pub fn without_comps(&self) -> Self {
+        Self { reach: self.reach.clone(), faces: self.faces.clone(), blocked: self.blocked, comps: Vec::new() }
+    }
+
+    /// Slice M1: the `comps` were dropped ([`without_comps`](Self::without_comps)).
+    pub fn is_stripped(&self) -> bool {
+        self.comps.is_empty()
+    }
+
     /// The cells of the components `mask` names.
     fn cells_of_components(&self, mask: u64) -> Bits {
+        if self.comps.is_empty() && mask != 0 {
+            // (dropped: every cell of a component the walk reached may have been reached)
+            return [!0u64; 64];
+        }
         let mut out = [0u64; 64];
         let mut bits = mask;
         while bits != 0 {
@@ -1285,6 +1306,36 @@ mod tests {
         fn below(&mut self, n: u64) -> u64 {
             self.next() % n
         }
+    }
+
+    /// RD80-MEM-1: a far section's `SectionVis` without `comps` keeps what the walk reads (reach, faces, blocked) and answers every cell of a reached component
+    /// (a superset of the exact answer), nothing for no component; it holds less memory.
+    #[test]
+    fn a_vis_without_its_components_answers_conservatively() {
+        // a wall of faces across the section splits it into two components
+        let mut m = FaceMasks::empty();
+        for z in 0..16 {
+            for y in 0..16 {
+                m.set_bit(1, 8, y, z); // +x faces of the cells x = 8: blocks crossings between x = 8 and x = 9
+                m.set_bit(0, 9, y, z);
+            }
+        }
+        let full = SectionVis::build_with(Some(&m), false);
+        assert!(full.components() > 1, "the wall makes more than one component");
+        let lean = full.without_comps();
+        assert!(lean.is_stripped() && !full.is_stripped());
+        assert_eq!(lean.reach, full.reach);
+        assert_eq!(lean.faces, full.faces);
+        assert_eq!(lean.blocked, full.blocked);
+        assert!(lean.heap_bytes().0 < full.heap_bytes().0 && lean.heap_bytes().1 == 0 && full.heap_bytes().1 >= 2 * 512);
+        let (lo, hi) = ([0, 0, 0], [0, 0, 0]);
+        for reached in [0u64, 1, 2, 3] {
+            let exact = cells_reached(true, None, reached, Some(&full), lo, hi);
+            let lean_answer = cells_reached(true, None, reached, Some(&lean), lo, hi);
+            assert!(lean_answer || !exact, "reached {reached}: the lean answer never says unreached where the exact one says reached");
+        }
+        assert!(!cells_reached(true, None, 0, Some(&lean), lo, hi), "no component reached: no cell");
+        assert!(cells_reached(true, None, 1, Some(&lean), [15, 15, 15], [15, 15, 15]));
     }
 
     #[test]

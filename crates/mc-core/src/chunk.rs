@@ -129,6 +129,11 @@ impl Clone for Section {
 }
 
 impl Section {
+    /// Slice M0 (`MC_MEMSTAT`): the heap bytes of the section (its box, the block ids, the nibble arrays).
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Section>() + self.blocks.capacity() + self.add.as_ref().map_or(0, |a| a.capacity()) + self.data.heap_bytes() + self.block_light.heap_bytes() + self.sky_light.as_ref().map_or(0, |n| n.heap_bytes())
+    }
+
     /// SRV-FARM: the content stamp of the block ids and metadata (see the field). Stable while nothing writes them.
     #[inline]
     pub fn content_stamp(&self) -> (u64, u64) {
@@ -385,6 +390,12 @@ pub struct BlockEntityMap {
 
 static NEXT_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// RD80-1: a number that moves whenever any block-entity map in the process gets another key set (every `insert` / `remove` / `clear` takes a stamp from the same counter).
+/// Equal numbers at two moments: no map changed its keys in between (the client's signatures of the block entities of its 26 000 chunks need no scan then).
+pub fn block_entity_generation() -> u64 {
+    NEXT_STAMP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl BlockEntityMap {
     /// The version of the key set (see the type).
     pub fn stamp(&self) -> u64 {
@@ -572,6 +583,15 @@ impl JavaKey for BlockPos {
 }
 
 impl Chunk {
+    /// Slice M0 (`MC_MEMSTAT`): the heap bytes the chunk owns beyond its own struct (the sections, the per-column vectors; block entities by count).
+    pub fn heap_bytes(&self) -> usize {
+        self.sections.iter().flatten().map(|s| s.heap_bytes()).sum::<usize>()
+            + self.biomes.capacity()
+            + self.height_map.capacity() * 4
+            + self.recheck_gap.capacity()
+            + self.block_entities.len() * 200
+    }
+
     /// `WorldChunk.addBlockEntity` -> `setBlockEntityAt` for a chunk that is not loaded yet: the entity is stored only
     /// if the block there has a block entity (an existing one is marked removed). Positions outside the chunk (vanilla
     /// indexes out of its arrays or stores them at odd places) are not ported.
@@ -2000,6 +2020,17 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Slice M0 (`MC_MEMSTAT`): the byte account of a section: the block array and the dense nibble arrays, nothing for the uniform ones.
+    #[test]
+    fn a_section_counts_its_dense_arrays() {
+        let mut s = Section::new(0, true);
+        let base = s.heap_bytes();
+        assert!((4096..4096 + 512).contains(&base), "the box and the 4096 block ids: {base}");
+        s.block_light.set_at(5, 7);
+        assert_eq!(s.heap_bytes(), base + 2048, "one dense nibble array is 2 KB");
+        assert!(Chunk::empty(0, 0).heap_bytes() < 4096);
+    }
 
     /// SRV-MOB-MOVE: the column scan finds the first block that is not air, ids above 255 (the `add` nibbles) included, inside the range only.
     #[test]
