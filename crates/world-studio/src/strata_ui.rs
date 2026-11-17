@@ -43,7 +43,7 @@ pub fn matching_preset(s: &Strata) -> Option<&'static str> {
 /// The strata widget: the band list (block, metadata, thickness; move, remove, add), the presets, the lean and the shuffle; with `heights`
 /// also the optional lowest and highest y (a biome's strata; a formation's body has its own heights). Edits `s` in place; the caller compares
 /// it with the value it started from and writes it back.
-pub fn strata_widget(ui: &mut Ui, salt: impl std::hash::Hash + Copy, s: &mut Strata, enabled: bool, heights: bool) {
+pub fn strata_widget(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug + Copy, s: &mut Strata, enabled: bool, heights: bool) {
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("Preset");

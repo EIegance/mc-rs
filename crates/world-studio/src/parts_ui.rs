@@ -522,7 +522,8 @@ mod tests {
         assert!(undo_doc(&mut e, &k3), "undo must still work");
         assert_eq!(i64::from(e.cfg().gen.terrain.sea_level), 60 + ((520 - 1) % 2) as i64);
         // an import that changed nothing made no step
-        assert!(!apply_edits(&mut e, &edits(i64::from(e.cfg().gen.terrain.sea_level)), &ui_state.next_key(), 9_100.0).unwrap());
+        let same = edits(i64::from(e.cfg().gen.terrain.sea_level));
+        assert!(!apply_edits(&mut e, &same, &ui_state.next_key(), 9_100.0).unwrap());
     }
 
     #[test]

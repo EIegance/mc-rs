@@ -131,7 +131,7 @@ fn an_unset_biome_keeps_the_world_caves_next_to_one_with_its_own_amount() {
             }
         }
         match amount {
-            a if a == 0.0 => assert_eq!(forest_own, 0, "0 = none"),
+            0.0 => assert_eq!(forest_own, 0, "0 = none"),
             a if a < 1.0 => assert!(forest_own < forest_vanilla, "{a}: fewer ({forest_own} vs {forest_vanilla})"),
             a => assert!(forest_own > forest_vanilla, "{a}: more ({forest_own} vs {forest_vanilla})"),
         }

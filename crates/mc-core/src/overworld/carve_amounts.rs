@@ -181,7 +181,7 @@ mod tests {
         assert_ne!(pass_seed(123, CarveKind::Caves, 1), pass_seed(123, CarveKind::Caves, 2));
         let mut below_half = 0;
         for s in 0..10_000i64 {
-            let b = start_bar(s.wrapping_mul(0x5DEE_CE66_D), CarveKind::Caves, 0);
+            let b = start_bar(s.wrapping_mul(0x5_DEEC_E66D), CarveKind::Caves, 0);
             assert!((0.0..1.0).contains(&b));
             assert!(1.0 > b, "amount 1 keeps every pass-0 start");
             assert!(0.0 <= b, "amount 0 keeps none");
