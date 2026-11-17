@@ -80,17 +80,18 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vm_disk  # noqa: E402  (leases, the lean profile exports, the budget: docs/ref/VM-DISK.md)
 import verify  # noqa: E402  (CLIPPY_PASSES: one definition for the land's clippy and the agents')
 import worktree  # noqa: E402
 import perfbench  # noqa: E402  (SCENES / resolve_phases: the perf phase lists)
 
 ROOT = worktree.ROOT
 VMS = {
-    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
-    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10},
+    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
+    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
-    "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit, ~8 days)
+    "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit, ~8 days)
 }
 DEFAULT_SLOTS, DEFAULT_JOBS = 2, 8  # heavy slots per VM and CARGO_BUILD_JOBS per slot when a VMS row has no "slots" / "jobs"
 # 2026-11-11 (docs/decisions/pending/compute-efficiency.md item 5): gcp 2 x 8 (16 vCPU, cpu pressure 76 %: a third slot adds nothing),
@@ -498,7 +499,7 @@ def start_job(vm, kind, snapname, sha, body, env=None):
     value may use $HOME) is exported first; MCR_GOLDEN_OVERLAY (see overlay_mode) always is. The job dir is made with a
     plain mkdir: an id already in use fails the start (ssh exits non-zero) instead of overwriting that job's script."""
     job = job_id(kind)
-    exports = "".join(f'export {k}="{v}"\n' for k, v in {"MCR_GOLDEN_OVERLAY": overlay_mode(), **(env or {})}.items())
+    exports = "".join(f'export {k}="{v}"\n' for k, v in {"MCR_GOLDEN_OVERLAY": overlay_mode(), **vm_disk.lean_env(kind), **(env or {})}.items())  # lean_env: no debug info in a VM's test / lint builds
     lease = f'export MCR_JOB_LEASE="$HOME/mcwt/jobs/{job}/lease"; touch "$MCR_JOB_LEASE"\n'  # the follower's polls renew it; testpar's queue wait ends when it ages (queue_lease_expired)
     script = (f"export SNAPNAME={shlex.quote(snapname)} SHA={sha}\n" + exports + lease + SNAP_PREP + body +
               "\n")
@@ -883,7 +884,7 @@ def disk_guard(vm, need_gb, what, force=False):
     _, out, _ = ssh(vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
     free2, entries = parse_listing(out.decode())
     overlays = parse_overlays(out.decode())
-    raise SystemExit(format_refusal(vm, what, need_gb, free if free2 is None else free2,
+    raise NoRoom(format_refusal(vm, what, need_gb, free if free2 is None else free2,
                                     pick_deletable(entries, {o["snap"] for o in overlays}), overlays))
 
 
@@ -928,6 +929,13 @@ def vm_jobs(vm):
     """CARGO_BUILD_JOBS of a job on a VM (its VMS row). >>> [vm_jobs("gcp"), vm_jobs("oracle"), vm_jobs("nope")]
     [8, 10, 8]"""
     return int(VMS.get(vm, {}).get("jobs", DEFAULT_JOBS))
+
+
+def vm_floor_gb(vm):
+    """GB a VM keeps free after every admitted job reached its full size (its VMS row "floor_gb"; a VM without one: 0).
+    >>> [vm_floor_gb("gcp"), vm_floor_gb("oracle"), vm_floor_gb("nope")]
+    [40, 25, 0]"""
+    return int(VMS.get(vm, {}).get("floor_gb", 0))
 
 
 def parse_load(text):
@@ -1297,7 +1305,33 @@ def pending_jobs(booked, vm, probe_t, now):
                and j.get("t", 0) > probe_t - BOOKING_SEEN_S)
 
 
-def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
+class NoRoom(SystemExit):
+    """A refusal for lack of disk: resolve_vm waits and asks again (anything else, a VM that does not answer, ends the job)."""
+
+
+DISK_WAIT_POLL_S = 150  # a job that does not fit asks again this often (over PROBE_TTL_S: each try probes anew, and runs the GC)
+
+
+def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False, wait_s=0):
+    """resolve_once, and when the job does not fit (NoRoom) and `wait_s` > 0: the job WAITS, asking again every
+    DISK_WAIT_POLL_S until a VM has the room or `wait_s` passed (then the refusal). A waiting job holds no lease and no
+    booking, so it keeps nothing back from the jobs that are let in. A dry run never waits."""
+    t0, said = time.time(), False
+    while True:
+        try:
+            return resolve_once(vm, name, what, need_gb, needs_goldens, force, dry)
+        except NoRoom as e:
+            left = wait_s - (time.time() - t0)
+            if dry or left <= 0:
+                raise
+            if not said:
+                print(f"{e}", flush=True)
+                print(f"[remote] no room yet: waiting up to {left / 60:.0f} min for a VM to have it (MCR_DISK_WAIT_S=0 refuses at once)", flush=True)
+                said = True
+            time.sleep(min(DISK_WAIT_POLL_S, max(1, left)))
+
+
+def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
     """The VM a test / clippy job runs on: `vm` as named (after the disk guard and the new-target check), or under `auto` the
     choose_vm pick. Prints the choice; SystemExit when refused. A job that starts new target dirs books them (not in a dry run).
     The decision and the booking run under cache_lock, so two jobs that start at once decide one after the other."""
@@ -1313,10 +1347,22 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
         booked = load_cache().get("jobs") or []
         key = f"{name}:{what}"
         own = {r.get("vm") for r in live if r.get("key") == key}  # the VMs where this checkout's `what` job already booked
+        leases = vm_disk.read_leases(now)
         info = {}
         for v in cands:
             p = probes[v]
-            info[v] = None if p is None else {"free": p["free"] - reserved_bytes(live, v, now, p["dirs"]), "raw": p["free"],
+            if p is None:
+                info[v] = None
+                continue
+            # the budget (docs/ref/VM-DISK.md): off the free disk go the VM's floor and what the running jobs of the other
+            # checkouts may still grow (their leases); a booking of a leased checkout's test dir is that same growth: not twice.
+            # A job that reuses its own test dir needs its estimate or that dir's growth (reuse_need_bytes), no longer 10 GB flat.
+            full = new_target_gb("test", p["dirs"])
+            held_back = vm_floor_gb(v) * GB + vm_disk.committed_bytes(leases, v, p["dirs"], full, name)
+            covered = {f"{l['name']}:test" for l in leases if l.get("vm") == v}
+            booked_b = reserved_bytes([r for r in live if r.get("key") not in covered], v, now, p["dirs"])
+            reuse_extra = (vm_disk.reuse_need_bytes(name, p["dirs"], full, need_gb) - need_gb * GB) if what == "test" else 0
+            info[v] = {"free": p["free"] - held_back - booked_b, "raw": p["free"] - held_back - reuse_extra,
                                               "goldens": p["goldens"], "target": target_present(p["dirs"], name) or v in own,
                                               "new_gb": new_target_gb(what, p["dirs"]), "jobs": p.get("tp", 0),
                                               "pending": pending_jobs(booked, v, p.get("probe_t", now), now),
@@ -1326,7 +1372,7 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
             for n in notes:
                 print(f"[remote]   {n}", flush=True)
             if chosen is None:
-                raise SystemExit(f"[remote] --vm auto: no VM qualifies for {what} (about {need_gb} GB"
+                raise NoRoom(f"[remote] --vm auto: no VM qualifies for {what} (about {need_gb} GB"
                                  f"{', with the goldens' if needs_goldens else ''}). Name one with --vm (--force-disk overrides); "
                                  f"`remote.py status` shows the disks.")
             print(f"[remote] auto -> {chosen} ({reason})", flush=True)
@@ -1336,7 +1382,7 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
                 raise SystemExit(f"[remote] {vm} does not answer")
             ok, text = new_target_verdict(info[vm]["free"], info[vm]["target"], what, force, info[vm]["new_gb"])
             if not ok:
-                raise SystemExit(f"[remote] {vm}: {text}. Not starting. `remote.py clean-agent --vm {vm}` frees this checkout's old "
+                raise NoRoom(f"[remote] {vm}: {text}. Not starting. `remote.py clean-agent --vm {vm}` frees this checkout's old "
                                  f"target dirs there, or run on the other VM (--vm auto).")
             if text:
                 print(f"[remote] {vm}: {text}; going on", flush=True)
@@ -1353,9 +1399,24 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
 
 
 
+def cmd_gc(a):
+    """The lease-aware GC by hand (what the coordinator runs instead of an `rm -rf` over ssh): gc_agent_dirs whatever is
+    free, until --target-gb is free. --dry-run prints the plan. Then the live leases and the disk line."""
+    free = free_bytes(a.vm)
+    gc_agent_dirs(a.vm, free, force=True, dry=a.dry_run, target_gb=a.target_gb)
+    for l in vm_disk.read_leases():
+        print(f"[remote] lease: {l['name']} ({l.get('what', '?')}, vm {l.get('vm') or 'any'}, pid {l.get('pid', '?')})")
+    print(disk_line(a.vm))
+    return 0
+
+
 def cmd_clean_agent(a):
     """Deletes this checkout's agent target dirs on the VM (target-<snapshot> and target-<snapshot>-*: the test, clippy and perf
     builds) unless a running process uses one. preland.py runs it on the VMs its jobs used (--keep skips it)."""
+    busy = vm_disk.job_leases(vm_disk.read_leases(), snapname_for_cwd())
+    if busy:  # a job between two steps holds no VM process (a target was deleted mid-preland that way, 2026-11-16)
+        print(f"[remote] clean-agent: {len(busy)} job(s) of this checkout hold a lease ({', '.join(sorted({l.get('what', '?') for l in busy}))}): nothing removed")
+        return 0
     body = f"NAME={shlex.quote(snapname_for_cwd())}\n" + IN_USE_SH + CLEAN_AGENT_SH
     rc, out, err = ssh(a.vm, "bash -s", stdin=body.encode(), check=False)
     sys.stdout.write(out.decode(errors="replace") + err.decode(errors="replace")[-500:])
@@ -1365,7 +1426,7 @@ def cmd_clean_agent(a):
 
 def snapname_for(dirname):
     """The snapshot name (~/mcwt/<name> on a VM) of a checkout whose directory is called `dirname`."""
-    return "s-" + re.sub(r"[^A-Za-z0-9_.-]", "_", dirname)[-40:]
+    return vm_disk.snapname(dirname)
 
 
 def snapname_for_cwd():
@@ -1530,6 +1591,7 @@ def clean_merged_agents(vm, root=ROOT):
 GC_TRIGGER_GB = 150  # free disk under this before a heavy job: the idle agent dirs go first (gc_agent_dirs)
 GC_TARGET_GB = 220  # ... until this much is free
 GC_MIN_IDLE_MIN = 30  # an agent dir untouched this long (minutes) may go
+GC_WORKTREE_IDLE_MIN = 45  # ... and the target dir of an agent that still has a PC worktree (second tier, gc_plan) this long
 
 
 def branch_snap(branch):
@@ -1592,23 +1654,37 @@ def clean_branch_dirs(vm, branches):
     return remove_vm_dirs(vm, gone)
 
 
-def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idle=GC_MIN_IDLE_MIN):
+def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idle=GC_MIN_IDLE_MIN, leased=(), aware=(),
+            worktree_idle=GC_WORKTREE_IDLE_MIN):
     """The agent dirs to delete, oldest first, until `target` bytes are free: an s-agent-* / target-s-agent-* dir (agent_dir_id)
     whose agent id is not in `live` (has a PC worktree), that no process uses, that is untouched for `min_idle` minutes and whose
     snapshot is not in `protected` (unpromoted golden overlays). Result: [(name, bytes)].
+    The lease rules (vm_disk): a dir of a checkout in `leased` (snapshot names with a live lease: a queued or running job, a
+    preland between two steps) NEVER goes, whatever its age. Second tier, only when the first does not reach `target`: the
+    target dirs (never the snapshot) of agents that still have a PC worktree, when that worktree is in `aware` (its scripts
+    take leases, so "no lease" means "no job": an older checkout cannot say that and keeps the old protection) and the dir is
+    untouched for `worktree_idle` minutes. Each dir goes whole: the agent's next job builds it again from sccache.
+    >>> e2 = lambda n, idle, gb, use=0: {"name": n, "idle": idle, "bytes": gb * GB, "in_use": bool(use)}
+    >>> es = [e2("target-s-agent-a", 60, 50), e2("s-agent-a", 60, 1), e2("target-s-agent-b", 60, 50), e2("target-s-agent-c", 60, 50), e2("target-s-agent-d", 40, 50), e2("s-agent-z", 60, 5)]
+    >>> [n for n, _ in gc_plan(es, 0, {"a", "b", "c", "d"}, target=500 * GB, leased={"s-agent-b"}, aware={"a", "b", "d"})]
+    ['s-agent-z', 'target-s-agent-a']
     >>> e = lambda n, idle, gb, use=0: {"name": n, "idle": idle, "bytes": gb * GB, "in_use": bool(use)}
     >>> [n for n, _ in gc_plan([e("s-agent-a", 400, 50), e("target-s-agent-a", 400, 40), e("s-agent-b", 900, 30), e("s-agent-c", 900, 30, 1), e("s-agent-d", 100, 30), e("target-verify", 999, 9)], 10 * GB, {"c"}, target=100 * GB)]
     ['s-agent-b', 's-agent-a', 'target-s-agent-a']
     """
-    cands = []
+    cands, second = [], []
     for e in entries:
         i = agent_dir_id(e["name"])
-        if i is None or i in live or e["in_use"] or e["idle"] < min_idle or e["name"] in protected:
+        if i is None or e["in_use"] or e["idle"] < min_idle or e["name"] in protected or vm_disk.lease_owns(leased, e["name"]):
             continue
-        cands.append(e)
+        if i not in live:
+            cands.append(e)
+        elif i in aware and e["name"].startswith("target-") and e["idle"] >= worktree_idle:
+            second.append(e)
     cands.sort(key=lambda e: -e["idle"])  # oldest first (the sort is stable: a target dir follows its snapshot of the same age)
+    second.sort(key=lambda e: -e["idle"])
     out, got = [], free
-    for e in cands:
+    for e in cands + second:
         if got >= target:
             break
         out.append((e["name"], e["bytes"]))
@@ -1616,24 +1692,42 @@ def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idl
     return out
 
 
-def gc_agent_dirs(vm, free, root=ROOT):
+def lease_aware_worktrees(root, ids):
+    """The agent ids of `ids` whose PC worktree has tools/scripts/vm_disk.py: its jobs take leases (gc_plan's second tier)."""
+    out = set()
+    for i in ids:
+        for base in (worktree.WT, Path(root) / ".claude" / "worktrees"):
+            if (base / f"agent-{i}" / "tools" / "scripts" / "vm_disk.py").is_file():
+                out.add(i)
+    return out
+
+
+def gc_agent_dirs(vm, free, root=ROOT, force=False, dry=False, target_gb=GC_TARGET_GB):
     """The free-space GC before a heavy job (disk_guard; resolve_vm for --vm auto): when `free` bytes are under GC_TRIGGER_GB,
-    removes the gc_plan dirs (idle, no PC worktree, not in use, no unpromoted overlay) until GC_TARGET_GB is free, prints what
-    it removed and returns the free bytes now. At or above the trigger nothing happens and `free` comes back."""
-    if free >= GC_TRIGGER_GB * GB:
+    removes the gc_plan dirs (idle, not leased, not in use, no unpromoted overlay; agents without a PC worktree first) until
+    `target_gb` is free, prints what it removed and returns the free bytes now. At or above the trigger nothing happens and
+    `free` comes back. `force` (`remote.py gc`) runs it whatever is free; `dry` prints the plan and removes nothing."""
+    if free >= GC_TRIGGER_GB * GB and not force:
         return free
     try:
         live = local_agent_worktrees(root)
     except SystemExit as e:  # no PC worktree list: delete nothing
         print(f"[remote] {vm}: GC skipped ({e})", flush=True)
         return free
+    leased = vm_disk.leased_names(vm_disk.read_leases())
     _, out, _ = ssh(vm, "bash -s", stdin=LIST_DIRS.encode(), check=False)
     text = out.decode(errors="replace")
     free2, entries = parse_listing(text)
-    plan = gc_plan(entries, free if free2 is None else free2, live, {o["snap"] for o in parse_overlays(text)})
-    print(f"[remote] {vm}: {free / GB:.1f} GB free, under {GC_TRIGGER_GB} GB: "
-          + (f"removing {len(plan)} idle agent dir(s) to reach {GC_TARGET_GB} GB" if plan else "no idle agent dir to remove"),
-          flush=True)
+    plan = gc_plan(entries, free if free2 is None else free2, live, {o["snap"] for o in parse_overlays(text)}, target=target_gb * GB,
+                   leased=leased, aware=lease_aware_worktrees(root, live))
+    kept = sorted(e["name"] for e in entries if vm_disk.lease_owns(leased, e["name"]))
+    print(f"[remote] {vm}: {free / GB:.1f} GB free" + ("" if force else f", under {GC_TRIGGER_GB} GB") + ": "
+          + (f"removing {len(plan)} idle agent dir(s) to reach {target_gb} GB" if plan else "no idle agent dir to remove")
+          + (f"; leased, kept: {' '.join(kept)}" if kept else ""), flush=True)
+    if dry:
+        for n, b in plan:
+            print(f"[remote]   would remove {n} ({b / GB:.1f} GB)", flush=True)
+        return free
     if not plan:
         return free
     _, lines = remove_vm_dirs(vm, [n for n, _ in plan])
@@ -1655,6 +1749,9 @@ def goldens_note(vm):
     return out.decode().split()
 
 
+VERIFY_TARGETS = ["target-verify", "target-verify-perf", "target-clippy", "target-clippy-perf"]  # verify.py's dirs under ~/mcwt
+
+
 def cmd_verify(a):
     disk_guard(a.vm, disk_estimate_gb("verify"), "verify", a.force_disk)
     sha = worktree.rev_parse(a.rev)
@@ -1670,6 +1767,7 @@ def cmd_verify(a):
     env = {"OVERLAY_SRC": f"$HOME/{REMOTE_WT}/{snapname_for_cwd()}"} if overlay_mode() == "1" else {}
     env.update(job_env(a))  # MCR_HEAVY_CLASS=0 from land.py --full: the gate's verify takes the land lane, not class 3 behind agent jobs
     job, rc = run(a.vm, "verify", "verify-snap", sha,
+                  target_prep(VERIFY_TARGETS, "verify", env, 0) +  # by the stamp only: a verify dir holds two profiles and is deleted after the gate
                   f"python3 -I tools/scripts/verify.py {sha}{extra}", env)
     REPORTS.mkdir(parents=True, exist_ok=True)
     for ext in ("json", "txt"):
@@ -1734,6 +1832,17 @@ def clippy_body(name, passes, jobs=JOB_JOBS):
             "[ \"${lrc:-0}\" -ne 99 ] || echo '[clippy] FAILED: the clippy lock was not free within the wait'; exit ${lrc:-0}")
 
 
+def target_prep(dirs, kind, env=None, cap_gb=None):
+    """The shell prefix of a job that builds in the agent target dirs `dirs` (vm_disk.target_prep_sh): the stamp is that of
+    the profile exports start_job gives a `kind` job with `env`; a dir with another stamp or over the recycle cap is wiped
+    whole unless a process uses it (`cap_gb` 0: by the stamp only). Before cargo, and outside any `bash -c` that names the dir (in_use reads command lines).
+    >>> p = target_prep(["target-s-x"], "test", {}); "mcr_target_prep target-s-x" in p, "in_use()" in p
+    (True, True)
+    """
+    sig = vm_disk.profile_sig({**vm_disk.lean_env(kind), **(env or {})})
+    return vm_disk.target_prep_sh(dirs, sig, vm_disk.recycle_gb() if cap_gb is None else cap_gb, IN_USE_SH)
+
+
 def test_workers_sh(slots, args, env=None):
     """The shell prefix of a `remote.py test` job that sets J = the VM's nproc / its heavy slots (2 x 8 workers on 16 vCPU instead
     of 2 x 14: load 50-66 bought no throughput). Empty for a job that names its own -j, for a `-k` job (testpar caps it at
@@ -1756,16 +1865,18 @@ def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm auto|azure|oracle|aws] [--no-goldens] [--dry-run] -- <testpar args>")
     name = snapname_for_cwd()
-    vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run)
+    vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run, vm_disk.wait_s())
     if a.dry_run:
         print(f"[remote] test would run on {vm} (dry run: nothing started)")
         return 0
+    vm_disk.hold(name, "test", vm)  # until this process ends: the GC keeps the dirs, the next admissions count their growth
     sha = snapshot_commit()
     sync(vm, [sha])
     args = " ".join(shlex.quote(x) for x in a.args)
     wsh = test_workers_sh(vm_slots(vm), a.args)
     jflag = '-j "$J" ' if wsh else ""
     job, rc = run(vm, "test", name, sha,
+                  target_prep(target_dirs(name, "test"), "test", job_env(a)) +
                   f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
@@ -1780,13 +1891,15 @@ def cmd_clippy(a):
     if a.package and not a.one_pass:
         raise SystemExit("remote.py clippy: -p CRATE needs --one-pass (the two-pass form lints the whole workspace)")
     name = snapname_for_cwd()
-    vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run)
+    vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run, vm_disk.wait_s())
     if a.dry_run:
         print(f"[remote] clippy would run on {vm} (dry run: nothing started)")
         return 0
+    vm_disk.hold(name, "clippy", None)  # protects the dirs from the GC; a lint dir is small: nothing committed
     sha = snapshot_commit()
     sync(vm, [sha])
-    cmd = clippy_body(name, clippy_passes(a.package, a.one_pass), vm_jobs(vm))
+    passes = clippy_passes(a.package, a.one_pass)
+    cmd = target_prep([f"target-{name}-{suffix}" for _, _, suffix in passes], "test", job_env(a)) + clippy_body(name, passes, vm_jobs(vm))
     # its own snapshot dir (a `remote.py test` of the same checkout may run at the same time, e.g. under preland.py)
     job, rc = run(vm, "test", name + "-lint", sha, cmd, job_env(a))
     print(f"CLIPPY {'OK' if rc == 0 else 'FAILED'} {sha[:8]} (remote {vm})", flush=True)
@@ -2049,6 +2162,10 @@ def main(argv):
     p.set_defaults(f=cmd_promote)
     p = sub.add_parser("clean-merged"); vm_arg(p); p.set_defaults(f=cmd_clean_merged)
     p = sub.add_parser("clean-agent"); vm_arg(p); p.set_defaults(f=cmd_clean_agent)
+    p = sub.add_parser("gc", help="remove idle agent dirs that no lease, process or unpromoted overlay holds (docs/ref/VM-DISK.md)"); vm_arg(p)
+    p.add_argument("--target-gb", type=int, default=GC_TARGET_GB, help="stop once this much is free")
+    p.add_argument("--dry-run", action="store_true", help="print what would go")
+    p.set_defaults(f=cmd_gc)
     p = sub.add_parser("nightly"); vm_arg(p); p.set_defaults(f=cmd_nightly)
     a = ap.parse_args(argv)
     a.args = tail

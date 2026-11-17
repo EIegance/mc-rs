@@ -16,6 +16,7 @@ from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ["MCR_LEASE_DIR"] = tempfile.mkdtemp(prefix="mcr-leases-")  # the tests never read or write the PC's real leases
 import oracle  # noqa: E402
 import remote  # noqa: E402
 GB = remote.GB
