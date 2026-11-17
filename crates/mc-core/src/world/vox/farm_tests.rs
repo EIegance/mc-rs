@@ -158,3 +158,102 @@ fn vox_a5_the_planting_item_is_the_one_held_most() {
     assert_eq!((crop_block(392), crop_block(296)), (Some(142), None));
     assert_eq!((compost_excess(30, 16), compost_excess(10, 16), compost_excess(5, -1)), (14, 0, 5));
 }
+
+// ---- H1 (review 2026-11-16, F5): roots, the seed cap, cell claims. Written without a compile: check the tick counts on the first run. ----
+
+fn count(w: &World, id: u64, item: i32) -> i32 {
+    vox_of(w, id).inventory.iter().filter(|s| s.id == item).map(|s| s.size).sum()
+}
+
+fn crops(w: &mut World, block: i32) -> i32 {
+    (4..=8).flat_map(|x| (-1..=1).map(move |z| (x, z))).filter(|(x, z)| w.get_block(*x, 61, *z) == block).count() as i32
+}
+
+fn fill(w: &mut World, block: i32, meta: i32) {
+    for x in 4..=8 {
+        for z in -1..=1 {
+            crop(w, x, z, block, meta);
+        }
+    }
+}
+
+#[test]
+fn vox_h1_a_carrot_field_stays_full_and_the_pocket_grows() {
+    let (mut w, id) = rig(cfg0(), 1, vec![]);
+    // TODO(builder): `rig` has no village record, so `vox_prod_loss(JOB)` is 0 here. Add a village around JOB (a rig with a record: `chain_tests.rs`) and set
+    // `villages[vi].prod_loss = 40`; then this is the review's case (a 40 % loss, 10 rounds). Until then it covers the loss-free path.
+    let mut t = 4000;
+    for round in 0..10 {
+        fill(&mut w, 141, 7);
+        // (a new day per round: the list is rebuilt and the rest after the last pass is over)
+        w.time = t;
+        w.day_time = t;
+        run(&mut w, t, 3000);
+        assert_eq!(crops(&mut w, 141), 15, "round {round}: every cell replanted");
+        t += 24000;
+    }
+    assert!(count(&w, id, 391) > 0, "the pocket grows: {:?}", vox_of(&w, id).inventory);
+}
+
+#[test]
+fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_pocket() {
+    // user 2026-11-16: no free seeds; the harvest's seeds plant the bare cells, the pocket holds at most farm.keep-seeds
+    let cfg = VoxConfig { farm_keep_seeds: 4, ..cfg0() };
+    let (mut w, id) = rig(cfg, 1, vec![]);
+    let mut t = 4000;
+    for _ in 0..6 {
+        // eight ripe stalks, seven bare cells at the start
+        for x in 4..=8 {
+            for z in -1..=1 {
+                if w.get_block(x, 61, z) == 59 || (x + z) % 2 == 0 {
+                    crop(&mut w, x, z, 59, 7);
+                }
+            }
+        }
+        w.time = t;
+        w.day_time = t;
+        run(&mut w, t, 3000);
+        assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
+        t += 24000;
+    }
+    assert!(stalks(&mut w) > 8, "bare farmland got planted from the harvest's seeds ({} stalks)", stalks(&mut w));
+    // TODO(builder): assert the surplus went to the store or the fill (`store_view(JOB)`: seeds + fill + 8 * bone meal > 0) once the yields are known.
+}
+
+#[test]
+fn vox_h1_a_farmer_with_nothing_to_plant_leaves_bare_farmland_bare() {
+    let (mut w, id) = rig(cfg0(), 1, vec![]);
+    run(&mut w, 4000, 600);
+    assert_eq!((stalks(&mut w), count(&w, id, 295)), (0, 0), "no free seeds");
+}
+
+#[test]
+fn vox_h1_two_farmers_never_claim_the_same_cell() {
+    let (mut w, a) = rig(cfg0(), 1, vec![]);
+    let mut v = VoxVillager::fresh(0);
+    v.prof = Prof::Farmer;
+    v.job = Some(JOB);
+    let b = spawn(&mut w, 0.5, 1.5, v);
+    fill(&mut w, 59, 7);
+    // TODO(builder): also compare the two `Goal::VoxSchedule { crop, .. }` spots tick by tick (needs an accessor); for now the claim table is sampled:
+    // a farmer holds at most one claim, and both farmers got work.
+    for i in 0..30 {
+        run(&mut w, 4000 + i * 50, 50);
+        let claims = &w.vox.as_ref().unwrap().rt.field_claims;
+        assert!(claims.values().filter(|(o, _)| *o == a).count() <= 1 && claims.values().filter(|(o, _)| *o == b).count() <= 1, "{claims:?}");
+    }
+    assert!(count(&w, a, 296) > 0 && count(&w, b, 296) > 0, "both farmers harvested");
+    assert_eq!(stalks(&mut w), 15, "every stalk replanted");
+}
+
+#[test]
+fn vox_h1_a_full_pocket_still_replants() {
+    let cfg = cfg0();
+    let slots = cfg.food_inventory_slots;
+    // a pocket full of something that neither stacks with wheat nor plants
+    let (mut w, _id) = rig(cfg, 1, (0..slots).map(|_| ItemStack::new(4, 64, 0)).collect());
+    crop(&mut w, 4, 0, 59, 7);
+    run(&mut w, 4000, 1500);
+    assert_eq!(w.get_block(4, 61, 0), 59, "replanted");
+    // TODO(builder): assert a wheat item entity lies near (4, 61, 0) (#14: the harvest is dropped, not lost); find the tests' way to list item entities.
+}

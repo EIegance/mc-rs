@@ -157,6 +157,8 @@ pub struct VoxRuntime {
     /// Alpha 5 (A5-0): the meeting area of each village (by village id) and the farmland list of each farmer (by entity id); runtime, never saved.
     pub plazas: std::collections::HashMap<i32, crate::world::vox::plaza::Plaza>,
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
+    /// H1: the farmland cell a farmer is on its way to (cell -> (farmer entity id, world time the claim ends)); another farmer skips it.
+    pub field_claims: std::collections::HashMap<[i32; 3], (u64, i64)>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
