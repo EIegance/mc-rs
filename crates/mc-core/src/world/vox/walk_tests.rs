@@ -446,3 +446,23 @@ fn the_pace_rises_on_the_alarm_and_in_the_rain() {
 fn the_stuck_ladder_has_three_stages() {
     assert_eq!([0, 99, 100, 249, 250, 599].map(|i| walk::stage_of(i, 600)), [0, 0, 1, 1, 2, 2]);
 }
+
+#[test]
+fn zz_dbg_walk() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 25, 0);
+    let id = spawn(&mut w, -35.5, 0.5, with_bed(25, 0));
+    let mut log = String::new();
+    let mut last = 0u64;
+    for t in 11900..13400 {
+        run(&mut w, t, 1);
+        let s = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
+        if s != last {
+            let (x, _, z) = at(&w, id);
+            let v = vox_of(&w, id);
+            log += &format!("t{t} s{s} at({x:.1},{z:.1}) intent{} ; ", v.intent);
+            last = s;
+        }
+    }
+    panic!("DBG {log}");
+}
