@@ -101,15 +101,15 @@ pub fn place_custom(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i
 
 /// [`place_custom`]; `force_cold` makes a "cold biomes only" snow cap grow anywhere (the Studio's preview has no biome).
 ///
-/// A tree with neither `leaf_keep` below 1 nor decorations draws nothing beyond the vanilla generator. Otherwise one `nextLong` of `rnd` seeds
-/// the random of the dropped leaves (before the tree) and one more seeds the decorations (after it, when the tree grew).
+/// The random of the dropped leaves and the one of the decorations are seeded from the *state* of `rnd` (before the tree, and after it when it
+/// grew), which draws nothing: with `leaf_keep` and decorations the tree and everything the decorator draws afterwards stay the vanilla ones.
 pub fn place_custom_in(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i32, y: i32, z: i32, force_cold: bool) -> bool {
-    let keep = tree.leaf_keep.filter(|k| *k < 1.0 && tree.base != TreeBase::Shape).map(|k| (k, JavaRandom::new(rnd.next_long())));
+    let keep = tree.leaf_keep.filter(|k| *k < 1.0 && tree.base != TreeBase::Shape).map(|k| (k, JavaRandom::new(rnd.state().0.wrapping_add(0x2F0B_4C27))));
     let decor = tree.decor.as_ref().filter(|d| d.any());
     let before = decor.map(|_| crate::tree_decor::snapshot(world, tree, x, y, z));
     let grew = place_base(world, rnd, tree, x, y, z, keep);
     if let (true, Some(d), Some(before)) = (grew, decor, before) {
-        let seed = rnd.next_long();
+        let seed = rnd.state().0.wrapping_add(0x6C07_8965);
         crate::tree_decor::decorate(world, seed, tree, d, &before, x, y, z, force_cold);
     }
     grew

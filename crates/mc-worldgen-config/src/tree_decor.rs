@@ -1,6 +1,6 @@
 //! Decorations of a custom tree (World Studio, slice TREES-T1): vines, cocoa pods, mushrooms, a snow cap, fallen leaves and logs, and a different
 //! block at the foot. They apply to **every** base (the free-form shape too) and are added after the tree grew, from a `JavaRandom` of their own
-//! (one `nextLong` of the decorator's), so a tree without decorations draws exactly what the vanilla generator draws.
+//! (seeded from the state of the decorator's random, which draws nothing), so with decorations on the tree and everything drawn after it stay vanilla.
 //!
 //! The generator is `mc-core/src/tree_decor.rs`. Every decoration is a group that is absent (off) or present; each number inside has a documented
 //! default that never changes (the Studio writes every number when it switches a decoration on). Unknown keys are refused. Only 1.6.4 blocks
