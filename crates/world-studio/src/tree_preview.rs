@@ -385,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn the_decorations_show_in_the_preview() {
+        use mc_worldgen_config::{FallenLeaves, SnowDecor, SnowMode, TreeDecor, VineDecor};
+        let plain = CustomTree::new("t", TreeBase::Spruce);
+        let mut dec = plain.clone();
+        dec.decor = Some(TreeDecor {
+            snow: Some(SnowDecor { mode: SnowMode::Cold, chance: 1.0 }),
+            fallen_leaves: Some(FallenLeaves::default()),
+            vines: Some(VineDecor::default()),
+            ..TreeDecor::default()
+        });
+        let (a, b) = (grow_scene(&plain, 5, 3), grow_scene(&dec, 5, 3));
+        assert!(b.quads.len() > a.quads.len(), "{} against {}", b.quads.len(), a.quads.len());
+        let white = |s: &Scene| s.quads.iter().filter(|q| q.rgb.iter().all(|c| *c > 0.85)).count();
+        assert_eq!(white(&a), 0);
+        assert!(white(&b) > 20, "the snow cap shows (a cold-only cap is drawn as if cold)");
+    }
+
+    #[test]
     fn the_same_seed_is_the_same_scene_and_another_seed_is_not() {
         let t = CustomTree::new("t", TreeBase::Shape);
         let (a, b, c) = (grow_scene(&t, 3, 3), grow_scene(&t, 3, 3), grow_scene(&t, 4, 3));
