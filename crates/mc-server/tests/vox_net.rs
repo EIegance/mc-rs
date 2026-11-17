@@ -103,6 +103,11 @@ fn village(server: &mut Server) -> VoxVillage {
 fn info_role(m: &[ch::Message]) -> Option<(u8, bool, Vec<String>, Vec<String>)> {
     m.iter().rev().find_map(|m| match m {
         ch::Message::VillageInfo { role, invite_only, kings, members, .. } => Some((*role, *invite_only, kings.clone(), members.clone())),
+        // (an edit's answer is a VillageRefresh, sync audit 1116)
+        ch::Message::VillageRefresh(i) => match &**i {
+            ch::Message::VillageInfo { role, invite_only, kings, members, .. } => Some((*role, *invite_only, kings.clone(), members.clone())),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -361,4 +366,193 @@ fn an_unset_ledger_sends_its_setup_status_to_a_client_that_has_the_screen() {
     vox(&mut s, a, &ask);
     let m = messages(&mut s, a, f);
     assert!(m.iter().any(|m| matches!(m, ch::Message::VillageInfo { village: 7, .. })) && setups(&m).is_empty(), "{m:?}");
+}
+
+// ---- sync audit 1116, slice A: the Ledger screens of several players ----
+
+/// The same spot as `like` for `who`.
+fn stand_with(server: &mut Server, who: usize, like: usize) {
+    server.with_net(|net, w| {
+        let (sx, sy, sz) = match w.entity_map.get(&net.players[like].eid) {
+            Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
+            _ => unreachable!(),
+        };
+        if let Some(Entity::Player(p)) = w.entity_map.get_mut(&net.players[who].eid) {
+            p.base.x = sx;
+            p.base.y = sy;
+            p.base.z = sz;
+        }
+    });
+}
+
+/// Steve and Alex stand at the Ledger of village 7, both registered, both Kings of it, both with its Ledger open.
+fn two_kings() -> (Server, usize, usize) {
+    let mut s = server(true);
+    let (steve, alex) = (join(&mut s, "Steve"), join(&mut s, "Alex"));
+    village_here(&mut s, steve);
+    stand_with(&mut s, alex, steve);
+    register(&mut s, steve);
+    register(&mut s, alex);
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_JOIN, text: String::new() });
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_ADD_KING, text: "Alex".into() });
+    assert_eq!(village(&mut s).kings, vec!["Steve".to_string(), "Alex".to_string()]);
+    s.with_net(|net, _| {
+        net.players[steve].vox_ledger_village = 7;
+        net.players[alex].vox_ledger_village = 7;
+    });
+    (s, steve, alex)
+}
+
+/// The VillageRefresh bodies (name, role) among `m`, and how many VillageInfo (the message that opens a Ledger) there are.
+fn refreshes(m: &[ch::Message]) -> (Vec<(String, u8)>, usize) {
+    let r = m
+        .iter()
+        .filter_map(|m| match m {
+            ch::Message::VillageRefresh(i) => match &**i {
+                ch::Message::VillageInfo { name, role, .. } => Some((name.clone(), *role)),
+                _ => panic!("a refresh holds a VillageInfo"),
+            },
+            _ => None,
+        })
+        .collect();
+    (r, m.iter().filter(|m| matches!(m, ch::Message::VillageInfo { .. })).count())
+}
+
+fn wait(s: &mut Server) {
+    for _ in 0..6 {
+        s.tick();
+    }
+}
+
+#[test]
+fn an_edit_by_one_king_refreshes_the_other_one_who_has_the_ledger_open() {
+    let (mut s, steve, alex) = two_kings();
+    let sam = join(&mut s, "Sam");
+    stand_with(&mut s, sam, steve);
+    register(&mut s, sam);
+    let (fs, fa, fm) = (sent(&mut s, steve), sent(&mut s, alex), sent(&mut s, sam));
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_RENAME, text: "Steveton".into() });
+    // the editor and the other King are told; neither is sent a message that opens a screen
+    assert_eq!(refreshes(&messages(&mut s, steve, fs)), (vec![("Steveton".to_string(), ch::ROLE_KING)], 0));
+    assert_eq!(refreshes(&messages(&mut s, alex, fa)), (vec![("Steveton".to_string(), ch::ROLE_KING)], 0), "the other viewer gets the new name");
+    // Sam has no Ledger open: nothing
+    assert!(messages(&mut s, sam, fm).is_empty());
+    // a viewer who walked away from the Ledger is not sent it
+    s.with_net(|net, w| {
+        if let Some(Entity::Player(p)) = w.entity_map.get_mut(&net.players[alex].eid) {
+            p.base.x += 400.0;
+        }
+    });
+    wait(&mut s);
+    let fa = sent(&mut s, alex);
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_RENAME, text: "Steveville".into() });
+    assert!(messages(&mut s, alex, fa).is_empty());
+}
+
+#[test]
+fn a_demoted_king_is_sent_his_new_role() {
+    let (mut s, steve, alex) = two_kings();
+    let fa = sent(&mut s, alex);
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_REMOVE_KING, text: "Alex".into() });
+    assert_eq!(village(&mut s).kings, vec!["Steve".to_string()]);
+    let (r, opened) = refreshes(&messages(&mut s, alex, fa));
+    assert_eq!((r, opened), (vec![("Oakvale".to_string(), ch::ROLE_STRANGER)], 0), "his Ledger view loses the King buttons, no screen opens");
+}
+
+#[test]
+fn a_refused_edit_on_a_hardened_server_refreshes_the_sender_too() {
+    let (mut s, steve, alex) = two_kings();
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_REMOVE_KING, text: "Alex".into() });
+    s.net().hardening = true;
+    wait(&mut s);
+    // Alex is no King any more: his rename is refused with the chat line and answered with the village's state
+    let fa = sent(&mut s, alex);
+    vox(&mut s, alex, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_RENAME, text: "Alexville".into() });
+    assert_eq!(village(&mut s).name, "Oakvale");
+    assert!(chats(&mut s, alex, fa).iter().any(|c| c.contains("Only a King")));
+    let (r, opened) = refreshes(&messages(&mut s, alex, fa));
+    assert_eq!((r, opened), (vec![("Oakvale".to_string(), ch::ROLE_STRANGER)], 0));
+    // too far from the Ledger: the same
+    s.with_net(|_, w| w.vox.as_mut().unwrap().villages[0].ledger = Some(BlockPos { x: 500, y: 64, z: 500 }));
+    wait(&mut s);
+    let fs = sent(&mut s, steve);
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_RENAME, text: "Far".into() });
+    assert!(chats(&mut s, steve, fs).iter().any(|c| c.contains("too far")));
+    assert_eq!(refreshes(&messages(&mut s, steve, fs)).0.len(), 1);
+}
+
+#[test]
+fn a_patrol_edit_reaches_every_viewer_and_a_village_without_patrols_sends_an_empty_guards() {
+    let (mut s, steve, alex) = two_kings();
+    s.with_net(|_, w| {
+        w.vox.as_mut().unwrap().villages[0].patrols.push(mc_core::vox_ext::types::Patrol { id: 1, name: "I Century".into(), pin: -1, sector: -1, ..Default::default() });
+    });
+    let patrol_edit = ch::Message::PatrolEdit { village: 7, op: 0, entity: 12345, patrol: 1, sector: -1, name: String::new() };
+    let guards = |m: &[ch::Message]| -> Vec<usize> { m.iter().filter_map(|m| if let ch::Message::Guards { patrols, .. } = m { Some(patrols.len()) } else { None }).collect() };
+    let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
+    vox(&mut s, steve, &patrol_edit);
+    assert_eq!(guards(&messages(&mut s, steve, fs)), vec![1]);
+    assert_eq!(guards(&messages(&mut s, alex, fa)), vec![1], "the other King's Guards tab refreshes too");
+    // the last patrol goes: the next Guards is empty (not nothing), so the tab clears
+    s.with_net(|_, w| w.vox.as_mut().unwrap().villages[0].patrols.clear());
+    wait(&mut s);
+    let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
+    vox(&mut s, steve, &patrol_edit);
+    assert_eq!(guards(&messages(&mut s, steve, fs)), vec![0]);
+    assert_eq!(guards(&messages(&mut s, alex, fa)), vec![0]);
+}
+
+#[test]
+fn an_ask_does_not_use_up_the_inspect_of_the_villagers_tab() {
+    let (mut s, steve, _alex) = two_kings();
+    let villager = s.with_net(|net, w| {
+        let eid = net.players[steve].eid;
+        let (x, y, z) = match w.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => (p.base.x, p.base.y, p.base.z),
+            _ => unreachable!(),
+        };
+        let mut v = w.new_villager(1, x + 1.0, y, z + 1.0);
+        let mut vv = VoxVillager::fresh(1);
+        vv.prof = Prof::Librarian;
+        vv.need_bits = 0b1;
+        v.vil.vox = Some(mc_core::world::vox::share(vv));
+        let eid = w.add_entity_id(Entity::PathMob(v)).expect("the villager is added");
+        w.entity_map.get(&eid).unwrap().base().network_id
+    });
+    wait(&mut s);
+    let f = sent(&mut s, steve);
+    // the Economy tab's poll and, the next tick, a click on a villager of the Villagers tab
+    vox(&mut s, steve, &ch::Message::Ask { what: ch::ask::STORES });
+    vox(&mut s, steve, &ch::Message::Inspect { entity: villager });
+    let m = messages(&mut s, steve, f);
+    assert!(m.iter().any(|m| matches!(m, ch::Message::Stores { .. })), "{m:?}");
+    assert!(m.iter().any(|m| matches!(m, ch::Message::Needs { entity, .. } if *entity == villager)), "the Inspect is answered: {m:?}");
+    // two Asks in a row are still one answer (the throttle stays)
+    wait(&mut s);
+    let f = sent(&mut s, steve);
+    vox(&mut s, steve, &ch::Message::Ask { what: ch::ask::STORES });
+    vox(&mut s, steve, &ch::Message::Ask { what: ch::ask::STORES });
+    assert_eq!(messages(&mut s, steve, f).iter().filter(|m| matches!(m, ch::Message::Stores { .. })).count(), 1);
+}
+
+#[test]
+fn a_client_of_a_lower_ids_level_is_sent_stand_ins_in_the_stores() {
+    let (mut s, steve, alex) = two_kings();
+    s.with_net(|net, w| {
+        // a store holding a Ledger block item (an extension id) inside the village
+        w.vox.as_mut().unwrap().stores.insert([1, 64, 1], mc_core::vox_ext::work::Store { prof: 1, items: vec![mc_core::item::ItemStack::new(218, 3, 0)], fill: 0 });
+        net.players[alex].fb_level = mc_core::fallback::VANILLA_LEVEL;
+    });
+    let stores = |m: &[ch::Message]| -> Vec<i16> {
+        m.iter()
+            .filter_map(|m| if let ch::Message::Stores { stores, .. } = m { Some(stores.iter().flat_map(|r| r.items.iter().map(|i| i.item)).collect::<Vec<_>>()) } else { None })
+            .flatten()
+            .collect()
+    };
+    wait(&mut s);
+    let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
+    vox(&mut s, steve, &ch::Message::Ask { what: ch::ask::STORES });
+    vox(&mut s, alex, &ch::Message::Ask { what: ch::ask::STORES });
+    assert_eq!(stores(&messages(&mut s, steve, fs)), vec![218], "a current client sees the item");
+    assert_eq!(stores(&messages(&mut s, alex, fa)), vec![47], "an older one its stand-in");
 }
