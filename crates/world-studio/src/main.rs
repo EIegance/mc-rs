@@ -2649,7 +2649,7 @@ impl App {
 
     /// Parts (`.mcpart`): a request from a button or a dropped file, the windows, and what an import does.
     fn parts_dialog(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path().map(|p| p.to_path_buf())).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(parts::EXTENSION))).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(parts::EXTENSION))).collect());
         if let Some(p) = dropped.into_iter().next() {
             parts_ui::request(ctx, parts_ui::Request::ImportFile(p));
         }
