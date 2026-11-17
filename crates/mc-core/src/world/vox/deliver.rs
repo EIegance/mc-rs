@@ -21,11 +21,14 @@ const CARRY_FOOD: i32 = 32;
 /// Food points a store must hold before its producer carries some to the larder.
 const FOOD_MIN: i32 = 10;
 
+/// H2: the delivery walks a food role or a porter may start per work day (user 2026-11-16: part of the overhaul, no setting).
+const WALKS_FOOD: i32 = 3;
+
 /// Ticks a producer or porter whose pick found nothing to carry waits before it looks again.
 const IDLE_RECHECK: i64 = 600;
 
 /// H2 (F6): the delivery walks a villager may start per work day: a smith or fletcher one per piece it makes a day (`smith.pieces-*` by level), a food role or
-/// a porter `deliver.walks-food`.
+/// a porter [`WALKS_FOOD`] (a fixed number, no setting).
 pub fn walks_allowed(cfg: &VoxConfig, v: &VoxVillager) -> u8 {
     let n = match v.prof {
         Prof::Armorer | Prof::Weaponsmith | Prof::Fletcher => match v.level {
@@ -33,7 +36,7 @@ pub fn walks_allowed(cfg: &VoxConfig, v: &VoxVillager) -> u8 {
             3 | 4 => cfg.smith_pieces_mid,
             _ => cfg.smith_pieces_high,
         },
-        _ => cfg.deliver_walks_food,
+        _ => WALKS_FOOD,
     };
     n.clamp(1, 200) as u8
 }

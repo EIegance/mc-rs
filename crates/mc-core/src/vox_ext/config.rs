@@ -442,8 +442,6 @@ pub struct VoxConfig {
     pub bow_wear_shot: i32,
     /// Alpha 5: Ticks a carrier may be on its way before it puts the item back in its store.
     pub deliver_give_up: i32,
-    /// Delivery walks a farmer, butcher, fisherman or porter may start per work day (a smith or fletcher: its pieces per day).
-    pub deliver_walks_food: i32,
     /// Alpha 5: Unemployed villagers (never nitwits) a village uses as porters; 0: none.
     pub porter_max_per_village: i32,
     /// Alpha 5: Time of day at which a Master (an elder) stops working.
@@ -476,8 +474,6 @@ pub struct VoxConfig {
     pub gear_wear_night: i32,
     /// Alpha 5: Wear points a piece loses per hit its guard takes or deals.
     pub gear_wear_hurt: i32,
-    /// Wear a guard's sword takes for each blow that lands.
-    pub gear_wear_strike: i32,
     /// Alpha 5: Percent of condition below which a piece goes back to the smith for repair.
     pub gear_repair_below: i32,
     /// Alpha 5: Wear points a smith restores per work day.
@@ -871,7 +867,6 @@ impl Default for VoxConfig {
             fletcher_arrows: 16,
             bow_wear_shot: 2,
             deliver_give_up: 2400,
-            deliver_walks_food: 3,
             porter_max_per_village: 4,
             elder_work_end: 7000,
             hours_early_start: 500,
@@ -886,9 +881,8 @@ impl Default for VoxConfig {
             duty_round_ticks: 400,
             guard_unarmed_damage: 2,
             gear_durability: 100,
-            gear_wear_night: 12,
+            gear_wear_night: 6,
             gear_wear_hurt: 1,
-            gear_wear_strike: 1,
             gear_repair_below: 30,
             gear_repair_per_day: 40,
             levels_trade_xp: true,
@@ -1321,7 +1315,6 @@ impl VoxConfig {
             "fletcher.arrows" => self.fletcher_arrows = parse_int(v, 0, 64)?,
             "bow.wear-shot" => self.bow_wear_shot = parse_int(v, 0, 100)?,
             "deliver.give-up" => self.deliver_give_up = parse_int(v, 200, 24000)?,
-            "deliver.walks-food" => self.deliver_walks_food = parse_int(v, 1, 16)?,
             "porter.max-per-village" => self.porter_max_per_village = parse_int(v, 0, 64)?,
             "elder.work-end" => self.elder_work_end = parse_int(v, 0, 24000)?,
             "hours.early-start" => self.hours_early_start = parse_int(v, 0, 12000)?,
@@ -1338,7 +1331,6 @@ impl VoxConfig {
             "gear.durability" => self.gear_durability = parse_int(v, 10, 10000)?,
             "gear.wear-night" => self.gear_wear_night = parse_int(v, 0, 1000)?,
             "gear.wear-hurt" => self.gear_wear_hurt = parse_int(v, 0, 100)?,
-            "gear.wear-strike" => self.gear_wear_strike = parse_int(v, 0, 100)?,
             "gear.repair-below" => self.gear_repair_below = parse_int(v, 0, 100)?,
             "gear.repair-per-day" => self.gear_repair_per_day = parse_int(v, 1, 1000)?,
             "levels.trade-xp" => self.levels_trade_xp = parse_bool(v)?,
@@ -1709,7 +1701,6 @@ impl VoxConfig {
         ("fletcher.bows", self.fletcher_bows.to_string()),
         ("fletcher.arrows", self.fletcher_arrows.to_string()),
         ("deliver.give-up", self.deliver_give_up.to_string()),
-        ("deliver.walks-food", self.deliver_walks_food.to_string()),
         ("porter.max-per-village", self.porter_max_per_village.to_string()),
         ("elder.work-end", self.elder_work_end.to_string()),
         ("hours.early-start", self.hours_early_start.to_string()),
@@ -1727,7 +1718,6 @@ impl VoxConfig {
         ("gear.wear-night", self.gear_wear_night.to_string()),
         ("bow.wear-shot", self.bow_wear_shot.to_string()),
         ("gear.wear-hurt", self.gear_wear_hurt.to_string()),
-        ("gear.wear-strike", self.gear_wear_strike.to_string()),
         ("gear.repair-below", self.gear_repair_below.to_string()),
         ("gear.repair-per-day", self.gear_repair_per_day.to_string()),
         ("levels.trade-xp", self.levels_trade_xp.to_string()),

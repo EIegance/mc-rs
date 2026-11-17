@@ -282,7 +282,6 @@ pub mod flag {
     /// Alpha 5 (A5-9): a guard on duty with a bow and an arrow in its post store (a runtime bit the archer check keeps; the ranged goal ends when it drops; never saved).
     pub const ARCHER: i32 = 1 << 12;
     /// H2 (F7): the guard was on duty in the night that ends at the next dawn (saved; the dawn applies the night's wear and clears it).
-    /// TODO(builder): check bit 13 is free in the metadata the clients get (`show.rs` packs some of `flags` into index 17).
     pub const NIGHT_DUTY: i32 = 1 << 13;
 }
 

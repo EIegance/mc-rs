@@ -209,21 +209,21 @@ impl World {
     /// The day's work of a producer at its station (A5-3; the caller has checked the work switch): food roles store what they have beyond their own keep, a
     /// fisherman catches first; a smith repairs the worn pieces of its store and makes `smith.pieces` new ones for the guards that lack them. All of it is thinned by
     /// the village's missing essential links.
-    pub(in crate::world) fn vox_work_produce(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, day: i64) {
+    pub(in crate::world) fn vox_work_produce(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx, day: i64) {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         let Some(job) = v.job else { return };
         if v.flags & crate::vox_ext::types::flag::WORKED == 0 {
             return;
         }
         match v.prof {
-            Prof::Farmer | Prof::Fisherman | Prof::Butcher => self.vox_food_work(cfg, ax, job, day),
+            Prof::Farmer | Prof::Fisherman | Prof::Butcher => self.vox_food_work(cfg, e, ax, job, day),
             Prof::Armorer | Prof::Weaponsmith => self.vox_smith_work(cfg, ax, job, day),
             Prof::Fletcher => self.vox_fletcher_work(cfg, ax, job, day),
             _ => {}
         }
     }
 
-    fn vox_food_work(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, job: [i32; 3], day: i64) {
+    fn vox_food_work(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx, job: [i32; 3], day: i64) {
         let loss = self.vox_prod_loss(job);
         if let Some(v) = ax.vil.vox.as_deref() {
             // (a fisherman's catch: `1 + level` cooked fish, with the basic role met at the last dawn)
@@ -233,9 +233,9 @@ impl World {
                 let v = vox_mut(ax);
                 v.work_day = day;
                 if n > 0 {
-                    // TODO(builder, H2 #14): the remainder of a full pocket is still lost here: `vox_work_produce` has no `EntityBase`; pass `e` down from the
-                    // caller (`schedule.rs`, a small hunk; overlaps integ-b15c) and `self.vox_drop_at(e, ..)` it.
-                    add_item(cfg, &mut v.inventory, ItemStack::new(350, n, 0));
+                    // (H2 #14: what a full pocket cannot hold lies at the fisherman's feet, the catch is not lost)
+                    let rest = add_item(cfg, &mut v.inventory, ItemStack::new(350, n, 0));
+                    self.vox_drop_at(e, ItemStack::new(350, rest, 0));
                 }
             }
         }
