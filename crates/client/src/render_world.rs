@@ -830,6 +830,10 @@ pub struct WorldRenderer {
     sy_count: i32,
     /// `chunks`, indexed `(z * sy_count + y) * count_x + x` (y counted from `sy_min`).
     slots: Vec<Slot>,
+    /// RD80-1: per window column (`z * count_x + x`) how many of its slots hold a drawable mesh (`Slot::lists` not `[0; 2]`), kept by `refresh_slot_to`: `column_meshed` reads one number
+    /// instead of 16 slots, and `meshed_gen` moves whenever a column starts or stops having a mesh (the distant terrain's cover mask is made again only then).
+    col_listed: Vec<u16>,
+    meshed_gen: u64,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
     /// PERF-STREAM: the sort's scratch (each slot's distance, the merge buffer), kept between sorts.
@@ -939,6 +943,8 @@ impl WorldRenderer {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            col_listed: Vec::new(),
+            meshed_gen: next_mask_epoch(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -1019,6 +1025,9 @@ impl WorldRenderer {
             let z = i / (self.count_x * self.sy_count);
             self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2], graph: Default::default() });
         }
+        self.col_listed.clear();
+        self.col_listed.resize((self.count_x * self.count_z).max(0) as usize, 0);
+        self.meshed_gen = next_mask_epoch();
         for i in 0..self.slots.len() {
             self.refresh_slot(i);
         }
@@ -1092,6 +1101,19 @@ impl WorldRenderer {
         let old = self.slots[i].lists;
         self.slots[i].lists = new;
         self.slot_log.set_lists(i, old, new);
+        if (old != [0; 2]) != (new != [0; 2]) {
+            // (the slot index is `(z * sy_count + y) * count_x + x`)
+            let (cx, per) = (self.count_x as usize, (self.sy_count * self.count_x) as usize);
+            let col = i / per * cx + i % cx;
+            if let Some(n) = self.col_listed.get_mut(col) {
+                let gained = new != [0; 2];
+                *n = if gained { *n + 1 } else { *n - 1 };
+                // (the column's first mesh, or its last one gone)
+                if (gained && *n == 1) || (!gained && *n == 0) {
+                    self.meshed_gen = next_mask_epoch();
+                }
+            }
+        }
         if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
         }
@@ -2606,7 +2628,12 @@ impl WorldRenderer {
             return false;
         }
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
-        (0..self.sy_count).any(|y| self.slots[((z * self.sy_count + y) * self.count_x + x) as usize].lists != [0; 2])
+        self.col_listed[(z * self.count_x + x) as usize] > 0
+    }
+
+    /// RD80-1: a number nobody else has had, made again whenever a window column gains its first or loses its last drawable mesh (`column_meshed` flips), or the window is made again.
+    pub fn meshed_generation(&self) -> u64 {
+        self.meshed_gen
     }
 }
 
@@ -3096,6 +3123,8 @@ mod tests {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            col_listed: Vec::new(),
+            meshed_gen: next_mask_epoch(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -4168,6 +4197,54 @@ mod tests {
         // back to a vanilla world: the window starts over with 16 rows
         r.set_section_range(0, 16);
         assert_eq!(r.slots.len(), 26 * 26 * 16);
+    }
+
+    /// RD80-1: the per-column counters behind `column_meshed` equal a scan of the column's slots through random mesh changes, window moves (a teleport recycles slots) and a reload;
+    /// `meshed_generation` moves whenever some column's answer flips.
+    #[test]
+    fn the_column_mesh_counters_equal_a_scan_of_the_slots() {
+        let mut r = headless(0);
+        r.sort_chunks(8, 70, 8);
+        let scan = |r: &WorldRenderer, cx: i32, cz: i32| {
+            r.in_window(cx, cz) && {
+                let (x, z) = (cx.rem_euclid(r.count_x), cz.rem_euclid(r.count_z));
+                (0..r.sy_count).any(|y| r.slots[((z * r.sy_count + y) * r.count_x + x) as usize].lists != [0; 2])
+            }
+        };
+        let mut seed = 0x9E37u64;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as u32 % n) as i32
+        };
+        let (mut flips, mut gen_moves) = (0, 0);
+        for step in 0..600 {
+            let before: Vec<bool> = (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).map(|(x, z)| r.column_meshed(x, z)).collect();
+            let gen = r.meshed_generation();
+            match next(8) {
+                0..=3 => {
+                    let key = (next(14) - 7, next(16), next(14) - 7);
+                    r.sections.insert(key, SectionHandle([1 + next(5) as u32, 0]));
+                    r.replace_slot_of(key);
+                }
+                4 | 5 => {
+                    let key = (next(14) - 7, next(16), next(14) - 7);
+                    r.sections.remove(&key);
+                    r.replace_slot_of(key);
+                }
+                6 => r.sort_chunks(next(6) * 16 * 4 + 8, 70, next(6) * 16 * 4 + 8),
+                _ => r.reload(0),
+            }
+            let after: Vec<bool> = (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).map(|(x, z)| r.column_meshed(x, z)).collect();
+            for (i, (x, z)) in (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).enumerate() {
+                assert_eq!(after[i], scan(&r, x, z), "column ({x}, {z}) at step {step}");
+            }
+            if before != after {
+                flips += 1;
+                gen_moves += usize::from(r.meshed_generation() != gen);
+                assert_ne!(r.meshed_generation(), gen, "a column flipped at step {step}");
+            }
+        }
+        assert!(flips > 20 && gen_moves == flips, "flips {flips}, generation moves {gen_moves}");
     }
 
     #[test]

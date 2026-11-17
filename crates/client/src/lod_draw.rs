@@ -144,6 +144,8 @@ mod real {
         ring_key: Option<RingKey>,
         /// The cover mask last sent (the ring changes it every tick it moves; an equal one is not sent again).
         sent_mask: Option<([i32; 2], Vec<u32>)>,
+        /// RD80-1: what the last `cover` (made without the ring) was made from: (`DrawArgs::meshed_gen`, the window, the player's column). The same again: the mask is the same.
+        cover_key: Option<(u64, Option<(i32, i32, i32, i32)>, (i32, i32))>,
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
@@ -177,6 +179,8 @@ mod real {
         /// GP-1 R1: N (chunks) of the full detail ring; None with the ring off (the exact path of before).
         pub ring_chunks: Option<i32>,
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
+        /// RD80-1: `WorldRenderer::meshed_generation`: `meshed` answers the same while it is the same number.
+        pub meshed_gen: u64,
         /// LK-4: the biomes (`z << 4 | x`, 255 = unknown) of a loaded real chunk.
         pub chunk_biomes: &'a dyn Fn(i32, i32) -> Option<Vec<u8>>,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
@@ -218,6 +222,7 @@ mod real {
                 ring: None,
                 ring_key: None,
                 sent_mask: None,
+                cover_key: None,
                 animator: None,
                 ao_sent: None,
             })
@@ -407,6 +412,16 @@ mod real {
         /// The chunk columns the exact renderer draws, as the mask the pass discards LOD fragments by (with the ring: the meshed columns it does not leave
         /// to the distant terrain).
         fn cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) {
+            // (RD80-1: without the ring the mask is a function of the meshed columns, the window and the player's column: not made again for the same ones; 26 000 columns every 5 ticks)
+            let key = (a.meshed_gen, a.window, player);
+            if self.ring.is_none() {
+                if self.cover_key == Some(key) {
+                    return;
+                }
+                self.cover_key = Some(key);
+            } else {
+                self.cover_key = None;
+            }
             let window = [player.0 - lod::MASK_EDGE as i32 / 2, player.1 - lod::MASK_EDGE as i32 / 2];
             self.mask.iter_mut().for_each(|w| *w = 0);
             let mut n = 0;
