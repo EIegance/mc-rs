@@ -122,11 +122,13 @@ fn rotate_and_mirror_move_a_lopsided_shape_to_every_side() {
         assert_eq!(b.len(), 1);
         sides.insert((b[0].0, b[0].2));
     }
-    assert_eq!(sides, [(5, 0), (-5, 0), (0, 5), (0, -5)].into_iter().collect(), "every side of the four");
+    let want: std::collections::BTreeSet<(i32, i32)> = [(5, 0), (-5, 0), (0, 5), (0, -5)].into_iter().collect();
+    assert_eq!(sides, want, "every side of the four");
     // mirror alone only flips x
     f.variation.rotate = false;
     let seen: std::collections::BTreeSet<i32> = (0..40u64).map(|s| blocks_of(&build_grid(&f, 0, s))[0].0).collect();
-    assert_eq!(seen, [5, -5].into_iter().collect());
+    let want: std::collections::BTreeSet<i32> = [5, -5].into_iter().collect();
+    assert_eq!(seen, want);
     // the orientation of a log follows a quarter turn
     let mut log = CustomFeature::new();
     log.variants = vec![FeatureVariant::new(vec![Primitive::new(PrimKind::Line)])];

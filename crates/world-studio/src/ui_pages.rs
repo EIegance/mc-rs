@@ -122,7 +122,7 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
 fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
     if page == Page::Surface {
         // (WG-F1: the entries of the three placement lists, and the problems on them or on the biomes)
-        let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes") || i.path.starts_with("formations")).count();
+        let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes") || i.path.starts_with("formations") || i.path.starts_with("custom_features")).count();
         return (crate::surface::changed_count(cx.cur), problems);
     }
     if page == Page::Vertical {
@@ -168,7 +168,7 @@ fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
 
 /// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
 pub fn page_of_issue(path: &str) -> Option<Page> {
-    if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") || path.starts_with("formations") {
+    if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") || path.starts_with("formations") || path.starts_with("custom_features") {
         return Some(Page::Surface);
     }
     if path.starts_with("layers.biome_sizes") {
@@ -561,6 +561,7 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                 crate::surface::placements(ui, cx, ops);
                 crate::rarity_ui::regions_section(ui, cx, ops);
                 crate::formations_ui::formations_section(ui, cx, ops);
+                crate::features_ui::features_section(ui, cx, ops);
             }
         }
         ui.add_space(4.0);
@@ -600,7 +601,7 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
                     }
                 }
                 // (WG-REGION) the lists vanilla leaves out of the document: a reset empties them
-                for root in ["layers.regions", "layers.shore_variants", "layers.biome_rivers", "formations"] {
+                for root in ["layers.regions", "layers.shore_variants", "layers.biome_rivers", "formations", "custom_features"] {
                     if get(cx.vanilla, root).is_none() && get(cx.cur, root).and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
                         out.push((root.to_string(), Value::Array(Vec::new())));
                     }

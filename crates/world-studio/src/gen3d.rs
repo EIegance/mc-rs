@@ -622,7 +622,7 @@ pub fn dirty_chunks(old: &GenConfig, new: &GenConfig, ok: &Keys, nk: &Keys, base
     if ok.base_global != nk.base_global || ok.biomes.len() != nk.biomes.len() || ok.biomes.iter().zip(&nk.biomes).any(|(a, b)| a.0 != b.0) {
         return None;
     }
-    if !old.formations.is_empty() || !new.formations.is_empty() || !old.bands.is_empty() || !new.bands.is_empty() || old.band_biomes.len() != new.band_biomes.len() {
+    if !old.formations.is_empty() || !new.formations.is_empty() || !old.custom_features.is_empty() || !new.custom_features.is_empty() || !old.bands.is_empty() || !new.bands.is_empty() || old.band_biomes.len() != new.band_biomes.len() {
         return None;
     }
     // (a wide blend kernel of ANY biome reads its neighbours' heights, a changed one included)
