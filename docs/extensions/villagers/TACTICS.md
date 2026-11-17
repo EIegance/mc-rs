@@ -1,6 +1,6 @@
 # Guard tactics: where a guard stands in a fight, and when it moves
 
-Status: written on `vox-tactics` (base `integ-b15a`), **not compiled, not run**. Code: `crates/mc-core/src/world/vox/tactics.rs`.
+Status: `vox-tactics` (Fable, uncompiled) finished on `vox-h3t`: compiled, rules and the hold-the-wall / watch / prune cases tested. Code: `crates/mc-core/src/world/vox/tactics.rs`.
 User request (2026-11-16): guards that can "hold down the village by shooting arrows from walls or just holding a position. But not all the
 time", "fun dynamic AI".
 
@@ -8,7 +8,7 @@ time", "fun dynamic AI".
 
 The bow rules (slice H3 on `vox-hard`: situational bows, which weapon is in the hand, the aimed pose, the arrow) are not touched and not
 copied. Tactics only decide **position and moment**: stay, run to a place, wait, break off, linger. They read one fact from the bow rules,
-"this guard can shoot now" (`World::vox_tactics_bow`, today the `flag::ARCHER` bit; H3 points it at its own rule when it lands).
+"this guard can shoot now" (`World::vox_tactics_bow` = `archers::can_shoot_now`: a kit in the post store, the enemy 3.5-20 blocks away).
 
 No settings (user 2026-11-16: "don't make each behavior a setting, just make it all a part of the same overhaul"). The tactics are on whenever
 the villager overhaul's guards are on; no registry row or config key was added (none had been). The tuning numbers are the `const` block at
@@ -64,6 +64,6 @@ record for non-guards, a tower guard keeps its cell, the watch length, pruning, 
 ## Open
 
 - First compile: see the report's list of unsure spots. No play test yet; the constants are first guesses.
-- "High posts get bows first" is H3's delivery order, not done here.
+- "High posts get bows first" is H3's delivery order (`vox_archer_posts`).
 - Not built (ideas for a later slice): a guard that holds a *gate* cell (needs a cheap gate index), archers that leave the wall together when
   the last enemy is inside, a horn-less "rally" where free guards drift to the one standing its ground.
