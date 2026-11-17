@@ -5,7 +5,6 @@ use super::guards::guard_bed;
 use super::walk::unreach;
 use super::walk_tests::{flat, put, run, spawn, vox_of};
 use super::*;
-use crate::vox_ext::types::flag;
 
 #[test]
 fn p2_the_retry_wait_doubles_with_each_give_up_of_a_kind_and_the_dawn_resets_it() {
