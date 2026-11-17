@@ -265,7 +265,7 @@ pub fn plan(shape: &TreeShape, rng: &JavaRandom, height: i32) -> Plan {
             let n = 3 + rng.next_int_bounded(3);
             for _ in 0..n {
                 let d = rng.next_int_bounded(8);
-                let (dx, dz) = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][d as usize];
+                let (dx, dz): (i32, i32) = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][d as usize];
                 let len = 1 + rng.next_int_bounded(2);
                 let down = 1 + rng.next_int_bounded(2);
                 let ax = if dx.abs() >= dz.abs() { 4 } else { 8 };
