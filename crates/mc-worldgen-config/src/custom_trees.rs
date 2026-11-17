@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::decoration::TreeKind;
+use crate::tree_shape::TreeShape;
 
 /// The most custom trees one biome may define.
 pub const MAX_CUSTOM_TREES: usize = 12;
@@ -38,6 +39,8 @@ pub enum TreeBase {
     FallenLog,
     /// New: a bare oak trunk with a few log branches.
     DeadTree,
+    /// New (World Studio): a free-form tree built from a trunk, branches, a canopy and roots (`shape`).
+    Shape,
 }
 
 /// The parameters a base takes (`CustomTree::takes`).
@@ -55,10 +58,11 @@ pub enum TreeParam {
     BranchSlope,
     Variant,
     Soil,
+    Shape,
 }
 
 impl TreeBase {
-    pub const ALL: [TreeBase; 13] = [
+    pub const ALL: [TreeBase; 14] = [
         TreeBase::Oak,
         TreeBase::BigOak,
         TreeBase::Birch,
@@ -72,6 +76,7 @@ impl TreeBase {
         TreeBase::MegaSpruce,
         TreeBase::FallenLog,
         TreeBase::DeadTree,
+        TreeBase::Shape,
     ];
 
     pub fn id(self) -> &'static str {
@@ -89,6 +94,7 @@ impl TreeBase {
             TreeBase::MegaSpruce => "mega_spruce",
             TreeBase::FallenLog => "fallen_log",
             TreeBase::DeadTree => "dead_tree",
+            TreeBase::Shape => "shape",
         }
     }
 
@@ -107,6 +113,7 @@ impl TreeBase {
             TreeBase::MegaSpruce => "Mega spruce (2 x 2)",
             TreeBase::FallenLog => "Fallen log",
             TreeBase::DeadTree => "Dead tree",
+            TreeBase::Shape => "Custom shape",
         }
     }
 
@@ -141,6 +148,7 @@ impl TreeBase {
             P::LeafDensity | P::BranchSlope => self == B::BigOak,
             P::Variant => self == B::HugeMushroom,
             P::Soil => !matches!(self, B::BigOak | B::JungleBush | B::FallenLog),
+            P::Shape => self == B::Shape,
         }
     }
 
@@ -162,6 +170,7 @@ impl TreeBase {
             TreeBase::MegaSpruce => [14, 22],
             TreeBase::FallenLog => [4, 6],
             TreeBase::DeadTree => [4, 7],
+            TreeBase::Shape => [5, 8],
         }
     }
 
@@ -288,6 +297,9 @@ pub struct CustomTree {
     /// the ground block as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soil: Vec<i32>,
+    /// Custom shape: the trunk, branches, canopy and roots; absent = the defaults (a round oak-like tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<TreeShape>,
 }
 
 impl CustomTree {
@@ -309,6 +321,7 @@ impl CustomTree {
             branch_slope: None,
             variant: None,
             soil: Vec::new(),
+            shape: None,
         }
     }
 
@@ -367,6 +380,7 @@ impl CustomTree {
             ("branch_slope", TreeParam::BranchSlope, self.branch_slope.is_some()),
             ("variant", TreeParam::Variant, self.variant.is_some()),
             ("soil", TreeParam::Soil, !self.soil.is_empty()),
+            ("shape", TreeParam::Shape, self.shape.is_some()),
         ];
         all.into_iter().filter(|(_, _, set)| *set).map(|(n, p, _)| (n, p)).collect()
     }
@@ -453,6 +467,16 @@ impl CustomTree {
         }
         if self.soil.len() > 16 {
             bad("soil", format!("at most 16 ground blocks (got {})", self.soil.len()));
+        }
+        match &self.shape {
+            Some(s) => {
+                for (f, m) in s.problems() {
+                    bad(&format!("shape.{f}"), m);
+                }
+            }
+            // (no implicit defaults: a later change to them must not change a tree that is already in a world's config)
+            None if self.base == TreeBase::Shape => bad("shape", "a custom shape tree must carry its shape settings (the Studio writes them when the tree is created)".into()),
+            None => {}
         }
         out
     }
