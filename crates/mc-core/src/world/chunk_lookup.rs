@@ -380,13 +380,7 @@ impl ChunkLookup {
     /// RD80-1: room for `chunks` chunks in all (a no-op when the table already has it), so that the table does not grow (move 20 MB, allocate 46 MB at RD 80: one 20-40 ms
     /// frame) while a window fills.
     pub fn reserve_total(&mut self, chunks: usize) {
-        let want = chunks.saturating_sub(self.map.len());
-        if self.map.capacity() >= self.map.len() + want {
-            return;
-        }
-        // (a resize moves the elements: every remembered address is stale)
-        self.clear();
-        self.map.reserve(want);
+        self.map.reserve(chunks.saturating_sub(self.map.len()));
     }
 }
 
