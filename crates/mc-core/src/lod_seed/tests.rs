@@ -57,6 +57,69 @@ fn row(c: &ChunkColumn, sy: i32) -> Option<&[Voxel]> {
     c.slabs.get(usize::try_from(i).ok()?)?.as_deref()
 }
 
+/// The slab of row `sy` as the sampler lights it: the air above row 0 is at least `SEED_SHADE_SKY`.
+fn shaded(sy: i32, slab: &[Voxel]) -> Vec<Voxel> {
+    slab.iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let y = sy * 32 + (i >> 8) as i32;
+            if y > 0 && voxel::block_id(v) == 0 && voxel::sky_light(v) < SEED_SHADE_SKY {
+                voxel::with_light(v, SEED_SHADE_SKY, voxel::block_light(v))
+            } else {
+                v
+            }
+        })
+        .collect()
+}
+
+/// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
+#[test]
+fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
+    assert_eq!(SAMPLER_VERSION, 2, "the shade floor changed the cached seed sections");
+    let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
+    for seed in 1..=6i64 {
+        let i = amplified(seed * 104729);
+        let mut s = Sampler::new(&i).unwrap();
+        for (cx, cz) in [(0, 0), (-5, 3), (20, -17), (7, 7)] {
+            let c = s.column_with(cx, cz, false);
+            for col in 0..256usize {
+                let (x, z) = (col & 15, col >> 4);
+                // the column top-down: has an opaque block (stone) been passed yet
+                let mut under = false;
+                for sy in (c.min_sy..=(i.bounds.max_y - 1).div_euclid(32)).rev() {
+                    let Some(slab) = row(&c, sy) else { continue };
+                    for vy in (0..32usize).rev() {
+                        let y = sy * 32 + vy as i32;
+                        let v = slab[vy << 8 | z << 4 | x];
+                        let id = voxel::block_id(v);
+                        if id == 0 {
+                            if y == 0 {
+                                continue;
+                            }
+                            assert!(voxel::sky_light(v) >= SEED_SHADE_SKY, "air at ({x},{y},{z}) of chunk ({cx},{cz}) is lit {}", voxel::sky_light(v));
+                            if under {
+                                covered += 1;
+                            } else {
+                                assert_eq!(voxel::sky_light(v), 15, "open air stays full");
+                                open_air += 1;
+                            }
+                        } else if id == 9 {
+                            if voxel::sky_light(v) < SEED_SHADE_SKY {
+                                water_dim += 1;
+                            }
+                        } else {
+                            under = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(covered > 0, "the amplified terrain has overhangs: {covered}");
+    assert!(open_air > 0);
+    let _ = water_dim; // (deep water stays under the floor: the falloff is the old one, level_zero_equals... compares it)
+}
+
 #[test]
 fn level_zero_equals_the_voxelized_generated_chunk() {
     let mut rows_checked = 0;
@@ -76,6 +139,8 @@ fn level_zero_equals_the_voxelized_generated_chunk() {
                     let (a, b) = (row(&mine, sy), row(&want, sy));
                     assert_eq!(a.is_some(), b.is_some(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: present");
                     if let (Some(a), Some(b)) = (a, b) {
+                        // (the sampler's one difference: its air keeps the shade floor, the voxelizer's under an overhang is 0)
+                        let b = &shaded(sy, b);
                         let bad = a.iter().zip(b).position(|(x, y)| x != y);
                         assert!(bad.is_none(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: voxel {:?} is {:x?}, the chunk's is {:x?}", bad, bad.map(|i| a[i]), bad.map(|i| b[i]));
                         rows_checked += 1;

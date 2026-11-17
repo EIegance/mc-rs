@@ -246,7 +246,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
     // where the column test looks: the face nudged into its own voxel, so a face on a chunk boundary belongs to the chunk it is part of
-    var wp = vec2<f32>(frame.cam.x + rel.x, frame.cam.z + rel.z);
+    var wp = vec2<f32>(frame.cam.x + rel.x, frame.cam.z + rel.z) + frame.camf.xz;  // (frame.cam is the floored camera: rel is relative to the true one)
     let nudge = 0.25 * scale;
     if (is_card) {
         // (a card lies inside its voxel: no nudge)

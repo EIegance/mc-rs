@@ -106,6 +106,17 @@ def _read_nbt(b):
     return payload(t)
 
 
+def _decompress(raw, comp):
+    """A region chunk's payload: zlib (2), gzip (1), or zstd (this game writes it; sniffed by its magic, needs `pip install zstandard`)."""
+    if raw[:4] == bytes([0x28, 0xB5, 0x2F, 0xFD]):
+        import zstandard
+
+        return zstandard.ZstdDecompressor().decompressobj().decompress(raw)
+    if comp == 2:
+        return zlib.decompress(raw)
+    return __import__("gzip").decompress(raw)
+
+
 class Anvil:
     """Reads columns of a world's overworld regions: `column(x, z)` -> (biome, top id, ground y, water depth) or None where no chunk is saved."""
 
@@ -133,7 +144,7 @@ class Anvil:
             if cnt:
                 length, comp = struct.unpack_from(">IB", data, off)
                 raw = data[off + 5:off + 4 + length]
-                level = _read_nbt(zlib.decompress(raw) if comp == 2 else __import__("gzip").decompress(raw)).get("Level", {})
+                level = _read_nbt(_decompress(raw, comp)).get("Level", {})
                 secs = {}
                 for s in level.get("Sections", []):
                     secs[s["Y"]] = s["Blocks"]

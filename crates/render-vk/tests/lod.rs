@@ -306,6 +306,35 @@ fn ground_is_drawn_with_its_block_texture_and_the_cover_mask_cuts_it() {
     e.finish();
 }
 
+/// Seam fix: the cover mask is tested at the world position of the fragment, whatever the camera's fractional position. The camera at x 20.5 looks down and toward -x at the
+/// ground: the centre pixel lands on x = 16.25, in the first quarter block past the covered column x 0..15 (the exact renderer draws up to x = 16). A cut that stood `camf`
+/// blocks too far out (the world position taken from the floored camera) discarded it and showed the sky.
+#[test]
+fn the_cover_mask_cuts_on_the_chunk_plane_for_a_camera_between_blocks() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    upload(&r, &s);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    for cz in 0..2 {
+        lod::mask_set(&mut covered, window, 0, cz);
+    }
+    r.lod.set_cover(window, &covered);
+    let p = params((20.5, 24.5, 8.5), [-0.5, -1.0, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("cover_fraction.png", &f);
+    let c = px(&f, W / 2, H / 2);
+    assert!(!is_sky(c), "the ground at x = 16.25 is past the covered column: it is drawn ({c:?})");
+    // the same camera one block further in: the pixel is on covered ground (x = 15.25), nothing is drawn
+    let p = params((19.5, 24.5, 8.5), [-0.5, -1.0, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    assert!(is_sky(px(&f, W / 2, H / 2)), "x = 15.25 is covered: {:?}", px(&f, W / 2, H / 2));
+    drop(r);
+    e.finish();
+}
+
 /// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
 /// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
 /// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.

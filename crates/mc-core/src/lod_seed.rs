@@ -32,7 +32,11 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 1;
+pub const SAMPLER_VERSION: u32 = 2;
+
+/// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
+/// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
+pub const SEED_SHADE_SKY: u8 = 9;
 
 const ICE: u8 = 79;
 const SNOW_LAYER: u8 = 78;
@@ -258,7 +262,7 @@ impl Sampler {
                 let mut light = 15i32;
                 for y in (0..h).rev() {
                     let id = self.buf[col + y];
-                    // (populateHeightMap: straight down from the top, the row 0 is never lit, an opaque block ends the light)
+                    // (populateHeightMap: straight down from the top, the row 0 is never lit, an opaque block ends the light; air keeps the shade floor [`SEED_SHADE_SKY`])
                     let op = *opacity[id as usize].get_or_insert_with(|| block::opacity(id as i32).clamp(0, 255) as u8);
                     light = (light - op as i32).max(0);
                     let hy = y / 16;
@@ -267,7 +271,7 @@ impl Sampler {
                     }
                     let sy = (y as i32).div_euclid(SLAB_HEIGHT);
                     let Some(Some(slab)) = slabs.get_mut((sy - min_sy) as usize) else { continue };
-                    let sky = if y == 0 { 0 } else { light as u8 };
+                    let sky = if y == 0 { 0 } else if id == 0 { (light as u8).max(SEED_SHADE_SKY) } else { light as u8 };
                     let state = if id == 0 {
                         0
                     } else {
