@@ -453,16 +453,15 @@ fn zz_dbg_walk() {
     bed(&mut w, 25, 0);
     let id = spawn(&mut w, -35.5, 0.5, with_bed(25, 0));
     let mut log = String::new();
-    let mut last = 0u64;
-    for t in 11900..13400 {
+    for t in 11900..11960 {
         run(&mut w, t, 1);
         let s = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
-        if s != last {
-            let (x, _, z) = at(&w, id);
-            let v = vox_of(&w, id);
-            log += &format!("t{t} s{s} at({x:.1},{z:.1}) intent{} ; ", v.intent);
-            last = s;
-        }
+        let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
+        let g = m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, goto, repath, task, .. } = g { Some((*phase, *goto, *repath, *task)) } else { None });
+        let active = m.goals.active.len();
+        let path = m.nav.path.as_ref().map(|p| (p.len(), p.current, p.is_done()));
+        let wk = w.vox.as_ref().unwrap().rt.walks.get(&id).map(|k| (k.has_path, k.since, k.at.0 as i32));
+        log += &format!("t{t} s{s} x{:.1} z{:.1} spd{:.2} g{:?} act{active} path{:?} wk{:?} | ", m.base.x, m.base.z, m.nav.speed, g, path, wk);
     }
     panic!("DBG {log}");
 }
