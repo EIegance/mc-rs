@@ -208,6 +208,7 @@ def frame_stats(rows, w0, w1):
     win = [(w, c) for w, c in rows if w0 <= c.get("#bt", 0) <= w1]
     if len(win) < 30:
         return None
+    pre = [c.get("cpu_total", 0.0) for _, c in rows if 0 < c.get("#bt", 0) < w0]  # (the fill before the window: the hitches of a table that grows, the first prune)
     walls = [w for w, _ in win]
     col = lambda k, k_div=1.0: [c.get(k, 0.0) / k_div for _, c in win]  # noqa: E731
     gpu = col("#gpu_us", 1000.0)
@@ -222,6 +223,7 @@ def frame_stats(rows, w0, w1):
             "rt_frame": statistics.mean(col("#rt_frame_us", 1000.0)), "gpu_ms": statistics.mean(gpu), "gpu_p99": quantile(gpu, 0.99),
             "lod_gpu": statistics.mean(col("#gp_lod", 1000.0)), "lod_cpu": statistics.mean(col("#rt_lod_us", 1000.0)),
             "main_max": max(col("cpu_total")), "over8": sum(1 for v in col("cpu_total") if v > 8.0), "wall_max": max(walls),
+            "fill_max": max(pre, default=0.0), "fill_over20": sum(1 for v in pre if v > 20.0), "fill_p999": quantile(pre, 0.999),
             **{f"sp_{n}": statistics.mean(col(n)) for n in SPANS}, **{f"spmax_{n}": max(col(n)) for n in SPANS}}
 
 
