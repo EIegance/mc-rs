@@ -102,6 +102,11 @@ fn village(server: &mut Server) -> VoxVillage {
 fn info_role(m: &[ch::Message]) -> Option<(u8, bool, Vec<String>, Vec<String>)> {
     m.iter().rev().find_map(|m| match m {
         ch::Message::VillageInfo { role, invite_only, kings, members, .. } => Some((*role, *invite_only, kings.clone(), members.clone())),
+        // (an edit's answer is a VillageRefresh, sync audit 1116)
+        ch::Message::VillageRefresh(i) => match &**i {
+            ch::Message::VillageInfo { role, invite_only, kings, members, .. } => Some((*role, *invite_only, kings.clone(), members.clone())),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -162,11 +167,13 @@ fn a_strangers_edit_from_afar_is_answered_by_a_line_only_and_edits_come_once_per
     let steve = join(&mut s, "Steve");
     village_here(&mut s, steve);
     register(&mut s, steve);
-    // the Ledger is 500 blocks away: no VillageInfo, no Happy message, one chat line
+    // the Ledger is 500 blocks away: one chat line, and (sync audit 1116 #2, refused edits too, hardened too) the village's state as a refresh to the sender that asked;
+    // no Happy message and no VillageInfo
     s.with_net(|_, w| w.vox.as_mut().unwrap().villages[0].ledger = Some(BlockPos { x: 500, y: 64, z: 500 }));
     let from = sent(&mut s, steve);
     vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_JOIN, text: String::new() });
-    assert!(info_role(&messages(&mut s, steve, from)).is_none(), "no village state for a refused edit from afar");
+    let far = messages(&mut s, steve, from);
+    assert!(!far.iter().any(|m| matches!(m, ch::Message::VillageInfo { .. })), "no VillageInfo for a refused edit from afar");
     assert!(chats(&mut s, steve, from).iter().any(|c| c.contains("too far")));
     // five ticks later the next one is taken; two in a row are not
     for _ in 0..5 {
