@@ -125,7 +125,7 @@ impl World {
             // off duty: a billeted guard sleeps in its barracks bed in the sleep window, otherwise the plain day
             let g = v.guard.as_ref();
             if cfg.parts.patrols_on() && self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
                     return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
                 }
             }
@@ -145,7 +145,7 @@ impl World {
         let patrols = cfg.parts.patrols_on();
         if patrols {
             if self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
                     return (super::schedule::PHASE_SLEEP, pos(b));
                 }
             }
@@ -263,4 +263,15 @@ mod tests {
         dawn_of(&one, &mut w, &mut v);
         assert_eq!(morale(&v), 50 - one.morale_dawn_loss);
     }
+}
+
+/// P2-8: the bed a guard sleeps in: its billet, else its own bed; once the walk to it was given up (`unreach::BED`) the other of the two, else none (the guard goes on
+/// with the rest of its day, it does not stand where it gave up).
+pub fn guard_bed(billet: Option<[i32; 3]>, bed: Option<[i32; 3]>, blocked: u8) -> Option<[i32; 3]> {
+    if blocked & super::walk::unreach::bit(super::walk::unreach::BED) == 0 {
+        return billet.or(bed);
+    }
+    let first = billet.or(bed)?;
+    // (the billet was the first choice; the own bed is the way out, and the other way round)
+    [billet, bed].into_iter().flatten().find(|b| *b != first)
 }

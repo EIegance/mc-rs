@@ -36,9 +36,19 @@ pub mod unreach {
     /// A spot of the meeting area (the gather falls back to the heart block).
     pub const SPOT: u8 = 4;
     pub const OTHER: u8 = 5;
-    pub const N: usize = 6;
-    /// Ticks a given-up target of a kind is left alone.
+    /// A walk to the show at the bell (the event pick is left alone while it is given up).
+    pub const EVENT: u8 = 6;
+    pub const N: usize = 7;
+    /// Ticks a given-up target of a kind is left alone (the first time; the second give-up of the day waits twice as long, from the third on until the dawn).
     pub const RETRY: i64 = 2400;
+    /// The wait after the `n`-th earlier give-up of the same kind today.
+    pub const fn retry(n: u8) -> i64 {
+        match n {
+            0 => RETRY,
+            1 => 2 * RETRY,
+            _ => 24_000,
+        }
+    }
     pub const fn bit(kind: u8) -> u8 {
         1 << kind
     }
@@ -214,9 +224,17 @@ impl World {
 
     /// AI-1: the villager gave up a target of `kind` (`unreach::*`): it is not picked again for `unreach::RETRY` ticks (the dawn evaluation clears it too).
     pub(in crate::world) fn vox_unreach_set(&mut self, id: u64, kind: u8) {
-        let until = self.time + unreach::RETRY;
+        let now = self.time;
         if let Some(v) = self.vox.as_mut() {
-            v.rt.unreach.entry(id).or_insert([0; unreach::N])[kind as usize] = until;
+            // (P2-9: the entries of villagers that are gone, or whose waits ran out a day ago, are dropped; this runs at a give-up only, which is rare)
+            v.rt.unreach.retain(|_, u| u.iter().any(|&t| t + 24_000 > now));
+            let rt = &mut v.rt;
+            rt.unreach_n.retain(|id, _| rt.unreach.contains_key(id));
+            // (P2-6: a sealed bed is not tried every 2 minutes all night: 2400, then 4800, then until the dawn)
+            let n = rt.unreach_n.entry(id).or_default();
+            let until = now + unreach::retry(n[kind as usize]);
+            n[kind as usize] = n[kind as usize].saturating_add(1);
+            rt.unreach.entry(id).or_insert([0; unreach::N])[kind as usize] = until;
         }
     }
 
@@ -230,6 +248,7 @@ impl World {
     pub(in crate::world) fn vox_unreach_clear(&mut self, id: u64) {
         if let Some(v) = self.vox.as_mut() {
             v.rt.unreach.remove(&id);
+            v.rt.unreach_n.remove(&id);
         }
     }
 

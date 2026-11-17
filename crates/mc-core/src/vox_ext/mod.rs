@@ -131,6 +131,8 @@ pub struct VoxRuntime {
     pub walks: std::collections::HashMap<u64, VoxWalk>,
     /// AI-1: the targets a villager (entity id) gave up, per target kind (`world/vox/walk.rs` `unreach`): the world time each is tried again (0 = not given up).
     pub unreach: std::collections::HashMap<u64, [i64; crate::world::vox::walk::unreach::N]>,
+    /// AI-1 (P2-6): how often the villager gave up a target of each kind since the dawn (the retry wait doubles with each repeat); cleared with `unreach`.
+    pub unreach_n: std::collections::HashMap<u64, [u8; crate::world::vox::walk::unreach::N]>,
     /// A4-5: the path budget of each village (`world/vox/walk.rs`).
     pub path_budget: crate::world::vox::walk::PathBudgets,
     /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.

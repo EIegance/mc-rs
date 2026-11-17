@@ -246,7 +246,10 @@ impl World {
             }
             if nav.is_done() || *timer % 40 == 1 {
                 let (x, y, z) = spot.unwrap_or(dest);
-                self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall);
+                // (P2-7: a walk that was given up ends the delivery now, the stack stays with the carrier; not 90 s of standing with it in hand)
+                if !self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    self.vox_deliver_abort(cfg, e, ax);
+                }
             }
             return;
         }

@@ -162,7 +162,10 @@ impl World {
     fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, e: &EntityBase, running: u8) -> Option<(u8, (i32, i32, i32))> {
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
-                return Some(r);
+                // (P2-7: a show walk that was given up is not asked for again until its wait is over)
+                if !(r.0 == PHASE_EVENT && self.vox_unreach_mask(e.id) & unreach::bit(unreach::EVENT) != 0) {
+                    return Some(r);
+                }
             }
         }
         if cfg.parts.work {
