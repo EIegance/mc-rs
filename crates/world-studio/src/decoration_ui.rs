@@ -482,10 +482,15 @@ fn y_row(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, kin
     ui.end_row();
 }
 
-#[allow(clippy::too_many_arguments)]
 /// A setter of one key of the rule (`set_rule_key`) or of the custom tree (`set_custom_key`) number `i` of biome `sel`.
 type SetKey = fn(&Value, usize, usize, &str, Option<Value>) -> Option<Op>;
 
+/// The checkbox of an optional number: on writes `default` at `key`, off removes the key.
+fn toggle_key(set: SetKey, cur: &Value, sel: usize, i: usize, key: &str, on: bool, default: i64) -> Option<Op> {
+    set(cur, sel, i, key, on.then(|| json!(default)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, set: SetKey, key: &str, label: &str, tip: &str, default: i64, kind: Kind, ops: &mut Vec<Op>) {
     ui.label(label).on_hover_text(tip);
     ui.horizontal(|ui| {
