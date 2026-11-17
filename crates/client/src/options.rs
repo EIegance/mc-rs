@@ -323,6 +323,7 @@ impl GameOptions {
                 k(crate::inv_sort::KEY_NAME, crate::inv_sort::DEFAULT_KEY),
                 k(crate::inv_sort::DEPOSIT_KEY_NAME, crate::inv_sort::DEPOSIT_DEFAULT_KEY),
                 k(crate::ragdoll::KEY_NAME, crate::ragdoll::NO_KEY),
+                k(crate::hires_shot::KEY_NAME, crate::hires_shot::DEFAULT_KEY),
             ],
             difficulty: 2,
             last_server: String::new(),

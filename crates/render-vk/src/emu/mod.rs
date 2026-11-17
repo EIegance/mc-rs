@@ -53,6 +53,22 @@ mod api;
 #[cfg(feature = "gl-stub")]
 pub use api::register;
 
+/// HIRES-SHOT: how many device pixels one pixel of the normal frame is while a high-res screenshot frame is drawn (the f32's bits; 1.0 otherwise).
+/// Lines (the block outline) are `glLineWidth` pixels wide, so they grow with it and look the same on the picture, only sharper. Set by the
+/// client with the worker idle ([`set_pixel_scale`]).
+static PIXEL_SCALE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// HIRES-SHOT: sets the scale of [`pixel_scale`] (1.0 = the normal frame). Values below 1 or not finite are 1.
+pub fn set_pixel_scale(scale: f32) {
+    let s = if scale.is_finite() && scale >= 1.0 { scale } else { 1.0 };
+    PIXEL_SCALE_BITS.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// HIRES-SHOT: the factor lines' widths are multiplied by (see [`set_pixel_scale`]).
+pub fn pixel_scale() -> f32 {
+    f32::from_bits(PIXEL_SCALE_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// TAAU switched off: its two history images (about 59 MB at 1440p) are freed after this many frames without a TAAU frame.
 pub const TAAU_IDLE_FRAMES: u32 = 120;
 
