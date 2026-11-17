@@ -383,6 +383,7 @@ impl World {
                 *timer = 40;
                 if !self.vox_walk_to(e, l, nav, (f64::from(tx) + 0.5, f64::from(ty), f64::from(tz) + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     vox_mut(ax).flags |= flag::UNREACH_BELL;
+                    self.vox_unreach_set(e.id, super::walk::unreach::SPOT);
                 }
             }
             return;

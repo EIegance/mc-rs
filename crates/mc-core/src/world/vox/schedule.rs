@@ -3,6 +3,7 @@
 //! harvest, sharing, breeding. Priority 2 of the villager's goals (in front of the vanilla stay-indoors, which a bedless villager still runs).
 
 use super::rules::{self, Activity};
+use super::walk::unreach;
 use super::*;
 use crate::chunk::BlockPos;
 use crate::entity::Goal;
@@ -109,22 +110,24 @@ impl World {
         // alpha 5 (A5-6): the profession's hours, an elder's short day and the moon week move the villager's clock in the village's frame (a no-op without `vox-village-work`)
         let st = self.vox_frame_st(&cfg, v, st);
         // a target the villager gave up today (`walk.giveup`) is not tried again until the dawn evaluation
-        let reach = |bit: i32, r: (u8, (i32, i32, i32))| if v.flags & bit != 0 { none } else { r };
+        // (AI-1: each kind of target has its own expiry, `walk.rs` `unreach`)
+        let blocked = self.vox_unreach_mask(e.id);
+        let reach = |kind: u8, r: (u8, (i32, i32, i32))| if blocked & unreach::bit(kind) != 0 { none } else { r };
         let base = match rules::activity(&cfg, st) {
             Activity::Wander => none,
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
-            Activity::Sleep => v.bed.map_or(none, |b| reach(flag::UNREACH_BED, (PHASE_SLEEP, pos(b)))),
-            Activity::Meal => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, (PHASE_MEAL, m))),
+            Activity::Sleep => v.bed.map_or(none, |b| reach(unreach::BED, (PHASE_SLEEP, pos(b)))),
+            Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, (PHASE_MEAL, m))),
             // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
-            Activity::Gather => meet(ax).map_or(none, |m| reach(flag::UNREACH_BELL, self.vox_plaza_gather(&cfg, e, v).unwrap_or((PHASE_GATHER, m)))),
+            Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, if blocked & unreach::bit(unreach::SPOT) != 0 { (PHASE_GATHER, m) } else { self.vox_plaza_gather(&cfg, e, v).unwrap_or((PHASE_GATHER, m)) })),
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
                 // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
                 (Prof::Guard, _) if cfg.parts.work && cfg.parts.guards => none,
-                (Prof::Unemployed, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_CLAIM, pos(j))),
+                (Prof::Unemployed, Some(j)) => reach(unreach::JOB, (PHASE_CLAIM, pos(j))),
                 // alpha 5 (A5-5): a farmer tends its fields (`farm.rs`) while its list has work, else it works at the composter
-                (Prof::Farmer, Some(j)) if cfg.parts.work && self.vox_farm_wanted(e.id) => reach(flag::UNREACH_JOB, (PHASE_FARM, pos(j))),
-                (_, Some(j)) => reach(flag::UNREACH_JOB, (PHASE_WORK, pos(j))),
+                (Prof::Farmer, Some(j)) if cfg.parts.work && self.vox_farm_wanted(e.id) => reach(unreach::JOB, (PHASE_FARM, pos(j))),
+                (_, Some(j)) => reach(unreach::JOB, (PHASE_WORK, pos(j))),
             },
         };
         // alpha 3 (A3-6): the work visits and the nitwit's loafing (`beats.rs`)
@@ -301,13 +304,19 @@ impl World {
                 *repath = 40;
                 let (gx, gy, gz) = *goto;
                 // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
-                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
-                    let bit = match *phase {
-                        PHASE_SLEEP => flag::UNREACH_BED,
-                        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => flag::UNREACH_JOB,
-                        _ => flag::UNREACH_BELL,
+                // (AI-1: a late walker hurries)
+                let pace = if cfg.parts.village_life && rules::late(&cfg, ((self.day_time % 24000) as i32 + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000)) { 0.7 } else { 0.6 };
+                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), pace, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    // (the flag is the dawn report's hint; the pick reads the expiring per-kind table)
+                    let (bit, kind) = match *phase {
+                        PHASE_SLEEP => (flag::UNREACH_BED, unreach::BED),
+                        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => (flag::UNREACH_JOB, unreach::JOB),
+                        PHASE_MEAL => (flag::UNREACH_BELL, unreach::MEAL),
+                        PHASE_GATHER => (flag::UNREACH_BELL, unreach::GATHER),
+                        _ => (flag::UNREACH_BELL, unreach::OTHER),
                     };
                     vox_mut(ax).flags |= bit;
+                    self.vox_unreach_set(e.id, kind);
                     if *phase == PHASE_GEAR {
                         // (the gear visit is done where the guard stands)
                         self.vox_duty_gave_up(&cfg, e, l, ax);

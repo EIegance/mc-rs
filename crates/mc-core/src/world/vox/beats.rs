@@ -244,7 +244,7 @@ impl World {
             return None;
         }
         let fallback = if cancelled { (PHASE_NONE, (0, 0, 0)) } else { base };
-        let Some(bed) = v.bed.filter(|_| v.flags & flag::UNREACH_BED == 0) else { return Some(fallback) };
+        let Some(bed) = v.bed.filter(|_| self.vox_unreach_mask(e.id) & super::walk::unreach::bit(super::walk::unreach::BED) == 0) else { return Some(fallback) };
         let key = b::mix(uh, b::mix(day as u64, 0x5A17_E5C1));
         if let Some(c) = self.beat_cur(e.id, key) {
             return Some(Self::beat_pick(c, fallback));

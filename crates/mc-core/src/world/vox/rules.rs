@@ -256,6 +256,34 @@ pub fn offset_of(uuid: (i64, i64), offset: i32) -> i32 {
     (h % (2 * offset as u64 + 1)) as i32 - offset
 }
 
+/// AI-1: a walk pace with the hurry rules: running on the alarm (0.85), a quicker walk in the rain (+0.1); a pace of 0.7 or more is already hurried.
+pub fn hurry(base: f64, alarm: bool, rain: bool) -> f64 {
+    if base >= 0.7 {
+        base
+    } else if alarm {
+        0.85
+    } else if rain {
+        base + 0.1
+    } else {
+        base
+    }
+}
+
+/// Ticks into an activity window after which a villager still on its way is late.
+pub const LATE_AFTER: i32 = 400;
+
+/// AI-1: whether a villager whose own clock reads `st` is late: its activity began `LATE_AFTER` ticks ago or more (it walks a quicker 0.7).
+pub fn late(cfg: &VoxConfig, st: i32) -> bool {
+    let start = match activity(cfg, st) {
+        Activity::Wander => return false,
+        Activity::Work => cfg.schedule_work_start,
+        Activity::Gather => cfg.schedule_gather_start,
+        Activity::Meal => cfg.schedule_meal_start,
+        Activity::Sleep => cfg.schedule_sleep_start,
+    };
+    st - start >= LATE_AFTER
+}
+
 pub fn activity(cfg: &VoxConfig, tod: i32) -> Activity {
     if tod >= cfg.schedule_sleep_start {
         Activity::Sleep
