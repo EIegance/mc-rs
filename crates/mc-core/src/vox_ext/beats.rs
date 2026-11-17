@@ -17,6 +17,9 @@ pub const K_BED: u8 = 5;
 pub const K_SHELTER: u8 = 6;
 pub const K_HOME: u8 = 7;
 pub const K_GATE: u8 = 8;
+/// AI-6 free time: standing in the own door looking out, and standing at a friend's door (the target is a standable cell, `aim` the block looked at).
+pub const K_DOOR: u8 = 9;
+pub const K_VISIT: u8 = 10;
 
 /// A beat target that was given up (unreachable, or the sleeper was woken): the villager's own schedule runs till the key changes.
 pub const DEAD: [i32; 3] = [i32::MIN; 3];
@@ -139,6 +142,17 @@ pub fn in_play(cfg: &VoxConfig, st: i32) -> bool {
     (cfg.schedule_child_play1_start..cfg.schedule_child_play1_end).contains(&st) || (cfg.schedule_child_play2_start..cfg.schedule_child_play2_end).contains(&st)
 }
 
+/// The four scenes of a free-time slot (AI-6): at the own door, sitting near the bell, watching a friend work, visiting a friend's door. A pure function of the slot's
+/// hash; `rot` tries the next scene when the chosen one has no place (no door, no bell, nobody at work).
+pub fn free_kind(h: u64, rot: u64) -> u8 {
+    match ((h >> 48) + rot) % 4 {
+        0 => K_DOOR,
+        1 => K_SIT,
+        2 => K_WATCH,
+        _ => K_VISIT,
+    }
+}
+
 /// The professions whose workstations a profession walks to in its work beats (none: the profession has no work beat yet).
 pub fn partners(p: Prof) -> &'static [Prof] {
     match p {
@@ -231,6 +245,20 @@ mod tests {
             assert!(slot_beat(&c, uh, 0, st, 2000, 0).is_none());
         }
         assert!(slot_beat(&c, uh, 0, 1999, 2000, 100).is_none(), "before the window");
+    }
+
+    #[test]
+    fn the_free_time_scene_is_a_hash_of_the_slot_and_all_four_come_up() {
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..64u64 {
+            let h = mix(i, 77);
+            assert_eq!(free_kind(h, 0), free_kind(h, 0));
+            // the fall-back rotation visits every scene once
+            let r: std::collections::BTreeSet<u8> = (0..4).map(|k| free_kind(h, k)).collect();
+            assert_eq!(r.len(), 4);
+            seen.insert(free_kind(h, 0));
+        }
+        assert_eq!(seen.len(), 4);
     }
 
     #[test]

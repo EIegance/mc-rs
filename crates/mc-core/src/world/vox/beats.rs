@@ -20,12 +20,21 @@
 
 use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_PLAZA, PHASE_SLEEP, PHASE_WORK};
 use super::*;
-use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_WATCH, K_WORK};
+use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_DOOR, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_VISIT, K_WATCH, K_WORK};
 use crate::vox_ext::types::{act, flag};
 use super::super::ai::{LookControl, Navigation};
 use super::super::beds::BED_OFFSETS;
 
 type Pick = (u8, (i32, i32, i32));
+
+/// A villager a free-time slot may pick as the friend to watch or visit.
+#[derive(Clone, Copy)]
+struct Friend {
+    id: u64,
+    pos: [i32; 3],
+    job: Option<[i32; 3]>,
+    bed: Option<[i32; 3]>,
+}
 
 // Test counter: how often a beat cache was (re)built (the allocating part: the POI list, the entity query).
 #[cfg(test)]
@@ -168,7 +177,111 @@ impl World {
         if base.0 == PHASE_WORK && v.flags & flag::WORKED != 0 && !b::partners(v.prof).is_empty() {
             return self.beat_work(cfg, e, v, st, day, uh, base);
         }
-        base
+        // (AI-6) free time: an adult with nothing to do (the morning, a job-less villager's work hours) has a place to be
+        self.beat_free(cfg, e, v, st, day, uh, base)
+    }
+
+    /// Free time (AI-6, `beats.free-chance`): in a wander window (the schedule has no pick: `Activity::Wander`, or the work hours of a villager without a job) a slot that the
+    /// hash gives a beat sends the adult to one of four places, the nitwit's beat kinds for everyone: the own door (it stands inside looking out), the bell (it sits down near
+    /// it), a friend at work (it stands at the friend's station and watches) or a friend's door (it stands before it). The scene is the slot hash's; one that has no place (no
+    /// door, no bell, nobody at work) hands over to the next, and when none has one the vanilla wander runs. Only with an audience; nothing is saved; one entity query when
+    /// the slot starts (children follow workers instead, `vox_child_shadow`).
+    #[allow(clippy::too_many_arguments)]
+    fn beat_free(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, st: i32, day: i64, uh: u64, base: Pick) -> Pick {
+        if base.0 != PHASE_NONE || st >= cfg.schedule_gather_start || cfg.beats_free_chance <= 0 {
+            return base;
+        }
+        let Some(h) = b::slot_beat(cfg, uh, day ^ 0x0F4E_E71E, st, 0, cfg.beats_free_chance) else { return base };
+        if !self.vox_beat_player(e, cfg.beats_player_range) {
+            return base;
+        }
+        if let Some(c) = self.beat_cur(e.id, h) {
+            return Self::beat_pick(c, base);
+        }
+        built();
+        let mut friends: Option<Vec<Friend>> = None;
+        let mut c = Cur { key: h, pt: DEAD, kind: K_SIT, aim: DEAD };
+        for rot in 0..4 {
+            let kind = b::free_kind(h, rot);
+            if let Some((pt, aim)) = self.beat_free_scene(cfg, e, v, st, h, kind, &mut friends) {
+                c = Cur { key: h, pt, kind, aim };
+                break;
+            }
+        }
+        self.beat_set(e.id, c);
+        Self::beat_pick(c, base)
+    }
+
+    /// The place of one free-time scene: the cell to stand on and the block to look at (`DEAD`: the target itself), or `None` when the village has none.
+    #[allow(clippy::too_many_arguments)]
+    fn beat_free_scene(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, st: i32, h: u64, kind: u8, friends: &mut Option<Vec<Friend>>) -> Option<([i32; 3], [i32; 3])> {
+        let (ex, ey, ez) = Self::vox_cell_of(e);
+        match kind {
+            K_SIT => v.bell.and_then(|bell| self.beat_ring_spot(bell, h, 2, 4)).map(|p| (p, DEAD)),
+            K_DOOR => {
+                let from = v.bed.map_or((ex, ey, ez), |p| (p[0], p[1], p[2]));
+                let (inside, outside) = self.beat_door_cells(from, (ex, ey, ez))?;
+                Some((self.beat_cell(inside)?, outside))
+            }
+            _ => {
+                if friends.is_none() {
+                    *friends = Some(self.beat_free_friends(e));
+                }
+                let list = friends.as_deref().unwrap_or(&[]);
+                if kind == K_WATCH {
+                    // (a friend at work: before the work window nobody is)
+                    if st < cfg.schedule_work_start {
+                        return None;
+                    }
+                    let n = list.iter().filter(|f| f.job.is_some()).count();
+                    if n == 0 {
+                        return None;
+                    }
+                    let job = list.iter().filter_map(|f| f.job).nth(((h >> 40) % n as u64) as usize)?;
+                    return Some((job, DEAD));
+                }
+                if list.is_empty() {
+                    return None;
+                }
+                let f = list[((h >> 40) % list.len() as u64) as usize];
+                let from = f.bed.map_or((f.pos[0], f.pos[1], f.pos[2]), |p| (p[0], p[1], p[2]));
+                let (inside, outside) = self.beat_door_cells(from, (f.pos[0], f.pos[1], f.pos[2]))?;
+                Some((self.beat_cell(outside)?, [inside[0], inside[1], inside[2]]))
+            }
+        }
+    }
+
+    /// The village door nearest to `from` (a bed, else where the villager is): the cell inside and the cell outside it (the village's own door list, no block scan).
+    fn beat_door_cells(&self, from: (i32, i32, i32), at: (i32, i32, i32)) -> Option<([i32; 3], [i32; 3])> {
+        let vs = &self.villages;
+        let a = vs.nearest_village(at.0, at.1, at.2, 32)?;
+        let d = vs.doors.get(vs.nearest_door(a, from.0, from.1, from.2)?)?;
+        Some(([d.x + d.indoors_offset_x, d.y, d.z + d.indoors_offset_z], [d.x - d.indoors_offset_x, d.y, d.z - d.indoors_offset_z]))
+    }
+
+    /// The standable cell at the column of `c` (the feet level, a step down or a step up).
+    fn beat_cell(&mut self, c: [i32; 3]) -> Option<[i32; 3]> {
+        [0, -1, 1].into_iter().map(|dy| [c[0], c[1] + dy, c[2]]).find(|p| self.vox_step_cell_ok(p[0], p[1], p[2]))
+    }
+
+    /// The adults near a villager that a free-time slot may pick a friend from (not bandits; ordered by id): where each stands and its station and bed.
+    fn beat_free_friends(&self, e: &EntityBase) -> Vec<Friend> {
+        let mut out = Vec::new();
+        for id in self.vox_villagers_near(e.x, e.y, e.z, 24.0, 12.0) {
+            if id == e.id {
+                continue;
+            }
+            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
+            let Some(o) = m.vil.vox.as_deref() else { continue };
+            if m.age < 0 || o.prof == Prof::Bandit {
+                continue;
+            }
+            let (x, y, z) = Self::vox_cell_of(&m.base);
+            let job = o.job.filter(|_| crate::vox_ext::prof::trades(o.prof) && o.prof != Prof::Guard);
+            out.push(Friend { id, pos: [x, y, z], job, bed: o.bed });
+        }
+        out.sort_unstable_by_key(|f| f.id);
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -405,7 +518,7 @@ impl World {
         let (tx, ty, tz) = target;
         let near = match kind {
             K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
-            K_PLAY | K_SIT | K_GATE => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
+            K_PLAY | K_SIT | K_GATE | K_DOOR | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
         if !near {
@@ -429,6 +542,13 @@ impl World {
                 }
             }
             K_SIT => super::show::set_activity(ax, act::SIT),
+            K_DOOR | K_VISIT => {
+                // standing at a door, the face to the block (the street from the own door, the friend's door)
+                super::show::set_activity(ax, act::IDLE);
+                if aim != DEAD {
+                    look.look_at(aim[0] as f64 + 0.5, aim[1] as f64 + 1.0, aim[2] as f64 + 0.5, 10.0, 30.0);
+                }
+            }
             K_PLAY | K_SHELTER | K_HOME => super::show::set_activity(ax, act::IDLE),
             K_GATE => {
                 // a wave at the bell
