@@ -274,7 +274,6 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `bed_chat_history` | Bed Chat History | `on` | on / off | - | Live | - | Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten. |
 | `modern_stats_screen` | Modern Stats Screen | `on` | on / off | `MC_MODERN_STATS_SCREEN` | Live | - | The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's. |
 | `option_hints` | Option Hints | `off` | on / off | - | Live | - | Shows hover hints on the sorting screens, the container buttons and the vanilla option pages. |
-| `screenshot_scale` | Screenshot Scale | `2` | 100..400% step 25; file holds 1..4 | - | Live | - | The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size. |
 | `tab_ping_number` | Ping in Tab List | `on` | on / off | - | Live | - | The player list shows each player's ping in ms beside the bars; off shows the bars only. |
 | `bp_modern_f3` | Modern Debug Screen | `on` | on / off | - | Live | - | The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text. |
 | `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days the world has run, not changed by /time; off counts the time of day. |
@@ -289,6 +288,7 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `orbit_min_distance` | Orbit Min Dist | `4` | 2..8 step 1 | - | Live | - | The closest the orbit camera comes to you, in blocks, when the wheel zooms in. |
 | `orbit_max_distance` | Orbit Max Dist | `24` | 8..32 step 1 | - | Live | - | The farthest the orbit camera goes from you, in blocks, when the wheel zooms out. |
 | `orbit_fov` | Orbit FOV | `100` | 50..100% step 1 | - | Live | - | How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view. |
+| `screenshot_scale` | Screenshot Scale | `2` | 100..400% step 25; file holds 1..4 | - | Live | - | The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size. |
 | **Light Overlay** | | | | | | | |
 | `light_overlay` | Light Overlay | `off` | on / off | `MC_GFX_LIGHT_OVERLAY` | Live | - | Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it. |
 | `light_overlay_mode` | Style | `cross` | `cross` / `carpet` / `number` / `marker` | `MC_GFX_LIGHT_OVERLAY_MODE` | Live | - | How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box. |
