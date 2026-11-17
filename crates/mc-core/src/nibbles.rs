@@ -27,14 +27,6 @@ impl Default for Nibbles {
 }
 
 impl Nibbles {
-    /// Slice M0 (`MC_MEMSTAT`): the heap bytes the array holds (uniform: none).
-    pub fn heap_bytes(&self) -> usize {
-        match self {
-            Nibbles::Dense(v) => v.capacity(),
-            Nibbles::Uniform(_) => 0,
-        }
-    }
-
     /// Every nibble 0.
     pub const ZERO: Nibbles = Nibbles::Uniform(0);
     /// Every nibble 15 (bytes 0xFF).
