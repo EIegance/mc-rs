@@ -470,7 +470,8 @@ fn run(s: &mut Stage, cnt: &Option<hw::Counter>, max: usize, pace_ms: u64, walk:
 /// The real view loaded and sent, then a while more.
 fn warm(s: &mut Stage, cnt: &Option<hw::Counter>) {
     run(s, cnt, 4000, 10, None, false, &mut |s, rows| rows.len() >= 20 && s.idx.iter().all(|&i| s.server.net().players[i].pending_chunks.is_empty()));
-    run(s, cnt, 100, 10, None, false, &mut |_, _| false);
+    // (the world keeps settling for a while after the view is sent: chunk work, lighting; the baseline must not include that)
+    run(s, cnt, 3000, 5, None, false, &mut |_, _| false);
     s.expect.clear();
     for l in &mut s.links {
         *l = Link { rate: l.rate, ..Default::default() };
@@ -650,7 +651,7 @@ fn far_ring_cost() {
 
     // ring on, HZ-2 pacer (the default): an ideal client, then links of 100 and 20 Mbit/s
     if want("auto") {
-        for (name, rate) in [("ideal link", None), ("100 Mbit/s link", Some(625_000u64)), ("20 Mbit/s link", Some(125_000))] {
+        for (name, rate) in [("ideal link", None), ("4 Mbit/s link", Some(25_000u64)), ("2 Mbit/s link", Some(12_500))] {
             let mut s = stage(&dir.0, spawn, &[(0, 0)], true);
             s.links[0].rate = rate;
             warm(&mut s, &cnt);
@@ -660,6 +661,18 @@ fn far_ring_cost() {
             log(milestones(&fill, total));
             log(link_line(&s));
         }
+    }
+
+    // the fixed rate on a thin link: nothing slows it down
+    if want("auto") {
+        let mut s = stage(&dir.0, spawn, &[(0, 0)], false);
+        s.links[0].rate = Some(25_000);
+        warm(&mut s, &cnt);
+        s.server.net().far_max = RING;
+        let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
+        log(describe("ON fixed 12/tick, 4 Mbit/s link, FILL", &fill));
+        log(milestones(&fill, total));
+        log(link_line(&s));
     }
 
     // four players at different spots
