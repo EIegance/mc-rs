@@ -1865,7 +1865,7 @@ mod tests {
         assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
         assert!(plan.problems[0].contains("invalid"), "{}", plan.problems[0]);
         // its good twin comes in and the document still validates (Fly / Apply stay on)
-        let good = roundtrip(&build_part(&cat, &[r.clone()], &meta()).unwrap());
+        let good = roundtrip(&build_part(&cat, std::slice::from_ref(&r), &meta()).unwrap());
         let plan = plan_import(&good, &[r], &target(t.doc(), &[], Names::default()));
         apply_plan(&mut t, &plan, 1.0);
         assert!(t.issues().is_empty(), "{:?}", t.issues());
