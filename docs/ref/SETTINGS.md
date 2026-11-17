@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 343 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 345 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -205,14 +205,14 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
 | `command_suggestions` | Command Suggestions | `on` | on / off | - | Live | - | Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Next world | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click. |
 | `craft_shift_into_inv_grid` | Shift-Click to 2x2 Grid | `off` | on / off | - | Live | - | Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
 | `portal_death_screen` | Respawn In Portals | `on` | on / off | - | Live | - | Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on. |
 | **Enchanting** | | | | | | | |
 | `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file. |
-| `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer). |
+| `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan). Your worlds only; a server decides for itself. |
 | `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
 | **Mobs** | | | | | | | |
 | `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase. |
@@ -238,9 +238,9 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
-| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks. |
-| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
-| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions. Your worlds only; a server decides for itself. |
+| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that runs a newer version of the game says so in the chat when you join; the launcher offers the update. Off says nothing. |
+| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server that runs a newer version, the update downloads in the background and installs at the next start; it is checked first. |
 | **Voice Chat** | | | | | | | |
 | `voice_enabled` | Voice Chat | `on` | on / off | - | Live | - | Proximity voice chat; off never opens the microphone and sends or plays nothing. |
 | `voice_mode` | Talk Mode | `ptt` | `ptt` / `activation` | - | Live | - | Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak. |
@@ -333,7 +333,7 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `server_relight` | Server Relight | `on` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
-| `server_view_distance` | Server View | `10` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends, up to 80; vanilla is 10. |
+| `server_view_distance` | Server View | `20` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Live | - | Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks. |
 | `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
@@ -403,6 +403,8 @@ Every key of the settings registry: 343 rows on 9 pages, in registry order, one 
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
 | `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe. |
+| `bp_packed_ice` | Packed Ice | `on` | on / off | - | Next world | - | Packed ice: a solid, very slippery ice block that never melts and drops only with Silk Touch. |
+| `bp_coarse_dirt` | Coarse Dirt | `on` | on / off | - | Next world | - | Coarse dirt: grass never spreads onto it and a hoe turns it into dirt; 2 dirt and 2 gravel make 4. |
 
 ## Server
 
