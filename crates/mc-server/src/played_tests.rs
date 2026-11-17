@@ -106,7 +106,7 @@ fn the_client_gets_the_counter_only_after_listing_the_channel() {
         s.tick();
     }
     let got = day_messages(&mut s, idx);
-    assert!(got.len() >= 3, "{got:?}");
+    assert_eq!(got.len(), 2, "one a second: {got:?}");
     let last = *got.last().unwrap();
     assert!(last > 0 && last <= s.world.played_ticks && s.world.played_ticks - last < 25, "{last} of {}", s.world.played_ticks);
 }
