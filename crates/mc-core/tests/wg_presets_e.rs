@@ -214,3 +214,46 @@ fn a_dry_sinkhole_places_no_fluid_and_another_seed_makes_other_holes() {
     // a site is never under water, and its hole starts at the ground
     assert!(sites(SEED).iter().all(|s| s.ground >= sea && s.top > s.ground));
 }
+
+/// Audit 2026-11-17 #8: a sinkhole never stands beside water. With the sea raised to 72 the land is cut by bays and channels; in the base
+/// chunks no cell a sinkhole emptied lies beside water or under it (the water would pour in), and sinkholes still form on the high ground.
+#[test]
+fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
+    let mut c = GenConfig { formations: vec![sinkhole(0)], ..GenConfig::default() };
+    c.formations[0].spacing = 32;
+    c.terrain.sea_level = 72;
+    let issues = mc_worldgen_config::validate(&c);
+    assert!(issues.is_empty(), "{issues:?}");
+    let mut plain = GenConfig::default();
+    plain.terrain.sea_level = 72;
+    let list = square(-6, 6);
+    let base = bases(SEED, &plain, list.clone());
+    let made = bases(SEED, &c, list.clone());
+    let h = made[0].len() / 256;
+    let at: std::collections::HashMap<(i32, i32), usize> = list.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+    let get = |x: i32, y: usize, z: i32| -> Option<u8> { at.get(&(x >> 4, z >> 4)).map(|&i| made[i][(((x & 15) * 16 + (z & 15)) as usize) * h + y]) };
+    let (mut emptied, mut wet_chunks) = (0usize, 0usize);
+    for (i, &(cx, cz)) in list.iter().enumerate() {
+        let (a, b) = (&base[i], &made[i]);
+        if (0..256).any(|col| matches!(a[col * h + 71], 8 | 9)) {
+            wet_chunks += 1;
+        }
+        for col in 0..256 {
+            let (lx, lz) = ((col / 16) as i32, (col % 16) as i32);
+            let (x, z) = (cx * 16 + lx, cz * 16 + lz);
+            for y in 1..h - 1 {
+                let idx = col * h + y;
+                if a[idx] == b[idx] || b[idx] != 0 {
+                    continue;
+                }
+                emptied += 1;
+                for (nx, ny, nz) in [(x - 1, y, z), (x + 1, y, z), (x, y, z - 1), (x, y, z + 1), (x, y + 1, z)] {
+                    let n = get(nx, ny, nz);
+                    assert!(!matches!(n, Some(8 | 9)), "an emptied cell at ({x}, {y}, {z}) lies beside water at ({nx}, {ny}, {nz})");
+                }
+            }
+        }
+    }
+    assert!(wet_chunks >= 10, "only {wet_chunks} chunks hold sea water: the test needs a coast");
+    assert!(emptied > 50, "only {emptied} cells emptied: the sinkholes need high ground");
+}

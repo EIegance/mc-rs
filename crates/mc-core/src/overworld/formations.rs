@@ -602,8 +602,9 @@ impl OverworldGenerator {
         let ground = ground_at(i, j)?;
         let sea = self.config.terrain.sea_level;
         let water = ((sea - 1) - ground).max(0) as f32;
-        // a hole is never cut under water, nor into ground too low to hold one
-        if c.f.kind.carves() && (ground < sea || ground < SINK_MIN_Y + 4) {
+        // a hole is never cut under water, nor into ground too low to hold one, nor beside water (the sea, a river, a flooded pocket: it
+        // would pour in)
+        if c.f.kind.carves() && (ground < sea || ground < SINK_MIN_Y + 4 || self.water_near(d.wx, d.wz, c.reach, rows, sea)) {
             return None;
         }
         if fl.depth.is_some_and(|r| !r.holds(water)) || fl.ground_y.is_some_and(|r| !r.holds(ground as f32)) {
@@ -638,6 +639,41 @@ impl OverworldGenerator {
             }
         }
         Some(ground)
+    }
+
+    /// Whether the terrain within `reach` blocks of (wx, wz) holds water: a density grid column (the 4-block grid, one step beyond the reach so
+    /// the blocks between the columns count too) with a cell from the sinkhole's lowest row up to the sea level that is not solid, which the
+    /// raw terrain fills with water. The grid is a function of the position alone, so the verdict does not depend on the chunk order.
+    fn water_near(&mut self, wx: i32, wz: i32, reach: i32, rows: i32, sea: i32) -> bool {
+        let nrows = rows as usize;
+        let hi = (sea - 1).min(((nrows - 1) * 8) as i32 - 1);
+        let r = reach + 4;
+        let mut grids: HashMap<(i32, i32), Vec<f64>> = HashMap::new();
+        let mut sx = (wx - r) & !3;
+        while sx <= wx + r {
+            let mut sz = (wz - r) & !3;
+            while sz <= wz + r {
+                let (dx, dz) = ((sx - wx) as i64, (sz - wz) as i64);
+                if dx * dx + dz * dz <= (r as i64) * (r as i64) {
+                    let (cx, cz) = (sx >> 4, sz >> 4);
+                    let grid = match grids.entry((cx, cz)) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(self.density_grid_rows(cx, cz, rows, false).0),
+                    };
+                    let (i, j) = (((sx & 15) >> 2) as usize, ((sz & 15) >> 2) as usize);
+                    let col = &grid[(i * 5 + j) * nrows..][..nrows];
+                    for y in SINK_MIN_Y..=hi {
+                        let (k, s) = ((y / 8) as usize, (y % 8) as f64 / 8.0);
+                        if col[k] + (col[k + 1] - col[k]) * s <= 0.0 {
+                            return true;
+                        }
+                    }
+                }
+                sz += 4;
+            }
+            sx += 4;
+        }
+        false
     }
 
     /// Paints the formations that touch a chunk into its blocks (after the surface rules, before the strata).
