@@ -93,7 +93,7 @@ pub fn set_root(root: Option<PathBuf>) {
     *ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root;
 }
 
-fn root() -> Option<PathBuf> {
+pub(crate) fn root() -> Option<PathBuf> {
     ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

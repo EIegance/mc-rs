@@ -44,12 +44,13 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 95] = [
+pub const KEYS: [&str; 96] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
     "survival_pick_block",
     "bed_chat_history",
+    "vox_looks",
     "command_suggestions",
     "craft_shift_into_grid",
     "craft_shift_into_inv_grid",
@@ -162,6 +163,8 @@ pub struct ExtOptions {
     /// Lines sent from the chat in bed join the sent history, so Up brings them back (`bed_chat_history`, not vanilla, default on). Off is
     /// vanilla's `SleepingChatScreen`, which forgets them. Read at each send (`bed_chat_history()`).
     pub bed_chat_history: bool,
+    /// The hats, faces and level badges the user draws for villagers (`vox_looks`, not vanilla, default on; a villager without the files looks as before).
+    pub vox_looks: bool,
     /// The chat's command suggestion popup (`command_suggestions`, CMD-SUGGEST, not vanilla, default on): while the line starts with `/` a popup lists
     /// the candidates for the word being typed and the usage of the rest; Tab inserts. Off is vanilla's Tab completion. Applies live; the
     /// channel with the server's structured answers is listed in the REGISTER message only when this is on at login (else packet 203's plain list).
@@ -378,6 +381,7 @@ impl Default for ExtOptions {
             directional_music: false,
             portal_death_screen: true,
             bed_chat_history: true,
+            vox_looks: true,
             command_suggestions: true,
             craft_shift_into_grid: true,
             craft_shift_into_inv_grid: false,
@@ -497,6 +501,7 @@ impl ExtOptions {
             "directional_music" => on_off(self.directional_music),
             "portal_death_screen" => on_off(self.portal_death_screen),
             "bed_chat_history" => on_off(self.bed_chat_history),
+            "vox_looks" => on_off(self.vox_looks),
             "command_suggestions" => on_off(self.command_suggestions),
             "craft_shift_into_grid" => on_off(self.craft_shift_into_grid),
             "craft_shift_into_inv_grid" => on_off(self.craft_shift_into_inv_grid),
@@ -600,6 +605,7 @@ impl ExtOptions {
             "directional_music" => parse_bool(value).map(|v| self.directional_music = v).is_some(),
             "portal_death_screen" => parse_bool(value).map(|v| self.portal_death_screen = v).is_some(),
             "bed_chat_history" => parse_bool(value).map(|v| self.bed_chat_history = v).is_some(),
+            "vox_looks" => parse_bool(value).map(|v| self.vox_looks = v).is_some(),
             "command_suggestions" => parse_bool(value).map(|v| self.command_suggestions = v).is_some(),
             "craft_shift_into_grid" => parse_bool(value).map(|v| self.craft_shift_into_grid = v).is_some(),
             "craft_shift_into_inv_grid" => parse_bool(value).map(|v| self.craft_shift_into_inv_grid = v).is_some(),
@@ -987,6 +993,11 @@ pub fn bed_chat_history() -> bool {
     current().bed_chat_history
 }
 
+/// Villagers wear the hats, faces and badges of the user's files (`vox_looks`; off is the plain profession textures).
+pub fn vox_looks() -> bool {
+    current().vox_looks
+}
+
 /// The chat shows the command suggestion popup (`command_suggestions`; off is vanilla's Tab completion).
 pub fn command_suggestions() -> bool {
     current().command_suggestions
@@ -1171,6 +1182,7 @@ mod tests {
             survival_pick_block: false,
             directional_music: true,
             bed_chat_history: false,
+            vox_looks: false,
             command_suggestions: false,
             craft_shift_into_grid: false,
             craft_shift_into_inv_grid: true,
@@ -1554,6 +1566,8 @@ taau_sharpness=30");
             want.portal_death_screen = true;
             // (nor does `bed_chat_history`: no launcher flag, and the file above does not list it)
             want.bed_chat_history = true;
+            // (nor does `vox_looks`)
+            want.vox_looks = true;
             // (nor `command_suggestions`)
             want.command_suggestions = true;
             want.craft_shift_into_grid = true;

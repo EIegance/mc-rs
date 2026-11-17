@@ -26,6 +26,8 @@ pub struct VoxLook {
     pub guard: bool,
     /// What a guard holds and wears now (set by the renderer from the mob's equipment, [`guard_gear`]); the default for everybody else.
     pub gear: GuardGear,
+    /// The villager's level 1..=5 (`vox_looks`: picks its badge).
+    pub level: u8,
 }
 
 impl VoxLook {
@@ -40,6 +42,7 @@ impl VoxLook {
             prof: Some(v.prof),
             guard: is_guard(v),
             gear: GuardGear::default(),
+            level: v.level.clamp(1, 5) as u8,
         }
     }
 }
