@@ -1153,7 +1153,7 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
         };
         let existing: Vec<Value> = b.get("decoration").and_then(|d| d.get("custom_trees")).and_then(Value::as_array).cloned().unwrap_or_default();
         // (the biome of the same import already has it)
-        if existing.iter().any(|e| *e == tr.data) {
+        if existing.contains(&tr.data) {
             continue;
         }
         let mut tree = tr.data.clone();
@@ -1577,7 +1577,7 @@ mod tests {
         let hut = ItemRef::new(Kind::Structure, "hut");
         let deps = dependencies(&cat, std::slice::from_ref(&hut));
         assert_eq!(deps, vec![ItemRef::new(Kind::Loot, "chest_loot"), ItemRef::new(Kind::Loot, "extra")], "the table and the table it points at");
-        let part = roundtrip(&build_part(&cat, &closure(&cat, &[hut.clone()]), &meta()).unwrap());
+        let part = roundtrip(&build_part(&cat, &closure(&cat, std::slice::from_ref(&hut)), &meta()).unwrap());
         assert!(part.files.contains_key("structures/hut.schematic") && part.files.contains_key("loot/extra.json"));
         // the target already has a loot table called extra and a structure called hut
         let names = Names { loot: vec!["extra".into()], structures: vec!["hut".into()], ..Names::default() };

@@ -155,7 +155,8 @@ impl PartsUi {
         };
     }
 
-    /// The import window with a part that is already read (tests, and a file given on the command line).
+    /// The import window with a part that is already read (tests).
+    #[cfg(test)]
     pub fn start_import_part(&mut self, path: &Path, part: Part) {
         let ticked = part.items.iter().map(|i| i.item_ref()).collect();
         self.state = State::Import(Box::new(ImportView { path: path.to_path_buf(), part, ticked, tree_biome: None, plan: None }));
@@ -361,7 +362,7 @@ fn import_form(ui: &mut egui::Ui, v: &mut ImportView, env: &Env, run: &mut bool,
         ui.label(RichText::new(v.part.description.as_str()).weak());
     }
     if !v.part.studio.is_empty() {
-        ui.label(RichText::new(format!("made with {}", v.part.studio)).weak());
+        ui.label(RichText::new(format!("made with {} (part format {})", v.part.studio, v.part.version)).weak());
     }
     for w in &v.part.warnings {
         ui.colored_label(ui.visuals().warn_fg_color, w.as_str());
@@ -436,7 +437,7 @@ fn import_form(ui: &mut egui::Ui, v: &mut ImportView, env: &Env, run: &mut bool,
     }
     ui.label(RichText::new("Importing adds the pieces to this pack. The world gen edit is one undo step; the window afterwards can take the whole import back.").weak());
     ui.horizontal(|ui| {
-        if ui.add_enabled(plan.added > 0 && !env.read_only, egui::Button::new("Import")).clicked() {
+        if ui.add_enabled(!plan.is_empty() && !env.read_only, egui::Button::new("Import")).clicked() {
             *run = true;
         }
         if ui.button("Cancel").clicked() {
