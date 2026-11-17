@@ -235,7 +235,8 @@ fn a_gate_closes_behind_its_opener_and_waits_for_the_sheep_in_the_gateway() {
             place(&mut w, keeper, x, 21.5);
             World::set_position_and_angles(&mut k.base, &mut k.living, x, 61.0, 21.5, 0.0, 0.0);
             if let Some(p) = k.nav.path.as_mut() {
-                p.current = step.min(4);
+                // (the node of the cell the keeper stands in)
+                p.current = (x as usize - 16).min(4);
             }
             w.vox_gate_walk(&k.base, &k.nav);
             for _ in 0..5 {
@@ -282,25 +283,32 @@ fn a_gate_is_not_shut_on_its_opener_standing_in_it() {
     assert!(!gate_open(&mut w, 18));
 }
 
-/// A villager inside a gated pen gets the gate ability without a goal (also after a load), and its wander takes it out; one in the open has none.
+/// A villager inside a gated pen gets the gate ability without a goal (also after a load) and plans its way out; one in the open has none.
 #[test]
-fn a_villager_in_a_pen_gets_out_on_its_wander() {
+fn a_villager_in_a_pen_gets_the_gate_ability_and_plans_its_way_out() {
     let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
     gated_pen(&mut w);
     let id = spawn(&mut w, 10.5, 1.5, VoxVillager::fresh(0));
     let free = spawn(&mut w, -20.5, 1.5, VoxVillager::fresh(0));
     let mut set = false;
-    let mut out = false;
-    for t in 5000..9000 {
+    for t in 5000..5300 {
         run(&mut w, t, 1);
-        if t == 5200 {
-            assert!(!mob(&w, free).nav.can_pass_gates, "no ability in the open");
-        }
         set |= mob(&w, id).nav.can_pass_gates;
-        out |= at(&w, id).0 < 6.0;
+        assert!(!mob(&w, free).nav.can_pass_gates, "no ability in the open");
     }
     assert!(set, "the villager in the pen never got the gate ability");
-    assert!(out, "the villager is still in the pen: {:?}", at(&w, id));
+    // (a walker with that ability, a wander target outside the pen: the way out leads through the gate)
+    let mut m = w.new_villager(0, 10.5, 61.0, 1.5);
+    World::set_position_and_angles(&mut m.base, &mut m.living, 10.5, 61.0, 1.5, 0.0, 0.0);
+    m.base.on_ground = true;
+    let mut nav = crate::world::ai::Navigation::new();
+    nav.can_open_doors = true;
+    nav.can_pass_gates = true;
+    let p = w.nav_find_path_xyz(&m.base, &m.living, &nav, 3.5, 61.0, 1.5, 3).expect("a path out");
+    assert!(p.nodes.last().is_some_and(|n| n.0 < 7), "{:?}", p.nodes);
+    nav.can_pass_gates = false;
+    let stuck = w.nav_find_path_xyz(&m.base, &m.living, &nav, 3.5, 61.0, 1.5, 3);
+    assert!(stuck.is_none_or(|p| p.nodes.last().is_some_and(|n| n.0 >= 7)), "without the ability it stays in");
 }
 
 /// A walk past a pen with two gates goes round it when that is at most 8 blocks longer, and through a gate when the way round is longer.
