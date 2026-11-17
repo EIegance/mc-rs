@@ -3801,8 +3801,9 @@ impl Game {
         use crate::dyn_lights as dl;
         let vulkan = crate::vk_backend::terrain_active();
         let mode = if vulkan { dl::effective_mode() } else { dl::Mode::Off };
-        // (LIGHT-HELMET: with `dynamic_lights` off the helmet cones are still gathered while `illumination_enchant` is on)
-        let cones = vulkan && crate::ext_options::illumination_enchant() && mc_core::illum::active();
+        // (LIGHT-HELMET: with `dynamic_lights` off the helmet cones are still gathered while the world runs Illumination: on a server that is the
+        // SERVER's setting (announced in `MCRS|Ext`), in a single-player world the `illumination_enchant` switch the world was opened with)
+        let cones = vulkan && mc_core::illum::active();
         if mode == dl::Mode::Off && !cones {
             if dl::active() {
                 dl::set_frame(&[]);

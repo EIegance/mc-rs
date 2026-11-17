@@ -618,6 +618,10 @@ impl EntityMap {
     pub fn new(view_distance: i32) -> Self {
         Self { entities: JavaHashMap::new(), view_distance, current_buf: Vec::new() }
     }
+    /// A live view distance change (`Net::chunk_map_resize_view`): the tracking range follows (`view * 16 - 16`, as `new` is given).
+    pub fn set_view_distance(&mut self, view_distance: i32) {
+        self.view_distance = view_distance;
+    }
     /// The `HashSet` of tracked entities has been as large as `cap` buckets (its table never shrinks).
     pub fn set_table_size(&mut self, cap: usize) {
         assert!(self.entities.is_empty());

@@ -1501,8 +1501,6 @@ pub fn deep_view() -> bool {
 /// The smallest and largest `render_distance`, in chunks, with the Vulkan renderer (the slider goes to 80; native chunks, not LOD).
 /// 2, 4, 8 and 16 are the game's Tiny, Short, Normal and Far presets.
 pub const RENDER_DISTANCE_RANGE: (i32, i32) = (2, 80);
-/// VK-RD's old limit (32 chunks): Far Chunks reads saved chunks at least this far.
-pub const RENDER_DISTANCE_PLAIN_MAX: i32 = 32;
 /// The same for the OpenGL renderer (`render_distance_gl`): vanilla's Far, 16 chunks, is the most.
 pub const GL_RENDER_DISTANCE_RANGE: (i32, i32) = (2, 16);
 

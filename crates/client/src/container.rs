@@ -200,7 +200,8 @@ pub fn item_tooltip_lines(ctx: &Ctx, stack: &ItemStack) -> Vec<String> {
 
 /// A container screen: its slots, its click handling and its background (the subclass methods of
 /// `InventoryMenuScreen`); the base behaviour is in the provided methods.
-/// `craft_shift_into_grid` is on and the server announced the grid shift-click (`MCRS|Ext`): the only case a client asks for it.
+/// `craft_shift_into_grid` is on (the player's own choice, in single player and on every server) and the server announced the grid shift-click
+/// (`MCRS|Ext`; the single-player server always does): the only case a client asks for it.
 pub fn craft_grid_wanted() -> bool {
     crate::ext_options::craft_shift_into_grid() && mc_core::menu::craft_shift_announced()
 }

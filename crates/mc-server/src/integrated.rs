@@ -83,6 +83,8 @@ struct Shared {
     /// last tick, or -1: the `EntityDataPacket` of a `LocalConnection` carries the server's live `SyncedData.Entry` objects, so the client reads what the value is
     /// when it handles the packet, not what it was when the packet was sent.
     owner_flags: AtomicI32,
+    /// The client's wish for the view distance in chunks (0: none made): Render Distance and Server View, changed while the world runs.
+    view_request: AtomicI32,
 }
 
 /// The connection between the client and the integrated server. Cloning shares it (the client keeps one end, the server
@@ -190,6 +192,16 @@ impl MemoryPipe {
     /// Client: `IntegratedServer.isPublished()`.
     pub fn is_published(&self) -> bool {
         self.0.published.load(Ordering::SeqCst)
+    }
+
+    /// Client: the view distance the single-player server should have (chunks, 3..=80). Plain stores every frame are fine: the server thread
+    /// looks at it once a tick and acts only on a change.
+    pub fn set_view_distance(&self, chunks: i32) {
+        self.0.view_request.store(chunks, Ordering::Relaxed);
+    }
+
+    fn view_request(&self) -> i32 {
+        self.0.view_request.load(Ordering::Relaxed)
     }
 
     /// Client: `LocalConnection.setPaused` (the game loop: a pausing screen in single-player, not published).
@@ -683,6 +695,8 @@ pub struct IntegratedServer {
     pub pause_saves: u32,
     /// The extension `worldgen`, live mode (WG-B5): the World Studio admin socket of a world that has a worldgen folder.
     admin: Option<crate::worldgen_admin::AdminServer>,
+    /// The last view distance the client asked for (the server acts on a change only).
+    last_view_request: i32,
 }
 
 impl IntegratedServer {
@@ -730,6 +744,7 @@ impl IntegratedServer {
             paused: false,
             pause_saves: 0,
             admin: None,
+            last_view_request: 0,
         }
     }
 
@@ -772,6 +787,12 @@ impl IntegratedServer {
     /// connection phase inside it, then the outbox goes into the pipe.
     pub fn tick(&mut self) {
         self.serve_publish();
+        // (a live Render Distance / Server View change of the client: the chunk maps follow at their next tick)
+        let want = self.link.pipe.view_request();
+        if want > 0 && want != self.last_view_request {
+            self.last_view_request = want;
+            self.host.server.set_view_distance(want);
+        }
         // (before the pause check: the app's requests are answered while the game menu is open too)
         if let Some(a) = self.admin.as_mut() {
             a.poll(&mut self.host);
@@ -1531,6 +1552,44 @@ mod tests {
         let net = s.host.server.net();
         assert_eq!((net.pm_default_game_mode, net.allow_commands), (Some(2), true), "what the joiners get");
         assert!(net.is_op("alex"), "`allowCommands` makes everyone an operator");
+    }
+
+    /// Render Distance / Server View while the world runs: the client's request reaches the server through the pipe and the chunk map adds or removes
+    /// the ring (an RD raise applies live, finding 3 of the settings audit); a change to the same value and an empty request do nothing.
+    #[test]
+    fn a_live_view_distance_request_resizes_the_chunk_map() {
+        let tmp = Temp::new("live-view");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        pipe.connect("steve");
+        let mut steps = 0;
+        while s.host.server.with_net(|net, _| net.players.is_empty()) {
+            s.step();
+            steps += 1;
+            assert!(steps < 40, "no login");
+        }
+        let held = |s: &mut IntegratedServer| s.host.server.with_net(|net, _| (net.chunk_map.view_distance, net.chunk_map.holders.len(), net.players[0].pending_chunks.len()));
+        let (v, n, _) = held(&mut s);
+        assert_eq!((v, n), (3, 49));
+        s.step();
+        assert_eq!(held(&mut s).0, 3, "no request: nothing changes");
+        pipe.set_view_distance(5);
+        for _ in 0..3 {
+            s.step();
+        }
+        let (v, n, pending) = held(&mut s);
+        assert_eq!((v, n), (5, 121), "raised while the game runs");
+        assert!(pending > 0 || n == 121, "the new chunks are on their way to the client");
+        pipe.set_view_distance(4);
+        for _ in 0..3 {
+            s.step();
+        }
+        assert_eq!((held(&mut s).0, held(&mut s).1), (4, 81));
+        pipe.set_view_distance(1);
+        for _ in 0..3 {
+            s.step();
+        }
+        assert_eq!((held(&mut s).0, held(&mut s).1), (3, 49), "limited to 3..=80 like the server's own view");
     }
 
     #[test]
