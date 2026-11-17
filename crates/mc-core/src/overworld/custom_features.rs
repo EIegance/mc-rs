@@ -436,7 +436,8 @@ pub(super) fn settle(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, height: i32,
             continue;
         }
         if matches!(blocks[idx - 1], 0 | 8..=11 | 51) {
-            put(blocks, meta, idx, stand_in(blocks[idx]), 0);
+            let b = stand_in(blocks[idx]);
+            put(blocks, meta, idx, b, 0);
         }
     }
 }
