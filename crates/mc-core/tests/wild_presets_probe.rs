@@ -116,7 +116,22 @@ fn report(preset: &'static str, seed: i64) -> String {
     )
 }
 
-const WILDS: [&str; 8] = ["alpine-tarns", "maple-ridges", "terraced-hills", "red-arches", "basalt-shore", "fungal-hollow", "dune-sea", "ice-needles"];
+const WILDS: [&str; 14] = [
+    "alpine-tarns",
+    "maple-ridges",
+    "terraced-hills",
+    "red-arches",
+    "basalt-shore",
+    "fungal-hollow",
+    "dune-sea",
+    "ice-needles",
+    "cenote-jungle",
+    "hollow-hills",
+    "geyser-basin",
+    "windcut-steppe",
+    "crevasse-glacier",
+    "sunken-groves",
+];
 
 #[test]
 fn the_wild_biomes_have_their_terrain() {
