@@ -8,3 +8,4 @@
 - A canopy only counts the trunk top (each fork top) plus optionally branch ends (3/5 size); no canopy on a root.
 - Leaves far from a log carry no-decay bit 4 (not in vanilla trees); the preview and worlds show them the same.
 - No `mc_update::COMPAT` bump: no new block/item/packet; config gains an optional `shape` key (an older engine refuses a config that has it).
+- Coordinator fixup (compat audit item 6): a Shape tree must carry `shape` (validator error when missing); creation writes the full defaults and height [5, 8]; a missing key on an old file reads the frozen v1 literal table.

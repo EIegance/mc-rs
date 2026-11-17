@@ -9,9 +9,11 @@ parameters is still the vanilla tree block for block (the `wg_trees` tests).
 - Preview: a live panel next to the tree's settings, 3 to 5 sample trees, regrown when a value changes.
 
 ## `TreeBase::Shape` ("Custom shape")
-Document: `{"name": "t", "base": "shape", "shape": {...}}`. `shape` is optional (absent = the defaults, a round oak-like tree);
-every key inside has a default; unknown keys are refused. The ordinary tree parameters apply: `height` (trunk logs, default 5 to 8,
-3 to 32), `log`, `leaves`, `soil`, `weight`. Older configs have no `shape` key and load unchanged (no format bump).
+Document: `{"name": "t", "base": "shape", "height": [5, 8], "shape": {...}}`. The Studio writes the **full** `shape` (every number) and the
+height when it creates the tree, so a later change to the defaults never reaches a tree already in a config (compat audit, item 6). A `shape` tree
+without a `shape` key is a validation error; an old file that has one still grows from the FROZEN v1 table (`TreeShape::frozen_v1`, a literal
+checked by a test, never `Default`). Unknown keys are refused. The ordinary tree parameters apply: `height` (trunk logs, 3 to 32), `log`,
+`leaves`, `soil`, `weight`. Other bases have no `shape` key and load unchanged (no format bump).
 
 | Group | Key | Meaning (default) |
 |---|---|---|
