@@ -2026,7 +2026,7 @@ mod tests {
     fn a_section_counts_its_dense_arrays() {
         let mut s = Section::new(0, true);
         let base = s.heap_bytes();
-        assert!(base >= 4096 && base < 4096 + 512, "the box and the 4096 block ids: {base}");
+        assert!((4096..4096 + 512).contains(&base), "the box and the 4096 block ids: {base}");
         s.block_light.set_at(5, 7);
         assert_eq!(s.heap_bytes(), base + 2048, "one dense nibble array is 2 KB");
         assert!(Chunk::empty(0, 0).heap_bytes() < 4096);
