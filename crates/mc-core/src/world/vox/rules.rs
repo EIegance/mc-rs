@@ -291,7 +291,8 @@ pub fn class(phase: u8) -> u8 {
         PHASE_GEAR | PHASE_PATROL | PHASE_SUPPORT | PHASE_POST => 1,
         PHASE_SLEEP | PHASE_MEAL => 2,
         PHASE_DELIVER => 3,
-        PHASE_WORK | PHASE_FARM | PHASE_CLAIM | PHASE_PEN | PHASE_CHEST => 4,
+        // (VOX-THREATS: a mason's repair is work)
+        PHASE_WORK | PHASE_FARM | PHASE_CLAIM | PHASE_PEN | PHASE_CHEST | PHASE_REPAIR => 4,
         _ => 5,
     }
 }

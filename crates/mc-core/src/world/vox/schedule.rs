@@ -40,6 +40,8 @@ pub const PHASE_PLAZA: u8 = 15;
 pub const PHASE_FARM: u8 = 16;
 /// Alpha 5 (A5-1): a guard's gear visit at its post (`duty.rs`): the walk to the post, then `duty.gear-ticks` ticks of putting the gear on or off.
 pub const PHASE_GEAR: u8 = 17;
+/// VOX-THREATS: a mason's repair of a threat's damage (`threat.rs`): the walk to the damaged cell, then the work pose for `damage::PLACE_TICKS`.
+pub const PHASE_REPAIR: u8 = 18;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -145,6 +147,10 @@ impl World {
             Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, (PHASE_MEAL, m))),
             // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
             Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, if blocked & unreach::bit(unreach::SPOT) != 0 { (PHASE_GATHER, m) } else { self.vox_plaza_gather(cfg, e, v).unwrap_or((PHASE_GATHER, m)) })),
+            // VOX-THREATS hook 8: a mason repairs a threat's damage before its own work (no materials, its time)
+            Activity::Work if v.prof == Prof::Mason && cfg.parts.village_life && blocked & unreach::bit(unreach::JOB) == 0 && self.vox_threat_repair_wanted(e, ax) => {
+                self.vox_threat_repair_pick(e, ax).unwrap_or_else(|| v.job.map_or(none, |j| (PHASE_WORK, pos(j))))
+            }
             Activity::Work => match (v.prof, v.job) {
                 (Prof::Nitwit, _) | (_, None) => none,
                 // alpha 5: a guard off duty does not stand at its post (the post is a brief visit)
@@ -160,6 +166,12 @@ impl World {
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
     /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
     fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, e: &EntityBase, running: u8) -> Option<(u8, (i32, i32, i32))> {
+        // VOX-THREATS hook 7: the Consul's run to the bell, a villager's flight home from a threat it sees, the look-around after a false ring
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_threat_pick(v, ax, e) {
+                return Some(r);
+            }
+        }
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
                 // (P2-7: a show walk that was given up is not asked for again until its wait is over)
@@ -342,6 +354,11 @@ impl World {
             }
             PHASE_FARM => {
                 self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            // VOX-THREATS hook 8b: the mason at a damaged cell
+            PHASE_REPAIR => {
+                self.vox_threat_repair_tick(e, l, nav, look, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             _ => {}

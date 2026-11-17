@@ -109,6 +109,12 @@ impl World {
     /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
     /// `None`: the guard is off duty (alpha 5) and lives the plain villager day.
     pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        // VOX-THREATS hook 7c: the watch's look for a threat, and the one guard that runs to fetch the Consul
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_threat_guard_pick(e, v, ax, tod) {
+                return Some(r);
+            }
+        }
         let duty = super::duty::duty_applies(cfg, v);
         if duty {
             if let Some(r) = self.vox_duty_pick(cfg, e, v, ax, tod) {

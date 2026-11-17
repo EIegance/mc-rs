@@ -45,6 +45,10 @@ impl World {
     /// The per-tick VOX work of the world: the time-jump watch, the dusk hooks (muster, march-out) of the patrol groups, and every 100 ticks the village pass.
     pub(in crate::world) fn vox_tick(&mut self) {
         self.vox_gates_close();
+        // VOX-THREATS hook 2: the threats' 20-tick step (live strikes, awareness, off-screen results, credited repairs)
+        if self.time % 20 == 0 {
+            self.vox_threat_tick();
+        }
         let dt = self.day_time;
         let now = self.time;
         let Some(vox) = self.vox.as_mut() else { return };
@@ -318,6 +322,13 @@ impl World {
         }
         for vi in touched {
             self.vox_village_dawn_slots(&cfg, vi, day);
+        }
+        // VOX-THREATS hook 1b: a village with no villager loaded still gets its dawn of threats (fought off-screen; its masons' day credited)
+        if cfg.parts.village_life {
+            let n = self.vox.as_ref().map_or(0, |v| v.villages.len());
+            for vi in 0..n {
+                self.vox_threat_dawn(&cfg, vi, day);
+            }
         }
         let gone: std::collections::HashSet<u64> = self
             .vox

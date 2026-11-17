@@ -119,6 +119,8 @@ impl World {
     /// mating, and so does a death without an attacker with a player within 16 blocks.
     pub(super) fn villager_die_hook(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<Attacker>) {
         if self.vox.is_some() {
+            // VOX-THREATS hook 3b: a death by a threat mob counts against the threat's loss caps
+            self.vox_threat_died(e, attacker);
             self.vox_chron_death(e, l, attacker);
             if self.vox_villager_died(e, l) {
                 // VOX: a bandit's death costs no reputation (the village does not mourn it)

@@ -162,6 +162,8 @@ pub struct VoxRuntime {
     pub cull: std::collections::HashMap<u64, u64>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
+    /// VOX-THREATS: the live threats, their mobs, the awareness, the masons' claims (`world/vox/threat.rs`; never saved).
+    pub threat: crate::world::vox::threat::ThreatRt,
 }
 
 impl VoxRuntime {

@@ -212,7 +212,11 @@ impl World {
             self.entity_notify(EntityEvent::MiningProgress { id: e.network_id, x, y, z, progress: stage });
             *previous_break_progress = stage;
         }
-        if *break_progress == 240 && self.difficulty == 3 {
+        // VOX-THREATS hook 5: a siege zombie breaks a door on every difficulty, through the damage ledger (rebuilt by the masons)
+        let siege = self.vox.is_some() && self.vox_threat_breaker(e.id);
+        if *break_progress == 240 && siege {
+            self.vox_threat_break_door(e.id, x, y, z);
+        } else if *break_progress == 240 && self.difficulty == 3 {
             let block = self.get_block(x, y, z);
             self.set_block_with_metadata(x, y, z, 0, 0, 3);
             self.entity_notify(EntityEvent::WorldEvent { event: 1012, x, y, z, data: 0, except: None });

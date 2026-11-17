@@ -532,6 +532,10 @@ impl World {
             // LivingEntity.takeDamage: `if (this.world.isMultiplayer) return false`
             return false;
         }
+        // VOX-THREATS hook 3a: villagers take half of a sapper's blast (nothing without the overhaul)
+        if l.is_villager && w.vox.is_some() {
+            amount = w.vox_threat_blast_scale(amount);
+        }
         if l.wither.is_some() && !w.wither_take_damage_gate(e, l, drown, flags.arrow, attacker) {
             return false;
         }
@@ -601,6 +605,14 @@ impl World {
             l.damaged_time = 10;
         }
         l.damaged_swing_dir = 0.0;
+        // VOX-THREATS hook 3: a threat mob's lethal blow beyond the village's loss cap leaves the villager at 1 HP (it flees, the vanilla panic)
+        if l.is_villager && l.health <= 0.0 && w.vox.is_some() {
+            if let Some(a) = attacker {
+                if w.vox_threat_spare(e, a.id) {
+                    l.set_health(1.0);
+                }
+            }
+        }
         if let Some(a) = attacker {
             // setAttacker (a LivingEntity only: not an arrow that is its own attacker); a player: playerHitTimer 100, attackingPlayer
             if a.living {
@@ -2810,8 +2822,11 @@ impl World {
                         let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
                         // Dynamic Mob Difficulty: a high-level target's creeper blows a little harder (vanilla's power when off)
                         let power = crate::world::dmd::blast_power(radius, c.dmd.map_or(0.0, |s| s.blast_bonus));
-                        self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
-                        self.explode_ext(Some(id), x, y, z, power, griefing);
+                        // VOX-THREATS hook 4: a siege's sapper blows its planned, recorded breach; any other creeper is vanilla
+                        if !(self.vox.is_some() && self.vox_sapper_blast_by(id, x, y, z)) {
+                            self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
+                            self.explode_ext(Some(id), x, y, z, power, griefing);
+                        }
                         c.base.removed = true;
                     }
                     c.living.creeper_fuse = Some(fuse);
