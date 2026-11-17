@@ -128,8 +128,10 @@ fn a_teleport_away_and_back_leaves_no_hole_from_the_unloads_still_queued() {
     let want = cells(s.center, 10);
     assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= want.len()));
     teleport_chunks(&mut s, 25);
-    // one tick: 64 of the ~440 unloads go, the rest wait in the queue
-    tick(&mut s);
+    // one far tick (not a world tick: the world would unload the chunk the raw teleport left the player registered in, and stop ticking it):
+    // 64 of the ~440 unloads go, the rest wait in the queue
+    let idx = s.idx;
+    s.server.with_net(|net, world| net.far_tick(world, idx, false));
     assert!(!s.server.net().players[s.idx].far.st.unload.is_empty(), "unloads are still queued");
     teleport_chunks(&mut s, -25);
     let mark = sent_len(&mut s);
