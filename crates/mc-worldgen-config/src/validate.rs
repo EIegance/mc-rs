@@ -80,6 +80,15 @@ pub fn placing_reads_neighbours(id: i32) -> bool {
         145 | 122 | 8 | 9 | 10 | 11 | 54 | 146 | 119 | 50 | 75 | 76 | 66 | 27 | 28 | 157 | 55 | 132 | 29 | 33 | 93 | 94 | 149 | 150 | 23 | 158 | 61 | 62 | 46 | 51 | 123 | 124 | 154
     )
 }
+/// A block a tree's foot (`decor.base_block`) may not be: a fluid (it flows on its first update), a falling block (sand, gravel, the anvil and
+/// the dragon egg fall), fire or a portal, a block that keeps a tile entity (a chest or a spawner placed by a tree has none), or one whose
+/// placing reads its neighbours.
+pub fn is_unsafe_ground_block(id: i32) -> bool {
+    matches!(
+        id,
+        8..=11 | 12 | 13 | 122 | 145 | 51 | 90 | 119 | 23 | 25 | 52 | 54 | 61 | 62 | 63 | 68 | 84 | 116 | 117 | 130 | 137 | 138 | 140 | 144 | 146 | 149 | 150 | 151 | 154 | 158
+    ) || placing_reads_neighbours(id)
+}
 const DISC_WHY: &str = "the patch radius is nextInt(size - 2) + 2, which needs a size of at least 3";
 /// The top of the tallest world (`WorldBounds`); the carvers and the terrain may reach it.
 const MAX_TALL_Y: i32 = 512;
@@ -753,7 +762,11 @@ impl Validator<'_> {
                 self.block(&format!("{q}.soil[{j}]"), *b);
             }
             if let Some(b) = t.decor.as_ref().and_then(|d| d.base_block) {
-                self.block(&format!("{q}.decor.base_block.block.id"), b.block.id);
+                let f = format!("{q}.decor.base_block.block.id");
+                self.block(&f, b.block.id);
+                if is_unsafe_ground_block(b.block.id) {
+                    self.err(&f, format!("block {} cannot lie in the ground: it flows, falls, burns or needs a tile entity (use a solid block)", b.block.id));
+                }
             }
         }
         if !d.custom_trees.is_empty() {

@@ -115,3 +115,19 @@ fn the_leaf_radius_and_the_height_have_a_range_on_the_bases_that_gained_them() {
     t.height = Some([3, 2]);
     assert_eq!(problems(t), ["height"]);
 }
+
+/// The foot block lies in the ground: a fluid, a falling block, fire or a tile-entity block is refused on its field; a solid block passes.
+#[test]
+fn the_foot_block_must_be_solid_and_stay_put() {
+    let with = |id: i32| {
+        let mut t = CustomTree::new("a", TreeBase::Oak);
+        t.decor = Some(TreeDecor { base_block: Some(BaseBlock { block: BlockState { id, meta: 0 }, radius: 1, chance: 0.5 }), ..TreeDecor::default() });
+        t
+    };
+    for bad in [8, 9, 10, 11, 12, 13, 51, 54, 52, 145] {
+        assert!(problems(with(bad)).contains(&"decor.base_block.block.id".to_string()), "{bad}: {:?}", problems(with(bad)));
+    }
+    for good in [1, 3, 4, 5, 48, 82, 98] {
+        assert!(problems(with(good)).is_empty(), "{good}: {:?}", problems(with(good)));
+    }
+}

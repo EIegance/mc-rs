@@ -42,10 +42,11 @@ Notes
   vanilla trees see no change.
 - Space: the trunk (and the ground under its foot) must be clear or the tree does not grow; a branch that meets a solid block ends there;
   leaves never replace solid blocks.
-- Size cap: trunk 32 logs, every block within 12 blocks of the foot horizontally (a leaning trunk is scaled to stay inside), 3 below the
-  foot. A tree near a chunk edge may reach into the neighbouring chunks as the vanilla big trees do; keeping radius + lean + branch length
-  to about 8 stays inside the chunks a population has loaded.
-- Leaves farther than 3 blocks (through leaves) from a log get the "no decay" bit so a big canopy does not erode.
+- Size cap: trunk 32 logs, every block within 7 blocks of the foot horizontally (a leaning trunk is scaled to stay inside; a population loads the 2 x 2 chunks around a foot 8 to 23 blocks in, so a tree never leaves them and grows the same whichever way the world was explored), 3 below the
+  foot (2026-11-17 fix: was 12, which loaded neighbouring chunks and made trees depend on the exploration order). A bigger canopy or branch is
+  cut off flat at 7.
+- Leaves farther than 3 blocks (through leaves) from a log that was actually placed (a branch cut by a solid block holds nothing up) get the
+  "no decay" bit so a big canopy does not erode. The bit only goes on leaf blocks (18, 161), the log axis bits only on logs (17, 162).
 
 ## The preview (`world-studio/src/tree_preview.rs`)
 Under each custom tree's rows: "Preview". 4 samples of the tree are grown by the real `place_custom` on a flat world (20 blocks apart,
@@ -66,9 +67,10 @@ Every new field is optional; with all of them unset a tree is block for block th
 
 ### Decorations: `decor` (any base, the shape and the huge mushroom included)
 `{"decor": {"vines": {...}, "cocoa": {...}, ...}}`, a group absent = off; every number has a frozen default and the Studio writes all of them when a
-decoration is switched on. They run after the tree grew, on the tree's own logs and leaves (the area is listed before and after, the difference is the
-tree), each from its own random (seeded from the random's state: nothing is consumed, the tree and the later trees are unchanged), only in loaded
-chunks.
+decoration is switched on. They run after the tree grew, on the tree's own logs and leaves (the cells the tree's generator wrote, recorded as it
+writes: no scan of the area), each from its own random (seeded from the random's state: nothing is consumed, the tree and the later trees are
+unchanged), only within 8 blocks of the foot (always loaded in a population, so never cut at a chunk border). A base that grew no leaves (huge
+mushroom, dead tree, fallen log) drops no fallen leaves; one with no logs drops no fallen logs.
 
 | Group | Numbers (default) | What |
 |---|---|---|

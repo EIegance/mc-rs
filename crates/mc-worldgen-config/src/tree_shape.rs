@@ -6,11 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The tallest trunk and the farthest any block may lie from the trunk's foot (the size cap; the decorator places a tree inside the chunks a
-/// population has loaded, so the reach stays small).
+/// The tallest trunk and the farthest any block may lie from the trunk's foot (the size cap). A population places a tree's foot 8 to 23
+/// blocks into the 2 x 2 chunks it has loaded, so a tree within 7 blocks of its foot (and a decoration beside it, at 8) never leaves them:
+/// it neither loads a neighbouring chunk nor depends on which way the world was explored.
 pub const MAX_SHAPE_HEIGHT: i32 = 32;
-pub const MAX_SHAPE_REACH: i32 = 12;
-/// The canopy radius and the branch length a config may ask for (a branch with a canopy at its end must still fit the reach).
+pub const MAX_SHAPE_REACH: i32 = 7;
+/// The canopy radius and the branch length a config may ask for (anything beyond the reach is cut off flat at it).
 pub const MAX_CANOPY_RADIUS: i32 = 8;
 pub const MAX_BRANCH_LENGTH: i32 = 10;
 pub const MAX_BRANCHES: i32 = 12;

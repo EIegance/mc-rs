@@ -282,7 +282,8 @@ fn leaf_keep_thins_the_leaves_and_leaves_the_tree_and_the_random_alone() {
             assert_eq!(ids(&ca, 17), ids(&cc, 17), "{base:?} seed {seed}: the same logs");
             assert!(ids(&cb, 18).is_subset(&ids(&ca, 18)), "{base:?} seed {seed}: leaves are a subset");
             assert!(ids(&cc, 18).is_empty(), "{base:?} seed {seed}: no leaf at 0");
-            if !matches!(base, TreeBase::Oak | TreeBase::Swamp | TreeBase::Jungle | TreeBase::GiantJungle) {
+            // (the jungle and swamp vine rolls draw for a dropped leaf too, so they keep the vanilla draws: the rest of the chunk is unchanged)
+            if !matches!(base, TreeBase::Oak | TreeBase::GiantJungle) {
                 assert_eq!(ra, rb, "{base:?} seed {seed}: the same draws");
             }
             full_leaves += ids(&ca, 18).len();

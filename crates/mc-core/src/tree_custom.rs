@@ -13,6 +13,9 @@
 
 #![allow(clippy::int_plus_one, clippy::too_many_arguments, clippy::needless_range_loop, clippy::if_same_then_else)]
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use crate::block::{self, Material};
 use crate::tree::{bottom, hanging_vines, set, top, LargeOakTreeFeature};
 use crate::world::World;
@@ -43,12 +46,19 @@ struct P<'a> {
     leaves: [i32; 2],
     /// (TREES-T1) `leaf_keep` and the random that decides which leaves are dropped; None = every leaf grows (the vanilla draws).
     keep: Option<(f64, JavaRandom)>,
+    /// The cells whose leaf `keep` dropped (TREES-T1): the vine rolls of the jungle and swamp trees still draw for them.
+    dropped: RefCell<BTreeSet<(i32, i32, i32)>>,
 }
 
 impl<'a> P<'a> {
     fn new(t: &'a CustomTree, keep: Option<(f64, JavaRandom)>) -> Self {
         let (l, v) = (t.log(), t.leaves());
-        Self { t, log: [l.id, l.meta], leaves: [v.id, v.meta], keep }
+        Self { t, log: [l.id, l.meta], leaves: [v.id, v.meta], keep, dropped: RefCell::new(BTreeSet::new()) }
+    }
+
+    /// A leaf, or a cell where `leaf_keep` dropped one (and no log went since): the vanilla tree has a leaf there.
+    fn leafy(&self, b: i32, x: i32, y: i32, z: i32) -> bool {
+        self.is_leaf(b) || self.dropped.borrow().contains(&(x, y, z))
     }
 
     fn is_leaf(&self, b: i32) -> bool {
@@ -78,6 +88,7 @@ impl<'a> P<'a> {
     fn put_leaf(&self, world: &mut World, x: i32, y: i32, z: i32) {
         if let Some((k, rnd)) = &self.keep {
             if rnd.next_double() >= *k {
+                self.dropped.borrow_mut().insert((x, y, z));
                 return;
             }
         }
@@ -85,6 +96,9 @@ impl<'a> P<'a> {
     }
 
     fn put_log(&self, world: &mut World, x: i32, y: i32, z: i32, meta_or: i32) {
+        if self.keep.is_some() {
+            self.dropped.borrow_mut().remove(&(x, y, z));
+        }
         set(world, x, y, z, self.log[0], self.log[1] | meta_or);
     }
 }
@@ -105,12 +119,14 @@ pub fn place_custom(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i
 /// grew), which draws nothing: with `leaf_keep` and decorations the tree and everything the decorator draws afterwards stay the vanilla ones.
 pub fn place_custom_in(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i32, y: i32, z: i32, force_cold: bool) -> bool {
     let keep = tree.leaf_keep.filter(|k| *k < 1.0 && tree.base != TreeBase::Shape).map(|k| (k, JavaRandom::new(rnd.state().0.wrapping_add(0x2F0B_4C27))));
-    let decor = tree.decor.as_ref().filter(|d| d.any());
-    let before = decor.map(|_| crate::tree_decor::snapshot(world, tree, x, y, z));
-    let grew = place_base(world, rnd, tree, x, y, z, keep);
-    if let (true, Some(d), Some(before)) = (grew, decor, before) {
+    let Some(d) = tree.decor.as_ref().filter(|d| d.any()) else {
+        return place_base(world, rnd, tree, x, y, z, keep);
+    };
+    // the decorations work on the cells this tree wrote (no scan of the area, nothing a neighbouring tree or the load order could change)
+    let (grew, wrote) = crate::tree::record_writes(|| place_base(world, rnd, tree, x, y, z, keep));
+    if grew {
         let seed = rnd.state().0.wrapping_add(0x6C07_8965);
-        crate::tree_decor::decorate(world, seed, tree, d, &before, x, y, z, force_cold);
+        crate::tree_decor::decorate(world, seed, tree, d, &wrote, x, y, z, force_cold);
     }
     grew
 }
@@ -228,17 +244,20 @@ fn oak_like(world: &mut World, random: &JavaRandom, p: &P, x: i32, y: i32, z: i3
             let r = top_r - dy / 2;
             for xx in x - r..=x + r {
                 for zz in z - r..=z + r {
-                    if p.is_leaf(world.get_block(xx, yy, zz)) {
-                        if random.next_int_bounded(4) == 0 && world.get_block(xx - 1, yy, zz) == 0 {
+                    let b = world.get_block(xx, yy, zz);
+                    if p.leafy(b, xx, yy, zz) {
+                        // (a leaf that `leaf_keep` dropped draws the vanilla leaf's rolls, so the chunk keeps its draws, and hangs no vine)
+                        let real = p.is_leaf(b);
+                        if random.next_int_bounded(4) == 0 && real && world.get_block(xx - 1, yy, zz) == 0 {
                             hanging_vines(world, xx - 1, yy, zz, 8);
                         }
-                        if random.next_int_bounded(4) == 0 && world.get_block(xx + 1, yy, zz) == 0 {
+                        if random.next_int_bounded(4) == 0 && real && world.get_block(xx + 1, yy, zz) == 0 {
                             hanging_vines(world, xx + 1, yy, zz, 2);
                         }
-                        if random.next_int_bounded(4) == 0 && world.get_block(xx, yy, zz - 1) == 0 {
+                        if random.next_int_bounded(4) == 0 && real && world.get_block(xx, yy, zz - 1) == 0 {
                             hanging_vines(world, xx, yy, zz - 1, 1);
                         }
-                        if random.next_int_bounded(4) == 0 && world.get_block(xx, yy, zz + 1) == 0 {
+                        if random.next_int_bounded(4) == 0 && real && world.get_block(xx, yy, zz + 1) == 0 {
                             hanging_vines(world, xx, yy, zz + 1, 4);
                         }
                     }
@@ -512,17 +531,20 @@ fn swamp(world: &mut World, random: &JavaRandom, p: &P, x: i32, mut y: i32, z: i
         let r = lr - 1 - dy / 2;
         for xx in x - r..=x + r {
             for zz in z - r..=z + r {
-                if p.is_leaf(world.get_block(xx, yy, zz)) {
-                    if random.next_int_bounded(4) == 0 && world.get_block(xx - 1, yy, zz) == 0 {
+                let b = world.get_block(xx, yy, zz);
+                if p.leafy(b, xx, yy, zz) {
+                    // (a dropped leaf draws the vanilla leaf's rolls and hangs no vine)
+                    let real = p.is_leaf(b);
+                    if random.next_int_bounded(4) == 0 && real && world.get_block(xx - 1, yy, zz) == 0 {
                         hanging_vines(world, xx - 1, yy, zz, 8);
                     }
-                    if random.next_int_bounded(4) == 0 && world.get_block(xx + 1, yy, zz) == 0 {
+                    if random.next_int_bounded(4) == 0 && real && world.get_block(xx + 1, yy, zz) == 0 {
                         hanging_vines(world, xx + 1, yy, zz, 2);
                     }
-                    if random.next_int_bounded(4) == 0 && world.get_block(xx, yy, zz - 1) == 0 {
+                    if random.next_int_bounded(4) == 0 && real && world.get_block(xx, yy, zz - 1) == 0 {
                         hanging_vines(world, xx, yy, zz - 1, 1);
                     }
-                    if random.next_int_bounded(4) == 0 && world.get_block(xx, yy, zz + 1) == 0 {
+                    if random.next_int_bounded(4) == 0 && real && world.get_block(xx, yy, zz + 1) == 0 {
                         hanging_vines(world, xx, yy, zz + 1, 4);
                     }
                 }
