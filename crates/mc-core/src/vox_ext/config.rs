@@ -864,7 +864,7 @@ impl Default for VoxConfig {
             smith_pieces_mid: 2,
             smith_pieces_high: 3,
             fletcher_bows: 1,
-            fletcher_arrows: 16,
+            fletcher_arrows: 32,
             bow_wear_shot: 2,
             deliver_give_up: 2400,
             porter_max_per_village: 4,

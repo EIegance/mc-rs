@@ -188,7 +188,7 @@ impl World {
             let v = vox_mut(ax);
             v.flags = if carries { v.flags | flag::ARCHER } else { v.flags & !flag::ARCHER };
         }
-        let want = carries && ax.attack_target.is_some_and(|t| self.vox_bow_now(&cfg, e, l, t, hand_bow));
+        let want = carries && ax.attack_target.is_some_and(|t| self.vox_bow_now(e, l, t, hand_bow));
         if (want, want) == (hand_bow, ranged) {
             return;
         }
@@ -205,7 +205,7 @@ impl World {
                 }
                 l.equipment[0] = Some(bow);
             }
-            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: cfg.archer_range_max as f32 };
+            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: super::archers::RANGE_MAX as f32 };
             Self::vox_gear_tiers(&cfg, l, vox_mut(ax));
             self.vox_post_worn(post, l);
         } else {
@@ -222,8 +222,8 @@ impl World {
     }
 
     /// One arrow of a guard (the ranged goal's shot): an arrow leaves the post's store, the bow wears, then the arrow flies. No arrow left: no shot and the
-    /// archer flag drops, which ends the ranged goal (the next check puts the sword back). H3 (F1): the arrow is a guard's, not a skeleton's: `archer.damage` plus
-    /// `archer.damage-level` per level at any range (the skeleton's `power` is not used), scaled by rank and morale as the sword is, spread `archer.spread`.
+    /// archer flag drops, which ends the ranged goal (the next check puts the sword back). H3 (F1): the arrow is a guard's, not a skeleton's: `archers::DAMAGE` plus
+    /// `archers::DAMAGE_LEVEL` per level at any range (the skeleton's `power` is not used), scaled by rank and morale as the sword is, spread `archers::SPREAD`.
     pub(in crate::world) fn vox_guard_shoot(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, target: u64, _power: f32) {
         let Some(vox) = self.vox.as_mut() else { return };
         let cfg = vox.cfg.clone();
@@ -248,7 +248,7 @@ impl World {
             (v.level.max(1), scale)
         });
         // (an arrow's hit is its speed times its damage: 1.6 at the launch)
-        let damage = (cfg.archer_damage + cfg.archer_damage_level * f64::from(level - 1)) / 1.6 * scale;
-        self.vox_guard_arrow(e, l, target, damage, cfg.archer_spread as f32);
+        let damage = (super::archers::DAMAGE + super::archers::DAMAGE_LEVEL * f64::from(level - 1)) / 1.6 * scale;
+        self.vox_guard_arrow(e, l, target, damage, super::archers::SPREAD);
     }
 }

@@ -1,10 +1,12 @@
 //! VOX H3: situational bows and the guards' friends (review 2026-11-16 F1 / F4; the user's decisions of 2026-11-16). Behind `vox-guards` and `vox-village-work` like
 //! `fletcher.rs`; with the overhaul off nothing here is reached. NOT COMPILED when written: see the TODO(builder) notes.
 //!
+//! Tuning (user 2026-11-16: no settings, every number is a named constant below).
+//!
 //! Who carries a bow: any guard on duty whose post store holds a sound bow and an arrow (`fletcher::archer_kit`). The sword stays its main weapon.
-//! When it shoots ([`use_bow`]): the target cannot be reached on foot (the chase stalled for `archer.stall-ticks`), or the guard stands `archer.height`+ blocks above
-//! it (a wall, a tower), or the target is `archer.range-min`..`archer.range-max` blocks away; always with a clear line of sight and no villager in the line.
-//! Back to the sword: the target within `archer.melee-range`, no arrows, or the conditions end. Patrol members follow the same rules (no archer rows).
+//! When it shoots ([`use_bow`]): the target cannot be reached on foot (the chase stalled for `STALL_TICKS`), or the guard stands `HEIGHT`+ blocks above
+//! it (a wall, a tower), or the target is `RANGE_MIN`..`RANGE_MAX` blocks away; always with a clear line of sight and no villager in the line.
+//! Back to the sword: the target within `MELEE_RANGE`, no arrows, or the conditions end. Patrol members follow the same rules (no archer rows).
 //! Supply ([`World::vox_archer_posts`]): bows go to the posts high on walls and towers first, then to the post with the fewest bows; arrows to the fewest arrows.
 //!
 //! Friends: a villager that is no bandit never targets a villager of its side or a golem, and a guard's arrow passes through them. A player becomes a guard's
@@ -16,6 +18,22 @@ use super::*;
 use crate::entity::{EntityBase, LivingBase};
 use crate::vox_ext::ledger::{role_of, Role};
 use crate::vox_ext::work::Store;
+
+/// Within this many blocks of its target a guard fights with the sword.
+pub const MELEE_RANGE: f64 = 3.5;
+/// A guard with a bow shoots a target it could walk to only from this distance.
+pub const RANGE_MIN: f64 = 8.0;
+/// The farthest a guard shoots.
+pub const RANGE_MAX: f64 = 20.0;
+/// A guard standing this many blocks above its target (a wall, a tower) shoots instead of climbing down.
+pub const HEIGHT: f64 = 3.0;
+/// Ticks without getting closer to its target after which the target counts as out of reach on foot.
+pub const STALL_TICKS: i64 = 60;
+/// Damage of a level-1 guard's arrow at any range, and the gain per level above 1.
+pub const DAMAGE: f64 = 3.0;
+pub const DAMAGE_LEVEL: f64 = 0.5;
+/// Spread of a guard's arrow (the skeleton's is 6 to 14).
+pub const SPREAD: f32 = 4.0;
 
 /// What the archer check knows about a guard and its target.
 #[derive(Clone, Copy, Debug)]
@@ -35,15 +53,15 @@ pub struct BowSituation {
 }
 
 /// Whether a guard that carries a bow kit shoots now (else: the sword).
-pub fn use_bow(cfg: &VoxConfig, s: &BowSituation) -> bool {
-    if s.dist <= cfg.archer_melee_range || s.dist > f64::from(cfg.archer_range_max) {
+pub fn use_bow(s: &BowSituation) -> bool {
+    if s.dist <= MELEE_RANGE || s.dist > RANGE_MAX {
         return false;
     }
     if !s.sees || s.ally_in_line {
         return false;
     }
-    let far_from = if s.using { cfg.archer_melee_range } else { f64::from(cfg.archer_range_min) };
-    s.unreachable || s.dy >= f64::from(cfg.archer_height) || s.dist >= far_from
+    let far_from = if s.using { MELEE_RANGE } else { RANGE_MIN };
+    s.unreachable || s.dy >= HEIGHT || s.dist >= far_from
 }
 
 /// Squared distance of the point `p` from the segment `a`-`b`.
@@ -75,23 +93,23 @@ const HEIGHT_SCAN: i32 = 12;
 
 impl World {
     /// The bow decision of a guard that carries a kit, for its target `t` (called from `vox_archer_tick`, every 5 ticks of a guard with a target).
-    pub(in crate::world) fn vox_bow_now(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &LivingBase, t: u64, using: bool) -> bool {
+    pub(in crate::world) fn vox_bow_now(&mut self, e: &EntityBase, l: &LivingBase, t: u64, using: bool) -> bool {
         let Some((tx, _, tz, _, min_y, _)) = self.target_body(t) else { return false };
         let dist = ((e.x - tx).powi(2) + (e.y - min_y).powi(2) + (e.z - tz).powi(2)).sqrt();
         let now = self.time;
         let unreachable = {
             let Some(w) = self.vox.as_mut() else { return false };
             if w.rt.bow_stall.len() > 256 {
-                // (dead guards leave entries: start over, the clocks refill within `archer.stall-ticks`)
+                // (dead guards leave entries: start over, the clocks refill within `STALL_TICKS`)
                 w.rt.bow_stall.clear();
             }
-            let (rec, stalled) = stall_step(w.rt.bow_stall.get(&e.id).copied(), t, dist, now, i64::from(cfg.archer_stall_ticks));
+            let (rec, stalled) = stall_step(w.rt.bow_stall.get(&e.id).copied(), t, dist, now, STALL_TICKS);
             w.rt.bow_stall.insert(e.id, rec);
             stalled
         };
         let sees = self.mob_can_see_cached(e, l, t);
         let ally_in_line = sees && self.vox_ally_in_line(e, l, (tx, min_y + 0.9, tz), t);
-        use_bow(cfg, &BowSituation { dist, dy: e.y - min_y, unreachable, sees, ally_in_line, using })
+        use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, ally_in_line, using })
     }
 
     /// Whether a villager (not the shooter, not the target) stands within 0.8 blocks of the line from the guard's eyes to `to`.
@@ -129,10 +147,10 @@ impl World {
         best
     }
 
-    /// The guard posts' stores of the village `vi` in the order a fletcher's bows go out (user 2026-11-16): the posts `archer.height`+ above the ground around them
+    /// The guard posts' stores of the village `vi` in the order a fletcher's bows go out (user 2026-11-16): the posts `HEIGHT`+ above the ground around them
     /// first (walls and towers), then the fewest bows, then the position. `fletcher::choose_bow_delivery` gives a bow to the first post with none.
     pub(in crate::world) fn vox_archer_posts(&self, vi: usize) -> Vec<([i32; 3], &Store)> {
-        let high = self.vox.as_ref().map_or(3, |w| w.cfg.archer_height);
+        let high = HEIGHT as i32;
         let mut v = self.vox_post_stores(vi);
         v.sort_by_cached_key(|(p, s)| (self.vox_post_height(*p) < high, bows_in(s), *p));
         v

@@ -1150,7 +1150,6 @@ impl World {
     /// the target (`setPositionAndAngles` with the angles to it), aimed at a third of the target's height above its box
     /// bottom plus 0.2 per block of distance; `dispense` draws the spread from the arrow's own Random. Less than 1e-7
     /// away horizontally it is left where it is.
-    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     /// VOX H3 (F1): the arrow of a guard: aimed like the skeleton's (launch speed 1.6) with its own spread and a fixed damage; the bow's sound; not picked up.
     pub(super) fn vox_guard_arrow(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, damage: f64, spread: f32) {
         let eye = l.eye_height(e);
@@ -1162,6 +1161,7 @@ impl World {
         self.add_entity(Entity::Arrow(a));
     }
 
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     fn new_aimed_arrow(&mut self, shooter: &EntityBase, eye: f32, target: u64, speed: f32, divergence: f32, dmd_aim: Option<&crate::dmd_ext::aim::DmdAim>) -> crate::entity::ArrowEntity {
         let mut a = crate::entity::ArrowEntity::new_unsized(self.entity_randoms);
         a.shooter = Some(shooter.id);
