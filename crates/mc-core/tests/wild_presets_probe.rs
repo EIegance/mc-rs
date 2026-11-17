@@ -324,8 +324,7 @@ fn tarn(seed: i64) -> Tarn {
             let k = ii * n + jj;
             map.push(if !inside[(2 * ii / 16).min(m - 1) * m + (2 * jj / 16).min(m - 1)] { ' ' } else if water[k] { '~' } else { char::from_digit(((ground[k] - sea).max(0) / 8).min(9) as u32, 10).unwrap() });
         }
-        map.push('
-');
+        map.push('\n');
     }
     Tarn {
         map, seed, r, lakes: lakes.iter().map(|l| l.0).collect(), deepest, rim_max, rim_mean, max_ground: ground.iter().copied().max().unwrap_or(0) }
@@ -343,7 +342,7 @@ fn the_alpine_tarns_region_holds_one_or_two_large_lakes() {
             .map(|t| format!("seed {} r {}: lakes {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, t.lakes, t.deepest, t.rim_max, t.rim_mean, t.max_ground))
             .collect();
         if std::env::var_os("WILD_PROBE").is_some() {
-            panic!("tarn report:\n{}", lines.join("\n"));
+            panic!("tarn report:\n{}\n{}", lines.join("\n"), all.iter().take(2).map(|t| format!("seed {}:\n{}", t.seed, t.map)).collect::<Vec<_>>().join("\n"));
         }
         for t in &all {
             let ctx = lines.join("\n");
