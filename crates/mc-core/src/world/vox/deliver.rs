@@ -74,6 +74,12 @@ impl World {
                 let (post, piece) = choose_delivery(cfg, own, &self.vox_post_stores(vi), armour, cap)?;
                 Some(Plan { to: post, from: Some(job), stack: Some(piece) })
             }
+            Prof::Fletcher => {
+                let vi = self.vox_rec_near(job)?;
+                let own = self.vox.as_ref()?.stores.get(&job)?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi))?;
+                Some(Plan { to: post, from: Some(job), stack: Some(stack) })
+            }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
                 let own = self.vox.as_ref()?.stores.get(&job)?;
                 if food_points(cfg, own) < FOOD_MIN {
@@ -111,6 +117,12 @@ impl World {
                         return Some(Plan { to: pos, from: None, stack: None });
                     }
                 }
+                Prof::Fletcher => {
+                    let own = self.vox.as_ref()?.stores.get(&pos)?;
+                    if super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi)).is_some() {
+                        return Some(Plan { to: pos, from: None, stack: None });
+                    }
+                }
                 Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
                     let enough = self.vox.as_ref()?.stores.get(&pos).is_some_and(|s| food_points(cfg, s) >= FOOD_MIN);
                     if enough && self.vox_larder_for(bell).is_some() {
@@ -141,7 +153,7 @@ impl World {
         if v.flags & flag::DELIVERED != 0 || act != Activity::Work {
             return None;
         }
-        let producer = v.job.is_some() && v.flags & flag::WORKED != 0 && matches!(v.prof, Prof::Armorer | Prof::Weaponsmith | Prof::Farmer | Prof::Fisherman | Prof::Butcher);
+        let producer = v.job.is_some() && v.flags & flag::WORKED != 0 && matches!(v.prof, Prof::Armorer | Prof::Weaponsmith | Prof::Fletcher | Prof::Farmer | Prof::Fisherman | Prof::Butcher);
         let porter = !producer && v.prof == Prof::Unemployed && v.job.is_none() && self.is_porter(v, e.uuid);
         if !producer && !porter {
             return None;
@@ -280,7 +292,10 @@ impl World {
                 left -= 1;
             }
         } else if let Some(prof) = vox_prof {
-            if prof == Prof::Guard.id() {
+            if prof == Prof::Guard.id() && super::fletcher::is_archery(carry.id) {
+                // a fletcher's bow or arrows (a worn bow it replaces goes back to the fletcher's station)
+                (left, back) = self.vox_post_archery(cfg, to, &carry);
+            } else if prof == Prof::Guard.id() {
                 // the post's store takes the piece; a worn one it replaces goes back to a smith for repair (a sound one is melted: stores never grow)
                 let ok = self.vox.as_ref().and_then(|w| w.stores.get(&to)).is_some_and(|s| post_accepts(s, &carry));
                 if ok {
@@ -333,6 +348,11 @@ impl World {
                 let cap = i32::from(if armour { vox.villages[vi].forge_armour } else { vox.villages[vi].forge_weapon });
                 let (post, piece) = choose_delivery(cfg, vox.stores.get(&at)?, &self.vox_post_stores(vi), armour, cap)?;
                 Some((piece, post))
+            }
+            Prof::Fletcher => {
+                let vox = self.vox.as_ref()?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, vox.stores.get(&at)?, &self.vox_post_stores(vi))?;
+                Some((stack, post))
             }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
                 let st = food_stack(cfg, self.vox.as_ref()?.stores.get(&at)?)?;

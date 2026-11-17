@@ -260,6 +260,8 @@ pub mod flag {
     /// Both are cleared at the dawn evaluation.
     pub const FED: i32 = 1 << 29;
     pub const DELIVERED: i32 = 1 << 30;
+    /// Alpha 5 (A5-9): a guard on duty with a bow and an arrow in its post store (a runtime bit the archer check keeps; the ranged goal ends when it drops; never saved).
+    pub const ARCHER: i32 = 1 << 12;
 }
 
 /// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).

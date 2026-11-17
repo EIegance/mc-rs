@@ -3472,6 +3472,7 @@ impl World {
             // VOX: the schedule goal joins the villager's goals
             self.vox_ensure_goal(g);
             self.vox_ensure_guard(g, ts, ax);
+            self.vox_archer_tick(e, l, g, ax);
             if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
                 self.vox_ensure_bandit(g, ts, ax);
             }
@@ -3737,6 +3738,9 @@ impl World {
                             self.witch_ranged_attack(e, l, ax.witch_aggressive, t);
                         } else if ax.kind == MobKind::Wither {
                             self.wither_ranged_attack(e, l, t);
+                        } else if ax.kind == MobKind::Villager {
+                            // VOX A5-9: a guard archer's arrow from its post store
+                            self.vox_guard_shoot(e, l, ax, t, power);
                         } else {
                             let arrow_bonus = ax.dmd.map(|s| s.arrow_bonus).filter(|b| *b != 0.0);
                             let aim = ax.dmd.as_ref().and_then(|st| self.dmd_aim_info(st));
@@ -4178,6 +4182,10 @@ impl World {
             // ProjectileAttackGoal.canStart: the attack target, kept as the goal's own
             Goal::ProjectileAttack { target, .. } => {
                 let Some(t) = ax.attack_target else { return false };
+                // VOX A5-9: a guard archer shoots only while its post store holds a bow and an arrow
+                if ax.kind == MobKind::Villager && !Self::vox_is_archer(ax) {
+                    return false;
+                }
                 *target = Some(t);
                 true
             }
@@ -4254,6 +4262,9 @@ impl World {
             }
             // ProjectileAttackGoal.shouldContinue: canStart() (taking a new attack target) or the navigation runs on
             Goal::ProjectileAttack { target, .. } => {
+                if ax.kind == MobKind::Villager && !Self::vox_is_archer(ax) {
+                    return false;
+                }
                 if let Some(t) = ax.attack_target {
                     *target = Some(t);
                     return true;

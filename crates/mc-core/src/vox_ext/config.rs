@@ -433,6 +433,12 @@ pub struct VoxConfig {
     pub smith_pieces_mid: i32,
     /// Alpha 5: Gear pieces a smith makes per work day at level 5.
     pub smith_pieces_high: i32,
+    /// Alpha 5 (A5-9): Bows a fletcher makes per work day (while its store holds fewer than two).
+    pub fletcher_bows: i32,
+    /// Alpha 5 (A5-9): Arrows a fletcher makes per work day (while its store holds fewer than 64).
+    pub fletcher_arrows: i32,
+    /// Alpha 5 (A5-9): Wear points a bow loses per arrow its guard shoots (of `gear.durability`).
+    pub bow_wear_shot: i32,
     /// Alpha 5: Ticks a carrier may be on its way before it puts the item back in its store.
     pub deliver_give_up: i32,
     /// Alpha 5: Unemployed villagers (never nitwits) a village uses as porters; 0: none.
@@ -855,6 +861,9 @@ impl Default for VoxConfig {
             smith_pieces_low: 1,
             smith_pieces_mid: 2,
             smith_pieces_high: 3,
+            fletcher_bows: 1,
+            fletcher_arrows: 16,
+            bow_wear_shot: 2,
             deliver_give_up: 2400,
             porter_max_per_village: 4,
             elder_work_end: 7000,
@@ -1299,6 +1308,9 @@ impl VoxConfig {
             "smith.pieces-low" => self.smith_pieces_low = parse_int(v, 0, 9)?,
             "smith.pieces-mid" => self.smith_pieces_mid = parse_int(v, 0, 9)?,
             "smith.pieces-high" => self.smith_pieces_high = parse_int(v, 0, 9)?,
+            "fletcher.bows" => self.fletcher_bows = parse_int(v, 0, 9)?,
+            "fletcher.arrows" => self.fletcher_arrows = parse_int(v, 0, 64)?,
+            "bow.wear-shot" => self.bow_wear_shot = parse_int(v, 0, 100)?,
             "deliver.give-up" => self.deliver_give_up = parse_int(v, 200, 24000)?,
             "porter.max-per-village" => self.porter_max_per_village = parse_int(v, 0, 64)?,
             "elder.work-end" => self.elder_work_end = parse_int(v, 0, 24000)?,
@@ -1682,6 +1694,8 @@ impl VoxConfig {
         ("smith.pieces-low", self.smith_pieces_low.to_string()),
         ("smith.pieces-mid", self.smith_pieces_mid.to_string()),
         ("smith.pieces-high", self.smith_pieces_high.to_string()),
+        ("fletcher.bows", self.fletcher_bows.to_string()),
+        ("fletcher.arrows", self.fletcher_arrows.to_string()),
         ("deliver.give-up", self.deliver_give_up.to_string()),
         ("porter.max-per-village", self.porter_max_per_village.to_string()),
         ("elder.work-end", self.elder_work_end.to_string()),
@@ -1698,6 +1712,7 @@ impl VoxConfig {
         ("guard.unarmed-damage", self.guard_unarmed_damage.to_string()),
         ("gear.durability", self.gear_durability.to_string()),
         ("gear.wear-night", self.gear_wear_night.to_string()),
+        ("bow.wear-shot", self.bow_wear_shot.to_string()),
         ("gear.wear-hurt", self.gear_wear_hurt.to_string()),
         ("gear.repair-below", self.gear_repair_below.to_string()),
         ("gear.repair-per-day", self.gear_repair_per_day.to_string()),
