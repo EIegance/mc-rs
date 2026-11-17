@@ -1099,13 +1099,11 @@ const VIS_CHUNK: usize = 1024;
 #[derive(Clone, Default)]
 pub struct VisTable {
     chunks: Vec<Arc<Vec<Option<Arc<SectionVis>>>>>,
-    len: usize,
 }
 
 impl VisTable {
     pub fn from_vec(v: Vec<Option<Arc<SectionVis>>>) -> VisTable {
-        let len = v.len();
-        let mut chunks = Vec::with_capacity(len.div_ceil(VIS_CHUNK));
+        let mut chunks = Vec::with_capacity(v.len().div_ceil(VIS_CHUNK));
         let mut it = v.into_iter();
         loop {
             let c: Vec<_> = it.by_ref().take(VIS_CHUNK).collect();
@@ -1114,15 +1112,17 @@ impl VisTable {
             }
             chunks.push(Arc::new(c));
         }
-        VisTable { chunks, len }
+        VisTable { chunks }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.len
+        self.chunks.iter().map(|c| c.len()).sum()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.chunks.is_empty()
     }
 
     /// The slot's section data (None past the end, like `Vec::get`).

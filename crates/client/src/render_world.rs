@@ -3725,7 +3725,7 @@ mod tests {
             assert!(r.walk.mirror.list.is_empty());
         }
         // (a table a finished walk keeps is not changed by the later deltas)
-        assert!(old.iter().any(|t| t.len() > 0));
+        assert!(old.iter().any(|t| !t.is_empty()));
     }
 
     /// The section graph's part of the bitmap pass: a slot the walk did not touch is drawn only when its geometry spills into a touched neighbour.
