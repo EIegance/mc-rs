@@ -35,7 +35,7 @@ def make_world(a, world):
     log = world.parent / "server.log"
     cmd = [a.serve, "--files", str(files), "--world", str(world), "--port", str(a.port), "--host", "127.0.0.1"]
     with open(log, "w", encoding="utf-8") as lf:
-        proc = subprocess.Popen(cmd, cwd=str(files), stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
+        proc = bgproc.popen_game(cmd, cwd=str(files), stdin=subprocess.PIPE, stdout=lf, stderr=subprocess.STDOUT)
         t = time.time()
         try:
             while time.time() - t < a.timeout:

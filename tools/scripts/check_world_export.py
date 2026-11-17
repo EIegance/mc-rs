@@ -23,6 +23,9 @@ import zlib
 import gzip
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
 import setup_reference as s  # noqa: E402
@@ -68,7 +71,7 @@ def chunks(path):
 
 def stop_after(cmd, marker, cwd=None, extra_wait=0.0, env=None):
     """Runs cmd, types "stop" once a line containing marker appears; returns the output."""
-    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    p = bgproc.popen_game(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     out = []
     for line in p.stdout:
         out.append(line)

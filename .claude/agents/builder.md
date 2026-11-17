@@ -67,6 +67,8 @@ Work fast and stay in scope.
 ## Rules
 - Game windows only through `tools/scripts/bgproc.py` or the test harness (no focus, no cursor grab on the user's PC);
   never pass `--user`. Kill every process you start.
+  Game runs on the PC (clients, local servers, bots, benches) go through bgproc (`popen_background` / `popen_game`; no bare launches): one
+  agent game session at a time machine-wide, below-normal, half the cores (`docs/ref/WORKFLOW.md`, operational notes).
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).

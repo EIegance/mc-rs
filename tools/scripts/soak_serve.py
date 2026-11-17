@@ -25,6 +25,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 BAD = re.compile(r"panicked|Failed to handle packet|not ported|stack overflow|Internal server error", re.I)
@@ -43,7 +46,7 @@ class Server:
         args = [str(bindir / f"mc_serve{EXE}"), "--host", "127.0.0.1", "--port", str(port), "--world", str(work / "world"), "--files", str(work)]
         if jar:
             args += ["--jar", str(jar)]
-        self.p = subprocess.Popen(args + list(extra), stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, cwd=work, env=e)
+        self.p = bgproc.popen_game(args + list(extra), stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT, cwd=work, env=e)
 
     def text(self):
         if not self.log.closed:
@@ -95,7 +98,7 @@ class Server:
 
 def bot(bindir, out, port, prefix, bots, minutes, seed=1, extra=(), timeout=None):
     """Runs mc_bot to its end; returns its output."""
-    p = subprocess.run([str(bindir / f"mc_bot{EXE}"), "--port", str(port), "--prefix", prefix, "--bots", str(bots), "--minutes", str(minutes),
+    p = bgproc.run_game([str(bindir / f"mc_bot{EXE}"), "--port", str(port), "--prefix", prefix, "--bots", str(bots), "--minutes", str(minutes),
                         "--seed", str(seed), *extra], capture_output=True, text=True, timeout=timeout or minutes * 60 + 120)
     n = len(list(out.glob(f"bot-{prefix}*.log")))
     (out / f"bot-{prefix}{n or ''}.log").write_text(p.stdout + p.stderr)

@@ -121,7 +121,7 @@ def main():
         "allow-flight=true\nspawn-animals=false\nspawn-monsters=false\nspawn-npcs=false\ngenerate-structures=false\nwhite-list=false\nmax-players=4\nplayer-idle-timeout=0\n")
     (files / "ops.txt").write_text("Bench\n")
     srv_log = open(out / "server.log", "w", encoding="utf-8")
-    srv = subprocess.Popen([str(exe_dir / "mc_serve.exe"), "--host", "127.0.0.1", "--port", str(PORT), "--world", str(files / "world"), "--files", str(files), "--jar", str(jar)],
+    srv = bgproc.popen_game([str(exe_dir / "mc_serve.exe"), "--host", "127.0.0.1", "--port", str(PORT), "--world", str(files / "world"), "--files", str(files), "--jar", str(jar)],
                            stdout=srv_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         time.sleep(8)
