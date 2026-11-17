@@ -1496,8 +1496,11 @@ impl WorldRenderer {
     /// Slice M0 (`MC_MEMSTAT`): the bytes (KB) of what the renderer keeps per section, `far` columns apart from the real ones, and the translucent sort's job counts
     /// (columns more than 20 chunks from the eye are "far" there: a re-sort of one).
     pub fn mem_bytes(&self, far: &dyn Fn(i32, i32) -> bool) -> Vec<(&'static str, usize)> {
-        fn map_kb<K, V, S>(m: &HashMap<K, V, S>) -> usize {
-            m.capacity() * (std::mem::size_of::<K>() + std::mem::size_of::<V>() + 1) >> 10
+        // (a table's buckets: the capacity times the entry and a control byte)
+        macro_rules! map_kb {
+            ($m:expr, $entry:ty) => {
+                $m.capacity() * (std::mem::size_of::<$entry>() + 1) >> 10
+            };
         }
         // [far, real]: occ n / bytes, vis n / bytes / comps bytes (stripped: n), sort sources n / bytes
         let (mut occ, mut vis, mut comps, mut stripped, mut tsn, mut tsb) = ([0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2]);
@@ -1523,7 +1526,14 @@ impl WorldRenderer {
             tsn[i] += 1;
             tsb[i] += e.src.buf.data.capacity() * 4 + e.src.centres.capacity() * 12 + std::mem::size_of::<crate::translucent_sort::SortSource>();
         }
-        let maps = map_kb(&self.occ) + map_kb(&self.graph) + map_kb(&self.sections) + map_kb(&self.sec_ver) + map_kb(&self.section_anim) + map_kb(&self.tsort.entries) + map_kb(&self.tint_glass);
+        type K = (i32, i32, i32);
+        let maps = map_kb!(self.occ, (K, std::sync::Arc<crate::occlusion::FaceMasks>))
+            + map_kb!(self.graph, (K, crate::section_graph::Entry))
+            + map_kb!(self.sections, (K, SectionHandle))
+            + map_kb!(self.sec_ver, (K, u64))
+            + map_kb!(self.section_anim, (K, [u64; 2]))
+            + map_kb!(self.tsort.entries, (K, SortEntry))
+            + map_kb!(self.tint_glass, K);
         vec![
             ("occ_far_n", occ[0]),
             ("occ_far_KB", occ_b[0] >> 10),
