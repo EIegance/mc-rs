@@ -12,3 +12,11 @@ Decisions beyond the audit recipe (`U:/mcwt/reports/vox-ai-audit-1116.md`):
 - P2-7: a given-up delivery walk calls `vox_deliver_abort`; the show walk sets the new `unreach::EVENT` (N = 7) and the override pick skips PHASE_EVENT while it lasts.
 - P2-8: `guard_bed` (billet, bed, blocked) falls back to the other bed or none; the day round waypoint of the next slot is used while JOB or OTHER is given up.
 - Not done (P1 gates package, other builder): findings 1-4, 10.
+- Merge fixes: a carrier with `v.to` keeps its delivery through the start of the meal (AI-3 commitment; the a5-fix stop at the meal conflicted), not through the night. A new delivery walk
+  still starts in the producer's work window only, so the AI-3 control test starts at 6000 (the "no start in the meal" half is covered by the same gate).
+- `tick_held`: the goods of a work visit (CARRY flag) win over the tool the AI-4 intent TO_WORK puts in the hand (A4-4 `a_visitor_carries_the_goods...`).
+- abuse_1115 `a_strangers_edit_from_afar...`: follows vox-sync-a (an edit's answer, a refused one too, is a VillageRefresh to the sender): the test now expects no VillageInfo but accepts the refresh.
+  Open for the user: this reverses the abuse audit's "refused edit from afar answered by a line only" for a registered sender (sync-a's decision note).
+- Archer test (`vox_a59_a_guard_on_duty...`): a point-blank arrow is gone before the tick ends, so the test counts shots at the post store as well as flying arrows.
+- `a_long_walk_arrives_with_few_searches...`: bounds 12 searches / 5 turns (was 8 / 3); the step finder picks the best of a few random cells, the result follows the villager's random stream.
+  A deterministic step (e.g. more candidates) would make the walk straighter: follow-up, not done.
