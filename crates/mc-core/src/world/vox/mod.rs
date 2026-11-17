@@ -66,6 +66,7 @@ mod duty_tests;
 mod chain_tests;
 #[cfg(test)]
 mod fletcher_tests;
+#[cfg(test)]
 mod doors_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
