@@ -143,15 +143,15 @@ fn vox_a53_an_armorer_makes_pieces_for_the_lacking_post_and_walks_one_over() {
     for _ in 0..30 {
         run(&mut w, t, 100);
         t += 100;
-        if store_ids(&w, POST).iter().any(|s| s.0 == 302) {
+        if store_ids(&w, POST).iter().any(|s| s.0 == 302) && store_ids(&w, POST).iter().any(|s| s.0 == 303) {
             delivered = true;
             break;
         }
     }
     assert!(delivered, "post {:?}, smith {:?}", store_ids(&w, POST), store_ids(&w, KILN));
-    // two pieces a day at level 3: the helmet went over, the chest (the next need) waits in the smith's store for the next walk
+    // two pieces a day at level 3 and (H2) two walks a day: the helmet and the chest both went over, nothing waits in the smith's store
     let sv = super::walk_tests::vox_of(&w, id);
-    assert_eq!(store_ids(&w, KILN), vec![(303, 0)], "post {:?}, flags {:#x}, carry {:?}, to {:?}, t {t}", store_ids(&w, POST), sv.flags, sv.carry, sv.to);
+    assert_eq!(store_ids(&w, KILN), Vec::<(i32, i32)>::new(), "post {:?}, flags {:#x}, carry {:?}, to {:?}, t {t}", store_ids(&w, POST), sv.flags, sv.carry, sv.to);
     assert!(vox_of_carry(&w, id).is_none(), "nothing left in the hands");
     assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name: "random.pop", .. })), "the drop-off is heard");
 }
@@ -260,15 +260,15 @@ fn vox_a53_a_farmer_stores_its_surplus_and_takes_a_load_to_the_larder_chest() {
         _ => 0,
     };
     let mut carried = 0;
-    for _ in 0..30 {
-        run(&mut w, t, 100);
-        t += 100;
+    for _ in 0..300 {
+        run(&mut w, t, 10);
+        t += 10;
         carried = bread(&mut w);
         if carried > 0 {
             break;
         }
     }
-    assert_eq!(carried, 16, "one load of 16 reached the chest");
+    assert_eq!(carried, 32, "one load of 32 reached the chest");
     let stored = w.vox.as_ref().unwrap().store_count(station, 297, 0);
     let kept: i32 = super::walk_tests::vox_of(&w, id).inventory.iter().filter(|s| s.id == 297).map(|s| s.size).sum();
     assert_eq!(stored + kept + carried, 64, "nothing lost: store {stored}, pocket {kept}, chest {carried}");

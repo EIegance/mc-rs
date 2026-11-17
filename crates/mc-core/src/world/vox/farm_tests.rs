@@ -180,8 +180,9 @@ fn fill(w: &mut World, block: i32, meta: i32) {
 #[test]
 fn vox_h1_a_carrot_field_stays_full_and_the_pocket_grows() {
     let (mut w, id) = rig(cfg0(), 1, vec![]);
-    // TODO(builder): `rig` has no village record, so `vox_prod_loss(JOB)` is 0 here. Add a village around JOB (a rig with a record: `chain_tests.rs`) and set
-    // `villages[vi].prod_loss = 40`; then this is the review's case (a 40 % loss, 10 rounds). Until then it covers the loss-free path.
+    // the review's case: a village around the composter that lost 40 % of its production
+    super::super::chain_tests::village(&mut w, 0, 40);
+    assert_eq!(w.vox_prod_loss(JOB), 40);
     let mut t = 4000;
     for round in 0..10 {
         fill(&mut w, 141, 7);
@@ -217,7 +218,10 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
         t += 24000;
     }
     assert!(stalks(&mut w) > 8, "bare farmland got planted from the harvest's seeds ({} stalks)", stalks(&mut w));
-    // TODO(builder): assert the surplus went to the store or the fill (`store_view(JOB)`: seeds + fill + 8 * bone meal > 0) once the yields are known.
+    // the surplus went into the composter's store and its fill: seeds still waiting, the fill, or bone meal made from it
+    let s = w.vox.as_ref().unwrap().store_view(JOB).expect("the composter's store");
+    let stored: i32 = s.items.iter().filter(|st| st.id == 295 || st.id == 351).map(|st| if st.id == 351 { 8 * st.size } else { st.size }).sum::<i32>() + i32::from(s.fill);
+    assert!(stored > 0, "the surplus is in the store or its fill: {:?} fill {}", s.items, s.fill);
 }
 
 #[test]
@@ -235,8 +239,7 @@ fn vox_h1_two_farmers_never_claim_the_same_cell() {
     v.job = Some(JOB);
     let b = spawn(&mut w, 0.5, 1.5, v);
     fill(&mut w, 59, 7);
-    // TODO(builder): also compare the two `Goal::VoxSchedule { crop, .. }` spots tick by tick (needs an accessor); for now the claim table is sampled:
-    // a farmer holds at most one claim, and both farmers got work.
+    // the claim table is sampled: a farmer holds at most one claim at a time, and both farmers got work
     for i in 0..30 {
         run(&mut w, 4000 + i * 50, 50);
         let claims = &w.vox.as_ref().unwrap().rt.field_claims;
@@ -255,5 +258,7 @@ fn vox_h1_a_full_pocket_still_replants() {
     crop(&mut w, 4, 0, 59, 7);
     run(&mut w, 4000, 1500);
     assert_eq!(w.get_block(4, 61, 0), 59, "replanted");
-    // TODO(builder): assert a wheat item entity lies near (4, 61, 0) (#14: the harvest is dropped, not lost); find the tests' way to list item entities.
+    // #14: the harvest the pocket could not hold lies on the ground, it did not vanish
+    let dropped: i32 = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(&i.stack) } else { None }).filter(|st| st.id == 296).map(|st| st.size).sum();
+    assert!(dropped > 0, "a wheat item entity lies near the field");
 }

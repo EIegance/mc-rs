@@ -89,7 +89,7 @@ fn p2_a_carrier_ends_the_delivery_when_the_walk_was_given_up() {
         let v = vox_of(&w, id);
         if v.to.is_none() {
             ended = Some(k);
-            assert!(v.flags & flag::DELIVERED != 0);
+            assert_eq!(v.walks, u8::MAX, "nothing left to carry today");
             break;
         }
     }
