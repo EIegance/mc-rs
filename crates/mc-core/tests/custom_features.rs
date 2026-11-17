@@ -416,12 +416,13 @@ fn floating_sand_and_gravel_are_held_up() {
     f.placement.height = [12, 16];
     let c = cfg(vec![f]);
     let list = square(-2, 2);
-    let made = chunks(SEED, &c, list.clone());
-    let plain = chunks(SEED, &GenConfig::default(), list);
-    let h = made[0].blocks.len() / 256;
+    // (the chunks before the carvers: a cave cut through a floating copy later may undercut it, as vanilla caves do with any sand)
+    let made = bases(SEED, &c, list.clone());
+    let plain = bases(SEED, &GenConfig::default(), list);
+    let h = made[0].len() / 256;
     let (mut held, mut kept) = (0, 0);
     for (a, b) in plain.iter().zip(&made) {
-        for (pc, col) in a.blocks.chunks_exact(h).zip(b.blocks.chunks_exact(h)) {
+        for (pc, col) in a.chunks_exact(h).zip(b.chunks_exact(h)) {
             for y in 1..h {
                 if pc[y] == col[y] {
                     continue;
