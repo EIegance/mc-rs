@@ -190,6 +190,15 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("cheese-hollows", "Cheese Hollows"),
     ("underground-rivers", "Underground Rivers"),
     ("cathedral-halls", "Cathedral Halls"),
+    // WG-PRESETS-D
+    ("alpine-tarns", "Alpine Tarns"),
+    ("maple-ridges", "Maple Ridges"),
+    ("terraced-hills", "Terraced Hills"),
+    ("red-arches", "Red Arches"),
+    ("basalt-shore", "Basalt Shore"),
+    ("fungal-hollow", "Fungal Hollow"),
+    ("dune-sea", "Dune Sea"),
+    ("ice-needles", "Ice Needles"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
