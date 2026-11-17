@@ -343,3 +343,138 @@ fn the_biome_filter_and_the_height_range_refuse_copies() {
     assert_eq!(sites_of(SEED, &cfg(vec![everywhere]), 320), a);
     assert!(sites_of(SEED, &cfg(vec![high]), 320).is_empty());
 }
+
+/// Audit 2026-11-17 #3: a cave copy's verdict never reads the live chunk. Surface copies cut deep into the ground (over cave mouths and
+/// the caves under them) and cave copies in the same chunks give the same chunks forward, backward and one by one.
+#[test]
+fn cave_copies_under_surface_copies_do_not_depend_on_the_order() {
+    let mut plug = marker(Where::Surface);
+    plug.variants[0].primitives[0].material = vec![MixEntry::new(41, 0, 1.0)];
+    plug.variants[0].primitives[0].size = [[12.0; 2]; 3];
+    plug.placement.spacing = 16;
+    plug.placement.sink = [8, 12];
+    plug.placement.replace = Replace::Anything;
+    let mut arch = stone_arch();
+    arch.placement.spacing = 40;
+    arch.placement.chance = 1.0;
+    for place in [Where::CaveFloor, Where::CaveCeiling] {
+        let mut cave = marker(place);
+        cave.placement.spacing = 12;
+        cave.placement.y_range = Some([5, 70]);
+        let c = cfg(vec![plug.clone(), arch.clone(), cave]);
+        let list = square(-3, 3);
+        let forward = chunks(SEED, &c, list.clone());
+        let mut rev = list.clone();
+        rev.reverse();
+        let mut backward = chunks(SEED, &c, rev);
+        backward.reverse();
+        assert!(forward.iter().zip(&backward).all(|(a, b)| a.blocks == b.blocks), "{place:?}: the order matters");
+        for i in [0usize, 7, 14, 21, 28, 35] {
+            assert!(chunks(SEED, &c, vec![list[i]])[0].blocks == forward[i].blocks, "{place:?}: chunk {:?} alone differs", list[i]);
+        }
+        let marks: usize = forward.iter().map(|r| count(&r.blocks, MARK)).sum();
+        assert!(marks > 20, "{place:?}: only {marks} cave marker blocks");
+    }
+}
+
+/// Audit #4 #5: a dense feature (16 copies per chunk in the largest clusters) generates the same with the caches and is not a cache thrash: the
+/// same chunks made by one generator in two passes (the second from the caches) are identical.
+#[test]
+fn a_dense_feature_is_the_same_from_the_caches() {
+    let mut dense = marker(Where::Surface);
+    dense.placement.spread = Spread::PerChunk;
+    dense.placement.count = [16, 16];
+    dense.placement.cluster = Some(Cluster { count: [MAX_CLUSTER_COUNT, MAX_CLUSTER_COUNT], radius: MAX_CLUSTER_RADIUS });
+    dense.placement.slope_max = Some(6);
+    let mut cave = marker(Where::CaveFloor);
+    cave.placement.spacing = 8;
+    let c = cfg(vec![dense, cave]);
+    let list = square(-2, 2);
+    let (once, twice) = {
+        let c = c.clone();
+        let list = list.clone();
+        big(move || {
+            let mut g = gen_with(SEED, &c);
+            let a: Vec<RawChunk> = list.iter().map(|&(x, z)| g.generate(x, z)).collect();
+            let b: Vec<RawChunk> = list.iter().rev().map(|&(x, z)| g.generate(x, z)).collect();
+            (a, b)
+        })
+    };
+    for (a, b) in once.iter().zip(twice.iter().rev()) {
+        assert!(a.blocks == b.blocks, "a chunk made again from the caches differs");
+    }
+    let fresh = chunks(SEED, &c, vec![list[5]]);
+    assert!(fresh[0].blocks == once[5].blocks, "a fresh generator makes the same chunk");
+    assert!(once.iter().map(|r| count(&r.blocks, MARK)).sum::<usize>() > 100);
+}
+
+/// Audit #6: sand and gravel that a copy hangs over air are held up as sandstone and cobblestone; resting on something they stay.
+#[test]
+fn floating_sand_and_gravel_are_held_up() {
+    let mut f = marker(Where::Floating);
+    f.variants[0].primitives[0].material = vec![MixEntry::new(12, 0, 1.0), MixEntry::new(13, 0, 1.0)];
+    f.placement.height = [12, 16];
+    let c = cfg(vec![f]);
+    let list = square(-2, 2);
+    let made = chunks(SEED, &c, list.clone());
+    let plain = chunks(SEED, &GenConfig::default(), list);
+    let h = made[0].blocks.len() / 256;
+    let (mut held, mut kept) = (0, 0);
+    for (a, b) in plain.iter().zip(&made) {
+        for (pc, col) in a.blocks.chunks_exact(h).zip(b.blocks.chunks_exact(h)) {
+            for y in 1..h {
+                if pc[y] == col[y] {
+                    continue;
+                }
+                match col[y] {
+                    12 | 13 => {
+                        kept += 1;
+                        assert!(!matches!(col[y - 1], 0 | 8..=11 | 51), "sand or gravel over {} at y {y}", col[y - 1]);
+                    }
+                    24 | 4 => held += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(held > 5 && kept > 5, "{held} held up, {kept} resting");
+}
+
+/// Audit #7: leaf blobs (a bush) carry the no-decay bit.
+#[test]
+fn feature_leaves_do_not_decay() {
+    let mut f = marker(Where::Surface);
+    f.variants[0].primitives[0].material = vec![MixEntry::new(18, 1, 1.0)];
+    let g = mc_core::custom_feature::build_grid(&f, 0, 77);
+    let leaves: Vec<u8> = g.blocks().filter(|c| c.3 == 18).map(|c| c.4).collect();
+    assert!(!leaves.is_empty());
+    assert!(leaves.iter().all(|&m| m == 5), "meta 1 with the no-decay bit: {leaves:?}");
+}
+
+/// Audit #6: a material that would not stay as built is refused on its field: fluids (except in a copy cut into the ground on the surface
+/// or the sea floor), fire, portals, tile-entity blocks, attached blocks and the anvil. Sand, gravel, leaves and plants pass.
+#[test]
+fn unstable_materials_are_refused() {
+    let issues = |id: i32, place: Where, replace: Replace| {
+        let mut f = marker(place);
+        f.variants[0].primitives[0].material = vec![MixEntry::new(id, 0, 1.0)];
+        f.placement.replace = replace;
+        mc_worldgen_config::validate(&GenConfig { custom_features: vec![f], ..GenConfig::default() })
+    };
+    for id in [8, 9, 10, 11, 51, 90, 119, 54, 52, 61, 63, 50, 66, 76, 145] {
+        let v = issues(id, Where::Floating, Replace::Soft);
+        assert!(v.iter().any(|i| i.path.ends_with("primitives[0].material[0].block")), "{id}: {v:?}");
+    }
+    for id in [9, 11] {
+        assert!(issues(id, Where::Surface, Replace::Ground).is_empty(), "{id} cut into the ground");
+        assert!(issues(id, Where::SeaFloor, Replace::Ground).is_empty(), "{id} cut into the sea floor");
+        assert!(!issues(id, Where::Surface, Replace::Soft).is_empty(), "{id} standing free");
+        assert!(!issues(id, Where::CaveCeiling, Replace::Ground).is_empty(), "{id} hanging");
+    }
+    for id in [1, 4, 12, 13, 18, 31, 38, 48, 98] {
+        assert!(issues(id, Where::Floating, Replace::Soft).is_empty(), "{id}: {:?}", issues(id, Where::Floating, Replace::Soft));
+    }
+    for (name, f) in presets() {
+        assert!(mc_worldgen_config::validate(&GenConfig { custom_features: vec![f], ..GenConfig::default() }).is_empty(), "preset {name}");
+    }
+}

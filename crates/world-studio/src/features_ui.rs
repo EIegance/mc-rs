@@ -258,8 +258,30 @@ fn apply_row<T: Clone>(list: &mut Vec<T>, k: usize, a: RowAction) {
     }
 }
 
+type Stats = Option<(usize, usize, usize, usize)>;
+
+/// [`build_stats`], kept per feature (by its JSON text) so the page does not build every feature's sample copy on every frame.
+fn sample_stats(f: &CustomFeature) -> Stats {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<String, Stats>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let Ok(key) = serde_json::to_string(f) else { return build_stats(f) };
+    if let Some(s) = CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return s;
+    }
+    let s = build_stats(f);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 256 {
+            c.clear();
+        }
+        c.insert(key, s);
+    });
+    s
+}
+
 /// The size of a sample copy of a feature: `(blocks, width, height, depth)` of the first of a few copies, a quick check that the shape builds.
-fn sample_stats(f: &CustomFeature) -> Option<(usize, usize, usize, usize)> {
+fn build_stats(f: &CustomFeature) -> Stats {
     if f.variants.is_empty() {
         return None;
     }
@@ -535,6 +557,8 @@ mod tests {
     #[test]
     fn the_sample_check_and_the_block_names() {
         let (n, w, h, d) = sample_stats(&CustomFeature::new()).unwrap();
+        // (the second call comes from the cache and is the same)
+        assert_eq!(sample_stats(&CustomFeature::new()), build_stats(&CustomFeature::new()));
         assert!(n > 5 && w >= 2 && h >= 2 && d >= 2);
         let mut empty = CustomFeature::new();
         empty.variants.clear();

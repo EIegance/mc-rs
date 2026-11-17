@@ -7,26 +7,64 @@
 //! * **Ground.** Surface, sea floor and floating copies read the ground off the density grid column of their (4-block snapped) centre, as the rock
 //!   formations do, and are written into the raw chunk after the formations (`generate_base`: the Studio's map and the LOD seed see them).
 //! * **Caves.** Cave floor and ceiling copies need the carved chunk: they are written after the carvers (`generate_stages`), and the verdict of a
-//!   point (which cave of its centre column, if any) is read from the carved chunk of the centre: the live chunk's blocks from before the
-//!   features of this pass, or a scratch generator (the same config without custom features) for another chunk. Both give the same column.
+//!   point (which cave of its centre column, if any) is always read from a scratch generator (the same config without custom features and
+//!   without chunk blending) of the centre's chunk, never from the live chunk: the live chunk already holds the surface features (an arch over
+//!   a cave mouth) and maybe a blended carve, so a verdict taken from it would depend on which chunk asked first.
+//! * **Caches.** The built copies, the density grounds of the chunks and the scratch generator's carved chunks are kept in LRU caches that
+//!   hold more than one chunk's worth (a dense feature touches a chunk from 100 copies or more); every cached value is a pure function of
+//!   its key, so a cache never changes what is generated.
 //! * **Writing.** The replace rule decides what may be overwritten (air, water and plants by default); a column whose lowest block hangs over air
 //!   or water is extended down by `foot` blocks.
 
 use super::{rows_for, surface2, OverworldGenerator};
 use crate::custom_feature::{build_grid, candidates, Candidate, FeatureGrid};
 use crate::gen_config::GenConfig;
-use mc_worldgen_config::custom_features::{CustomFeature, Replace, Water, Where, FEATURE_HALF};
+use mc_worldgen_config::custom_features::{CustomFeature, Placement, Replace, Water, Where, FEATURE_HALF};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 const CACHE_MAX: usize = 1 << 14;
-const GRID_CACHE_MAX: usize = 96;
-const PROBE_CHUNKS: usize = 8;
+/// The built copies kept (a chunk can touch over 100 copies of a dense feature; a grid is a few KB).
+const GRID_CACHE_MAX: usize = 1024;
+/// The density grids (ground heights) of the chunks kept (each ~7 KB).
+const GROUND_CACHE_MAX: usize = 256;
+/// The carved chunks of the scratch generator kept: a chunk's cave points have their centres in up to 25 chunks.
+const PROBE_CHUNKS: usize = 32;
 
 /// `(feature index, x, z, shape seed)` of a point.
 type Key = (u16, i32, i32, u64);
-/// A carved chunk of the scratch generator, by chunk coordinates.
-type ProbeChunk = ((i32, i32), Arc<Vec<u8>>);
+
+/// A small least-recently-used cache. Values are pure functions of their keys, so what is evicted never changes a result.
+struct Lru<K, V> {
+    map: HashMap<K, (V, u64)>,
+    tick: u64,
+    cap: usize,
+}
+
+impl<K: std::hash::Hash + Eq + Copy, V: Clone> Lru<K, V> {
+    fn new(cap: usize) -> Self {
+        Self { map: HashMap::new(), tick: 0, cap }
+    }
+
+    fn get(&mut self, k: &K) -> Option<V> {
+        self.tick += 1;
+        let t = self.tick;
+        self.map.get_mut(k).map(|e| {
+            e.1 = t;
+            e.0.clone()
+        })
+    }
+
+    fn put(&mut self, k: K, v: V) {
+        if self.map.len() >= self.cap && !self.map.contains_key(&k) {
+            if let Some(old) = self.map.iter().min_by_key(|(_, e)| e.1).map(|(k, _)| *k) {
+                self.map.remove(&old);
+            }
+        }
+        self.tick += 1;
+        self.map.insert(k, (v, self.tick));
+    }
+}
 
 /// Where a copy stands: the world y of its layer 0 and whether it hangs (the shape is turned upside down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,10 +85,13 @@ pub(super) struct FeatureSet {
     seed: u64,
     seed_i: i64,
     cache: HashMap<Key, Option<Anchor>>,
-    grids: HashMap<Key, Arc<FeatureGrid>>,
+    grids: Lru<Key, Arc<FeatureGrid>>,
+    /// The density grid of a chunk `(cx, cz, rows)` (the ground of the surface-class verdicts).
+    grounds: Lru<(i32, i32, i32), Arc<Vec<f64>>>,
     probe_cfg: Option<Arc<GenConfig>>,
     probe: Option<Box<OverworldGenerator>>,
-    probe_chunks: Vec<ProbeChunk>,
+    /// The scratch generator's carved chunks by `(cx, cz, rows per column)`.
+    probe_chunks: Lru<(i32, i32, usize), Arc<Vec<u8>>>,
 }
 
 impl FeatureSet {
@@ -71,36 +112,45 @@ impl FeatureSet {
             c.custom_features.clear();
             Arc::new(c)
         });
-        Some(Self { feats, seed: seed as u64, seed_i: seed, cache: HashMap::new(), grids: HashMap::new(), probe_cfg, probe: None, probe_chunks: Vec::new() })
+        Some(Self {
+            feats,
+            seed: seed as u64,
+            seed_i: seed,
+            cache: HashMap::new(),
+            grids: Lru::new(GRID_CACHE_MAX),
+            grounds: Lru::new(GROUND_CACHE_MAX),
+            probe_cfg,
+            probe: None,
+            probe_chunks: Lru::new(PROBE_CHUNKS),
+        })
     }
 
     fn grid(&mut self, fi: usize, c: &Candidate) -> Arc<FeatureGrid> {
         let key: Key = (fi as u16, c.wx, c.wz, c.seed);
         if let Some(g) = self.grids.get(&key) {
-            return g.clone();
+            return g;
         }
         let g = Arc::new(build_grid(&self.feats[fi].f, c.variant, c.seed));
-        if self.grids.len() >= GRID_CACHE_MAX {
-            self.grids.clear();
-        }
-        self.grids.insert(key, g.clone());
+        self.grids.put(key, g.clone());
         g
     }
 
-    /// The carved chunk `(cx, cz)` as the scratch generator makes it (without custom features), newest eight kept.
-    fn probe_chunk(&mut self, cx: i32, cz: i32, height: usize) -> Arc<Vec<u8>> {
-        if let Some((_, b)) = self.probe_chunks.iter().find(|(k, b)| *k == (cx, cz) && b.len() == 256 * height) {
-            return b.clone();
+    /// The carved chunk `(cx, cz)` as the scratch generator makes it (without custom features, without chunk blending; the live generator's
+    /// top), the most recently used [`PROBE_CHUNKS`] kept.
+    fn probe_chunk(&mut self, cx: i32, cz: i32, height: usize, top: i32) -> Arc<Vec<u8>> {
+        if let Some(b) = self.probe_chunks.get(&(cx, cz, height)) {
+            return b;
         }
         let (seed, cfg) = (self.seed_i, self.probe_cfg.clone());
-        let g = self.probe.get_or_insert_with(|| Box::new(OverworldGenerator::with_config(seed, cfg.unwrap_or_default())));
+        let g = self.probe.get_or_insert_with(|| {
+            let mut g = Box::new(OverworldGenerator::with_config(seed, cfg.unwrap_or_default()));
+            g.set_top(top);
+            g
+        });
         let mut blocks = vec![0u8; 256 * height];
         g.generate_stages(cx, cz, &mut blocks, &mut |_, _| {});
         let b = Arc::new(blocks);
-        if self.probe_chunks.len() >= PROBE_CHUNKS {
-            self.probe_chunks.remove(0);
-        }
-        self.probe_chunks.push(((cx, cz), b.clone()));
+        self.probe_chunks.put((cx, cz, height), b.clone());
         b
     }
 }
@@ -183,7 +233,7 @@ impl OverworldGenerator {
     pub fn custom_feature_sites(&mut self, x0: i32, z0: i32, x1: i32, z1: i32, height: usize) -> Vec<CustomSite> {
         let Some(mut fs) = self.custom_features.take() else { return Vec::new() };
         let mut out = Vec::new();
-        self.visit_custom(&mut fs, false, x0, z0, x1, z1, height as i32, None, |c, cand, a, _| {
+        self.visit_custom(&mut fs, false, x0, z0, x1, z1, height as i32, |c, cand, a, _| {
             out.push(CustomSite { feature: c.idx, x: cand.wx, z: cand.wz, y: a.y, variant: cand.variant });
         });
         self.custom_features = Some(fs);
@@ -191,7 +241,6 @@ impl OverworldGenerator {
     }
 
     /// Calls `f` for every accepted copy of the surface class (`cave == false`) or the cave class touching the window, in the global lattice order.
-    /// `live` is the carved chunk `(chunk x, chunk z, blocks before this pass)` of a cave pass.
     #[allow(clippy::too_many_arguments)]
     fn visit_custom(
         &mut self,
@@ -202,7 +251,6 @@ impl OverworldGenerator {
         x1: i32,
         z1: i32,
         height: i32,
-        live: Option<(i32, i32, &[u8])>,
         mut f: impl FnMut(&Compiled, &Candidate, Anchor, &FeatureGrid),
     ) {
         let rows = rows_for(height as usize);
@@ -224,7 +272,7 @@ impl OverworldGenerator {
                         let anchor = match fs.cache.get(&key) {
                             Some(a) => *a,
                             None => {
-                                let a = if cave { self.custom_cave_verdict(fs, fi, &cand, height, live) } else { self.custom_surface_verdict(fs, fi, &cand, &grid, rows) };
+                                let a = if cave { self.custom_cave_verdict(fs, fi, &cand, height) } else { self.custom_surface_verdict(fs, fi, &cand, &grid, rows) };
                                 if fs.cache.len() >= CACHE_MAX {
                                     fs.cache.clear();
                                 }
@@ -241,33 +289,36 @@ impl OverworldGenerator {
         }
     }
 
-    /// The ground y at a world column on the 4-block grid (`x` and `z` multiples of 4), reading the density grid of its chunk.
-    fn custom_ground(&mut self, x: i32, z: i32, rows: i32, memo: &mut HashMap<(i32, i32), Vec<f64>>) -> Option<i32> {
+    /// The ground y at a world column on the 4-block grid (`x` and `z` multiples of 4), reading the density grid of its chunk (shared by all
+    /// the verdicts through the set's ground cache).
+    fn custom_ground(&mut self, grounds: &mut Lru<(i32, i32, i32), Arc<Vec<f64>>>, x: i32, z: i32, rows: i32) -> Option<i32> {
         let (cx, cz) = (x >> 4, z >> 4);
-        if let std::collections::hash_map::Entry::Vacant(e) = memo.entry((cx, cz)) {
-            let (g, _) = self.density_grid_rows(cx, cz, rows, false);
-            e.insert(g);
-        }
-        column_ground(&memo[&(cx, cz)], rows as usize, ((x & 15) >> 2) as usize, ((z & 15) >> 2) as usize)
+        let g = match grounds.get(&(cx, cz, rows)) {
+            Some(g) => g,
+            None => {
+                let g = Arc::new(self.density_grid_rows(cx, cz, rows, false).0);
+                grounds.put((cx, cz, rows), g.clone());
+                g
+            }
+        };
+        column_ground(&g, rows as usize, ((x & 15) >> 2) as usize, ((z & 15) >> 2) as usize)
     }
 
-    fn custom_biome_ok(&mut self, c: &Compiled, x: i32, z: i32) -> bool {
-        if c.f.placement.biomes.is_empty() {
+    fn custom_biome_ok(&mut self, pl: &Placement, x: i32, z: i32) -> bool {
+        if pl.biomes.is_empty() {
             return true;
         }
         let b = self.biome_source.get_biomes(x, z, 1, 1);
-        c.f.placement.biomes.contains(&b[0])
+        pl.biomes.contains(&b[0])
     }
 
     /// The anchor of a surface, sea floor or floating point, `None` when a placement rule refuses it.
-    fn custom_surface_verdict(&mut self, fs: &FeatureSet, fi: usize, cand: &Candidate, grid: &FeatureGrid, rows: i32) -> Option<Anchor> {
-        let c = &fs.feats[fi];
-        let pl = &c.f.placement;
-        if !self.custom_biome_ok(c, cand.wx, cand.wz) {
+    fn custom_surface_verdict(&mut self, fs: &mut FeatureSet, fi: usize, cand: &Candidate, grid: &FeatureGrid, rows: i32) -> Option<Anchor> {
+        let pl = fs.feats[fi].f.placement.clone();
+        if !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
             return None;
         }
-        let mut memo = HashMap::new();
-        let ground = self.custom_ground(cand.wx, cand.wz, rows, &mut memo)?;
+        let ground = self.custom_ground(&mut fs.grounds, cand.wx, cand.wz, rows)?;
         let sea = self.config.terrain.sea_level;
         let depth = ((sea - 1) - ground).max(0);
         match pl.effective_water() {
@@ -283,7 +334,7 @@ impl OverworldGenerator {
             while sx < cand.wx + ext + 4 {
                 let mut sz = (cand.wz - ext) & !3;
                 while sz < cand.wz + ext + 4 {
-                    if let Some(g) = self.custom_ground(sx, sz, rows, &mut memo) {
+                    if let Some(g) = self.custom_ground(&mut fs.grounds, sx, sz, rows) {
                         lo = lo.min(g);
                         hi = hi.max(g);
                     }
@@ -306,21 +357,17 @@ impl OverworldGenerator {
     }
 
     /// The anchor of a cave point: one of the caves of the centre column, picked by the point's draw.
-    fn custom_cave_verdict(&mut self, fs: &mut FeatureSet, fi: usize, cand: &Candidate, height: i32, live: Option<(i32, i32, &[u8])>) -> Option<Anchor> {
-        let c = &fs.feats[fi];
-        let pl = c.f.placement.clone();
-        if !self.custom_biome_ok(c, cand.wx, cand.wz) {
+    fn custom_cave_verdict(&mut self, fs: &mut FeatureSet, fi: usize, cand: &Candidate, height: i32) -> Option<Anchor> {
+        let pl = fs.feats[fi].f.placement.clone();
+        if !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
             return None;
         }
         let (cx, cz) = (cand.wx >> 4, cand.wz >> 4);
         let col_at = (((cand.wx & 15) * 16 + (cand.wz & 15)) * height) as usize;
-        let runs = match live {
-            Some((lx, lz, blocks)) if (lx, lz) == (cx, cz) => cave_runs(&blocks[col_at..col_at + height as usize]),
-            _ => {
-                let b = fs.probe_chunk(cx, cz, height as usize);
-                cave_runs(&b[col_at..col_at + height as usize])
-            }
-        };
+        // always the scratch generator's chunk, also for the chunk being made: its blocks hold no custom feature and no blended carve, so the
+        // verdict is the same whichever chunk asks first
+        let b = fs.probe_chunk(cx, cz, height as usize, self.top);
+        let runs = cave_runs(&b[col_at..col_at + height as usize]);
         let ceiling = pl.place == Where::CaveCeiling;
         let anchors: Vec<Anchor> = runs
             .iter()
@@ -338,9 +385,11 @@ impl OverworldGenerator {
         let height = (blocks.len() / 256) as i32;
         let (x0, z0) = (chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16));
         let mut meta = self.last_meta.take();
-        self.visit_custom(fs, false, x0, z0, x0 + 15, z0 + 15, height, None, |c, cand, a, grid| {
-            paint(&c.f, cand, a, grid, x0, z0, height, blocks, &mut meta);
+        let mut falling = Vec::new();
+        self.visit_custom(fs, false, x0, z0, x0 + 15, z0 + 15, height, |c, cand, a, grid| {
+            paint(&c.f, cand, a, grid, x0, z0, height, blocks, &mut meta, &mut falling);
         });
+        settle(blocks, &mut meta, height, falling);
         self.last_meta = meta;
     }
 
@@ -351,18 +400,50 @@ impl OverworldGenerator {
         }
         let height = (blocks.len() / 256) as i32;
         let (x0, z0) = (chunk_x.wrapping_mul(16), chunk_z.wrapping_mul(16));
-        let before = blocks.to_vec();
         let mut meta = self.last_meta.take();
-        self.visit_custom(fs, true, x0, z0, x0 + 15, z0 + 15, height, Some((chunk_x, chunk_z, &before)), |c, cand, a, grid| {
-            paint(&c.f, cand, a, grid, x0, z0, height, blocks, &mut meta);
+        let mut falling = Vec::new();
+        self.visit_custom(fs, true, x0, z0, x0 + 15, z0 + 15, height, |c, cand, a, grid| {
+            paint(&c.f, cand, a, grid, x0, z0, height, blocks, &mut meta, &mut falling);
         });
+        settle(blocks, &mut meta, height, falling);
         self.last_meta = meta;
     }
 }
 
-/// Writes the cells of a copy that lie in the chunk `(x0, z0)`.
+/// Sand (12) and gravel (13): they fall when updated with nothing under them.
+#[inline]
+fn falls(b: u8) -> bool {
+    matches!(b, 12 | 13)
+}
+
+/// What a falling block a copy wrote becomes when nothing holds it up (the stand-ins later versions use: sandstone for sand, cobblestone
+/// for gravel).
+fn stand_in(b: u8) -> u8 {
+    if b == 12 {
+        24
+    } else {
+        4
+    }
+}
+
+/// After a pass: every sand or gravel block the copies wrote that hangs over air, a fluid or fire turns into its stand-in, from the lowest up
+/// (a column lies in one chunk, so this reads nothing outside it). Sand or gravel that a later carver undercuts floats, as vanilla's does.
+pub(super) fn settle(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, height: i32, mut falling: Vec<usize>) {
+    falling.sort_unstable();
+    falling.dedup();
+    for idx in falling {
+        if (idx as i32) % height == 0 || !falls(blocks[idx]) {
+            continue;
+        }
+        if matches!(blocks[idx - 1], 0 | 8..=11 | 51) {
+            put(blocks, meta, idx, stand_in(blocks[idx]), 0);
+        }
+    }
+}
+
+/// Writes the cells of a copy that lie in the chunk `(x0, z0)`; the indices of the sand and gravel it wrote go to `falling`.
 #[allow(clippy::too_many_arguments)]
-fn paint(f: &CustomFeature, cand: &Candidate, a: Anchor, grid: &FeatureGrid, x0: i32, z0: i32, height: i32, blocks: &mut [u8], meta: &mut Option<Vec<u8>>) {
+fn paint(f: &CustomFeature, cand: &Candidate, a: Anchor, grid: &FeatureGrid, x0: i32, z0: i32, height: i32, blocks: &mut [u8], meta: &mut Option<Vec<u8>>, falling: &mut Vec<usize>) {
     let rule = f.placement.replace;
     let foot = if f.placement.place == Where::Floating { 0 } else { f.placement.foot };
     let mut seen = [false; (FEATURE_HALF as usize * 2 + 1).pow(2)];
@@ -386,6 +467,9 @@ fn paint(f: &CustomFeature, cand: &Candidate, a: Anchor, grid: &FeatureGrid, x0:
             continue;
         }
         put(blocks, meta, idx, b, m);
+        if falls(b) {
+            falling.push(idx);
+        }
         if first && foot > 0 {
             let dir = if a.flip { 1 } else { -1 };
             for k in 1..=foot {
@@ -394,6 +478,9 @@ fn paint(f: &CustomFeature, cand: &Candidate, a: Anchor, grid: &FeatureGrid, x0:
                     break;
                 }
                 put(blocks, meta, col + yy as usize, b, m);
+                if falls(b) {
+                    falling.push(col + yy as usize);
+                }
             }
         }
     }
