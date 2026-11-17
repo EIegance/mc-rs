@@ -1825,11 +1825,6 @@ impl World {
         self.chunks.removals()
     }
 
-    /// RD80-1: room for `chunks` chunks in the map in all (the client at RD 80 holds 26 000 of 1.4 KB each).
-    pub fn reserve_chunks(&mut self, chunks: usize) {
-        self.chunks.reserve_total(chunks);
-    }
-
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
     pub fn can_place_id(id: i32) -> bool {
         in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)

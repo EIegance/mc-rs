@@ -376,12 +376,6 @@ impl ChunkLookup {
     pub fn removals(&self) -> u64 {
         self.removals
     }
-
-    /// RD80-1: room for `chunks` chunks in all (a no-op when the table already has it), so that the table does not grow (move 20 MB, allocate 46 MB at RD 80: one 20-40 ms
-    /// frame) while a window fills.
-    pub fn reserve_total(&mut self, chunks: usize) {
-        self.map.reserve(chunks.saturating_sub(self.map.len()));
-    }
 }
 
 #[cfg(test)]
@@ -566,9 +560,5 @@ mod tests {
             assert_eq!(l.column_loaded(probe.0, probe.1), l.contains_key(&probe), "column {probe:?} at {step}");
         }
         assert_eq!(l.removals(), removed);
-        let g = l.generation();
-        l.reserve_total(10_000);
-        assert_eq!(l.generation(), g, "a reserve changes no chunk");
-        assert!(l.map().capacity() >= 10_000);
     }
 }
