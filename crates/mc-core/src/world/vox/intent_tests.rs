@@ -74,6 +74,7 @@ fn vox_ai4_an_alarm_makes_the_walk_to_bed_a_run() {
     let speed_of = |alarm: bool, tod: i64| {
         let cfg = VoxConfig { schedule_offset: 0, ..VoxConfig::default() };
         let mut w = flat(cfg);
+        w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 1, center: (0, 61, 0), radius: 40, ..Default::default() });
         bed(&mut w, 30, 31);
         let id = spawn(&mut w, 0.5, 0.5, with_bed(30, 31));
         if alarm {
@@ -89,4 +90,31 @@ fn vox_ai4_an_alarm_makes_the_walk_to_bed_a_run() {
     let (late, _) = speed_of(false, DAY1 + 12_500);
     assert_eq!(late, 0.7, "late for bed");
     assert!(alarm > late && late > calm);
+}
+
+/// AI-4 (M5): the alarm of another village does not make this village's walkers run: the intent and the speed read the village the walker is in.
+#[test]
+fn vox_ai4_an_alarm_in_another_village_changes_nothing_here() {
+    let tod = DAY1 + 12_100;
+    let cfg = VoxConfig { schedule_offset: 0, ..VoxConfig::default() };
+    let mut w = flat(cfg);
+    {
+        let v = w.vox.as_mut().unwrap();
+        v.villages.push(VoxVillage { id: 1, center: (0, 61, 0), radius: 40, ..Default::default() });
+        v.villages.push(VoxVillage { id: 2, center: (500, 61, 500), radius: 40, ..Default::default() });
+        v.rt.alarm.insert(2, (tod + 600, 0));
+    }
+    bed(&mut w, 30, 31);
+    let id = spawn(&mut w, 0.5, 0.5, with_bed(30, 31));
+    run(&mut w, tod, 30);
+    assert_eq!((nav_speed(&w, id), vox_of(&w, id).intent), (0.6, intent::TO_BED));
+}
+
+/// AI-4 (M6): only a work beat is a walk to work; a free-time or play beat carries no cue.
+#[test]
+fn vox_ai4_a_beat_is_a_walk_to_work_only_for_the_work_beat() {
+    use super::schedule::{PHASE_BEAT, PHASE_WORK};
+    assert_eq!(crate::world::vox::show::phase_intent(PHASE_BEAT, false, false), intent::NONE);
+    assert_eq!(crate::world::vox::show::phase_intent(PHASE_WORK, false, false), intent::TO_WORK);
+    assert_eq!(crate::world::vox::show::phase_intent(PHASE_BEAT, true, false), intent::ALARM);
 }

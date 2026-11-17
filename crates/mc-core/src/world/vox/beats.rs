@@ -221,7 +221,9 @@ impl World {
             K_DOOR => {
                 let from = v.bed.map_or((ex, ey, ez), |p| (p[0], p[1], p[2]));
                 let (inside, outside) = self.beat_door_cells(from, (ex, ey, ez))?;
-                Some((self.beat_cell(inside)?, outside))
+                // (AI-6 / M10: one cell further in than the cell behind the door, so the doorway stays free for housemates leaving for work)
+                let deeper = [inside[0] + (inside[0] - outside[0]) / 2, inside[1], inside[2] + (inside[2] - outside[2]) / 2];
+                Some((self.beat_cell(deeper)?, outside))
             }
             _ => {
                 if friends.is_none() {

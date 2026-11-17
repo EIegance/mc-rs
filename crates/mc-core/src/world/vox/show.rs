@@ -30,7 +30,7 @@ pub fn phase_intent(phase: u8, alarm: bool, rain: bool) -> u8 {
         return intent::ALARM;
     }
     let base = match phase {
-        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT => intent::TO_WORK,
+        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => intent::TO_WORK,
         PHASE_GATHER | PHASE_MEAL | PHASE_PLAZA | PHASE_EVENT | PHASE_MUSTER => intent::TO_MEET,
         PHASE_SLEEP => intent::TO_BED,
         PHASE_DELIVER => intent::CARRYING,
@@ -103,9 +103,13 @@ pub(in crate::world) fn set_intent(ax: &mut AnimalCtx, next: u8) {
 impl World {
     /// The intent a goal of `phase` has now: [`phase_intent`] with the alarm and the weather of the world. A delivery without its stack in hand (a porter on its way
     /// to the station) walks to work, not with a load.
-    pub(in crate::world) fn vox_intent_now(&self, ax: &AnimalCtx, phase: u8) -> u8 {
+    pub(in crate::world) fn vox_intent_now(&self, e: &EntityBase, ax: &AnimalCtx, phase: u8) -> u8 {
         let Some(v) = ax.vil.vox.as_deref() else { return intent::NONE };
-        let it = phase_intent(phase, self.vox_alarm_any(), self.is_raining());
+        let mut it = phase_intent(phase, self.vox_alarm_at(e.x, e.z), self.is_raining());
+        // (AI-4 / M6: a beat walks to work only when it is a work beat; a free-time scene or a play walk carries no work cue and no tool)
+        if it == intent::NONE && phase == super::schedule::PHASE_BEAT && self.vox.as_ref().and_then(|w| w.rt.beats.cur.get(&e.id)).is_some_and(|c| c.kind == crate::vox_ext::beats::K_WORK) {
+            it = intent::TO_WORK;
+        }
         if it == intent::CARRYING && v.carry.is_none() {
             intent::TO_WORK
         } else {
@@ -132,7 +136,7 @@ impl World {
         if !self.vox.as_ref().is_some_and(|v| v.cfg.parts.village_life) {
             return;
         }
-        let it = self.vox_intent_now(ax, phase);
+        let it = self.vox_intent_now(e, ax, phase);
         set_intent(ax, it);
         if ax.vil.vox.as_deref().is_some_and(|v| v.nod > 0) {
             super::schedule::vox_mut(ax).nod -= 1;

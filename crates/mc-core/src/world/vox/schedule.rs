@@ -111,7 +111,7 @@ impl World {
         // 100 ticks of the gathering left goes on to the meal, or home, instead of walking there and turning round)
         for _ in 0..2 {
             let Some(end) = rules::window_end(&cfg, act) else { break };
-            if base.0 == PHASE_NONE || !rules::eta_skip(dist2(e, base.1 .0 as f64 + 0.5, base.1 .1 as f64, base.1 .2 as f64 + 0.5).sqrt(), end - st, rules::PACE) {
+            if base.0 == PHASE_NONE || !rules::eta_skip(dist2(e, base.1 .0 as f64 + 0.5, base.1 .1 as f64, base.1 .2 as f64 + 0.5).sqrt(), end - st, rules::PACE * self.vox_pace(e, ax) / 0.6) {
                 break;
             }
             act = rules::next_activity(act);

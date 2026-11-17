@@ -141,6 +141,14 @@ fn a_wanderer_with_an_audience_goes_to_the_four_places() {
         for &id in &ids {
             let Some(c) = cur_of(&w, id).filter(|c| c.pt != crate::vox_ext::beats::DEAD) else { continue };
             assert!(matches!(c.kind, K_DOOR | K_SIT | K_WATCH | K_VISIT), "{c:?}");
+            if c.kind == K_DOOR {
+                // (M10: one cell further in than the cell behind the door: the doorways at x = 12 (inside 13) and -12 (inside -13) stay free)
+                assert!(c.pt[0] >= 14 || c.pt[0] <= -14, "the door scene stands at the doorway: {c:?}");
+            }
+            if phase(&w, id) == PHASE_BEAT {
+                // (M6: a free-time scene is no walk to work: no work cue, so no tool in hand)
+                assert_ne!(vox_of(&w, id).intent & !crate::vox_ext::types::intent::NOD, crate::vox_ext::types::intent::TO_WORK, "{c:?}");
+            }
             if phase(&w, id) == PHASE_BEAT && dist(at(&w, id), c.pt[0] as f64 + 0.5, c.pt[2] as f64 + 0.5) <= 2.6 {
                 *arrived.entry(c.kind).or_default() += 1;
                 if vox_of(&w, id).activity == crate::vox_ext::types::act::SIT {

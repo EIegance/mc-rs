@@ -518,6 +518,9 @@ mod tests {
         assert!(!eta_skip(80.0, 400, PACE));
         assert!(!eta_skip(0.0, 0, PACE));
         assert!(!eta_skip(80.0, 0, 0.0), "no pace, no rule");
+        // (M4: the walker's own pace: a hurried 0.85 walker gets 28 blocks done in 100 ticks that a 0.6 walker does not)
+        assert!(eta_skip(28.0, 100, PACE));
+        assert!(!eta_skip(28.0, 100, PACE * 0.85 / 0.6));
         let c = cfg();
         assert_eq!(window_end(&c, Activity::Gather), Some(c.schedule_meal_start));
         assert_eq!(window_end(&c, Activity::Sleep), None);

@@ -199,12 +199,17 @@ impl World {
         if base >= 0.7 {
             return base;
         }
-        let alarm = !vox.rt.alarm.is_empty()
+        super::rules::hurry(base, self.vox_alarm_at(x, z), self.is_raining())
+    }
+
+    /// AI-1 / AI-4 (M5): an alarm rings in the village (radius + 16) the position is in; an alarm elsewhere in the world does not count.
+    pub(in crate::world) fn vox_alarm_at(&self, x: f64, z: f64) -> bool {
+        let Some(vox) = self.vox.as_ref() else { return false };
+        !vox.rt.alarm.is_empty()
             && vox.villages.iter().any(|r| {
                 let lim = f64::from(r.radius.max(16) + 16);
                 (x - f64::from(r.center.0)).powi(2) + (z - f64::from(r.center.2)).powi(2) <= lim * lim && crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&r.id).copied(), self.time)
-            });
-        super::rules::hurry(base, alarm, self.is_raining())
+            })
     }
 
     /// AI-1: the villager gave up a target of `kind` (`unreach::*`): it is not picked again for `unreach::RETRY` ticks (the dawn evaluation clears it too).
