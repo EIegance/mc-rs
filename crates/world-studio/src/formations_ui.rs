@@ -172,6 +172,7 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                             let mut m = *meta as i32;
                             ui.add(egui::DragValue::new(&mut m).range(0..=15).prefix("meta "));
                             *meta = m as u8;
+                            ui.weak(crate::schema::block_name_meta(i64::from(*block), i64::from(*meta)));
                         }
                         if let FormationMaterial::Strata(s) = &mut e.material {
                             ui.add(egui::DragValue::new(&mut s.tilt).range(-200.0..=200.0).speed(0.5).prefix("tilt ").suffix(" per 100")).on_hover_text("How much the bands lean: blocks of shift per 100 blocks along x.");
@@ -186,9 +187,16 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         }
                         if let Some(t) = &mut e.top {
                             ui.add(egui::DragValue::new(&mut t.block).range(1..=255).prefix("top id "));
+                            let mut tm = i32::from(t.meta);
+                            ui.add(egui::DragValue::new(&mut tm).range(0..=15).prefix("meta "));
+                            t.meta = tm as u8;
                             let mut fb = t.filler_block.unwrap_or(t.block);
                             ui.add(egui::DragValue::new(&mut fb).range(1..=255).prefix("filler id "));
                             t.filler_block = Some(fb);
+                            let mut fm = i32::from(t.filler_meta);
+                            ui.add(egui::DragValue::new(&mut fm).range(0..=15).prefix("meta "));
+                            t.filler_meta = fm as u8;
+                            ui.weak(format!("{} over {}", crate::schema::block_name_meta(i64::from(t.block), i64::from(t.meta)), crate::schema::block_name_meta(i64::from(fb), i64::from(t.filler_meta))));
                             ui.add(egui::DragValue::new(&mut t.depth).range(1..=8).prefix("depth ").suffix(" blocks"));
                         }
                     });

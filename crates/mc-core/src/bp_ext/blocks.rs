@@ -54,6 +54,9 @@ pub fn observer_arrow_across(meta: i32) -> bool {
 /// The wither rose (`ids::WITHER_ROSE`): a cross-model flower (BP-12).
 pub const WITHER_ROSE: i32 = ids::WITHER_ROSE as i32;
 
+/// Packed ice (`ids::PACKED_ICE`, BP-15): an opaque cube.
+pub const PACKED_ICE: i32 = ids::PACKED_ICE as i32;
+
 /// Whether `id` lies in the range the backports reserve for their blocks (registered or not).
 #[inline]
 pub const fn in_range(id: i32) -> bool {
@@ -112,7 +115,7 @@ pub const fn row(id: i32, key: &'static str, sprite: &'static str, class: &'stat
 /// by itself and only silk touch keeps it); the pane (202) is a `PaneBlock` of the same kind. The inverted daylight detector (205) is the daylight
 /// detector's row with another id: wood, hardness 0.2, 6 tall (0.375), a signal source with a block entity (`DaylightDetectorBlock` is its class too, so
 /// the world's dispatch by class treats them alike).
-pub(crate) const ROWS: [BlockProps; 6] = [
+pub(crate) const ROWS: [BlockProps; 7] = [
     // the stonecutter (200): a stone cube (hardness 3.5, as modern), class `StonecutterBlock`; its use opens the menu
     row(STONECUTTER, "bp.stonecutter", "bp_stonecutter_side", "StonecutterBlock", Material::Stone, true, 3.5, 3.5, 0, SOUND_STONE),
     BlockProps { render_layer: 1, ..row(STAINED_GLASS, "bp.stainedGlass", "glass", "GlassBlock", Material::Glass, false, 0.3, 1.5, 0, SOUND_GLASS) },
@@ -134,10 +137,14 @@ pub(crate) const ROWS: [BlockProps; 6] = [
         shape: [0.3f32 as f64, 0.0, 0.3f32 as f64, 0.7f32 as f64, 0.6f32 as f64, 0.7f32 as f64],
         ..row(WITHER_ROSE, "bp.witherRose", "flower_rose", "PlantBlock", Material::Plant, false, 0.0, 0.0, 0, SOUND_GRASS)
     },
+    // packed ice (219; modern 1.7: hardness 0.5, resistance 0.5 as ice's 2.5 in 1.6.4's units, slipperiness 0.98, glass sounds): a full opaque cube that does not melt,
+    // is not transparent and gives no water. Its material is dirt's (a solid, normal cube that needs no tool; the pickaxe speeds are ice's, `bp_ext::tools::tool_rules_block`;
+    // the map colour is ice's, `world::maps`). Class `PackedIceBlock` (no random tick, no block entity): silk touch keeps it, nothing else drops it.
+    BlockProps { slipperiness: f32::from_bits(0x3f7ae148), ..row(PACKED_ICE, "bp.packedIce", "bp_ice_packed", "PackedIceBlock", Material::Dirt, true, 0.5, 2.5, 0, SOUND_GLASS) },
 ];
 
 /// The block properties of the backports.
-pub static BLOCKS: [BlockProps; 6] = ROWS;
+pub static BLOCKS: [BlockProps; 7] = ROWS;
 
 /// The properties of a backport block id (`None` for any other id, including a reserved id nothing uses yet).
 #[inline]
@@ -168,7 +175,7 @@ const fn coloured_item(id: i32) -> ItemProps {
     ItemProps { id, max_stack_size: 64, max_damage: 0, has_custom_data: true }
 }
 
-static ITEMS: [ItemProps; 6] = [item(STONECUTTER), coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(OBSERVER), item(INVERTED_DETECTOR), item(WITHER_ROSE)];
+static ITEMS: [ItemProps; 7] = [item(STONECUTTER), coloured_item(STAINED_GLASS), coloured_item(STAINED_GLASS_PANE), item(OBSERVER), item(INVERTED_DETECTOR), item(WITHER_ROSE), item(PACKED_ICE)];
 
 /// `Item.BY_ID[id]` of a backport block item.
 pub fn item_props(id: i32) -> Option<&'static ItemProps> {
@@ -311,9 +318,12 @@ static OBSERVER_GRID: [Option<(i32, i32)>; 9] =
 /// An iron ingot over three stone (modern: `" I "` / `"SSS"`) makes a stonecutter.
 static STONECUTTER_GRID: [Option<(i32, i32)>; 6] = [None, Some((265, 0)), None, Some((1, 0)), Some((1, 0)), Some((1, 0))];
 
+/// Two dirt and two gravel in a square (modern: `DG` / `GD`; the grid matches it mirrored too) make 4 coarse dirt. Plain dirt only: a coarse dirt (damage 1) is no ingredient.
+static COARSE_DIRT_GRID: [Option<(i32, i32)>; 4] = [Some((3, 0)), Some((13, 0)), Some((13, 0)), Some((3, 0))];
+
 /// The crafting recipes of the backport blocks, tried after every vanilla one: the stonecutter, stained glass (a ring of 8 glass round a dye, 8 pieces) and its panes
 /// (6 glass of one colour, 16 panes), the observer, and the wither rose's black dye. (The inverted detector has none: it is made by a right-click.)
-pub static RECIPES: [Recipe; 35] = [
+pub static RECIPES: [Recipe; 36] = [
     tint_recipe!(0), tint_recipe!(1), tint_recipe!(2), tint_recipe!(3), tint_recipe!(4), tint_recipe!(5), tint_recipe!(6), tint_recipe!(7),
     tint_recipe!(8), tint_recipe!(9), tint_recipe!(10), tint_recipe!(11), tint_recipe!(12), tint_recipe!(13), tint_recipe!(14), tint_recipe!(15),
     pane_recipe!(0), pane_recipe!(1), pane_recipe!(2), pane_recipe!(3), pane_recipe!(4), pane_recipe!(5), pane_recipe!(6), pane_recipe!(7),
@@ -322,6 +332,8 @@ pub static RECIPES: [Recipe; 35] = [
     Recipe { feature: Feature::Observer, pattern: Pattern::Shaped { width: 3, height: 3, items: &OBSERVER_GRID }, result: (OBSERVER, 1, 0) },
     // a wither rose makes one black dye (ink sac, dye damage 0; modern: the rose is a dye ingredient)
     Recipe { feature: Feature::WitherRose, pattern: Pattern::Shapeless(&[(WITHER_ROSE, 0)]), result: (351, 1, 0) },
+    // (BP-15) 4 coarse dirt (dirt 3:1) from 2 dirt and 2 gravel in a square; packed ice has no recipe (as in 1.8)
+    Recipe { feature: Feature::CoarseDirt, pattern: Pattern::Shaped { width: 2, height: 2, items: &COARSE_DIRT_GRID }, result: (3, 4, 1) },
 ];
 
 /// The result of the grid among `list`, for the backports `b` (the first recipe whose switch is on and whose pattern matches).

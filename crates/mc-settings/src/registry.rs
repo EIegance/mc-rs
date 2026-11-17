@@ -1433,6 +1433,12 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_vox_blocks", NewBlocks, "Villager Workstations", "Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe.")
         .integrated("bp-vox-blocks")
         .at(U::Backports, "New Blocks"),
+    bp("bp_packed_ice", NewBlocks, "Packed Ice", "Packed ice: a solid, very slippery ice block that never melts and drops only with Silk Touch.")
+        .integrated("bp-packed-ice")
+        .at(U::Backports, "New Blocks"),
+    bp("bp_coarse_dirt", NewBlocks, "Coarse Dirt", "Coarse dirt: grass never spreads onto it and a hoe turns it into dirt; 2 dirt and 2 gravel make 4.")
+        .integrated("bp-coarse-dirt")
+        .at(U::Backports, "New Blocks"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
         .vk()

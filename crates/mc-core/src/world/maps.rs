@@ -625,7 +625,8 @@ impl World {
         let hi = data.add_holder(p.base.id, p.base.network_id);
         data.holders[hi].step += 1;
         let step = data.holders[hi].step;
-        let block_color = |id: i32| -> i32 { crate::block::by_id(id).expect("a registered block").material.props().map_color };
+        // (packed ice, `bp_packed_ice`: ice's colour, though its material is dirt's)
+        let block_color = |id: i32| -> i32 { if id == crate::bp_ext::blocks::PACKED_ICE { 5 } else { crate::block::by_id(id).expect("a registered block").material.props().map_color } };
         let liquid = |id: i32| -> bool { crate::block::by_id(id).expect("a registered block").material.props().liquid };
         for var13 in (var9 - var11 + 1)..(var9 + var11) {
             if (var13 & 15) != (step & 15) {

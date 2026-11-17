@@ -123,7 +123,8 @@ pub fn block_sprites() -> Vec<(String, crate::atlas::LoadedSprite)> {
 /// A slice that adds blocks adds its switch here (and its sprites to `backport_blocks::SPRITES`). A file that is not there is not stitched, and the sprite's
 /// name is then an alias of the manifest's vanilla fallback sprite ([`crate::backport_blocks::aliases`]): the block draws in a vanilla look, the atlas is
 /// the vanilla one (no stand-in pixels: that keeps the atlas of a machine without the Mojang files identical to the original's).
-const TEXTURE_FEATURES: [Feature; 6] = [Feature::InvertedDetector, Feature::StainedGlass, Feature::Observer, Feature::WitherRose, Feature::Stonecutter, Feature::VoxBlocks];
+const TEXTURE_FEATURES: [Feature; 8] =
+    [Feature::InvertedDetector, Feature::StainedGlass, Feature::Observer, Feature::WitherRose, Feature::Stonecutter, Feature::VoxBlocks, Feature::PackedIce, Feature::CoarseDirt];
 
 /// The atlas sprites of the blocks of the switches that are on and whose manifest file is in `root`: `(atlas name, sprite)`.
 pub fn block_texture_sprites(b: Backports, root: &Path) -> Vec<(String, crate::atlas::LoadedSprite)> {
@@ -258,6 +259,10 @@ pub fn extra_gui(id: i32, meta: i32, ench: Option<(i32, i32)>) -> Option<&'stati
     if id == 19 && meta & 1 == 1 && mc_core::bp_ext::render::is(Feature::Sponge) {
         return Some(&WET_SPONGE_GUI);
     }
+    // (`bp_coarse_dirt`: dirt 3:1)
+    if mc_core::bp_ext::coarse_dirt::is_coarse(id, meta) && mc_core::bp_ext::render::is(Feature::CoarseDirt) {
+        return Some(&crate::backport_blocks::COARSE_DIRT_GUI);
+    }
     if id == 403 {
         let (e, l) = ench?;
         if (61..=62).contains(&e) && (1..=3).contains(&l) {
@@ -281,6 +286,9 @@ pub fn extra_block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
     }
     if mc_core::custom_art::is_reserved(id) || mc_core::sonar::is_block(id) {
         return crate::custom_art_blocks::block_gui(id);
+    }
+    if mc_core::bp_ext::coarse_dirt::is_coarse(id, meta) && mc_core::bp_ext::render::is(Feature::CoarseDirt) {
+        return Some(&crate::backport_blocks::COARSE_DIRT_BLOCK_GUI);
     }
     if id != 19 || !mc_core::bp_ext::render::is(Feature::Sponge) {
         return None;

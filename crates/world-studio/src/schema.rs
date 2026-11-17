@@ -712,9 +712,22 @@ pub fn block_name(id: i64) -> String {
         82 => "Clay",
         97 => "Monster egg",
         129 => "Emerald ore",
-        _ => return format!("Block {id}"),
+        // the backports' blocks (200..=231: packed ice is 219)
+        _ => match i32::try_from(id).ok().and_then(mc_core::bp_ext::blocks::display_name) {
+            Some(n) => n,
+            None => return format!("Block {id}"),
+        },
     };
     name.to_string()
+}
+
+/// [`block_name`] of a block with its metadata: dirt 3:1 is coarse dirt (`bp_coarse_dirt`); any other metadata keeps the block's name.
+pub fn block_name_meta(id: i64, meta: i64) -> String {
+    if id == 3 && meta == 1 {
+        "Coarse Dirt".to_string()
+    } else {
+        block_name(id)
+    }
 }
 
 /// A short label for a value, for the "vanilla" column.
@@ -849,7 +862,7 @@ pub fn range_text(kind: Kind) -> String {
             }
         }
         Kind::Biome => "a biome".into(),
-        Kind::Block => "1 to 159 or 170 to 173".into(),
+        Kind::Block => "1 to 159, 170 to 173 or a backport block (200 to 219)".into(),
         Kind::Bool | Kind::Choice(_) | Kind::ReadOnly => String::new(),
     }
 }
@@ -1106,6 +1119,8 @@ mod tests {
         assert_eq!(biome_name(-1), "Custom biome -1");
         assert_eq!(block_name(56), "Diamond ore");
         assert_eq!(block_name(999), "Block 999");
+        assert_eq!((block_name(219).as_str(), block_name(200).as_str(), block_name(213).as_str()), ("Packed Ice", "Stonecutter", "Block 213"));
+        assert_eq!((block_name_meta(3, 1).as_str(), block_name_meta(3, 0).as_str(), block_name_meta(2, 1).as_str()), ("Coarse Dirt", "Dirt", "Grass"));
         assert_eq!(range_text(Kind::Int { lo: 0, hi: 255 }), "0 to 255");
         assert_eq!(range_text(Kind::Int { lo: i32::MIN, hi: 10_000 }), "up to 10000");
         assert_eq!(range_text(Kind::Float { lo: 0.0, hi: f64::INFINITY, open_lo: true }), "more than 0");

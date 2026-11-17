@@ -273,7 +273,7 @@ mod tests {
             assert!(k.starts_with("bp_") && s.shown == mc_settings::Shown::Launcher, "{k}");
         }
         // every backport with a texture or a sound of its own has rows
-        for k in ["bp_stained_glass", "bp_sponge", "bp_observer", "bp_inverted_detector", "bp_wither_rose", "bp_stonecutter", "bp_ender_chest_sound", "bp_witch_sounds", "bp_fishing", "bp_leads", "bp_vox_blocks"] {
+        for k in ["bp_stained_glass", "bp_sponge", "bp_observer", "bp_inverted_detector", "bp_wither_rose", "bp_stonecutter", "bp_packed_ice", "bp_coarse_dirt", "bp_ender_chest_sound", "bp_witch_sounds", "bp_fishing", "bp_leads", "bp_vox_blocks"] {
             assert!(keys.contains(k), "{k} has no asset rows");
         }
         assert_eq!(entries_for("bp_stained_glass").count(), 32, "16 colours of glass and of pane tops");

@@ -3788,3 +3788,6 @@ mod vox_blocks_tests;
 #[cfg(test)]
 #[path = "world/crash_fix_tests.rs"]
 mod crash_fix_tests;
+#[cfg(test)]
+#[path = "world/bp_ice_dirt_tests.rs"]
+mod bp_ice_dirt_tests;
