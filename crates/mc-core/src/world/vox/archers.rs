@@ -132,14 +132,14 @@ impl World {
     }
 
     /// How high a guard post stands above the ground around it: the deepest drop to a solid block, 3 blocks out on its four sides (at most `HEIGHT_SCAN`).
-    /// A post on a wall or a tower has open air beside it on at least one side.
-    /// TODO(builder): UNSURE that `get_block` takes `&self` (this must stay `&self`: `vox_archer_posts` holds store references); an unloaded column reads as air
-    /// and so as a full drop: check the chunk first if that shows up as bows going to posts at the edge of the loaded area.
+    /// A post on a wall or a tower has open air beside it on at least one side. Reads only loaded chunks (`&self`): an unloaded column counts as ground (no drop).
     pub(in crate::world) fn vox_post_height(&self, p: [i32; 3]) -> i32 {
         let mut best = 0;
         for (dx, dz) in [(3, 0), (-3, 0), (0, 3), (0, -3)] {
+            let (x, z) = (p[0] + dx, p[2] + dz);
+            let Some(c) = self.chunks.get(&(x >> 4, z >> 4)) else { continue };
             let mut drop = 0;
-            while drop < HEIGHT_SCAN && self.get_block(p[0] + dx, p[1] - 1 - drop, p[2] + dz) == 0 {
+            while drop < HEIGHT_SCAN && (0..256).contains(&(p[1] - 1 - drop)) && c.get_block(x & 15, p[1] - 1 - drop, z & 15) == 0 {
                 drop += 1;
             }
             best = best.max(drop);

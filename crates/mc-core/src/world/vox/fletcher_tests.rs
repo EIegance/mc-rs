@@ -339,26 +339,24 @@ mod h3 {
 
     #[test]
     fn vox_h3_the_bow_is_for_the_far_the_high_and_the_unreachable() {
-        let c = VoxConfig::default();
         // on the level: the sword up to 8 blocks, the bow from 8 to 20, nothing beyond
-        assert!(!use_bow(&c, &sit(5.0)) && use_bow(&c, &sit(8.0)) && use_bow(&c, &sit(20.0)) && !use_bow(&c, &sit(21.0)));
+        assert!(!use_bow(&sit(5.0)) && use_bow(&sit(8.0)) && use_bow(&sit(20.0)) && !use_bow(&sit(21.0)));
         // shoots at an unreachable target (the chase stalled), however near, down to the melee range
-        assert!(use_bow(&c, &BowSituation { unreachable: true, ..sit(5.0) }));
+        assert!(use_bow(&BowSituation { unreachable: true, ..sit(5.0) }));
         // uses the bow from a wall: 3+ blocks above the target
-        assert!(use_bow(&c, &BowSituation { dy: 3.0, ..sit(5.0) }) && !use_bow(&c, &BowSituation { dy: 2.0, ..sit(5.0) }));
+        assert!(use_bow(&BowSituation { dy: 3.0, ..sit(5.0) }) && !use_bow(&BowSituation { dy: 2.0, ..sit(5.0) }));
         // a guard BELOW its target gets nothing from the height rule
-        assert!(!use_bow(&c, &BowSituation { dy: -4.0, ..sit(5.0) }));
+        assert!(!use_bow(&BowSituation { dy: -4.0, ..sit(5.0) }));
     }
 
     #[test]
     fn vox_h3_no_shot_through_a_villager_or_a_wall_and_the_sword_when_close() {
-        let c = VoxConfig::default();
-        assert!(!use_bow(&c, &BowSituation { ally_in_line: true, ..sit(12.0) }), "a villager in the line");
-        assert!(!use_bow(&c, &BowSituation { sees: false, unreachable: true, ..sit(12.0) }), "no line of sight");
+        assert!(!use_bow(&BowSituation { ally_in_line: true, ..sit(12.0) }), "a villager in the line");
+        assert!(!use_bow(&BowSituation { sees: false, unreachable: true, ..sit(12.0) }), "no line of sight");
         // swaps to the sword when close, whatever else holds
-        assert!(!use_bow(&c, &BowSituation { unreachable: true, dy: 5.0, using: true, ..sit(3.4) }));
+        assert!(!use_bow(&BowSituation { unreachable: true, dy: 5.0, using: true, ..sit(3.4) }));
         // the bow in hand stays out between the melee range and the far band's inner edge (no flicker at 8 blocks)
-        assert!(use_bow(&c, &BowSituation { using: true, ..sit(6.0) }) && !use_bow(&c, &sit(6.0)));
+        assert!(use_bow(&BowSituation { using: true, ..sit(6.0) }) && !use_bow(&sit(6.0)));
     }
 
     #[test]

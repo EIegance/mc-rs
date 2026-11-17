@@ -588,7 +588,7 @@ mod tests {
     /// With `World::new(true)` and no `w.vox`: `vox_tactics_tick` and `vox_tactics_move` return at once (`false`), `vox_tactics_watch_cell` is `None`.
     #[test]
     fn with_the_overhaul_off_nothing_runs() {
-        let mut w = World::new(true);
+        let w = World::new(true);
         assert!(w.vox.is_none());
         assert_eq!(w.vox_tactics_watch_cell(1), None);
     }
