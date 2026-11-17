@@ -379,7 +379,7 @@ mod tests {
             ("layers.sub_biomes", json!([{"parent": 40, "biome": 41, "odds": 3}, {"parent": 1, "biome": 40, "odds": 3}])),
             ("layers.biome_sizes", json!([{"biome": 40, "size": 2.0}, {"biome": 41, "size": 2.0}])),
             ("layers.biome_rivers", json!([{"biome": 40, "rivers": "avoid"}, {"biome": 41, "rivers": "avoid"}])),
-            ("layers.shore_variants", json!([{"biome": 40, "width": [2.0, 4.0]}, {"biome": 41, "width": [2.0, 4.0], "replaces": [16], "parents": [40, 1]}, {"biome": 41, "width": [2.0, 4.0], "replaces": [40]}])),
+            ("layers.shore_variants", json!([{"biome": 40, "width": [4.0, 8.0]}, {"biome": 41, "width": [4.0, 8.0], "replaces": [16], "parents": [40, 1]}, {"biome": 41, "width": [4.0, 8.0], "replaces": [40]}])),
         ];
         let mut doc = e.doc().clone();
         for (p, v) in edits.drain(..) {

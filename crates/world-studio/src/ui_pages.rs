@@ -1149,7 +1149,7 @@ mod tests {
         if let Op::Set(p, v) = crate::vertical::add_rule(e.doc(), &name) {
             e.set(&p, v, 2.0).unwrap();
         }
-        e.set("layers.shore_variants", json!([{"biome": 41, "width": [2.0, 4.0]}]), 3.0).unwrap();
+        e.set("layers.shore_variants", json!([{"biome": 41, "width": [4.0, 8.0]}]), 3.0).unwrap();
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         e
     }
