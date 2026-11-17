@@ -559,12 +559,13 @@ fn sample(dir: &Path, cnt: &Option<hw::Counter>, center: (i32, i32), n: usize) -
     let ins = || cnt.as_ref().map_or(0, hw::Counter::read);
     let mut out = Vec::new();
     for zstd in [false, true] {
-        let (mut ri, mut ei, mut ci, mut raw, mut wire, mut ns, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut ri, mut ei, mut ci, mut raw, mut wire, mut ns, mut done, mut nsec) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         for &(cx, cz) in &picks {
             let (n0, i0) = (hw::cpu_ns(3), ins());
             let FarRead::Chunk { chunk, .. } = reader.read(cx, cz, true) else { continue };
             let i1 = ins();
-            let (bytes, _, _) = crate::data::write_chunk_data(&chunk, true, 65535, true);
+            let (bytes, secs, _) = crate::data::write_chunk_data(&chunk, true, 65535, true);
+            nsec += u64::from((secs as u32).count_ones());
             let i2 = ins();
             let comp = crate::data::compress_wire(&bytes, zstd);
             let i3 = ins();
@@ -579,8 +580,9 @@ fn sample(dir: &Path, cnt: &Option<hw::Counter>, center: (i32, i32), n: usize) -
         }
         let d = done.max(1) as f64;
         out.push(format!(
-            "reader, one chunk, {} ({done} chunks): read {:.0}k instr, encode {:.0}k, compress {:.0}k, total {:.0}k instr = {:.2} ms cpu | raw {:.1} KB -> wire {:.1} KB",
+            "reader, one chunk, {} ({done} chunks, {:.1} sections each): read {:.0}k instr, encode {:.0}k, compress {:.0}k, total {:.0}k instr = {:.2} ms cpu | raw {:.1} KB -> wire {:.1} KB",
             if zstd { "zstd" } else { "deflate" },
+            nsec as f64 / d,
             ri as f64 / d / 1000.0,
             ei as f64 / d / 1000.0,
             ci as f64 / d / 1000.0,
