@@ -228,8 +228,8 @@ pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
         l.equipment[0] = None;
     }
     // (A4-4) the goods of a work visit: the bit is set by the beat's tick and cleared by the goal's stop
-    let want = if v.activity == act::WORK || (v.intent == intent::TO_WORK && v.activity == act::IDLE) {
-        // (AI-4: the tool is in the hand already on the way to work)
+    let want = if v.activity == act::WORK || (v.intent == intent::TO_WORK && v.activity == act::IDLE && v.flags & crate::vox_ext::types::flag::CARRY == 0) {
+        // (AI-4: the tool is in the hand already on the way to work; a work visit carries the goods of the trade instead, A4-4)
         held_item(v.prof)
     } else if v.flags & crate::vox_ext::types::flag::CARRY != 0 && v.activity == act::GATHER {
         // (A5-4) a food role at its stall of the meeting area holds the food it hands out (the plaza tick sets the bit while it has some)
