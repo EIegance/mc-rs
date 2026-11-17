@@ -356,3 +356,24 @@ fn an_old_config_without_the_field_loads_and_an_empty_list_leaves_the_document()
     assert_eq!(f.placement.spacing, 32);
     assert!(problems(&[f], &|_| true).is_empty());
 }
+
+#[test]
+fn unknown_keys_are_refused_at_every_level_like_the_rest_of_the_config() {
+    let ok = r#"{"variants":[{"primitives":[{"kind":"box"}]}]}"#;
+    assert!(serde_json::from_str::<CustomFeature>(ok).is_ok());
+    for bad in [
+        r#"{"colour":1,"variants":[]}"#,
+        r#"{"variants":[{"wieght":2,"primitives":[]}]}"#,
+        r#"{"variants":[{"primitives":[{"kind":"box","shape":1}]}]}"#,
+        r#"{"variants":[{"primitives":[{"material":[{"block":1,"amount":2}]}]}]}"#,
+        r#"{"variation":{"twist":1}}"#,
+        r#"{"placement":{"altitude":[1,2]}}"#,
+        r#"{"placement":{"cluster":{"count":[1,2],"radius":3,"shape":1}}}"#,
+    ] {
+        assert!(serde_json::from_str::<CustomFeature>(bad).is_err(), "{bad} should be refused");
+    }
+    // a whole config with a misspelt key inside a feature is refused too
+    let mut v = serde_json::to_value(mc_worldgen_config::GenConfig { custom_features: vec![CustomFeature::new()], ..Default::default() }).unwrap();
+    v["custom_features"][0]["placement"]["typo"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<mc_worldgen_config::GenConfig>(v).is_err());
+}

@@ -112,6 +112,7 @@ pub enum PrimMode {
 
 /// One block of a mix, with its weight.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MixEntry {
     /// The block id (0 = leave a gap).
     pub block: i32,
@@ -130,6 +131,7 @@ impl MixEntry {
 
 /// One primitive of a shape. Every range is drawn per copy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Primitive {
     #[serde(default)]
     pub kind: PrimKind,
@@ -192,6 +194,7 @@ impl Primitive {
 
 /// One shape of a feature, picked by weight.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FeatureVariant {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -209,6 +212,7 @@ impl FeatureVariant {
 
 /// What makes every copy different: turns, mirror, scale and erosion.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Variation {
     /// Turn each copy by a random multiple of 90 degrees.
     #[serde(default = "d_true")]
@@ -322,6 +326,7 @@ impl Replace {
 
 /// Groups: a lattice point makes `count` copies within `radius` blocks of it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Cluster {
     pub count: [u32; 2],
     pub radius: f32,
@@ -335,6 +340,7 @@ impl Default for Cluster {
 
 /// The placement rules of a feature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Placement {
     /// The biome of the anchor column is one of these (empty = any).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -448,6 +454,7 @@ impl Placement {
 
 /// One custom feature.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomFeature {
     /// The format of this definition (a later builder reads older numbers).
     #[serde(default = "d_version", skip_serializing_if = "is_v1")]

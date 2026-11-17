@@ -72,3 +72,4 @@ size for now ("sample copy: N blocks, W x H x D").
 - A surface copy can be cut by a cave carved afterwards (cobblestone is not carved by vanilla caves; stone is).
 - Slope and water are judged on 4-block grid columns, not on every block.
 - Config files without the field load as before; `FORMAT_VERSION` is unchanged (an additive field).
+- Unknown keys are refused (`deny_unknown_fields` on every struct), as in the rest of mc-worldgen-config; a newer pack is refused by an older game or Studio.
