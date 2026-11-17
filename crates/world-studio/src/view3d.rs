@@ -1141,7 +1141,7 @@ impl View3d {
             self.cam_fit = false;
         }
         if resp.hovered() {
-            let scroll = crate::wheel::take(&ctx);
+            let scroll = crate::wheel::take(ctx);
             if scroll != 0.0 {
                 self.cam.zoom(scroll);
                 self.cam_fit = false;
