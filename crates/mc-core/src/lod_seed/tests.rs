@@ -414,3 +414,13 @@ fn nodes_far_from_the_origin_and_at_every_level_work() {
         assert!(n.contains_key(&0), "level {level}: the lowest row (bedrock) is there");
     }
 }
+
+/// A hostile server's config (octave count 10^8, which the generator would allocate 200 GB for) is refused before any generator is built.
+#[test]
+fn a_wire_config_the_generator_would_refuse_is_not_decoded() {
+    let mut g = GenConfig::vanilla(WorldGeneratorType::Default);
+    g.terrain.octaves[0] = 100_000_000;
+    let bytes = info(5, g, WorldBounds::VANILLA).to_wire();
+    assert!(SeedInfo::from_wire(&bytes).is_none(), "octaves 10^8 is refused, no seed terrain");
+    assert!(SeedInfo::from_wire(&vanilla(5).to_wire()).is_some(), "the vanilla config still decodes");
+}
