@@ -111,20 +111,16 @@ fn vox_h2_an_l5_armorer_delivers_three_pieces_in_one_day_and_an_l1_armorer_one()
         let id = kiln_for(&mut w, level);
         let mut t = 6000;
         let mut trace = Vec::new();
-        let mut walk = Vec::new();
-        let _ = &mut walk;
         for _ in 0..60 {
             run(&mut w, t, 100);
             t += 100;
-            let p = super::walk_tests::at(&w, id);
-            walk.push((t, p.0 as i32, p.2 as i32, vox_of(&w, id).carry.map(|c| c.id)));
             let now = (vox_of(&w, id).walks, super::chain_tests::store_ids(&w, super::chain_tests::KILN).len(), super::chain_tests::store_ids(&w, super::chain_tests::POST).len());
             if trace.last().map(|x: &(i64, (u8, usize, usize))| x.1) != Some(now) {
                 trace.push((t, now));
             }
         }
         let armour = |st: &ItemStack| gear_of(st.id).is_some_and(|g| g.0 != crate::vox_ext::work::GearSlot::Weapon);
-        assert_eq!(count_in(&w, super::chain_tests::POST, armour), want, "level {level}: post {:?}, trace {trace:?}, walk {:?}, villager {:?}, items {:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST), &walk[..30], { let v = vox_of(&w, id); (v.carry, v.to, v.inventory, v.flags, super::walk_tests::at(&w, id)) }, w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some((i.stack.id, i.base.x as i32, i.base.z as i32)) } else { None }).collect::<Vec<_>>());
+        assert_eq!(count_in(&w, super::chain_tests::POST, armour), want, "level {level}: post {:?}, trace {trace:?}, villager {:?}, items {:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST), { let v = vox_of(&w, id); (v.carry, v.to, v.inventory, v.flags, super::walk_tests::at(&w, id)) }, w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some((i.stack.id, i.base.x as i32, i.base.z as i32)) } else { None }).collect::<Vec<_>>());
         assert_eq!(vox_of(&w, id).walks as i32, want, "level {level}: the walks of the day");
     }
 }
