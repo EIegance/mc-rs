@@ -3704,7 +3704,9 @@ impl World {
                     }
                     if ax.kind == MobKind::Villager && self.vox_tactics_move(e, l, nav, ax) {
                         // VOX-TACTICS hook 2: a guard holding a place does not walk at its target
-                    } else if !(d > range_sq) && *seen_target_ticks >= 20 {
+                    } else if !(d > range_sq) && (*seen_target_ticks >= 20 || (ax.kind == MobKind::Villager && sees)) {
+                        // (VOX H3: a guard that has its target in range and in sight stands and shoots at once: the skeleton's 20 ticks of advance would walk it into sword range
+                        // before the first arrow)
                         nav.path = None;
                     } else if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
                         // DMD-AI: on the cadence, to the approach point (or where the target was last seen), not a search every tick
