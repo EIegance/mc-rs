@@ -612,9 +612,9 @@ mod tests {
         assert_eq!(crafted(on, &grid_of([[a, a, a], [a, a, None], [None; 3]])), None);
         let glass = Some((20, 0));
         assert_eq!(crafted(on, &grid_of([[glass; 3], [glass; 3], [None; 3]])), None, "6 glass -> 16 glass panes is the vanilla table's");
-        // the recipe table: 16 + 16 gated by the stained glass switch, the observer, and the wither rose's dye
-        assert_eq!(RECIPES.len(), 35);
-        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::Stonecutter && RECIPES[33].feature == Feature::Observer && RECIPES[34].feature == Feature::WitherRose);
+        // the recipe table: 16 + 16 gated by the stained glass switch, the observer, the wither rose's dye and the coarse dirt
+        assert_eq!(RECIPES.len(), 36);
+        assert!(RECIPES.iter().filter(|r| r.feature == Feature::StainedGlass).count() == 32 && RECIPES[32].feature == Feature::Stonecutter && RECIPES[33].feature == Feature::Observer && RECIPES[34].feature == Feature::WitherRose && RECIPES[35].feature == Feature::CoarseDirt);
         assert!(crafts(on, STAINED_GLASS) && crafts(on, STAINED_GLASS_PANE) && !crafts(Backports::none(), STAINED_GLASS) && !crafts(on, 205));
         // a 2 x 2 grid (the inventory) cannot hold either
         let two: [Option<ItemStack>; 4] = std::array::from_fn(|_| Some(ItemStack::new(20, 1, 0)));
