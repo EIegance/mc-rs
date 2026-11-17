@@ -27,6 +27,9 @@ the attack goal's own chase, exactly as before.
 | **Fall back** | once per fight; below 30 % health (user 2026-11-17; a guard goes home at 25 %) with the enemy within 5 blocks, or a creeper within 6 blocks of a guard that can shoot; its post or the bell is 4+ blocks away and not behind the enemy | A wounded guard breaks off, runs to its post (else the bell, where others gather), and turns round there. A bow guard backs away from a creeper. | Arrives; 5 s. |
 | **Watch** | the fight ended while it held a wall or its ground for 2+ s | The guard stays where it held for 3-6 s before going back to its round. | The time. |
 
+Note (H3 finish): a guard with the bow out stands and shoots as soon as its target is in range and in sight (the ranged goal's skeleton advance of 20 ticks is skipped for
+villagers), so a hold on a wall starts before the guard can walk off the edge.
+
 ## Why it is occasional, not constant
 
 - **Situations are rare by themselves**: a wall hold needs a bow, arrows, a high post and the guard on it; manning the wall needs the alarm.
