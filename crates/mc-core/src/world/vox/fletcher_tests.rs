@@ -232,6 +232,14 @@ fn set_target(w: &mut World, who: u64, target: u64) {
     m.mob.attack_target = Some(target);
 }
 
+/// Holds the mob `id` at (x, z) (a zombie that walks at a guard is close before the first arrow's 20 to 60 tick reload is over: the bow cases need a target that stays).
+fn pin(w: &mut World, id: u64, x: f64, z: f64) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z) = (0.0, 0.0, 0.0);
+    }
+}
+
 fn arrows_flying(w: &World) -> usize {
     w.entity_map.values().filter(|e| matches!(e, Entity::Arrow(_))).count()
 }
@@ -247,6 +255,7 @@ fn vox_a59_a_guard_on_duty_with_a_bow_and_arrows_shoots_the_zombie_and_the_bow_w
     let mut hand_seen = false;
     let mut in_store = count(&w, POST, ARROW);
     for t in 0..300 {
+        pin(&mut w, z, 17.5, 0.5);
         run(&mut w, 6000 + t, 1);
         // (a shot is an arrow leaving the post store in the tick the arrow entity is made: at point-blank range the zombie is hit before the tick ends, so the entity
         // itself is not always there to be seen at the end of a tick)
@@ -278,7 +287,11 @@ fn vox_a59_out_of_arrows_the_guard_takes_the_sword_back_and_fights_in_melee() {
     let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 1, 0)]);
     let z = zombie_at(&mut w, 18.5, 0.5);
     set_target(&mut w, g, z);
-    run(&mut w, 6000, 600);
+    for t in 0..120 {
+        pin(&mut w, z, 18.5, 0.5);
+        run(&mut w, 6000 + t, 1);
+    }
+    run(&mut w, 6120, 480);
     assert_eq!(count(&w, POST, ARROW), 0, "the arrow was shot (H3: at the far enemy; close up the sword)");
     let m = mob(&w, g);
     assert_eq!(m.living.equipment[0].as_ref().map(|s| s.id), Some(SWORD), "the sword is back in hand");
@@ -403,7 +416,7 @@ mod h3 {
     use super::super::archers::{arrow_damage, can_shoot_now, ARROW_SPEED_CAP, DAMAGE, DAMAGE_LEVEL};
     use super::super::tactics::{Stance, WATCH_EXTRA, WATCH_TICKS};
     use super::super::walk_tests::{at, dist, flat, put, run, spawn, vox_of};
-    use super::{bow, count, guard, mob, set_target, village_at_post, zombie_at, POST, SWORD};
+    use super::{bow, count, guard, mob, pin, set_target, village_at_post, zombie_at, POST, SWORD};
     use crate::vox_ext::types::duty;
 
     /// A 5 x 5 tower, 4 blocks high over the flat ground (top surface y = 65), its guard post in the middle of the top.
@@ -521,8 +534,9 @@ mod h3 {
         let z = zombie_at(&mut w, 31.5, 0.5);
         set_target(&mut w, g, z);
         let (mut bow_at, mut held_wall, mut dmg, mut came_down) = (None, false, Vec::new(), false);
-        // (60 ticks: the zombie that reaches the foot of the wall is under the guard's line of sight, and after 3 s of that the hold ends by design)
-        for t in 0..60 {
+        // (the zombie is held where it is: one that reaches the foot of the wall is under the guard's line of sight, and after 3 s of that the hold ends by design)
+        for t in 0..150 {
+            pin(&mut w, z, 31.5, 0.5);
             run(&mut w, 6000 + t, 1);
             came_down |= at(&w, g).1 < 64.5;
             if bow_at.is_none() && in_hand(&w, g) == Some(BOW) {
@@ -538,7 +552,11 @@ mod h3 {
         assert!(!dmg.is_empty() && dmg.iter().all(|d| (d - dmg[0]).abs() < 1e-9), "the same damage every shot: {dmg:?}");
         let scale = dmg[0] * ARROW_SPEED_CAP / DAMAGE;
         assert!((0.8..1.6).contains(&scale), "a level-1 guard's arrow is about {DAMAGE} hit: scale {scale}");
-        let _ = z;
+        let hurt = match w.entity_map.get(&z) {
+            Some(Entity::PathMob(m)) => m.living.health < 20.0 || m.base.removed,
+            _ => true,
+        };
+        assert!(hurt, "the zombie took arrows");
     }
 
     #[test]
@@ -548,7 +566,10 @@ mod h3 {
         let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 60, 0)]);
         let z = zombie_at(&mut w, 31.5, 0.5);
         set_target(&mut w, g, z);
-        run(&mut w, 6000, 60);
+        for t in 0..60 {
+            pin(&mut w, z, 31.5, 0.5);
+            run(&mut w, 6000 + t, 1);
+        }
         assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::HoldWall));
         assert_eq!(w.vox_tactics_watch_cell(g), None, "no watch while it fights");
         // the enemy is gone: the guard watches from where it held, for 3 to 6 seconds, then the record frees
@@ -616,20 +637,19 @@ mod h3 {
         let z = zombie_at(&mut w, 16.5, 0.5);
         set_target(&mut w, g, z);
         let (mut bow_seen, mut shot) = (false, false);
-        let mut close = None;
-        for t in 0..400 {
+        for t in 0..150 {
+            pin(&mut w, z, 16.5, 0.5);
             run(&mut w, 6030 + t, 1);
             bow_seen |= in_hand(&w, g) == Some(BOW);
             shot |= count(&w, POST, ARROW) < 30;
-            if let Some(Entity::PathMob(m)) = w.entity_map.get(&z).filter(|_| close.is_none()) {
-                if !m.base.removed && dist(at(&w, g), m.base.x, m.base.z) < 2.5 {
-                    close = Some(t);
-                }
-            }
         }
         assert!(bow_seen && shot, "the bow came out for the far enemy");
-        assert!(close.is_some(), "the zombie came close");
-        // a moment after it got close the guard fights with the sword (checked at the end: the zombie is dead or adjacent)
+        // the enemy comes close (held 2 blocks from the guard): the sword is back within a second
+        for t in 0..30 {
+            let (gx, gz) = (at(&w, g).0, at(&w, g).2);
+            pin(&mut w, z, gx + 2.0, gz);
+            run(&mut w, 6180 + t, 1);
+        }
         assert_eq!(in_hand(&w, g), Some(SWORD), "the sword is back");
         assert!(mob(&w, g).goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::MeleeAttack { .. })));
     }
