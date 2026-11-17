@@ -15,7 +15,7 @@
 //! in `main.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// The registry key of the scale (a slider over [`STEPS`]; the store holds the word, `1.25`, `2`, ...).
@@ -223,12 +223,18 @@ pub struct Active {
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+/// Whether `ACTIVE` holds a frame: the normal frame's calls (`gui_base`, `pixel_scale`) cost one atomic load and no lock.
+static ACTIVE_NOW: AtomicBool = AtomicBool::new(false);
 
 pub fn set_active(a: Option<Active>) {
+    ACTIVE_NOW.store(a.is_some(), Ordering::Release);
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = a;
 }
 
 pub fn active() -> Option<Active> {
+    if !ACTIVE_NOW.load(Ordering::Acquire) {
+        return None;
+    }
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
