@@ -128,3 +128,17 @@ World Studio: the **Entities** page makes a variant from a base mob (texture imp
 the resulting numbers, AI, daylight, drops, sounds); the **Spawns** page is one table of rules (each row: mob, list, weight, group, light, height, time,
 dimension, biomes) with a by-biome summary; the **Textures** page lists the pack's sheets (import, replace, remove, save). There is no model turntable
 in the Studio (the model code is the client's): the texture sheet is shown magnified.
+
+## Parts: share one biome, structure or loot table (`.mcpart`)
+
+User 2026-11-16: "we need to be able to import and export biomes and other features made, so someone could make a biome then add it to a pack".
+A **part** is a zip with `part.json` (`kind` "mcpart", `version`, `studio`, texts, `items`) and the files the items refer to (the `.mcsp` layout:
+`structures/`, `entities/`, `loot/`, `textures/entity/`, `worldgen/stamps/`). Items: biomes (with their placement rows as an option), custom trees,
+formations, regions, shore variants, custom features, ores, stamps, structures, entity variants, spawn rules, loot tables, entity textures.
+- **Export** ("Export..." next to an item, "Export parts..." on the Pack page and in the File menu): a tree to pick items; what they need is added and
+  listed with checkboxes (a biome's stamps and biomes, a structure's loot table, an entity's texture and loot table ...).
+- **Import** ("Import parts..." in the File menu and on the Pack page, or drop the file on the window): shows what the file holds, tick items; biomes
+  get the next free id from 40 (never reused), other kinds are matched by name and a clash is renamed (`name_2`, titles "(2)"); references between
+  the imported pieces follow. The world gen edit is one undo step; the result window has "Undo this import". Anything invalid goes to Problems.
+- A file of a newer format is read as far as this Studio knows it, with a warning; an unknown key in the same format is refused.
+Code: `crates/world-studio/src/parts.rs`, `parts_ui.rs`; decisions: `docs/decisions/pending/studio-parts.md`.
