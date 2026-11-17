@@ -419,6 +419,15 @@ pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'sta
     APPS.iter().filter(|(_, stem)| in_use(&install.join(exe_file(stem)))).map(|(name, _)| *name).collect()
 }
 
+fn refuse_if_running(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Result<(), UpdateError> {
+    let running = running_apps(install, in_use);
+    if running.is_empty() {
+        Ok(())
+    } else {
+        Err(UpdateError::Refused(blocked_text(&running)))
+    }
+}
+
 /// The sentence for an install that cannot be touched while `running` run.
 pub fn blocked_text(running: &[&str]) -> String {
     format!("Close {} to install the update.", running.join(", "))
@@ -509,6 +518,10 @@ fn run_locked(
         report.bytes_downloaded += got;
         emit(Phase::Downloading, done, &cur, progress);
     }
+    // The download took a while (minutes): no program of the suite may have started meanwhile (a running exe over half-replaced files, or a swap
+    // that fails with "access denied"). Nothing is changed yet when this refuses, and the blobs stay staged for the next try.
+    cancelled(cancel)?;
+    refuse_if_running(install, in_use)?;
     // 2. lay the blobs out under their paths (a blob used by one path is moved, by several is copied)
     emit(Phase::Installing, total, &cur, progress);
     let _ = std::fs::remove_dir_all(&files_dir);
@@ -530,13 +543,9 @@ fn run_locked(
             std::fs::copy(&blob, &dst)?;
         }
     }
-    // 3. swap in (all or nothing). The download took a while: no program of the suite may have started meanwhile (a running exe over half-replaced
-    // files, or a swap that fails with "access denied"). Nothing is changed yet when this refuses; the staged files stay for the next try.
+    // 3. swap in (all or nothing). Checked again right before: laying the files out took a moment too.
     cancelled(cancel)?;
-    let running = running_apps(install, in_use);
-    if !running.is_empty() {
-        return Err(UpdateError::Refused(blocked_text(&running)));
-    }
+    refuse_if_running(install, in_use)?;
     let defer_lc: BTreeSet<String> = defer.iter().map(|d| d.to_ascii_lowercase()).collect();
     let (now, later): (Vec<&SuiteFile>, Vec<&SuiteFile>) = p.changed.iter().partition(|f| !defer_lc.contains(&f.path.to_ascii_lowercase()));
     for f in &now {
