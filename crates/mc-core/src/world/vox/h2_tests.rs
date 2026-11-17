@@ -108,12 +108,17 @@ fn vox_h2_an_l5_armorer_delivers_three_pieces_in_one_day_and_an_l1_armorer_one()
         let mut w = flat(VoxConfig::default());
         let id = kiln_for(&mut w, level);
         let mut t = 6000;
+        let mut trace = Vec::new();
         for _ in 0..60 {
             run(&mut w, t, 100);
             t += 100;
+            let now = (vox_of(&w, id).walks, super::chain_tests::store_ids(&w, super::chain_tests::KILN).len(), super::chain_tests::store_ids(&w, super::chain_tests::POST).len());
+            if trace.last().map(|x: &(i64, (u8, usize, usize))| x.1) != Some(now) {
+                trace.push((t, now));
+            }
         }
         let armour = |st: &ItemStack| gear_of(st.id).is_some_and(|g| g.0 != crate::vox_ext::work::GearSlot::Weapon);
-        assert_eq!(count_in(&w, super::chain_tests::POST, armour), want, "level {level}: post {:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST));
+        assert_eq!(count_in(&w, super::chain_tests::POST, armour), want, "level {level}: post {:?}, trace {trace:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST));
         assert_eq!(vox_of(&w, id).walks as i32, want, "level {level}: the walks of the day");
     }
 }
