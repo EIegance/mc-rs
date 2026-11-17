@@ -205,7 +205,9 @@ impl World {
 
     /// AI-1: the walk speed with the hurry rules: running on the alarm of the village, a quicker walk in the rain (a pace of 0.7 or more is already hurried).
     fn vox_hurry(&self, x: f64, z: f64, base: f64) -> f64 {
-        let Some(vox) = self.vox.as_ref() else { return base };
+        if self.vox.is_none() {
+            return base;
+        }
         if base >= 0.7 {
             return base;
         }

@@ -66,8 +66,8 @@ fn p2_a_carrier_ends_the_delivery_when_the_walk_was_given_up() {
     let mut w = flat(cfg);
     w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 1, center: (0, 61, 0), radius: 60, ..Default::default() });
     let dest = [22, 61, 0];
-    for x in 16..=28 {
-        for z in -6..=6 {
+    for x in 16..=28i32 {
+        for z in -6..=6i32 {
             if (x - 22).abs() == 6 || z.abs() == 6 {
                 for y in 61..=63 {
                     put(&mut w, x, y, z, 7, 0);
