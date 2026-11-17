@@ -1329,6 +1329,15 @@ impl Game {
         v
     }
 
+    /// RD80-1: the world's chunk table gets room for the whole render window at once. Its buckets hold a whole chunk each (1.4 KB), so at RD 80 the table grew from 16k to 32k buckets
+    /// while the window filled: moved about 20 MB and allocated 46 MB in one frame (a 20-40 ms hitch). A no-op once it has the room (a new world, another render distance, ask again).
+    fn reserve_chunk_table(&mut self) {
+        let side = render_world::chunk_count(self.view_distance).max(0) as usize + 2;
+        if let Some(w) = self.world.as_mut() {
+            w.reserve_chunks(side * side);
+        }
+    }
+
     /// Slice M1: frees what only a position the window and the loaded chunks have both left could still hold. Vanilla's render
     /// chunks are the window's slots (`WorldRenderer.chunks`): after a teleport `sortChunks` gives every slot a new position and the
     /// old sections do not exist any more. The port keys sections by absolute position and kept the display lists and the dirty
@@ -1469,6 +1478,7 @@ impl Game {
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
+            self.reserve_chunk_table();
             crate::frame_log::span("prune", || self.prune_render_window());
         }
         if mc_core::memstat::enabled() && self.age % 600 == 0 {
