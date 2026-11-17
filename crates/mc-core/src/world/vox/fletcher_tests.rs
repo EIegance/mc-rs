@@ -534,11 +534,17 @@ mod h3 {
         let z = zombie_at(&mut w, 31.5, 0.5);
         set_target(&mut w, g, z);
         let (mut bow_at, mut held_wall, mut dmg, mut came_down) = (None, false, Vec::new(), false);
+        let mut trace = String::new();
         // (the zombie is held where it is: one that reaches the foot of the wall is under the guard's line of sight, and after 3 s of that the hold ends by design)
         for t in 0..150 {
             pin(&mut w, z, 31.5, 0.5);
             run(&mut w, 6000 + t, 1);
             came_down |= at(&w, g).1 < 64.5;
+            if t % 5 == 0 && t < 100 {
+                let m = mob(&w, g);
+                trace += &format!("t{t} p=({:.1},{:.1},{:.1}) tgt={:?} flags={} hand={:?} stance={:?} ranged={}
+", m.base.x, m.base.y, m.base.z, m.mob.attack_target, vox_of(&w, g).flags & crate::vox_ext::types::flag::ARCHER, in_hand(&w, g), w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), m.goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::ProjectileAttack { .. })));
+            }
             if bow_at.is_none() && in_hand(&w, g) == Some(BOW) {
                 bow_at = Some(t);
             }
@@ -547,7 +553,8 @@ mod h3 {
         }
         assert!(bow_at.is_some_and(|t| t <= 20), "the bow is in hand within a second: {bow_at:?}");
         assert!(held_wall, "the guard held the wall");
-        assert!(!came_down, "it stayed on the tower: {:?}", at(&w, g));
+        assert!(!came_down, "it stayed on the tower: {:?}
+{trace}", at(&w, g));
         assert!(count(&w, TOWER, ARROW) < 20, "arrows left the post store");
         assert!(!dmg.is_empty() && dmg.iter().all(|d| (d - dmg[0]).abs() < 1e-9), "the same damage every shot: {dmg:?}");
         let scale = dmg[0] * ARROW_SPEED_CAP / DAMAGE;
@@ -637,13 +644,20 @@ mod h3 {
         let z = zombie_at(&mut w, 16.5, 0.5);
         set_target(&mut w, g, z);
         let (mut bow_seen, mut shot) = (false, false);
+        let mut trace = String::new();
         for t in 0..150 {
             pin(&mut w, z, 16.5, 0.5);
             run(&mut w, 6030 + t, 1);
+            if t % 5 == 0 && t < 100 {
+                let m = mob(&w, g);
+                trace += &format!("t{t} p=({:.1},{:.1}) tgt={:?} flags={} hand={:?} ranged={} arrows={} stall={:?}
+", m.base.x, m.base.z, m.mob.attack_target, vox_of(&w, g).flags & crate::vox_ext::types::flag::ARCHER, in_hand(&w, g), m.goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::ProjectileAttack { .. })), count(&w, POST, ARROW), w.vox.as_ref().unwrap().rt.bow_stall.get(&g));
+            }
             bow_seen |= in_hand(&w, g) == Some(BOW);
             shot |= count(&w, POST, ARROW) < 30;
         }
-        assert!(bow_seen && shot, "the bow came out for the far enemy");
+        assert!(bow_seen && shot, "the bow came out for the far enemy: {bow_seen} {shot}
+{trace}");
         // the enemy comes close (held 2 blocks from the guard): the sword is back within a second
         for t in 0..30 {
             let (gx, gz) = (at(&w, g).0, at(&w, g).2);
