@@ -137,6 +137,8 @@ pub struct VoxRuntime {
     pub hostiles: Option<HostileList>,
     /// The tick `walks` was last pruned.
     pub walks_pruned: i64,
+    /// AI-3 (M3: per villager): the tick and the `goto` of the pick that replaced a running schedule goal: the goal's stop keeps the path when the next goal walks to the same cell.
+    pub next_goto: std::collections::HashMap<u64, (i64, (i32, i32, i32))>,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
     pub beats: beats::BeatRt,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.

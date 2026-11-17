@@ -110,6 +110,11 @@ impl World {
         ok
     }
 
+    /// AI-3: the villager's last walk went to `goto` and was seen a moment ago with a path running (a goal that replaced the walking one keeps it).
+    pub(in crate::world) fn vox_walk_continues(&self, id: u64, goto: (i32, i32, i32)) -> bool {
+        self.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).is_some_and(|w| w.has_path && w.to == goto && self.time - w.seen <= 4)
+    }
+
     /// AI-1: the walk's path is still running and the walker has moved: nothing to search.
     fn vox_walk_keep(&mut self, e: &EntityBase, nav: &mut Navigation, speed: f64) -> bool {
         let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) else { return false };

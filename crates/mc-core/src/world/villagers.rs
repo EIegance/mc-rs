@@ -419,14 +419,17 @@ impl World {
                 self.nav_move_along(e, l, nav, p, s);
             }
             Goal::StopFollowingCustomer => nav.path = None,
-            // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped)
+            // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped.
+            // AI-3: not the path of the goal this one replaced on its way to the same cell)
             // AI-2 / AI-7: the errand begins: the night door rule lets go (its goal may still run until its next check) and the walker passes fence gates
-            Goal::VoxSchedule { .. } => {
+            Goal::VoxSchedule { goto, .. } => {
                 ax.vil.vox_errand = true;
                 nav.can_open_doors = true;
                 nav.can_walk_through_doors = true;
                 nav.can_pass_gates = true;
-                nav.path = None;
+                if !self.vox_walk_continues(e.id, *goto) {
+                    nav.path = None;
+                }
             }
             Goal::StayIndoors { door, x, .. } => {
                 *x = -1;
@@ -482,7 +485,7 @@ impl World {
         let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
-            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav, ax),
+            Goal::VoxSchedule { .. } => self.vox_goal_stop(e.id, goal, nav, ax),
             Goal::StopFollowingCustomer => ax.vil.customer = None,
             Goal::StayIndoors { door, x, y } => {
                 let d = &self.villages.doors[door.expect("started with a door")];
