@@ -220,6 +220,7 @@ fn a_gate_closes_behind_its_opener_and_waits_for_the_sheep_in_the_gateway() {
     let nodes = vec![(16, 61, 21), (17, 61, 21), (18, 61, 21), (19, 61, 21), (20, 61, 21)];
     let mut t = 1000;
     for visit in 0..20 {
+        w.time = t;
         k.nav.path = Some(crate::world::ai::Path { nodes: nodes.clone(), current: 0, length: 5 });
         // the sheep stand where the keeper comes: one in the gateway
         for (i, &(x, z)) in [(18.5, 21.5), (19.5, 21.5), (19.5, 20.5), (19.5, 22.5)].iter().enumerate() {
