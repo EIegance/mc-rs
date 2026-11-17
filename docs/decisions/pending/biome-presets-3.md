@@ -30,3 +30,8 @@ Written without compiling (brief: code only). The coordinator compiles, tests an
 - `mc-core/tests/wg_form.rs`: the "every kind only fills air and water" walk now skips kinds that carve.
 - Needs tuning in game: upland height of Sunken Groves (hollow floors are absolute y 66-69, grove line y 71), cheese
   frequency of Hollow Hills, crevasse frequency, yardang proportions.
+
+## Compile / bless pass (coordinator agent, branch biome-presets-23 = biome-presets-2 + this)
+- Compiled clean after the merge (only list counts changed: PRESETS 48, PLACE_PRESET_IDS 41). COMPAT stays 39 (the coordinator re-numbers at the integration).
+- Probe (`mc-core/tests/wild_presets_probe.rs`, a forced-biome world): Cenote Jungle pools stand with their top block at y 45 (surface at y 46) in 0.7-1.8 % of the area; Sunken Groves hollows exist (6-10 % of columns at the floor level y 64-70, ponds at 64-65); Crevasse Glacier cuts down to y 10; nothing floats in any of the 14 presets.
+- Frozen / digest rows and place rows added for the six presets (seed 0, Crevasse Glacier seed 1); existing rows unchanged.
