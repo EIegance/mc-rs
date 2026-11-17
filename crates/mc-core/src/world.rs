@@ -1809,6 +1809,27 @@ impl World {
         self.chunks.map()
     }
 
+    /// RD80-1: whether the chunk map holds the column, from the loaded bitmap (the client's whole-window scans; see `ChunkLookup::column_loaded`).
+    #[inline]
+    pub fn column_loaded(&self, cx: i32, cz: i32) -> bool {
+        self.chunks.column_loaded(cx, cz)
+    }
+
+    /// RD80-1: changes whenever a chunk is inserted or removed (see `ChunkLookup::generation`).
+    pub fn chunk_set_generation(&self) -> u64 {
+        self.chunks.generation()
+    }
+
+    /// RD80-1: the chunks removed from the map so far.
+    pub fn chunk_removals(&self) -> u64 {
+        self.chunks.removals()
+    }
+
+    /// RD80-1: room for `chunks` chunks in the map in all (the client at RD 80 holds 26 000 of 1.4 KB each).
+    pub fn reserve_chunks(&mut self, chunks: usize) {
+        self.chunks.reserve_total(chunks);
+    }
+
     /// Whether `set_block_with_metadata` can place this block id (its callbacks are ported or verified no-ops).
     pub fn can_place_id(id: i32) -> bool {
         in_bitmap(&PLACEABLE_MAP, id) || crate::bp_ext::blocks::is_block(id)

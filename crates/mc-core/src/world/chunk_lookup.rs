@@ -83,11 +83,18 @@ pub struct ChunkLookup {
     /// Bumped by every change of the loaded set; starts at 1 (an entry with generation 0 is empty).
     generation: u64,
     areas: Areas,
+    /// RD80-1: how many chunks `remove` took out (the client prunes its render state only after one left).
+    removals: u64,
 }
+
+/// RD80-1: the next lookup's first generation (the high half): two worlds never share a generation, so a signature made of one (the client's cull memo, the block-entity
+/// lists) cannot match the other's.
+static NEXT_LOOKUP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Default for ChunkLookup {
     fn default() -> Self {
-        ChunkLookup { map: Default::default(), loaded_bits: Vec::new(), cache: Default::default(), generation: 1, areas: Default::default() }
+        let first = (NEXT_LOOKUP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32) | 1;
+        ChunkLookup { map: Default::default(), loaded_bits: Vec::new(), cache: Default::default(), generation: first, areas: Default::default(), removals: 0 }
     }
 }
 
@@ -243,7 +250,9 @@ impl ChunkLookup {
         self.clear();
         self.generation += 1;
         self.set_loaded_bit(*k, false);
-        self.map.remove(k)
+        let old = self.map.remove(k);
+        self.removals += u64::from(old.is_some());
+        old
     }
 
     /// The position of a chunk in the loaded bitmap: (word, bit), `None` outside the window.
@@ -340,6 +349,38 @@ impl ChunkLookup {
     /// The map itself (the client reads it).
     pub fn map(&self) -> &ChunkMap<Chunk> {
         &self.map
+    }
+
+    /// RD80-1: `contains_key` for a whole-window scan: the loaded bitmap answers (one bit, no probe of the table, whose buckets hold a whole chunk each: 1.4 KB, so
+    /// 26 000 probes of an RD 80 client touch 26 000 cache lines), a column outside the bitmap's window asks the map. Debug builds check the bit.
+    #[inline]
+    pub fn column_loaded(&self, cx: i32, cz: i32) -> bool {
+        match Self::bit_of(cx, cz) {
+            Some((w, b)) => {
+                let on = self.loaded_bits.get(w).is_some_and(|v| v >> b & 1 != 0);
+                #[cfg(debug_assertions)]
+                debug_assert_eq!(on, self.map.contains_key(&(cx, cz)), "loaded bit {cx},{cz}");
+                on
+            }
+            None => self.map.contains_key(&(cx, cz)),
+        }
+    }
+
+    /// RD80-1: a number that changes with every insert and remove (and an `invalidate_area_memo`), never repeats between two worlds: equal numbers mean the same set of
+    /// chunks (and the same chunk values, since `insert` replaces them).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// RD80-1: the chunks `remove` has taken out of the map so far.
+    pub fn removals(&self) -> u64 {
+        self.removals
+    }
+
+    /// RD80-1: room for `chunks` chunks in all (a no-op when the table already has it), so that the table does not grow (move 20 MB, allocate 46 MB at RD 80: one 20-40 ms
+    /// frame) while a window fills.
+    pub fn reserve_total(&mut self, chunks: usize) {
+        self.map.reserve(chunks.saturating_sub(self.map.len()));
     }
 }
 
@@ -496,5 +537,38 @@ mod tests {
         let again = l.get(&(0, 0)).unwrap().rev;
         assert!(again != a + 2 && again >> 32 != a >> 32);
         assert_ne!(c.rev, again);
+    }
+
+    /// RD80-1: the bitmap answer of `column_loaded` equals the map's, inside and outside the bitmap's window, through random inserts and removals; the generation moves with every
+    /// change (and is another one in another lookup), `removals` counts the removed chunks only.
+    #[test]
+    fn column_loaded_equals_contains_key_and_the_generation_follows_changes() {
+        let r = JavaRandom::new(11);
+        let mut l = ChunkLookup::default();
+        let other = ChunkLookup::default();
+        assert_ne!(l.generation(), other.generation(), "two lookups never share a generation");
+        assert!(!l.column_loaded(3, 4), "nothing inserted yet");
+        let mut removed = 0;
+        for step in 0..20_000 {
+            // (some columns far outside the 512 x 512 window)
+            let far = if r.next_int_bounded(6) == 0 { 4000 } else { 0 };
+            let k = (r.next_int_bounded(30) - 15 + far, r.next_int_bounded(30) - 15 - far);
+            let g = l.generation();
+            if r.next_int_bounded(2) == 0 {
+                l.insert(k, Chunk::empty(k.0, k.1));
+                assert_ne!(l.generation(), g, "insert at {step}");
+            } else {
+                let had = l.remove(&k).is_some();
+                removed += u64::from(had);
+                assert_ne!(l.generation(), g, "remove at {step}");
+            }
+            let probe = (r.next_int_bounded(30) - 15 + far, r.next_int_bounded(30) - 15 - far);
+            assert_eq!(l.column_loaded(probe.0, probe.1), l.contains_key(&probe), "column {probe:?} at {step}");
+        }
+        assert_eq!(l.removals(), removed);
+        let g = l.generation();
+        l.reserve_total(10_000);
+        assert_eq!(l.generation(), g, "a reserve changes no chunk");
+        assert!(l.map().capacity() >= 10_000);
     }
 }
