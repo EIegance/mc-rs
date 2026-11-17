@@ -280,7 +280,8 @@ impl World {
                 let ty = y + self.random.next_int_bounded(5) - 3;
                 let tz = z + self.random.next_int_bounded(3) - 1;
                 let over = self.get_block(tx, ty + 1, tz);
-                if self.get_block(tx, ty, tz) == DIRT && self.get_raw_brightness(tx, ty + 1, tz) >= 4 && block::opacity(over) <= 2 {
+                // (`bp_coarse_dirt`: grass and mycelium never spread onto coarse dirt, dirt 3:1)
+                if self.get_block(tx, ty, tz) == DIRT && !self.is_coarse_dirt(tx, ty, tz) && self.get_raw_brightness(tx, ty + 1, tz) >= 4 && block::opacity(over) <= 2 {
                     self.set_block_with_metadata(tx, ty, tz, id, 0, 3);
                 }
             }

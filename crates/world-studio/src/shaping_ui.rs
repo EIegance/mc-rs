@@ -467,6 +467,13 @@ pub(crate) fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value
                     }
                     opt_row(ui, cx, "Top metadata", "Block data of the top block (0 to 15, e.g. the colour of stained clay).", &rp, "top_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
                     opt_row(ui, cx, "Filler metadata", "Block data of the filler blocks (0 to 15).", &rp, "filler_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
+                    {
+                        // (the names of the pair, with the metadata: top block 3 with metadata 1 is coarse dirt)
+                        let n = |k: &str| rule.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+                        ui.label("Blocks");
+                        ui.weak(format!("{} over {}", crate::schema::block_name_meta(n("top"), n("top_meta")), crate::schema::block_name_meta(n("filler"), n("filler_meta"))));
+                        ui.end_row();
+                    }
                     opt_row(ui, cx, "Filler thickness", "How many filler blocks lie under the top (1 to 32), instead of the column's natural depth.", &rp, "depth", Kind::Int { lo: 1, hi: 32 }, json!(3), ops);
                     opt_row(ui, cx, "Snow layer", "Put a layer of snow on the surface block.", &rp, "snow_layer", Kind::Bool, json!(true), ops);
                     ui.label("Noise").on_hover_text("A noise threshold: holds where the noise (-1 to 1) is above (or below) the threshold, in patches of the given size.");

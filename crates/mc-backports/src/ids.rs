@@ -40,6 +40,8 @@ pub const GUARD_POST: u16 = 217;
 pub const LEDGER: u16 = 218;
 /// The VOX block ids, in id order.
 pub const VOX_BLOCKS: RangeInclusive<u16> = COMPOSTER..=LEDGER;
+/// Packed ice (`bp_packed_ice`, modern 1.7): an opaque cube of ice's slipperiness that drops only with Silk Touch.
+pub const PACKED_ICE: u16 = 219;
 
 /// Enchantments: 1.7's own ids for Luck of the Sea and Lure.
 pub const ENCHANT_LUCK_OF_THE_SEA: u8 = 61;
@@ -57,6 +59,9 @@ pub const HUGE_MUSHROOM_BROWN: u16 = 99;
 pub const HUGE_MUSHROOM_RED: u16 = 100;
 pub const MUSHROOM_CAP_DAMAGE: u8 = 14;
 pub const MUSHROOM_STEM_DAMAGE: u8 = 15;
+/// Coarse dirt (`bp_coarse_dirt`, modern 1.8) is the sub-id 3:1 of dirt.
+pub const DIRT: u16 = 3;
+pub const COARSE_DIRT_DAMAGE: u8 = 1;
 
 /// One new block.
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +76,7 @@ pub struct BlockDef {
 }
 
 /// The blocks, in id order. The VOX workstations (206..) are behind `bp_vox_blocks` ([`Feature::VoxBlocks`]).
-pub const BLOCKS: [BlockDef; 18] = [
+pub const BLOCKS: [BlockDef; 19] = [
     BlockDef { key: "stonecutter", id: STONECUTTER, name: "Stonecutter", feature: Feature::Stonecutter },
     BlockDef { key: "stained_glass", id: STAINED_GLASS, name: "Stained Glass", feature: Feature::StainedGlass },
     BlockDef { key: "stained_glass_pane", id: STAINED_GLASS_PANE, name: "Stained Glass Pane", feature: Feature::StainedGlass },
@@ -90,6 +95,7 @@ pub const BLOCKS: [BlockDef; 18] = [
     BlockDef { key: "bell", id: BELL, name: "Bell", feature: Feature::VoxBlocks },
     BlockDef { key: "guard_post", id: GUARD_POST, name: "Guard Post", feature: Feature::VoxBlocks },
     BlockDef { key: "ledger", id: LEDGER, name: "Ledger", feature: Feature::VoxBlocks },
+    BlockDef { key: "packed_ice", id: PACKED_ICE, name: "Packed Ice", feature: Feature::PackedIce },
 ];
 
 /// The backport enchantments: `(world stamp key, id)`.
@@ -152,11 +158,13 @@ mod tests {
             ("bell", 216),
             ("guard_post", 217),
             ("ledger", 218),
+            ("packed_ice", 219),
         ];
         let got: Vec<(&str, u16)> = BLOCKS.iter().map(|b| (b.key, b.id)).collect();
         assert_eq!(got, want);
         assert_eq!((ENCHANT_LUCK_OF_THE_SEA, ENCHANT_LURE, WINDOW_STONECUTTER), (61, 62, 12));
         assert_eq!((SPONGE, WET_SPONGE_DAMAGE, HUGE_MUSHROOM_BROWN, HUGE_MUSHROOM_RED, MUSHROOM_CAP_DAMAGE, MUSHROOM_STEM_DAMAGE), (19, 1, 99, 100, 14, 15));
+        assert_eq!((DIRT, COARSE_DIRT_DAMAGE), (3, 1));
         assert_eq!(STAT_BASE, 0x0B00_0000);
     }
 

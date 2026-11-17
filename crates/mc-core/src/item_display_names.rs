@@ -349,6 +349,10 @@ static NAMES: &[(i32, Names)] = &[
 /// `Item.BY_ID[id].getDisplayName(new ItemStack(id, 1, meta))`, trimmed. Metadata beyond the subtypes: wool, stained clay
 /// and carpet take the low four bits, everything else the last entry (the clamp / the default of the item).
 pub fn display_name(id: i32, meta: i32) -> String {
+    // (`bp_coarse_dirt`: dirt 3:1)
+    if crate::bp_ext::coarse_dirt::is_coarse(id, meta) && crate::bp_ext::coarse_dirt::active() {
+        return "Coarse Dirt".to_string();
+    }
     // (the backports' block items, `bp_ext::blocks`)
     // (CUSTOM-ART's blocks and items, `custom_art`)
     let Ok(k) = NAMES.binary_search_by_key(&id, |e| e.0) else {

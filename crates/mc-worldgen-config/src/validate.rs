@@ -52,7 +52,7 @@ struct Validator<'a> {
 
 /// The backport ids (200..=231) that are registered blocks: `World::can_place_id` places them. A test in mc-core pins this list to the
 /// registry (a new backport block joins it there).
-pub const PLACEABLE_BACKPORT_IDS: [i32; 18] = [200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 214, 215, 216, 217, 218];
+pub const PLACEABLE_BACKPORT_IDS: [i32; 19] = [200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 214, 215, 216, 217, 218, 219];
 
 /// The block ids world generation can place: `1..=159` and `170..=173` (the 1.6.4 blocks, hay bale, carpet, hardened clay, coal block; 0 is
 /// air, the "none" of the fields that name a block) and [`PLACEABLE_BACKPORT_IDS`]. Any other id is refused by the validator with the list.
@@ -206,7 +206,7 @@ impl Validator<'_> {
     /// A block the generator places (an ore, the gravel patch block): one the server can set during generation.
     fn block(&mut self, path: &str, v: i32) {
         if !is_generatable_block(v) {
-            self.err(path, format!("block id {v} cannot be placed by the generator (usable ids: 1..=159 and 170..=173, the blocks of Minecraft 1.6.4 whose placement is ported, and the backport blocks 200..=205)"));
+            self.err(path, format!("block id {v} cannot be placed by the generator (usable ids: 1..=159 and 170..=173, the blocks of Minecraft 1.6.4 whose placement is ported, and the backport blocks 200..=212 and 214..=219, packed ice being 219)"));
         }
     }
 

@@ -1978,6 +1978,8 @@ impl World {
             99 | 100 => crate::bp_ext::mushroom::placed_meta(self.backports, stack.metadata),
             // (`bp_sponge`: the wet sponge item places a wet sponge)
             19 if self.backports.is(mc_backports::Feature::Sponge) => stack.metadata & 1,
+            // (`bp_coarse_dirt`: the coarse dirt item places coarse dirt)
+            3 => crate::bp_ext::coarse_dirt::placed_meta(self.backports.is(mc_backports::Feature::CoarseDirt), stack.metadata),
             _ => item_block_meta(block, stack.metadata),
         };
         let mut meta = self.placement_metadata(block, x, y, z, face, face_y, meta);

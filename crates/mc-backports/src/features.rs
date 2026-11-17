@@ -63,12 +63,16 @@ pub enum Feature {
     /// Server-only (`bp_hopper_bowl`): a hopper is a bowl, not a full cube, for what an item or an orb does inside it (no push-out through the sides of the
     /// kill chamber), and a hopper takes the items lying in its bowl as well as those above it (modern 1.13 hopper shape).
     HopperBowl,
+    /// Packed ice (`bp_packed_ice`, block 219): an opaque, slippery cube that drops only with Silk Touch (modern 1.7); no recipe.
+    PackedIce,
+    /// Coarse dirt (`bp_coarse_dirt`, dirt 3:1, modern 1.8): grass and mycelium never spread onto it, a hoe turns it into dirt; 2 dirt and 2 gravel craft 4.
+    CoarseDirt,
 }
 
 /// `(feature, setting key, bit in the MCRS|Ext v2 flags)`. A bit is given to the features a client predicts or draws (pane posts, floor buttons,
 /// post mounts, cart stacking, re-dye wool (the crafting grid's result), pick NBT, hoe and axe speeds, boats, fishing, leads, more stats, sponge, mushrooms, dust dots, air refill, bed wood and each new block); a client
 /// predicts vanilla for every bit its server does not set, so a vanilla or older server stays safe.
-const TABLE: [(Feature, &str, Option<u8>); 43] = [
+const TABLE: [(Feature, &str, Option<u8>); 45] = [
     (Feature::GhastAim, "bp_ghast_aim", None),
     (Feature::MushroomSilk, "bp_mushroom_silk", Some(0)),
     (Feature::EnderChestSound, "bp_ender_chest_sound", None),
@@ -112,6 +116,8 @@ const TABLE: [(Feature, &str, Option<u8>); 43] = [
     (Feature::VoxBlocks, "bp_vox_blocks", Some(23)),
     (Feature::DupeGuards, "bp_dupe_guards", None),
     (Feature::HopperBowl, "bp_hopper_bowl", None),
+    (Feature::PackedIce, "bp_packed_ice", Some(24)),
+    (Feature::CoarseDirt, "bp_coarse_dirt", Some(25)),
 ];
 
 /// The master switch's setting key (`backports`): off turns every feature off.
@@ -125,10 +131,10 @@ pub const EXT_VERSION: u8 = 2;
 
 impl Feature {
     /// Every feature, in the table's order.
-    pub const ALL: [Feature; 43] = {
-        let mut all = [Feature::GhastAim; 43];
+    pub const ALL: [Feature; 45] = {
+        let mut all = [Feature::GhastAim; 45];
         let mut i = 0;
-        while i < 43 {
+        while i < 45 {
             all[i] = TABLE[i].0;
             i += 1;
         }
@@ -256,6 +262,7 @@ mod tests {
         // the bits are frozen: they are a wire format
         assert_eq!(Feature::MushroomSilk.flag_bit(), Some(0));
         assert_eq!(Feature::Stonecutter.flag_bit(), Some(17));
+        assert_eq!((Feature::PackedIce.flag_bit(), Feature::CoarseDirt.flag_bit()), (Some(24), Some(25)));
     }
 
     #[test]

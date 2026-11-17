@@ -104,7 +104,8 @@ fn layout() -> Vec<(i32, i32, i32, i32, i32)> {
         v.push((x, Y, z, r.id, (i as i32 * 3) % 6));
     }
     v.push((13, Y, 2, FUTURE_BLOCK, 2));
-    v.push((13, Y, 5, FUTURE_BLOCK_2, 3));
+    // (z 7, not the second row's z 5: that row now reaches x 13 with the 22 ids of the table)
+    v.push((13, Y, 7, FUTURE_BLOCK_2, 3));
     v
 }
 

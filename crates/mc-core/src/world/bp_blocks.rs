@@ -8,6 +8,11 @@ use crate::item::ItemStack;
 use crate::math_helper::floor_d;
 
 impl World {
+    /// `bp_coarse_dirt`: whether the block here is coarse dirt (dirt 3:1) and the switch is on (off, the metadata of a dirt block means nothing: 1.6.4).
+    pub(super) fn is_coarse_dirt(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.backports.is(mc_backports::Feature::CoarseDirt) && self.get_block(x, y, z) == crate::bp_ext::coarse_dirt::DIRT && self.get_block_metadata(x, y, z) == crate::bp_ext::coarse_dirt::COARSE
+    }
+
     /// The use of a daylight detector (`bp_inverted_detector`; ref 1.21.7 `DaylightDetectorBlock.useWithoutItem`): a normal detector (151) becomes an inverted
     /// one (205) and back. The power it shows is the other block's formula at once (modern recomputes it in the click), the block entity is the same
     /// kind, the neighbours are told (flags 3). With the switch off a normal detector does nothing (1.6.4) and an inverted one - a block the world
