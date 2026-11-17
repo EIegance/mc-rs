@@ -668,7 +668,9 @@ fn source_menu(ui: &mut Ui, own: &[crate::biome_preset::Source]) -> Option<crate
 /// A biome was just made: its editor opens (the section too, if it was folded), selects it, scrolls to it and focuses its name field as soon as the
 /// edit is in the document (the next frame). Every "new biome" button calls this with the new biome's name.
 pub fn focus_new_biome(ctx: &egui::Context, name: &str) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(NEW_BIOME_KEY), (name.to_string(), ctx.cumulative_pass_nr())));
+    // (the pass number first: inside the data closure the context is locked)
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(NEW_BIOME_KEY), (name.to_string(), now)));
     ctx.request_repaint();
 }
 
