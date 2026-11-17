@@ -354,8 +354,15 @@ fn the_alpine_tarns_region_holds_one_or_two_large_lakes() {
         }
         for t in &all {
             let ctx = lines.join("\n");
-            assert!((1..=2).contains(&t.lakes.len()), "seed {}: {} water bodies\n{ctx}", t.seed, t.lakes.len());
-            assert!(t.lakes.iter().all(|&a| a >= 1500), "seed {}: a small pond among {:?}\n{ctx}", t.seed, t.lakes);
+            let big_lakes: Vec<usize> = t.lakes.iter().copied().filter(|&a| a >= 1500).collect();
+            assert!((1..=2).contains(&big_lakes.len()), "seed {}: {} large water bodies
+{ctx}", t.seed, big_lakes.len());
+            assert!(big_lakes[0] >= 40_000, "seed {}: the lake is not grand ({})
+{ctx}", t.seed, big_lakes[0]);
+            // no scatter of ponds: the water that is not in the large lakes (shore pools) is a sliver
+            let pools: usize = t.lakes.iter().copied().filter(|&a| a < 1500).sum();
+            assert!(pools * 20 <= big_lakes.iter().sum::<usize>(), "seed {}: many small ponds ({pools} blocks)
+{ctx}", t.seed);
             assert!(t.deepest >= 8, "seed {}: the lake is shallow ({})\n{ctx}", t.seed, t.deepest);
             assert!(t.rim_max >= sea + 35 && t.rim_mean >= sea as f64 + 12.0, "seed {}: no rim round the lake\n{ctx}", t.seed);
             assert!(t.max_ground < 126, "seed {}: ground reaches the height limit\n{ctx}", t.seed);

@@ -76,7 +76,7 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     let mut bowl = layer(
         LayerKind::Curve {
             input: CurveSource::Region { field: "radial".into() },
-            points: pts(&[(0.0, -36.0), (0.2, -36.0), (0.34, -31.0), (0.42, -24.0), (0.47, -12.0), (0.52, 8.0), (0.6, 16.0), (0.72, 20.0), (0.86, 25.0), (1.0, 4.0)]),
+            points: pts(&[(0.0, -36.0), (0.2, -36.0), (0.34, -31.0), (0.42, -24.0), (0.47, -12.0), (0.52, 8.0), (0.6, 15.0), (0.72, 18.0), (0.86, 22.0), (1.0, 4.0)]),
             smooth: true,
         },
         "Tarn bowl",
@@ -97,7 +97,7 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     let mut ripples = layer(LayerKind::Noise { shape: NoiseShape::Plain, scale: 48.0, octaves: 3, amplitude: 4.0, warp: 0.0 }, "Shore ripples");
     ripples.salt = Some(104);
     // the crags: warped ridges, only on the high rim well above the lakes
-    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 120.0, octaves: 3, amplitude: 14.0, warp: 28.0 }, "Crags");
+    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 120.0, octaves: 3, amplitude: 12.0, warp: 28.0 }, "Crags");
     crags.masks = vec![height_mask(sea as f32 + 34.0, 10_000.0, 12.0)];
     crags.salt = Some(102);
     b.layers = vec![bowl, divide, ripples, crags];
