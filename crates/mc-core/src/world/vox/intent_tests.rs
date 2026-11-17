@@ -8,6 +8,8 @@ use crate::vox_ext::work::Store;
 
 const KILN: [i32; 3] = [3, 61, 3];
 const POST: [i32; 3] = [24, 61, 0];
+/// Day 1: day 0 is a full moon, which moves everybody's clock.
+const DAY1: i64 = 24_000;
 
 fn nav_speed(w: &World, id: u64) -> f64 {
     match &w.entity_map[&id] {
@@ -80,11 +82,11 @@ fn vox_ai4_an_alarm_makes_the_walk_to_bed_a_run() {
         run(&mut w, tod, 30);
         (nav_speed(&w, id), vox_of(&w, id).intent)
     };
-    let (calm, it) = speed_of(false, 12_100);
+    let (calm, it) = speed_of(false, DAY1 + 12_100);
     assert_eq!((calm, it), (0.6, intent::TO_BED));
-    let (alarm, it) = speed_of(true, 12_100);
+    let (alarm, it) = speed_of(true, DAY1 + 12_100);
     assert_eq!((alarm, it), (0.85, intent::ALARM));
-    let (late, _) = speed_of(false, 12_500);
+    let (late, _) = speed_of(false, DAY1 + 12_500);
     assert_eq!(late, 0.7, "late for bed");
     assert!(alarm > late && late > calm);
 }
