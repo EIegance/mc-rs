@@ -673,13 +673,9 @@ impl GameOptions {
                 Opt::ChatWidth => format!("{prefix}{}px", chat_width(v)),
                 Opt::RenderDistance => {
                     let asked = self.render_distance_requested_value();
-                    if let Some(l) = crate::rd_state::cap_label(asked, crate::rd_state::served_radius()) {
-                        format!("{prefix}{l}")
-                    } else {
-                        match crate::rd_state::memory_label(asked) {
-                            Some(m) => format!("{prefix}{asked} chunks ({m})"),
-                            None => format!("{prefix}{asked} chunks"),
-                        }
+                    match crate::rd_state::cap_label(asked, crate::rd_state::served_radius()) {
+                        Some(l) => format!("{prefix}{l}"),
+                        None => format!("{prefix}{asked} chunks"),
                     }
                 }
                 _ => {

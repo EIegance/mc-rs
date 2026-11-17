@@ -13,29 +13,6 @@ pub fn axis_runs_min(has: impl Fn(i32, i32) -> bool, px: i32, pz: i32, limit: i3
     run(1, 0).min(run(-1, 0)).min(run(0, 1)).min(run(0, -1))
 }
 
-/// Measured on the bench world at render distance 32 / 48 / 64 / 80 (RD-80, `tools/scripts/rd_extreme_bench.py`): the client's system memory and video memory
-/// peak grew with the number of columns of the window, `(2 * chunks + 1)^2`: about 0.28 MB and 0.36 MB per column on top of 0.4 GB and 0.65 GB.
-const RAM_MB_PER_COLUMN: f64 = 0.28;
-const RAM_MB_BASE: f64 = 400.0;
-const VRAM_MB_PER_COLUMN: f64 = 0.36;
-const VRAM_MB_BASE: f64 = 650.0;
-
-/// The memory a render distance of `chunks` chunks needs, in MB: (system memory, video memory). An estimate from the bench world, not a promise.
-pub fn memory_estimate_mb(chunks: i32) -> (u32, u32) {
-    let columns = f64::from((2 * chunks.max(0) + 1).pow(2));
-    ((RAM_MB_BASE + RAM_MB_PER_COLUMN * columns).round() as u32, (VRAM_MB_BASE + VRAM_MB_PER_COLUMN * columns).round() as u32)
-}
-
-/// The estimate next to the render distance slider above 32 chunks ("~18 GB": system and video memory together, which is what counts on a GPU that
-/// shares the system's); none up to 32, where the game has always been.
-pub fn memory_label(chunks: i32) -> Option<String> {
-    if chunks <= crate::gfx_options::RENDER_DISTANCE_PLAIN_MAX {
-        return None;
-    }
-    let (ram, vram) = memory_estimate_mb(chunks);
-    Some(format!("~{} GB", ((ram + vram) as f64 / 1024.0).round() as u32))
-}
-
 /// The radius a server is seen to send on this connection (0 in single player and before anything arrived); `Game` keeps it up to date, the slider's label reads it.
 static SERVED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -113,19 +90,6 @@ mod tests {
         let off = |x: i32, z: i32| (-3..=9).contains(&x) && (-8..=8).contains(&z);
         assert_eq!(axis_runs_min(off, 0, 0, 32), 3);
         assert_eq!(axis_runs_min(off, 2, 0, 32), 5);
-    }
-
-    #[test]
-    fn the_memory_estimate_follows_the_measurements_and_shows_only_above_32() {
-        // the measured peaks at 32 / 48 / 64 / 80 (MB): RAM 1630 2861 4437 7568, VRAM 2166 4022 7094 9973; the estimate is within 15 % of each
-        for (chunks, ram, vram) in [(32, 1630.0, 2166.0), (48, 2861.0, 4022.0), (64, 4437.0, 7094.0), (80, 7568.0, 9973.0)] {
-            let (r, v) = memory_estimate_mb(chunks);
-            assert!((f64::from(r) / ram - 1.0).abs() < 0.15, "{chunks} ram {r} vs {ram}");
-            assert!((f64::from(v) / vram - 1.0).abs() < 0.15, "{chunks} vram {v} vs {vram}");
-        }
-        assert_eq!((memory_label(2), memory_label(16), memory_label(32)), (None, None, None));
-        assert_eq!(memory_label(80).as_deref(), Some("~17 GB"));
-        assert!(memory_label(33).is_some() && memory_estimate_mb(0).0 > 0);
     }
 
     #[test]

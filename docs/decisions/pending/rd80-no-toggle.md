@@ -5,8 +5,8 @@ their render distance in the slider; let's not have these redundant settings."
 
 - Client: the setting `extended_view_distance` (Extensions > World > Simulation) is gone from the registry, `ExtOptions`, the launcher and the
   server manager. Video "Render Dist." (Vulkan) is 2..80 directly; OpenGL keeps 2..16 (Far; no change, GL was never extended).
-- The slider label stays "N chunks"; above 32 it keeps the memory estimate "N chunks (~X GB)" (`rd_state::memory_label`, the fit of the
-  native-rd-80 measurements). With a server that sends less: "N chunks (server max)" (`rd_state::cap_label(asked, served)`). The old
+- The slider label is plain vanilla style, "N chunks", or "N chunks (server max)" when a server sends less (`rd_state::cap_label(asked, served)`).
+  User 2026-11-16: the "~N GB" memory estimate is removed entirely (`rd_state::memory_label` / `memory_estimate_mb`), not moved. The old
   "(Extended View off)" label and `gfx_options::limit_render_distance` are gone.
 - Single-player server: view distance = the render distance, or Server View, always 3..80 (`integrated_start::sp_view_distance`); the Server View
   option is no longer held to vanilla's 15. Far Chunks reads up to the slider's end. Fill gate radius cap is 84 always.

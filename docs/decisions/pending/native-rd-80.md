@@ -15,7 +15,7 @@ User 2026-11-13 (via the coordinator): no new setting. The existing option that 
 
 Decisions:
 - Server View / `view-distance` stay NextWorld / Restart: the server's view distance is fixed when the world opens. The render slider is live.
-- The slider shows a memory estimate "~N GB" (RAM + VRAM) above 32 chunks, fitted to the measurements below.
+- (Removed 2026-11-16, see rd80-no-toggle.md.) The slider showed a memory estimate "~N GB" (RAM + VRAM) above 32 chunks, fitted to the measurements below.
 - Not a recurring benchmark: `tools/scripts/rd_extreme_bench.py` is a one-off.
 
 ## Measurements (PC, RTX 4060 Ti, 1280x720 offscreen-free window, frame limiter off, camera standing at the bench world's spawn, world loaded from the save, 2026-11-13)
