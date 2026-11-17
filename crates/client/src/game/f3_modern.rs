@@ -49,7 +49,7 @@ impl Game {
             v.push(m::biome_line(biome));
         }
         if let Some(w) = self.world.as_ref() {
-            v.push(m::difficulty_line(w.difficulty, m::day_ticks(crate::settings_store::f3_day_counter(), w.time, w.day_time)));
+            v.push(m::difficulty_line(w.difficulty, m::day_ticks(crate::settings_store::f3_day_counter(), w.played_net.unwrap_or(w.time), w.day_time)));
         }
         // WG-D6 (not vanilla): a world with bands names the rows it has
         let b = self.bounds();

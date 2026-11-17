@@ -2418,6 +2418,11 @@ impl Game {
                     r.net.send_confirm(window, id);
                 }
             }
+            Event::Played(played) => {
+                if let Some(w) = self.world.as_mut() {
+                    w.played_net = Some(played);
+                }
+            }
             Event::Time { time, day_time } => {
                 if let Some(w) = self.world.as_mut() {
                     // handleWorldTime: setTime, then ClientWorld.setTimeOfDay - a negative value is the server saying the cycle is

@@ -222,7 +222,12 @@ impl World {
         if self.can_skip_night() {
             if self.game_rules.get_bool("doDaylightCycle") {
                 let t = self.day_time + 24000;
+                let skipped = (t - t % 24000) - self.day_time;
                 self.day_time = t - t % 24000;
+                // (the F3 day counter: a slept-through night counts as the time it skipped)
+                if self.dimension == 0 && self.played_active {
+                    self.played_ticks += skipped.max(0);
+                }
             }
             self.wake_sleeping_players();
         }
@@ -246,6 +251,9 @@ impl World {
         // (the Nether and the End read the overworld's time: `DerivedWorldData.setTime` does nothing; the server copies it)
         if self.dimension == 0 {
             self.time += 1;
+            if self.played_active {
+                self.played_ticks += 1;
+            }
             if self.game_rules.get_bool("doDaylightCycle") {
                 self.day_time += 1;
             }

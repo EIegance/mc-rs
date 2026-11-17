@@ -201,6 +201,8 @@ pub enum Event {
     CloseWindow(i32),
     Confirm { window: i32, id: i16, accepted: bool },
     Time { time: i64, day_time: i64 },
+    /// `MCRS|Day`: the world's played time, the ticks the F3 day counter reads.
+    Played(i64),
     SpawnPoint(i32, i32, i32),
     SelectSlot(i32),
     GameMode(i32),
@@ -900,6 +902,8 @@ impl Remote {
             channels.push(mc_net::dust_channel::CHANNEL);
             channels.push(mc_net::hook_channel::CHANNEL);
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
+            // (the F3 day counter: the world's played time)
+            channels.push(mc_net::day_channel::CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
             // (A3-4: this client draws Title kind 2, the village entered; a server sends it to no client without this)
@@ -1904,6 +1908,11 @@ impl Remote {
                 }
                 if p.channel.to_string() == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
+                }
+                if p.channel.to_string() == mc_net::day_channel::CHANNEL {
+                    if let Some(played) = p.data.as_deref().and_then(mc_net::day_channel::decode) {
+                        ev.push(Event::Played(played));
+                    }
                 }
                 if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
