@@ -125,6 +125,7 @@ mod region_cull;
 mod game;
 mod integrated_start;
 mod gui;
+mod hires_shot;
 mod hotkeys;
 mod chunk_fade;
 mod shine;
@@ -967,6 +968,8 @@ pub(crate) fn gui_scale_factor(width: i32, height: i32, gui_scale: i32) -> i32 {
 
 /// `Window` (the GUI scale and the size in GUI units).
 fn scaled(width: i32, height: i32, gui_scale: i32) -> (i32, i32, f64, f64) {
+    // (HIRES-SHOT: while a high-res picture is drawn the GUI is measured on the window's size, so it keeps its units and looks the same, sharper)
+    let (width, height) = hires_shot::gui_base(width, height);
     let scale = gui_scale_factor(width, height, gui_scale);
     let sw = width as f64 / scale as f64;
     let sh = height as f64 / scale as f64;
@@ -1106,6 +1109,8 @@ struct App {
     /// `MC_MENU_DO=screen:WHAT|...` (test runs, non-vanilla): clicks on the menu screens before any game (the multiplayer screen's LAN
     /// entry), one step per frame, a step that is not possible yet is tried again.
     menu_script: std::collections::VecDeque<String>,
+    /// `MC_HIRES_AGES=<tick>:<scale>:<file>,...` (HIRES-SHOT, scripted runs): the high-res pictures to take when the game's tick count reaches each tick.
+    hires_plan: std::collections::VecDeque<(i32, u32, std::path::PathBuf)>,
 }
 
 pub fn clock_seed() -> i64 {
@@ -1922,6 +1927,85 @@ impl App {
         self.handle(Action::Open(screen), event_loop);
     }
 
+    /// HIRES-SHOT: sets a high-res picture up when one was asked for (the key, `MC_HIRES_AGES`): the renderer makes its targets, the display size is the
+    /// picture's. False when none was asked for or it could not be made (the chat says why). A picture the card cannot hold (the largest image side,
+    /// the memory) is made at the next smaller step that works.
+    fn hires_begin(&mut self) -> bool {
+        let Some(req) = hires_shot::take_request() else { return false };
+        if self.vk.is_none() {
+            if let Some(ctx) = self.ctx.as_ref() {
+                ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, "Failed to save: high-res screenshots need the Vulkan renderer");
+            }
+            return false;
+        }
+        let (Some(ctx), Some(v)) = (self.ctx.as_mut(), self.vk.as_ref()) else { return false };
+        let started = std::time::Instant::now();
+        let base = (ctx.display_width.max(1), ctx.display_height.max(1));
+        let wanted = req.percent.unwrap_or_else(hires_shot::current_percent);
+        let (max_dim, vram) = v.hires_limits();
+        let base_px = (base.0 as u32, base.1 as u32);
+        let (mut percent, mut size) = hires_shot::plan(base_px, wanted, max_dim, vram);
+        loop {
+            match v.begin_hires(size.0, size.1, percent as f32 / 100.0) {
+                Ok(()) => break,
+                Err(e) => {
+                    eprintln!("[hires] {}x{} ({}): {e}", size.0, size.1, hires_shot::suffix(percent));
+                    match hires_shot::lower(percent) {
+                        Some(p) => {
+                            percent = p;
+                            size = hires_shot::target_size(base_px, p);
+                        }
+                        None => {
+                            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &format!("Failed to save: {e}"));
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("[hires] {}x{} ({}) set up in {:.0} ms", size.0, size.1, hires_shot::suffix(percent), started.elapsed().as_secs_f64() * 1000.0);
+        hires_shot::set_active(Some(hires_shot::Active { base, size: (size.0 as i32, size.1 as i32), percent, wanted, path: req.path, started }));
+        ctx.display_width = size.0 as i32;
+        ctx.display_height = size.1 as i32;
+        true
+    }
+
+    /// HIRES-SHOT: the high-res frame is drawn: reads its picture and hands it to the writer thread (the PNG is encoded off the render thread).
+    fn hires_capture(&mut self) {
+        let (Some(a), Some(ctx)) = (hires_shot::active(), self.ctx.as_ref()) else { return };
+        let (w, h) = a.size;
+        let started = std::time::Instant::now();
+        let mut px = vec![0u8; w as usize * h as usize * 3];
+        unsafe {
+            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+            gl::ReadPixels(0, 0, w, h, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
+        }
+        render_gl::trace_flush();
+        eprintln!("[hires] {w}x{h} read back in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+        let path = a.path.clone().unwrap_or_else(|| {
+            let dir = ctx.game_dir.join("screenshots");
+            let _ = std::fs::create_dir_all(&dir);
+            hires_shot::file_in(&dir, &hotkeys::file_stamp(time::now_ms()), a.percent)
+        });
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        hires_shot::save_async(path, px, w as u32, h as u32, hires_shot::lowered_note(a.wanted, a.percent));
+    }
+
+    /// HIRES-SHOT: the high-res frame was submitted: the renderer frees its targets and the display size is the window's again.
+    fn hires_end(&mut self) {
+        if let Some(v) = self.vk.as_ref() {
+            v.end_hires();
+        }
+        if let (Some(a), Some(ctx)) = (hires_shot::active(), self.ctx.as_mut()) {
+            ctx.display_width = a.base.0;
+            ctx.display_height = a.base.1;
+            eprintln!("[hires] {} frame done in {:.0} ms (set up, drawn, read back, freed)", hires_shot::suffix(a.percent), a.started.elapsed().as_secs_f64() * 1000.0);
+        }
+        hires_shot::set_active(None);
+    }
+
     /// `Minecraft.resize`: the screen is initialised again for the new scaled size.
     fn resized(&mut self, width: u32, height: u32) {
         let offscreen = self.vk_offscreen();
@@ -2024,7 +2108,13 @@ impl App {
                 }
             }
             if let Input::Key { code, .. } = input {
-                hotkeys::key_pressed(self.game.as_mut(), code, !self.stack.is_empty());
+                // (HIRES-SHOT: the High-Res Screenshot key, Vulkan only; the parity menus have none)
+                let (shift, hires_key) = {
+                    let ctx = self.ctx.as_ref().unwrap();
+                    let shift = ctx.shift || ctx.keys_down.contains(&42) || ctx.keys_down.contains(&54);
+                    (shift, if self.vk.is_some() && !options::vanilla_menus() { ctx.options.keys[hires_shot::KEY_INDEX].code } else { hires_shot::NO_KEY })
+                };
+                hotkeys::key_pressed(self.game.as_mut(), code, !self.stack.is_empty(), shift, hires_key);
             }
             if let Input::Key { code: keys::F11, .. } = input {
                 self.toggle_fullscreen();
@@ -3025,6 +3115,8 @@ impl App {
         if let Some(g) = self.game.as_mut() {
             g.refresh_sign_sessions();
         }
+        // (HIRES-SHOT: a high-res picture asked for replaces this frame: it is drawn offscreen at the picture's size and not presented)
+        let hires_frame = self.hires_begin();
         let (sw, sh, sw_f, sh_f) = self.scaled_size();
         let ctx = self.ctx.as_mut().unwrap();
         let partial = ctx.timer.partial_tick;
@@ -3037,7 +3129,9 @@ impl App {
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
         voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
-        let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / dw, sh - self.mouse.1 * sh / dh - 1));
+        // (a high-res frame: the pointer is in the window's pixels)
+        let (bw, bh) = hires_shot::gui_base(dw, dh);
+        let (mouse_x, mouse_y) = self.pinned_mouse.unwrap_or((self.mouse.0 * sw / bw, sh - self.mouse.1 * sh / bh - 1));
         gpu_timer::begin();
         if let Some(v) = self.vk.as_ref() {
             v.begin_frame();
@@ -3180,6 +3274,20 @@ impl App {
                     Some(_) => {}
                 }
             }
+            // (HIRES-SHOT, a test hook: with `MC_HIRES_AGES=0:<scale>:<file>,...` the scene is drawn once more for each entry at the picture's size, a frame
+            // each, before the normal picture is saved)
+            if hires_frame {
+                // (this frame is a high-res picture: the normal one is the next)
+                ready = false;
+            }
+            if ready && self.loading.is_none() && !self.hires_plan.is_empty() {
+                if !hires_shot::pending() {
+                    if let Some((_, percent, path)) = self.hires_plan.pop_front() {
+                        hires_shot::request(hires_shot::Request { percent: Some(percent), path: Some(path) });
+                    }
+                }
+                ready = false;
+            }
             if ready && self.loading.is_none() {
                 if let Some(summary) = self.game.as_ref().and_then(|g| g.remote_summary()) {
                     eprintln!("[client] summary: {summary}");
@@ -3243,6 +3351,11 @@ impl App {
                 }
             }
         }
+        if self.screenshot.is_none() && self.hires_plan.front().is_some_and(|(age, ..)| self.game.as_ref().is_some_and(|g| g.age() >= *age)) {
+            if let Some((_, percent, path)) = self.hires_plan.pop_front() {
+                hires_shot::request(hires_shot::Request { percent: Some(percent), path: Some(path) });
+            }
+        }
         if self.shot_plan.front().is_some_and(|(age, _)| self.game.as_ref().is_some_and(|g| g.age() >= *age)) {
             self.script_shot = self.shot_plan.pop_front().map(|(_, p)| p);
         }
@@ -3263,10 +3376,19 @@ impl App {
             let state = self.game.as_ref().map_or_else(|| "nogame".to_string(), |g| g.phase_state());
             phase_log::row(u64::from(self.frames), screen, &state);
         }
-        // F2: the framebuffer is read before the swap (`handleScreenshotKey`)
-        let ctx = self.ctx.as_ref().unwrap();
-        if let Some(text) = hotkeys::take_screenshot(&ctx.game_dir, dw, dh) {
-            eprintln!("[screenshot] {text}");
+        // F2: the framebuffer is read before the swap (`handleScreenshotKey`); the high-res frame's picture is read here too, F2 waits for the next frame
+        if hires_frame {
+            self.hires_capture();
+        } else {
+            let ctx = self.ctx.as_ref().unwrap();
+            if let Some(text) = hotkeys::take_screenshot(&ctx.game_dir, dw, dh) {
+                eprintln!("[screenshot] {text}");
+                ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
+            }
+        }
+        // (HIRES-SHOT: the pictures that were written since the last frame)
+        for text in hires_shot::take_messages() {
+            let ctx = self.ctx.as_ref().unwrap();
             ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &text);
         }
         // the flight recorder's key (F3 + R): the text, and the picture of this frame beside it
@@ -3306,6 +3428,10 @@ impl App {
             (None, Some(v)) => v.end_frame(),
             (None, None) => {}
         });
+        // (HIRES-SHOT: the high-res frame is submitted: its targets are freed, the window's own frame is next)
+        if hires_frame {
+            self.hires_end();
+        }
         // the GL call trace (feature gl-trace): the frame mark, right after the swap
         render_gl::trace_frame();
         frame_log::count("#swap_us", swap_at.elapsed().as_micros() as u64);
@@ -5636,6 +5762,7 @@ fn main() {
         stdin_chat: std::env::var_os("MC_STDIN_CHAT").map(|_| integrated_start::stdin_lines()),
         menu_script: std::env::var("MC_MENU_DO").map(|d| d.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default(),
         live_gfx_at: None,
+        hires_plan: std::env::var("MC_HIRES_AGES").map(|v| hires_shot::parse_plan(&v).into()).unwrap_or_default(),
         shot_plan: std::env::var("MC_SHOT_AGES")
             .map(|v| v.split(',').filter_map(|e| e.split_once(':').and_then(|(a, f)| Some((a.parse().ok()?, std::path::PathBuf::from(f))))).collect())
             .unwrap_or_default(),
@@ -5674,6 +5801,8 @@ fn main() {
     }
     // (VK-UI: an edit of the Rust graphics settings made just before the window was closed)
     gfx_options::save_if_dirty();
+    // (HIRES-SHOT: a picture that is being written is not cut off by the exit)
+    hires_shot::wait_writers(std::time::Duration::from_secs(60));
     // (PERF-FLIGHT-1104, a test hook: `MC_FLIGHT_SAVE_AT_EXIT=1` writes the flight record when the program ends, for the headless runs)
     if std::env::var_os("MC_FLIGHT_SAVE_AT_EXIT").is_some() {
         let stem = flight::next_stem(&game_dir_for_scene, "-exit");

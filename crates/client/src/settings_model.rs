@@ -180,11 +180,15 @@ struct Notches {
     div: i32,
     /// Render Dist.: the label says when a server sends fewer chunks (`rd_state::cap_label`).
     server_cap: bool,
+    /// Screenshot Scale (HIRES-SHOT): the slider has these eight numbers (shown / file number times `div`) and not every `step`; the text says `1.25x`.
+    steps: Option<&'static [u32]>,
 }
 
 fn notches(s: &Setting) -> Option<Notches> {
     let Control::Slider { min, max, step, unit, low, high, file_div } = s.control else { return None };
-    Some(Notches { min, step, count: (max - min) / step + 1, low, high, unit, div: file_div, server_cap: s.key == "render_distance" })
+    let steps = (s.key == crate::hires_shot::SETTING).then_some(&crate::hires_shot::STEPS[..]);
+    let count = steps.map_or((max - min) / step + 1, |l| l.len() as i32);
+    Some(Notches { min, step, count, low, high, unit, div: file_div, server_cap: s.key == "render_distance", steps })
 }
 
 impl Notches {
@@ -212,11 +216,18 @@ impl Notches {
             return self.total() - 1;
         }
         let shown = (w.parse::<f64>().unwrap_or(f64::from(self.min)) * f64::from(self.div)).round() as i32;
+        if let Some(list) = self.steps {
+            let nearest = (0..list.len()).min_by_key(|&i| (list[i] as i32 - shown).abs()).unwrap_or(0);
+            return self.first_number() + nearest as i32;
+        }
         let n = ((shown - self.min) as f64 / f64::from(self.step)).round() as i32;
         self.first_number() + n.clamp(0, self.count - 1)
     }
 
     fn number(&self, notch: i32) -> i32 {
+        if let Some(list) = self.steps {
+            return list[(notch - self.first_number()).clamp(0, list.len() as i32 - 1) as usize] as i32;
+        }
         self.min + (notch - self.first_number()) * self.step
     }
 
@@ -243,6 +254,9 @@ impl Notches {
         }
         if let (true, Some(end)) = (notch == self.total() - 1, self.high) {
             return end.label().to_string();
+        }
+        if self.steps.is_some() {
+            return crate::hires_shot::suffix(self.number(notch) as u32);
         }
         if self.server_cap {
             let asked = self.number(notch);

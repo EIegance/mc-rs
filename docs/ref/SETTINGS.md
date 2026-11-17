@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 341 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 342 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -288,6 +288,7 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `orbit_min_distance` | Orbit Min Dist | `4` | 2..8 step 1 | - | Live | - | The closest the orbit camera comes to you, in blocks, when the wheel zooms in. |
 | `orbit_max_distance` | Orbit Max Dist | `24` | 8..32 step 1 | - | Live | - | The farthest the orbit camera goes from you, in blocks, when the wheel zooms out. |
 | `orbit_fov` | Orbit FOV | `100` | 50..100% step 1 | - | Live | - | How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view. |
+| `screenshot_scale` | Screenshot Scale | `2` | 100..400% step 25; file holds 1..4 | - | Live | - | The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size. |
 | **Light Overlay** | | | | | | | |
 | `light_overlay` | Light Overlay | `off` | on / off | `MC_GFX_LIGHT_OVERLAY` | Live | - | Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it. |
 | `light_overlay_mode` | Style | `cross` | `cross` / `carpet` / `number` / `marker` | `MC_GFX_LIGHT_OVERLAY_MODE` | Live | - | How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box. |
@@ -412,9 +413,9 @@ Every key of the settings registry: 341 rows on 9 pages, in registry order, one 
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `lod-share-worldgen` | Share World Generation | `true` | on / off | - | Restart | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
-| `max-connections-per-ip` | Connections per IP | `32` | 0..100 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
-| `login-timeout` | Login Timeout | `60` | 0..600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
-| `max-pending-logins` | Pending Logins | `256` | 0..1024 step 16 | - | Restart | - | Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt. |
+| `max-connections-per-ip` | Connections per IP | `32` | 0..10000 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
+| `login-timeout` | Login Timeout | `60` | 0..3600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
+| `max-pending-logins` | Pending Logins | `256` | 0..100000 step 16 | - | Restart | - | Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt. |
 | `max-pending-per-ip` | Pending per IP | `16` | 0..100 step 1 | - | Restart | - | Most unfinished logins one address may hold, an IPv6 address counting by its /64 (all of one machine); 0 is no limit. |
 | `server-log-times` | Log Time Stamps | `true` | on / off | - | Restart | - | Console and server.log lines start with the date and time, like vanilla's server.log; off writes no file. |
 | `refuse-newer-world` | Refuse Newer World | `false` | on / off | - | Restart | - | The server stops at the start instead of only warning when the world was saved by a newer build; needs the warning on. |

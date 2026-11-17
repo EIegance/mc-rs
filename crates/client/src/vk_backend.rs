@@ -1036,6 +1036,33 @@ mod real {
             self.lock().set_present(PresentWant::from_flags(vsync, uncapped));
         }
 
+        /// HIRES-SHOT: the device's `(largest image side, device-local memory in bytes)`.
+        pub fn hires_limits(&self) -> (u32, u64) {
+            let r = self.lock();
+            (r.max_image_dimension(), r.device_local_bytes())
+        }
+
+        /// HIRES-SHOT: the next frame is drawn offscreen at `width x height` and not presented (`pixel_scale`: how many of its pixels one pixel
+        /// of the normal frame is, for the lines' widths). The emulator's worker finishes the frames queued so far first. `Err`: the targets could not
+        /// be made (nothing changed).
+        pub fn begin_hires(&self, width: u32, height: u32, pixel_scale: f32) -> Result<(), String> {
+            if let Some(emu) = self.piped() {
+                emu.finish();
+            }
+            self.lock().begin_hires(width, height).map_err(|e| e.to_string())?;
+            render_vk::emu::set_pixel_scale(pixel_scale);
+            Ok(())
+        }
+
+        /// HIRES-SHOT: after the high-res frame was ended: frees its targets, the next frame is the window's again.
+        pub fn end_hires(&self) {
+            if let Some(emu) = self.piped() {
+                emu.finish();
+            }
+            render_vk::emu::set_pixel_scale(1.0);
+            self.lock().end_hires();
+        }
+
         /// Starts the frame; false when it cannot be drawn (minimised): the game's GL calls go to the stub either way.
         pub fn begin_frame(&self) -> bool {
             if let Some(emu) = self.piped() {
@@ -1408,6 +1435,15 @@ mod none {
             match *self {}
         }
         pub fn set_present(&self, _vsync: bool, _uncapped: bool) {
+            match *self {}
+        }
+        pub fn hires_limits(&self) -> (u32, u64) {
+            match *self {}
+        }
+        pub fn begin_hires(&self, _width: u32, _height: u32, _pixel_scale: f32) -> Result<(), String> {
+            match *self {}
+        }
+        pub fn end_hires(&self) {
             match *self {}
         }
         pub fn begin_frame(&self) -> bool {

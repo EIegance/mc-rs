@@ -986,6 +986,13 @@ pub static SETTINGS: &[Setting] = &[
     tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
         .hint("The F3 screen counts the days the world has run, not changed by /time; off counts the time of day.")
         .at(U::Interface, "Screens"),
+    // HIRES-SHOT: the High-Res Screenshot key (Shift + F2, set in Controls) draws one frame at this many times the window's size. The slider has
+    // the notches 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 (the game's row snaps to them; the launcher's generic slider moves in quarters and the game
+    // takes the nearest of the eight).
+    Setting::new("screenshot_scale", Zoom, "Screenshot Scale", Control::Slider { min: 100, max: 400, step: 25, unit: "%", low: None, high: None, file_div: 100 }, Fixed("2"), Live)
+        .vk()
+        .hint("The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size.")
+        .at(U::Interface, "Camera"),
     // ---- Quality of Life > Light Overlay ----
     tog("light_overlay", LightOverlay, "Light Overlay", "off", Live)
         .env(&["MC_GFX_LIGHT_OVERLAY"])
