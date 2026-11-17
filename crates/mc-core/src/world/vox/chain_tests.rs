@@ -8,25 +8,25 @@ use super::*;
 use crate::block_entity::BlockEntity;
 use crate::vox_ext::work::{GearSlot, Store};
 
-const KILN: [i32; 3] = [3, 61, 3];
-const POST: [i32; 3] = [24, 61, 0];
+pub(super) const KILN: [i32; 3] = [3, 61, 3];
+pub(super) const POST: [i32; 3] = [24, 61, 0];
 
-fn village(w: &mut World, armour_cap: u8, loss: u8) {
+pub(super) fn village(w: &mut World, armour_cap: u8, loss: u8) {
     w.vox.as_mut().unwrap().villages.push(VoxVillage { id: 1, center: (0, 61, 0), radius: 40, forge_armour: armour_cap, forge_weapon: 1, prod_loss: loss, ..Default::default() });
 }
 
-fn stack(id: i32, damage: i32) -> ItemStack {
+pub(super) fn stack(id: i32, damage: i32) -> ItemStack {
     ItemStack::new(id, 1, damage)
 }
 
-fn post_with(w: &mut World, items: &[ItemStack]) {
+pub(super) fn post_with(w: &mut World, items: &[ItemStack]) {
     let v = w.vox.as_mut().unwrap();
     for s in items {
         assert_eq!(v.store_put(POST, Prof::Guard.id(), s), 0);
     }
 }
 
-fn smith(w: &mut World, prof: Prof, level: i32) -> u64 {
+pub(super) fn smith(w: &mut World, prof: Prof, level: i32) -> u64 {
     put(w, KILN[0], KILN[1], KILN[2], i32::from(prof.workstation().unwrap()), 0);
     let mut v = VoxVillager::fresh(0);
     v.prof = prof;
@@ -36,14 +36,14 @@ fn smith(w: &mut World, prof: Prof, level: i32) -> u64 {
     spawn(w, 4.5, 4.5, v)
 }
 
-fn store_ids(w: &World, at: [i32; 3]) -> Vec<(i32, i32)> {
+pub(super) fn store_ids(w: &World, at: [i32; 3]) -> Vec<(i32, i32)> {
     let mut v: Vec<(i32, i32)> = w.vox.as_ref().unwrap().store_view(at).map(|s| s.items.iter().map(|i| (i.id, i.metadata)).collect()).unwrap_or_default();
     v.sort_unstable();
     v
 }
 
 /// The leather set minus the helmet and the boots, and a stone sword.
-fn half_set() -> Vec<ItemStack> {
+pub(super) fn half_set() -> Vec<ItemStack> {
     vec![stack(299, 0), stack(300, 0), stack(272, 0)]
 }
 

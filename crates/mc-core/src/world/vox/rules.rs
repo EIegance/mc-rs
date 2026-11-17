@@ -298,6 +298,65 @@ pub fn activity(cfg: &VoxConfig, tod: i32) -> Activity {
     }
 }
 
+/// AI-3: how urgent a phase is (lower wins): an event or muster 0, the guards' duties and a gear visit 1, sleep and a meal 2, a delivery 3, a work visit 4, the rest 5.
+pub fn class(phase: u8) -> u8 {
+    use super::schedule::*;
+    match phase {
+        PHASE_EVENT | PHASE_MUSTER => 0,
+        PHASE_GEAR | PHASE_PATROL | PHASE_SUPPORT | PHASE_POST => 1,
+        PHASE_SLEEP | PHASE_MEAL => 2,
+        PHASE_DELIVER => 3,
+        PHASE_WORK | PHASE_FARM | PHASE_CLAIM | PHASE_PEN | PHASE_CHEST => 4,
+        _ => 5,
+    }
+}
+
+/// AI-3: the goal ticks a running phase is kept against a less urgent pick: a delivery with the stack in hand until the hand-over, a plaza group 200, a work
+/// visit 400, the rest none.
+pub fn commit_ticks(phase: u8, carrying: bool) -> i32 {
+    use super::schedule::*;
+    match phase {
+        PHASE_DELIVER if carrying => i32::MAX,
+        PHASE_PLAZA => 200,
+        PHASE_WORK | PHASE_FARM => 400,
+        _ => 0,
+    }
+}
+
+/// AI-3: whether a running phase is kept against the new pick `(p, t)`: only a different phase that is not more urgent is held off, and only while the commitment
+/// lasts (`task` = the goal ticks so far). No pick at all (a customer, the end of the day) and a retarget inside the phase are never held off.
+pub fn keep_running(running: u8, p: u8, task: i32, carrying: bool) -> bool {
+    use super::schedule::PHASE_NONE;
+    p != PHASE_NONE && p != running && class(p) >= class(running) && task < commit_ticks(running, carrying)
+}
+
+/// AI-3: the blocks a villager walks per tick at the schedule pace (0.6), measured in `day_tests` (flat ground).
+pub const PACE: f64 = 0.2;
+
+/// AI-3: the walk to a target `dist` blocks away takes longer than the `left` ticks of the activity: the villager picks the next activity's target now.
+pub fn eta_skip(dist: f64, left: i32, pace: f64) -> bool {
+    pace > 0.0 && dist / pace > f64::from(left)
+}
+
+/// AI-3: the tick (own clock) an activity ends, `None` for the ones that never give way (sleep, the morning wander).
+pub fn window_end(cfg: &VoxConfig, act: Activity) -> Option<i32> {
+    match act {
+        Activity::Work => Some(cfg.schedule_gather_start),
+        Activity::Gather => Some(cfg.schedule_meal_start),
+        Activity::Meal => Some(cfg.schedule_sleep_start),
+        Activity::Wander | Activity::Sleep => None,
+    }
+}
+
+/// AI-3: the activity after `act`.
+pub fn next_activity(act: Activity) -> Activity {
+    match act {
+        Activity::Work => Activity::Gather,
+        Activity::Gather => Activity::Meal,
+        _ => Activity::Sleep,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +504,38 @@ mod tests {
         // the Ledger's number follows the bar
         assert!((xp_as_progress(&c, 2, 40) - 0.5 * days_for(&c, 3) as f32).abs() < 1e-5);
         assert_eq!(xp_as_progress(&c, 5, 250), 0.0);
+    }
+
+    #[test]
+    fn ai3_the_classes_order_the_phases_and_the_commitments_hold_a_running_one() {
+        use super::super::schedule::*;
+        assert!(class(PHASE_EVENT) < class(PHASE_DELIVER) && class(PHASE_MUSTER) == 0);
+        assert!(class(PHASE_MEAL) < class(PHASE_DELIVER) && class(PHASE_DELIVER) < class(PHASE_WORK) && class(PHASE_WORK) < class(PHASE_GATHER));
+        assert_eq!(commit_ticks(PHASE_DELIVER, true), i32::MAX);
+        assert_eq!((commit_ticks(PHASE_DELIVER, false), commit_ticks(PHASE_PLAZA, false), commit_ticks(PHASE_WORK, false), commit_ticks(PHASE_MEAL, true)), (0, 200, 400, 0));
+        // a work visit holds off the gathering for 400 ticks, never an alarm, a retarget or the end of the pick
+        assert!(keep_running(PHASE_WORK, PHASE_GATHER, 399, false));
+        assert!(!keep_running(PHASE_WORK, PHASE_GATHER, 400, false));
+        assert!(!keep_running(PHASE_WORK, PHASE_EVENT, 0, false));
+        assert!(!keep_running(PHASE_WORK, PHASE_WORK, 0, false));
+        assert!(!keep_running(PHASE_WORK, PHASE_NONE, 0, false));
+        // the stack in hand is kept against the gathering and a work visit, not against a more urgent meal or sleep
+        assert!(keep_running(PHASE_DELIVER, PHASE_GATHER, 5000, true));
+        assert!(keep_running(PHASE_DELIVER, PHASE_WORK, 5000, true));
+        assert!(!keep_running(PHASE_DELIVER, PHASE_MEAL, 5000, true));
+        assert!(!keep_running(PHASE_DELIVER, PHASE_GATHER, 5000, false));
+    }
+
+    #[test]
+    fn ai3_a_walk_longer_than_the_window_is_skipped() {
+        assert!(eta_skip(80.0, 100, PACE));
+        assert!(!eta_skip(10.0, 100, PACE));
+        assert!(!eta_skip(80.0, 400, PACE));
+        assert!(!eta_skip(0.0, 0, PACE));
+        assert!(!eta_skip(80.0, 0, 0.0), "no pace, no rule");
+        let c = cfg();
+        assert_eq!(window_end(&c, Activity::Gather), Some(c.schedule_meal_start));
+        assert_eq!(window_end(&c, Activity::Sleep), None);
+        assert_eq!(next_activity(Activity::Gather), Activity::Meal);
     }
 }

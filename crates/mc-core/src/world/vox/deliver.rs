@@ -128,6 +128,10 @@ impl World {
         if v.flags & flag::DELIVERED != 0 {
             return None;
         }
+        // AI-3 (audit row 3): no new delivery walk starts in the evening meal (a stack in hand, `v.to`, goes on above)
+        if tod >= cfg.schedule_meal_start {
+            return None;
+        }
         let producer = v.job.is_some() && v.flags & flag::WORKED != 0 && matches!(v.prof, Prof::Armorer | Prof::Weaponsmith | Prof::Farmer | Prof::Fisherman | Prof::Butcher);
         let porter = !producer && v.prof == Prof::Unemployed && v.job.is_none() && self.is_porter(v, e.uuid);
         if !producer && !porter {

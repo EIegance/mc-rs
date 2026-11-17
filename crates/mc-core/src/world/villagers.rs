@@ -416,8 +416,13 @@ impl World {
                 self.nav_move_along(e, l, nav, p, s);
             }
             Goal::StopFollowingCustomer => nav.path = None,
-            // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped)
-            Goal::VoxSchedule { .. } => nav.path = None,
+            // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped.
+            // AI-3: not the path of the goal this one replaced on its way to the same cell)
+            Goal::VoxSchedule { goto, .. } => {
+                if !self.vox_walk_continues(e.id, *goto) {
+                    nav.path = None;
+                }
+            }
             Goal::StayIndoors { door, x, .. } => {
                 *x = -1;
                 let d = self.villages.doors[door.expect("started with a door")].clone();
