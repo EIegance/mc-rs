@@ -36,7 +36,7 @@ pub const SAMPLER_VERSION: u32 = 2;
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
-pub const SEED_SHADE_SKY: u8 = 9;
+pub const SEED_SHADE_SKY: u8 = 12;
 
 const ICE: u8 = 79;
 const SNOW_LAYER: u8 = 78;
