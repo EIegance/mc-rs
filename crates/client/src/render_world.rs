@@ -599,12 +599,15 @@ struct AsyncSort {
     in_flight: bool,
     /// The window's generation (`reload` bumps it): an answer made for another window is dropped.
     gen: u64,
-    /// The slots whose "has a list in layer l" changed since the snapshot (`refresh_slot`).
+    /// The slots whose "has a list in layer l" changed since the last job was made (`refresh_slot`; only while `mask_valid`): the next job's changes, and
+    /// the patch of the answer of the one out.
     changed: Vec<usize>,
-    /// The bits "has a list in layer l" of each slot at the snapshot.
-    snapshot_mask: Vec<u8>,
-    /// The buffer of the last answer, kept for the next snapshot.
-    spare_origins: Vec<(i32, i32, i32)>,
+    /// The bits "has a list in layer l" of each slot as the worker has them (the last job's snapshot).
+    sent_mask: Vec<u8>,
+    /// CPU-2: the worker's copy of `sent_mask` is current (it is made again by the next job when not: a new window or worker).
+    mask_valid: bool,
+    /// CPU-2: the worker's last order is `sorted` (the answer was taken and `sorted` was not written since), so a job need not carry it.
+    order_synced: bool,
 }
 
 struct SortWorker {
@@ -616,9 +619,29 @@ struct SortJob {
     gen: u64,
     cam: (f64, f64, f64),
     /// Each slot's origin (indexed by slot) and bits "has a list in layer l".
+    origins: SortOrigins,
+    mask: SortMask,
+    /// `sorted` as it was (None: the worker's last order is it).
+    order: Option<Vec<usize>>,
+}
+
+/// CPU-2: where the worker gets the slots' origins: from the window's axes (the slot index is `(z * rows + y) * count_x + x`), or as a list.
+enum SortOrigins {
+    Axes { xs: Vec<i32>, zs: Vec<i32>, sy_min: i32, rows: i32 },
+    Full(Vec<(i32, i32, i32)>),
+}
+
+/// CPU-2: the slots' bits "has a list in layer l": all of them, or the ones that changed since the job before.
+enum SortMask {
+    Full(Vec<u8>),
+    Patch(Vec<(u32, u8)>),
+}
+
+/// What the sort worker keeps between jobs.
+#[derive(Default)]
+struct SortState {
     origins: Vec<(i32, i32, i32)>,
     mask: Vec<u8>,
-    /// `sorted` as it was.
     order: Vec<usize>,
 }
 
@@ -627,7 +650,6 @@ struct SortDone {
     order: Vec<usize>,
     rank: Vec<u32>,
     by_layer: [Vec<usize>; 2],
-    origins: Vec<(i32, i32, i32)>,
 }
 
 /// Whether the re-sort may run on a worker (`MC_SORT_ASYNC=0`: never, for A/B runs).
@@ -638,8 +660,31 @@ pub fn async_sort_enabled() -> bool {
 }
 
 /// The worker's job: the slots' distances in the order before, the sort of them, and the lists of the slots that have geometry.
-fn run_sort_job(job: SortJob, dist: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) -> SortDone {
-    let SortJob { gen, cam, origins, mask, mut order } = job;
+fn run_sort_job(job: SortJob, state: &mut SortState, dist: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, usize)>) -> SortDone {
+    let SortJob { gen, cam, origins, mask, order } = job;
+    match origins {
+        SortOrigins::Full(v) => state.origins = v,
+        SortOrigins::Axes { xs, zs, sy_min, rows } => {
+            state.origins.clear();
+            for &z in &zs {
+                for y in 0..rows {
+                    state.origins.extend(xs.iter().map(|&x| (x, (sy_min + y) * 16, z)));
+                }
+            }
+        }
+    }
+    match mask {
+        SortMask::Full(v) => state.mask = v,
+        SortMask::Patch(changes) => {
+            for (i, bits) in changes {
+                state.mask[i as usize] = bits;
+            }
+        }
+    }
+    if let Some(o) = order {
+        state.order = o;
+    }
+    let (origins, mask, order) = (&state.origins, &state.mask, &mut state.order);
     dist.clear();
     dist.extend(order.iter().map(|&s| (sort_distance(origins[s], cam), s)));
     distance_sort(dist, tmp);
@@ -654,7 +699,7 @@ fn run_sort_job(job: SortJob, dist: &mut Vec<(f64, usize)>, tmp: &mut Vec<(f64, 
             }
         }
     }
-    SortDone { gen, order, rank, by_layer, origins }
+    SortDone { gen, order: order.clone(), rank, by_layer }
 }
 
 /// `DistanceChunkSorter`'s distance of a slot with `origin` to the camera.
@@ -671,8 +716,9 @@ fn spawn_sort_worker() -> Option<SortWorker> {
         .name("sort-worker".into())
         .spawn(move || {
             let (mut dist, mut tmp) = (Vec::new(), Vec::new());
+            let mut state = SortState::default();
             while let Ok(job) = jobs.recv() {
-                if done_tx.send(run_sort_job(job, &mut dist, &mut tmp)).is_err() {
+                if done_tx.send(run_sort_job(job, &mut state, &mut dist, &mut tmp)).is_err() {
                     break;
                 }
             }
@@ -1087,6 +1133,8 @@ impl WorldRenderer {
         self.listed.valid = false;
         self.async_sort.gen += 1;
         self.async_sort.changed.clear();
+        self.async_sort.mask_valid = false;
+        self.async_sort.order_synced = false;
         self.prev_cam = (-9999.0, -9999.0, -9999.0);
         self.window_sorted = false;
         self.bump_window();
@@ -1166,7 +1214,7 @@ impl WorldRenderer {
                 }
             }
         }
-        if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
+        if self.async_sort.mask_valid && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
         }
         if self.listed.valid {
@@ -1864,30 +1912,58 @@ impl WorldRenderer {
         self.sort_tmp = tmp;
         self.sort_dist = v;
         self.listed.valid = false;
+        self.async_sort.order_synced = false;
     }
 
     /// PERF-STREAM-2: the re-sort for camera `cam` is handed to the worker (false: no worker, the caller sorts here). Called right after `sort_chunks`.
     fn start_async_sort(&mut self, cam: (f64, f64, f64)) -> bool {
         if self.async_sort.worker.is_none() {
             self.async_sort.worker = spawn_sort_worker();
+            // (a new worker has nothing of the window)
+            self.async_sort.mask_valid = false;
+            self.async_sort.order_synced = false;
         }
         let Some(tx) = self.async_sort.worker.as_ref().map(|w| w.tx.clone()) else { return false };
+        // CPU-2: the worker keeps the window's origins (made from the axes), its mask and its last order, and is sent what changed since the job before
+        // (`MC_CP3_OFF=sortmirror`: a copy of all of it for each job, as before)
+        let mirror = !crate::cp3_switch::off("sortmirror") && self.torus.xs.len() == self.count_x as usize && self.torus.zs.len() == self.count_z as usize;
+        let mask_of = |s: &Slot| u8::from(s.lists[0] != 0) | u8::from(s.lists[1] != 0) << 1;
         let a = &mut self.async_sort;
-        let mut origins = std::mem::take(&mut a.spare_origins);
-        origins.clear();
-        let mut mask = std::mem::take(&mut a.snapshot_mask);
-        mask.clear();
-        for s in &self.slots {
-            origins.push(s.origin);
-            mask.push(u8::from(s.lists[0] != 0) | u8::from(s.lists[1] != 0) << 1);
-        }
-        let job = SortJob { gen: a.gen, cam, origins, mask: mask.clone(), order: self.sorted.clone() };
+        let origins = if mirror {
+            SortOrigins::Axes { xs: self.torus.xs.clone(), zs: self.torus.zs.clone(), sy_min: self.sy_min, rows: self.sy_count }
+        } else {
+            SortOrigins::Full(self.slots.iter().map(|s| s.origin).collect())
+        };
+        let mask = if mirror && a.mask_valid && a.sent_mask.len() == self.slots.len() {
+            let mut changed = std::mem::take(&mut a.changed);
+            changed.sort_unstable();
+            changed.dedup();
+            let mut patch = Vec::with_capacity(changed.len());
+            for &i in &changed {
+                let bits = mask_of(&self.slots[i]);
+                if a.sent_mask[i] != bits {
+                    a.sent_mask[i] = bits;
+                    patch.push((i as u32, bits));
+                }
+            }
+            changed.clear();
+            a.changed = changed;
+            crate::frame_log::count("#sort_delta", patch.len() as u64);
+            SortMask::Patch(patch)
+        } else {
+            a.sent_mask.clear();
+            a.sent_mask.extend(self.slots.iter().map(mask_of));
+            a.changed.clear();
+            a.mask_valid = true;
+            crate::frame_log::count("#sort_delta", self.slots.len() as u64);
+            SortMask::Full(a.sent_mask.clone())
+        };
+        let order = if mirror && a.order_synced { None } else { Some(self.sorted.clone()) };
+        let job = SortJob { gen: a.gen, cam, origins, mask, order };
         if tx.send(job).is_err() {
             a.worker = None;
             return false;
         }
-        a.snapshot_mask = mask;
-        a.changed.clear();
         a.in_flight = true;
         crate::frame_log::count("#sort_async", 1);
         true
@@ -1914,20 +1990,20 @@ impl WorldRenderer {
 
     fn adopt_sort(&mut self, done: SortDone) {
         self.async_sort.in_flight = false;
-        let SortDone { gen, order, rank, by_layer, origins } = done;
-        self.async_sort.spare_origins = origins;
+        let SortDone { gen, order, rank, by_layer } = done;
         if gen != self.async_sort.gen || order.len() != self.slots.len() {
-            // (the window was made again while the job ran)
-            self.async_sort.changed.clear();
+            // (the window was made again while the job ran; the worker's order is not `sorted`)
+            self.async_sort.order_synced = false;
             return;
         }
         self.sorted = order;
+        self.async_sort.order_synced = true;
         self.listed = Listed { valid: true, rank, by_layer };
         let mut changed = std::mem::take(&mut self.async_sort.changed);
         changed.sort_unstable();
         changed.dedup();
         for &i in &changed {
-            let was = self.async_sort.snapshot_mask[i];
+            let was = self.async_sort.sent_mask[i];
             let lists = self.slots[i].lists;
             let Listed { rank, by_layer, .. } = &mut self.listed;
             for (layer, v) in by_layer.iter_mut().enumerate() {
@@ -1944,7 +2020,7 @@ impl WorldRenderer {
                 }
             }
         }
-        changed.clear();
+        // (kept: they are the next job's changes)
         self.async_sort.changed = changed;
     }
 
@@ -4642,6 +4718,9 @@ mod tests {
             a.wait_async_sort();
             assert_eq!(a.sorted, b.sorted, "camera {cam:?}");
             assert!(!a.async_sort.in_flight);
+            if i > 0 {
+                assert!(a.async_sort.order_synced && a.async_sort.mask_valid, "camera {cam:?}: the worker keeps the order and the mask");
+            }
         }
         // a job out while the window is made again: its answer is dropped, the new window keeps its own order
         a.render_pass((500.0, 70.0, 500.0), (500.0, 70.0, 500.0), 0, 0, &visible);
