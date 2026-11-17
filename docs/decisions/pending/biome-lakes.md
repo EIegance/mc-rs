@@ -7,8 +7,10 @@
 - "Lakes allowed" (`place_lakes`) keeps its current meaning: it gates the water/lava SPRINGS of the biome, not the lake pools
   (vanilla has no flag for pools). I did NOT make it an alias for "no lake pools": every custom biome made with
   `no_decoration` has it false and would silently lose its pools, changing existing packs. Per-biome 0 is the way to turn pools off.
-- No format bump: `format` stays 1. The keys are `default` + `skip_serializing_if`, so old packs load with both unset and the
-  pinned vanilla hash / version files do not change; a bump needs a migration step and would void every stored hash for nothing.
+- Format: `FORMAT_VERSION` is now 2 (what this build reads, one identity migration 1 -> 2); a config is WRITTEN in the oldest format
+  that holds it (`WorldgenConfig::format()`): 1 normally, 2 when a world-wide lake chance is 0 or any per-biome lake chance is set.
+  An older build then refuses the file as "written by a newer version" instead of reading 0 as "1 in 0" (a lake in every chunk).
+  Vanilla / unset configs stay format 1, so their text and pinned hash are unchanged (the hash covers the format).
 - Studio: rows live in `schema::BIOME_LAKE_ROWS` (not `SPECS`: that table needs a value in the vanilla document, and an unset
   key is absent), drawn by `ui_pages::lake_row` on the Decoration page with an "own value" checkbox ("world value" when off).
   Custom surface biomes (`surface.rs`) have no row yet (that file was off limits); the config accepts the keys there.

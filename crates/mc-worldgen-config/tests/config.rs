@@ -284,7 +284,7 @@ fn newer_and_too_old_formats_are_refused() {
 #[test]
 fn the_real_migration_table_ends_at_the_current_format() {
     assert_eq!(FIRST_FORMAT as usize + MIGRATIONS.len(), FORMAT_VERSION as usize);
-    assert_eq!(FORMAT_VERSION, 1);
+    assert_eq!((FORMAT_VERSION, BASE_FORMAT), (2, 1));
     assert_eq!(WorldgenConfig::vanilla().to_value()["format"], json!(1));
 }
 
@@ -516,4 +516,44 @@ fn per_biome_lake_chances_are_absent_when_unset_and_round_trip_when_set() {
     let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
     doc["decorators"][3]["lava_lake_chance"] = json!(5);
     assert_eq!(WorldgenConfig::load(&doc.to_string()).unwrap().gen.decorators[3].lava_lake_chance, Some(5.0));
+}
+
+// ---- the lake switches need format 2, so an older build refuses them (compat audit 2026-11-16, item 5) -----------------------
+
+#[test]
+fn a_config_with_lakes_switched_off_is_written_in_format_2_and_everything_else_stays_in_format_1() {
+    let v = WorldgenConfig::vanilla();
+    assert_eq!(v.format(), 1);
+    assert_eq!(v.to_value()["format"], json!(1));
+    for (what, edit) in [
+        ("water 0", (&|g: &mut GenConfig| g.features.water_lake_chance = 0.0) as &dyn Fn(&mut GenConfig)),
+        ("lava 0", &|g| g.features.lava_lake_chance = 0.0),
+        ("a biome's water chance", &|g| g.decorators[4].water_lake_chance = Some(2.0)),
+        ("a biome's lava chance", &|g| g.decorators[4].lava_lake_chance = Some(0.0)),
+    ] {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        assert_eq!(c.format(), 2, "{what}");
+        assert_eq!(c.to_value()["format"], json!(2), "{what}");
+        assert!(c.canonical_json().contains("\"format\":2"), "{what}");
+        assert!(c.pretty_json().contains("\"format\": 2"), "{what}");
+        assert!(c.version_file_json().contains("\"format\": 2"), "{what}");
+        // this build reads it back
+        assert_eq!(roundtrip(&c), c, "{what}");
+        assert_eq!(WorldgenConfig::load(&c.pretty_json()).unwrap(), c, "{what}");
+        // the hash covers the format: it differs from vanilla's
+        assert_ne!(c.content_hash(), v.content_hash());
+        // an older build (it reads up to format 1: a table of no steps from format 1) refuses the file as newer
+        let e = WorldgenConfig::from_value_with_migrations(c.to_value(), 1, &[]).unwrap_err();
+        assert!(matches!(e, ConfigError::Format(_)) && e.to_string().contains("newer version of the game"), "{what}: {e}");
+    }
+    // a world-wide chance that is not 0 stays in format 1, and an older build reads it
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.features.water_lake_chance = 2.0;
+    assert_eq!(c.format(), 1);
+    assert_eq!(WorldgenConfig::from_value_with_migrations(c.to_value(), 1, &[]).unwrap(), c);
+    // and a vanilla config is read by the old table too (the format-1 files of existing worlds)
+    assert_eq!(WorldgenConfig::from_value_with_migrations(v.to_value(), 1, &[]).unwrap(), v);
+    // this build still loads a format-1 file written before the switches existed
+    assert_eq!(WorldgenConfig::load(r#"{"format":1}"#).unwrap().gen.features.water_lake_chance, 4.0);
 }
