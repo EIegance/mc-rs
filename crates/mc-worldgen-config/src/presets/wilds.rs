@@ -448,7 +448,7 @@ fn dune_sea(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     blend(&mut b, 32);
     // the oases first (a hollow to below the sea level where the noise is lowest), then the dunes, which stay out of the hollows
     let mut oases = layer(
-        LayerKind::Curve { input: CurveSource::Noise { scale: 300.0, octaves: 1, warp: 40.0 }, points: pts(&[(-1.0, -15.0), (-0.6, -12.0), (-0.45, -4.0), (-0.35, 0.0), (1.0, 0.0)]), smooth: true },
+        LayerKind::Curve { input: CurveSource::Noise { scale: 300.0, octaves: 1, warp: 40.0 }, points: pts(&[(-1.0, -15.0), (-0.75, -12.0), (-0.58, -4.0), (-0.48, 0.0), (1.0, 0.0)]), smooth: true },
         "Oasis hollows",
     );
     oases.salt = Some(110);

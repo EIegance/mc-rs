@@ -143,3 +143,30 @@ fn the_wild_biomes_have_their_terrain() {
         assert!(probe("dune-sea", 12345).water_cols > 0, "no oasis water");
     });
 }
+
+/// `WILD_SCAN=1`: for each preset the first seed (of 0..200) whose biome stack has a cell of the biome within 2 km of the origin (for the place rows of the frozen test).
+#[test]
+fn scan_seeds_for_the_wild_biomes() {
+    if std::env::var_os("WILD_SCAN").is_none() {
+        return;
+    }
+    big(|| {
+        let mut out = Vec::new();
+        for preset in WILDS {
+            let cfg = initial_config(preset, WorldGeneratorType::Default).expect("preset").gen;
+            let id = cfg.band_biomes[0].id;
+            let found: Vec<i64> = (0..200i64)
+                .filter(|&seed| {
+                    let (mut mixer, _) = mc_core::biome_layer::Layer::init_config(seed, &cfg.layers);
+                    let ids = mixer.get_area(-500, -500, 1000, 1000);
+                    (8..992).step_by(2).any(|z| (8..992).step_by(2).any(|x| ids[x + z * 1000] == id))
+                })
+                .take(4)
+                .collect();
+            out.push(format!("{preset}: seeds {found:?}"));
+        }
+        panic!("scan:
+{}", out.join("
+"));
+    });
+}
