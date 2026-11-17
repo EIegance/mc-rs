@@ -122,6 +122,7 @@ impl Prefs {
         }
     }
 
+    #[cfg(test)]
     pub fn load(path: &Path) -> Prefs {
         std::fs::read_to_string(path).map(|t| Prefs::from_json(&t)).unwrap_or_default()
     }
@@ -301,7 +302,7 @@ mod tests {
         // a restart: the table is read from the file again
         assert!(file.exists() && !dir.join("voice-players.json.tmp").exists());
         reset_for_test(Some(file.clone()));
-        *GLOBAL.lock().unwrap() = Global { prefs: Prefs::load(&file), path: Some(file.clone()), server: "10.0.0.5".into(), loaded: true };
+        *GLOBAL.lock().unwrap() = Global { prefs: Prefs::load(&file), path: Some(file.clone()), server: "10.0.0.5".into(), loaded: true, keep_file: false };
         assert!(get("Steve").muted);
         assert_eq!(get("Alex"), Pref { volume: 50, muted: false });
         // un-muting removes the entry from the file
