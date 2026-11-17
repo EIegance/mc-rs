@@ -2587,7 +2587,8 @@ impl Game {
             return;
         }
         let Some(w) = self.world.as_ref() else { return };
-        let chunks = w.chunk_map();
+        // (RD80-1: the loaded bitmap answers, not the 46 MB table at RD 80)
+        let loaded = |x: i32, z: i32| w.column_loaded(x, z);
         let confirmed = self.mesh.gate_confirmed();
         // (the window of the render distance, or the radius the server was seen to send, and a ring more)
         let radius = (confirmed.max(render_world::chunk_count(self.view_distance) / 2 + 1) + 2).min(if crate::ext_options::extended_view_distance() { 84 } else { 36 });
@@ -2599,16 +2600,16 @@ impl Game {
             let (x, z) = (x as f64 * 16.0, z as f64 * 16.0);
             frustum.is_visible(cam, [x - 6.0, lo_y, z - 6.0], [x + 22.0, hi_y, z + 22.0])
         };
-        let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, |x, z| chunks.contains_key(&(x, z)), seen);
+        let scan = crate::fill_gate::scan(self.pos, radius, confirmed, flow, loaded, seen);
         if !flow && scan.extent > 0 {
             self.mesh.gate_confirm(scan.extent);
         }
         let limits = crate::fill_gate::Limits { slack: crate::fill_gate::SLACK, ..scan.limits };
         // (a column the ring of a section needs is there, or beyond the radius the server was seen to send: it will not come)
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
-        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        let ring_ready = |x: i32, z: i32| loaded(x, z) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
         self.mesh.set_ring_always(confirmed > 0);
-        let beyond = |x: i32, z: i32| !chunks.contains_key(&(x, z)) && confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed;
+        let beyond = |x: i32, z: i32| !loaded(x, z) && confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed;
         self.mesh.release_held(now, self.pos, &limits, crate::fill_gate::MAX_HOLD, &ring_ready, &beyond);
     }
 
@@ -2622,10 +2623,9 @@ impl Game {
             return;
         }
         let Some(w) = self.world.as_ref() else { return };
-        let chunks = w.chunk_map();
         let confirmed = self.mesh.gate_confirmed();
         let (ccx, ccz) = ((self.pos.0 / 16.0).floor() as i32, (self.pos.2 / 16.0).floor() as i32);
-        let ring_ready = |x: i32, z: i32| chunks.contains_key(&(x, z)) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
+        let ring_ready = |x: i32, z: i32| w.column_loaded(x, z) || (confirmed > 0 && (x - ccx).abs().max((z - ccz).abs()) > confirmed);
         self.mesh.release_settled(now, self.pos, &ring_ready);
     }
 

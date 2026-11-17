@@ -417,6 +417,8 @@ pub struct MeshQueue {
     /// Lean marking, with the radius the server sends known: a held section waits for the columns round it even when no chunk has arrived for a
     /// moment (a flight into new land has pauses between the rows, and a section compiled in a pause was compiled again by the next chunk).
     ring_always: bool,
+    /// `release_held`: a column's ring answer, kept (cleared) between calls (RD80-1: a new table every frame while sections are held).
+    ring_memo: HashMap<(i32, i32), (bool, bool)>,
     /// Parts of the lean marking switched off (`MC_MESH_LEAN=-skip,-settle,-partial,-park,-ring`; bits 1, 2, 4, 8, 16): for finding which part a difference comes from.
     lean_off: u8,
     /// The columns the renderer's window holds, `(x0, x1, z0, z1)` (lean marking in a live world; None: no rule).
@@ -520,6 +522,7 @@ impl MeshQueue {
             origin: None,
             lean: false,
             ring_always: false,
+            ring_memo: HashMap::default(),
             lean_off: 0,
             window: None,
             skip: Vec::new(),
@@ -644,7 +647,8 @@ impl MeshQueue {
         let Some(g) = self.gate.as_ref() else { return 0 };
         let mut go: Vec<(u64, Key, Cause)> = Vec::new();
         // (a column's answer is the same for its sections)
-        let mut ring: HashMap<(i32, i32), (bool, bool)> = HashMap::default();
+        let mut ring = std::mem::take(&mut self.ring_memo);
+        ring.clear();
         for (&key, &(seq, since, cause)) in &g.held {
             let d2 = Self::squared_distance(key, cam);
             if d2 <= 256.0 || now.duration_since(since) >= max_hold {
@@ -676,6 +680,7 @@ impl MeshQueue {
                 go.push((seq, key, cause));
             }
         }
+        self.ring_memo = ring;
         // (the list's order is the order of the marks)
         go.sort_unstable_by_key(|t| t.0);
         if let Some(g) = self.gate.as_mut() {
