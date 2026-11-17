@@ -1254,6 +1254,24 @@ login-timeout=soon
         }
     }
 
+    /// Every server key's built-in default is the registry's: a file that lacks the key reads the same settings as one that names it at the
+    /// registry's default (on / off as true / false). The struct compares whole, so a key read by `DedicatedSettings` is covered; the keys that
+    /// their own loaders read (the enchanting, the villager and the Deep configs) are not in the struct and pass.
+    #[test]
+    fn every_server_key_has_the_registrys_built_in_default() {
+        let read = |text: &[u8]| {
+            let mut p = ServerProperties::from_text(text).unwrap();
+            format!("{:?}", DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false))
+        };
+        let absent = read(b"");
+        for key in mc_settings::server_keys() {
+            let Some(word) = mc_settings::setting(key).and_then(|s| s.default_value(false, true)) else { continue };
+            let file_word = if word == "on" { "true" } else if word == "off" { "false" } else { word };
+            assert_eq!(read(format!("{key}={file_word}
+").as_bytes()), absent, "{key}: the built-in default is not the registry's {word}");
+        }
+    }
+
     #[test]
     fn what_the_command_line_names_is_not_read() {
         let mut p = ServerProperties::in_memory();

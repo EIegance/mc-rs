@@ -109,6 +109,14 @@ pub fn renderers(file: &HashMap<String, String>, vulkan_build: bool) -> (bool, b
     (named, named && vulkan_build)
 }
 
+/// Keys this build no longer has (`(key, why)`). A file that still names one loads without a warning and the key is no setting; the saved file
+/// drops it, so a removed key does not stay in every file (a later setting may reuse the name). Add a row when a setting is removed.
+pub const REMOVED_KEYS: &[(&str, &str)] = &[
+    ("vk_table_cull", "Table Culling, removed"),
+    ("surface_ruins", "moved to the world gen config (World Studio)"),
+    ("deep_ruins", "moved to the world gen config (World Studio)"),
+];
+
 /// The text of the file for the `key=value` map `file`: the header, the keys of the registry that differ from their default in registry order (a
 /// `# [Page]` line where the page changes), then the keys the registry does not know, sorted. `is_default(setting, value, vulkan)` says whether
 /// a value is a default for a start with that renderer; a value is dropped only if it is one for the renderer the file names AND for the one the
@@ -134,7 +142,7 @@ pub fn text_of(file: &HashMap<String, String>, vulkan_build: bool, is_default: &
     }
     let mut rest: Vec<&String> = file.keys().filter(|k| !known.contains(k.as_str())).collect();
     rest.sort();
-    for k in rest {
+    for k in rest.into_iter().filter(|k| !REMOVED_KEYS.iter().any(|(r, _)| *r == k.as_str())) {
         out.push_str(&format!("{k}={}\n", file[k]));
     }
     out

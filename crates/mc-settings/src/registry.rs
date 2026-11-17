@@ -1510,15 +1510,15 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Rust-client players see each other's skins; vanilla clients never do.")
         .at(U::Server, "Server"),
-    slider("max-connections-per-ip", Server, "Connections per IP", 0, 100, 1, "", "32", Restart)
+    slider("max-connections-per-ip", Server, "Connections per IP", 0, 10000, 1, "", "32", Restart)
         .dedicated()
         .hint("The most connections one address may have open at once, 0 for no limit; loopback is never limited.")
         .at(U::Server, "Server"),
-    slider("login-timeout", Server, "Login Timeout", 0, 600, 5, " s", "60", Restart)
+    slider("login-timeout", Server, "Login Timeout", 0, 3600, 5, " s", "60", Restart)
         .dedicated()
         .hint("A connection that has not finished logging in after this many seconds is dropped; 0 is no limit.")
         .at(U::Server, "Server"),
-    slider("max-pending-logins", Server, "Pending Logins", 0, 1024, 16, "", "256", Restart)
+    slider("max-pending-logins", Server, "Pending Logins", 0, 100000, 16, "", "256", Restart)
         .dedicated()
         .hint("Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt.")
         .at(U::Server, "Server"),
