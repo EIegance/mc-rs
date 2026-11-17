@@ -322,7 +322,7 @@ fn zz_dbg_guard_archer() {
                 Some(Entity::PathMob(m)) => format!("z({:.1},{:.1}) hp{}", m.base.x, m.base.z, m.living.health),
                 _ => "z gone".to_string(),
             };
-            let goals: Vec<String> = m.goals.goals.iter().enumerate().filter(|(i, _)| m.goals.active.contains(i) || matches!(m.goals.goals[*i].1, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })).map(|(i, (_, g))| format!("{}{}:{}", if m.goals.active.contains(&i) { "*" } else { "" }, i, format!("{g:?}").chars().take(18).collect::<String>())).collect();
+            let goals: Vec<String> = m.goals.goals.iter().enumerate().filter(|(i, _)| m.goals.active.contains(i) || matches!(m.goals.goals[*i].1, crate::entity::Goal::MeleeAttack { .. } | crate::entity::Goal::ProjectileAttack { .. })).map(|(i, (_, g))| format!("{}{}:{}", if m.goals.active.contains(&i) { "*" } else { "" }, i, format!("{g:?}").chars().take(18).collect::<String>())).collect();
             log += &format!("t{t} g({:.1},{:.1}) duty{} flags{:x} hand{:?} tgt{:?} arrows{} {} {:?}\n", m.base.x, m.base.z, v.duty, v.flags, m.living.equipment[0].as_ref().map(|s| s.id), m.mob.attack_target, arrows_flying(&w), zs, goals);
         }
     }
