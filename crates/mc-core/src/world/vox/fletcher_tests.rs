@@ -395,7 +395,7 @@ mod h3 {
     use super::super::archers::{arrow_damage, can_shoot_now, ARROW_SPEED_CAP, DAMAGE, DAMAGE_LEVEL};
     use super::super::tactics::{Stance, WATCH_EXTRA, WATCH_TICKS};
     use super::super::walk_tests::{at, dist, flat, put, run, spawn, vox_of};
-    use super::{bow, count, guard, mob, village_at_post, zombie_at, SWORD};
+    use super::{bow, count, guard, mob, village_at_post, zombie_at, POST, SWORD};
     use crate::vox_ext::types::duty;
 
     /// A 5 x 5 tower, 4 blocks high over the flat ground (top surface y = 65), its guard post in the middle of the top.

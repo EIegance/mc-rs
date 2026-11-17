@@ -54,7 +54,7 @@ pub const STAND_EXTRA: u64 = 60;
 /// A guard with a bow backs off from a creeper that got this close (its one fall-back of the fight).
 pub const CREEPER_BACK: f64 = 6.0;
 /// `FallBack`: below this share of its health, the enemy within `FALL_NEAR`, a retreat point at least `FALL_MIN_RUN` away; at most `FALL_TICKS`.
-pub const FALL_HEALTH: f32 = 0.35;
+pub const FALL_HEALTH: f32 = 0.30;
 pub const FALL_NEAR: f64 = 5.0;
 pub const FALL_MIN_RUN: f64 = 4.0;
 pub const FALL_TICKS: i64 = 100;
@@ -550,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_badly_hurt_guard_falls_back_once_to_its_post_or_the_bell_and_never_through_the_enemy() {
-        let hurt = Sit { health_frac: 0.3, pos: (10.5, 64.0, 0.5), target: (13.5, 64.0, 0.5), ..sit() };
+        let hurt = Sit { health_frac: 0.28, pos: (10.5, 64.0, 0.5), target: (13.5, 64.0, 0.5), ..sit() };
         assert_eq!(choose(&hurt, &Tactic::default(), 0), Some((Stance::FallBack, [0, 64, 0], FALL_TICKS)));
         assert_eq!(choose(&Sit { on_patrol: true, ..hurt }, &Tactic::default(), 0).map(|c| c.0), Some(Stance::FallBack), "a patrol member too");
         assert_eq!(choose(&hurt, &Tactic { fell_back: true, ..Default::default() }, 0), None, "once per fight");
