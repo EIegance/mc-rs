@@ -698,7 +698,7 @@ mod tests {
         apply(&mut e, |d| set_smooth(d, 0, true), 6.0);
         let smooth_doc = e.doc().clone();
         for (doc, read_only) in [(noise_doc, false), (y_doc.clone(), false), (y_doc, true), (none_doc, false), (smooth_doc, false)] {
-            let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &[], read_only, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &[], read_only, focus_ore: None, reg_names: &[] };
             let mut ops = Vec::new();
             crate::ui_pages::test_frame(&ctx, |ui| graph(ui, &cx, 0, &mut ops));
             assert!(ops.is_empty(), "{ops:?}");

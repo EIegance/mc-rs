@@ -20,6 +20,9 @@ mod gen3d;
 mod farfeed;
 mod farfield;
 mod biome_preset;
+mod biome_refs;
+#[cfg(test)]
+mod audit_b_tests;
 mod regen_bench;
 mod wheel;
 mod blend_preview;
@@ -201,8 +204,9 @@ struct App {
     builder: builder::BuilderView,
     /// The valid config of the frame as the height profiles of the shaping rows read it (hash, config); WG-F3.
     profile_gen: (String, std::sync::Arc<mc_worldgen_config::GenConfig>),
-    /// The custom biome ids the opened world's registry already gave out (WG-E3: a new band biome skips them).
-    reg_ids: Vec<i32>,
+    /// The custom biomes (name, id) the opened world's registry already gave out (WG-E3: a new band biome skips them; audit B: re-read after every
+    /// apply and publish, and a clash of a name or an id with the document is a problem on the biome's name).
+    reg_names: Vec<(String, i32)>,
     tab: PreviewTab,
     /// WG-B4: opening a page switches the preview (tab, 3D view mode) to the one that shows the page's edits.
     follow_page: bool,
@@ -303,9 +307,9 @@ enum PreviewTab {
     Structures,
 }
 
-/// The custom biome ids the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
-fn registry_ids(source: &Source) -> Vec<i32> {
-    registry_of(source).map(|r| r.custom_ids().into_iter().collect()).unwrap_or_default()
+/// The custom biomes (name, id) the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
+fn registry_names(source: &Source) -> Vec<(String, i32)> {
+    registry_of(source).map(|r| r.entries().filter(|(_, id)| *id >= mc_worldgen_config::FIRST_CUSTOM_BIOME).map(|(n, id)| (n.to_string(), i32::from(id))).collect()).unwrap_or_default()
 }
 
 /// The biome registry (`worldgen/biome_ids.json`) of the source world or server; `None` for a pack, a preset or a world without the folder.
@@ -347,7 +351,7 @@ impl App {
             side: side_ui::SideView::new(),
             builder: builder::BuilderView::new(),
             profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
-            reg_ids: Vec::new(),
+            reg_names: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
@@ -625,6 +629,8 @@ impl App {
                     }
                 }
                 live::Out::Fetched(n, cfg) => self.request(ctx, Action::LoadVersion(n, cfg)),
+                // (a publish went through: the server's registry has the new biomes)
+                live::Out::Done => self.reg_names = registry_names(&self.source),
             }
         }
         // a document the server has stored as a version has nothing to lose: not "modified"
@@ -638,7 +644,7 @@ impl App {
             self.vanilla = vanilla_for(cfg.base);
         }
         self.editor = Editor::new(cfg);
-        self.reg_ids = registry_ids(&source);
+        self.reg_names = registry_names(&source);
         self.source = source;
         self.layers_prompt = Some(layers_panel::pending(self.editor.doc())).filter(layers_panel::Pending::any);
         self.tools.reset();
@@ -724,6 +730,8 @@ impl App {
                 self.wg = WorldWg::read(&folder);
                 self.wg.previous = previous;
                 self.refresh_summary(&folder);
+                // (the world's registry has the new biomes now: the next new biome skips their names and ids)
+                self.reg_names = registry_names(&self.source);
                 self.message = Some((true, report.summary()));
             }
             Err(e) => self.message = Some((false, format!("Not applied: {e}"))),
@@ -919,6 +927,7 @@ impl App {
             self.pack_page.refresh(Some(&folder));
             self.wg = WorldWg::read(&folder);
             self.refresh_summary(&folder);
+            self.reg_names = registry_names(&self.source);
         }
     }
 
@@ -995,13 +1004,55 @@ impl App {
         }
     }
 
+    /// Ctrl+S / "Save": a pack is written in place; a world is applied (a new active version, like "Apply to this world"); a server gets the
+    /// config published. Nothing here opens a save dialog for a world or a server: "Save as ..." writes a JSON copy and leaves the source alone.
     fn save(&mut self) {
         match &self.source {
             Source::Pack(path) => {
                 let path = path.clone();
                 self.save_to(path);
             }
-            _ => self.save_as(),
+            Source::World(_) => {
+                if self.can_apply() {
+                    self.apply_to_world();
+                } else {
+                    self.message = Some((false, "Not applied: fix the problems first; the world must be closed in the game and have custom world gen enabled.".into()));
+                }
+            }
+            Source::Live(_) => self.publish_live(),
+            Source::Untitled(_) => self.save_as(),
+        }
+    }
+
+    /// Sends the draft to the connected server as a new version (not activated).
+    fn publish_live(&mut self) {
+        if !self.editor.issues().is_empty() || self.live.is_none() {
+            self.message = Some((false, "Not published: connect to a server and fix the problems first.".into()));
+            return;
+        }
+        let cfg = Box::new(self.editor.cfg().clone());
+        if let Some(live) = self.live.as_mut() {
+            live.send(live::Cmd::Publish { cfg, activate: false });
+        }
+    }
+
+    /// Whether the document's main save action (Ctrl+S) can run now.
+    fn can_save(&self) -> bool {
+        let valid = self.editor.issues().is_empty();
+        match &self.source {
+            Source::World(_) => self.can_apply(),
+            Source::Live(_) => valid && self.live.is_some(),
+            Source::Pack(_) => valid && self.editor.dirty(),
+            Source::Untitled(_) => valid,
+        }
+    }
+
+    /// The name of the main save action for the source.
+    fn save_label(&self) -> &'static str {
+        match &self.source {
+            Source::World(_) => "Apply to this world",
+            Source::Live(_) => "Publish",
+            _ => "Save pack",
         }
     }
 
@@ -1016,10 +1067,13 @@ impl App {
     fn save_to(&mut self, path: PathBuf) {
         match model::save_pack(&path, self.editor.cfg()) {
             Ok(()) => {
-                self.editor.mark_saved();
                 self.shell.recent.push(start::RecentKind::Pack, &path);
                 self.message = Some((true, format!("Saved {} (hash {}).", path.display(), self.editor.hash())));
-                self.source = Source::Pack(path);
+                // a copy of a world's (or a server's) config is just a copy: the document stays attached to its world or server
+                if !matches!(self.source, Source::World(_) | Source::Live(_)) {
+                    self.editor.mark_saved();
+                    self.source = Source::Pack(path);
+                }
             }
             Err(e) => self.message = Some((false, format!("Not saved: {e}"))),
         }
@@ -1060,7 +1114,9 @@ impl App {
                 }
                 Op::Many(edits, key) => self.editor.set_many(&edits, &key, now).map(|_| ()),
                 Op::Focus(path) => {
-                    if let Some((deep, i)) = gizmo_carver_of(&path) {
+                    if let Some(page) = path.strip_prefix("goto:").and_then(|k| (k == "surface").then_some(Page::Surface)) {
+                        self.goto(Dest::Page(page));
+                    } else if let Some((deep, i)) = gizmo_carver_of(&path) {
                         // "Show handles in 3D" of a carver: the caves x-ray, with the deep layer if the carver is a deep one
                         self.gizmo_carver = Some((deep, i));
                         self.tab = PreviewTab::View3d;
@@ -1482,7 +1538,7 @@ impl App {
         self.refresh_advice();
 
         // (the tree's and the inspector's page counts are worked out once per edit, not once per frame)
-        ui_pages::set_stats_stamp(Some(format!("{}|{:?}|{}|{}", self.editor.hash(), self.vanilla.0, self.editor.issues().len(), self.reg_ids.len())));
+        ui_pages::set_stats_stamp(Some(format!("{}|{:?}|{}|{}", self.editor.hash(), self.vanilla.0, self.editor.issues().len(), self.reg_names.iter().map(|(n, i)| format!("{n}={i}")).collect::<Vec<_>>().join(","))));
 
         let p = theme::palette(self.dark);
         if self.applied_dark != Some(p.dark) {
@@ -1563,7 +1619,14 @@ impl App {
         let epoch = self.shell.dock.epoch;
         let ore_focus = self.ore_focus_block();
         let read_only = self.read_only();
-        let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: self.editor.issues(), read_only, focus_ore: self.focus_ore, reg_ids: &self.reg_ids };
+        // (the problems of the document, and the clashes of its biomes' names and ids with the world's registry)
+        let reg_issues = biome_refs::registry_issues(self.editor.doc(), &self.reg_names);
+        let all_issues: std::borrow::Cow<[mc_worldgen_config::Issue]> = if reg_issues.is_empty() {
+            std::borrow::Cow::Borrowed(self.editor.issues())
+        } else {
+            std::borrow::Cow::Owned(self.editor.issues().iter().cloned().chain(reg_issues).collect())
+        };
+        let cx = Cx { cur: self.editor.doc(), vanilla: &self.vanilla.1, issues: &all_issues, read_only, focus_ore: self.focus_ore, reg_names: &self.reg_names };
         let current = match self.shell.coming {
             Some(i) => Dest::Coming(i),
             None => Dest::Page(self.page),
@@ -1723,7 +1786,7 @@ impl App {
                                 for issue in cx.issues.iter().take(100) {
                                     ui.horizontal(|ui| {
                                         ui.colored_label(p.error, issue.to_string());
-                                        if let Some(target) = ui_pages::page_of_issue(&issue.path) {
+                                        if let Some(target) = ui_pages::page_of_issue_in(cx.cur, &issue.path) {
                                             if ui.small_button(format!("Go to {}", target.title())).clicked() {
                                                 jump = Some(target);
                                             }
@@ -1915,7 +1978,7 @@ impl App {
                         let can = self.can_apply();
                         let b = ui.add_enabled(can, egui::Button::new("Apply to this world"));
                         let b = if can {
-                            b.on_hover_text("Store this config as a new version of the world and make it the active one (blends into existing chunks)")
+                            b.on_hover_text("Store this config as a new version of the world and make it the active one (blends into existing chunks). Ctrl+S does the same")
                         } else if !valid {
                             b.on_disabled_hover_text("Fix the problems first")
                         } else {
@@ -1927,11 +1990,8 @@ impl App {
                     }
                     Source::Live(_) => {
                         let can = valid && self.live.is_some();
-                        if ui.add_enabled(can, egui::Button::new("Publish")).on_hover_text("Send this config to the connected server as a new version (the Server tab of the bottom panel has Publish and activate)").on_disabled_hover_text("Connect to a server and fix the problems first").clicked() {
-                            let cfg = Box::new(self.editor.cfg().clone());
-                            if let Some(live) = self.live.as_mut() {
-                                live.send(live::Cmd::Publish { cfg, activate: false });
-                            }
+                        if ui.add_enabled(can, egui::Button::new("Publish")).on_hover_text("Send this config to the connected server as a new version (Ctrl+S; the Server tab of the bottom panel has Publish and activate)").on_disabled_hover_text("Connect to a server and fix the problems first").clicked() {
+                            self.publish_live();
                         }
                     }
                     _ => {
@@ -1947,7 +2007,7 @@ impl App {
                     ui.label(RichText::new("No problems").small().color(p.ok));
                 } else {
                     let text = format!("{} problem{}", issues.len(), if issues.len() == 1 { "" } else { "s" });
-                    let target = ui_pages::page_of_issue(&issues[0].path);
+                    let target = ui_pages::page_of_issue_in(self.editor.doc(), &issues[0].path);
                     let first = issues[0].to_string();
                     if ui.add(egui::Button::new(RichText::new(text).color(p.error))).on_hover_text(format!("{first}\nClick to open the page of the first problem")).clicked() {
                         if let Some(t) = target {
@@ -1996,8 +2056,8 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
-                let can_save = valid && (self.editor.dirty() || !matches!(self.source, Source::Pack(_)));
-                if ui.add_enabled(can_save, sc("Save pack", "Ctrl+S")).clicked() {
+                let can_save = self.can_save();
+                if ui.add_enabled(can_save, sc(self.save_label(), "Ctrl+S")).clicked() {
                     self.save();
                     ui.close();
                 }
@@ -2328,6 +2388,7 @@ impl App {
                     let custom = surface::custom_biomes(cx.cur);
                     let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
                     builder.sync_look(&v3.look);
+                    builder.follow_editor(vertical::selected_biome_id(ui.ctx(), cx.cur));
                     builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom, gizmo_doc: Some((cx.cur, cx.read_only)) }, first_surface);
                     ops.extend(builder.take_ops());
                 }
@@ -2661,7 +2722,7 @@ mod tests {
             side: side_ui::SideView::new(),
             builder: builder::BuilderView::new(),
             profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
-            reg_ids: Vec::new(),
+            reg_names: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
@@ -2728,7 +2789,7 @@ mod tests {
             side: side_ui::SideView::new(),
             builder: builder::BuilderView::new(),
             profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
-            reg_ids: Vec::new(),
+            reg_names: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,
@@ -2897,7 +2958,7 @@ mod tests {
             side: side_ui::SideView::new(),
             builder: builder::BuilderView::new(),
             profile_gen: (String::new(), std::sync::Arc::new(mc_worldgen_config::GenConfig::default())),
-            reg_ids: Vec::new(),
+            reg_names: Vec::new(),
             tab: PreviewTab::Map,
             follow_page: true,
             focus_ore: None,

@@ -88,22 +88,25 @@ fn rule_biome(rule: &Value) -> &str {
 pub fn rules_using(cur: &Value, name: &str) -> usize {
     let rules = arr(cur, "bands").iter().filter(|r| rule_biome(r) == name).count();
     let id = arr(cur, "band_biomes").iter().find(|b| b.get("name").and_then(Value::as_str) == Some(name)).and_then(|b| b.get("id")).and_then(Value::as_i64);
-    rules + id.map_or(0, |id| crate::surface::entries_using(cur, id))
+    // (everything that places it: the weighted rows, rare variants, sub-biome rules, shore variants and regions)
+    rules + id.map_or(0, |id| crate::biome_refs::placed_count(cur, id))
 }
 
-/// The lowest id from 40 up that neither a band biome of the document nor the world's registry (`reg`) uses; `None` when all are taken.
-pub fn next_band_id(cur: &Value, reg: &[i32]) -> Option<i64> {
-    let used: std::collections::BTreeSet<i64> = arr(cur, "band_biomes").iter().filter_map(|b| b.get("id").and_then(Value::as_i64)).chain(reg.iter().map(|&i| i64::from(i))).collect();
+/// The lowest id from 40 up that neither a band biome of the document nor the world's registry (`reg`: its custom (name, id) entries) uses; `None`
+/// when all are taken.
+pub fn next_band_id(cur: &Value, reg: &[(String, i32)]) -> Option<i64> {
+    let used: std::collections::BTreeSet<i64> = arr(cur, "band_biomes").iter().filter_map(|b| b.get("id").and_then(Value::as_i64)).chain(reg.iter().map(|(_, i)| i64::from(*i))).collect();
     (FIRST_ID..=LAST_ID).find(|i| !used.contains(i))
 }
 
-/// `base`, or `base_2`, `base_3` ... when the document already has a band biome of that name.
-pub fn unique_name(cur: &Value, base: &str) -> String {
-    let names = biome_names(cur);
-    if !names.iter().any(|n| n == base) {
+/// `base`, or `base_2`, `base_3` ... when the document already has a band biome of that name, or the world's registry (`reg`) already gave the name
+/// to a biome (a deleted one: its id is the world's for ever, a new biome of the name would clash with it).
+pub fn unique_name(cur: &Value, base: &str, reg: &[(String, i32)]) -> String {
+    let taken = |n: &str| biome_names(cur).iter().any(|x| x == n) || reg.iter().any(|(x, _)| x == n);
+    if !taken(base) {
         return base.to_string();
     }
-    (2..).map(|k| format!("{base}_{k}")).find(|n| !names.contains(n)).unwrap()
+    (2..).map(|k| format!("{base}_{k}")).find(|n| !taken(n)).unwrap()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -160,6 +163,7 @@ fn default_spawn(list: &str) -> Value {
 
 /// A new band biome with plain-land defaults (grass over dirt, a plains look and the usual surface and cave mobs).
 pub fn new_band_biome(id: i64, name: &str) -> Value {
+    let (grass, foliage) = default_greens(id);
     let spawn = |n: &str, w: i64, lo: i64, hi: i64| json!({"name": n, "weight": w, "min": lo, "max": hi});
     json!({
         "name": name,
@@ -172,7 +176,7 @@ pub fn new_band_biome(id: i64, name: &str) -> Value {
         "rainy": true,
         "top_block": 2,
         "filler_block": 3,
-        "colors": {"grass": 0x79C05A, "foliage": 0x59AE30, "water": 0x3F76E4, "sky": 0x78A7FF},
+        "colors": {"grass": grass, "foliage": foliage, "water": 0x3F76E4, "sky": 0x78A7FF},
         "decorator": zero_decorator(id, "stone_beach"),
         "spawns": {
             "monsters": [spawn("Spider", 10, 4, 4), spawn("Zombie", 10, 4, 4), spawn("Skeleton", 10, 4, 4), spawn("Creeper", 10, 4, 4), spawn("Enderman", 1, 1, 4)],
@@ -181,6 +185,24 @@ pub fn new_band_biome(id: i64, name: &str) -> Value {
             "water": [default_spawn("water")],
         }
     })
+}
+
+/// The default grass and foliage colours of a new biome: a green of its own, cycled by id (the map shows a biome by its grass colour, so two new
+/// biomes must not look alike). Hues stay between yellow-green and blue-green; id 40 gets the plains' green.
+pub fn default_greens(id: i64) -> (i64, i64) {
+    const PALETTE: [(i64, i64); 10] = [
+        (0x79C05A, 0x59AE30),
+        (0x4FC08A, 0x35A56B),
+        (0xA8C04F, 0x88A52F),
+        (0x5AB8C0, 0x3A9AA6),
+        (0x9BD05A, 0x76B52F),
+        (0x3FA86B, 0x2A8A50),
+        (0xC0C85A, 0xA3AA3A),
+        (0x6FC0B0, 0x4FA595),
+        (0x8AB84F, 0x6A9A32),
+        (0x4FA8A0, 0x378B83),
+    ];
+    PALETTE[id.rem_euclid(PALETTE.len() as i64) as usize]
 }
 
 /// "my_peaks" -> "My Peaks".
@@ -209,17 +231,23 @@ fn with_item(cur: &Value, path: &str, item: Value) -> Value {
 }
 
 /// Adds the example biome (with its id) and its rule, unless the document already has a band biome of that name.
-pub fn add_example(cur: &Value, which: &str, reg: &[i32]) -> Option<Op> {
+pub fn add_example(cur: &Value, which: &str, reg: &[(String, i32)]) -> Option<Op> {
     if biome_names(cur).iter().any(|n| n == which) {
         return None;
     }
-    let (b, r) = example(which, next_band_id(cur, reg)?)?;
+    // (a name the world registered gets its own id back, when the document does not use it)
+    let used = |i: i64| arr(cur, "band_biomes").iter().any(|b| b.get("id").and_then(Value::as_i64) == Some(i));
+    let id = match reg.iter().find(|(n, _)| n == which) {
+        Some((_, i)) => Some(i64::from(*i)).filter(|i| !used(*i))?,
+        None => next_band_id(cur, reg)?,
+    };
+    let (b, r) = example(which, id)?;
     Some(Op::Many(vec![("band_biomes".into(), with_item(cur, "band_biomes", b)), ("bands".into(), with_item(cur, "bands", r))], format!("band-example:{which}")))
 }
 
 /// A new band biome called `name` (made unique) with the next free id.
-pub fn add_biome(cur: &Value, reg: &[i32]) -> Option<(Op, String)> {
-    let name = unique_name(cur, "band_biome");
+pub fn add_biome(cur: &Value, reg: &[(String, i32)]) -> Option<(Op, String)> {
+    let name = unique_name(cur, "band_biome", reg);
     let id = next_band_id(cur, reg)?;
     Some((Op::Set("band_biomes".into(), with_item(cur, "band_biomes", new_band_biome(id, &name))), name))
 }
@@ -287,17 +315,18 @@ pub fn rename_biome(cur: &Value, idx: usize, new: &str) -> Option<Op> {
     Some(Op::Many(edits, format!("band-name:{idx}")))
 }
 
-/// Removes band biome `idx` and the rules that name it (one undo step).
+/// Removes band biome `idx` and repairs everything that names it: the rules, the placement rows, rare variants, sub-biome rules, sizes, river
+/// handling, shore variants, regions, formations, carvers and the other biomes' feature rules (one undo step; see `biome_refs`).
 pub fn remove_biome(cur: &Value, idx: usize) -> Option<Op> {
-    let mut biomes = arr(cur, "band_biomes").to_vec();
-    let name = biomes.get(idx)?.get("name")?.as_str()?.to_string();
-    biomes.remove(idx);
-    let id = arr(cur, "band_biomes").get(idx)?.get("id").and_then(Value::as_i64);
-    let rules: Vec<Value> = arr(cur, "bands").iter().filter(|r| rule_biome(r) != name).cloned().collect();
-    let mut edits = vec![("band_biomes".to_string(), Value::Array(biomes)), ("bands".to_string(), Value::Array(rules))];
-    // (WG-F1) the placement entries that name it go too
-    edits.extend(id.map(|id| crate::surface::without_biome(cur, id)).unwrap_or_default());
-    Some(Op::Many(edits, format!("band-remove:{idx}")))
+    let id = arr(cur, "band_biomes").get(idx)?.get("id").and_then(Value::as_i64)?;
+    Some(Op::Many(crate::biome_refs::removal_edits(cur, idx, id), format!("band-remove:{idx}")))
+}
+
+/// The id of the biome the editor of the pages has selected (the biome list's selection, the first one when none was picked); `None` without biomes.
+pub fn selected_biome_id(ctx: &egui::Context, cur: &Value) -> Option<i64> {
+    let list = arr(cur, "band_biomes");
+    let sel: usize = ctx.data(|d| d.get_temp(egui::Id::new("band-biome-sel"))).unwrap_or(0);
+    list.get(sel.min(list.len().saturating_sub(1)))?.get("id").and_then(Value::as_i64)
 }
 
 /// A spawn list with an entry added / removed.
@@ -422,7 +451,7 @@ pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                             }
                             ui.separator();
                             if ui.selectable_label(false, "New band biome...").clicked() {
-                                if let Some((op, name)) = add_biome(cx.cur, cx.reg_ids) {
+                                if let Some((op, name)) = add_biome(cx.cur, cx.reg_names) {
                                     // (two independent paths: the biome is appended, the rule now names it)
                                     ops.push(op);
                                     ops.extend(set_rule_biome(cx.cur, i, &name));
@@ -499,7 +528,7 @@ pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 for (which, label) in [("the_deep", "Add The Deep (under y 0)"), ("deep_caverns", "Add Deep Caverns (under y 0)"), ("frozen_peaks", "Add Frozen Peaks (y 200 and up)")] {
                     let have = names.iter().any(|n| n == which);
                     if ui.add_enabled(!have, egui::Button::new(label)).on_hover_text("The example band biome with its rule").on_disabled_hover_text("Already in the list").clicked() {
-                        ops.extend(add_example(cx.cur, which, cx.reg_ids));
+                        ops.extend(add_example(cx.cur, which, cx.reg_names));
                     }
                 }
             });
@@ -556,7 +585,7 @@ fn color_row(ui: &mut Ui, label: &str, tip: &str, path: &str, cur: &Value, read_
 /// (height around the sea level, how much the ground varies).
 fn shape_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
     let on = biome.get("base_height").is_some();
-    ui.label("Terrain shape").on_hover_text("Surface biomes: the height and roughness the land has where the layer stack places this biome. Off = the plains' numbers (0.1 / 0.3). A biome used only as a vertical band shapes nothing.");
+    ui.label("Terrain shape").on_hover_text("Surface biomes: the height and roughness the land has where the layer stack places this biome. Off = the plains' numbers (0.1 / 0.3). A biome used only as a vertical band shapes nothing. Switching it off also removes the shaping terms, surface rules, layers, stamps and strata of the biome (Undo brings them back).");
     ui.vertical(|ui| {
         let mut now = on;
         if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut now, "Own shape (surface biome)")).changed() {
@@ -775,7 +804,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             }
             ui.add_enabled_ui(!cx.read_only, |ui| {
                 if ui.button("New band biome").on_hover_text("A plain-land biome with the next free id from 40 up (ids are never reused)").clicked() {
-                    if let Some((op, name)) = add_biome(cx.cur, cx.reg_ids) {
+                    if let Some((op, name)) = add_biome(cx.cur, cx.reg_names) {
                         ops.push(op);
                         sel = list.len();
                         focus_new_biome(ui.ctx(), &name);
@@ -801,8 +830,8 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                     .on_hover_text("Replace the settings of the selected biome with those of another biome; its id, name and placement rows stay");
                 }
                 if !list.is_empty() {
-                    let used = rules_using(cx.cur, list[sel].get("name").and_then(Value::as_str).unwrap_or(""));
-                    let tip = if used > 0 { format!("Removes the biome and the {used} rule(s) that name it") } else { "Removes the biome".to_string() };
+                    let refs = list[sel].get("id").and_then(Value::as_i64).map(|id| crate::biome_refs::references(cx.cur, id)).unwrap_or_default();
+                    let tip = if refs.is_empty() { "Removes the biome".to_string() } else { format!("Removes the biome and repairs what names it ({}): rows, variants and rules of it go, lists lose it. Undo brings everything back.", crate::biome_refs::describe(&refs)) };
                     if ui.button("Remove this biome").on_hover_text(tip).clicked() {
                         ops.extend(remove_biome(cx.cur, sel));
                         sel = sel.saturating_sub(1);
@@ -811,7 +840,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             });
         });
         if let Some(src) = new_pick {
-            if let Some((op, name)) = crate::biome_preset::new_from(cx.cur, cx.reg_ids, &src, placed) {
+            if let Some((op, name)) = crate::biome_preset::new_from(cx.cur, cx.reg_names, &src, placed) {
                 ops.push(op);
                 sel = list.len();
                 focus_new_biome(ui.ctx(), &name);
@@ -1045,12 +1074,16 @@ mod tests {
         let doc = e.doc();
         assert_eq!(next_band_id(doc, &[]), Some(42));
         // ids the world's registry already gave away are skipped, also the ones of removed biomes
-        assert_eq!(next_band_id(doc, &[42, 43, 45]), Some(44));
+        let reg = |ids: &[i32]| ids.iter().map(|i| (format!("w{i}"), *i)).collect::<Vec<_>>();
+        assert_eq!(next_band_id(doc, &reg(&[42, 43, 45])), Some(44));
         let empty = Editor::new(WorldgenConfig::vanilla());
         assert_eq!(next_band_id(empty.doc(), &[]), Some(40));
-        assert_eq!(next_band_id(empty.doc(), &(40..=254).collect::<Vec<_>>()), None);
-        assert_eq!(unique_name(doc, "frozen_peaks"), "frozen_peaks_2");
-        assert_eq!(unique_name(doc, "my_peaks"), "my_peaks");
+        assert_eq!(next_band_id(empty.doc(), &reg(&(40..=254).collect::<Vec<_>>())), None);
+        assert_eq!(unique_name(doc, "frozen_peaks", &[]), "frozen_peaks_2");
+        assert_eq!(unique_name(doc, "my_peaks", &[]), "my_peaks");
+        // a name the world's registry gave out (a deleted biome's) is taken too
+        assert_eq!(unique_name(doc, "my_peaks", &[("my_peaks".to_string(), 50)]), "my_peaks_2");
+        assert_eq!(unique_name(doc, "my_peaks", &[("my_peaks".to_string(), 50), ("my_peaks_2".to_string(), 51)]), "my_peaks_3");
     }
 
     #[test]
@@ -1129,7 +1162,7 @@ mod tests {
         assert!(paths.contains(&"bands[1]".to_string()), "{paths:?}");
         let doc = e.doc().clone();
         let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
-        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_names: &[] };
         assert_eq!(issues_under(&cx, "bands[0]").len(), 1);
         assert_eq!(issues_under(&cx, "bands[1]").len(), 1);
         assert!(issues_under(&cx, "band_biomes[0]").is_empty());
@@ -1142,7 +1175,7 @@ mod tests {
     fn biomes_frame(ctx: &egui::Context, e: &Editor) {
         let doc = e.doc().clone();
         let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
-        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_names: &[] };
         crate::ui_pages::test_frame(ctx, |ui| {
             let mut ops = Vec::new();
             biomes(ui, &cx, &mut ops);
@@ -1246,7 +1279,7 @@ mod tests {
         for (n, doc) in docs.iter().enumerate() {
             let issues = if n == 1 { broken.validate() } else { Vec::new() };
             assert!(n != 1 || !issues.is_empty());
-            let cx = Cx { cur: doc, vanilla: &vanilla, issues: &issues, read_only: n == 2, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: doc, vanilla: &vanilla, issues: &issues, read_only: n == 2, focus_ore: None, reg_names: &[] };
             for _ in 0..2 {
                 let mut ops = Vec::new();
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1379,10 +1412,29 @@ mod tests {
         let doc = e.doc().clone();
         apply(&mut e, |_| crate::surface::add_surface_biome(&doc, &[]).map(|(op, _)| op).into_iter().collect(), 0.0);
         let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
-        let cx = Cx { cur: e.doc(), vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: e.doc(), vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_names: &[] };
         let mut ops = Vec::new();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| biomes(ui, &cx, &mut ops));
         out.textures_delta.clear();
         assert!(ops.is_empty(), "{ops:?}");
+    }
+
+    #[test]
+    fn new_biomes_start_with_greens_of_their_own() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        for k in 0..4 {
+            let (op, _) = add_biome(e.doc(), &[]).unwrap();
+            apply(&mut e, |_| op, k as f64);
+        }
+        let greens: Vec<u32> = e.cfg().gen.band_biomes.iter().map(|b| b.colors.grass).collect();
+        let mut distinct = greens.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "{greens:?}");
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // ids 40..=49 all differ, and the cycle is by id
+        let all: std::collections::BTreeSet<i64> = (40..50).map(|i| default_greens(i).0).collect();
+        assert_eq!(all.len(), 10);
+        assert_eq!(default_greens(40), default_greens(50));
     }
 }

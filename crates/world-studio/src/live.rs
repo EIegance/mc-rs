@@ -60,6 +60,8 @@ pub enum Out {
     Connected(Box<WorldInfo>, Box<WorldgenConfig>),
     /// The user asked for a stored version to be opened.
     Fetched(u32, Box<WorldgenConfig>),
+    /// A command (publish, activate, content) went through: the server's biome registry may have changed.
+    Done,
 }
 
 pub struct Live {
@@ -154,6 +156,7 @@ impl Live {
                     self.pending = self.pending.saturating_sub(1);
                     self.log_line(text.clone());
                     self.note = Some((true, text));
+                    out.push(Out::Done);
                 }
                 Ok(Msg::Failed(text)) => {
                     self.pending = self.pending.saturating_sub(1);
