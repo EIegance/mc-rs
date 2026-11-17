@@ -242,7 +242,7 @@ fn a_chunk_the_save_lacks_is_skipped_and_nothing_is_generated() {
     save_world(&tmp.0, 6);
     let before = region_files(&tmp.0);
     let mut s = stage(&tmp.0, 14, 14, true);
-    let have_on_disk: HashSet<(i32, i32)> = cells(s.center, 14).into_iter().filter(|&(x, z)| mc_core::blend::read_chunk_from_disk(&tmp.0, x, z).is_some()).collect();
+    let have_on_disk: HashSet<(i32, i32)> = cells(s.center, 14).into_iter().filter(|&(x, z)| mc_core::blend::read_chunk_from_disk(&tmp.0, x, z).is_some_and(|c| c.terrain_populated)).collect();
     assert!(have_on_disk.len() > 50 && have_on_disk.len() < cells(s.center, 14).len(), "a partly saved ring ({})", have_on_disk.len());
     assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= have_on_disk.len()));
     // let the misses come back too

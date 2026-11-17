@@ -21,6 +21,44 @@ fn client_holds(s: &mut Stage) -> HashSet<(i32, i32)> {
     held
 }
 
+/// The server's idea of player `idx`'s ring, for a failed wait.
+fn dump(s: &mut Stage, idx: usize) -> String {
+    let net = s.server.net();
+    let p = &net.players[idx];
+    let st = &p.far.st;
+    format!(
+        "centre {:?} tracked ({}, {}) want {} sent {} absent {} inflight {} ready {} unload {} cells {} cursor {} ticket {} pending {} stats {:?} brake {}",
+        st.center,
+        p.tracked_x,
+        p.tracked_z,
+        net.far_wanted(idx),
+        st.sent.len(),
+        st.absent.len(),
+        st.inflight.len(),
+        st.ready.len(),
+        st.unload.len(),
+        st.cells.len(),
+        st.cursor,
+        st.ticket,
+        p.pending_chunks.len(),
+        net.far_stats,
+        net.far_brake.level()
+    )
+}
+
+/// Ticks until the server thinks player `idx`'s client holds every key of `want`.
+fn wait_whole(s: &mut Stage, idx: usize, want: &HashSet<(i32, i32)>) {
+    let ok = tick_until(s, 60, |s| {
+        let keys = s.server.net().far_sent_keys(idx);
+        want.iter().all(|k| keys.binary_search(k).is_ok())
+    });
+    if !ok {
+        let keys = s.server.net().far_sent_keys(idx);
+        let missing: Vec<_> = want.iter().filter(|k| keys.binary_search(k).is_err()).take(8).collect();
+        panic!("the ring is not whole: missing {} e.g. {missing:?}; {}", want.iter().filter(|k| keys.binary_search(k).is_err()).count(), dump(s, idx));
+    }
+}
+
 fn teleport_chunks(s: &mut Stage, dx: i32) {
     let eid = s.server.net().players[s.idx].eid;
     s.server.with_net(|net, world| {
@@ -86,13 +124,8 @@ fn a_teleport_away_and_back_leaves_no_hole_from_the_unloads_still_queued() {
     assert!(!s.server.net().players[s.idx].far.st.unload.is_empty(), "unloads are still queued");
     teleport_chunks(&mut s, -25);
     let mark = sent_len(&mut s);
-    assert!(
-        tick_until(&mut s, 120, |s| {
-            let keys = s.server.net().far_sent_keys(s.idx);
-            want.iter().all(|k| keys.binary_search(k).is_ok())
-        }),
-        "the ring is whole again"
-    );
+    let idx = s.idx;
+    wait_whole(&mut s, idx, &want);
     run(&mut s, 20);
     for g in got(&mut s, mark) {
         if let Got::Unload(x, z) = g {
@@ -117,13 +150,8 @@ fn a_render_distance_down_and_up_again_leaves_no_hole() {
     tick(&mut s);
     assert!(!s.server.net().players[s.idx].far.st.unload.is_empty());
     s.server.net().players[s.idx].far.client_rd = 10;
-    assert!(
-        tick_until(&mut s, 120, |s| {
-            let keys = s.server.net().far_sent_keys(s.idx);
-            want.iter().all(|k| keys.binary_search(k).is_ok())
-        }),
-        "the ring is whole again"
-    );
+    let idx = s.idx;
+    wait_whole(&mut s, idx, &want);
     run(&mut s, 20);
     assert!(s.server.net().players[s.idx].far.st.unload.is_empty(), "the queue is empty");
     let held = client_holds(&mut s);
@@ -137,7 +165,7 @@ fn reader_results_are_routed_by_ticket_and_a_dead_ticket_gets_nothing() {
     pool.submit(job(1, 11));
     pool.submit(job(2, 22));
     let end = std::time::Instant::now() + Duration::from_secs(10);
-    while pool.outstanding() < 2 && std::time::Instant::now() < end {
+    while lock(&pool.shared.done).done.len() < 2 && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(2));
     }
     let two = pool.take(2);
@@ -164,11 +192,14 @@ fn two_players_get_their_own_ring_and_their_own_ticket() {
     let second = s.server.login("far2");
     s.server.net().players[second].far.registered = true;
     s.server.net().players[second].far.client_rd = 8;
-    let want = cells(s.center, 8);
-    assert!(tick_until(&mut s, 120, |s| {
-        let (a, b) = (s.server.net().far_sent_keys(0), s.server.net().far_sent_keys(second));
-        want.iter().all(|k| a.binary_search(k).is_ok() && b.binary_search(k).is_ok())
-    }));
+    // (the spawn spreads players: each ring is centred on its own chunk)
+    let centre = |s: &mut Stage, i: usize| {
+        let p = &s.server.net().players[i];
+        ((p.tracked_x as i32) >> 4, (p.tracked_z as i32) >> 4)
+    };
+    let (c0, c1) = (centre(&mut s, 0), centre(&mut s, second));
+    wait_whole(&mut s, 0, &cells(c0, 8));
+    wait_whole(&mut s, second, &cells(c1, 8));
     let (t0, t1) = (s.server.net().players[0].far.st.ticket, s.server.net().players[second].far.st.ticket);
     assert!(t0 != 0 && t1 != 0 && t0 != t1, "tickets {t0} {t1}");
     // a player's reset kills only its own ticket: the other keeps its ring
