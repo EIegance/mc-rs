@@ -380,8 +380,10 @@ pub fn new_biome_button(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             .on_hover_text("A plains-like biome with the next free id from 40 up, its own terrain shape, and one weighted row that places it in the temperate regions")
             .clicked()
         {
-            if let Some((op, _)) = add_surface_biome(cx.cur, cx.reg_ids) {
+            if let Some((op, name)) = add_surface_biome(cx.cur, cx.reg_ids) {
                 ops.push(op);
+                // its editor (just below) selects it, scrolls to it and focuses its name
+                crate::vertical::focus_new_biome(ui.ctx(), &name);
             }
         }
         ui.weak("Edit it below; the placement rows are further down.");

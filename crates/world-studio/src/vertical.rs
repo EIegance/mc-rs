@@ -377,6 +377,7 @@ pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                                     ops.push(op);
                                     ops.extend(set_rule_biome(cx.cur, i, &name));
                                     ui.data_mut(|d| d.insert_temp(egui::Id::new("band-biome-sel"), names.len()));
+                                    focus_new_biome(ui.ctx(), &name);
                                 }
                             }
                         });
@@ -462,6 +463,11 @@ pub fn rules(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
 }
 
 fn text_row(ui: &mut Ui, label: &str, tip: &str, value: &str, bad: bool, read_only: bool) -> Option<String> {
+    text_row_focus(ui, label, tip, value, bad, read_only, false)
+}
+
+/// [`text_row`]; with `focus` the field takes the keyboard focus and scrolls into view (a biome just made starts at its name).
+fn text_row_focus(ui: &mut Ui, label: &str, tip: &str, value: &str, bad: bool, read_only: bool, focus: bool) -> Option<String> {
     let mut out = None;
     ui.label(label).on_hover_text(tip);
     let mut s = value.to_string();
@@ -470,7 +476,12 @@ fn text_row(ui: &mut Ui, label: &str, tip: &str, value: &str, bad: bool, read_on
             let stroke = egui::Stroke::new(1.5, ui.visuals().error_fg_color);
             ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
         }
-        if ui.add_enabled(!read_only, egui::TextEdit::singleline(&mut s).desired_width(190.0)).on_hover_text(tip).changed() {
+        let r = ui.add_enabled(!read_only, egui::TextEdit::singleline(&mut s).desired_width(190.0)).on_hover_text(tip);
+        if focus {
+            r.request_focus();
+            r.scroll_to_me(Some(egui::Align::Center));
+        }
+        if r.changed() {
             out = Some(s.clone());
         }
     });
@@ -623,12 +634,39 @@ pub(crate) fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str
     ui.end_row();
 }
 
+/// A biome was just made: its editor opens (the section too, if it was folded), selects it, scrolls to it and focuses its name field as soon as the
+/// edit is in the document (the next frame). Every "new biome" button calls this with the new biome's name.
+pub fn focus_new_biome(ctx: &egui::Context, name: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(NEW_BIOME_KEY), (name.to_string(), ctx.cumulative_pass_nr())));
+    ctx.request_repaint();
+}
+
+const NEW_BIOME_KEY: &str = "band-biome-new";
+/// Passes a pending [`focus_new_biome`] waits for its edit (a refused edit, a read-only document, never shows the biome).
+const NEW_BIOME_PASSES: u64 = 30;
+
 /// The band biome editor.
 pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
-    collapsing_open(ui, "Band biomes", "sec-vertical-biomes", |ui| {
+    let new_key = egui::Id::new(NEW_BIOME_KEY);
+    let now = ui.ctx().cumulative_pass_nr();
+    let mut pending: Option<(String, u64)> = ui.data(|d| d.get_temp(new_key));
+    if pending.as_ref().is_some_and(|(_, at)| now.saturating_sub(*at) > NEW_BIOME_PASSES) {
+        ui.data_mut(|d| d.remove_temp::<(String, u64)>(new_key));
+        pending = None;
+    }
+    let force_open = pending.is_some().then_some(true);
+    egui::CollapsingHeader::new(RichText::new("Band biomes").strong()).id_salt("sec-vertical-biomes").default_open(true).open(force_open).show(ui, |ui| {
         let list = arr(cx.cur, "band_biomes");
         let sel_key = egui::Id::new("band-biome-sel");
         let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0).min(list.len().saturating_sub(1));
+        let mut focus_name = false;
+        if let Some((name, _)) = &pending {
+            if let Some(i) = list.iter().position(|b| b.get("name").and_then(Value::as_str) == Some(name)) {
+                sel = i;
+                focus_name = true;
+                ui.data_mut(|d| d.remove_temp::<(String, u64)>(new_key));
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             if !list.is_empty() {
                 let name_of = |i: usize| list[i].get("name").and_then(Value::as_str).unwrap_or("?").to_string();
@@ -647,9 +685,10 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             }
             ui.add_enabled_ui(!cx.read_only, |ui| {
                 if ui.button("New band biome").on_hover_text("A plain-land biome with the next free id from 40 up (ids are never reused)").clicked() {
-                    if let Some((op, _)) = add_biome(cx.cur, cx.reg_ids) {
+                    if let Some((op, name)) = add_biome(cx.cur, cx.reg_ids) {
                         ops.push(op);
                         sel = list.len();
+                        focus_new_biome(ui.ctx(), &name);
                     }
                 }
                 if !list.is_empty() {
@@ -673,7 +712,7 @@ pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
         let name = list[sel].get("name").and_then(Value::as_str).unwrap_or("").to_string();
         egui::Grid::new(("band-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             let bad = |f: &str| cx.issues.iter().any(|i| i.path == format!("{p}.{f}"));
-            if let Some(new) = text_row(ui, "Name", "The registry name (a-z 0-9 _ . : -) the rules and the world's biome list use. Renaming updates the rules.", &name, bad("name"), cx.read_only) {
+            if let Some(new) = text_row_focus(ui, "Name", "The registry name (a-z 0-9 _ . : -) the rules and the world's biome list use. Renaming updates the rules.", &name, bad("name"), cx.read_only, focus_name) {
                 ops.extend(rename_biome(cx.cur, sel, &new));
             }
             for i in cx.issues.iter().filter(|i| i.path == format!("{p}.name")) {
@@ -930,6 +969,53 @@ mod tests {
         // a band biome with a bad name / colour / mob
         apply(&mut e, |d| rename_biome(d, 0, "Bad Name").into_iter().collect(), 10.0);
         assert!(e.issues().iter().any(|i| i.path == "band_biomes[0].name"));
+    }
+
+    /// One frame of the biome editor over the editor's document.
+    fn biomes_frame(ctx: &egui::Context, e: &Editor) {
+        let doc = e.doc().clone();
+        let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        crate::ui_pages::test_frame(ctx, |ui| {
+            let mut ops = Vec::new();
+            biomes(ui, &cx, &mut ops);
+        });
+    }
+
+    #[test]
+    fn a_new_biome_is_selected_and_its_name_field_focused() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let ctx = egui::Context::default();
+        // two biomes already there and the first one selected
+        for t in [0.0, 1.0] {
+            let (op, _) = add_biome(e.doc(), &[]).unwrap();
+            apply(&mut e, |_| vec![op], t);
+        }
+        biomes_frame(&ctx, &e);
+        let sel_key = egui::Id::new("band-biome-sel");
+        assert_eq!(ctx.data(|d| d.get_temp::<usize>(sel_key)), Some(0));
+        assert!(ctx.memory(|m| m.focused()).is_none());
+        // the Surface page's "New surface biome": the edit, then the editor is told
+        let (op, name) = crate::surface::add_surface_biome(e.doc(), &[]).unwrap();
+        focus_new_biome(&ctx, &name);
+        apply(&mut e, |_| vec![op], 2.0);
+        biomes_frame(&ctx, &e);
+        let at = e.cfg().gen.band_biomes.iter().position(|b| b.name == name).unwrap();
+        assert_eq!(at, 2);
+        assert_eq!(ctx.data(|d| d.get_temp::<usize>(sel_key)), Some(at), "the new biome is the selected one");
+        assert!(ctx.memory(|m| m.focused()).is_some(), "the name field has the keyboard focus");
+        assert!(ctx.data(|d| d.get_temp::<(String, u64)>(egui::Id::new(NEW_BIOME_KEY))).is_none(), "the request is used up");
+    }
+
+    #[test]
+    fn a_new_biome_request_that_never_arrives_expires() {
+        let e = Editor::new(WorldgenConfig::vanilla());
+        let ctx = egui::Context::default();
+        focus_new_biome(&ctx, "never_made");
+        for _ in 0..=NEW_BIOME_PASSES + 2 {
+            biomes_frame(&ctx, &e);
+        }
+        assert!(ctx.data(|d| d.get_temp::<(String, u64)>(egui::Id::new(NEW_BIOME_KEY))).is_none());
     }
 
     #[test]
