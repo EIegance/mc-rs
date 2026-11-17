@@ -89,25 +89,38 @@ fn a_skipped_night_counts_as_the_time_it_skipped() {
 #[test]
 fn the_client_gets_the_counter_only_after_listing_the_channel() {
     let mut s = server();
+    s.net().keep_bytes_up_to = 1 << 20;
     let idx = s.login("Dayman");
     for _ in 0..25 {
         s.tick();
     }
-    let none = std::mem::take(&mut s.net().players[idx].outbox);
-    assert!(!contains(&none, mc_net::day_channel::CHANNEL), "not listed: nothing on the channel");
+    assert_eq!(day_messages(&mut s, idx), Vec::<i64>::new(), "not listed: nothing on the channel");
+    // the REGISTER: the counter comes at once, then with every time sync (once a second)
     s.with_net(|net, world| {
-        let _ = world;
         let newly = net.channels_register(idx, Some(b"MCRS|Day"));
         assert_eq!(newly, crate::chan_gate::CH_DAY);
+        net.channels_resend(world, idx, newly);
     });
-    let tick = s.net().ticks;
-    s.net().send_played(idx, tick);
-    let got = std::mem::take(&mut s.net().players[idx].outbox);
-    assert!(contains(&got, mc_net::day_channel::CHANNEL));
+    assert_eq!(day_messages(&mut s, idx).len(), 1);
+    for _ in 0..40 {
+        s.tick();
+    }
+    let got = day_messages(&mut s, idx);
+    assert!(got.len() >= 3, "{got:?}");
+    let last = *got.last().unwrap();
+    assert!(last > 0 && last <= s.world.played_ticks && s.world.played_ticks - last < 25, "{last} of {}", s.world.played_ticks);
 }
 
-/// Whether the UTF-16BE channel name is in the bytes.
-fn contains(bytes: &[u8], channel: &str) -> bool {
-    let name: Vec<u8> = channel.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
-    bytes.windows(name.len()).any(|w| w == name.as_slice())
+/// The played times of the `MCRS|Day` messages the player was sent so far (the list is emptied).
+fn day_messages(s: &mut Server, idx: usize) -> Vec<i64> {
+    use mc_net::{In, Packet};
+    let sent = std::mem::take(&mut s.net().players[idx].sent);
+    sent.iter()
+        .filter(|p| p.id == 250)
+        .filter_map(|p| {
+            let mut c = mc_net::packets::CustomPayload::default();
+            c.read(&mut In::new(p.bytes.as_ref().expect("kept"))).unwrap();
+            (c.channel.to_string_lossy() == mc_net::day_channel::CHANNEL).then(|| mc_net::day_channel::decode(c.data.as_deref().unwrap()).unwrap())
+        })
+        .collect()
 }
