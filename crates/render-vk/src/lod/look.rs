@@ -151,6 +151,62 @@ pub fn ao_face(opaque: &dyn Fn([i32; 3]) -> bool, owner: [i32; 3], face: u8, f: 
     lo + (hi - lo) * v
 }
 
+/// V2 level morph (docs/extensions/lod/MORPH.md): the CPU mirror of `lod.wgsl` `morph_weight` and the two uniform lanes it reads.
+///
+/// The cull draws a column node at level L where its nearest point is at least `a_L = 2^L / sel` blocks away (horizontal, Euclidean), `sel` = quality / focal; so the
+/// land of level L hands over to level L + 1 at `ds = 2 * 2^L / sel`. A column top of level L has moved the whole way to its parent's top (weight 1) from
+/// [`MORPH_END`] `* ds` of Chebyshev distance: every point at `ds` or more (Euclidean) is beyond `ds / sqrt(2) = 0.707 ds`, so wherever the parent level is drawn
+/// beside it the two agree. It has not moved (weight 0) up to [`morph_start`] `* ds`: a level-L node beside finer land is next to a split node nearer than `ds / 2`,
+/// so its vertices on that border are within `ds / 2` plus that node's diagonal (`32 sqrt(2)` voxels).
+pub const MORPH_END: f32 = 0.7;
+/// The ramp never starts later than this fraction of the switch distance (a coarse `lod_quality` keeps a band at least 0.04 ds wide; the skirts cover the rest).
+pub const MORPH_START_MAX: f32 = 0.66;
+/// The guard: no morph within [`MORPH_GUARD0`] blocks (Chebyshev) of the square of the real chunks, the whole morph from [`MORPH_GUARD1`] (level 0 meets the real
+/// blocks unmoved).
+pub const MORPH_GUARD0: f32 = 16.0;
+pub const MORPH_GUARD1: f32 = 32.0;
+
+/// The two lanes of the pass' uniform block (`Frame.morph`, `Frame.cover`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphLanes {
+    /// x: quality / focal (the cull's `sel.x`), y: the blocks a voxel of the top level spans, z: [`morph_start`], w: on (0 / 1).
+    pub sel: [f32; 4],
+    /// The square of the real chunks relative to the camera, blocks `(x0, z0, x1, z1)`; zeros without one.
+    pub cover: [f32; 4],
+}
+
+impl MorphLanes {
+    /// No morph: every weight is 0, the picture is the unmorphed one.
+    pub const OFF: MorphLanes = MorphLanes { sel: [0.0; 4], cover: [0.0; 4] };
+}
+
+/// Where the ramp starts, as a fraction of the switch distance (see [`MORPH_END`]).
+pub fn morph_start(sel: f32) -> f32 {
+    (0.5 + 16.0 * std::f32::consts::SQRT_2 * sel).min(MORPH_START_MAX)
+}
+
+/// The lanes of a frame: the selection of the plan (the same `quality / focal` expression as `cull.rs` writes to the walk) and the camera.
+pub fn morph_lanes(quality_px: f32, focal_px: f32, top_level: u32, cover: Option<[i32; 4]>, cam_x: f64, cam_z: f64) -> MorphLanes {
+    let sel = quality_px / focal_px.max(1.0);
+    if sel.is_nan() || sel <= 0.0 {
+        return MorphLanes::OFF;
+    }
+    let cover = cover.map_or([0.0; 4], |[x0, z0, x1, z1]| [(x0 as f64 - cam_x) as f32, (z0 as f64 - cam_z) as f32, (x1 as f64 - cam_x) as f32, (z1 as f64 - cam_z) as f32]);
+    MorphLanes { sel: [sel, (1u32 << top_level.min(15)) as f32, morph_start(sel), 1.0], cover }
+}
+
+/// The shader's `morph_weight`: `h` the camera-relative horizontal position (blocks), `scale` the blocks a voxel of the quad's level spans.
+pub fn morph_weight(h: [f32; 2], scale: f32, l: &MorphLanes) -> f32 {
+    if l.sel[3] < 0.5 || scale >= l.sel[1] {
+        return 0.0;
+    }
+    let ds = 2.0 * scale / l.sel[0];
+    let band = ((h[0].abs().max(h[1].abs()) / ds - l.sel[2]) / (MORPH_END - l.sel[2])).clamp(0.0, 1.0);
+    let gap = (l.cover[0] - h[0]).max(h[0] - l.cover[2]).max((l.cover[1] - h[1]).max(h[1] - l.cover[3]));
+    let guard = ((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0)).clamp(0.0, 1.0);
+    band.min(guard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +471,109 @@ mod tests {
         // the +X face of (0, 0, 0) with a solid voxel in front (+x) and above: axes z, y
         let side = |p: [i32; 3]| p == [1, 1, 0];
         assert!((ao_face(&side, [0, 0, 0], 5, [0.5, 1.0], 1.0) - 0.8).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+
+    fn shader() -> String {
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/lod.wgsl")).unwrap().replace("\r\n", "\n")
+    }
+
+    fn lanes(quality: f32) -> MorphLanes {
+        morph_lanes(quality, 771.0, 5, None, 0.5, 0.5)
+    }
+
+    #[test]
+    fn the_morph_constants_and_formula_are_the_shaders() {
+        let s = shader();
+        assert!(s.contains(&format!("const MORPH_END: f32 = {MORPH_END:?};")));
+        assert!(s.contains(&format!("const MORPH_GUARD0: f32 = {MORPH_GUARD0:?};")));
+        assert!(s.contains(&format!("const MORPH_GUARD1: f32 = {MORPH_GUARD1:?};")));
+        assert!(s.contains("let ds = 2.0 * scale / frame.morph.x;"));
+        assert!(s.contains("return min(band, guard);"));
+        // the bytes are mc-lod's
+        assert_eq!((mc_lod::morph::MORPH_TOP, mc_lod::morph::MORPH_WALL, mc_lod::mesh::SKIRT_BIOME), (0xF0, 0xE0, 0xFE));
+        assert!(s.contains("(mb & 0xFCu) == 0xF0u") && s.contains("(mb & 0xF0u) == 0xE0u") && s.contains("mb != 0xFEu"));
+    }
+
+    #[test]
+    fn the_lanes_carry_the_culls_selection() {
+        let l = morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 10.25, -3.5);
+        assert_eq!(l.sel[0], 2.0f32 / 771.0f32.max(1.0), "the cull's expression, bit for bit");
+        assert_eq!(l.sel[1], 32.0);
+        assert_eq!(l.sel[3], 1.0);
+        assert_eq!(l.cover, [-522.25, -508.5, 501.75, 515.5]);
+        assert_eq!(morph_lanes(0.0, 771.0, 5, None, 0.0, 0.0), MorphLanes::OFF);
+        assert_eq!(morph_weight([5000.0, 0.0], 1.0, &MorphLanes::OFF), 0.0);
+    }
+
+    #[test]
+    fn a_top_has_arrived_wherever_the_parent_level_can_be_drawn() {
+        for quality in [1.0f32, 2.0, 4.0] {
+            let l = lanes(quality);
+            for level in 0..4u32 {
+                let scale = (1u32 << level) as f32;
+                let ds = 2.0 * scale / l.sel[0];
+                for k in 0..=90 {
+                    let a = (k as f32).to_radians();
+                    for r in [1.0f32, 1.01, 1.3, 2.5] {
+                        let h = [a.cos() * ds * r, a.sin() * ds * r];
+                        assert_eq!(morph_weight(h, scale, &l), 1.0, "quality {quality} level {level} angle {k} r {r}");
+                        assert_eq!(morph_weight([-h[0], h[1]], scale, &l), 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_top_has_not_moved_wherever_finer_land_can_border_it() {
+        for quality in [1.0f32, 2.0, 4.0] {
+            let l = lanes(quality);
+            assert!(l.sel[2] < MORPH_START_MAX, "the start is not capped at these qualities");
+            for level in 1..4u32 {
+                let scale = (1u32 << level) as f32;
+                let ds = 2.0 * scale / l.sel[0];
+                // (a split node of this level is nearer than ds / 2; its far corner is one diagonal further)
+                let far = (ds / 2.0 + 32.0 * std::f32::consts::SQRT_2 * scale) * 0.999;
+                for k in 0..=90 {
+                    let a = (k as f32).to_radians();
+                    assert_eq!(morph_weight([a.cos() * far, a.sin() * far], scale, &l), 0.0, "quality {quality} level {level} angle {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_weight_is_affine_along_an_axis_aligned_edge_inside_the_ramp() {
+        let l = lanes(2.0);
+        let ds = 2.0 / l.sel[0];
+        // an edge along x at a fixed z, inside the ramp and on one side of the diagonal: the midpoint is the mean of the ends
+        let (x0, x1, z) = (0.58 * ds, 0.58 * ds + 32.0, 100.0);
+        let (w0, w1, wm) = (morph_weight([x0, z], 1.0, &l), morph_weight([x1, z], 1.0, &l), morph_weight([(x0 + x1) / 2.0, z], 1.0, &l));
+        assert!(w0 > 0.0 && w1 < 1.0 && w1 > w0);
+        assert!((wm - (w0 + w1) / 2.0).abs() < 1e-5);
+        // and constant along an edge that runs across the distance's axis
+        assert_eq!(morph_weight([x0, -50.0], 1.0, &l), morph_weight([x0, 80.0], 1.0, &l));
+    }
+
+    #[test]
+    fn the_guard_keeps_level_0_unmoved_beside_the_real_chunks_and_the_top_level_never_moves() {
+        // render distance 32: the real chunks reach 512 blocks; level 0 switches at 771
+        let l = morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
+        assert_eq!(morph_weight([520.0, 0.0], 1.0, &l), 0.0, "8 blocks beyond the real edge");
+        assert_eq!(morph_weight([528.0, 300.0], 1.0, &l), 0.0, "16 blocks beyond");
+        let half = morph_weight([536.0, 0.0], 1.0, &l);
+        assert!((half - 0.5).abs() < 1e-4, "the guard's half way: {half}");
+        assert_eq!(morph_weight([545.0, 545.0], 1.0, &l), 1.0, "the diagonal, where the switch circle (771) comes nearest to the square");
+        assert_eq!(morph_weight([771.0, 0.0], 1.0, &l), 1.0);
+        // inside the square (the cover mask cuts those columns anyway)
+        assert_eq!(morph_weight([100.0, 100.0], 1.0, &l), 0.0);
+        // the top level has no parent
+        assert_eq!(morph_weight([1.0e6, 0.0], 32.0, &l), 0.0);
+        assert!(morph_weight([1.0e6, 0.0], 16.0, &l) == 1.0);
     }
 }

@@ -78,7 +78,9 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES;
+/// V2 level morph: the two lanes at the end of the block (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
+pub const MORPH_BYTES: usize = 32;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9728;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -436,6 +438,12 @@ pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
 /// Chebyshev distances in blocks from the camera where the cards start to fade and are gone, 0 = Distant Plants off) and the texture filter's match (the lane's w: the Chebyshev
 /// distance up to which the shader point-samples like the real terrain, which has no mip levels in vanilla; 0 = the usual tiers; `look.x` says the terrain has mip levels).
 pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool, band: (f32, f32), point_end: f32) -> Vec<u8> {
+    uniform_bytes_morph(p, window, mask, ring, ao, band, point_end, &look::MorphLanes::OFF)
+}
+
+/// [`uniform_bytes_look`] with the level morph's lanes (V2, `look::morph_lanes`; [`look::MorphLanes::OFF`] = zeros = no vertex moves).
+#[allow(clippy::too_many_arguments)]
+pub fn uniform_bytes_morph(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool, band: (f32, f32), point_end: f32, morph: &look::MorphLanes) -> Vec<u8> {
     let mut b = Vec::with_capacity(UNIFORM_SIZE);
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
     for v in p.proj.iter().chain(p.model_view.iter()) {
@@ -485,8 +493,19 @@ pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     } else {
         b.extend_from_slice(&[0u8; crate::fog_curve::PACKED_BYTES]);
     }
+    // the level morph's lanes (V2): the selection (quality / focal, the top level's voxel, the ramp's start, on) and the real chunks' square relative to the camera
+    for v in morph.sel.iter().chain(morph.cover.iter()) {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// `MC_LOD_MORPH=0` switches the level morph off (development: the A/B of the look rig on one build; the client's mesh job reads the same variable and builds the
+/// plain meshes).
+fn morph_disabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0"))
 }
 
 /// `MC_LOD_PLANTS=0` switches the distant plant cards off whatever the option says (development: the A/B of the look rig on one build).
@@ -885,6 +904,16 @@ impl Inner {
             0.0
         } else {
             look::band(self.select.cover, cam.0, cam.2).1
+        }
+    }
+
+    /// V2 level morph: the lanes of a frame, from the plan's selection (the numbers the GPU walk selects levels with) and the camera; off without a plan.
+    fn morph_lanes(&self, cam: (f64, f64, f64)) -> look::MorphLanes {
+        let s = &self.select;
+        if s.enabled && !morph_disabled() {
+            look::morph_lanes(s.quality_px, s.focal_px, s.top_level, s.cover, cam.0, cam.2)
+        } else {
+            look::MorphLanes::OFF
         }
     }
 
@@ -1555,7 +1584,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_look(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam));
+        let block = uniform_bytes_morph(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1781,13 +1810,22 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes (V2)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
-        assert_eq!(&cb[at..], &crate::fog_curve::current().pack_bytes()[..]);
+        assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
+        // V2: the morph lanes are the block's last 32 bytes, zeros unless given
+        let mat = UNIFORM_SIZE - MORPH_BYTES;
+        assert!(b[mat..].iter().all(|&x| x == 0));
+        let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
+        let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
+        assert_eq!(mb[..mat], b[..mat]);
+        let lane = |i: usize| f32::from_le_bytes(mb[mat + 4 * i..mat + 4 * i + 4].try_into().unwrap());
+        assert_eq!([lane(0), lane(1), lane(2), lane(3)], lanes.sel);
+        assert_eq!([lane(4), lane(5), lane(6), lane(7)], lanes.cover);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);

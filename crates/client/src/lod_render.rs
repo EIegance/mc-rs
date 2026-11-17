@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::Section;
-use mc_lod::mesh::{mesh_section_cut, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
+use mc_lod::mesh::{mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
 use mc_lod::horizon::Vis;
@@ -814,7 +814,13 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
         sides[i] = o.as_deref();
     }
     let nb = Neighbors { sides };
-    let mut mesh = mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face));
+    // (V2 level morph: the column tops carry their rise toward the parent level's top; `MC_LOD_MORPH=0` builds the plain meshes, the renderer reads the same variable)
+    static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) {
+        mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
+    } else {
+        mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
+    };
     // (LK-5: the occupancy of the section and its apron for the renderer's ambient occlusion: the finest levels only, and only a section with solid faces)
     if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
         mesh.occupancy = occupancy(&section, &nb, mc_core::lod_vox::class_table());
