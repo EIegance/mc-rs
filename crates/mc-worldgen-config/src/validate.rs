@@ -122,6 +122,13 @@ impl Validator<'_> {
         self.chance_to(path, v, 1_000_000.0);
     }
 
+    /// A "1 in N" chance that 0 switches off (the lake chances).
+    fn chance_or_off(&mut self, path: &str, v: f64) {
+        if v != 0.0 {
+            self.chance_to(path, v, 1_000_000.0);
+        }
+    }
+
     /// A count per chunk (decimals allowed: 2.5 = 2, plus one more half of the time): finite, `lo ..= hi`.
     fn count(&mut self, path: &str, v: f64, lo: f64, hi: f64) {
         if !v.is_finite() {
@@ -526,6 +533,12 @@ impl Validator<'_> {
                 } else if v > MAX_ATTEMPTS as f64 {
                     self.err(&format!("{p}.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
                 }
+            }
+            if let Some(v) = d.water_lake_chance {
+                self.chance_or_off(&format!("{p}.water_lake_chance"), v);
+            }
+            if let Some(v) = d.lava_lake_chance {
+                self.chance_or_off(&format!("{p}.lava_lake_chance"), v);
             }
         }
         // The generator looks every biome up; vanilla ids must all have an entry, and so must the table's biomes.
@@ -1199,6 +1212,12 @@ impl Validator<'_> {
                     self.err(&format!("{p}.decorator.{n}"), format!("must be at most {MAX_ATTEMPTS} (got {v})"));
                 }
             }
+            if let Some(v) = b.decorator.water_lake_chance {
+                self.chance_or_off(&format!("{p}.decorator.water_lake_chance"), v);
+            }
+            if let Some(v) = b.decorator.lava_lake_chance {
+                self.chance_or_off(&format!("{p}.decorator.lava_lake_chance"), v);
+            }
             for (list_name, list) in [("monsters", &b.spawns.monsters), ("creatures", &b.spawns.creatures), ("ambient", &b.spawns.ambient), ("water", &b.spawns.water)] {
                 for (j, e) in list.iter().enumerate() {
                     let q = format!("{p}.spawns.{list_name}[{j}]");
@@ -1368,9 +1387,9 @@ impl Validator<'_> {
         self.count("biome_extras.jungle_vines", e.jungle_vines, 0.0, MAX_ATTEMPTS as f64);
 
         let f = &c.features;
-        self.chance("features.water_lake_chance", f.water_lake_chance);
+        self.chance_or_off("features.water_lake_chance", f.water_lake_chance);
         self.int("features.water_lake_y", f.water_lake_y, 1, MAX_Y);
-        self.chance("features.lava_lake_chance", f.lava_lake_chance);
+        self.chance_or_off("features.lava_lake_chance", f.lava_lake_chance);
         self.int("features.lava_lake_span", f.lava_lake_span, 1, MAX_Y);
         self.int("features.lava_lake_off", f.lava_lake_off, 1, MAX_Y);
         self.int("features.lava_lake_surface", f.lava_lake_surface, 0, MAX_Y - 1);

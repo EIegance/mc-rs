@@ -121,6 +121,8 @@ fn zero_decorator(id: i64, kind: &str) -> Value {
         clay_patch_attempts: 0.0,
         huge_mushroom_attempts: 0.0,
         place_lakes: false,
+        water_lake_chance: None,
+        lava_lake_chance: None,
     });
     d["kind"] = json!(kind);
     d

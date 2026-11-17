@@ -88,6 +88,8 @@ mod tests {
                 clay_patch_attempts: d.clay_patch_attempts as f64,
                 huge_mushroom_attempts: d.huge_mushroom_attempts as f64,
                 place_lakes: d.place_lakes,
+                water_lake_chance: None,
+                lava_lake_chance: None,
             };
             assert_eq!(a, &b, "biome {}", d.biome);
         }

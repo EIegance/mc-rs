@@ -465,3 +465,55 @@ fn an_unknown_biome_id_has_the_plains_decorator_instead_of_a_panic() {
         assert_eq!(g.decorator(id), g.decorator(1), "biome {id}");
     }
 }
+
+// ---- per-biome lake chances (biome-lakes) -----------------------------------------------------------------------------------
+
+#[test]
+fn lake_chances_accept_zero_as_none_and_refuse_the_rest_of_the_gap() {
+    let bad = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        c.validate().iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+    };
+    assert!(bad(&|g| g.features.water_lake_chance = 0.0).is_empty());
+    assert!(bad(&|g| g.features.lava_lake_chance = 0.0).is_empty());
+    assert!(bad(&|g| g.features.water_lake_chance = 1.0).is_empty() && bad(&|g| g.features.water_lake_chance = 1_000_000.0).is_empty());
+    assert_eq!(bad(&|g| g.features.water_lake_chance = 0.5), ["features.water_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.lava_lake_chance = -1.0), ["features.lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.water_lake_chance = 1_000_001.0), ["features.water_lake_chance"]);
+    assert_eq!(bad(&|g| g.features.lava_lake_chance = f64::NAN), ["features.lava_lake_chance"]);
+    // per biome
+    assert!(bad(&|g| g.decorators[4].water_lake_chance = Some(0.0)).is_empty());
+    assert!(bad(&|g| g.decorators[4].lava_lake_chance = Some(1.0)).is_empty());
+    assert_eq!(bad(&|g| g.decorators[4].water_lake_chance = Some(0.5)), ["decorators[4].water_lake_chance"]);
+    assert_eq!(bad(&|g| g.decorators[2].lava_lake_chance = Some(-3.0)), ["decorators[2].lava_lake_chance"]);
+    assert_eq!(bad(&|g| g.decorators[1].water_lake_chance = Some(2_000_000.0)), ["decorators[1].water_lake_chance"]);
+}
+
+#[test]
+fn per_biome_lake_chances_are_absent_when_unset_and_round_trip_when_set() {
+    // an old config (no such keys) loads with both unset, and writes back without them (the pinned vanilla hash is unchanged)
+    let v = WorldgenConfig::vanilla();
+    assert!(v.gen.decorators.iter().all(|d| d.water_lake_chance.is_none() && d.lava_lake_chance.is_none()));
+    assert!(!v.canonical_json().contains("\"water_lake_chance\":null") && !v.canonical_json().contains("\"lava_lake_chance\":null"));
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.decorators[1].water_lake_chance = Some(0.0);
+    c.gen.decorators[1].lava_lake_chance = Some(2.5);
+    assert_ne!(c.content_hash(), v.content_hash());
+    let back = roundtrip(&c);
+    assert_eq!(back, c);
+    assert_eq!(back.gen.decorators[1].water_lake_chance, Some(0.0));
+    assert_eq!(back.gen.decorators[1].lava_lake_chance, Some(2.5));
+    assert_eq!(back.gen.decorators[2].water_lake_chance, None);
+    // a whole number is written as an integer, like the other chances
+    assert!(c.canonical_json().contains("\"water_lake_chance\":0"));
+    // a null is the same as absent (the Studio's "world value")
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["water_lake_chance"] = Value::Null;
+    let loaded = WorldgenConfig::load(&doc.to_string()).unwrap();
+    assert_eq!(loaded.gen.decorators[3].water_lake_chance, None);
+    // a band biome's own decorator takes them too
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["lava_lake_chance"] = json!(5);
+    assert_eq!(WorldgenConfig::load(&doc.to_string()).unwrap().gen.decorators[3].lava_lake_chance, Some(5.0));
+}
