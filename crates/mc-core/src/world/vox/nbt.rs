@@ -12,7 +12,8 @@ use mc_jvm::JString;
 /// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
 /// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
 /// 4: alpha 5 (A5-0) added `Xp`, `Duty`, `Carry` and `To` to the villager; a V3 record loads with `Xp` converted from its `Prog` (1.7), no duty, nothing carried.
-pub const VERSION: i32 = 4;
+/// 5: H2 added `Walks` (the delivery walks started today); a V4 record loads with 0.
+pub const VERSION: i32 = 5;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
 /// 4: alpha 5 (A5-0) added the top-level `Stores` (the workstations' villager-only stores); a V3 file loads with none.
@@ -160,6 +161,9 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     if let Some(t) = v.to {
         n.put("To", Nbt::IntArray(t.to_vec()));
     }
+    if v.walks != 0 {
+        n.put("Walks", Nbt::Byte(v.walks as i8));
+    }
     if v.origin_uuid != (0, 0) {
         n.put("OriginMost", Nbt::Long(v.origin_uuid.0));
         n.put("OriginLeast", Nbt::Long(v.origin_uuid.1));
@@ -247,6 +251,7 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.duty = gi(n, "Duty").map_or(0, |d| d.clamp(0, crate::vox_ext::types::duty::MAX as i32) as u8);
     v.carry = n.get_compound("Carry").and_then(stack_from_nbt);
     v.to = ga(n, "To");
+    v.walks = gi(n, "Walks").map_or(0, |d| (d & 0xFF) as u8);
     v.origin_uuid = (gl(n, "OriginMost").unwrap_or(0), gl(n, "OriginLeast").unwrap_or(0));
     if let Some(l) = n.get_list("Offers") {
         for e in &l.elements {

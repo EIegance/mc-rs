@@ -119,6 +119,10 @@ impl World {
         };
         let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         let v = vox_mut(ax);
+        // H2 (F7): a guard that gears up in the night, or takes its gear off after the muster began, was on duty this night (the dawn takes the wear)
+        if night || (!up && (self.day_time % 24000) as i32 >= cfg.patrol_muster_start) {
+            v.flags |= crate::vox_ext::types::flag::NIGHT_DUTY;
+        }
         if up {
             self.vox_gear_up(cfg, l, v, post, village, night);
             v.duty = duty::ON;

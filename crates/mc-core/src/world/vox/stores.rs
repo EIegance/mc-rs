@@ -233,6 +233,8 @@ impl World {
                 let v = vox_mut(ax);
                 v.work_day = day;
                 if n > 0 {
+                    // TODO(builder, H2 #14): the remainder of a full pocket is still lost here: `vox_work_produce` has no `EntityBase`; pass `e` down from the
+                    // caller (`schedule.rs`, a small hunk; overlaps integ-b15c) and `self.vox_drop_at(e, ..)` it.
                     add_item(cfg, &mut v.inventory, ItemStack::new(350, n, 0));
                 }
             }

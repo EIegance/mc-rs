@@ -509,6 +509,8 @@ impl World {
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
         v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED | flag::WOKEN | flag::UNREACH_BED | flag::UNREACH_JOB | flag::UNREACH_BELL | flag::FED | flag::DELIVERED);
+        // H2: today's delivery walks start from none
+        v.walks = 0;
         ax.vil.vox = Some(Arc::new(v));
     }
 
