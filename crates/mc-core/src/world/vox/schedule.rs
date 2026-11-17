@@ -225,9 +225,8 @@ impl World {
             *crop = None;
         }
         nav.path = None;
-        // (AI-2 / AI-7: the errand is over: the vanilla night door rule applies again, the gates are the walker's no more)
+        // (AI-2: the errand is over: the vanilla night door rule applies again. AI-7: the walker keeps its gates until it is outside the fence: `vox_gate_pass_tick`)
         ax.vil.vox_errand = false;
-        nav.can_pass_gates = false;
         // (A5-5: a keeper's hand goes empty with its walk to the pen)
         ax.vil.vox_feed = false;
         // (A4-4: the goods of a work visit are put away)

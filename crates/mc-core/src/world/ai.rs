@@ -359,6 +359,9 @@ struct HeapEntry {
     n: u32,
 }
 
+/// VOX AI-7: the extra length (blocks) a walk accepts to go round a closed fence gate instead of through it.
+const GATE_DETOUR: usize = 8;
+
 /// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap. Kept in `World::path_search` and reused
 /// (SP12: the buffers keep their capacity).
 pub(super) struct Search {
@@ -879,6 +882,26 @@ impl World {
 
     #[allow(clippy::too_many_arguments)]
     fn find_path(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), r: i32, range: f32, safe_fall: i32) -> Option<Path> {
+        let path = self.find_path_gates(e, in_water, nav, target, r, range, safe_fall, nav.can_pass_gates);
+        if !nav.can_pass_gates {
+            return path;
+        }
+        // VOX AI-7: a closed gate costs a walk `GATE_DETOUR` blocks: a path through one is dropped for the way round when that reaches the same cell and is
+        // at most that much longer (a pen or a field is not a shortcut)
+        let Some(p) = path.as_ref() else { return path };
+        let through = p.nodes.iter().any(|&(x, y, z)| self.get_block(x, y, z) == 107 && self.get_block_metadata(x, y, z) & 4 == 0);
+        if !through {
+            return path;
+        }
+        match self.find_path_gates(e, in_water, nav, target, r, range, safe_fall, false) {
+            Some(round) if round.nodes.last() == p.nodes.last() && round.nodes.len() <= p.nodes.len() + GATE_DETOUR => Some(round),
+            _ => path,
+        }
+    }
+
+    /// `find_path` with the gate ability given (`gates`) instead of read from the navigation.
+    #[allow(clippy::too_many_arguments)]
+    fn find_path_gates(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), r: i32, range: f32, safe_fall: i32, gates: bool) -> Option<Path> {
         // the WorldRegion: vanilla loads (generates) chunks it reaches
         let (ex, ez) = (floor_d(e.x), floor_d(e.z));
         for cx in (ex - r) >> 4..=(ex + r) >> 4 {
@@ -916,7 +939,7 @@ impl World {
             start: start_cell,
             target: target_cell,
             bounds,
-            flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2 | (nav.can_pass_gates as u8) << 3,
+            flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2 | (gates as u8) << 3,
             range: range.to_bits(),
             safe_fall,
             budget: self.path_budget,
@@ -945,7 +968,7 @@ impl World {
         let chunks_before = self.chunks.map().len();
         let mut s = self.path_search.take().unwrap_or_default();
         s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors, rows);
-        s.can_pass_gates = nav.can_pass_gates;
+        s.can_pass_gates = gates;
         s.rec = record.is_some();
         let saved_float = s.can_float;
         if in_water_start {

@@ -3477,6 +3477,9 @@ impl World {
                 self.vox_ensure_bandit(g, ts, ax);
             }
             self.vox_ensure_damage(l, ax);
+            // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
+            let errand = ax.vil.vox_errand;
+            self.vox_gate_pass_tick(e, nav, errand);
         }
         self.goal_selector_tick(e, l, m, nav, look, g, ax, asleep);
         // Dynamic Mob Difficulty: the parkour leap (design 4.3) steers the mob itself while it runs, the navigation stands by
