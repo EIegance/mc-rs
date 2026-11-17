@@ -481,12 +481,34 @@ fn fog_dist(rel: vec3<f32>) -> f32 {
     return abs(dot(vec3<f32>(frame.mv[0].z, frame.mv[1].z, frame.mv[2].z), rel) + frame.mv[3].z);
 }
 
+// seam fix (hairline): the LOD overlaps the exact renderer's chunks by COVER_BAND blocks on every edge of the covered area. The exact renderer's side faces and the LOD's
+// ground meet on the chunk plane, and at a grazing angle the rasterizer's rounding of the two edges leaves a gap one or two pixels wide through which the LOD's solid
+// faces show (a black hairline). A fragment is cut only where the column is covered at its position and at the band's distance on each side (the 0.5 block shift that
+// used to hide it on the -X / -Z edges is gone); the extra fetches happen only within the band of a chunk plane.
+const COVER_BAND: f32 = 0.05;
+fn column_cut(pos: vec2<f32>) -> bool {
+    if (!column_masked(pos)) {
+        return false;
+    }
+    let f = pos - 16.0 * floor(pos / 16.0);
+    let o = vec2<f32>(
+        select(select(0.0, COVER_BAND, f.x > 16.0 - COVER_BAND), -COVER_BAND, f.x < COVER_BAND),
+        select(select(0.0, COVER_BAND, f.y > 16.0 - COVER_BAND), -COVER_BAND, f.y < COVER_BAND));
+    if (o.x != 0.0 && !column_masked(pos + vec2<f32>(o.x, 0.0))) {
+        return false;
+    }
+    if (o.y != 0.0 && !column_masked(pos + vec2<f32>(0.0, o.y))) {
+        return false;
+    }
+    return o.x == 0.0 || o.y == 0.0 || column_masked(pos + o);
+}
+
 fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     // (derivatives first: the discards below make the flow non-uniform)
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    if (column_masked(in.cpos)) {
+    if (column_cut(in.cpos)) {
         discard;
     }
     // seam fix: a cut wall (mc-lod mesh.rs FLAG_CUT) closes the open cut of the cover mask: drawn only where the column in front of it is real terrain

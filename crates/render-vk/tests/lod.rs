@@ -335,6 +335,38 @@ fn the_cover_mask_cuts_on_the_chunk_plane_for_a_camera_between_blocks() {
     e.finish();
 }
 
+/// Seam fix (hairline): the LOD overlaps the covered chunks by 0.05 block on every edge of the covered area. The covered column is chunk (1, 1), x and z 16..32, over a stone
+/// ground 16 high; the camera hangs 0.6 above the ground at fractional positions and the centre pixel is aimed at a ground point on each of the four edges: 0.025 inside
+/// the covered column (in the band: drawn) and 0.2 inside (outside the band: cut, the sky). The ground does not reach past x / z = 32: the +X / +Z edges also prove that
+/// the band needs no covered neighbour on the far side of an uncovered one (nothing is drawn beyond the section either way).
+#[test]
+fn the_lod_overlaps_the_covered_chunks_by_a_band_on_all_four_edges() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    upload(&r, &s);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    lod::mask_set(&mut covered, window, 1, 1);
+    r.lod.set_cover(window, &covered);
+    // (name, target x, target z) inside the band; the same edge 0.2 further in is the cut one
+    let edges: [(&str, f64, f64, f64, f64); 4] = [("-x", 16.025, 24.3, 16.2, 24.3), ("+x", 31.975, 22.7, 31.8, 22.7), ("-z", 25.6, 16.025, 25.6, 16.2), ("+z", 19.4, 31.975, 19.4, 31.8)];
+    for (name, bx, bz, ix, iz) in edges {
+        for (what, tx, tz, drawn) in [("band", bx, bz, true), ("inside", ix, iz, false)] {
+            // the camera at a fractional position off to the side; the centre ray lands on (tx, tz): the landing is the camera plus dir.xz * height over the ground
+            let (cx, cz) = (tx + 0.37, tz - 0.29);
+            let p = params((cx, 16.6, cz), [((tx - cx) / 0.6) as f32, -1.0, ((tz - cz) / 0.6) as f32], &lm);
+            let (f, _) = r.render(SKY, &p).unwrap();
+            save(&format!("band_{name}_{what}.png"), &f);
+            let c = px(&f, W / 2, H / 2);
+            assert_eq!(!is_sky(c), drawn, "edge {name}, {what} ({tx}, {tz}): drawn = {drawn}, pixel {c:?}");
+        }
+    }
+    drop(r);
+    e.finish();
+}
+
 /// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
 /// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
 /// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.
