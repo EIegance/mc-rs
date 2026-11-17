@@ -197,6 +197,7 @@ fn scan_seeds_for_the_wild_biomes() {
 
 /// What the real Alpine Tarns region holds (not the test bed: the lake is the terrain of a region, read off its radial distance).
 struct Tarn {
+    small: Vec<(usize, f64)>,
     map: String,
     seed: i64,
     r: i32,
@@ -290,6 +291,8 @@ fn tarn(seed: i64) -> Tarn {
     }
     lakes.retain(|l| l.0 >= 64);
     lakes.sort_by_key(|l| std::cmp::Reverse(l.0));
+    // the small ponds: area and the distance of the centroid from the centre as a share of the nominal radius
+    let small: Vec<(usize, f64)> = lakes.iter().filter(|l| l.0 < 1500 && l.0 >= 200).map(|l| { let (si, sj) = l.1.iter().fold((0.0, 0.0), |a, &c| (a.0 + (c / n) as f64, a.1 + (c % n) as f64)); let (ci, cj) = (si / l.1.len() as f64 - r as f64 / 2.0, sj / l.1.len() as f64 - r as f64 / 2.0); (l.0, 2.0 * (ci * ci + cj * cj).sqrt() / (r as f64 / 1.2)) }).collect();
     // the ring round the lakes: land 20..80 grid steps (40..160 blocks) from any lake cell, by a distance map grown from the lake cells (chessboard)
     let mut dist = vec![i32::MAX; n * n];
     let mut queue: std::collections::VecDeque<usize> = lakes.iter().flat_map(|l| l.1.iter().copied()).collect();
@@ -327,6 +330,7 @@ fn tarn(seed: i64) -> Tarn {
         map.push('\n');
     }
     Tarn {
+        small,
         map, seed, r, lakes: lakes.iter().map(|l| l.0).collect(), deepest, rim_max, rim_mean, max_ground: ground.iter().copied().max().unwrap_or(0) }
 }
 
@@ -340,7 +344,7 @@ fn the_alpine_tarns_region_holds_one_or_two_large_lakes() {
         let all: Vec<Tarn> = seeds.into_iter().map(tarn).collect();
         let lines: Vec<String> = all
             .iter()
-            .map(|t| format!("seed {} r {}: lakes {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, &t.lakes[..t.lakes.len().min(8)], t.deepest, t.rim_max, t.rim_mean, t.max_ground))
+            .map(|t| format!("seed {} r {}: lakes {:?}, small (area, rho) {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, &t.lakes[..t.lakes.len().min(4)], t.small, t.deepest, t.rim_max, t.rim_mean, t.max_ground))
             .collect();
         if std::env::var_os("WILD_PROBE").is_some() {
             panic!("tarn report: {}

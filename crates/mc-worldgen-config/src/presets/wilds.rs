@@ -85,8 +85,8 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     // the divide: a low ridge along the zero line of a warped noise; where it crosses the lake the lake is two, where it ends it is a peninsula
     let mut divide = layer(
         LayerKind::Curve {
-            input: CurveSource::Noise { scale: 400.0, octaves: 1, warp: 80.0 },
-            points: pts(&[(-1.0, 0.0), (-0.12, 0.0), (-0.05, 28.0), (0.05, 28.0), (0.12, 0.0), (1.0, 0.0)]),
+            input: CurveSource::Noise { scale: 700.0, octaves: 1, warp: 90.0 },
+            points: pts(&[(-1.0, 0.0), (-0.16, 0.0), (-0.07, 46.0), (0.07, 46.0), (0.16, 0.0), (1.0, 0.0)]),
             smooth: true,
         },
         "Lake divide",
