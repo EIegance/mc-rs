@@ -150,6 +150,7 @@ mod tests {
     use mc_update::bundle::testing::good_bundle;
     use mc_update::bundle::STAGING_DIR;
     use mc_update::ed25519;
+    use mc_update::UpdateError;
     use mc_update::{proto, swap};
     use mc_update::server::UpdateServer;
     use mc_update::sha::sha256;
