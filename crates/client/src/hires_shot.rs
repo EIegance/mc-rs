@@ -198,6 +198,11 @@ pub fn request(r: Request) {
     *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
 
+/// A request is waiting for the next frame.
+pub fn pending() -> bool {
+    REQUEST.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 pub fn take_request() -> Option<Request> {
     REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
