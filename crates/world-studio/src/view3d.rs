@@ -303,6 +303,13 @@ impl View3d {
         self.n = n.clamp(self.n_min, self.n_max);
     }
 
+    /// The shared 3D look (the "3D look" menu of the main view): every view of the Studio draws with it, so one switch (the far terrain
+    /// included) applies in every tab. The cave x-ray stays each view's own (its toolbar checkbox).
+    pub fn set_shared_look(&mut self, shared: &ViewLook) {
+        let xray = self.look.xray;
+        self.look = ViewLook { xray, ..*shared };
+    }
+
     /// How close the isometric camera frames an area (the builder's small areas fill the picture at 0.7).
     pub fn set_iso_scale(&mut self, k: f32) {
         self.iso_scale = k;
@@ -1357,7 +1364,9 @@ mod tests {
     #[test]
     fn the_far_terrain_switch_off_builds_and_draws_no_far_field() {
         let mut look = ViewLook::default();
-        assert_eq!(far_want(&look, true, false, true), 2, "on by default: the 1 km far field, as before");
+        assert_eq!(far_want(&look, true, false, true), 0, "off by default");
+        look.far_lod = true;
+        assert_eq!(far_want(&look, true, false, true), 2, "switched on: the 1 km far field");
         assert_eq!(farfeed::reach(far_want(&look, true, false, true)), 1024.0);
         look.far_lod = false;
         assert_eq!(far_want(&look, true, false, true), 0);
@@ -1371,8 +1380,9 @@ mod tests {
         look.far_lod = true;
         assert_eq!(far_want(&look, true, false, true), 2);
         // the other gates were already there: the iso camera and a flat plate have no far field either way
-        assert_eq!(far_want(&ViewLook::default(), true, true, true), 0);
-        assert_eq!(far_want(&ViewLook::default(), true, false, false), 0);
+        let on = ViewLook { far_lod: true, ..ViewLook::default() };
+        assert_eq!(far_want(&on, true, true, true), 0);
+        assert_eq!(far_want(&on, true, false, false), 0);
     }
 
     #[test]

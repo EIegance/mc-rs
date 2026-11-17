@@ -220,6 +220,11 @@ fn bench_tile(out: &mut String) {
 pub fn run_cli(args: &[String]) {
     let path = args.iter().position(|a| a == "--regen-bench").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "regen-bench.txt".into());
     let quick = args.iter().any(|a| a == "--quick");
+    // `--sizes 32,48`: only these area sides (the builder's limit check)
+    let sizes: Vec<i32> = args.iter().position(|a| a == "--sizes").and_then(|i| args.get(i + 1)).map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_default();
+    if !sizes.is_empty() {
+        return run_with(&path, &sizes, if quick { 1 } else { 3 });
+    }
     run_with(&path, if quick { &[12, 16] } else { &[12, 16, 24, 32] }, if quick { 1 } else { 3 });
 }
 

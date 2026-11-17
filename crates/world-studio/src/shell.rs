@@ -191,6 +191,18 @@ pub fn look_spec(l: &crate::vk3d::ViewLook) -> String {
     format!("aa={aa},mips={},aniso={},fog={},sky={},sun={},grade={},outline={outline},ghost={},xray={},far={},lod={}", b(l.mips), l.aniso, b(l.fog), b(l.sky), b(l.sun), b(l.grade), b(l.ore_ghost), b(l.xray), l.far, b(l.far_lod))
 }
 
+/// The version of the saved look. 2 (2026-11-16): the far terrain switch (`lod=`) is off by default; a look saved before had the old
+/// default (on) written into it, so its `lod=` is not the user's own choice.
+pub const LOOK_VERSION: u32 = 2;
+
+/// Applies a saved look of `version`: from version 2 on `lod=` is the user's choice; an older one starts with the far terrain off.
+pub fn restore_look(l: &mut crate::vk3d::ViewLook, spec: &str, version: u32) {
+    apply_look_spec(l, spec);
+    if version < LOOK_VERSION {
+        l.far_lod = false;
+    }
+}
+
 /// Applies a [`look_spec`] on top of `l`.
 pub fn apply_look_spec(l: &mut crate::vk3d::ViewLook, spec: &str) {
     for kv in spec.split(',') {
@@ -493,7 +505,7 @@ mod tests {
     #[test]
     fn the_look_survives_a_session() {
         use crate::vk3d::{Aa, Outline, ViewLook};
-        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, xray: true, far: 2, far_lod: false, ..ViewLook::default() };
+        let l = ViewLook { aa: Aa::Taa, fog: false, outline: Outline::Always, aniso: 4.0, xray: true, far: 2, far_lod: true, ..ViewLook::default() };
         let text = look_spec(&l);
         let mut back = ViewLook::off();
         apply_look_spec(&mut back, &text);
@@ -501,6 +513,23 @@ mod tests {
         let mut def = ViewLook::default();
         apply_look_spec(&mut def, "garbage;aa=off");
         assert_eq!(def, ViewLook::default());
+    }
+
+    #[test]
+    fn an_old_saved_look_starts_with_the_far_terrain_off() {
+        use crate::vk3d::ViewLook;
+        assert!(!ViewLook::default().far_lod);
+        let saved = "aa=taa,fog=0,lod=1,far=3";
+        // saved before the switch was off by default: its lod=1 was the old default, not a choice
+        let mut old = ViewLook::default();
+        restore_look(&mut old, saved, 0);
+        assert!(!old.far_lod && old.far == 3 && old.aa == crate::vk3d::Aa::Taa, "the rest of the look is kept");
+        // saved since: lod= is the user's own
+        let mut now = ViewLook::default();
+        restore_look(&mut now, saved, LOOK_VERSION);
+        assert!(now.far_lod);
+        restore_look(&mut now, "lod=0", LOOK_VERSION);
+        assert!(!now.far_lod);
     }
 
     #[test]

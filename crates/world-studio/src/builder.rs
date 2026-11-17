@@ -3,10 +3,10 @@
 //! Two ways to look at the biome being designed, both made by the real generator under the edited document and both live (the 3D view's
 //! debounce, the worker pool and the cancelling of stale jobs are the ones of the plain 3D tab):
 //!
-//! * **Test bed**: a small area (9 to 17 chunks a side) in which the biome is forced into a disc round the middle (`LayerConfig::test_bed`,
+//! * **Test bed**: an area (9 to 48 chunks a side, the 3D view's limit) in which the biome is forced into a disc round the middle (`LayerConfig::test_bed`,
 //!   the generator's own hook in the layer stack's output) with the seed's normal biomes around it, so the biome's blending into the
 //!   neighbours is judged in 3D before the rarity puts it somewhere random.
-//! * **Isometric slice**: the same, with the biome everywhere in a smaller area, seen from the fixed isometric camera with the Y cut and
+//! * **Isometric slice**: the same, with the biome everywhere in an area (4 to 48 chunks a side), seen from the fixed isometric camera with the Y cut and
 //!   the X / Z planes of the 3D view: a cut-away of what the biome's terrain, caves and decoration make.
 //!
 //! Both have their own seed and X / Z, so the biome can be seen on other seeds and at other places. Outside the forced disc the picture is
@@ -21,11 +21,11 @@ use crate::view3d::{self, Force, View3d};
 
 /// Test bed: the area sides the slider offers and the start value.
 pub const BED_MIN: i32 = 9;
-pub const BED_MAX: i32 = 17;
+pub const BED_MAX: i32 = crate::gen3d::MAX_N;
 pub const BED_DEFAULT: i32 = 13;
 /// Slice: the same for the isometric cut-away.
 pub const SLICE_MIN: i32 = 4;
-pub const SLICE_MAX: i32 = 16;
+pub const SLICE_MAX: i32 = crate::gen3d::MAX_N;
 pub const SLICE_DEFAULT: i32 = 8;
 /// The disc radius of the test bed, in chunks.
 pub const RADIUS_DEFAULT: i32 = 3;
@@ -123,6 +123,16 @@ impl BuilderView {
 
     pub fn settled(&self) -> bool {
         self.v3.settled()
+    }
+
+    /// Draws with the Studio's shared 3D look (the far terrain switch included).
+    pub fn sync_look(&mut self, shared: &crate::vk3d::ViewLook) {
+        self.v3.set_shared_look(shared);
+    }
+
+    #[cfg(test)]
+    fn look(&self) -> &crate::vk3d::ViewLook {
+        &self.v3.look
     }
 
     /// The edits the 3D handles made (WG-T1).
@@ -236,11 +246,11 @@ mod tests {
         assert_eq!((bed.biome, bed.radius), (40, 48));
         assert_eq!(force_of(Mode::Bed, 40, 0).radius, 16, "at least one chunk");
         assert_eq!(force_of(Mode::Slice, 7, 3).radius, EVERYWHERE);
-        // the area sides of the test bed are the spec's 9 to 17; the slice is smaller
+        // the area sides reach the 3D view's own limit; the defaults are the old ones
         let (n, lo, hi) = Mode::Bed.area();
-        assert!((lo, hi) == (9, 17) && (lo..=hi).contains(&n));
+        assert!((lo, hi) == (9, crate::gen3d::MAX_N) && (lo..=hi).contains(&n) && n == 13);
         let (n, lo, hi) = Mode::Slice.area();
-        assert!(hi <= 16 && (lo..=hi).contains(&n));
+        assert!((lo, hi) == (4, crate::gen3d::MAX_N) && (lo..=hi).contains(&n) && n == 8);
     }
 
     #[test]
@@ -254,7 +264,35 @@ mod tests {
         assert_eq!((b.mode, b.v3.n()), (Mode::Bed, BED_DEFAULT));
         assert_eq!(b.seed(7), 7, "follows the map's seed until one is typed");
         b.apply_spec("mode=bed;radius=99");
-        assert_eq!(b.radius_chunks, 8);
+        assert_eq!(b.radius_chunks, BED_MAX / 2, "the radius clamps to half the biggest area");
+        // an area and a radius beyond the old maxima (17 chunks, 8 chunks)
+        let mut b = BuilderView::new();
+        b.apply_spec("mode=bed;radius=20;n=40");
+        assert_eq!((b.radius_chunks, b.v3.n()), (20, 40));
+        assert_eq!(force_of(b.mode, 1, b.radius_chunks).radius, 320, "the disc scales with the radius");
+        b.apply_spec("n=99");
+        assert_eq!(b.v3.n(), crate::gen3d::MAX_N, "the view clamps an area past the limit");
+        // the slider's ranges
+        let mut b = BuilderView::new();
+        b.set_mode(Mode::Slice);
+        assert_eq!(b.v3.n(), SLICE_DEFAULT);
+        b.set_mode(Mode::Bed);
+        assert_eq!(b.v3.n(), BED_DEFAULT);
+    }
+
+    #[test]
+    fn the_builder_follows_the_shared_look() {
+        use crate::vk3d::ViewLook;
+        let mut b = BuilderView::new();
+        assert!(!b.look().far_lod, "no far terrain by default");
+        b.sync_look(&ViewLook { far_lod: true, fog: false, ..ViewLook::default() });
+        assert!(b.look().far_lod && !b.look().fog);
+        b.sync_look(&ViewLook::default());
+        assert!(!b.look().far_lod, "the switch reaches the builder both ways");
+        // the cave x-ray stays the view's own
+        b.v3.look.xray = true;
+        b.sync_look(&ViewLook::default());
+        assert!(b.look().xray);
     }
 
     #[test]

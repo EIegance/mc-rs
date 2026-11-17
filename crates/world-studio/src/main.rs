@@ -1278,12 +1278,14 @@ impl App {
             format!("stats={}", u8::from(self.shell.show_stats)),
             format!("changed_only={}", u8::from(self.shell.changed_only)),
         ];
+        parts.push(format!("lookv={}", shell::LOOK_VERSION));
         parts.push(format!("look={}", shell::look_spec(&self.view3d.look)));
         parts.join(";")
     }
 
     /// Reads [`Self::ui_state`] back (unknown or broken parts are skipped).
     fn restore_ui(&mut self, text: &str) {
+        let (mut look, mut look_version) = (None, 0u32);
         for part in text.split(';') {
             let Some((k, v)) = part.split_once('=') else { continue };
             let on = v == "1";
@@ -1292,9 +1294,13 @@ impl App {
                 "follow" => self.follow_page = on,
                 "stats" => self.shell.show_stats = on,
                 "changed_only" => self.shell.changed_only = on,
-                "look" => shell::apply_look_spec(&mut self.view3d.look, v),
+                "look" => look = Some(v),
+                "lookv" => look_version = v.parse().unwrap_or(0),
                 _ => {}
             }
+        }
+        if let Some(spec) = look {
+            shell::restore_look(&mut self.view3d.look, spec, look_version);
         }
     }
 
@@ -2304,12 +2310,14 @@ impl App {
                     let all = surface::all_biomes(cx.cur);
                     let custom = surface::custom_biomes(cx.cur);
                     let first_surface = vertical::arr(cx.cur, "band_biomes").iter().find(|b| b.get("base_height").is_some()).and_then(|b| b.get("id")?.as_i64());
+                    builder.sync_look(&v3.look);
                     builder.show(ui, &builder::BuilderInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed(), biomes: &all, custom: &custom, gizmo_doc: Some((cx.cur, cx.read_only)) }, first_surface);
                     ops.extend(builder.take_ops());
                 }
                 PreviewTab::Structures => {
                     map.follow(&input, ui.ctx());
                     let spec = structs.spec();
+                    structs.bed.sync_look(&v3.look);
                     structs.bed.show(ui, spec, &structures_ui::BedInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed() });
                 }
                 PreviewTab::View3d => {
