@@ -74,7 +74,7 @@ def load_pc(path):
     for ln in Path(path).read_text(encoding="utf-8").splitlines():
         r = json.loads(ln)
         st = {"frames": r["frames"], "fps": r["fps"], "wall_p99": r["wall_p99"], "cpu": r["main_ms"], "cpu_p99": r["main_p99"], "cpu_max": r.get("main_max", 0.0), "over8": float(r.get("over8", 0)),
-              "rt_work": r["rt_work"], "gpu": r["gpu_ms"], "low1": r["low1"]}
+              "rt_work": r["rt_work"], "gpu": r["gpu_ms"], "low1": r["low1"], "ram_peak_mb": r.get("ram_peak_mb", 0.0), "ram_end_mb": r.get("ram_end_mb", 0.0)}
         for n in SPANS:
             st[f"sp_{n}"] = r.get(f"sp_{n}", 0.0)
             st[f"mx_{n}"] = r.get(f"spmax_{n}", 0.0)
@@ -88,7 +88,7 @@ def pct(base, new):
 
 def table(res, base, kind):
     cols = [("fps", "fps"), ("cpu", "main ms"), ("cpu_p99", "main p99"), ("cpu_max", "main max"), ("over8", ">8ms")]
-    cols += [("rt_work", "rt work"), ("gpu", "gpu"), ("wall_p99", "wall p99")] if kind == "pc" else [("wall_p99", "wall p99")]
+    cols += [("rt_work", "rt work"), ("gpu", "gpu"), ("wall_p99", "wall p99"), ("ram_peak_mb", "RAM peak MB"), ("ram_end_mb", "RAM end MB")] if kind == "pc" else [("wall_p99", "wall p99")]
     if kind == "vm":
         cols += [("cpu_per_s", "main ms/s")]
     spans = [n for n in SPANS if any(v.get(f"sp_{n}", 0) > 0.02 for v in res.values())]
