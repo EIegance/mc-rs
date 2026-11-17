@@ -982,11 +982,6 @@ pub fn command_suggestions() -> bool {
     current().command_suggestions
 }
 
-/// The Illumination helmet cones are drawn (`illumination_enchant`).
-pub fn illumination_enchant() -> bool {
-    current().illumination_enchant
-}
-
 /// Shift-click into the crafting grid (`craft_shift_into_grid`).
 pub fn craft_shift_into_grid() -> bool {
     current().craft_shift_into_grid

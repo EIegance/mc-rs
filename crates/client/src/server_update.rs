@@ -46,7 +46,7 @@ pub fn join_address(host: &str, port: i32) -> String {
 }
 
 // (the download, the checks, the staging and the pointer for the launcher are shared with the launcher: `mc_update::job`)
-pub use mc_update::job::{install_dir, run_job, Job, Phase};
+pub use mc_update::job::{install_dir, run_job, Job};
 
 /// What a join that found a newer server does besides joining.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,6 +150,7 @@ mod tests {
     use mc_update::bundle::testing::good_bundle;
     use mc_update::bundle::STAGING_DIR;
     use mc_update::ed25519;
+    use mc_update::job::Phase;
     use mc_update::UpdateError;
     use mc_update::{proto, swap};
     use mc_update::server::UpdateServer;
