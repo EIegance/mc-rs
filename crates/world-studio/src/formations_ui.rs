@@ -316,7 +316,8 @@ mod tests {
             let Op::Set(p, v) = add_formation_op(ed.doc(), k) else { panic!() };
             assert_eq!(ed.set(&p, v, n as f64 * 5.0), Ok(true), "Add {}", k.title());
         }
-        assert_eq!(ed.cfg().gen.formations.len(), 6);
+        let all = FormationKind::ALL.len();
+        assert_eq!(ed.cfg().gen.formations.len(), all);
         let Op::Set(p, v) = edit(ed.doc(), 2, |f| f.filter.biomes = vec![4, 18]).unwrap() else { panic!() };
         assert_eq!(ed.set(&p, v, 99.0), Ok(true));
         assert_eq!(ed.cfg().gen.formations[2].filter.biomes, vec![4, 18]);
@@ -324,6 +325,6 @@ mod tests {
         assert!(ed.cfg().gen.formations[0].filter.biomes.is_empty());
         let Op::Set(p, v) = crate::surface::remove_entry(ed.doc(), "formations", 0) else { panic!() };
         assert_eq!(ed.set(&p, v, 120.0), Ok(true));
-        assert_eq!(ed.cfg().gen.formations.len(), 5);
+        assert_eq!(ed.cfg().gen.formations.len(), all - 1);
     }
 }

@@ -479,3 +479,30 @@ fn unstable_materials_are_refused() {
         assert!(mc_worldgen_config::validate(&GenConfig { custom_features: vec![f], ..GenConfig::default() }).is_empty(), "preset {name}");
     }
 }
+
+#[test]
+fn zz_probe_held() {
+    let mut out = String::new();
+    for place in [Where::Floating] {
+        for mix in [0, 1] {
+            let mut f = marker(place);
+            if mix == 1 {
+                f.variants[0].primitives[0].material = vec![MixEntry::new(12, 0, 1.0), MixEntry::new(13, 0, 1.0)];
+            }
+            f.placement.height = [12, 16];
+            let c = cfg(vec![f]);
+            let c2 = c.clone();
+            let n = big(move || {
+                let mut g = gen_with(SEED, &c2);
+                let h = g.column_height();
+                g.custom_feature_sites(-32, -32, 31, 31, h).len()
+            });
+            let made = bases(SEED, &c, square(-2, 2));
+            let plain = bases(SEED, &GenConfig::default(), square(-2, 2));
+            let diff: usize = plain.iter().zip(&made).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).count()).sum();
+            out.push_str(&format!("PROBE mix {mix}: sites {n}, differing cells {diff}
+"));
+        }
+    }
+    panic!("{out}");
+}

@@ -1613,8 +1613,9 @@ mod tests {
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("needs the biome"));
         let plan2 = plan_import(&lone, &[formation], &target(Editor::new(WorldgenConfig::vanilla()).doc(), &[], Names::default()));
-        assert_eq!(plan2.problems.len(), 1);
-        assert_eq!(plan2.added, 1, "the formation itself came");
+        // (the biome id 40 is not imported with it: the formation is left out, the plan says it twice: the file lacks the biome, the id is unmapped)
+        assert_eq!(plan2.problems.len(), 2, "{:?}", plan2.problems);
+        assert_eq!(plan2.added, 0, "a formation that names a biome that did not come is left out");
     }
 
     fn loot_table(name_ref: Option<&str>) -> LootTable {
@@ -1839,8 +1840,10 @@ mod tests {
         let plan = plan_import(&part, &only, &target(target_ed.doc(), &[], Names::default()));
         assert!(plan.edits.is_empty(), "the formation must not land in the unrelated biome 40: {:?}", plan.edits);
         assert!(plan.content.spawns.is_empty(), "nor the spawn rule");
-        assert_eq!(plan.problems.len(), 2, "{:?}", plan.problems);
-        assert!(plan.problems.iter().all(|p| p.contains("not imported with it")), "{:?}", plan.problems);
+        // (each piece is reported twice: the file does not hold the biome it needs, and its biome id is not mapped)
+        assert_eq!(plan.problems.len(), 4, "{:?}", plan.problems);
+        assert_eq!(plan.problems.iter().filter(|p| p.contains("not imported with it")).count(), 2, "{:?}", plan.problems);
+        assert_eq!(plan.problems.iter().filter(|p| p.contains("does not hold")).count(), 2, "{:?}", plan.problems);
         // with the biome ticked the ids follow it
         let all = closure(&cat, &only);
         let full = roundtrip(&build_part(&cat, &all, &meta()).unwrap());

@@ -260,6 +260,7 @@ fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
 
 #[test]
 fn zz_probe_sinkholes() {
+    let mut out = String::new();
     for seed in [SEED, SEED + 1, SEED + 2, 7, 99] {
         for sea in [63, 66, 68, 70, 72] {
             let mut c = GenConfig { formations: vec![sinkhole(0)], ..GenConfig::default() };
@@ -273,7 +274,9 @@ fn zz_probe_sinkholes() {
             let h = made[0].len() / 256;
             let emptied: usize = plain.iter().zip(&made).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y && **y == 0).count()).sum();
             let wet = plain.iter().filter(|a| (0..256).any(|col| matches!(a[col * h + 71], 8 | 9))).count();
-            eprintln!("PROBE seed {seed} sea {sea}: sites {n}, emptied {emptied}, wet chunks {wet}");
+            out.push_str(&format!("PROBE seed {seed} sea {sea}: sites {n}, emptied {emptied}, wet chunks {wet}
+"));
         }
     }
+    panic!("{out}");
 }

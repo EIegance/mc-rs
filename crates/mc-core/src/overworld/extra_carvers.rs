@@ -1238,7 +1238,8 @@ mod carves_tests {
         let cut = run(cheese(vec![SAND as i32]), SAND);
         let air: usize = cut.iter().map(|b| b.iter().filter(|&&c| c == block::AIR).count()).sum();
         assert!(air > 200, "{air} cells cut");
-        assert!(cut.iter().all(|b| b.iter().all(|&c| c == SAND || c == block::AIR)));
+        // (sand left over a cut cell is held up as sandstone, see `hold_up`)
+        assert!(cut.iter().all(|b| b.iter().all(|&c| c == SAND || c == block::AIR || c == block::SANDSTONE)));
         // the cells are the ones the carver cuts in stone
         let stone = run(cheese(Vec::new()), block::STONE);
         for (a, b) in cut.iter().zip(&stone) {
