@@ -1,5 +1,7 @@
 # Native render distance up to 80 chunks (RD-80)
 
+> Superseded 2026-11-16 for the switch part: no `extended_view_distance` setting any more, the slider goes to 80 directly (`rd80-no-toggle.md`).
+
 User 2026-11-13 (via the coordinator): no new setting. The existing option that allows 32 (`extended_view_distance`, server key
 `extended-view-distance`) now raises every limit to 80:
 

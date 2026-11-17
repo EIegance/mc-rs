@@ -47,7 +47,7 @@ fn a_0_6_9_server_folder_loads_on_the_current_server() {
     // the settings: every old key is read, every key the current server added is vanilla's
     let mut p = ServerProperties::from_text(PROPERTIES_0_6_9.as_bytes()).unwrap();
     let s = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| true);
-    assert!(s.enchanting_rework && s.server_relight && s.announce_achievements && s.extended_view_distance);
+    assert!(s.enchanting_rework && s.server_relight && s.announce_achievements);
     assert_eq!((s.monster_spawn_block_light_limit, s.view_distance), (0, 20));
     assert_eq!(s.mob_caps, mc_core::world::MobCaps::VANILLA, "no mob-cap key: vanilla caps");
     assert!(!s.mob_difficulty, "no mob-difficulty key: off");

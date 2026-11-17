@@ -47,17 +47,10 @@ pub fn set_served_radius(r: i32) {
     SERVED.store(r, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The slider's label when the game draws less than the slider says (the Vulkan renderer's `asked` chunks): the effective distance, and why. Extended View Distance
-/// off limits the game to 32 chunks; a server (its radius `served` as seen, 0 unknown) sends only its view distance. None: the slider's number is what is drawn.
-pub fn cap_label(asked: i32, extended: bool, served: i32) -> Option<String> {
-    let eff = crate::gfx_options::limit_render_distance(asked, extended);
-    if served > 0 && served < eff {
-        Some(format!("{served} chunks (server max)"))
-    } else if eff < asked {
-        Some(format!("{eff} chunks (Extended View off)"))
-    } else {
-        None
-    }
+/// The slider's label when the game draws less than the slider says (the Vulkan renderer's `asked` chunks): a server (its radius `served` as seen, 0
+/// unknown) sends only its view distance. None: the slider's number is what is drawn.
+pub fn cap_label(asked: i32, served: i32) -> Option<String> {
+    (served > 0 && served < asked).then(|| format!("{served} chunks (server max)"))
 }
 
 /// One sample of the served radius, the server's view distance as far as it has been seen: the highest radius any sample saw (P8-5). It never falls,
@@ -136,15 +129,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_label_names_why_less_is_drawn() {
-        assert_eq!(cap_label(80, false, 0).as_deref(), Some("32 chunks (Extended View off)"));
-        assert_eq!(cap_label(33, false, 0).as_deref(), Some("32 chunks (Extended View off)"));
-        assert_eq!(cap_label(80, true, 0), None);
-        assert_eq!(cap_label(32, false, 0), None);
-        assert_eq!(cap_label(80, true, 32).as_deref(), Some("32 chunks (server max)"));
-        assert_eq!(cap_label(80, false, 20).as_deref(), Some("20 chunks (server max)"));
-        assert_eq!(cap_label(12, true, 32), None, "a server that sends more than asked");
-        assert_eq!(cap_label(32, false, 32), None);
+    fn the_cap_label_names_the_server_cap() {
+        assert_eq!(cap_label(80, 0), None, "no cap of its own: the slider's number is drawn");
+        assert_eq!(cap_label(33, 0), None);
+        assert_eq!(cap_label(80, 32).as_deref(), Some("32 chunks (server max)"));
+        assert_eq!(cap_label(80, 20).as_deref(), Some("20 chunks (server max)"));
+        assert_eq!(cap_label(12, 32), None, "a server that sends more than asked");
+        assert_eq!(cap_label(32, 32), None);
     }
 
     #[test]

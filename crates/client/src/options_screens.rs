@@ -166,7 +166,7 @@ impl VideoOptionsScreen {
         if !crate::settings_store::option_hints() {
             None
         } else if id == Opt::RenderDistance.id() {
-            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 80 with the Vulkan renderer (32 until Extended View Distance is on, World > Simulation; a server sends at most its own view distance). The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
+            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 80 with the Vulkan renderer (a server sends at most its own view distance). The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
         } else if id == Self::RUST_GRAPHICS {
             Some("Settings of the Rust client: renderer, performance, details, lighting and fog. Not part of vanilla Minecraft.".to_string())
         } else {
@@ -297,8 +297,8 @@ mod video_tests {
     #[test]
     fn render_distance_presets_release_their_key() {
         // the render distance: a preset distance removes the key (the override is released), an exact one is written
-        assert_eq!(crate::gfx_options::render_distance_edit(8, false, false).2, None);
-        assert_eq!(crate::gfx_options::render_distance_edit(5, false, false).2.as_deref(), Some("5"));
+        assert_eq!(crate::gfx_options::render_distance_edit(8, false).2, None);
+        assert_eq!(crate::gfx_options::render_distance_edit(5, false).2.as_deref(), Some("5"));
     }
 
     #[test]

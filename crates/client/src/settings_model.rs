@@ -246,7 +246,7 @@ impl Notches {
         }
         if self.memory {
             let asked = self.number(notch);
-            if let Some(l) = crate::rd_state::cap_label(asked, crate::ext_options::extended_view_distance(), crate::rd_state::served_radius()) {
+            if let Some(l) = crate::rd_state::cap_label(asked, crate::rd_state::served_radius()) {
                 return l;
             }
         }

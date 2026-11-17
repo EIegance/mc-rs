@@ -235,7 +235,7 @@ pub static SETTINGS: &[Setting] = &[
         .absent()
         .vk()
         .env(&["MC_GFX_RENDER_DISTANCE"])
-        .hint("Chunks drawn, up to 80; past 32 needs Extended View Distance (World > Simulation) and a server that allows it.")
+        .hint("Chunks drawn, 2 to 80; a server may send fewer (it shows its max).")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     ends(slider("render_distance_gl", Video, "Render Dist.", 2, 16, 1, "", "", Live), Some(End::GameSetting), None)
         .absent()
@@ -1062,7 +1062,7 @@ pub static SETTINGS: &[Setting] = &[
     slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: chunks around you the server sends, up to 80 with Extended View Distance; vanilla is 10.")
+        .hint("Single-player: chunks around you the server sends, up to 80; vanilla is 10.")
         .at(U::World, "Simulation"),
     tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
         .integrated("tick-limit-to-view")
@@ -1280,10 +1280,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
         .integrated("network-io-threads")
         .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
-        .at(U::World, "Simulation"),
-    tog("extended_view_distance", MobRules, "Extended View Distance", "off", NextWorld)
-        .integrated("extended-view-distance")
-        .hint("Server View up to 80 and the render distance past 32 where vanilla stops at 15; it costs memory, generation and bandwidth.")
         .at(U::World, "Simulation"),
     // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
     tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)

@@ -160,7 +160,7 @@ Alpha Testing" (2017); Castano, "Computing Alpha Mipmaps" (2010); Lysenko (0fps)
 9. **LOD ambient occlusion default (user decision 2026-11-14): ON.** The distant-terrain AO (LK-5) has no switch of its own: it follows the vanilla Smooth Lighting option (`options.rs` `ambient_occlusion`, default 2 = Maximum), so it is on by default. Turning Smooth Lighting Off turns it off. No new registry row; `MC_LOD_AO=0` stays a development knob only.
 
 ## Native 80 truth (one-time reference set, 2026-11-13)
-The LOD target is 80 chunks, so the truth for it is the game itself at native render distance 80 (Extended View Distance on, `render_distance=80`, `lod` off; the
+The LOD target is 80 chunks, so the truth for it is the game itself at native render distance 80 (`render_distance=80`, `lod` off; the
 RD-80 slice, `docs/decisions/pending/native-rd-80.md`). One-time set, not a recurring benchmark: `U:/mcwt/reports/lod-look/native80/<scene>-rd80-w2400-T.png`
 (scenes S / E / N / W, the cameras of `lod_look_shots.py`: the bench world's spawn, 100 blocks up, 1920x1080, picture at tick 2390 of a standing camera), made by
 `tools/scripts/native80_truth.py` on a copy of the bench world whose 80-chunk window had been generated and saved first (`rd_extreme_bench.py gen`). Same seed

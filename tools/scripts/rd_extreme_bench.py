@@ -3,7 +3,7 @@
     python -I tools/scripts/rd_extreme_bench.py gen   --exe mc-client.exe [--view 80]       make the world once: the integrated server generates and saves the window
     python -I tools/scripts/rd_extreme_bench.py run   --exe mc-client.exe [--views 32,48,64,80] [--warm 4000]
 
-A run copies the generated world into a fresh game folder (`rust-extensions.txt` with `extended_view_distance=on`, `rust-graphics.txt` with `render_distance=N`), starts the
+A run copies the generated world into a fresh game folder (`rust-graphics.txt` with `render_distance=N`), starts the
 client with `MC_FRAME_LOG`, `MC_GPU_TIMER=1`, no focus, and a bench spec that keeps the player at the spawn while the world fills and then looks around. While it runs
 the script samples the client's working set (RAM) and its GPU memory (the Windows `GPU Process Memory` counter, VRAM). Output: one line per view: the fill (first to
 last bulk chunk packet), the steady frames after it (wall / main-thread CPU / render thread / GPU ms), RAM and VRAM peak.
@@ -38,8 +38,7 @@ def make_game(game, view, extreme=True):
     if game.exists():
         shutil.rmtree(game, ignore_errors=True)
     pb.write_options(game, {"viewDistance": "0"})
-    ext = "# written by the launcher\n" + ("extended_view_distance=on\n" if extreme else "")
-    (game / "rust-extensions.txt").write_text(ext, encoding="utf-8")
+    ext = "# written by the launcher\n"    (game / "rust-extensions.txt").write_text(ext, encoding="utf-8")
     gfx = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native"]
     (game / "rust-graphics.txt").write_text("\n".join(gfx) + "\n", encoding="utf-8")
 
