@@ -72,6 +72,7 @@ def main(argv):
     ap.add_argument("--vm", default="auto")
     ap.add_argument("--tag", default="rd80")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--warm", type=int, help="ticks standing before the measured window (default 3600; a fill at RD 80 on a loaded VM takes longer: 9000)")
     a = ap.parse_args(argv)
     labels, shas = [], []
     for r in a.rev:
@@ -79,6 +80,9 @@ def main(argv):
         labels.append(lab)
         shas.append(remote.git("rev-parse", "--verify", "-q", f"{rev}^{{commit}}"))
     scenarios = a.scenarios.split(",")
+    if a.warm:
+        for sc in scenarios:
+            SPEC[sc]["warm"] = a.warm
     spawn = tuple(float(v) for v in a.spawn.split(","))
     name = remote.snapname_for_cwd()
     vm = remote.resolve_vm(a.vm, name, "test", 40, False)

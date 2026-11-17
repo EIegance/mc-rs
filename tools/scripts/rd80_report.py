@@ -128,7 +128,11 @@ def main(argv):
     ap.add_argument("kind", choices=("vm", "pc"))
     ap.add_argument("path", type=Path)
     ap.add_argument("--base", default="A")
+    ap.add_argument("--warm", type=int, help="the run's warm ticks (rd80_vm.py --warm): the window is warm .. warm + 600")
     a = ap.parse_args(argv)
+    if a.warm:
+        for k in WINDOWS:
+            WINDOWS[k] = (a.warm, a.warm + 600)
     res = load_vm(a.path) if a.kind == "vm" else load_pc(a.path)
     print(table(res, a.base, a.kind))
     return 0
