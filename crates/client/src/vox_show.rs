@@ -701,4 +701,23 @@ mod tests {
         assert_eq!(title_text(mc_net::vox_channel::TITLE_ENTER, 2, "Oakham"), "Oakham - Town");
         assert_eq!(title_text(mc_net::vox_channel::TITLE_ENTER, 0, ""), "Unnamed village - Hamlet");
     }
+
+    #[test]
+    fn the_intent_byte_decodes_and_shapes_the_poses_without_any_extra_effect() {
+        let mut v = VoxVillager::fresh(0);
+        apply_intent(&mut v, 0x80 | intent::TO_WORK);
+        assert_eq!((v.intent, v.nod), (intent::TO_WORK, 1));
+        apply_intent(&mut v, 200u8);
+        assert_eq!(v.intent, intent::MAX, "an unknown code is clamped, never a crash");
+        apply_intent(&mut v, 0);
+        assert_eq!((v.intent, v.nod), (0, 0));
+        let look = |it: u8, nod: bool, activity: u8| VoxLook { intent: it, nod, activity, ..VoxLook::default() };
+        assert!(!has_pose(&look(intent::TO_WORK, false, 0)), "the tool in the hand needs no pose");
+        assert!(has_pose(&look(intent::ALARM, false, 0)) && has_pose(&look(intent::TO_BED, false, 0)) && has_pose(&look(0, true, 0)));
+        assert!(pose_of(&look(intent::ALARM, false, 0)).arms_x.is_some_and(|x| x < -2.4), "arms up");
+        assert!(pose_of(&look(intent::TO_BED, false, 0)).head_x > 0.0 || pose_of(&look(intent::TO_BED, false, 0)).arms_x.is_some(), "the head hangs or the yawn runs");
+        let nodding = VoxLook { time: 3.0, ..look(0, true, act::WORK) };
+        assert!(pose_of(&nodding).head_x > 0.0, "the nod dips the head at work too");
+        assert_eq!(pose_of(&look(intent::ALARM, false, act::SLEEP)), pose(act::SLEEP, 0.0), "an activity keeps its own pose");
+    }
 }
