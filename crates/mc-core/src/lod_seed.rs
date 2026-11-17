@@ -13,13 +13,16 @@
 //!   reads its surroundings); the biome's top and filler blocks, water to the sea level, snow and ice in cold biomes. An approximation of what the mips of
 //!   the real chunks would show; a level-L node is made at level L and never pays for level 0.
 //!
+//! **Forests** (LOD v2, `docs/extensions/lod/FORESTS.md`, [`forest`]): the biome's trees stand on the seed land of every level: logs and leaves in the raw
+//! chunk at levels 0 and 1, the same trees rasterized into leaf voxels at levels 2 and 3, canopy statistics from level 4 up ([`Sampler::forests`]).
+//!
 //! The sampler holds a generator (`!Send`): make one per worker thread from the [`SeedInfo`], which is `Send`.
 
 use crate::block;
 use crate::overworld::OverworldGenerator;
 use crate::lod_vox::{class_table, ChunkColumn, SLAB_HEIGHT, SLAB_VOLUME};
 use mc_lod::mesh::{water_fill_meta, WATER_DROP};
-use mc_lod::mip::downsample;
+use mc_lod::mip::{downsample, leaf_fill_code};
 use mc_lod::select::column_y_range;
 use mc_lod::voxel::{self, Voxel};
 use mc_lod::{Section, SectionKey, Source, MAX_LEVEL};
@@ -32,7 +35,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 2;
+pub const SAMPLER_VERSION: u32 = 3;
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
@@ -48,6 +51,10 @@ const FREEZE_TEMPERATURE: f32 = 0.15;
 const BETA_HEIGHT: usize = 128;
 /// Blocks of filler under the top block of a level-2-and-up column.
 const FILLER_DEPTH: i32 = 3;
+/// The first level whose forests are statistics (a voxel column is a chunk or more); below it the far levels rasterize the level-0 trees.
+pub const FOREST_STATS_LEVEL: u8 = 4;
+
+pub mod forest;
 
 /// What the sampler needs to know of a world: all of it `Send`, and all of it what the server sends the client in `GenInfo` (slice S3).
 #[derive(Clone, Debug)]
@@ -179,6 +186,8 @@ pub struct Sampler {
     pub stats: SamplerStats,
     /// Ice and snow by the population's rule (on; the tests switch it off to compare with the generator's stages alone).
     pub freeze: bool,
+    /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
+    pub forests: bool,
 }
 
 impl Sampler {
@@ -190,7 +199,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test) })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -238,6 +247,10 @@ impl Sampler {
     /// service: the tests compare it with the voxelizer.
     pub fn column_with(&mut self, cx: i32, cz: i32, freeze: bool) -> ChunkColumn {
         let (biomes, mut meta) = self.raw(cx, cz);
+        if self.forests {
+            // (before the freeze, as the population does: the snow falls on the canopies)
+            self.plant_trees(cx, cz, &biomes, &mut meta);
+        }
         if freeze {
             self.freeze(&biomes, &mut meta);
         }
@@ -292,6 +305,100 @@ impl Sampler {
             }
         }
         ChunkColumn { dim: 0, cx, cz, stamp: self.stamp, min_sy, slabs: slabs.into_iter().map(|s| s.map(Vec::into_boxed_slice)).collect() }
+    }
+
+    /// The chunk's trees ([`forest::trees_of_chunk`]) as logs and leaves in the raw chunk: each on the highest block of its column when that is grass or dirt
+    /// (`WorldGenTrees`' soil), leaves in air only, the trunk through its own canopy. A tree that would leave the top of the world is not made.
+    fn plant_trees(&mut self, cx: i32, cz: i32, biomes: &[u8; 256], meta: &mut Option<Box<[u8]>>) {
+        let h = self.height;
+        let trees = forest::trees_of_chunk(self.info.seed, cx, cz, biomes[8 << 4 | 8]);
+        let blocks = &mut self.buf;
+        for t in trees {
+            let (x, z) = (t.x as i32, t.z as i32);
+            let col = (x as usize * 16 + z as usize) * h;
+            // (the ground under the trees already made: the list never puts a trunk under an earlier canopy, a cut corner aside)
+            let Some(gy) = (0..h).rev().find(|&y| !matches!(blocks[col + y], 0 | forest::LOG | forest::LEAVES)) else { continue };
+            if !matches!(blocks[col + gy], 2 | 3) {
+                continue;
+            }
+            let base = gy as i32 + 1;
+            if base + t.top().max(t.height) + 1 >= h as i32 {
+                continue;
+            }
+            t.for_each_leaf(|dx, dy, dz| {
+                let i = ((x + dx) as usize * 16 + (z + dz) as usize) * h + (base + dy) as usize;
+                if blocks[i] == 0 {
+                    blocks[i] = forest::LEAVES;
+                    set_meta(meta, i, t.leaf, 256 * h);
+                }
+            });
+            for dy in 0..t.height {
+                let i = col + (base + dy) as usize;
+                if matches!(blocks[i], 0 | forest::LEAVES) {
+                    blocks[i] = forest::LOG;
+                    set_meta(meta, i, t.wood, 256 * h);
+                }
+            }
+        }
+    }
+
+    /// The leaves of a node of level 2 or more ([`forest::Canopy`]) over its columns `cols`. Levels 2 and 3: the trees of the chunks the node covers, each
+    /// on the ground of the voxel column its trunk stands in, counted block by block into the voxels. Level [`FOREST_STATS_LEVEL`] and up: a column holds a
+    /// tree with the probability `1 - exp(-n)` of its `n` expected trees (a hash of the seed and the column's block), and then the leaf blocks that keep
+    /// the biome's mean, in the voxel over its ground's own.
+    fn far_canopy(&self, level: u8, x: i32, z: i32, cols: &[FarCol]) -> Option<forest::Canopy> {
+        let size = 1i64 << level;
+        let top_cap = self.height as i64 - 1;
+        let (min_g, max_g) = cols.iter().filter(|c| c.plantable()).fold((i64::MAX, i64::MIN), |(lo, hi), c| (lo.min(c.g as i64), hi.max(c.g as i64)));
+        if min_g > max_g {
+            return None;
+        }
+        let vy0 = min_g.div_euclid(size);
+        let ny = ((max_g + 2 + forest::MAX_TOP as i64).div_euclid(size) - vy0 + 2) as usize;
+        let mut can = forest::Canopy::new(vy0, ny);
+        let seed = self.info.seed;
+        if level < FOREST_STATS_LEVEL {
+            let chunks = 32 * size / 16;
+            let (cx0, cz0) = (x as i64 * chunks, z as i64 * chunks);
+            for cz in 0..chunks {
+                for cx in 0..chunks {
+                    // (the biome of the chunk's middle column, as level 0 reads it: the voxel column that holds block (8, 8) of the chunk)
+                    let (bx, bz) = (cx * 16, cz * 16);
+                    let mid = &cols[((bz + 8) / size) as usize * 32 + ((bx + 8) / size) as usize];
+                    for t in forest::trees_of_chunk(seed, (cx0 + cx) as i32, (cz0 + cz) as i32, mid.biome) {
+                        let (tx, tz) = (bx + t.x as i64, bz + t.z as i64);
+                        let c = &cols[(tz / size) as usize * 32 + (tx / size) as usize];
+                        let base = c.g as i64 + 1;
+                        if !c.plantable() || base + t.top().max(t.height) as i64 >= top_cap {
+                            continue;
+                        }
+                        t.for_each_leaf(|dx, dy, dz| {
+                            let (lx, ly, lz) = (tx + dx as i64, base + dy as i64, tz + dz as i64);
+                            can.add((lx / size) as usize, ly.div_euclid(size), (lz / size) as usize, 1.0, t.leaf);
+                        });
+                    }
+                }
+            }
+        } else {
+            let mut known: HashMap<u8, Option<forest::Stats>> = HashMap::new();
+            for vz in 0..32usize {
+                for vx in 0..32usize {
+                    let c = &cols[vz * 32 + vx];
+                    if !c.plantable() || c.g as i64 + size >= top_cap {
+                        continue;
+                    }
+                    let Some(st) = *known.entry(c.biome).or_insert_with(|| forest::stats(c.biome)) else { continue };
+                    let n = st.per_chunk * (size * size) as f32 / 256.0;
+                    let p = 1.0 - (-n).exp();
+                    let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
+                    if forest::u01(forest::mix(seed, wx, wz, 0xCA90_0000 | level as u32)) >= p {
+                        continue;
+                    }
+                    can.add(vx, (c.g as i64).div_euclid(size) + 1, vz, n * st.leaf_blocks / p, st.leaf);
+                }
+            }
+        }
+        (can.top_vy >= can.vy0).then_some(can)
     }
 
     /// The population's ice and snow: where the biome is cold, the water under the precipitation height freezes and a snow layer falls on the block
@@ -465,9 +572,13 @@ impl Sampler {
                 cols.push(FarCol::new(g, s, sea, b as u8, biome.surface_block, biome.subsurface_block, biome.temperature <= FREEZE_TEMPERATURE));
             }
         }
+        let canopy = if self.forests { self.far_canopy(level, x, z, &cols) } else { None };
         let table = class_table();
         let row_span = size * 32;
-        let max_s = cols.iter().map(|c| c.s).max().unwrap_or(0) as i64;
+        let mut max_s = cols.iter().map(|c| c.s).max().unwrap_or(0) as i64;
+        if let Some(cn) = &canopy {
+            max_s = max_s.max((cn.top_vy + 1) * size - 1);
+        }
         let mut out = BTreeMap::new();
         // (rows below y 0 are the Deep: not made)
         for sy in 0..=(max_s / row_span) as i32 {
@@ -477,7 +588,16 @@ impl Sampler {
                     let c = &cols[vz * 32 + vx];
                     for vy in 0..32usize {
                         let lo = (sy as i64 * 32 + vy as i64) * size;
-                        dense[voxel::index(vx, vy, vz)] = c.voxel(lo, size);
+                        let mut v = c.voxel(lo, size);
+                        if lo > c.s as i64 {
+                            if let Some((blocks, leaf)) = canopy.as_ref().and_then(|cn| cn.get(vx, sy as i64 * 32 + vy as i64, vz)) {
+                                // (a leaf voxel of a mip: the type in meta bits 0..1, the LK-3 fill quartile in bits 2..3; open sky over a canopy)
+                                let fill = (blocks / (size * size * size) as f32).min(1.0);
+                                let state = (forest::LEAVES as u16) << 4 | (leaf_fill_code(fill) as u16) << 2 | (leaf & 3) as u16;
+                                v = voxel::pack(state, c.biome, 0xF0);
+                            }
+                        }
+                        dense[voxel::index(vx, vy, vz)] = v;
                     }
                 }
             }
@@ -529,6 +649,12 @@ fn clear_meta(meta: &mut Option<Box<[u8]>>, idx: usize) {
     }
 }
 
+fn set_meta(meta: &mut Option<Box<[u8]>>, idx: usize, v: u8, blocks: usize) {
+    let p = meta.get_or_insert_with(|| vec![0u8; blocks.div_ceil(2)].into_boxed_slice());
+    let sh = (idx & 1) * 4;
+    p[idx >> 1] = (p[idx >> 1] & !(15 << sh)) | (v & 15) << sh;
+}
+
 /// One voxel column of a level-2-or-more node.
 struct FarCol {
     /// Highest stone, and the highest block (the water surface over a sea).
@@ -547,6 +673,11 @@ impl FarCol {
         let under = g < sea - 1;
         let (top, filler) = if under { (if g >= sea - 4 { 12 } else { subsurface }, subsurface) } else { (surface, subsurface) };
         FarCol { g, s, biome, top, filler, cold, sea, }
+    }
+
+    /// A tree can stand here: dry land whose top block is grass or dirt (the snow of a cold biome lies on it; `WorldGenTrees`' soil).
+    fn plantable(&self) -> bool {
+        self.s == self.g && matches!(self.top, 2 | 3)
     }
 
     /// The voxel covering block rows `lo..lo + size`: the highest block of the range, seen from above.
