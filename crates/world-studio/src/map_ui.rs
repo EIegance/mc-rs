@@ -382,7 +382,7 @@ impl MapView {
             self.view.centre_z -= d.y as f64 * self.view.blocks_per_px;
         }
         if resp.hovered() {
-            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            let scroll = crate::wheel::take(ctx);
             if scroll != 0.0 {
                 if let Some(pos) = resp.hover_pos() {
                     let (px, py) = ((pos.x - rect.min.x) as f64, (pos.y - rect.min.y) as f64);

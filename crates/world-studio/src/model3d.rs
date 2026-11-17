@@ -292,7 +292,7 @@ impl Turntable {
             self.touched = now;
         }
         if resp.hovered() {
-            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            let scroll = crate::wheel::take(&ctx);
             if scroll != 0.0 {
                 self.zoom = (self.zoom * (scroll * 0.0015).exp()).clamp(0.25, 4.0);
                 self.touched = now;

@@ -20,6 +20,7 @@ mod gen3d;
 mod farfeed;
 mod farfield;
 mod regen_bench;
+mod wheel;
 mod blend_preview;
 mod live;
 mod look;
