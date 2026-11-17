@@ -192,6 +192,8 @@ struct VisTable {
     log: Vec<(i32, i32)>,
     log_epoch: u64,
     overflow: bool,
+    /// The most columns the log keeps (`log_max_for`).
+    log_max: usize,
 }
 
 /// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`): what [`MeshQueue::cull_classified_part`] decides per column, made without writing,
@@ -274,12 +276,18 @@ impl CullView<'_> {
     }
 }
 
-/// The most columns the change log of the visible mirror keeps.
+/// The most columns the change log of the visible mirror keeps, at least.
 const LOG_MAX: usize = 1024;
+
+/// RD80-1: the change log of a window `count` columns wide keeps up to a quarter of its columns (a camera turn at RD 80 changes the flags of more than 1024 of the 25 921 columns, which
+/// overflowed it and made the renderer rebuild the whole bitmap, 0.5-1 ms a frame; applying a logged column costs a fraction of a rebuilt one).
+fn log_max_for(count: i32) -> usize {
+    ((count.max(1) as usize).pow(2) / 4).max(LOG_MAX)
+}
 
 impl VisTable {
     fn new(count: i32) -> Self {
-        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0, log: Vec::new(), log_epoch: 0, overflow: true };
+        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0, log: Vec::new(), log_epoch: 0, overflow: true, log_max: LOG_MAX };
         t.resize(count);
         t
     }
@@ -293,12 +301,13 @@ impl VisTable {
         self.cols.resize((size as usize) * (size as usize), VIS_FREE);
         self.epoch += 1;
         self.overflow = true;
+        self.log_max = log_max_for(count);
     }
 
     /// Notes that column `(x, z)`'s mirrored `hidden` mask changed (or the entry now holds another column / none).
     fn changed(&mut self, x: i32, z: i32) {
         self.epoch += 1;
-        if self.log.len() < LOG_MAX {
+        if self.log.len() < self.log_max {
             self.log.push((x, z));
         } else {
             self.overflow = true;
@@ -2176,6 +2185,16 @@ mod tests {
                     assert_eq!(c.is_visible((x, y, z)), b.is_visible((x, y, z)), "two parts, frame {frame} section {:?}", (x, y, z));
                 }
             }
+        }
+        // RD80-1: the log of a big window keeps thousands of changed columns (a quarter of its columns), a small one overflows at 1024
+        for (count, kept) in [(161, true), (33, false)] {
+            let mut big = MeshQueue::new(count);
+            big.set_pending_cull(true);
+            let cols: Vec<(i32, i32)> = (0..2000).map(|i| (i % 50, i / 50)).collect();
+            big.cull(cols.iter().map(|&(x, z)| (x, 3, z)), |_| false);
+            big.clear_visible_log();
+            big.cull(cols.iter().map(|&(x, z)| (x, 3, z)), |_| true);
+            assert_eq!(big.visible_log().1.is_some(), kept, "window {count}");
         }
         // PERF-GEN-3: the epoch moves with a flag that changes, not with a store of the same flags
         let mut e = MeshQueue::new(4);
