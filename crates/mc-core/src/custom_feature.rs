@@ -130,20 +130,20 @@ impl Stream {
 }
 
 /// The weighted pick of a mix by a uniform number in 0..1.
-fn pick_mix(p: &Primitive, u: f64) -> (u8, u8) {
-    let total: f64 = p.material.iter().map(|m| m.weight.max(0.0) as f64).sum();
+fn pick_mix(mix: &[MixEntry], u: f64) -> (u8, u8) {
+    let total: f64 = mix.iter().map(|m| m.weight.max(0.0) as f64).sum();
     if total <= 0.0 {
-        return p.material.first().map_or((0, 0), state);
+        return mix.first().map_or((0, 0), state);
     }
     let mut t = u * total;
-    for m in &p.material {
+    for m in mix {
         let w = m.weight.max(0.0) as f64;
         if t < w {
             return state(m);
         }
         t -= w;
     }
-    p.material.last().map_or((0, 0), state)
+    mix.last().map_or((0, 0), state)
 }
 
 /// The block and metadata a mix entry writes. Leaves (18, 161) carry the no-decay bit (4): a feature's leaf blob (a bush) has no log
@@ -246,6 +246,18 @@ fn inside(p: &Primitive, d: &Drawn, x: i32, y: i32, z: i32) -> bool {
             };
             t.abs() <= len + 0.01 && a.abs() < 0.5 && b.abs() < 0.5
         }
+        PrimKind::Torus => {
+            // `t` along the axis in blocks (the tube's half thickness is the half size along it), `a` and `b` across it normalised to the
+            // outer half sizes: the tube's centre line is the ellipse at `1 - tube / big` of the outer one
+            let (t, a, b, tube, big) = match p.axis {
+                Axis::X => (lx, v, w, d.half[0], (d.half[1] + d.half[2]) * 0.5),
+                Axis::Y => (dy, u, w, d.half[1], (d.half[0] + d.half[2]) * 0.5),
+                Axis::Z => (lz, u, v, d.half[2], (d.half[0] + d.half[1]) * 0.5),
+            };
+            let tube = tube.min(big * 0.5);
+            let dr = ((a * a + b * b).sqrt() - (1.0 - tube / big)) * big;
+            (dr * dr + t * t).sqrt() < tube * (1.0 + n(3.0))
+        }
     }
 }
 
@@ -256,6 +268,9 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
     let mut s = Stream(mix64(seed ^ SALT));
     let (rot_u, mir_u, scale_u) = (s.next(), s.next(), s.next());
     let scale = f.variation.scale[0] as f64 + (f.variation.scale[1] - f.variation.scale[0]) as f64 * scale_u;
+    // with a top layer somewhere: which primitive (index + 1) wrote each cell, carried through the turn and the mirror
+    let caps = v.primitives.iter().any(|p| !p.top.is_empty());
+    let mut owner: Vec<u8> = if caps { vec![0; GX * GY * GX] } else { Vec::new() };
     for (pi, p) in v.primitives.iter().enumerate() {
         let Some(d) = draw(p, mix64(seed ^ SALT ^ (pi as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)), scale) else { continue };
         // the box the primitive can fill
@@ -273,7 +288,7 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
                     match p.mode {
                         PrimMode::Carve => grid.set(x, y, z, 0),
                         PrimMode::Add => {
-                            let (b, mut m) = pick_mix(p, u01(pos_hash(d.mix_seed, x, y, z)));
+                            let (b, mut m) = pick_mix(&p.material, u01(pos_hash(d.mix_seed, x, y, z)));
                             if b == 0 {
                                 continue;
                             }
@@ -281,6 +296,11 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
                                 m = (m & 3) | axis_meta(d.axis);
                             }
                             grid.set(x, y, z, (b as u16) << 8 | m as u16);
+                            if caps {
+                                if let Some(i) = FeatureGrid::idx(x, y, z) {
+                                    owner[i] = pi as u8 + 1;
+                                }
+                            }
                         }
                     }
                 }
@@ -292,8 +312,9 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
     let mirror = f.variation.mirror && mir_u >= 0.5;
     if rot != 0 || mirror {
         let mut out = FeatureGrid::empty();
-        for (x, y, z, b, m) in grid.blocks() {
-            let (mut x, mut z) = (x, z);
+        let mut owner_out: Vec<u8> = vec![0; owner.len()];
+        for (sx, y, sz, b, m) in grid.blocks() {
+            let (mut x, mut z) = (sx, sz);
             if mirror {
                 x = -x;
             }
@@ -309,8 +330,14 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
                 };
             }
             out.set(x, y, z, (b as u16) << 8 | m as u16);
+            if caps {
+                if let (Some(from), Some(to)) = (FeatureGrid::idx(sx, y, sz), FeatureGrid::idx(x, y, z)) {
+                    owner_out[to] = owner[from];
+                }
+            }
         }
         grid = out;
+        owner = owner_out;
     }
     // erosion: a block with an air neighbour (outside the box counts as air) is dropped with the chance, judged on the grid before erosion
     if f.variation.erosion > 0.0 {
@@ -321,6 +348,22 @@ pub fn build_grid(f: &CustomFeature, variant: usize, seed: u64) -> FeatureGrid {
             let open = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|&(dx, dy, dz)| before.get(x + dx, y + dy, z + dz) == 0);
             if open && u01(pos_hash(eseed, x, y, z)) < eros {
                 grid.set(x, y, z, 0);
+            }
+        }
+    }
+    // the top layers: a block with nothing over it in the finished copy (the top of the box counts as open) takes its primitive's `top` mix
+    if caps {
+        let cseed = mix64(seed ^ SALT ^ 0xCA95);
+        let done = grid.clone();
+        for (x, y, z, _, _) in done.blocks() {
+            let Some(i) = FeatureGrid::idx(x, y, z) else { continue };
+            let Some(p) = owner[i].checked_sub(1).and_then(|k| v.primitives.get(k as usize)) else { continue };
+            if p.top.is_empty() || done.get(x, y + 1, z) != 0 {
+                continue;
+            }
+            let (b, m) = pick_mix(&p.top, u01(pos_hash(cseed, x, y, z)));
+            if b != 0 {
+                grid.set(x, y, z, (b as u16) << 8 | m as u16);
             }
         }
     }

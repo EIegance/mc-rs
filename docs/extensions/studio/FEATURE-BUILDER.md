@@ -30,7 +30,7 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
 
 - **Variant** `{ name, weight, primitives[] }`: a copy picks one variant by weight. 1..=8 variants, 1..=24 primitives.
 - **Primitive** `{ kind, mode, size[3][2], offset[3][2], axis, flip, yaw[2], noise, chance, material[] }`
-  - `kind`: `sphere` (ellipsoid), `box`, `cylinder`, `cone`, `line` (1 wide, a log), `blob` (noisy sphere, noise >= 0.35).
+  - `kind`: `sphere` (ellipsoid), `box`, `cylinder`, `cone`, `line` (1 wide, a log), `blob` (noisy sphere, noise >= 0.35), `torus` (a ring, see the library section).
   - `size` = full extents x, y, z in blocks, each `[min, max]`, drawn per copy. `offset` = the centre relative to the anchor (y = 0 is the first
     layer above the ground). `axis` for cylinder, cone, line (the size along it is the length). `yaw` degrees about the vertical axis.
   - `mode`: `add` or `carve` (cuts the shape built so far: hollows, arches). Primitives apply in order.
@@ -41,6 +41,7 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
     a copy leaves hanging over air, a fluid or fire becomes sandstone or stone (`settle`; a carver that undercuts it later leaves it
     floating, as vanilla sand does). Plants stay allowed.
   - `chance`: the primitive is only part of some copies.
+  - `top`: a mix for the blocks of the primitive with nothing over them (see the library section).
 - **Variation** `{ rotate, mirror, scale[2], erosion }`: rotate = random quarter turn, mirror = random x flip, scale multiplies sizes and offsets,
   erosion = the chance that a block with an air neighbour is dropped (judged on the grid before erosion).
 - **Placement** `{ biomes, spread, spacing, chance, count, where, sink, height, slope_max, water, water_depth, y_range, cluster, replace, foot }`
@@ -51,6 +52,7 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
   - `water`: `avoid` (default), `allow`, `only` (+ `water_depth`). `y_range`: the anchor's y. `cluster { count[2], radius }`: members around each point.
   - `replace`: `soft` (air, water, plants; default), `ground` (also the ground blocks), `anything` (all but bedrock).
   - `foot`: a column whose lowest block hangs over air or water is extended down this far.
+  - `drape`, `drape_on`: the copy follows the ground column by column (see the library section).
 - Bounding cap: a copy is clipped to x, z in -12..=12 and y in -6..=17 round its anchor (the build box).
 
 ## How it generates
@@ -64,6 +66,64 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
   copies and a blended carve, so reading it made the verdict depend on which chunk asked first (2026-11-17 audit fix).
 - Caches (LRU, pure functions of their keys): 1024 built copies, 256 chunk density grounds shared by all verdicts, 32 scratch chunks.
 - Off = vanilla: no custom features means `None`, no code runs, no Random draw; the config hash and document are unchanged.
+
+## The library (feature-library, 2026-11-17)
+
+`custom_features::library()` lists every ready-made feature as `Preset { id, group, about, feature }` (`presets()` is the same list as
+`(id, feature)`). The Studio shows one drop-down per shelf ("or start from the library"); hovering an entry shows its line. A library
+feature is a starting point: it is copied into the config and edited there. **None names a biome** (the user says where each goes) and
+none is in a config by default. All blocks are vanilla 1.6.4 ids (this base has no packed ice or coarse dirt: ice 79 and dirt 3 are used).
+
+| Shelf | Feature (id) | What it is | Where, spacing, notes |
+|---|---|---|---|
+| Rocks | Mossy boulder (`mossy_boulder`) | A mossy cobblestone boulder, half sunk in the ground. | ground, 28 |
+| Rocks | Rock pile cluster (`rock_pile_cluster`) | A scatter of small rocks. | ground, 48, clusters of 4-8 |
+| Rocks | Stone arch (`stone_arch`) | A block of stone with a hole worn through it. | ground, 160 |
+| Rocks | Tor (`tor`) | A stack of weathered boulders, the bare top of a hill. | ground, 96, up to 3 stacked lumps |
+| Rocks | Standing stone (`standing_stone`) | A lone upright stone, taller than a man. | ground, 120, level ground |
+| Rocks | Stone circle (`stone_circle`) | A ring of standing stones on level ground. | ground, 384, 8 stones (each 85 %) + a slab (40 %) |
+| Rocks | Rock spire (`rock_spire`) | A tall needle of rock. | ground, 144, a cone up to 15 high |
+| Rocks | Natural bridge (`natural_bridge`) | A slender span of rock, worn through by wind and rain. | ground, 224; a ring on edge (new `torus`) |
+| Rocks | Scree patch (`scree_patch`) | Loose gravel and stones lying on the slope. | ground, 64; follows the ground (new `drape`), replaces the top block of stone, grass or dirt |
+| Rocks | Ore-streaked boulder (`ore_boulder`) | A boulder showing a seam of coal, and sometimes iron. | ground, 96 |
+| Rocks | Hoodoo (`hoodoo`) | A sandstone pillar under a harder cap. | ground, 72, clusters of 1-3 (deserts) |
+| Wood and plants | Fallen log (`fallen_log`) | A fallen tree trunk. | ground, 40 |
+| Wood and plants | Hollow log (`hollow_log`) | The hollow trunk of a great fallen spruce. | ground, 80; 3 x 3 trunk with a carved core |
+| Wood and plants | Tree stump (`tree_stump`) | What is left of a felled tree, sometimes with a mushroom on it. | ground, 24, clusters of 1-3 |
+| Wood and plants | Dead tree (`dead_tree`) | A bare trunk with a broken limb or two. | ground, 56 |
+| Wood and plants | Shrub (`shrub`) | A low leafy bush around a short stem. | ground, 16, clusters of 1-3 (leaves do not decay) |
+| Wood and plants | Wildflower patch (`wildflower_patch`) | Dandelions and roses in the long grass. | ground, 48; follows the ground, only on grass |
+| Wood and plants | Fairy ring (`fairy_ring`) | A ring of mushrooms in the grass. | ground, 256; a flat ring that follows the ground, on grass or mycelium |
+| Wood and plants | Grassy knoll (`grassy_knoll`) | A low grassy hummock. | ground, 72; dirt with a grass top (new `top`) |
+| Snow and ice | Ice spike (`ice_spike`) | A spike of ice thrust up through the snow. | ground, 40, clusters of 1-4; a tall spike or a short shard |
+| Snow and ice | Snowdrift (`snowdrift`) | Snow heaped up by the wind. | ground, 32 |
+| Snow and ice | Snowy boulder (`snowy_boulder`) | A boulder with a cap of old snow. | ground, 40; snow `top` |
+| Snow and ice | Ice floe (`ice_floe`) | A sheet of ice adrift on open water. | floating 0 over water at least 3 deep, 24, clusters of 1-4 |
+| Caves | Stalagmites (`stalagmites`) | Stone teeth grown up from a cave floor. | cave floor, 24, clusters of 2-5 |
+| Caves | Stalactites (`stalactites`) | Stone teeth hanging from a cave roof. | cave ceiling, 24, clusters of 2-5 |
+| Caves | Cave column (`cave_column`) | A pillar joining floor and roof in a low cave. | cave floor, 64; fills the air only, so it ends at the roof (a cave over 17 high leaves it short) |
+| Caves | Cave rubble (`cave_rubble`) | Loose stone fallen from a cave roof. | cave floor, 28 |
+| Caves | Cave mushrooms (`cave_mushrooms`) | Mushrooms growing in the dark. | cave floor, 32, clusters of 3-7 single mushrooms |
+| Water | Sea-floor rocks (`sea_floor_rocks`) | Rocks on the sea bed. | sea floor, 20 |
+| Water | Sea stack (`sea_stack`) | A pillar of rock standing off the shore. | sea floor under 3-8 of water, 96; rises about 16 |
+| Water | Sunken log (`sunken_log`) | A waterlogged trunk on the sea bed. | sea floor under 2-10 of water, 40 |
+| Ruins | Ruined wall (`ruined_wall`) | The last courses of an old stone brick wall. | ground, 200; a wall or a corner, breached and eroded |
+| Ruins | Cairn (`cairn`) | A small heap of stones left to mark the way. | ground, 160; sometimes a cobblestone wall post on top |
+
+### Capabilities added for the library
+
+- **`torus` primitive** ("Ring"): a ring round `axis`; the size along the axis is the tube's thickness, the other two the outer
+  diameters. Flat (axis y) it is a ring on the ground; on edge with its centre at the ground the upper half is an arch.
+- **`top` on a primitive** (a mix, empty = none): a block of that primitive with nothing over it in the finished copy (after the turn,
+  the mirror and the erosion) becomes one of the mix; block 0 keeps the block. Grass on a mound, snow on a rock. On a hanging copy it
+  is the face that points down. The same material rules apply as for `material`.
+- **`drape` / `drape_on` on the placement** ("Follow the ground"): every column of the copy is moved to the ground of its own column,
+  found in the chunk being written (the first block that is not air, water or a plant, looking down from 6 above the anchor's ground
+  to 6 below). A column with no ground in that range, with a ground block not in `drape_on` (when given), or under water for a
+  feature that avoids water, is left out. Surface and sea floor only. It reads only the column it writes, as it is when the copy is
+  painted (the terrain plus the copies before it in the lattice order), so it is the same whichever chunk is made first.
+- All three are additive fields that are left out of the document at their defaults: old documents and hashes are unchanged, and no
+  generator `Random` is drawn.
 
 ## Preview hook (for the tree preview follow-up)
 

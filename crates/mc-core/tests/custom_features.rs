@@ -479,3 +479,131 @@ fn unstable_materials_are_refused() {
         assert!(mc_worldgen_config::validate(&GenConfig { custom_features: vec![f], ..GenConfig::default() }).is_empty(), "preset {name}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// follow the ground (drape) and the library (feature-library, 2026-11-17)
+
+/// A one-layer disc of marker blocks, 9 across, on a 32-block lattice.
+fn disc(drape: bool) -> CustomFeature {
+    let mut p = Primitive::new(PrimKind::Cylinder);
+    p.size = [[9.0; 2], [1.0; 2], [9.0; 2]];
+    p.material = vec![MixEntry::new(MARK as i32, 0, 1.0)];
+    let mut f = CustomFeature::new();
+    f.name = "disc".into();
+    f.variants = vec![FeatureVariant::new(vec![p])];
+    f.placement = Placement { spacing: 32, chance: 1.0, sink: [0, 0], foot: 0, drape, ..Placement::default() };
+    f
+}
+
+/// Every block of a draped disc lies on the ground of its own column, in what was air (or a plant), never in water.
+#[test]
+fn a_draped_copy_follows_the_ground_column_by_column() {
+    let list = square(-5, 5);
+    let plain = bases(SEED, &GenConfig::default(), list.clone());
+    let made = bases(SEED, &cfg(vec![disc(true)]), list.clone());
+    let h = plain[0].len() / 256;
+    let mut n = 0;
+    for (a, b) in plain.iter().zip(&made) {
+        for (pc, col) in a.chunks_exact(h).zip(b.chunks_exact(h)) {
+            for y in 1..h {
+                if col[y] == MARK {
+                    n += 1;
+                    assert!(matches!(pc[y], 0 | 6 | 31 | 32 | 37..=40 | 83 | 106), "written into {} at y {y}", pc[y]);
+                    assert!(!matches!(col[y - 1], 0 | 8..=11), "hangs over {} at y {y}", col[y - 1]);
+                } else {
+                    assert_eq!(col[y], pc[y], "a draped disc only writes its marker");
+                }
+            }
+        }
+    }
+    assert!(n > 100, "only {n} marker blocks");
+    // `drape_on`: only on the named ground (grass), and nowhere when no column has it
+    let mut grass = disc(true);
+    grass.placement.drape_on = vec![2];
+    let made = bases(SEED, &cfg(vec![grass.clone()]), list.clone());
+    let mut n = 0;
+    for b in &made {
+        for col in b.chunks_exact(h) {
+            for y in 1..h {
+                if col[y] == MARK {
+                    n += 1;
+                    assert_eq!(col[y - 1], 2, "on {} at y {y}", col[y - 1]);
+                }
+            }
+        }
+    }
+    assert!(n > 20, "only {n} marker blocks on grass");
+    grass.placement.drape_on = vec![MARK as i32];
+    let none: usize = bases(SEED, &cfg(vec![grass]), list).iter().map(|b| count(b, MARK)).sum();
+    assert_eq!(none, 0);
+}
+
+/// Draped copies read the column they write: dense overlapping ones (a second feature sits on the first) are still the same whichever
+/// chunk is made first, and a chunk made alone is the same chunk.
+#[test]
+fn draped_copies_do_not_depend_on_the_order() {
+    let mut a = disc(true);
+    a.placement.spacing = 16;
+    a.placement.water = Water::Allow;
+    let mut b = disc(true);
+    b.placement.spacing = 12;
+    b.placement.water = Water::Allow;
+    b.variants[0].primitives[0].material = vec![MixEntry::new(41, 0, 1.0), MixEntry::new(13, 0, 1.0)];
+    let c = cfg(vec![a, b]);
+    let list = square(-3, 3);
+    let forward = chunks(SEED, &c, list.clone());
+    let mut rev = list.clone();
+    rev.reverse();
+    let mut backward = chunks(SEED, &c, rev);
+    backward.reverse();
+    assert!(forward.iter().zip(&backward).all(|(x, y)| x.blocks == y.blocks && x.meta == y.meta), "the order matters");
+    for i in (0..list.len()).step_by(7) {
+        let one = chunks(SEED, &c, vec![list[i]]);
+        assert!(one[0].blocks == forward[i].blocks, "chunk {:?} alone differs", list[i]);
+    }
+    let gold: usize = bases(SEED, &c, list).iter().map(|b| count(b, 41)).sum();
+    assert!(gold > 200, "only {gold} blocks of the second feature");
+}
+
+/// The whole library in the generator, a config's worth at a time and made dense: the chunks do not depend on the order, are the same
+/// twice and alone, and before the carvers a feature has only written its own blocks (or the stand-ins of hanging sand and gravel), never
+/// over bedrock.
+#[test]
+fn the_library_generates_the_same_in_any_order_and_writes_only_its_blocks() {
+    let all: Vec<CustomFeature> = library()
+        .into_iter()
+        .map(|p| {
+            let mut f = p.feature;
+            f.placement.chance = 1.0;
+            f.placement.spacing = f.placement.spacing.min(40);
+            f
+        })
+        .collect();
+    let list = square(-2, 2);
+    let plain = bases(SEED, &GenConfig::default(), list.clone());
+    let mut changed = 0usize;
+    for part in all.chunks(11) {
+        let c = cfg(part.to_vec());
+        let forward = chunks(SEED, &c, list.clone());
+        let mut rev = list.clone();
+        rev.reverse();
+        let mut backward = chunks(SEED, &c, rev);
+        backward.reverse();
+        assert!(forward.iter().zip(&backward).all(|(a, b)| a.blocks == b.blocks && a.meta == b.meta), "the order matters ({})", part[0].name);
+        let again = chunks(SEED, &c, list.clone());
+        assert!(forward.iter().zip(&again).all(|(a, b)| a.blocks == b.blocks && a.meta == b.meta), "two runs differ ({})", part[0].name);
+        let one = chunks(SEED, &c, vec![list[5]]);
+        assert!(one[0].blocks == forward[5].blocks && one[0].meta == forward[5].meta, "a chunk alone differs ({})", part[0].name);
+        let own: Vec<u8> = part.iter().flat_map(|f| f.blocks()).map(|b| b as u8).chain([1u8, 24]).collect();
+        let made = bases(SEED, &c, list.clone());
+        for (a, b) in plain.iter().zip(&made) {
+            for (x, y) in a.iter().zip(b) {
+                if x != y {
+                    changed += 1;
+                    assert!(*x != 7 && own.contains(y), "{x} -> {y} ({})", part[0].name);
+                }
+            }
+        }
+    }
+    assert!(changed > 500, "only {changed} blocks written");
+}
