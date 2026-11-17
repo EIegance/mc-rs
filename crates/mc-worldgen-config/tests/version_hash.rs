@@ -207,8 +207,7 @@ fn the_surface_ruins_flag_is_invisible_while_off_and_round_trips_when_on() {
 #[test]
 fn the_default_deep_and_cave_builder_are_pinned() {
     let g = GenConfig::default();
-    let deep = serde_json::to_string(&g.deep).unwrap();
-    let carvers = serde_json::to_string(&g.carvers).unwrap();
-    assert_eq!(carvers, "PIN_CARVERS");
-    let _ = deep;
+    // (the deep section holds its own carvers, so the first text covers them too)
+    assert_eq!(serde_json::to_string(&g.deep).unwrap(), "{\"enabled\":true,\"ceiling_depth\":2,\"ceiling_scale\":4.0,\"floor_thickness\":5,\"carvers\":{\"range\":6,\"caves\":{\"enabled\":true,\"count_max\":40,\"rarity\":4,\"y_span\":110,\"y_off\":8,\"room_chance\":4,\"extra_tunnels\":4,\"size\":1.0},\"ravines\":{\"enabled\":true,\"rarity\":30,\"y_span\":40,\"y_off\":8,\"y_min\":12,\"height_ratio\":3.0,\"size\":1.0},\"lava_level\":20,\"max_y\":118,\"liquid\":\"lava\",\"extra\":[]},\"ores\":[{\"block\":13,\"size\":32,\"count\":8,\"min_y\":-128,\"max_y\":-4,\"dist\":\"linear\"},{\"block\":16,\"size\":16,\"count\":14,\"min_y\":-100,\"max_y\":-8,\"dist\":\"linear\"},{\"block\":15,\"size\":9,\"count\":16,\"min_y\":-128,\"max_y\":-16,\"dist\":\"linear\"},{\"block\":14,\"size\":9,\"count\":6,\"min_y\":-128,\"max_y\":-32,\"dist\":\"linear\"},{\"block\":73,\"size\":8,\"count\":10,\"min_y\":-120,\"max_y\":-40,\"dist\":\"linear\"},{\"block\":56,\"size\":8,\"count\":4,\"min_y\":-124,\"max_y\":-60,\"dist\":\"linear\"},{\"block\":21,\"size\":7,\"count\":2,\"min_y\":-90,\"max_y\":30,\"dist\":\"triangular\"}],\"lava_lake_chance\":6,\"lava_lake_max_y\":-104,\"lava_lake_radius\":6,\"stone_mix\":[],\"ruins\":false}");
+    assert_eq!(serde_json::to_string(&g.carvers).unwrap(), "{\"range\":8,\"caves\":{\"enabled\":true,\"count_max\":40,\"rarity\":15,\"y_span\":120,\"y_off\":8,\"room_chance\":4,\"extra_tunnels\":4,\"size\":1.0},\"ravines\":{\"enabled\":true,\"rarity\":50,\"y_span\":40,\"y_off\":8,\"y_min\":20,\"height_ratio\":3.0,\"size\":1.0},\"lava_level\":10,\"max_y\":120,\"liquid\":\"lava\",\"extra\":[]}");
 }
