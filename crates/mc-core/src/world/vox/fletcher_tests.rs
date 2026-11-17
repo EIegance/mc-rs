@@ -818,3 +818,20 @@ mod h3 {
         assert!(w.vox.is_none());
     }
 }
+
+#[test]
+fn vox_h3_debug_trace() {
+    let mut w = flat(VoxConfig::default());
+    village_at_post(&mut w);
+    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 12, 0)]);
+    let z = zombie_at(&mut w, 11.5, 0.5);
+    let mut out = String::new();
+    for t in 0..60 {
+        run(&mut w, 6000 + t, 1);
+        let m = mob(&w, g);
+        let ranged = m.goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::ProjectileAttack { .. }));
+        let zp = w.entity_map.get(&z).map(|e| (e.base().x, e.base().y));
+        out += &format!("t{t} tgt={:?} flags={} hand={:?} ranged={ranged} z={zp:?} stall={:?} tact={:?} g=({:.1},{:.1})\n", m.mob.attack_target, vox_of(&w, g).flags & flag::ARCHER, m.living.equipment[0].as_ref().map(|s| s.id), w.vox.as_ref().unwrap().rt.bow_stall.get(&g), w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), m.base.x, m.base.z);
+    }
+    panic!("{out}");
+}
