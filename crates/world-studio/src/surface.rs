@@ -180,24 +180,6 @@ pub fn size_control(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
 const SIZE: Kind = Kind::Dec { lo: 0.25, hi: 4.0, step: 0.05 };
 const SIZE_TIP: &str = "How big this biome's patches are compared with the default, whatever the global biome size: 2 = twice as wide, 0.5 = half as wide. Above 1 the biome keeps its share of the land; below 1 its patches are cut into small pieces and it covers less (raise its weight to make up for it). 1 = default.";
 
-/// Removes custom biome `id` from the three placement lists (used when the biome is removed).
-pub fn without_biome(cur: &Value, id: i64) -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    for (list, key) in [("layers.placements", "biome"), ("layers.rare_variants", "biome"), ("layers.sub_biomes", "biome"), ("layers.biome_sizes", "biome")] {
-        let items = arr(cur, list);
-        let named = |e: &Value, k: &str| e.get(k).and_then(Value::as_i64) == Some(id);
-        let keep: Vec<Value> = items
-            .iter()
-            .filter(|e| !named(e, key) && !(list == "layers.sub_biomes" && named(e, "parent")) && !(list == "layers.rare_variants" && e.get("parents").and_then(Value::as_array).is_some_and(|p| p.iter().any(|x| x.as_i64() == Some(id)) && p.len() == 1)))
-            .cloned()
-            .collect();
-        if keep.len() != items.len() {
-            out.push((list.to_string(), Value::Array(keep)));
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // drawing
 
@@ -569,9 +551,7 @@ mod tests {
         let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
         apply(&mut e, |_| op, 30.0);
         // 41 is a sub-biome parent of nothing; 40's three entries go with it
-        let mut edits = without_biome(e.doc(), 40);
-        edits.push(("band_biomes".into(), json!([e.doc()["band_biomes"][1].clone()])));
-        e.set_many(&edits, "remove", 40.0).unwrap();
+        apply(&mut e, |d| crate::vertical::remove_biome(d, 0).unwrap(), 40.0);
         let c = &e.cfg().gen;
         assert_eq!(c.band_biomes.len(), 1);
         assert_eq!(c.layers.placements.iter().map(|p| p.biome).collect::<Vec<_>>(), [41]);
