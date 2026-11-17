@@ -173,12 +173,13 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                             ui.add(egui::DragValue::new(&mut m).range(0..=15).prefix("meta "));
                             *meta = m as u8;
                         }
-                        if let FormationMaterial::Strata(s) = &mut e.material {
-                            ui.add(egui::DragValue::new(&mut s.tilt).range(-200.0..=200.0).speed(0.5).prefix("tilt ").suffix(" per 100")).on_hover_text("How much the bands lean: blocks of shift per 100 blocks along x.");
-                            ui.checkbox(&mut s.shuffle, "shuffle").on_hover_text("Each world gets its own band order.");
-                            ui.weak(format!("{} bands (edit the list in the JSON view)", s.bands.len()));
-                        }
                     });
+                    // (Studio audit C) the band list, shared with a surface biome's rock strata
+                    if let FormationMaterial::Strata(s) = &mut e.material {
+                        ui.indent(("form-strata", i), |ui| {
+                            crate::strata_ui::strata_widget(ui, ("form", i), s, !cx.read_only, false);
+                        });
+                    }
                     ui.horizontal(|ui| {
                         let mut on = e.top.is_some();
                         if ui.checkbox(&mut on, "Dress the top").on_hover_text("Put a block on the highest exposed block of the body (grass on a mesa top, sand on a dune stack) and a filler under it.").changed() {

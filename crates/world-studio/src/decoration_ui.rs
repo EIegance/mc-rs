@@ -271,6 +271,13 @@ pub fn set_structure(cur: &Value, idx: usize, key: &str, on: bool) -> Option<Op>
     Some(Op::Set(path, Value::Object(b)))
 }
 
+/// The surface ruins switch of biome `idx` (Studio audit C): on = the built-in surface ruins may start in it; off takes the key away (a custom
+/// biome has none by default).
+pub fn set_ruins(cur: &Value, idx: usize, on: bool) -> Option<Op> {
+    get(cur, &biome_path(idx))?;
+    Some(Op::Set(format!("{}.decorator.surface_ruins", biome_path(idx)), if on { json!(true) } else { Value::Null }))
+}
+
 /// The fog colour of biome `idx`: its own (`Some`) or the sky's (`None`, the key leaves `colors`).
 pub fn set_fog(cur: &Value, idx: usize, fog: Option<u32>) -> Option<Op> {
     let path = format!("band_biomes[{idx}].colors");
@@ -882,6 +889,14 @@ fn structures(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
             let mut now = on;
             if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut now, label)).on_hover_text(tip).changed() {
                 ops.extend(set_structure(cx.cur, sel, key, now));
+            }
+        }
+        // (Studio audit C) the built-in surface ruins: only where the biome is the ground
+        if get(cx.cur, &format!("{p}.base_height")).is_some() {
+            let on = get(cx.cur, &format!("{p}.decorator.surface_ruins")).and_then(Value::as_bool).unwrap_or(false);
+            let mut now = on;
+            if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut now, "Surface ruins")).on_hover_text("The rare small ruins (a sunken courtyard, a fallen watchtower, a well, a pillar ring) may start in this biome. The world's Surface ruins switch (Structures page) still has to be on.").changed() {
+                ops.extend(set_ruins(cx.cur, sel, now));
             }
         }
     });

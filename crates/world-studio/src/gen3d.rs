@@ -27,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_core::overworld::{carve_chunk_anchored, OverworldGenerator, RawChunk};
+use mc_core::overworld::{carve_amounts_key, carve_chunk_amounts, CarveAmounts, OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
@@ -192,7 +192,8 @@ impl Keys {
                 // (the top-level rock formations)
                 j(serde_json::to_string(&gen.formations))
             ),
-            carve: j(serde_json::to_string(&gen.carvers)),
+            // (Studio audit C: the per-biome cave and ravine amounts carve too)
+            carve: format!("{}|{}", j(serde_json::to_string(&gen.carvers)), carve_amounts_key(gen)),
             pop: format!(
                 "{}|{}|{}|{}|{}|{}|{}",
                 j(serde_json::to_string(&gen.decorators)),
@@ -810,7 +811,9 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                         let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
                                         // (the volcano hollows stand in the regions near the chunk)
                                         let anchors = gen_of(job, &mut gen).cavity_anchors(cx, cz);
-                                        let _ = carve_chunk_anchored(job.req.seed, &job.req.gen.carvers, &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
+                                        // (Studio audit C: with the per-biome cave and ravine amounts, as the game carves)
+                                        let amounts = CarveAmounts::of(&job.req.gen);
+                                        let _ = carve_chunk_amounts(job.req.seed, &job.req.gen.carvers, amounts.as_ref(), &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
                                         Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() })
                                     } else {
                                         // (the caves pass is off: the chunk is the one before the carvers)

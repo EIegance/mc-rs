@@ -11,8 +11,10 @@ use crate::validate::{self, Context, Issue};
 
 /// The newest format version this code reads. A config is written in the OLDEST format that holds it ([`WorldgenConfig::format`]):
 /// 1 for everything older builds understand, 2 once it uses the lake switches (a chance of 0, a per-biome lake chance), which an
-/// older build would misread (0 as "1 in 0": a lake in every chunk), so it refuses the file as newer instead.
-pub const FORMAT_VERSION: u32 = 2;
+/// older build would misread (0 as "1 in 0": a lake in every chunk), so it refuses the file as newer instead; 3 once it uses the
+/// per-biome cave / ravine amounts or the per-biome surface ruins switch (Studio audit C), so a format-2 build says "made by a newer
+/// version" instead of "unknown key".
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The format of a config that uses nothing newer.
 pub const BASE_FORMAT: u32 = 1;
@@ -24,10 +26,15 @@ pub const FIRST_FORMAT: u32 = 1;
 pub type MigrationStep = fn(&mut Map<String, Value>) -> Result<(), String>;
 
 /// `MIGRATIONS[i]` upgrades format `FIRST_FORMAT + i` to the next one; `FIRST_FORMAT + MIGRATIONS.len() == FORMAT_VERSION`.
-pub const MIGRATIONS: &[MigrationStep] = &[v1_to_v2];
+pub const MIGRATIONS: &[MigrationStep] = &[v1_to_v2, v2_to_v3];
 
 /// Format 2 only adds the lake switches (keys that are absent in a v1 file): nothing to rewrite.
 fn v1_to_v2(_: &mut Map<String, Value>) -> Result<(), String> {
+    Ok(())
+}
+
+/// Format 3 only adds the per-biome cave / ravine amounts and surface ruins switch (keys that are absent in a v2 file): nothing to rewrite.
+fn v2_to_v3(_: &mut Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
@@ -85,12 +92,17 @@ impl WorldgenConfig {
     }
 
     /// The format this config is written in: [`BASE_FORMAT`], or 2 when it switches lakes off (a world-wide chance of 0) or sets a
-    /// per-biome lake chance, so that an older build refuses the file instead of reading 0 as "always". The hash covers it.
+    /// per-biome lake chance, so that an older build refuses the file instead of reading 0 as "always"; 3 when a biome sets a cave or
+    /// ravine amount or the surface ruins switch (Studio audit C). The hash covers it.
     pub fn format(&self) -> u32 {
         let g = &self.gen;
+        let rows = || g.decorators.iter().chain(g.band_biomes.iter().map(|b| &b.decorator));
+        if rows().any(|d| d.uses_format_3()) {
+            return 3;
+        }
         let uses = g.features.water_lake_chance == 0.0
             || g.features.lava_lake_chance == 0.0
-            || g.decorators.iter().chain(g.band_biomes.iter().map(|b| &b.decorator)).any(|d| d.water_lake_chance.is_some() || d.lava_lake_chance.is_some());
+            || rows().any(|d| d.water_lake_chance.is_some() || d.lava_lake_chance.is_some());
         if uses {
             2
         } else {

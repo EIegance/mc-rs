@@ -3410,10 +3410,13 @@ impl ChunkSource {
             self.pack_custom.clone()
         };
         let no_start: Vec<String> = if ruins_on { Vec::new() } else { crate::structure::ruins::surface_set().iter().map(|p| p.key.clone()).collect() };
+        // (Studio audit C) the biomes whose own switch allows or forbids the surface ruins
+        let ruin_biomes = crate::structure::ruins::surface_ruin_biomes(&self.config);
         for f in self.structures.iter_mut().flatten() {
             if matches!(f.kind, StartKind::Village | StartKind::Custom) {
                 f.set_custom_structures(cs.clone());
                 f.set_no_start_keys(no_start.clone());
+                f.set_ruin_biomes(ruin_biomes.clone());
             }
         }
         let have = self.structures.iter().flatten().any(|f| f.kind == StartKind::Custom);
@@ -3421,6 +3424,7 @@ impl ChunkSource {
             let mut f = crate::structure::StructureFeature::new(StartKind::Custom);
             f.set_custom_structures(cs);
             f.set_no_start_keys(no_start);
+            f.set_ruin_biomes(ruin_biomes);
             self.structures.push(Some(f));
         }
     }

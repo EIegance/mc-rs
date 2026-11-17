@@ -129,6 +129,15 @@ impl Validator<'_> {
         }
     }
 
+    /// Studio audit C: a biome's cave and ravine amounts (0 = none, up to `MAX_CARVE_AMOUNT` times the world's).
+    fn carve_amounts(&mut self, p: &str, d: &crate::types::BiomeDecorator) {
+        for (n, v) in [("cave_amount", d.cave_amount), ("ravine_amount", d.ravine_amount)] {
+            if let Some(v) = v {
+                self.float(&format!("{p}.{n}"), v, 0.0, crate::types::MAX_CARVE_AMOUNT);
+            }
+        }
+    }
+
     /// A count per chunk (decimals allowed: 2.5 = 2, plus one more half of the time): finite, `lo ..= hi`.
     fn count(&mut self, path: &str, v: f64, lo: f64, hi: f64) {
         if !v.is_finite() {
@@ -540,6 +549,7 @@ impl Validator<'_> {
             if let Some(v) = d.lava_lake_chance {
                 self.chance_or_off(&format!("{p}.lava_lake_chance"), v);
             }
+            self.carve_amounts(&p, d);
         }
         // The generator looks every biome up; vanilla ids must all have an entry, and so must the table's biomes.
         for id in 0..=biome::LAST_VANILLA {
@@ -1218,6 +1228,7 @@ impl Validator<'_> {
             if let Some(v) = b.decorator.lava_lake_chance {
                 self.chance_or_off(&format!("{p}.decorator.lava_lake_chance"), v);
             }
+            self.carve_amounts(&format!("{p}.decorator"), &b.decorator);
             for (list_name, list) in [("monsters", &b.spawns.monsters), ("creatures", &b.spawns.creatures), ("ambient", &b.spawns.ambient), ("water", &b.spawns.water)] {
                 for (j, e) in list.iter().enumerate() {
                     let q = format!("{p}.spawns.{list_name}[{j}]");

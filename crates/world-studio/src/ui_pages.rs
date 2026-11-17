@@ -865,7 +865,16 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
 /// document leaves the key out; the box turns it into a number, and 0 means no lakes of that kind here.
 fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, all_biomes: bool) {
     let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
-    let path = format!("decorators[{sel}].{field}");
+    // (the world value is the natural start)
+    let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
+    opt_dec_row(ui, cx, &format!("decorators[{sel}].{field}"), spec, start, ops, all_biomes);
+}
+
+/// A per-biome number that is absent while the biome follows the world (a lake chance, a cave amount; `path` is its key in a vanilla
+/// row or in a custom biome's `decorator`): a switch ("its own") that writes `start` or takes the key away, and the box. With
+/// `all_biomes` (vanilla rows only) an edit goes to every vanilla row.
+pub(crate) fn opt_dec_row(ui: &mut Ui, cx: &Cx, path: &str, spec: &Spec, start: f64, ops: &mut Vec<Op>, all_biomes: bool) {
+    let path = path.to_string();
     let cur = get(cx.cur, &path).filter(|v| v.is_number());
     let problems = cx.problems(&path, spec);
     let tip = schema::row_tip(spec, None);
@@ -883,8 +892,6 @@ fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, al
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut on = cur.is_some();
             if ui.checkbox(&mut on, "").on_hover_text("Off: this biome uses the world value. On: this biome has its own number.").changed() {
-                // (the world value is the natural start)
-                let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
                 edit(if on { dec_json(start) } else { Value::Null });
             }
             match cur {
@@ -909,6 +916,47 @@ fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, al
             ui.colored_label(ui.visuals().error_fg_color, &p.message);
         }
     });
+    ui.end_row();
+}
+
+/// Whether the built-in surface ruins may start in biome `id` by their own lists (the "default" of the per-biome switch).
+pub(crate) fn ruins_by_default(id: i64) -> bool {
+    mc_core::structure::ruins::surface_set().iter().any(|p| p.def.standalone.biomes.iter().any(|&b| i64::from(b) == id))
+}
+
+/// The edit of a biome's surface ruins switch (`path` = its `surface_ruins` key): `None` takes the key away (the default).
+pub(crate) fn ruins_edit(cur: &Value, path: &str, v: Option<bool>, all_biomes: bool) -> Op {
+    let value = v.map_or(Value::Null, Value::Bool);
+    let all = if all_biomes { all_biomes_edit(cur, path, &value) } else { None };
+    all.unwrap_or_else(|| Op::Set(path.to_string(), value))
+}
+
+/// The surface ruins switch of a biome (`path` = its `surface_ruins` key in a vanilla row or a custom biome's `decorator`): the default
+/// (the key absent: the ruins' own lists), always, or never. With `all_biomes` (vanilla rows only) an edit goes to every vanilla row.
+pub(crate) fn ruins_row(ui: &mut Ui, cx: &Cx, path: &str, biome: i64, ops: &mut Vec<Op>, all_biomes: bool) {
+    let cur = get(cx.cur, path).and_then(Value::as_bool);
+    let default = if ruins_by_default(biome) { "Default (yes)" } else { "Default (no)" };
+    let text = |v: Option<bool>| match v {
+        None => default,
+        Some(true) => "Yes",
+        Some(false) => "No",
+    };
+    let mut label = RichText::new("Surface ruins");
+    if cur.is_some() {
+        label = label.strong().color(accent(ui));
+    }
+    ui.label(label).on_hover_text(schema::RUINS_TIP);
+    ui.add_enabled_ui(!cx.read_only, |ui| {
+        egui::ComboBox::from_id_salt(("ruins-row", path)).width(140.0).selected_text(text(cur)).show_ui(ui, |ui| {
+            for v in [None, Some(true), Some(false)] {
+                if ui.selectable_label(v == cur, text(v)).clicked() && v != cur {
+                    ops.push(ruins_edit(cx.cur, path, v, all_biomes));
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text(schema::RUINS_TIP);
     ui.end_row();
 }
 
@@ -965,8 +1013,62 @@ fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
             for spec in &schema::BIOME_LAKE_ROWS {
                 lake_row(ui, cx, sel, spec, ops, all);
             }
+            // (Studio audit C) the biome's share of the world's caves and ravines, and its surface ruins switch
+            for spec in &schema::BIOME_CARVE_ROWS {
+                let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
+                opt_dec_row(ui, cx, &format!("decorators[{sel}].{field}"), spec, 1.0, ops, all);
+            }
+            ruins_row(ui, cx, &format!("decorators[{sel}].surface_ruins"), id, ops, all);
         });
     });
+}
+
+#[cfg(test)]
+mod audit_c_tests {
+    use super::*;
+    use crate::model::Editor;
+    use mc_worldgen_config::WorldgenConfig;
+
+    fn apply(e: &mut Editor, op: impl FnOnce(&Value) -> Op) {
+        let doc = e.doc().clone();
+        match op(&doc) {
+            Op::Set(p, v) => {
+                e.set(&p, v, 0.0).unwrap();
+            }
+            Op::Many(m, k) => {
+                e.set_many(&m, &k, 0.0).unwrap();
+            }
+            Op::Focus(_) => {}
+        }
+    }
+
+    /// Studio audit C: the surface ruins switch of a vanilla biome: on, off, back to the default (the key leaves), and "Apply to all biomes".
+    #[test]
+    fn the_ruins_switch_of_a_vanilla_biome_round_trips() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        assert!(ruins_by_default(1) && ruins_by_default(4) && !ruins_by_default(2) && !ruins_by_default(40), "plains and forest yes, desert and custom no");
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", Some(true), false));
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, Some(true));
+        assert_eq!(e.cfg().format(), 3);
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", Some(false), false));
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, Some(false));
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", None, false));
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, None);
+        assert!(get(e.doc(), "decorators[2].surface_ruins").is_none(), "the default: no key");
+        assert_eq!(e.cfg().format(), 1);
+        // every vanilla row at once
+        apply(&mut e, |d| ruins_edit(d, "decorators[0].surface_ruins", Some(false), true));
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.surface_ruins == Some(false)));
+        apply(&mut e, |d| ruins_edit(d, "decorators[0].surface_ruins", None, true));
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.surface_ruins.is_none()));
+        // a cave amount through the same path the rows write (and the broadcast of "Apply to all biomes")
+        apply(&mut e, |d| all_biomes_edit(d, "decorators[3].cave_amount", &json!(0)).unwrap());
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.cave_amount == Some(0.0)));
+        apply(&mut e, |_| Op::Set("decorators[3].cave_amount".into(), Value::Null));
+        assert_eq!(e.cfg().gen.decorators[3].cave_amount, None);
+    }
 }
 
 #[cfg(test)]

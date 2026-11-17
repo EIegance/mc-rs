@@ -230,6 +230,13 @@ mod tests {
         assert_eq!(change(&|g| g.band_biomes[1].temperature = 0.5), Change3d::Everything);
         assert_eq!(change(&|g| g.bands[1].above = Some(150)), Change3d::Everything);
         assert_eq!(change(&|g| g.bands.swap(0, 1)), Change3d::Everything);
+        // (Studio audit C) a biome's cave or ravine amount recarves; its surface ruins switch is population; the side view follows the amounts
+        assert_eq!(change(&|g| g.band_biomes[1].decorator.cave_amount = Some(0.0)), Change3d::Carvers);
+        assert_eq!(change(&|g| g.decorators[4].ravine_amount = Some(2.0)), Change3d::Carvers);
+        assert_eq!(change(&|g| g.decorators[4].surface_ruins = Some(false)), Change3d::Population);
+        let mut g = base.clone();
+        g.decorators[4].cave_amount = Some(0.5);
+        assert_ne!(crate::side::shape_key(7, &g), crate::side::shape_key(7, &base));
     }
 
     /// Studio audit: the layers, sculpted stamps and rock strata of a biome and the top-level rock formations shape the ground, so an edit of one

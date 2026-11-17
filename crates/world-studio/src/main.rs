@@ -46,6 +46,7 @@ mod entities_ui;
 mod loot_ui;
 mod sculpt;
 mod stamps_ui;
+mod strata_ui;
 mod structures_ui;
 mod decoration_ui;
 mod formations_ui;
@@ -1116,6 +1117,13 @@ impl App {
                 Op::Focus(path) => {
                     if let Some(page) = path.strip_prefix("goto:").and_then(|k| (k == "surface").then_some(Page::Surface)) {
                         self.goto(Dest::Page(page));
+                    } else if let Some(k) = path.strip_prefix("goto:").filter(|k| *k == "caves" || k.starts_with("carvers.extra[")) {
+                        // (Studio audit C) the biome editor's links to the Caves page and to one of its extra carvers (its handles show in 3D
+                        // as after an edit of it, without switching the preview)
+                        if let Some(c) = gizmo_carver_of(k) {
+                            self.gizmo_carver = Some(c);
+                        }
+                        self.goto(Dest::Page(Page::Caves));
                     } else if let Some((deep, i)) = gizmo_carver_of(&path) {
                         // "Show handles in 3D" of a carver: the caves x-ray, with the deep layer if the carver is a deep one
                         self.gizmo_carver = Some((deep, i));

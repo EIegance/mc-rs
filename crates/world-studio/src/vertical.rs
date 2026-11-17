@@ -138,6 +138,9 @@ fn zero_decorator(id: i64, kind: &str) -> Value {
         place_lakes: false,
         water_lake_chance: None,
         lava_lake_chance: None,
+        cave_amount: None,
+        ravine_amount: None,
+        surface_ruins: None,
     });
     d["kind"] = json!(kind);
     d
@@ -938,6 +941,11 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                 crate::stamps_ui::scatter_section(ui, ("band-stamps", sel), !cx.read_only, cx.cur, &format!("{p}.stamps"), true, owner, 0, ops);
             });
             ui.add_space(4.0);
+            // (Studio audit C) the rock strata (mesa bands) of the biome's stone, and its caves
+            crate::strata_ui::biome_section(ui, cx, sel, ops);
+            ui.add_space(4.0);
+            caves_section(ui, cx, sel, &p, &list[sel], ops);
+            ui.add_space(4.0);
         }
         let surface = list[sel].get("base_height").is_some();
         let deco_title = if surface { "Decoration (attempts per chunk)" } else { "Decoration (attempts per chunk in the band)" };
@@ -1012,6 +1020,51 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                 }
             }
         });
+    });
+}
+
+/// The extra carvers (Caves and ravines page) whose biome list names biome `id`: (index in `carvers.extra`, a label).
+pub fn carvers_naming(cur: &Value, id: i64) -> Vec<(usize, String)> {
+    arr(cur, "carvers.extra")
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.get("biomes").and_then(Value::as_array).is_some_and(|b| b.iter().any(|v| v.as_i64() == Some(id))))
+        .map(|(i, e)| {
+            let kind: mc_worldgen_config::ExtraKind = serde_json::from_value(e.get("kind").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+            let on = e.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            (i, format!("{} {}{}", kind.title(), i + 1, if on { "" } else { " (off)" }))
+        })
+        .collect()
+}
+
+/// "Caves here" of a surface biome (Studio audit C): its cave and ravine amounts (a multiple of the world's, empty = the world's) and links
+/// to the extra carvers whose biome list names it.
+fn caves_section(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: &mut Vec<Op>) {
+    let id = biome.get("id").and_then(Value::as_i64).unwrap_or(-1);
+    let own = crate::schema::BIOME_CARVE_ROWS.iter().any(|s| get(cx.cur, &format!("{p}.decorator.{}", s.pat.rsplit('.').next().unwrap_or(""))).is_some_and(Value::is_number));
+    let named = carvers_naming(cx.cur, id);
+    egui::CollapsingHeader::new(RichText::new("Caves here").strong()).id_salt(("band-caves", sel)).default_open(own || !named.is_empty() || crate::decoration_ui::hook_open()).show(ui, |ui| {
+        ui.weak("The world's caves and ravines in this biome's ground. Off = the world's (Caves and ravines page).");
+        egui::Grid::new(("band-caves-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            for spec in &crate::schema::BIOME_CARVE_ROWS {
+                let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
+                crate::ui_pages::opt_dec_row(ui, cx, &format!("{p}.decorator.{field}"), spec, 1.0, ops, false);
+            }
+        });
+        ui.label(RichText::new("Extra carvers in this biome").strong()).on_hover_text("The extra carvers (caverns, noise caves, shafts ...) whose biome list names this biome. Carvers with no biome list carve in every biome and are not listed.");
+        if named.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("None names this biome.");
+                if ui.link("Caves and ravines page").on_hover_text("Add an extra carver there and tick this biome in its biome list").clicked() {
+                    ops.push(Op::Focus("goto:caves".into()));
+                }
+            });
+        }
+        for (i, label) in named {
+            if ui.link(label).on_hover_text("Open it on the Caves and ravines page").clicked() {
+                ops.push(Op::Focus(format!("goto:carvers.extra[{i}]")));
+            }
+        }
     });
 }
 
@@ -1417,6 +1470,46 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| biomes(ui, &cx, &mut ops));
         out.textures_delta.clear();
         assert!(ops.is_empty(), "{ops:?}");
+    }
+
+    #[test]
+    fn caves_here_lists_the_carvers_naming_the_biome_and_writes_its_amounts() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let (op, _) = crate::surface::add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| vec![op], 0.0);
+        let id = e.cfg().gen.band_biomes[0].id as i64;
+        assert!(carvers_naming(e.doc(), id).is_empty());
+        // three extra carvers: one names the biome, one names it but is off, one carves everywhere (not listed)
+        for (n, kind) in [mc_worldgen_config::ExtraKind::Caverns, mc_worldgen_config::ExtraKind::NoiseCaves, mc_worldgen_config::ExtraKind::Caverns].into_iter().enumerate() {
+            let op = crate::caves_ui::add_extra_edit(e.doc(), kind, false);
+            apply(&mut e, |_| vec![op], 1.0 + n as f64);
+        }
+        e.set("carvers.extra[0].biomes", json!([1, id]), 5.0).unwrap();
+        e.set("carvers.extra[1].biomes", json!([id]), 6.0).unwrap();
+        e.set("carvers.extra[1].enabled", json!(false), 7.0).unwrap();
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let named = carvers_naming(e.doc(), id);
+        assert_eq!(named.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1]);
+        assert!(named[1].1.ends_with("(off)") && !named[0].1.ends_with("(off)"), "{named:?}");
+        assert_eq!(carvers_naming(e.doc(), 1).len(), 1, "plains is named by the first only");
+        // the amounts and the ruins switch of the custom biome
+        e.set("band_biomes[0].decorator.cave_amount", json!(0), 8.0).unwrap();
+        e.set("band_biomes[0].decorator.ravine_amount", json!(2.5), 9.0).unwrap();
+        apply(&mut e, |d| crate::decoration_ui::set_ruins(d, 0, true).into_iter().collect(), 10.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let d = &e.cfg().gen.band_biomes[0].decorator;
+        assert_eq!((d.cave_amount, d.ravine_amount, d.surface_ruins), (Some(0.0), Some(2.5), Some(true)));
+        assert_eq!(e.cfg().format(), 3);
+        apply(&mut e, |d| crate::decoration_ui::set_ruins(d, 0, false).into_iter().collect(), 11.0);
+        e.set("band_biomes[0].decorator.cave_amount", Value::Null, 12.0).unwrap();
+        e.set("band_biomes[0].decorator.ravine_amount", Value::Null, 13.0).unwrap();
+        let d = &e.cfg().gen.band_biomes[0].decorator;
+        assert_eq!((d.cave_amount, d.ravine_amount, d.surface_ruins), (None, None, None));
+        assert!(get(e.doc(), "band_biomes[0].decorator.surface_ruins").is_none());
+        // the game carves what the editor wrote: the 3D view's key changes with an amount
+        let before = crate::gen3d::Keys::of(1, &e.cfg().gen).carve;
+        e.set("band_biomes[0].decorator.cave_amount", json!(2), 14.0).unwrap();
+        assert_ne!(crate::gen3d::Keys::of(1, &e.cfg().gen).carve, before);
     }
 
     #[test]

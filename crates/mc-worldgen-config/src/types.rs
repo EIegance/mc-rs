@@ -700,6 +700,29 @@ pub struct BiomeDecorator {
     /// A lava lake in a chunk whose biome this is: 1 chunk in this many; 0 = none. Absent = `features.lava_lake_chance`.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
     pub lava_lake_chance: Option<f64>,
+    /// Studio audit C: the vanilla caves (`carvers.caves`) in the columns of this biome, as a multiple of the world's: 0 = none, 0.5 = half
+    /// of the cave systems, 2 = twice as many (0 to [`MAX_CARVE_AMOUNT`]). Absent = 1, the world's caves exactly (vanilla). A cave system
+    /// that crosses into a biome with a smaller amount stops at the border. Read in the overworld's surface columns only (not the deep).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub cave_amount: Option<f64>,
+    /// Studio audit C: the vanilla ravines (`carvers.ravines`) in the columns of this biome, as [`cave_amount`](Self::cave_amount). Absent = 1.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub ravine_amount: Option<f64>,
+    /// Studio audit C: whether the built-in surface ruins (`structures.surface_ruins`) may start in this biome. Absent = their own biome
+    /// lists (grassy vanilla land; none in a custom biome); `true` = they may start here too; `false` = never here. The world switch
+    /// `structures.surface_ruins` still has to be on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_ruins: Option<bool>,
+}
+
+/// The largest per-biome cave or ravine amount (`BiomeDecorator::cave_amount`): four times the world's caves.
+pub const MAX_CARVE_AMOUNT: f64 = 4.0;
+
+impl BiomeDecorator {
+    /// Whether this row sets any of the per-biome switches of format 3 (cave / ravine amount, surface ruins).
+    pub fn uses_format_3(&self) -> bool {
+        self.cave_amount.is_some() || self.ravine_amount.is_some() || self.surface_ruins.is_some()
+    }
 }
 
 /// A height range `[min, max)` drawn as `nextInt(max - min) + min`.
@@ -1358,6 +1381,9 @@ impl BandBiome {
             place_lakes: false,
             water_lake_chance: None,
             lava_lake_chance: None,
+            cave_amount: None,
+            ravine_amount: None,
+            surface_ruins: None,
         }
     }
 
