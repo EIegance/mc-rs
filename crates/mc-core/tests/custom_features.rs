@@ -98,7 +98,8 @@ fn the_document_round_trips_and_an_old_one_loads() {
     let mut doc = WorldgenConfig::vanilla();
     let json = doc.pretty_json();
     assert!(WorldgenConfig::load(&json).expect("an old document loads").gen.custom_features.is_empty());
-    doc.gen.custom_features = presets().into_iter().map(|p| p.1).collect();
+    // (the library holds more features than one config may: the first config's worth)
+    doc.gen.custom_features = presets().into_iter().map(|p| p.1).take(MAX_CUSTOM_FEATURES).collect();
     assert!(doc.validate().is_empty(), "{:?}", doc.validate());
     assert_ne!(doc.content_hash(), "15e51225ee32624c");
     let back = WorldgenConfig::load(&doc.pretty_json()).expect("loads");
