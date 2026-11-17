@@ -209,7 +209,9 @@ impl BookState {
     pub fn render(&self, ctx: &mut Ctx, tick_delta: f32) {
         use crate::item_render::lighting;
         // `Window`: the GUI scale and the scaled size
-        let (w, h) = (ctx.display_width, ctx.display_height);
+        // (HIRES-SHOT: a high-res picture measures the GUI on the window's size and has `px` pixels to a window pixel)
+        let (w, h) = crate::hires_shot::gui_base(ctx.display_width, ctx.display_height);
+        let px = crate::hires_shot::pixel_scale();
         let max = if ctx.options.gui_scale == 0 { 1000 } else { ctx.options.gui_scale };
         let mut scale = 1;
         while scale < max && w / (scale + 1) >= 320 && h / (scale + 1) >= 240 {
@@ -222,7 +224,8 @@ impl BookState {
             gl::MatrixMode(GL_PROJECTION);
             gl::PushMatrix();
             gl::LoadIdentity();
-            gl::Viewport((sw - 320) / 2 * scale, (sh - 240) / 2 * scale, 320 * scale, 240 * scale);
+            let at = |n: i32| (f64::from(n) * px).round() as i32;
+            gl::Viewport(at((sw - 320) / 2 * scale), at((sh - 240) / 2 * scale), at(320 * scale), at(240 * scale));
             gl::Translatef(-0.34, 0.23, 0.0);
         }
         render_gl::glu_perspective(90.0, 1.3333334, 9.0, 80.0);

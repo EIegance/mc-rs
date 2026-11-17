@@ -528,6 +528,19 @@ impl World {
         }
         state.offers[offer].uses += 1;
         state.locked = true;
+        // alpha 5 (A5-6): the trade is the villager's XP (by the offer's tier); at the threshold, with the next level's needs met at the last dawn, the screen's close starts
+        // the 40-tick countdown to the level-up (`vox_xp_close`; the vanilla countdown field is free under VOX, its end plays the level-up sparkle)
+        let Some(cfg) = self.vox.as_ref().map(|w| w.cfg.clone()) else { return };
+        if super::vox::rules::xp_mode(&cfg, state.prof) {
+            let gain = crate::vox_ext::work::trade_xp(&cfg, i32::from(state.offers[offer].tier));
+            state.xp = super::vox::rules::add_xp(&cfg, state.level, state.xp, gain);
+            state.progress = super::vox::rules::xp_as_progress(&cfg, state.level, state.xp);
+            let next = state.level + 1;
+            let need = super::vox::rules::required_mask(next);
+            if state.level < 5 && state.xp >= crate::vox_ext::work::level_xp(&cfg, next) && (state.need_bits as u32) & need == need {
+                v.vil.level_up_countdown = 40;
+            }
+        }
     }
 }
 

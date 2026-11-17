@@ -110,6 +110,8 @@ Repeatable? yes/no/once   Screenshot: ...   Crash log: (launcher > logs) ...
 | 2.1.7 | Switch it **on**, reopen | The VOX professions, levels and offers are back as they were |
 
 ### 2.2 New villages: the village kit (World N, and World S with the same seed)
+
+> Removed by the user 2026-11-16: villages generate vanilla; the rows below are void except that 2.2.2 now holds for every block (a VOX-on village is identical to a VOX-off one; hostile villages excepted).
 | id | do | expected |
 |---|---|---|
 | 2.2.1 | `/locate village` in N, go there | a **bell on the well**; one **bed** per villager the house spawns; library -> lectern; smithy -> blast furnace, grindstone or smithing table; church -> brewing stand; butcher shop -> smoker; field -> composter at a corner |

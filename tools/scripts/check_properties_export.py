@@ -19,6 +19,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
 from check_world_export import free_ports, stop_after  # noqa: E402
@@ -98,7 +101,7 @@ def main():
     # whitelist on / off are written to the file
     (work / "wl").mkdir(parents=True)
     (work / "wl" / "server.properties").write_text(f"server-port={free_ports(1)[0]}\n")
-    p = subprocess.Popen([str(exe), "--files", str(work / "wl"), "--world", str(work / "wl" / "world"), "--seed", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = bgproc.popen_game([str(exe), "--files", str(work / "wl"), "--world", str(work / "wl" / "world"), "--seed", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     seen = []
     sent = 0
     for line in p.stdout:

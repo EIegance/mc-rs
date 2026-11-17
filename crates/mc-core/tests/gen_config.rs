@@ -279,3 +279,96 @@ fn the_biome_table_weights_pick_the_biomes() {
     big.layers.zoom_count = 6;
     assert!(changes(&area(&big)) < changes(&base));
 }
+
+// ---- per-biome lake chances (biome-lakes) -----------------------------------------------------------------------------------
+
+const LAVA_STILL: i32 = 11;
+
+/// Blocks of `id` at `y >= y0` in the populated chunks within `radius` (the carvers' lava stays below y 11).
+fn count_above(w: &World, radius: i32, id: i32, y0: i32) -> usize {
+    let mut n = 0;
+    for cx in -radius..=radius {
+        for cz in -radius..=radius {
+            let c = w.chunk(cx, cz).expect("loaded");
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in y0..128 {
+                        if c.get_block(x, y, z) == id {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    n
+}
+
+/// A config where only lava lakes can put lava above the carvers' level (no lava springs).
+fn lava_lake_cfg(world_wide: f64, per_biome: Option<f64>) -> GenConfig {
+    let mut c = GenConfig::default();
+    c.features.lava_spring.count = -1.0;
+    c.features.lava_lake_chance = world_wide;
+    for d in c.decorators.iter_mut() {
+        d.lava_lake_chance = per_biome;
+    }
+    c
+}
+
+#[test]
+fn lava_lakes_follow_the_biome_chance_and_zero_is_none() {
+    big(|| {
+        // (a biome at 1 tries a lava lake in every chunk; the lake needs room, so only "more than at 8" is asserted)
+        let vanilla = make(12345, lava_lake_cfg(8.0, None), 3, false);
+        let every = make(12345, lava_lake_cfg(8.0, Some(1.0)), 3, false);
+        let none_biome = make(12345, lava_lake_cfg(8.0, Some(0.0)), 3, false);
+        let none_world = make(12345, lava_lake_cfg(0.0, None), 3, false);
+        let (v, e) = (count_above(&vanilla, 2, LAVA_STILL, 11), count_above(&every, 2, LAVA_STILL, 11));
+        assert!(v > 0, "the vanilla area has lava lakes");
+        assert!(e > v, "one chunk in 1 gives more lava lakes than one in 8: {e} vs {v}");
+        assert_eq!(count_above(&none_biome, 2, LAVA_STILL, 11), 0, "biomes at 0 have no lava lakes");
+        assert_eq!(count_above(&none_world, 2, LAVA_STILL, 11), 0, "world-wide 0 has no lava lakes");
+    });
+}
+
+/// A per-biome number equal to the world-wide one (desert biomes left unset: vanilla has no water lakes there) is the same world.
+#[test]
+fn a_biome_chance_equal_to_the_world_one_changes_nothing() {
+    big(|| {
+        let mut wide = GenConfig::default();
+        wide.features.water_lake_chance = 2.0;
+        wide.features.lava_lake_chance = 3.0;
+        let mut each = GenConfig::default();
+        each.features.water_lake_chance = 4.0;
+        each.features.lava_lake_chance = 8.0;
+        for d in each.decorators.iter_mut() {
+            if d.biome != 2 && d.biome != 17 {
+                d.water_lake_chance = Some(2.0);
+            }
+            d.lava_lake_chance = Some(3.0);
+        }
+        let (a, b) = (make(7, wide, 2, false), make(7, each, 2, false));
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 0..128 {
+                            assert_eq!(a.chunk(cx, cz).unwrap().get_block(x, y, z), b.chunk(cx, cz).unwrap().get_block(x, y, z), "({cx},{cz}) {x} {y} {z}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn world_wide_zero_water_lakes_draws_nothing_and_does_not_crash() {
+    big(|| {
+        let mut c = GenConfig::default();
+        c.features.water_lake_chance = 0.0;
+        c.features.lava_lake_chance = 0.0;
+        let w = make(99, c, 2, true);
+        assert!(count(&w, 1, WATER_STILL) > 0 || count(&w, 1, 1) > 0, "the world still generates");
+    });
+}

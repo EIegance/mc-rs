@@ -176,9 +176,9 @@ pub static SPECS: &[Spec] = &[
     pos("carvers.ravines.height_ratio", "Height over width", "How tall the ravine's cross-section is compared with its width. Vanilla 3."),
     flt("carvers.ravines.size", "Width factor", 0.25, 3.0, "How wide the ravines are compared with vanilla: 2 = twice as wide. Vanilla 1."),
     // -- features
-    dec("features.water_lake_chance", "Water lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("features.water_lake_chance", "Water lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk in this many (not in deserts). Vanilla 4. 0 = none: no water lakes in the world. A biome can have its own number (Decoration page). Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.water_lake_y", "Water lake height", 1, Y, "A water lake lies below a random layer under this. Vanilla 128."),
-    dec("features.lava_lake_chance", "Lava lake (1 chunk in)", 1.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk in this many. Vanilla 8. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("features.lava_lake_chance", "Lava lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk in this many. Vanilla 8. 0 = none: no lava lakes in the world. A biome can have its own number (Decoration page). Decimals are allowed: 2.5 means a chance of 2 in 5."),
     int("features.lava_lake_span", "Lava lake height span", 1, Y, "A lava lake lies at a random height below a random number below this plus the offset. Vanilla 120.").adv(),
     int("features.lava_lake_off", "Lava lake height offset", 1, Y, "See the lava lake height span. Vanilla 8.").adv(),
     int("features.lava_lake_surface", "Lava lake surface level", 0, Y - 1, "A lava lake above this layer only gets through with the chance below. Vanilla 63."),
@@ -636,6 +636,13 @@ fn indexes_of(path: &str) -> Vec<usize> {
     out
 }
 
+/// The per-biome lake chances of `decorators[]`. They are absent from a document while a biome follows the world-wide value, so
+/// they are not in [`SPECS`] (which holds a spec per value of the vanilla document); the Decoration page draws them itself.
+pub const BIOME_LAKE_ROWS: [Spec; 2] = [
+    dec("decorators[].water_lake_chance", "Water lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A water lake is tried in one chunk of this biome in this many. 0 = none, 1 = every chunk. Empty = the world value (Lakes & dungeons), which keeps vanilla's no water lakes in deserts. A number here also allows lakes in a desert. Decimals are allowed: 2.5 means a chance of 2 in 5."),
+    dec("decorators[].lava_lake_chance", "Lava lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk of this biome in this many. 0 = none, 1 = every chunk. Empty = the world value (Lakes & dungeons). Decimals are allowed: 2.5 means a chance of 2 in 5."),
+];
+
 /// Every value (the leaves of the JSON) of the document, in the order of the spec table, then of the document.
 pub fn instances(doc: &Value) -> Vec<Inst> {
     fn walk(v: &Value, path: String, out: &mut Vec<Inst>) {
@@ -882,6 +889,23 @@ mod tests {
         let mut d = doc.clone();
         set(&mut d, path, v).unwrap();
         serde_json::from_value(d).ok()
+    }
+
+    /// The per-biome lake chances are absent while unset, so they have no `SPECS` row; their ranges match the validator all the same.
+    #[test]
+    fn the_biome_lake_rows_match_the_validator_and_an_empty_one_is_absent() {
+        let doc = vanilla_doc();
+        assert!(crate::model::get(&doc, "decorators[4].water_lake_chance").is_none(), "unset = no key in the document");
+        for s in &BIOME_LAKE_ROWS {
+            let path = s.pat.replace("[]", "[4]");
+            let Kind::Dec { lo, hi, .. } = s.kind else { panic!("a decimal row") };
+            let accepted = |v: Value| with(&doc, &path, v).is_some_and(|c| !touches(&validate(&c), &path, false));
+            let refused = |v: Value| with(&doc, &path, v).is_none_or(|c| touches(&validate(&c), &path, false));
+            assert!(accepted(json!(lo)) && accepted(json!(hi)) && accepted(json!(2.5)), "{path}");
+            assert!(refused(json!(lo - 1.0)) && refused(json!(hi + 1.0)) && refused(json!(0.5)), "{path}");
+            assert!(accepted(Value::Null), "{path}: null is unset");
+            assert!(s.tip.contains("0 = none") && !s.label.is_empty());
+        }
     }
 
     /// The ruins are worldgen options (2026-11-15): off in a plain config, a checkbox each (Structures page, Deep page), and they round-trip.

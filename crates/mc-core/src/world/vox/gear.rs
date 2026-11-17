@@ -13,9 +13,9 @@ use crate::vox_ext::forge::guard_gear;
 use crate::vox_ext::work::{GearPiece, GearSlot};
 
 /// Armour item ids by tier (leather, chain, iron, diamond), helmet first.
-const ARMOUR: [i32; 4] = [298, 302, 306, 310];
+pub(super) const ARMOUR: [i32; 4] = [298, 302, 306, 310];
 /// Sword ids by tier (wood, stone, iron, diamond).
-const SWORDS: [i32; 4] = [268, 272, 267, 276];
+pub(super) const SWORDS: [i32; 4] = [268, 272, 267, 276];
 
 /// The slot and the tier (0 leather / wood .. 3 diamond) of a piece of guard gear, by item id.
 pub fn gear_of(id: i32) -> Option<(GearSlot, i32)> {
@@ -36,6 +36,43 @@ fn equip_index(slot: GearSlot) -> usize {
         GearSlot::Chest => 3,
         GearSlot::Helmet => 4,
     }
+}
+
+/// The item id of a piece of gear of `slot` and `tier` (armour in tiers 0..=3, a weapon likewise).
+pub fn gear_id(slot: GearSlot, tier: i32) -> i32 {
+    let t = tier.clamp(0, 3) as usize;
+    match slot {
+        GearSlot::Weapon => SWORDS[t],
+        GearSlot::Helmet => ARMOUR[t],
+        GearSlot::Chest => ARMOUR[t] + 1,
+        GearSlot::Legs => ARMOUR[t] + 2,
+        GearSlot::Boots => ARMOUR[t] + 3,
+    }
+}
+
+/// The condition of a stack of gear in percent (100 new, 0 used up).
+pub fn condition_pct(st: &ItemStack) -> i32 {
+    let m = max_damage(st.id);
+    if m <= 0 {
+        return 100;
+    }
+    ((m - st.metadata.clamp(0, m)) * 100) / m
+}
+
+/// What a piece is worth when a post chooses between two of one slot: the tier first, then the condition.
+pub fn gear_value(st: &ItemStack) -> i32 {
+    gear_of(st.id).map_or(0, |(_, t)| t * 1000) + condition_pct(st)
+}
+
+/// A smith's day of repair on one stack (`gear.repair-per-day` points of `gear.durability`, as real item damage; at least 1).
+pub fn repair_stack(cfg: &VoxConfig, st: &mut ItemStack) {
+    let m = max_damage(st.id);
+    if m <= 0 || st.metadata <= 0 {
+        return;
+    }
+    let dur = i64::from(cfg.gear_durability.max(1));
+    let d = ((i64::from(m) * i64::from(cfg.gear_repair_per_day) + dur - 1) / dur).max(1) as i32;
+    st.metadata = (st.metadata - d).max(0);
 }
 
 fn max_damage(id: i32) -> i32 {
@@ -164,6 +201,25 @@ impl World {
         }
         l.drop_chances = [0.0; 5];
         Self::vox_gear_tiers(cfg, l, v);
+        self.vox_post_worn(post, l);
+    }
+
+    /// A5-3: a guard post's store records how many pieces the guard wears now (`Store::fill`), so the smiths do not make a second set for a guard on duty.
+    fn vox_post_worn(&mut self, post: [i32; 3], l: &LivingBase) {
+        let worn = l.equipment.iter().flatten().filter(|s| gear_of(s.id).is_some()).count() as u8;
+        if let Some(s) = self.vox.as_mut().and_then(|v| v.stores.get_mut(&post)) {
+            s.fill = worn;
+        }
+    }
+
+    /// A5-3: a blow on a guard wears the armour it has on (`gear.wear-hurt` points per piece). One branch for any villager hit; nothing without the overhaul.
+    pub(in crate::world) fn vox_guard_hit_wear(&mut self, l: &mut LivingBase) {
+        let Some(cfg) = self.vox.as_ref().filter(|v| v.cfg.parts.work && v.cfg.gear_wear_hurt > 0).map(|v| v.cfg.clone()) else { return };
+        for slot in 1..=4usize {
+            if let Some(st) = l.equipment[slot].as_mut().filter(|s| gear_of(s.id).is_some()) {
+                wear_stack(&cfg, st, cfg.gear_wear_hurt);
+            }
+        }
     }
 
     /// The guard takes its gear off into the post's store (a piece the store has no room for stays on).
@@ -179,6 +235,7 @@ impl World {
             }
         }
         Self::vox_gear_tiers(cfg, l, v);
+        self.vox_post_worn(post, l);
     }
 
     /// `armour_tier` / `weapon_tier` (the record's, what the Ledger and the damage read) from what the body wears, and the damage that follows.

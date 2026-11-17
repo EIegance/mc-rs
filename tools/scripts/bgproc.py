@@ -18,10 +18,21 @@ What it does (Windows):
   * `popen_background` on that path returns a `DesktopProcess` (pid, poll, wait, kill, terminate, returncode); stdout / stderr may be a
     file object, DEVNULL or (run_background only) PIPE; there is no stdin pipe.
 
+  * The PC thermal gate (pc_gate.py, 2026-11-17): every game process started here (client, local server, bot, bench) waits for the one
+    machine-wide "PC game session" slot, runs at BELOW_NORMAL priority with an affinity mask of half the cores (MCR_PC_CPU_FRACTION,
+    MCR_PC_FULL_CPU=1 opts out; MCR_PC_GAME_SLOTS raises the session count; MCR_PC_GATE=0 turns it off). A game or server that is not a
+    window (a dedicated server, a bot, a bench probe) uses `popen_game` / `run_game` / `call_game`: the same gate, no focus handling.
+
 `foreground_window()` / `cursor_pos()` are for the checks: the handle of the window that has the focus now, the mouse position.
 """
 import os
 import subprocess
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pc_gate  # noqa: E402
 
 SW_SHOWNOACTIVATE = 4
 SW_SHOWMINNOACTIVE = 7
@@ -105,13 +116,14 @@ class DesktopProcess:
     """The little part of subprocess.Popen the scripts use (pid, poll, wait, kill, terminate, returncode) for a process created on the
     hidden desktop. stdout / stderr: None (inherit), a file object or DEVNULL; no pipes."""
 
-    def __init__(self, cmd, cwd=None, env=None, stdin=None, stdout=None, stderr=None):
+    def __init__(self, cmd, cwd=None, env=None, stdin=None, stdout=None, stderr=None, policy=None):
         import msvcrt
         ctypes, wintypes, k, _, SI, PI = _win()
         self._k, self._ctypes, self._wintypes = k, ctypes, wintypes
         self.args = cmd
         self.returncode = None
         self._opened = []
+        self._flock = threading.Lock()
         invalid = ctypes.c_void_p(-1).value
 
         def std(which, std_id):
@@ -147,13 +159,21 @@ class DesktopProcess:
             block = ctypes.create_unicode_buffer(text, len(text))
         line = cmd if isinstance(cmd, str) else subprocess.list2cmdline([str(c) for c in cmd])
         pi = PI()
-        ok = k.CreateProcessW(None, ctypes.create_unicode_buffer(line), None, None, True, 0x400,  # CREATE_UNICODE_ENVIRONMENT
+        gated = policy is not None and policy.on
+        # CREATE_UNICODE_ENVIRONMENT; a gated process starts suspended + below-normal so its limits are set before it runs
+        flags = 0x400 | (0x4 | pc_gate.BELOW_NORMAL if gated else 0)
+        k.ResumeThread.argtypes = [wintypes.HANDLE]
+        ok = k.CreateProcessW(None, ctypes.create_unicode_buffer(line), None, None, True, flags,
                               block, str(cwd) if cwd else None, ctypes.byref(si), ctypes.byref(pi))
         if not ok:
             raise ctypes.WinError(ctypes.get_last_error())
-        k.CloseHandle(pi.hThread)
         self._h = pi.hProcess
         self.pid = pi.dwProcessId
+        if gated:
+            pc_gate.register_own(self.pid)
+            pc_gate.apply(self.pid, policy, name=os.path.basename(line.split()[0].strip('"')))
+            k.ResumeThread(pi.hThread)
+        k.CloseHandle(pi.hThread)
 
     def poll(self):
         if self.returncode is None and self._k.WaitForSingleObject(self._h, 0) == 0:
@@ -161,12 +181,15 @@ class DesktopProcess:
         return self.returncode
 
     def _finish(self):
-        code = self._wintypes.DWORD()
-        self._k.GetExitCodeProcess(self._h, self._ctypes.byref(code))
-        self.returncode = code.value
-        self._k.CloseHandle(self._h)
-        for f in self._opened:
-            f.close()
+        with self._flock:  # (the gate's watcher thread and the script may both wait)
+            if self.returncode is not None:
+                return
+            code = self._wintypes.DWORD()
+            self._k.GetExitCodeProcess(self._h, self._ctypes.byref(code))
+            self.returncode = code.value
+            self._k.CloseHandle(self._h)
+            for f in self._opened:
+                f.close()
 
     def wait(self, timeout=None):
         if self.returncode is None:
@@ -200,7 +223,7 @@ def _run_on_desktop(cmd, timeout=None, check=False, capture_output=False, text=N
         stdout = tmp
         if capture_output or stderr == subprocess.PIPE:
             stderr = subprocess.STDOUT  # (stderr is merged into stdout on this path)
-    p = DesktopProcess(cmd, stdout=stdout, stderr=stderr, **kw)
+    p = DesktopProcess(cmd, stdout=stdout, stderr=stderr, policy=pc_gate.policy(), **kw)
     try:
         p.wait(timeout)
     except subprocess.TimeoutExpired:
@@ -230,27 +253,61 @@ def _kw(kw):
     return kw
 
 
+def _desktop_popen(cmd, kw):
+    kw = {k: v for k, v in kw.items() if k not in ("text", "errors", "encoding", "universal_newlines", "startupinfo")}
+    held = pc_gate.acquire(pc_gate.label_of(cmd))
+    try:
+        proc = DesktopProcess(cmd, policy=pc_gate.policy(), **{**kw, "env": pc_gate.with_holder(background_env(kw.get("env")))})
+    except BaseException:
+        if held:
+            pc_gate.release()
+        raise
+    pc_gate.watch(proc, held)
+    return proc
+
+
 def popen_background(cmd, **kw):
-    """subprocess.Popen for a game window: no activation, MC_NO_FOCUS=1; a `java` process runs on the hidden desktop (Windows)."""
+    """subprocess.Popen for a game window: no activation, MC_NO_FOCUS=1; a `java` process runs on the hidden desktop (Windows).
+    Gated (pc_gate): one PC game session at a time, below-normal priority, half the cores."""
     if _use_desktop(cmd):
-        kw = {k: v for k, v in kw.items() if k not in ("text", "errors", "encoding", "universal_newlines", "startupinfo")}
-        return DesktopProcess(cmd, **{**kw, "env": background_env(kw.get("env"))})
-    return subprocess.Popen(cmd, **_kw(kw))
+        return _desktop_popen(cmd, kw)
+    return pc_gate.popen(cmd, **_kw(kw))
 
 
 def run_background(cmd, **kw):
-    """subprocess.run for a game window: no activation, MC_NO_FOCUS=1; a `java` process runs on the hidden desktop (Windows)."""
+    """subprocess.run for a game window (see popen_background; the slot is held until the process ended)."""
     if _use_desktop(cmd):
         kw = {k: v for k, v in kw.items() if k != "startupinfo"}
-        return _run_on_desktop(cmd, **{**kw, "env": background_env(kw.get("env"))})
-    return subprocess.run(cmd, **_kw(kw))
+        held = pc_gate.acquire(pc_gate.label_of(cmd))
+        try:
+            return _run_on_desktop(cmd, **{**kw, "env": pc_gate.with_holder(background_env(kw.get("env")))})
+        finally:
+            if held:
+                pc_gate.release()
+    return pc_gate.run(cmd, **_kw(kw))
 
 
 def call_background(cmd, **kw):
-    """subprocess.call for a game window: no activation, MC_NO_FOCUS=1; a `java` process runs on the hidden desktop (Windows)."""
+    """subprocess.call for a game window (see popen_background)."""
     if _use_desktop(cmd):
         return popen_background(cmd, **kw).wait()
-    return subprocess.call(cmd, **_kw(kw))
+    return pc_gate.run(cmd, **_kw(kw)).returncode
+
+
+def popen_game(cmd, **kw):
+    """subprocess.Popen for a game process that is no window (local mc_serve, mc_bot, a bench probe): the same gate (one PC game
+    session at a time, below-normal priority, half the cores) and nothing else. Never start these with a bare subprocess call."""
+    return pc_gate.popen(cmd, **kw)
+
+
+def run_game(cmd, **kw):
+    """subprocess.run for a game process that is no window (see popen_game)."""
+    return pc_gate.run(cmd, **kw)
+
+
+def call_game(cmd, **kw):
+    """subprocess.call for a game process that is no window (see popen_game)."""
+    return pc_gate.run(cmd, **kw).returncode
 
 
 def foreground_window():

@@ -439,6 +439,10 @@ pub struct VoxConfig {
     pub porter_max_per_village: i32,
     /// Alpha 5: Time of day at which a Master (an elder) stops working.
     pub elder_work_end: i32,
+    /// Alpha 5: Time of day at which a fisherman starts work (the village starts at `schedule.work-start`).
+    pub hours_early_start: i32,
+    /// Alpha 5: Time of day at which a librarian, cartographer or nitwit starts the day.
+    pub hours_late_start: i32,
     /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000).
     pub growth_baby_ticks: i32,
     /// Alpha 5: Percent of the guards on duty by day (the rest are off duty, arms folded).
@@ -854,6 +858,8 @@ impl Default for VoxConfig {
             deliver_give_up: 2400,
             porter_max_per_village: 4,
             elder_work_end: 7000,
+            hours_early_start: 500,
+            hours_late_start: 3000,
             growth_baby_ticks: 48000,
             duty_day_watch_share: 33,
             duty_night_watch_share: 67,
@@ -1296,6 +1302,8 @@ impl VoxConfig {
             "deliver.give-up" => self.deliver_give_up = parse_int(v, 200, 24000)?,
             "porter.max-per-village" => self.porter_max_per_village = parse_int(v, 0, 64)?,
             "elder.work-end" => self.elder_work_end = parse_int(v, 0, 24000)?,
+            "hours.early-start" => self.hours_early_start = parse_int(v, 0, 12000)?,
+            "hours.late-start" => self.hours_late_start = parse_int(v, 0, 12000)?,
             "growth.baby-ticks" => self.growth_baby_ticks = parse_int(v, 24000, 720000)?,
             "duty.day-watch-share" => self.duty_day_watch_share = parse_int(v, 0, 100)?,
             "duty.night-watch-share" => self.duty_night_watch_share = parse_int(v, 0, 100)?,
@@ -1677,6 +1685,8 @@ impl VoxConfig {
         ("deliver.give-up", self.deliver_give_up.to_string()),
         ("porter.max-per-village", self.porter_max_per_village.to_string()),
         ("elder.work-end", self.elder_work_end.to_string()),
+        ("hours.early-start", self.hours_early_start.to_string()),
+        ("hours.late-start", self.hours_late_start.to_string()),
         ("growth.baby-ticks", self.growth_baby_ticks.to_string()),
         ("duty.day-watch-share", self.duty_day_watch_share.to_string()),
         ("duty.night-watch-share", self.duty_night_watch_share.to_string()),

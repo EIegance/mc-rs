@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::biome_registry::{valid_name, BiomeRegistry, FIRST_CUSTOM_BIOME, LAST_CUSTOM_BIOME, VANILLA_BIOME_NAMES};
 use crate::canonical;
-use crate::document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
+use crate::document::{ConfigError, MigrationStep, WorldgenConfig, FIRST_FORMAT, MIGRATIONS};
 use crate::store::ENGINE_VERSION;
 use crate::types::GenConfig;
 
@@ -210,7 +210,7 @@ pub fn write_pack(cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, previ
         "name": name,
         "author": meta.author.trim(),
         "description": meta.description.trim(),
-        "config_format": FORMAT_VERSION,
+        "config_format": cfg.format(),
         "engine": ENGINE_VERSION,
         "config_hash": cfg.content_hash_full(),
         "created_by": created_by,
@@ -400,14 +400,14 @@ pub fn load_parts(
     if written != Some(config_format as u64) {
         return Err(PackError::Manifest(format!("config_format is {} but {CONFIG} says format {}", config_format, written.map_or("nothing".to_string(), |f| f.to_string()))));
     }
-    let migrated = config_format < FORMAT_VERSION;
     let config = WorldgenConfig::from_value_with_migrations(value, first, steps)?;
+    let migrated = config_format < config.format();
     let issues = config.validate();
     if !issues.is_empty() {
         return Err(ConfigError::Invalid(issues).into());
     }
     if migrated {
-        warnings.push(format!("the config was written in format {config_format} and was upgraded to format {FORMAT_VERSION}"));
+        warnings.push(format!("the config was written in format {config_format} and was upgraded to format {}", config.format()));
     } else if config.content_hash_full() != config_hash {
         warnings.push(format!("{CONFIG} does not match the hash in {MANIFEST}: the pack was changed after it was exported"));
     }

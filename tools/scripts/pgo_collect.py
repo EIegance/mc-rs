@@ -66,7 +66,7 @@ def server_props(rd, seed, flat, monsters):
 
 def start_server(exe_dir, files, env):
     srv_log = open(files.parent / (files.name + ".server.log"), "w", encoding="utf-8")
-    p = subprocess.Popen([str(Path(exe_dir) / "mc_serve.exe"), "--host", "127.0.0.1", "--port", str(PORT), "--world", str(files / "world"), "--files", str(files),
+    p = bgproc.popen_game([str(Path(exe_dir) / "mc_serve.exe"), "--host", "127.0.0.1", "--port", str(PORT), "--world", str(files / "world"), "--files", str(files),
                           "--jar", str(cross_build.ROOT / "vendor-private" / "1.6.4" / "client.jar")],
                          cwd=str(files), env=env, stdout=srv_log, stderr=subprocess.STDOUT, stdin=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p._log = srv_log  # noqa: SLF001

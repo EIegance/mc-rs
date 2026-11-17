@@ -1,0 +1,26 @@
+# VOX A5-2 (guard look): a Rust-only scene of guards on the villager model, left to right: off duty (arms folded, rank 1 badge), sword only, iron armour and sword
+# (Centurion), diamond armour and no weapon (arms by the sides, Optio), a swing (iron chest and helmet, sword), leather and sword seen from the side (yaw 90: the
+# weapon arm out, the other by the side), a bandit (dark red). `vox` is metadata 17: profession 15 | level 2 << 8 | rank << 14. `rustonly=1` keeps it out of the
+# oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.4
+z=24.5
+yaw=0
+pitch=6
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 11.7 4 28.5 yaw=180 profession=3 vox=16911
+e2=villager 13.1 4 28.5 yaw=180 profession=3 vox=527 held=267
+e3=villager 14.5 4 28.5 yaw=180 profession=3 vox=49679 held=267 helmet=306 chest=307 legs=308 boots=309
+e4=villager 15.9 4 28.5 yaw=180 profession=3 vox=33295 helmet=310 chest=311 legs=312 boots=313
+e5=villager 17.3 4 28.5 yaw=180 profession=3 vox=527 held=267 helmet=306 chest=307 attack=0.5
+e6=villager 18.7 4 28.5 yaw=90 profession=3 vox=16911 held=267 helmet=298 chest=299
+e7=villager 20.1 4 28.5 yaw=180 profession=3 vox=66063 held=267 chest=299
+e8=villager 21.5 4 28.5 yaw=180 profession=0

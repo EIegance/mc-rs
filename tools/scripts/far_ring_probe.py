@@ -40,7 +40,7 @@ def start_server(a, files, far_max, view):
     (files / "ops.txt").write_text("Bench\n")
     out = open(files / "server.out", "w", encoding="utf-8")
     env = dict(os.environ, MC_TICKSTAT="2")
-    p = subprocess.Popen([str(server), "--world", str(files / "world"), "--files", str(files), "--host", "127.0.0.1", "--port", str(PORT), "--view", str(view),
+    p = bgproc.popen_game([str(server), "--world", str(files / "world"), "--files", str(files), "--host", "127.0.0.1", "--port", str(PORT), "--view", str(view),
                           "--op", "Bench", "--jar", str(jar)], cwd=files, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.PIPE, env=env)
     return p, out
 

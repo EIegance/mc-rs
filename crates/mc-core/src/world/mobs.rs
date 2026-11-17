@@ -621,6 +621,10 @@ impl World {
             }
         }
         if fresh {
+            if l.is_villager {
+                // alpha 5 (A5-3): a blow wears a guard's armour (nothing without the overhaul)
+                w.vox_guard_hit_wear(l);
+            }
             w.entity_notify(EntityEvent::Status { entity: e.network_id, status: 2 });
             // markDamaged (not for drowning): knockback resistance 0
             if !drown {

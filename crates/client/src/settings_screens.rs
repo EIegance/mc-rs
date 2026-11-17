@@ -72,6 +72,7 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
     for s in mc_settings::SETTINGS.iter().filter(|s| s.shown == Shown::Launcher) {
         m.insert(s.key.to_string(), if settings_store::bool_value(s.key).unwrap_or(true) { "on" } else { "off" }.to_string());
     }
+    m.insert(crate::hires_shot::SETTING.to_string(), crate::hires_shot::word());
     m.insert("f3_day_counter".to_string(), if crate::settings_store::f3_day_counter() { "on" } else { "off" }.to_string());
     m.insert("tab_ping_number".to_string(), if crate::settings_store::tab_ping_number() { "on" } else { "off" }.to_string());
     m.insert("update_from_servers".to_string(), if crate::settings_store::update_from_servers() { "on" } else { "off" }.to_string());
@@ -99,7 +100,7 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" || crate::inv_sort::KEYS.contains(&s.key) || crate::mouse_tweaks::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || crate::backport::KEYS.contains(&s.key) || s.shown == Shown::Launcher {
+        if s.key == "option_hints" || s.key == crate::hires_shot::SETTING || crate::inv_sort::KEYS.contains(&s.key) || crate::mouse_tweaks::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || crate::backport::KEYS.contains(&s.key) || s.shown == Shown::Launcher {
             settings_store::with(|st| st.set(s.key, word.as_deref()));
             settings_store::save_if_dirty();
         } else if ext_options::KEYS.contains(&s.key) {

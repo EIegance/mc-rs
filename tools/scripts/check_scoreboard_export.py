@@ -15,6 +15,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "scripts"))
 from check_world_export import free_ports, nbt  # noqa: E402
@@ -24,7 +27,7 @@ EXE = ".exe" if sys.platform == "win32" else ""
 
 def run_with_commands(cmd, marker, commands, cwd=None, gap=0.5):
     """Runs cmd; once a line with marker appears types the commands (a pause between them), then stop."""
-    p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = bgproc.popen_game(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     out = []
 
     def feed():

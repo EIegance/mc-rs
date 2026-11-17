@@ -220,6 +220,11 @@ fn bench_tile(out: &mut String) {
 pub fn run_cli(args: &[String]) {
     let path = args.iter().position(|a| a == "--regen-bench").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "regen-bench.txt".into());
     let quick = args.iter().any(|a| a == "--quick");
+    // `--sizes 32,48`: only these area sides (the builder's limit check)
+    let sizes: Vec<i32> = args.iter().position(|a| a == "--sizes").and_then(|i| args.get(i + 1)).map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_default();
+    if !sizes.is_empty() {
+        return run_with(&path, &sizes, if quick { 1 } else { 3 });
+    }
     run_with(&path, if quick { &[12, 16] } else { &[12, 16, 24, 32] }, if quick { 1 } else { 3 });
 }
 
@@ -258,7 +263,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("regen-bench-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("out.txt");
-        if mode == "quick" {
+        let sizes: Vec<i32> = mode.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if !sizes.is_empty() {
+            // MC_REGEN_BENCH=32,48: just these area sides, one run each (the builder's limit)
+            super::run_with(path.to_str().unwrap(), &sizes, 1);
+        } else if mode == "quick" {
             super::run_with(path.to_str().unwrap(), &[12, 16], 1);
         } else {
             super::run_with(path.to_str().unwrap(), &[12, 16, 24, 32], 2);

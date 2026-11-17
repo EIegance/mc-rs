@@ -48,9 +48,15 @@ pub fn f3_combo(code: i32, shift: bool, modern_f3: bool) -> Option<F3Combo> {
 }
 
 /// A key press in `Minecraft.runTick`'s keyboard loop (`Keyboard.getEventKey()` with the key down). Screens get the
-/// key as well, as in vanilla: this only toggles the HUD or asks for a screenshot.
-pub fn key_pressed(game: Option<&mut Game>, code: i32, screen_open: bool) {
+/// key as well, as in vanilla: this only toggles the HUD or asks for a screenshot. `shift`: Shift is held; `hires_key`: the binding of the
+/// High-Res Screenshot key (`hires_shot`, Shift + F2 by default: Shift + F2 asks for that picture and not for F2's; `NO_KEY` outside the
+/// parity menus' reach: the caller passes it only when the extension keys are live).
+pub fn key_pressed(game: Option<&mut Game>, code: i32, screen_open: bool, shift: bool, hires_key: i32) {
     if !acts(code, screen_open) {
+        return;
+    }
+    if let Some(crate::hires_shot::Shot::HiRes) = crate::hires_shot::shot_for(code, shift, hires_key) {
+        crate::hires_shot::request(crate::hires_shot::Request::default());
         return;
     }
     match code {
@@ -88,7 +94,7 @@ pub fn take_screenshot(game_dir: &Path, w: i32, h: i32) -> Option<String> {
 }
 
 /// `yyyy-MM-dd_HH.mm.ss` in local time (`Screenshot.DATE_FORMAT`).
-fn file_stamp(now_ms: i64) -> String {
+pub(crate) fn file_stamp(now_ms: i64) -> String {
     let local = now_ms + time::local_offset_minutes() * 60_000;
     let (y, m, d, h, min) = time::civil(local);
     let s = local.div_euclid(1000).rem_euclid(60);
@@ -96,7 +102,7 @@ fn file_stamp(now_ms: i64) -> String {
 }
 
 /// `nextScreenshotFile`: the first of `<stamp>.png`, `<stamp>_2.png`, ... that does not exist yet.
-fn next_file(dir: &Path, stamp: &str) -> PathBuf {
+pub(crate) fn next_file(dir: &Path, stamp: &str) -> PathBuf {
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{stamp}.png") } else { format!("{stamp}_{n}.png") };
@@ -119,6 +125,24 @@ mod tests {
         assert!(!acts(KEY_F1, true) && !acts(KEY_F5, true));
         assert!(acts(KEY_F2, true) && acts(KEY_F2, false));
         assert!(acts(1, true));
+    }
+
+    /// HIRES-SHOT: Shift + F2 asks for the high-res picture and not also for F2's; plain F2 asks for F2's only.
+    #[test]
+    fn shift_f2_is_the_high_res_picture_only_and_plain_f2_stays_vanilla() {
+        use crate::hires_shot::{take_request, DEFAULT_KEY};
+        // (the statics are the process's: this is the one test that presses F2)
+        let _ = take_request();
+        SCREENSHOT_PENDING.store(false, Ordering::Relaxed);
+        key_pressed(None, KEY_F2, false, true, DEFAULT_KEY);
+        assert!(take_request().is_some());
+        assert!(!SCREENSHOT_PENDING.load(Ordering::Relaxed), "F2's picture was not asked for");
+        key_pressed(None, KEY_F2, false, false, DEFAULT_KEY);
+        assert!(take_request().is_none());
+        assert!(SCREENSHOT_PENDING.swap(false, Ordering::Relaxed), "plain F2 asks for the vanilla picture");
+        // a screen open does not matter, as for F2
+        key_pressed(None, KEY_F2, true, true, DEFAULT_KEY);
+        assert!(take_request().is_some());
     }
 
     /// PARITY-CLIENT 6: the vanilla F3 combinations.

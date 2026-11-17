@@ -491,6 +491,12 @@ pub struct VoxVillage {
     pub forge_weapon: u8,
     /// Alpha 5 (A5-1, runtime): the `beats::uuid_hash` of the village's adult guards at the last dawn, sorted: the day and night watch rota ranks over it (`work::on_watch`).
     pub guard_watch: Vec<u64>,
+    /// Alpha 5 (A5-3, runtime, rebuilt at each dawn): the `beats::uuid_hash` of the unemployed adults the village uses as porters (`porter.max-per-village`, sorted),
+    /// the percent of production it loses for its missing essential links (`work::production_loss_pct`; 0 with `vox-village-work` off) and the part of its adults
+    /// that went unfed (what the Food link reads).
+    pub porters: Vec<u64>,
+    pub prod_loss: u8,
+    pub unfed_pct: u8,
     pub barracks_beds: i32,
     pub professions: i32,
     pub clothing_level: i32,

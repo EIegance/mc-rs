@@ -142,6 +142,11 @@ impl SeedInfo {
             return None;
         }
         let config: GenConfig = serde_json::from_slice(&json).ok()?;
+        // the same rule as a local config (`store.rs`): a config the generator would not accept (octave counts, zero divisors, empty tables)
+        // builds no seed terrain, instead of allocating what it asks for
+        if !mc_worldgen_config::validate(&config).is_empty() {
+            return None;
+        }
         Some(SeedInfo { seed, config: Arc::new(config), bounds: WorldBounds { min_y, max_y } })
     }
 

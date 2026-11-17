@@ -1010,6 +1010,11 @@ impl StructureBed {
         self.v3.settled()
     }
 
+    /// Draws with the Studio's shared 3D look (the far terrain switch included).
+    pub fn sync_look(&mut self, shared: &crate::vk3d::ViewLook) {
+        self.v3.set_shared_look(shared);
+    }
+
     pub fn progress(&self) -> Option<(String, usize, usize)> {
         self.v3.progress()
     }

@@ -442,13 +442,6 @@ Changed from the default.", def.help));
             }
         });
     }
-    if def.key == "extended-view-distance" {
-        let vd: i32 = view.props.get("view-distance").and_then(|v| v.parse().ok()).unwrap_or(10);
-        let on = view.props.get(def.key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        if vd > 15 && !on {
-            ui.colored_label(WARN, format!("view-distance is {vd}: without this extension the server limits it to 15."));
-        }
-    }
 }
 
 pub fn extensions_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool) -> Vec<Action> {

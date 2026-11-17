@@ -85,8 +85,15 @@ pub fn stack_to_nbt(s: &ItemStack) -> NbtCompound {
     c
 }
 
+/// The placeholder id of an item this build lacks outside the placeholder ranges (the first id of 2300..=32000, `fallback::unknown_item_ref`):
+/// the stack then has a registered item (`max_size()` works) with its count and damage kept, as the network path gives an unknown id.
+const UNKNOWN_ITEM_PLACEHOLDER: i32 = 2300;
+
 pub fn stack_from_nbt(c: &NbtCompound) -> Option<ItemStack> {
-    let id = gi(c, "id")?;
+    let mut id = gi(c, "id")?;
+    if crate::item::by_id(id).is_none() {
+        id = UNKNOWN_ITEM_PLACEHOLDER;
+    }
     let mut s = ItemStack::new(id, gi(c, "Count")?, gi(c, "Damage").unwrap_or(0));
     if let Some(t) = c.get_compound("tag") {
         s.nbt = Some(t.clone());
@@ -793,5 +800,25 @@ mod tests {
         v3.put("V", Nbt::Int(3));
         assert!(w2.vox_villages_load(&v3));
         assert!(w2.vox.as_ref().unwrap().stores.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod unknown_item_tests {
+    use super::*;
+
+    /// A saved record of an item id this build lacks (1000 is in the vanilla gap, 30000 in the placeholder range) loads as a registered
+    /// placeholder stack: no panic, `max_size()` and `max_damage()` work, the count is kept.
+    #[test]
+    fn an_unknown_item_id_in_a_vox_record_loads_as_the_placeholder() {
+        for id in [1000, 30000, -7] {
+            let mut c = NbtCompound::new();
+            c.put("id", Nbt::Int(id));
+            c.put("Count", Nbt::Byte(3));
+            c.put("Damage", Nbt::Short(5));
+            let s = stack_from_nbt(&c).expect("the record loads");
+            assert_eq!(s.size, 3, "id {id}: the count is kept");
+            assert!(s.max_size() > 0 && s.max_damage() >= 0, "id {id}: the stack operations work");
+        }
     }
 }
