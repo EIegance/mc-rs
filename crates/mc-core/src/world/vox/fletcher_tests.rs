@@ -60,7 +60,7 @@ fn vox_a59_the_choice_is_a_bow_for_a_bare_post_then_arrows_then_a_sounder_bow() 
     let (to, st) = choose_bow_delivery(&c, &own, &[([5, 61, 5], &armed), (POST, &bare)]).unwrap();
     assert_eq!((to, st.id, st.size), (POST, BOW, 1), "the bare post first, though it comes later in order");
     let (to, st) = choose_bow_delivery(&c, &own, &[(POST, &armed)]).unwrap();
-    assert_eq!((to, st.id, st.size), (POST, ARROW, 16), "a bow and no arrows: a stack of arrows");
+    assert_eq!((to, st.id, st.size), (POST, ARROW, 32), "a bow and no arrows: a stack of arrows");
     let full = post_store(&[bow(0), ItemStack::new(ARROW, 40, 0)]);
     assert!(choose_bow_delivery(&c, &own, &[(POST, &full)]).is_none(), "stocked: nothing to bring");
     // a worn bow at the post (10 % left) is swapped for the sound one, a middling one (60 %) is not
@@ -76,18 +76,18 @@ fn vox_a59_the_choice_is_a_bow_for_a_bare_post_then_arrows_then_a_sounder_bow() 
 }
 
 #[test]
-fn vox_a59_a_fletcher_makes_a_bow_and_sixteen_arrows_a_day_up_to_its_stock() {
+fn vox_a59_a_fletcher_makes_a_bow_and_thirty_two_arrows_a_day_up_to_its_stock() {
     let mut w = flat(VoxConfig::default());
     village(&mut w, 0);
     fletcher(&mut w);
     run(&mut w, 6000, 300);
-    assert_eq!((bows(&w, TABLE), count(&w, TABLE, ARROW)), (vec![0], 16), "one day's work");
+    assert_eq!((bows(&w, TABLE), count(&w, TABLE, ARROW)), (vec![0], 32), "one day's work");
     run(&mut w, 6000 + 24000, 300);
-    assert_eq!((bows(&w, TABLE).len(), count(&w, TABLE, ARROW)), (2, 32));
+    assert_eq!((bows(&w, TABLE).len(), count(&w, TABLE, ARROW)), (2, 64));
     for d in 2..8 {
         run(&mut w, 6000 + 24000 * d, 300);
     }
-    assert_eq!((bows(&w, TABLE).len(), count(&w, TABLE, ARROW)), (2, 64), "the store stops at its stock");
+    assert_eq!((bows(&w, TABLE).len(), count(&w, TABLE, ARROW)), (2, 128), "the store stops at its stock");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn vox_a59_a_fletcher_walks_the_bow_and_then_the_arrows_to_the_post() {
             break;
         }
     }
-    assert_eq!(count(&w, POST, ARROW), 16, "t {t}, table {:?}", count(&w, TABLE, ARROW));
+    assert_eq!(count(&w, POST, ARROW), 20, "all the table had (a stack is up to 32), t {t}, table {:?}", count(&w, TABLE, ARROW));
 }
 
 #[test]
@@ -268,10 +268,10 @@ fn vox_a59_a_guard_on_duty_with_a_bow_and_arrows_shoots_the_zombie_and_the_bow_w
 fn vox_a59_out_of_arrows_the_guard_takes_the_sword_back_and_fights_in_melee() {
     let mut w = flat(VoxConfig::default());
     village_at_post(&mut w);
-    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 2, 0)]);
-    zombie_at(&mut w, 12.5, 0.5);
+    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 1, 0)]);
+    zombie_at(&mut w, 18.5, 0.5);
     run(&mut w, 6000, 600);
-    assert_eq!(count(&w, POST, ARROW), 0, "both arrows were shot");
+    assert_eq!(count(&w, POST, ARROW), 0, "the arrow was shot (H3: at the far enemy; close up the sword)");
     let m = mob(&w, g);
     assert_eq!(m.living.equipment[0].as_ref().map(|s| s.id), Some(SWORD), "the sword is back in hand");
     assert!(m.goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::MeleeAttack { .. })) && !m.goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::ProjectileAttack { .. })));
@@ -312,9 +312,7 @@ fn vox_a59_a_guard_without_the_overhaul_parts_is_untouched() {
     assert_ne!(mob(&w, g).living.equipment[0].as_ref().map(|s| s.id), Some(BOW));
 }
 
-// ---- H3 (review 2026-11-16 F1 / F4; user 2026-11-16: situational bows, the Ledger rule). Written without a compile. ----
-// NOTE(builder): the alpha-5 cases above that expect a guard to take the bow as soon as its post holds one (an idle archer, the 15-block range, the skeleton's
-// damage, 16 arrows a day) describe the behaviour H3 replaced: rewrite them to the situations below.
+// ---- H3 (review 2026-11-16 F1 / F4; user 2026-11-16: situational bows, the Ledger rule, the aggressor list) ----
 
 mod h3 {
     use super::super::archers::{point_segment_d2, stall_step, use_bow, BowSituation};
@@ -392,16 +390,431 @@ mod h3 {
         assert_eq!((to, st.id, st.size), ([5, 61, 5], ARROW, 32));
     }
 
-    // TODO(builder): the world cases (rigs: `guard_at_post` style helpers above, `walk_tests::{flat, put, spawn, run}`):
-    // - shoots at an unreachable target: a zombie behind a 3-high fence 5 blocks away; after `archer.stall-ticks` the guard holds the bow and an arrow entity
-    //   exists; the zombie takes `archer.damage` 3 at level 1 (assert the same 3 at 4 and at 14 blocks: F1).
-    // - uses the bow from a wall: the guard on a 4-high wall, the zombie at its foot: bow in hand within 10 ticks, the guard does not walk off the wall.
-    // - does not shoot through a villager: a villager between guard and zombie at 12 blocks: no arrow leaves the store while it stands there.
-    // - swaps to the sword when close: the zombie walks in; inside 3.5 blocks `equipment[0]` is a sword again and the goal is `MeleeAttack` (also checks the
-    //   mid-fight swap, the UNSURE `g.active.retain` in `vox_archer_tick`).
-    // - does not shoot with no arrows: a post with a bow and no arrow: the guard never holds the bow; the last arrow spent mid-fight puts the sword back.
-    // - friends (F4): an arrow whose line crosses a guard and a villager hurts neither (`vox_arrow_passes`) and nobody retargets (`vox_may_target_ally`).
-    // - the Ledger rule: a member that hits a guard is not targeted; a stranger is, and is not again after it died and respawned (until it attacks again).
-    // - supply: two posts, one on a 4-high tower: the first bow goes to the tower (`vox_post_height`, `vox_archer_posts`).
-    // - off: with `vox-guards` or `vox-village-work` off none of this runs (the alpha-2 guard, the vanilla villager).
+    // ---- the world cases ------------------------------------------------------------------------------------------------------------------------------------------
+
+    use super::super::archers::{arrow_damage, can_shoot_now, ARROW_SPEED_CAP, DAMAGE, DAMAGE_LEVEL};
+    use super::super::tactics::{Stance, WATCH_EXTRA, WATCH_TICKS};
+    use super::super::walk_tests::{at, dist, flat, put, run, spawn, vox_of};
+    use super::{bow, count, guard, mob, village_at_post, zombie_at, SWORD};
+    use crate::vox_ext::types::duty;
+
+    /// A 5 x 5 tower, 4 blocks high over the flat ground (top surface y = 65), its guard post in the middle of the top.
+    const TOWER: [i32; 3] = [24, 65, 0];
+
+    fn tower(w: &mut World) {
+        for x in 22..=26 {
+            for z in -2..=2 {
+                for y in 61..=64 {
+                    put(w, x, y, z, 1, 0);
+                }
+            }
+        }
+        put(w, TOWER[0], TOWER[1], TOWER[2], crate::bp_ext::vox_blocks::GUARD_POST, 0);
+    }
+
+    /// A guard on the tower top (the post store `store`), on duty.
+    fn tower_guard(w: &mut World, store: &[ItemStack]) -> u64 {
+        tower(w);
+        for s in store {
+            w.vox.as_mut().unwrap().store_put(TOWER, Prof::Guard.id(), s);
+        }
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        let mut v = VoxVillager::fresh(0);
+        v.prof = Prof::Guard;
+        v.job = Some(TOWER);
+        v.locked = true;
+        v.duty = duty::ON;
+        let mut g = super::super::guards::new_guard(&cfg, 0);
+        g.weapon_tier = 1;
+        v.guard = Some(g);
+        let id = spawn(w, 25.5, 0.5, v);
+        let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!() };
+        World::set_position_and_angles(&mut m.base, &mut m.living, 25.5, 65.0, 0.5, 0.0, 0.0);
+        m.living.equipment[0] = Some(ItemStack::new(272, 1, 0));
+        m.living.attack_damage = None;
+        id
+    }
+
+    fn set_target(w: &mut World, who: u64, target: u64) {
+        let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&who) else { panic!() };
+        m.mob.attack_target = Some(target);
+    }
+
+    fn in_hand(w: &World, who: u64) -> Option<i32> {
+        mob(w, who).living.equipment[0].as_ref().map(|s| s.id)
+    }
+
+    fn arrow_damages(w: &World) -> Vec<f64> {
+        w.entity_map.values().filter_map(|e| if let Entity::Arrow(a) = e { Some(a.damage) } else { None }).collect()
+    }
+
+    fn ctx_of(m: &crate::entity::PathMob) -> AnimalCtx {
+        AnimalCtx {
+            kind: MobKind::Villager,
+            age: 0,
+            in_love: 0,
+            attack_target: m.mob.attack_target,
+            safe_fall: 3,
+            tame: Default::default(),
+            vil: m.vil.clone(),
+            witch_aggressive: false,
+            dmd: None,
+            hunter: false,
+            hunt_cd: Default::default(),
+        }
+    }
+
+    fn villager_at(w: &mut World, x: f64, z: f64, prof: Prof) -> u64 {
+        let mut v = VoxVillager::fresh(0);
+        v.prof = prof;
+        spawn(w, x, z, v)
+    }
+
+    fn golem_at(w: &mut World, x: f64, z: f64) -> u64 {
+        let mut m = w.new_animal(MobKind::IronGolem, x, 61.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        w.add_loaded_entity(Entity::PathMob(m));
+        w.next_entity_id
+    }
+
+    fn player_at(w: &mut World, name: &str, x: f64, z: f64) -> u64 {
+        let mut p = w.new_server_player(name, (0, 60, 0), 0, 0);
+        World::set_position_and_angles(&mut p.base, &mut p.living, x, 61.0, z, 0.0, 0.0);
+        p.base.on_ground = true;
+        p.spawn_protection_ticks = 0;
+        let id = w.add_player_entity(Entity::Player(Box::new(p)));
+        w.player_ids.push(id);
+        w.players.push((x, 61.0, z));
+        id
+    }
+
+    #[test]
+    fn vox_h3_the_arrow_takes_the_same_hit_at_any_range_and_a_point_more_each_second_level() {
+        // the hit is ceil(speed * damage): the launch speed is 1.6 (plus the spread's noise), the flight to 20 blocks loses up to a fifth of it
+        for v in [1.25f64, 1.4, 1.5, 1.6, 1.65] {
+            assert_eq!((v * arrow_damage(1, 1.0)).ceil(), 3.0, "speed {v}");
+            assert_eq!((v * arrow_damage(5, 1.0)).ceil(), 5.0, "speed {v}");
+        }
+        assert!((arrow_damage(1, 1.0) * ARROW_SPEED_CAP - DAMAGE).abs() < 1e-9 && (arrow_damage(3, 1.0) * ARROW_SPEED_CAP - DAMAGE - 2.0 * DAMAGE_LEVEL).abs() < 1e-9);
+        // a rank or morale bonus scales it
+        assert!(arrow_damage(1, 1.5) > arrow_damage(1, 1.0));
+    }
+
+    #[test]
+    fn vox_h3_can_shoot_now_is_the_bow_rule_for_a_guard_with_a_kit() {
+        assert!(can_shoot_now(true, 12.0, 0.0) && can_shoot_now(true, 5.0, 0.0), "the bow in hand reaches down to the melee range");
+        assert!(!can_shoot_now(false, 12.0, 0.0), "no kit");
+        assert!(!can_shoot_now(true, 3.0, 4.0) && !can_shoot_now(true, 25.0, 0.0), "too close for a bow and too far");
+    }
+
+    #[test]
+    fn vox_h3_a_guard_on_a_tower_shoots_down_stays_up_and_holds_the_wall() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 20, 0)]);
+        // 6 blocks away on the ground, 4 below: 7 blocks off, under the far band's 8: only the height rule gives the bow
+        let z = zombie_at(&mut w, 31.5, 0.5);
+        set_target(&mut w, g, z);
+        let (mut bow_at, mut held_wall, mut dmg) = (None, false, Vec::new());
+        for t in 0..300 {
+            run(&mut w, 6000 + t, 1);
+            if bow_at.is_none() && in_hand(&w, g) == Some(BOW) {
+                bow_at = Some(t);
+            }
+            held_wall |= w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_some_and(|t| t.stance == Stance::HoldWall);
+            dmg.extend(arrow_damages(&w));
+        }
+        assert!(bow_at.is_some_and(|t| t <= 20), "the bow is in hand within a second: {bow_at:?}");
+        assert!(held_wall, "the guard held the wall");
+        let p = at(&w, g);
+        assert!(p.1 >= 64.9 && dist(p, 24.5, 0.5) <= 3.0, "it stayed on the tower: {p:?}");
+        assert!(count(&w, TOWER, ARROW) < 20, "arrows left the post store");
+        assert!(!dmg.is_empty() && dmg.iter().all(|d| (d - dmg[0]).abs() < 1e-9), "the same damage every shot: {dmg:?}");
+        let scale = dmg[0] * ARROW_SPEED_CAP / DAMAGE;
+        assert!((0.8..1.6).contains(&scale), "a level-1 guard's arrow is about {DAMAGE} hit: scale {scale}");
+        let hurt = match w.entity_map.get(&z) {
+            Some(Entity::PathMob(m)) => m.living.health < 20.0 || m.base.removed,
+            _ => true,
+        };
+        assert!(hurt, "the zombie took arrows");
+    }
+
+    #[test]
+    fn vox_h3_the_wall_is_left_to_the_plain_fight_and_the_watch_runs_out_after_the_fight() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 60, 0)]);
+        let z = zombie_at(&mut w, 31.5, 0.5);
+        set_target(&mut w, g, z);
+        run(&mut w, 6000, 100);
+        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::HoldWall));
+        assert_eq!(w.vox_tactics_watch_cell(g), None, "no watch while it fights");
+        // the enemy is gone: the guard watches from where it held, for 3 to 6 seconds, then the record frees
+        w.remove_entity_now(z);
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+            m.mob.attack_target = None;
+        }
+        run(&mut w, 6100, 12);
+        let cell = w.vox_tactics_watch_cell(g).expect("watching");
+        assert_eq!(cell.1, 65, "from the tower top");
+        let t = w.vox.as_ref().unwrap().rt.tactics.of[&g];
+        assert!(t.until >= 6100 + WATCH_TICKS && t.until <= 6112 + WATCH_TICKS + WATCH_EXTRA as i64, "a watch of 3 to 6 seconds: until {}", t.until);
+        run(&mut w, 6112, WATCH_TICKS + WATCH_EXTRA as i64 + 20);
+        assert_eq!(w.vox_tactics_watch_cell(g), None, "the watch ran out");
+        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::Free));
+        run(&mut w, 6300, 400);
+        assert!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_none(), "a record is forgotten after a while");
+    }
+
+    #[test]
+    fn vox_h3_the_tactics_prune_the_records_of_guards_that_are_gone() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 20, 0)]);
+        w.vox.as_mut().unwrap().rt.tactics.of.insert(987_654, super::super::tactics::Tactic { seen: 0, ..Default::default() });
+        let z = zombie_at(&mut w, 31.5, 0.5);
+        set_target(&mut w, g, z);
+        run(&mut w, 6000, 40);
+        assert!(!w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&987_654), "the stale record is pruned");
+        assert!(w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&g), "the live one stays");
+    }
+
+    #[test]
+    fn vox_h3_a_villager_that_is_no_guard_never_gets_a_tactic_and_a_vanished_enemy_is_no_crash() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let f = villager_at(&mut w, 0.5, 0.5, Prof::Farmer);
+        let z = zombie_at(&mut w, 9.5, 0.5);
+        set_target(&mut w, f, z);
+        run(&mut w, 6000, 60);
+        assert!(w.vox.as_ref().unwrap().rt.tactics.of.is_empty());
+        // a guard whose enemy vanished mid-fight: no panic, no record left pointing at it for ever
+        let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 20, 0)]);
+        let z2 = zombie_at(&mut w, 31.5, 0.5);
+        set_target(&mut w, g, z2);
+        run(&mut w, 6060, 40);
+        w.remove_entity_now(z2);
+        run(&mut w, 6100, 600);
+        assert!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_none_or(|t| t.stance != Stance::HoldWall));
+    }
+
+    #[test]
+    fn vox_h3_a_guard_on_the_level_shoots_from_8_blocks_and_takes_the_sword_when_the_enemy_comes_close() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 30, 0)]);
+        // idle with a kit and no enemy: the sword
+        run(&mut w, 6000, 30);
+        assert_eq!(in_hand(&w, g), Some(SWORD));
+        let z = zombie_at(&mut w, 16.5, 0.5);
+        set_target(&mut w, g, z);
+        let (mut bow_seen, mut shot) = (false, false);
+        let mut close = None;
+        for t in 0..400 {
+            run(&mut w, 6030 + t, 1);
+            bow_seen |= in_hand(&w, g) == Some(BOW);
+            shot |= count(&w, POST, ARROW) < 30;
+            let (gp, zp) = (at(&w, g), at(&w, z));
+            if close.is_none() && dist(gp, zp.0, zp.2) < 2.5 && matches!(w.entity_map.get(&z), Some(Entity::PathMob(m)) if !m.base.removed) {
+                close = Some(t);
+            }
+        }
+        assert!(bow_seen && shot, "the bow came out for the far enemy");
+        assert!(close.is_some(), "the zombie came close");
+        // a moment after it got close the guard fights with the sword (checked at the end: the zombie is dead or adjacent)
+        assert_eq!(in_hand(&w, g), Some(SWORD), "the sword is back");
+        assert!(mob(&w, g).goals.goals.iter().any(|(_, x)| matches!(x, crate::entity::Goal::MeleeAttack { .. })));
+    }
+
+    #[test]
+    fn vox_h3_a_target_that_stalls_the_chase_is_shot_even_when_near() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 30, 0)]);
+        let z = zombie_at(&mut w, 6.5, 0.5);
+        set_target(&mut w, g, z);
+        // the chase has not got closer than 3.6 blocks for 100 ticks (the record the archer check keeps)
+        w.vox.as_mut().unwrap().rt.bow_stall.insert(g, (z, 3.6, 6000 - 100));
+        let mut bow_seen = false;
+        for t in 0..12 {
+            run(&mut w, 6000 + t, 1);
+            bow_seen |= in_hand(&w, g) == Some(BOW);
+        }
+        assert!(bow_seen, "an unreachable target near by is shot");
+    }
+
+    #[test]
+    fn vox_h3_a_villager_or_a_golem_in_the_line_holds_the_fire_and_nobody_in_it_lets_the_bow_out() {
+        let bow_in_first_ticks = |friend: Option<fn(&mut World) -> u64>| -> (bool, i32) {
+            let mut w = flat(VoxConfig::default());
+            village_at_post(&mut w);
+            let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 30, 0)]);
+            let z = zombie_at(&mut w, 14.5, 0.5);
+            if let Some(f) = friend {
+                f(&mut w);
+            }
+            set_target(&mut w, g, z);
+            let mut out = false;
+            for t in 0..8 {
+                run(&mut w, 6000 + t, 1);
+                out |= in_hand(&w, g) == Some(BOW);
+            }
+            (out, count(&w, POST, ARROW))
+        };
+        assert!(bow_in_first_ticks(None).0, "a clear line: the bow comes out");
+        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| villager_at(w, 7.5, 0.5, Prof::Farmer))), (false, 30), "a villager in the line");
+        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| golem_at(w, 7.5, 0.5))), (false, 30), "a golem in the line");
+    }
+
+    #[test]
+    fn vox_h3_a_bow_guard_with_no_arrows_never_holds_the_bow() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[bow(0)]);
+        let z = zombie_at(&mut w, 14.5, 0.5);
+        set_target(&mut w, g, z);
+        for t in 0..60 {
+            run(&mut w, 6000 + t, 1);
+            assert_ne!(in_hand(&w, g), Some(BOW), "tick {t}");
+        }
+    }
+
+    #[test]
+    fn vox_h3_the_first_bow_goes_to_the_post_on_the_tower() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        tower(&mut w);
+        let ground = [10, 61, 10];
+        {
+            let v = w.vox.as_mut().unwrap();
+            v.store_put(ground, Prof::Guard.id(), &ItemStack::new(SWORD, 1, 0));
+            v.store_put(TOWER, Prof::Guard.id(), &ItemStack::new(SWORD, 1, 0));
+        }
+        assert_eq!((w.vox_post_height(TOWER), w.vox_post_height(ground)), (4, 0));
+        let order: Vec<[i32; 3]> = w.vox_archer_posts(0).iter().map(|p| p.0).collect();
+        assert_eq!(order, vec![TOWER, ground], "the wall first; the ground post after it, though its position sorts first");
+        // the same with a bow already on the tower: the next bow goes to the ground post (the fewest bows)
+        let own = {
+            let mut s = Store::new(Prof::Fletcher.id());
+            s.put(9, &bow(0));
+            s
+        };
+        w.vox.as_mut().unwrap().store_put(TOWER, Prof::Guard.id(), &bow(0));
+        let posts = w.vox_archer_posts(0);
+        let (to, st) = choose_bow_delivery(&VoxConfig::default(), &own, &posts).unwrap();
+        assert_eq!((to, st.id), (ground, BOW));
+    }
+
+    #[test]
+    fn vox_h3_a_guards_arrow_flies_through_villagers_golems_and_ledger_members_and_nothing_retargets() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[bow(0)]);
+        let vil = villager_at(&mut w, 3.5, 3.5, Prof::Farmer);
+        let golem = golem_at(&mut w, 5.5, 5.5);
+        let z = zombie_at(&mut w, 20.5, 0.5);
+        let other_guard = villager_at(&mut w, 8.5, 8.5, Prof::Guard);
+        let bandit = {
+            let mut v = VoxVillager::fresh(0);
+            v.bandit = true;
+            spawn(&mut w, 9.5, 9.5, v)
+        };
+        let eve = player_at(&mut w, "Eve", 12.5, 12.5);
+        assert!(w.vox_arrow_passes(Some(g), vil) && w.vox_arrow_passes(Some(g), golem) && w.vox_arrow_passes(Some(g), other_guard));
+        assert!(!w.vox_arrow_passes(Some(g), z), "a zombie is hit");
+        assert!(!w.vox_arrow_passes(Some(g), bandit), "a bandit is hit");
+        assert!(!w.vox_arrow_passes(Some(g), eve), "a stranger is hit (no Ledger: everyone is one)");
+        assert!(!w.vox_arrow_passes(Some(vil), other_guard), "only a guard's arrows pass");
+        assert!(!w.vox_arrow_passes(Some(z), vil) && !w.vox_arrow_passes(None, vil));
+        // a member of the village's Ledger is passed too
+        {
+            let rec = &mut w.vox.as_mut().unwrap().villages[0];
+            rec.ledger = Some(crate::chunk::BlockPos { x: 1, y: 61, z: 1 });
+            rec.members = vec!["Eve".to_string()];
+        }
+        let Some(Entity::PathMob(gm)) = w.entity_map.get(&g) else { panic!() };
+        let gm_ctx = ctx_of(gm);
+        // (the arrow's village: the guard's job post stands in the village)
+        assert!(w.vox_arrow_passes(Some(g), eve), "a member of the Ledger is passed");
+        // no target: a guard takes neither a villager nor a golem; a bandit and a zombie are fair game
+        assert!(!w.vox_may_target_ally(&gm_ctx, vil) && !w.vox_may_target_ally(&gm_ctx, golem) && !w.vox_may_target_ally(&gm_ctx, other_guard));
+        assert!(w.vox_may_target_ally(&gm_ctx, z) && w.vox_may_target_ally(&gm_ctx, bandit));
+    }
+
+    /// An arena village over the VOX record (the guards' `village` field and the aggressor list key on it).
+    fn arena_village(w: &mut World, ids: &[u64]) -> usize {
+        let v = w.villages.new_village();
+        w.villages.arena[v].center = (0, 61, 0);
+        w.villages.arena[v].radius = 40;
+        w.villages.list.push(v);
+        for id in ids {
+            let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) else { panic!() };
+            m.vil.village = Some(v);
+            m.living.village = Some(v);
+        }
+        v
+    }
+
+    /// `VillagerEntity.setAttacker`: the player `pid` hits the villager `vid`.
+    fn player_hits(w: &mut World, vid: u64, pid: u64) {
+        let (x, y, z) = at(w, pid);
+        let ent = w.entity_map.remove(&vid).expect("the villager");
+        if let Entity::PathMob(m) = &ent {
+            w.villager_set_attacker(&m.base, &m.living, crate::world::mobs::Attacker { id: pid, x, y, z, player: true, living: true, looting: 0 });
+        }
+        w.entity_map.insert(vid, ent);
+    }
+
+    fn target_of(w: &World, id: u64) -> Option<u64> {
+        mob(w, id).mob.attack_target
+    }
+
+    #[test]
+    fn vox_h3_a_stranger_that_hits_a_villager_is_a_guards_target_until_it_dies_a_member_never() {
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[]);
+        let vil = villager_at(&mut w, 6.5, 0.5, Prof::Farmer);
+        let eve = player_at(&mut w, "Eve", 10.5, 0.5);
+        arena_village(&mut w, &[g, vil]);
+        run(&mut w, 6000, 60);
+        assert_eq!(target_of(&w, g), None, "nobody hurt anybody: no target");
+        player_hits(&mut w, vil, eve);
+        assert_eq!(w.vox.as_ref().unwrap().rt.aggressors.len(), 1, "the village lists the aggressor");
+        run(&mut w, 6060, 80);
+        assert_eq!(target_of(&w, g), Some(eve), "the guard takes the player that hit another villager");
+        assert_eq!(target_of(&w, vil), None, "and never the villager");
+        // dead (a respawn is a new entity with a new id): the guard drops it and the list has nobody alive
+        if let Some(Entity::Player(p)) = w.entity_map.get_mut(&eve) {
+            p.living.health = 0.0;
+        }
+        {
+            let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
+            assert_eq!(w.vox_nearest_aggressor(&m.base, &ctx_of(m)), None, "a dead aggressor is not a target");
+        }
+        run(&mut w, 6140, 40);
+        assert_eq!(target_of(&w, g), None);
+        let eve2 = player_at(&mut w, "Eve", 10.5, 0.5);
+        run(&mut w, 6180, 80);
+        assert_eq!(target_of(&w, g), None, "forgiven: the new body is not on the list until it attacks again");
+        // a member of the Ledger who hits a villager is no aggressor
+        {
+            let rec = &mut w.vox.as_mut().unwrap().villages[0];
+            rec.ledger = Some(crate::chunk::BlockPos { x: 1, y: 61, z: 1 });
+            rec.members = vec!["Eve".to_string()];
+        }
+        w.vox.as_mut().unwrap().rt.aggressors.clear();
+        player_hits(&mut w, vil, eve2);
+        assert!(w.vox.as_ref().unwrap().rt.aggressors.is_empty());
+        run(&mut w, 6260, 80);
+        assert_eq!(target_of(&w, g), None, "a member is never a target");
+    }
+
+    #[test]
+    fn vox_h3_without_the_overhaul_a_hit_villager_lists_no_aggressor() {
+        let mut w = World::new(true);
+        assert!(w.vox.is_none());
+        w.vox_note_aggressor(0, 1);
+        assert!(w.vox.is_none());
+    }
 }
