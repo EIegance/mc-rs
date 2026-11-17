@@ -38,7 +38,7 @@ def free_port():
 
 def survey(a, preset, seed):
     exe = Path(a.bin) / "mc-world-studio.exe"
-    out = subprocess.run([str(exe), "--survey", preset, str(seed)], capture_output=True, text=True, timeout=600)
+    out = bgproc.run_game([str(exe), "--survey", preset, str(seed)], capture_output=True, text=True, timeout=600)
     print(out.stdout, out.stderr, flush=True)
     return out.stdout
 

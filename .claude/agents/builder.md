@@ -67,6 +67,8 @@ Work fast and stay in scope.
 ## Rules
 - Game windows only through `tools/scripts/bgproc.py` or the test harness (no focus, no cursor grab on the user's PC);
   never pass `--user`. Kill every process you start.
+  Game runs on the PC (clients, local servers, bots, benches) go through bgproc (`popen_background` / `popen_game`; no bare launches): one
+  agent game session at a time machine-wide, below-normal, half the cores (`docs/ref/WORKFLOW.md`, operational notes).
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root. NEVER delete or `git worktree remove` ANY worktree, not even one you created: every worktree holds junctions into the
   main checkout and a delete wipes the user's jars, goldens, reference and JDK (2026-10-14, 2026-11-16). Leave it for the

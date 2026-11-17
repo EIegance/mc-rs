@@ -26,6 +26,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
@@ -85,7 +88,7 @@ def boot(target, workdir, log, mc_serve):
     else:
         cmd = [str(mc_serve), "--files", str(workdir), "--jar", str(s.GAME / "client.jar")]
     out = open(log, "wb")
-    return subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT)
+    return bgproc.popen_game(cmd, cwd=workdir, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT)
 
 
 def wait_ready(rcon_port, proc, timeout=420):
