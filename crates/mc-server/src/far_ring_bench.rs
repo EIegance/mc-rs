@@ -187,6 +187,10 @@ fn build(dir: &Path) -> (i32, i32, i32) {
             if let Some(level) = root.get_compound_mut("Level") {
                 level.put("xPos", Nbt::Int(cx));
                 level.put("zPos", Nbt::Int(cz));
+                // (their positions are absolute: a copy would refuse to load; the far ring strips both anyway)
+                level.put("Entities", Nbt::List(mc_core::nbt::NbtList::new()));
+                level.put("TileEntities", Nbt::List(mc_core::nbt::NbtList::new()));
+                level.remove("TileTicks");
             }
             st.write(cx, cz, &root);
         }
