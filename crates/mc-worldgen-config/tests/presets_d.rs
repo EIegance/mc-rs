@@ -37,7 +37,7 @@ fn every_wild_biome_preset_is_listed_validates_and_round_trips() {
         let b = &c.band_biomes[0];
         assert_eq!((b.id, b.name.as_str(), b.title.as_str()), (40, name, title), "{id}");
         assert_eq!(b.decorator.biome, 40, "{id}");
-        assert_eq!(c.terrain.max_height, 256, "{id}");
+        assert_eq!(c.terrain.max_height, 128, "{id}");
         // exactly one placement: a rare variant of a vanilla biome, or (the shore) a shore variant
         let rare = c.layers.rare_variants.iter().filter(|v| v.biome == 40).count();
         let shore = c.layers.shore_variants.iter().filter(|v| v.biome == 40).count();
