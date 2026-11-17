@@ -78,7 +78,8 @@ the coordinator merges. In the main checkout: do not commit.
   report instead of doing it - unless the brief says "scope: extend freely".
 - Kill every helper process you start (load generators, servers, monitors) before you report; check with
   `Get-CimInstance Win32_Process` / `ps`. Orphaned `while True: pass` loops once pinned the user's CPU for hours.
-- Never delete a worktree, a `target*` dir you did not create, or any directory containing junctions.
+- Never delete or `git worktree remove` any worktree (even your own: its junctions reach the main checkout's jars, goldens,
+  reference and JDK), a `target*` dir you did not create, or any directory containing junctions.
 - `rm -rf` / `Remove-Item -Recurse` only on an explicit path that contains your own agent id (`*agent-<your id>*`) or a
   scratch dir you created this session; never on a glob or parent such as `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
   root (2026-10-25 an agent emptied `U:/mcwt/`, the coordinator's logs and land lock).
