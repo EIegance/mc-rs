@@ -306,6 +306,7 @@ mod tests {
         let server = UpdateServer::new(updates, 9, Some(ed25519::public_key(&evil))).with_rate(0);
         let announce = server.announce().unwrap();
         let addr = game_port(server);
+        std::fs::create_dir_all(d.path().join("install")).unwrap();
         let job = Job {
             address: addr,
             announce,
@@ -331,6 +332,7 @@ mod tests {
         let server = UpdateServer::new(updates, 5, Some(ed25519::public_key(&SEED))).with_rate(0);
         let announce = server.announce().unwrap();
         let addr = game_port(server);
+        std::fs::create_dir_all(d.path().join("install")).unwrap();
         let job = Job { address: addr, announce, game_dir: d.path().join("game"), install_dir: d.path().join("install"), pubkey: None, own_compat: 1, relaunch: Relaunch::default() };
         let r = run_job(&job, &AtomicBool::new(false), &mut |_, _, _| {});
         assert!(matches!(r, Err(UpdateError::NoPublicKey)), "{r:?}");
