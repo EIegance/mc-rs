@@ -199,7 +199,7 @@ fn the_server_wide_limit_is_shared_between_the_players() {
     assert_eq!(s.server.net().players.len(), 3);
     // the readers get ready chunks queued up while nothing may be sent
     let n = s.server.net().players.len();
-    let mut blocked = |s: &mut Stage, on: bool| {
+    let blocked = |s: &mut Stage, on: bool| {
         for i in 0..n {
             s.server.net().players[i].write_backlog = if on { BACKLOG_MAX } else { 0 };
         }
