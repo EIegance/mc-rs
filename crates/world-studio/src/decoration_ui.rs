@@ -56,7 +56,7 @@ const PLACES: [(&str, &str); 4] =
     [("anywhere", "Anywhere"), ("surface", "Dry ground only"), ("underwater", "Under water only"), ("cave_floor", "On cave floors")];
 
 /// (document name, label) of the bases of a custom tree.
-pub const TREE_BASES: [(&str, &str); 13] = [
+pub const TREE_BASES: [(&str, &str); 14] = [
     ("oak", "Oak"),
     ("big_oak", "Big oak"),
     ("birch", "Birch"),
@@ -70,6 +70,7 @@ pub const TREE_BASES: [(&str, &str); 13] = [
     ("mega_spruce", "Mega spruce (2 x 2)"),
     ("fallen_log", "Fallen log"),
     ("dead_tree", "Dead tree"),
+    ("shape", "Custom shape"),
 ];
 
 const VARIANTS: [(&str, &str); 2] = [("brown", "Brown"), ("red", "Red")];
@@ -517,7 +518,7 @@ pub fn add_custom_tree(cur: &Value, idx: usize, base: &str) -> Option<Op> {
             }
             n += 1;
         };
-        v.push(json!({"name": name, "base": base}));
+        v.push(crate::tree_shape_ui::new_tree(&name, base));
         d.insert("custom_trees".into(), Value::Array(v));
         Some(())
     })
@@ -564,6 +565,9 @@ pub fn set_custom_base(cur: &Value, idx: usize, i: usize, base: &str) -> Option<
             }
         }
         t.insert("base".into(), json!(base));
+        if base == "shape" {
+            t.insert("shape".into(), crate::tree_shape_ui::default_shape_json());
+        }
         v[i] = Value::Object(t);
         d.insert("custom_trees".into(), Value::Array(v));
         Some(())
@@ -732,6 +736,7 @@ fn custom_trees(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
                 egui::Grid::new(("custom-grid", sel, i)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                     custom_params(ui, cx, &tp, sel, i, t, base, ops);
                 });
+                egui::CollapsingHeader::new("Preview").id_salt(("tree-preview", &tp)).default_open(true).show(ui, |ui| crate::tree_preview::panel(ui, egui::Id::new(("tree-preview-state", &tp)), t));
                 show_issues(ui, &issues_under(cx, &tp));
             });
         }
@@ -862,6 +867,9 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
     }
     if base.takes(P::Soil) {
         id_list(ui, cx, &format!("{tp}.soil"), "Grows on", "Block ids (comma separated) the tree grows on, and leaves as they are; empty = grass and dirt, which the tree turns to dirt under its trunk", |v| set_custom_key(cx.cur, sel, i, "soil", v), ops);
+    }
+    if base == TreeBase::Shape {
+        crate::tree_shape_ui::rows(ui, cx, tp, t, ops);
     }
 }
 

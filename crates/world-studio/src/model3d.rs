@@ -75,18 +75,18 @@ pub fn orbit_mvp(yaw: f32, pitch: f32, target: [f32; 3], dist: f32, aspect: f32)
 // ------------------------------------------------------------------ the software rasteriser
 
 /// The picture's background (the dark slate of the old turntable).
-const BACKGROUND: [u8; 4] = [41, 46, 56, 255];
+pub(crate) const BACKGROUND: [u8; 4] = [41, 46, 56, 255];
 
-struct Target {
+pub(crate) struct Target {
     w: usize,
     h: usize,
-    rgba: Vec<u8>,
+    pub(crate) rgba: Vec<u8>,
     depth: Vec<f32>,
 }
 
 /// A vertex after the projection: pixel position, depth, 1/w and the attributes (uv, normal, model position) divided by w.
 #[derive(Clone, Copy)]
-struct Pv {
+pub(crate) struct Pv {
     x: f32,
     y: f32,
     z: f32,
@@ -94,7 +94,7 @@ struct Pv {
     a: [f32; 8],
 }
 
-fn project_vertex(mvp: &Mat4, v: &[f32], w: usize, h: usize) -> Option<Pv> {
+pub(crate) fn project_vertex(mvp: &Mat4, v: &[f32], w: usize, h: usize) -> Option<Pv> {
     let c = crate::camera::project(mvp, [v[0], v[1], v[2]]);
     if c[3] <= 1e-4 {
         return None;
@@ -109,12 +109,12 @@ fn project_vertex(mvp: &Mat4, v: &[f32], w: usize, h: usize) -> Option<Pv> {
 }
 
 impl Target {
-    fn new(w: usize, h: usize) -> Self {
+    pub(crate) fn new(w: usize, h: usize) -> Self {
         Target { w, h, rgba: BACKGROUND.iter().copied().cycle().take(w * h * 4).collect(), depth: vec![f32::INFINITY; w * h] }
     }
 
     /// Fills one triangle; `shade` gets the perspective-correct vertex attributes (position, uv, normal) and returns the colour or `None` to discard.
-    fn triangle(&mut self, p: [Pv; 3], write_depth: bool, blend: bool, shade: &dyn Fn(&[f32; 8]) -> Option<[f32; 4]>) {
+    pub(crate) fn triangle(&mut self, p: [Pv; 3], write_depth: bool, blend: bool, shade: &dyn Fn(&[f32; 8]) -> Option<[f32; 4]>) {
         let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
         if area.abs() < 1e-6 {
             return;
