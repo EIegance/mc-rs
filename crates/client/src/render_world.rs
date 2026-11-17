@@ -1499,7 +1499,7 @@ impl WorldRenderer {
         // (a table's buckets: the capacity times the entry and a control byte)
         macro_rules! map_kb {
             ($m:expr, $entry:ty) => {
-                $m.capacity() * (std::mem::size_of::<$entry>() + 1) >> 10
+                ($m.capacity() * (std::mem::size_of::<$entry>() + 1)) >> 10
             };
         }
         // [far, real]: occ n / bytes, vis n / bytes / comps bytes (stripped: n), sort sources n / bytes
@@ -1555,7 +1555,7 @@ impl WorldRenderer {
             ("tsort_jobs_far", self.tsort.jobs[1] as usize),
             ("tsort_first_jobs", self.tsort.jobs[2] as usize),
             ("rw_maps_KB", maps),
-            ("rw_slots_KB", self.slots.capacity() * std::mem::size_of::<Slot>() >> 10),
+            ("rw_slots_KB", (self.slots.capacity() * std::mem::size_of::<Slot>()) >> 10),
         ]
     }
 
@@ -1598,7 +1598,7 @@ impl WorldRenderer {
         } else if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
             let (vis, spill) = crate::frame_log::span("graph_build", || {
-                let vis = m.layers[0].as_ref().and_then(|_| fresh.as_ref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
+                let vis = m.layers[0].as_ref().and(fresh.as_ref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
                 (lean(vis), crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
             });
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
