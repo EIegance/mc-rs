@@ -262,7 +262,8 @@ fn fallen_logs(world: &mut World, c: &Cx, rnd: &JavaRandom, f: &FallenLogs) {
         }
         let (sx, sz) = (c.x + ox, c.z + oz);
         let Some(gy) = surface(world, c, sx, sz) else { continue };
-        let (dx, dz, axis) = if along_x { (1, 0, 4) } else { (0, 1, 8) };
+        // (away from the trunk, so the whole log is 2 or more blocks from the foot)
+        let (dx, dz, axis) = if along_x { (if ox < 0 { -1 } else { 1 }, 0, 4) } else { (0, if oz < 0 { -1 } else { 1 }, 8) };
         let mut run = 0;
         for k in 0..len {
             let (px, pz) = (sx + dx * k, sz + dz * k);

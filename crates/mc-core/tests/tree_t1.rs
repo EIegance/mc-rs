@@ -251,7 +251,9 @@ fn the_jungle_bush_has_a_height_range() {
         // the leaves start at the top log and end 2 above it
         let top_log = ty + n - 1;
         let leaf_y: Vec<i32> = ids(c, 18).iter().map(|p| p.1).collect();
-        assert_eq!((*leaf_y.iter().min().unwrap(), *leaf_y.iter().max().unwrap()), (top_log, top_log + 2));
+        // (the top layer has a radius of 0: its middle is the log's column, which the vanilla bush leaves bare half of the time)
+        assert_eq!(*leaf_y.iter().min().unwrap(), top_log);
+        assert!((top_log + 1..=top_log + 2).contains(leaf_y.iter().max().unwrap()));
         seen.insert(n);
     });
     assert!(grew > 60);
