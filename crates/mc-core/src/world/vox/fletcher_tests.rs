@@ -305,3 +305,26 @@ fn vox_a59_a_guard_without_the_overhaul_parts_is_untouched() {
     assert_eq!(count(&w, POST, ARROW), 8, "nothing shot");
     assert_ne!(mob(&w, g).living.equipment[0].as_ref().map(|s| s.id), Some(BOW));
 }
+
+#[test]
+fn zz_dbg_guard_archer() {
+    let mut w = flat(VoxConfig::default());
+    village_at_post(&mut w);
+    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 12, 0)]);
+    let z = zombie_at(&mut w, 11.5, 0.5);
+    let mut log = String::new();
+    for t in 0..300 {
+        run(&mut w, 6000 + t, 1);
+        if t % 10 == 0 {
+            let m = mob(&w, g);
+            let v = vox_of(&w, g);
+            let zs = match w.entity_map.get(&z) {
+                Some(Entity::PathMob(m)) => format!("z({:.1},{:.1}) hp{}", m.base.x, m.base.z, m.living.health),
+                _ => "z gone".to_string(),
+            };
+            let goals: Vec<String> = m.goals.goals.iter().enumerate().filter(|(i, _)| m.goals.active.contains(i) || matches!(m.goals.goals[*i].1, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })).map(|(i, (_, g))| format!("{}{}:{}", if m.goals.active.contains(&i) { "*" } else { "" }, i, format!("{g:?}").chars().take(18).collect::<String>())).collect();
+            log += &format!("t{t} g({:.1},{:.1}) duty{} flags{:x} hand{:?} tgt{:?} arrows{} {} {:?}\n", m.base.x, m.base.z, v.duty, v.flags, m.living.equipment[0].as_ref().map(|s| s.id), m.mob.attack_target, arrows_flying(&w), zs, goals);
+        }
+    }
+    panic!("DBG\n{log}");
+}
