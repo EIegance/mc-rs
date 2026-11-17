@@ -1085,9 +1085,95 @@ pub struct Job {
     pub count: (i32, i32),
     /// WG-D6: the lowest section index of a slot column and how many it has (vanilla 0 and 16).
     pub rows: (i32, i32),
-    pub origins: Vec<(i32, i32, i32)>,
-    pub vis: Vec<Option<Arc<SectionVis>>>,
+    /// CPU-2: what changed in the window's slots since the last job (the worker keeps its own copy, see [`WindowMirror`]).
+    pub window: WindowDelta,
     pub masks: Vec<((i32, i32, i32), FaceMasks)>,
+}
+
+/// Slots per chunk of [`VisTable`].
+const VIS_CHUNK: usize = 1024;
+
+/// The slots' graph data as a table in chunks of [`VIS_CHUNK`] behind `Arc`s: a finished walk keeps the table it was made from ([`Done::vis`]) for
+/// as long as it is used, and the worker changes the next one in place except for the chunks the old one still holds (`Arc::make_mut`), so keeping
+/// it costs one `Arc` per chunk and not one per slot.
+#[derive(Clone, Default)]
+pub struct VisTable {
+    chunks: Vec<Arc<Vec<Option<Arc<SectionVis>>>>>,
+    len: usize,
+}
+
+impl VisTable {
+    pub fn from_vec(v: Vec<Option<Arc<SectionVis>>>) -> VisTable {
+        let len = v.len();
+        let mut chunks = Vec::with_capacity(len.div_ceil(VIS_CHUNK));
+        let mut it = v.into_iter();
+        loop {
+            let c: Vec<_> = it.by_ref().take(VIS_CHUNK).collect();
+            if c.is_empty() {
+                break;
+            }
+            chunks.push(Arc::new(c));
+        }
+        VisTable { chunks, len }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The slot's section data (None past the end, like `Vec::get`).
+    #[inline]
+    pub fn get(&self, i: usize) -> Option<&Option<Arc<SectionVis>>> {
+        self.chunks.get(i / VIS_CHUNK)?.get(i % VIS_CHUNK)
+    }
+
+    fn set(&mut self, i: usize, v: Option<Arc<SectionVis>>) {
+        if let Some(c) = self.chunks.get_mut(i / VIS_CHUNK) {
+            if let Some(slot) = Arc::make_mut(c).get_mut(i % VIS_CHUNK) {
+                *slot = v;
+            }
+        }
+    }
+}
+
+/// One slot's change: its index, origin and the section data a walk sees (None: no list in layer 0, or no data).
+pub type SlotChange = (u32, (i32, i32, i32), Option<Arc<SectionVis>>);
+
+/// What a job tells the worker about the window's slots: all of them (the first job, a new window, a new seam rule) or the ones that changed since
+/// the job before.
+pub enum WindowDelta {
+    Full { origins: Vec<(i32, i32, i32)>, vis: Vec<Option<Arc<SectionVis>>> },
+    Patch(Vec<SlotChange>),
+}
+
+/// The worker's copy of the window's slots.
+#[derive(Default)]
+pub struct WindowMirror {
+    pub origins: Vec<(i32, i32, i32)>,
+    pub vis: VisTable,
+}
+
+impl WindowMirror {
+    pub fn apply(&mut self, d: WindowDelta) {
+        match d {
+            WindowDelta::Full { origins, vis } => {
+                self.origins = origins;
+                self.vis = VisTable::from_vec(vis);
+            }
+            WindowDelta::Patch(changes) => {
+                for (i, origin, vis) in changes {
+                    if let Some(o) = self.origins.get_mut(i as usize) {
+                        *o = origin;
+                        self.vis.set(i as usize, vis);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// [`Done::touched_bits`]: the flags packed 64 to a word, the bits past the end set.
@@ -1126,7 +1212,7 @@ pub struct Done {
     /// CULL-FARM: per slot the components the walk reached, the cells it reached in the start sections, and the sections' components it went by.
     pub reached: Vec<u64>,
     pub starts: Vec<((i32, i32, i32), Bits)>,
-    pub vis: Vec<Option<Arc<SectionVis>>>,
+    pub vis: VisTable,
 }
 
 /// CULL-FARM: whether the walk may have reached a cell of the box `lo..=hi` (section-local cell coordinates) of a section: it touched the section and (for a start
@@ -1172,7 +1258,9 @@ impl Done {
 }
 
 /// Runs a job's walk (on the worker, or inline).
-pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
+pub fn run_job(mut job: Job, mirror: &mut WindowMirror, walk: &mut Walk) -> Done {
+    mirror.apply(std::mem::replace(&mut job.window, WindowDelta::Patch(Vec::new())));
+    let (origins, vis) = (&mirror.origins, &mirror.vis);
     walk.seams = job.seams;
     let (cx, cz) = job.count;
     let (row0, rows) = job.rows;
@@ -1182,22 +1270,22 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
             return None;
         }
         let i = ((k.2.rem_euclid(cz) * rows + y) * cx + k.0.rem_euclid(cx)) as usize;
-        (job.origins.get(i) == Some(&(k.0.wrapping_mul(16), k.1 * 16, k.2.wrapping_mul(16)))).then_some(i)
+        (origins.get(i) == Some(&(k.0.wrapping_mul(16), k.1 * 16, k.2.wrapping_mul(16)))).then_some(i)
     };
     // (a section's box widened by 2 blocks; an eye anywhere in the eye box)
     let ok = walk.run(
         job.eye,
         job.core,
         job.radius,
-        job.origins.len(),
-        |k| slot_of(k).map(|i| Section { slot: i, vis: job.vis[i].as_deref() }),
+        origins.len(),
+        |k| slot_of(k).map(|i| Section { slot: i, vis: vis.get(i).and_then(|v| v.as_deref()) }),
         |k| job.masks.iter().find(|m| m.0 == k).map(|m| &m.1),
         |k| {
             let lo = [k.0 as f64 * 16.0 - 2.0, k.1 as f64 * 16.0 - 2.0, k.2 as f64 * 16.0 - 2.0];
             job.cone.admits_box(job.eye, lo, lo.map(|v| v + 20.0), job.radius - job.core)
         },
     );
-    let touched: Vec<bool> = (0..job.origins.len()).map(|i| ok && walk.touched(i)).collect();
+    let touched: Vec<bool> = (0..origins.len()).map(|i| ok && walk.touched(i)).collect();
     let touched_bits = pack_touched(&touched);
     let starts = walk.starts.iter().map(|s| (s.0, s.1)).collect();
     Done {
@@ -1213,7 +1301,7 @@ pub fn run_job(job: &Job, walk: &mut Walk) -> Done {
         visited: walk.visited,
         reached: walk.reached.clone(),
         starts,
-        vis: job.vis.clone(),
+        vis: vis.clone(),
     }
 }
 
@@ -1232,8 +1320,9 @@ impl Worker {
             .name("section-graph".into())
             .spawn(move || {
                 let mut walk = Walk::default();
+                let mut mirror = WindowMirror::default();
                 while let Ok(job) = jobs.recv() {
-                    if done.send(run_job(&job, &mut walk)).is_err() {
+                    if done.send(run_job(job, &mut mirror, &mut walk)).is_err() {
                         break;
                     }
                 }
@@ -1286,6 +1375,20 @@ pub struct Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CPU-2: a table a finished walk kept does not change when the worker applies later deltas (the chunks are copied on write).
+    #[test]
+    fn a_kept_vis_table_is_a_snapshot() {
+        let mut m = WindowMirror::default();
+        let a = Arc::new(SectionVis::open());
+        m.apply(WindowDelta::Full { origins: vec![(0, 0, 0); 3000], vis: vec![None; 3000] });
+        let kept = m.vis.clone();
+        m.apply(WindowDelta::Patch(vec![(5, (16, 0, 0), Some(a.clone())), (2500, (32, 0, 0), Some(a.clone()))]));
+        assert!(kept.get(5).unwrap().is_none() && kept.get(2500).unwrap().is_none() && kept.len() == 3000);
+        assert!(m.vis.get(5).unwrap().is_some() && m.vis.get(2500).unwrap().is_some() && m.vis.get(6).unwrap().is_none());
+        assert_eq!((m.origins[5], m.origins[2500], m.origins[6]), ((16, 0, 0), (32, 0, 0), (0, 0, 0)));
+        assert!(m.vis.get(3000).is_none());
+    }
 
     /// A splitmix64 stream.
     struct Rng(u64);

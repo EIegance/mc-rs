@@ -736,6 +736,8 @@ struct GraphRun {
     worker: Option<crate::section_graph::Worker>,
     /// The walk on the main thread (`section_graph::sync`).
     walk: crate::section_graph::Walk,
+    /// The copy of the window the main-thread walk keeps (jobs for it always carry every slot).
+    sync_mirror: crate::section_graph::WindowMirror,
     /// The newest finished walk, and whether the frame being drawn uses it.
     done: Option<crate::section_graph::Done>,
     used: bool,
@@ -749,6 +751,47 @@ struct GraphRun {
     sent: Option<std::time::Instant>,
     /// RENDER-AUDIT: the watch on the walk and the sink.
     audit: Audit,
+    /// CPU-2: the slots the worker's copy of the window lacks (see `MirrorLog`).
+    mirror: MirrorLog,
+}
+
+/// CPU-2: which slots changed (origin, or the section data a walk reads: the layer-0 list and the graph entry) since the last job was made, so that the
+/// worker, which keeps its own copy of the window (`section_graph::WindowMirror`), is sent those and not every slot. `full`: the worker has none (or
+/// an out of date one): the next job carries them all.
+struct MirrorLog {
+    full: bool,
+    bits: Vec<u64>,
+    list: Vec<u32>,
+}
+
+impl Default for MirrorLog {
+    fn default() -> Self {
+        MirrorLog { full: true, bits: Vec::new(), list: Vec::new() }
+    }
+}
+
+impl MirrorLog {
+    #[inline]
+    fn mark(&mut self, i: usize) {
+        if self.full {
+            return;
+        }
+        let (w, b) = (i >> 6, 1u64 << (i & 63));
+        if let Some(word) = self.bits.get_mut(w) {
+            if *word & b == 0 {
+                *word |= b;
+                self.list.push(i as u32);
+            }
+        }
+    }
+
+    /// The worker's copy is made again by the next job (`slots`: the window's size).
+    fn reset(&mut self, slots: usize) {
+        self.full = true;
+        self.list.clear();
+        self.bits.clear();
+        self.bits.resize(slots.div_ceil(64), 0);
+    }
 }
 
 /// RENDER-AUDIT: what the renderer keeps to check, while it runs, that the section graph does not hide a section a segment from the eye reaches, and to
@@ -1033,6 +1076,7 @@ impl WorldRenderer {
             let z = i / (self.count_x * self.sy_count);
             self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2], graph: Default::default() });
         }
+        self.walk.mirror.reset(n);
         self.col_listed.clear();
         self.col_listed.resize((self.count_x * self.count_z).max(0) as usize, 0);
         self.meshed_gen = next_mask_epoch();
@@ -1158,6 +1202,7 @@ impl WorldRenderer {
             }
         }
         SlotLog::put(&mut self.slot_log.spill, i, self.slots[i].graph.spill != 0);
+        self.walk.mirror.mark(i);
         if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
             self.anim_slots.list.push(i as u32);
         }
@@ -1689,6 +1734,7 @@ impl WorldRenderer {
     #[inline]
     fn move_slot(&mut self, i: usize, origin: (i32, i32, i32)) {
         self.slots[i].origin = origin;
+        self.walk.mirror.mark(i);
         self.bump_window();
         // (SOD-6: the walks were made for the slots' old sections)
         self.walk.epoch += 1;
@@ -2371,12 +2417,12 @@ impl WorldRenderer {
         if sync || !good || !fresh {
             let busy = self.walk.worker.as_ref().is_some_and(|w| w.busy());
             if sync || !busy {
-                let job = self.graph_job(view, &corners);
+                let job = self.graph_job(view, &corners, sync);
                 // (changes older than the walk in use and the one being made are no longer needed)
                 let keep = self.walk.done.as_ref().map_or(job.seq, |d| d.seq.min(job.seq));
                 self.walk.opened.retain(|&(s, _)| s >= keep);
                 if sync {
-                    let d = crate::section_graph::run_job(&job, &mut self.walk.walk);
+                    let d = crate::section_graph::run_job(job, &mut self.walk.sync_mirror, &mut self.walk.walk);
                     crate::frame_log::count("#graph_visited", u64::from(d.visited));
                     self.walk.done = Some(d);
                     return holds(&self.walk);
@@ -2542,10 +2588,35 @@ impl WorldRenderer {
         // (the walks in use and in the making were made under the other rule)
         self.walk.epoch += 1;
         self.walk.done = None;
+        self.walk.mirror.reset(self.slots.len());
+    }
+
+    /// CPU-2: what the walk's copy of the window lacks: every slot (`full`, or the log says the copy is none or out of date) or the slots changed since.
+    fn take_window_delta(&mut self, full: bool) -> crate::section_graph::WindowDelta {
+        let vis_of = |s: &Slot| if s.lists[0] != 0 { s.graph.vis.clone() } else { None };
+        if full || self.walk.mirror.full {
+            self.walk.mirror.reset(self.slots.len());
+            self.walk.mirror.full = false;
+            return crate::section_graph::WindowDelta::Full { origins: self.slots.iter().map(|s| s.origin).collect(), vis: self.slots.iter().map(vis_of).collect() };
+        }
+        let mut list = std::mem::take(&mut self.walk.mirror.list);
+        let changes = list
+            .iter()
+            .map(|&i| {
+                let s = &self.slots[i as usize];
+                (i, s.origin, vis_of(s))
+            })
+            .collect();
+        for &i in &list {
+            self.walk.mirror.bits[i as usize >> 6] &= !(1u64 << (i & 63));
+        }
+        list.clear();
+        self.walk.mirror.list = list;
+        crate::section_graph::WindowDelta::Patch(changes)
     }
 
     /// SOD-6: a walk's copy of the window: the slots' sections and components, the quads of the sections the eye box touches.
-    fn graph_job(&self, view: &GraphView, corners: &[[f64; 3]; 4]) -> crate::section_graph::Job {
+    fn graph_job(&mut self, view: &GraphView, corners: &[[f64; 3]; 4], sync: bool) -> crate::section_graph::Job {
         let radius = view.radius + crate::section_graph::margins().0;
         let (lo, hi) = (view.eye.map(|v| ((v - radius).floor() as i32) >> 4), view.eye.map(|v| ((v + radius).floor() as i32) >> 4));
         let mut masks = Vec::new();
@@ -2558,6 +2629,14 @@ impl WorldRenderer {
                 }
             }
         }
+        // CPU-2: the worker keeps the window's slots and is sent the ones that changed since the job before (the first job, a new window, a new seam rule
+        // and the main-thread walk: all of them, as before: `MC_CP3_OFF=graphmirror` keeps that for every job)
+        let full = sync || self.walk.worker.is_none() || crate::cp3_switch::off("graphmirror");
+        let window = self.take_window_delta(full);
+        crate::frame_log::count("#graph_delta", match &window {
+            crate::section_graph::WindowDelta::Full { origins, .. } => origins.len() as u64,
+            crate::section_graph::WindowDelta::Patch(c) => c.len() as u64,
+        });
         crate::section_graph::Job {
             seams: self.graph_seams,
             seq: self.walk.seq,
@@ -2568,8 +2647,7 @@ impl WorldRenderer {
             cone: crate::section_graph::Cone::around(corners, crate::section_graph::margins().1),
             count: (self.count_x, self.count_z),
             rows: (self.sy_min, self.sy_count),
-            origins: self.slots.iter().map(|s| s.origin).collect(),
-            vis: self.slots.iter().map(|s| if s.lists[0] != 0 { s.graph.vis.clone() } else { None }).collect(),
+            window,
             masks,
         }
     }
@@ -3508,6 +3586,72 @@ mod tests {
         }
     }
 
+    /// CPU-2: the worker's copy of the window, brought up to date with the deltas the log makes, equals the full copy, over random changes
+    /// (lists, graph entries, moved slots, a new window, a new seam rule).
+    #[test]
+    fn the_graph_workers_window_copy_equals_the_full_copy_over_random_changes() {
+        let mut r = headless(WINDOW_CUSTOM + 3);
+        r.sort_chunks(8, 70, 8);
+        let mut mirror = crate::section_graph::WindowMirror::default();
+        mirror.apply(r.take_window_delta(true));
+        let mut seed = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let vis = |_k: u64| Some(std::sync::Arc::new(crate::section_graph::SectionVis::open()));
+        let mut cam = (8i32, 70i32, 8i32);
+        let mut old = Vec::new();
+        for round in 0..60 {
+            for _ in 0..next(300) {
+                let i = next(r.slots.len() as u64) as usize;
+                let key = r.slots[i].origin;
+                let key = (key.0 >> 4, key.1 >> 4, key.2 >> 4);
+                let lists = [next(3) as u32, next(2) as u32];
+                match next(3) {
+                    0 => {
+                        r.graph.insert(key, crate::section_graph::Entry { vis: vis(next(9)), spill: 0 });
+                        r.refresh_slot_to(i, lists, Some(key));
+                    }
+                    1 => {
+                        r.graph.remove(&key);
+                        r.refresh_slot_to(i, lists, Some(key));
+                    }
+                    _ => r.refresh_slot_to(i, lists, None),
+                }
+            }
+            if next(3) == 0 {
+                cam = (cam.0 + next(40) as i32 - 20, 70, cam.2 + next(40) as i32 - 20);
+                r.sort_chunks(cam.0, cam.1, cam.2);
+            }
+            if round == 30 {
+                r.reload(WINDOW_CUSTOM + 2);
+                r.sort_chunks(cam.0, cam.1, cam.2);
+            }
+            old.push(mirror.vis.clone());
+            let d = r.take_window_delta(round == 45);
+            mirror.apply(d);
+            let want_origins: Vec<_> = r.slots.iter().map(|s| s.origin).collect();
+            assert_eq!(mirror.origins, want_origins, "round {round}: origins");
+            assert_eq!(mirror.vis.len(), r.slots.len(), "round {round}");
+            for (i, s) in r.slots.iter().enumerate() {
+                let want = if s.lists[0] != 0 { s.graph.vis.as_ref() } else { None };
+                let got = mirror.vis.get(i).and_then(|v| v.as_ref());
+                let same = match (want, got) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                    _ => false,
+                };
+                assert!(same, "round {round}: slot {i}");
+            }
+            assert!(r.walk.mirror.list.is_empty());
+        }
+        // (a table a finished walk keeps is not changed by the later deltas)
+        assert!(old.iter().any(|t| t.len() > 0));
+    }
+
     /// The section graph's part of the bitmap pass: a slot the walk did not touch is drawn only when its geometry spills into a touched neighbour.
     #[test]
     fn the_bitmap_pass_keeps_the_slots_the_walk_reached_or_the_spill_reaches() {
@@ -3536,7 +3680,7 @@ mod tests {
             visited: 0,
             reached: vec![],
             starts: vec![],
-            vis: vec![],
+            vis: Default::default(),
         });
         r.vis.bits = vec![!0u64; n.div_ceil(64)];
         r.vis.ready = true;
