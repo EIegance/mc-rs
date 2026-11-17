@@ -247,8 +247,7 @@ impl World {
             });
             (v.level.max(1), scale)
         });
-        // (an arrow's hit is its speed times its damage: 1.6 at the launch)
-        let damage = (super::archers::DAMAGE + super::archers::DAMAGE_LEVEL * f64::from(level - 1)) / 1.6 * scale;
+        let damage = super::archers::arrow_damage(level, scale);
         self.vox_guard_arrow(e, l, target, damage, super::archers::SPREAD);
     }
 }

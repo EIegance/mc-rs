@@ -34,6 +34,9 @@ pub const DAMAGE: f64 = 3.0;
 pub const DAMAGE_LEVEL: f64 = 0.5;
 /// Spread of a guard's arrow (the skeleton's is 6 to 14).
 pub const SPREAD: f32 = 4.0;
+/// The hit of an arrow is `ceil(speed * damage)`: the arrow's `damage` is the hit over this speed, a little above the launch speed (1.6 plus the spread's noise), so
+/// that the flight's loss of speed never takes a point off the hit and the noise never adds one.
+pub const ARROW_SPEED_CAP: f64 = 1.7;
 
 /// What the archer check knows about a guard and its target.
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +72,11 @@ pub fn use_bow(s: &BowSituation) -> bool {
 /// each look at those themselves).
 pub fn can_shoot_now(kit: bool, dist: f64, dy: f64) -> bool {
     kit && use_bow(&BowSituation { dist, dy, unreachable: false, sees: true, ally_in_line: false, using: true })
+}
+
+/// The `damage` field of the arrow of a guard of this `level`; `scale` is its rank and morale factor over a plain guard's blow (1.0: none).
+pub fn arrow_damage(level: i32, scale: f64) -> f64 {
+    (DAMAGE + DAMAGE_LEVEL * f64::from((level - 1).max(0))) * scale / ARROW_SPEED_CAP
 }
 
 /// Squared distance of the point `p` from the segment `a`-`b`.
