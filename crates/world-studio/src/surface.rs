@@ -67,6 +67,8 @@ pub fn add_surface_biome(cur: &Value, reg: &[i32]) -> Option<(Op, String)> {
     let mut biome = new_band_biome(id, &name);
     biome["base_height"] = json!(0.1);
     biome["height_variation"] = json!(0.3);
+    // (a surface biome is a column biome: it starts with the plains' decoration, not the band's bare one)
+    biome["decorator"] = crate::vertical::plains_decorator(id);
     let row = json!({"biome": id, "climate": "temperate", "weight": 1});
     Some((Op::Many(vec![("band_biomes".into(), with_item(cur, "band_biomes", biome)), ("layers.placements".into(), with_item(cur, "layers.placements", row))], format!("surface-new:{id}")), name))
 }

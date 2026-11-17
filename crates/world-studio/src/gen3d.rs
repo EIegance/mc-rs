@@ -101,7 +101,7 @@ pub fn band_surface_key(gen: &GenConfig) -> String {
 /// [`band_surface_key`] of one band biome.
 fn band_key_one(b: &mc_worldgen_config::BandBiome) -> String {
     format!(
-        "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}",
+        "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}:{:?}:{:?}:{:?}",
         b.name,
         b.id,
         b.kind,
@@ -114,7 +114,11 @@ fn band_key_one(b: &mc_worldgen_config::BandBiome) -> String {
         b.shaping,
         b.surface_rules,
         // (WG-T2) the node graph, without its editor positions
-        b.graph.as_ref().map(|g| g.key()).unwrap_or_default()
+        b.graph.as_ref().map(|g| g.key()).unwrap_or_default(),
+        // (the layers, the sculpted stamps and the rock strata shape the ground and its stone: an edit of one remakes the terrain)
+        b.layers,
+        b.stamps,
+        b.strata
     )
 }
 
@@ -165,25 +169,28 @@ impl Keys {
         let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
         Self {
             base_global: format!(
-                "{seed}|{}|{}|{}|{}|{:?}",
+                "{seed}|{}|{}|{}|{}|{:?}|{}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
-                gen.layers.test_bed
+                gen.layers.test_bed,
+                j(serde_json::to_string(&gen.formations))
             ),
             biomes: gen.band_biomes.iter().map(|b| (format!("{}:{}", b.name, b.id), band_key_one(b))).collect(),
             // (the vertical biomes, WG-E1, decide surface blocks; WG-E3: only what generation reads of a band biome, so a colour or a
             // spawn list edit remakes nothing)
             base: format!(
-                "{seed}|{}|{}|{}|{}|{}|{:?}",
+                "{seed}|{}|{}|{}|{}|{}|{:?}|{}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
                 band_surface_key(gen),
                 // (WG-F3) the builder's forced biome is not serialised with the layers, so it is part of the key by itself
-                gen.layers.test_bed
+                gen.layers.test_bed,
+                // (the top-level rock formations)
+                j(serde_json::to_string(&gen.formations))
             ),
             carve: j(serde_json::to_string(&gen.carvers)),
             pop: format!(

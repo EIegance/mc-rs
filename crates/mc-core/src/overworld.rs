@@ -318,6 +318,15 @@ impl OverworldGenerator {
         self.top
     }
 
+    /// The biomes the spawn point search looks in: vanilla's seven (`BiomeSource.biomesForSpawnPoint`), then the config's custom land biomes (any
+    /// class but ocean and river), in id order. A config without custom biomes gives exactly vanilla's list.
+    pub fn spawn_biomes(&self) -> Vec<i32> {
+        use mc_worldgen_config::BiomeKind;
+        let mut v = crate::biome_source::SPAWN_BIOMES.to_vec();
+        v.extend(self.config.band_biomes.iter().filter(|b| !matches!(b.kind, BiomeKind::Ocean | BiomeKind::River)).map(|b| b.id));
+        v
+    }
+
     /// Blocks per column of the raw chunk [`generate`](Self::generate) makes: the config's `terrain.max_height`, capped by the world's
     /// top, never below the vanilla 128.
     pub fn column_height(&self) -> usize {

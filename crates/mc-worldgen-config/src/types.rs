@@ -171,6 +171,15 @@ impl GenConfig {
         self.band_biomes.iter().find(|b| b.name == name)
     }
 
+    /// A custom biome has two class keys: its own `kind` (what the editor's Class row writes) and its decorator's (what generation reads for the
+    /// tree and plant choice and the class extras). This copies the first into the second, so the Class the editor shows is the one that generates.
+    /// Vanilla biomes have no entry and are untouched.
+    pub fn sync_biome_classes(&mut self) {
+        for b in &mut self.band_biomes {
+            b.decorator.kind = b.kind;
+        }
+    }
+
     /// The decorator of a biome id.
     pub fn decorator(&self, biome: i32) -> &BiomeDecorator {
         self.decorators

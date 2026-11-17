@@ -53,6 +53,18 @@ const COUNTS: [(&str, &str, &str); 12] = [
     ("clay_patch_attempts", "Clay patches", "Clay patch attempts in the band"),
 ];
 
+/// The tree count that grows none: the extra tree (one chunk in ten) is added to it and stays below 0, as vanilla plains' -999.
+pub const NO_TREES: f64 = -999.0;
+
+/// The tooltip of a count row: a surface biome's counts are per chunk, a band's count is in the band.
+fn count_tip(tip: &str, trees: bool, surface: bool) -> String {
+    match (surface, trees) {
+        (false, _) => tip.to_string(),
+        (true, true) => "Trees per chunk. A negative number grows none (vanilla plains: -999); 0 still grows the extra tree in one chunk in ten (the Decoration page's Extra tree). Decimals are a chance.".to_string(),
+        (true, false) => tip.replace(" in the band", " per chunk"),
+    }
+}
+
 /// The four spawn lists, as (field, label).
 const SPAWN_LISTS: [(&str, &str); 4] = [("monsters", "Monsters"), ("creatures", "Animals"), ("ambient", "Ambient (bats)"), ("water", "Water creatures")];
 
@@ -128,6 +140,24 @@ fn zero_decorator(id: i64, kind: &str) -> Value {
     d
 }
 
+/// The vanilla plains' decorator row (flowers, tall grass, clay, sand and gravel patches, no trees) with the id of a new surface biome.
+pub(crate) fn plains_decorator(id: i64) -> Value {
+    let mut d = mc_worldgen_config::GenConfig::default().decorators.into_iter().find(|d| d.biome == 1).expect("vanilla has plains");
+    d.biome = id as i32;
+    to_json!(d)
+}
+
+/// The default entry of a spawn list: Zombie / Pig / Bat / Squid for monsters / creatures / ambient / water.
+fn default_spawn(list: &str) -> Value {
+    let (n, w, lo, hi) = match list {
+        "creatures" => ("Pig", 10, 4, 4),
+        "ambient" => ("Bat", 10, 8, 8),
+        "water" => ("Squid", 10, 4, 4),
+        _ => ("Zombie", 10, 4, 4),
+    };
+    json!({"name": n, "weight": w, "min": lo, "max": hi})
+}
+
 /// A new band biome with plain-land defaults (grass over dirt, a plains look and the usual surface and cave mobs).
 pub fn new_band_biome(id: i64, name: &str) -> Value {
     let spawn = |n: &str, w: i64, lo: i64, hi: i64| json!({"name": n, "weight": w, "min": lo, "max": hi});
@@ -148,7 +178,7 @@ pub fn new_band_biome(id: i64, name: &str) -> Value {
             "monsters": [spawn("Spider", 10, 4, 4), spawn("Zombie", 10, 4, 4), spawn("Skeleton", 10, 4, 4), spawn("Creeper", 10, 4, 4), spawn("Enderman", 1, 1, 4)],
             "creatures": [spawn("Sheep", 12, 4, 4), spawn("Pig", 10, 4, 4), spawn("Chicken", 10, 4, 4), spawn("Cow", 8, 4, 4)],
             "ambient": [spawn("Bat", 10, 8, 8)],
-            "water": [],
+            "water": [default_spawn("water")],
         }
     })
 }
@@ -273,7 +303,25 @@ pub fn remove_biome(cur: &Value, idx: usize) -> Option<Op> {
 /// A spawn list with an entry added / removed.
 pub fn add_spawn(cur: &Value, idx: usize, list: &str) -> Op {
     let path = format!("band_biomes[{idx}].spawns.{list}");
-    Op::Set(path.clone(), with_item(cur, &path, json!({"name": "Zombie", "weight": 10, "min": 4, "max": 4})))
+    Op::Set(path.clone(), with_item(cur, &path, default_spawn(list)))
+}
+
+/// The edit of a spawn entry's `weight` / `min` / `max` to `nv`: a max never goes under the min (`lo` is the field's lowest value), and a min
+/// raised over the max takes the max up with it, so the entry stays valid.
+fn spawn_size_edit(entry: &Value, ep: &str, field: &str, nv: Value, lo: i32) -> Option<Op> {
+    let n = nv.as_i64()?;
+    match field {
+        "max" => Some(Op::Set(format!("{ep}.max"), json!(n.max(i64::from(lo))))),
+        "min" => {
+            let max = entry.get("max").and_then(Value::as_i64).unwrap_or(n);
+            if n > max {
+                Some(Op::Many(vec![(format!("{ep}.min"), json!(n)), (format!("{ep}.max"), json!(n))], format!("spawn-size:{ep}")))
+            } else {
+                Some(Op::Set(format!("{ep}.min"), nv))
+            }
+        }
+        _ => Some(Op::Set(format!("{ep}.{field}"), nv)),
+    }
 }
 
 pub fn remove_spawn(cur: &Value, idx: usize, list: &str, j: usize) -> Op {
@@ -824,7 +872,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             ui.end_row();
             field_row(ui, cx, "Class", "Which tree the biome's decoration attempts pick (a forest picks birch, a taiga spruce ...)", &format!("{p}.kind"), Kind::Choice(&KINDS), ops);
             field_row(ui, cx, "Temperature", "0.15 and under snows and freezes; the surface and the sky read it. Vanilla plains 0.8, ice plains 0.0.", &format!("{p}.temperature"), Kind::Float { lo: -2.0, hi: 2.0, open_lo: false }, ops);
-            field_row(ui, cx, "Rainfall", "0 to 1; with the temperature it picks the vanilla grass and foliage tint a column biome would use", &format!("{p}.rainfall"), Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }, ops);
+            field_row(ui, cx, "Rainfall", "0 to 1; with the temperature it gives the climate colours of the \"Colours from climate\" button below. The grass and foliage colours decide the tint in the world, not this.", &format!("{p}.rainfall"), Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }, ops);
             field_row(ui, cx, "Snows", "Snow falls here (where the temperature allows it) and it never rains", &format!("{p}.snowy"), Kind::Bool, ops);
             field_row(ui, cx, "Rains", "Rain falls here (off and not snowy: dry)", &format!("{p}.rainy"), Kind::Bool, ops);
             field_row(ui, cx, "Top block", "The surface block where the terrain surface lies in the band", &format!("{p}.top_block"), Kind::Block, ops);
@@ -840,6 +888,13 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                     color_row(ui, label, tip, &format!("{p}.colors.{f}"), cur, cx.read_only, ops);
                 }
             }
+            ui.label("");
+            if ui.add_enabled(!cx.read_only, egui::Button::new("Colours from climate")).on_hover_text("Fill the grass and foliage colours from the temperature and rainfall, as vanilla's colour maps give them (a snowy biome gets the pale cold green)").clicked() {
+                let f = |k: &str| get(cx.cur, &format!("{p}.{k}")).and_then(Value::as_f64).unwrap_or(0.5) as f32;
+                let (grass, foliage) = crate::atlas3d::climate_colors(f("temperature"), f("rainfall"));
+                ops.push(Op::Many(vec![(format!("{p}.colors.grass"), rgb_json(grass)), (format!("{p}.colors.foliage"), rgb_json(foliage))], format!("band-climate:{sel}")));
+            }
+            ui.end_row();
             crate::decoration_ui::fog_row(ui, cx, &p, sel, ops);
         });
         ui.add_space(4.0);
@@ -855,11 +910,31 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             });
             ui.add_space(4.0);
         }
-        egui::CollapsingHeader::new(RichText::new("Decoration (attempts per chunk in the band)").strong()).id_salt(("band-deco", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
-            ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");
+        let surface = list[sel].get("base_height").is_some();
+        let deco_title = if surface { "Decoration (attempts per chunk)" } else { "Decoration (attempts per chunk in the band)" };
+        egui::CollapsingHeader::new(RichText::new(deco_title).strong()).id_salt(("band-deco", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
+            if surface {
+                ui.weak("Attempts per chunk where the biome is the ground. Decimals are a chance (0.5 = every second chunk).");
+            } else {
+                ui.weak("A decoration attempt that lands in the band runs only if its count here is above 0. Decimals are a chance (0.5 = every second chunk).");
+            }
             egui::Grid::new(("band-deco-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (f, label, tip) in COUNTS {
-                    field_row(ui, cx, label, tip, &format!("{p}.decorator.{f}"), Kind::Dec { lo: 0.0, hi: 10_000.0, step: 0.05 }, ops);
+                    let path = format!("{p}.decorator.{f}");
+                    let trees = f == "tree_attempts";
+                    let tip = count_tip(tip, trees, surface);
+                    // (a surface biome's trees may go negative: vanilla plains hold -999, so the extra tree never brings one)
+                    let lo = if trees && surface { NO_TREES } else { 0.0 };
+                    field_row(ui, cx, label, &tip, &path, Kind::Dec { lo, hi: 10_000.0, step: 0.05 }, ops);
+                    if trees && surface {
+                        let now = get(cx.cur, &path).and_then(Value::as_f64).unwrap_or(0.0);
+                        ui.label("");
+                        let mut none = now < 0.0;
+                        if ui.add_enabled(!cx.read_only, egui::Checkbox::new(&mut none, "No trees")).on_hover_text("The biome grows no trees at all, not even the extra tree (writes -999, as vanilla plains)").changed() {
+                            ops.push(Op::Set(path, json!(if none { NO_TREES } else { 0.0 })));
+                        }
+                        ui.end_row();
+                    }
                 }
             });
         });
@@ -886,11 +961,13 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                                 }
                             });
                             for (f, l, lo, hi) in [("weight", "weight", 1, 1000), ("min", "min", 1, 16), ("max", "max", 1, 16)] {
+                                // (the group's largest size cannot be under its smallest)
+                                let lo = if f == "max" { e.get("min").and_then(Value::as_i64).map_or(lo, |m| (m as i32).clamp(lo, hi)) } else { lo };
                                 ui.label(l);
                                 if let Some(v) = e.get(f) {
                                     let bad = cx.issues.iter().any(|i| i.path == format!("{ep}.{f}"));
                                     if let Some(nv) = control(ui, &format!("{ep}.{f}"), Kind::Int { lo, hi }, v, bad) {
-                                        ops.push(Op::Set(format!("{ep}.{f}"), nv));
+                                        ops.extend(spawn_size_edit(e, &ep, f, nv, lo));
                                     }
                                 }
                             }
@@ -1136,10 +1213,11 @@ mod tests {
         e.set("band_biomes[0].spawns.water[0].name", json!("Squid"), 35.0).unwrap();
         let b = &e.cfg().gen.band_biomes[0];
         assert_eq!((b.colors.sky, b.temperature, b.decorator.tree_attempts, b.top_block), (0x010203, 0.05, 0.5, 80));
-        assert_eq!(b.spawns.water.len(), 1);
+        // (a new biome starts with a squid; the added mob is the second)
+        assert_eq!(b.spawns.water.len(), 2);
         assert!(e.issues().is_empty(), "{:?}", e.issues());
         apply(&mut e, |d| vec![remove_spawn(d, 0, "water", 0)], 36.0);
-        assert!(e.cfg().gen.band_biomes[0].spawns.water.is_empty());
+        assert_eq!(e.cfg().gen.band_biomes[0].spawns.water.len(), 1);
         // rename: the rule follows, one undo step
         apply(&mut e, |d| rename_biome(d, 0, "my_peaks").into_iter().collect(), 40.0);
         assert_eq!(e.cfg().gen.bands[0].biome, "my_peaks");
@@ -1179,5 +1257,132 @@ mod tests {
                 assert!(ops.is_empty(), "{n}: {ops:?}");
             }
         }
+    }
+
+    // ---- Studio audit, slice A ----
+
+    #[test]
+    fn the_class_row_drives_the_class_generation_reads() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let doc = e.doc().clone();
+        apply(&mut e, |_| add_biome(&doc, &[]).map(|(op, _)| op).into_iter().collect(), 0.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].decorator.kind, mc_worldgen_config::BiomeKind::StoneBeach);
+        for (k, _) in KINDS {
+            e.set("band_biomes[0].kind", json!(k), 10.0).unwrap();
+            let b = &e.cfg().gen.band_biomes[0];
+            assert_eq!(b.decorator.kind, b.kind, "{k}");
+            assert_eq!(get(e.doc(), "band_biomes[0].decorator.kind"), get(e.doc(), "band_biomes[0].kind"), "{k}");
+        }
+        // one undo step takes both keys back
+        e.set("band_biomes[0].kind", json!("taiga"), 100.0).unwrap();
+        assert!(e.undo());
+        let b = &e.cfg().gen.band_biomes[0];
+        assert_eq!(b.decorator.kind, b.kind);
+        // a pack saved before the row wrote both keys loads with the shown class
+        let mut old = WorldgenConfig::vanilla();
+        let mut b = BandBiome::frozen_peaks();
+        b.kind = mc_worldgen_config::BiomeKind::Jungle;
+        old.gen.band_biomes.push(b);
+        assert_ne!(old.gen.band_biomes[0].decorator.kind, mc_worldgen_config::BiomeKind::Jungle);
+        let loaded = Editor::new(old);
+        assert_eq!(loaded.cfg().gen.band_biomes[0].decorator.kind, mc_worldgen_config::BiomeKind::Jungle);
+        assert!(!loaded.dirty());
+    }
+
+    #[test]
+    fn an_unmodified_config_and_every_preset_load_unchanged() {
+        // vanilla biomes have no class entry, and the presets' own band biomes already agree: nothing is rewritten
+        for id in mc_worldgen_config::preset_ids() {
+            let cfg = preset(id).unwrap();
+            let e = Editor::new(cfg.clone());
+            assert_eq!(e.cfg().gen, cfg.gen, "{id}");
+            assert_eq!(e.cfg().content_hash(), cfg.content_hash(), "{id}");
+        }
+        let v = WorldgenConfig::vanilla();
+        assert_eq!(Editor::new(v.clone()).cfg().gen, v.gen);
+    }
+
+    #[test]
+    fn a_new_surface_biome_starts_with_the_plains_decoration_and_can_be_treeless() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let doc = e.doc().clone();
+        let (op, _) = crate::surface::add_surface_biome(&doc, &[]).unwrap();
+        apply(&mut e, |_| vec![op], 0.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        let g = &e.cfg().gen;
+        let mut plains = g.decorators.iter().find(|d| d.biome == 1).unwrap().clone();
+        plains.biome = g.band_biomes[0].id;
+        assert_eq!(g.band_biomes[0].decorator, plains);
+        assert!(plains.flower_attempts > 0.0 && plains.grass_attempts > 0.0 && plains.clay_patch_attempts > 0.0);
+        // the band biome stays bare (its counts only gate the attempts of the column biome)
+        let (bop, _) = add_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| vec![bop], 5.0);
+        assert_eq!(e.cfg().gen.band_biomes[1].decorator.grass_attempts, 0.0);
+        // the tree count takes the no-trees value and is a valid document
+        e.set("band_biomes[0].decorator.tree_attempts", json!(NO_TREES), 10.0).unwrap();
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.cfg().gen.band_biomes[0].decorator.tree_attempts < 0.0);
+        // ... and with the extra tree (+1 in one chunk in ten) the count stays at or under 0: no tree is attempted
+        let n = mc_worldgen_config::decimal::draw_count(e.cfg().gen.band_biomes[0].decorator.tree_attempts, |_| 0) + 1;
+        assert!(n <= 0, "{n}");
+        assert!(count_tip("A tree attempt that lands in the band", true, true).contains("-999"));
+        assert_eq!(count_tip("Flower attempts in the band (above 0 = they grow)", false, true), "Flower attempts per chunk (above 0 = they grow)");
+        assert_eq!(count_tip("Flower attempts in the band (above 0 = they grow)", false, false), "Flower attempts in the band (above 0 = they grow)");
+    }
+
+    #[test]
+    fn add_mob_uses_a_default_per_list_and_a_new_biome_has_a_squid() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let doc = e.doc().clone();
+        apply(&mut e, |_| add_biome(&doc, &[]).map(|(op, _)| op).into_iter().collect(), 0.0);
+        assert_eq!(e.cfg().gen.band_biomes[0].spawns.water.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Squid"]);
+        let mut t = 1.0;
+        for (list, name) in [("monsters", "Zombie"), ("creatures", "Pig"), ("ambient", "Bat"), ("water", "Squid")] {
+            t += 1.0;
+            apply(&mut e, |d| vec![add_spawn(d, 0, list)], t);
+            let b = &e.cfg().gen.band_biomes[0];
+            let l = match list {
+                "monsters" => &b.spawns.monsters,
+                "creatures" => &b.spawns.creatures,
+                "ambient" => &b.spawns.ambient,
+                _ => &b.spawns.water,
+            };
+            assert_eq!(l.last().unwrap().name, name, "{list}");
+            // the added mob is valid in its list: one error would freeze every preview
+            assert!(e.issues().is_empty(), "{list}: {:?}", e.issues());
+        }
+        // the size edits: a max never goes under the min, a min over the max takes the max along
+        let entry = json!({"name": "Pig", "weight": 10, "min": 4, "max": 6});
+        assert!(matches!(spawn_size_edit(&entry, "e", "max", json!(2), 4), Some(Op::Set(_, v)) if v == json!(4)));
+        assert!(matches!(spawn_size_edit(&entry, "e", "max", json!(9), 4), Some(Op::Set(_, v)) if v == json!(9)));
+        assert!(matches!(spawn_size_edit(&entry, "e", "min", json!(8), 1), Some(Op::Many(edits, _)) if edits.len() == 2 && edits[1].1 == json!(8)));
+        assert!(matches!(spawn_size_edit(&entry, "e", "min", json!(3), 1), Some(Op::Set(_, v)) if v == json!(3)));
+    }
+
+    #[test]
+    fn colours_from_climate_follow_the_climate() {
+        use crate::atlas3d::climate_colors;
+        // (the corner-blend maps or the jar's: either way a snowy climate is not a plains one, and a call is deterministic)
+        let plains = climate_colors(0.8, 0.4);
+        let snowy = climate_colors(0.0, 0.5);
+        assert_ne!(plains, snowy);
+        assert_eq!(plains, climate_colors(0.8, 0.4));
+        // the tooltip no longer claims the rainfall picks the tint
+        let src = include_str!("vertical.rs");
+        assert!(!src.contains(concat!("it picks the vanilla grass", " and foliage tint")));
+    }
+
+    #[test]
+    fn the_page_draws_a_surface_biome() {
+        let ctx = egui::Context::default();
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let doc = e.doc().clone();
+        apply(&mut e, |_| crate::surface::add_surface_biome(&doc, &[]).map(|(op, _)| op).into_iter().collect(), 0.0);
+        let vanilla = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let cx = Cx { cur: e.doc(), vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        let mut ops = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| biomes(ui, &cx, &mut ops));
+        out.textures_delta.clear();
+        assert!(ops.is_empty(), "{ops:?}");
     }
 }

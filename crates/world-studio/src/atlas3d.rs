@@ -151,6 +151,32 @@ fn colormap(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<[u
     Some(px.chunks(4).map(|p| [p[0], p[1], p[2]]).collect())
 }
 
+/// Only the grass and foliage colour maps: the jar's if it can be read, the corner blend otherwise.
+fn load_colormaps(jar: Option<&Path>) -> Colormaps {
+    let mut maps = default_colormaps();
+    let zip = jar.and_then(|p| std::fs::File::open(p).ok()).and_then(|f| zip::ZipArchive::new(f).ok());
+    if let Some(mut z) = zip {
+        if let Some(g) = colormap(&mut z, "assets/minecraft/textures/colormap/grass.png") {
+            maps.grass = g;
+        }
+        if let Some(f) = colormap(&mut z, "assets/minecraft/textures/colormap/foliage.png") {
+            maps.foliage = f;
+        }
+    }
+    maps
+}
+
+/// The grass and foliage colour a vanilla colour map gives a climate (`ColorizerGrass` / `ColorizerFoliage`), read from the jar once.
+pub fn climate_colors(temperature: f32, rainfall: f32) -> ([u8; 3], [u8; 3]) {
+    static MAPS: std::sync::OnceLock<Colormaps> = std::sync::OnceLock::new();
+    let m = MAPS.get_or_init(|| load_colormaps(find_jar().as_deref()));
+    climate_colors_in(m, temperature, rainfall)
+}
+
+fn climate_colors_in(m: &Colormaps, temperature: f32, rainfall: f32) -> ([u8; 3], [u8; 3]) {
+    (Colormaps::sample(&m.grass, temperature, rainfall), Colormaps::sample(&m.foliage, temperature, rainfall))
+}
+
 /// Builds the atlas: from the jar if there is one, flat colours otherwise (and for any texture the jar lacks).
 pub fn load(jar: Option<&Path>) -> Assets {
     let names = look::tile_names();
