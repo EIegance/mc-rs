@@ -11,14 +11,18 @@
 //!   ("demote"), so what it holds (the freshest copy there is) stays, instead of a stale re-read from disk. A far chunk that enters the real view
 //!   is replaced by the real chunk packet. A far chunk beyond the ring (the player moved, the client's render distance shrank) gets the vanilla
 //!   unload packet.
-//! - **Staleness.** Block updates are not sent for far chunks. A chunk read from disk is looked at again every few minutes (the save time in
-//!   the region header) and sent again if the save changed; a demoted chunk is not refreshed until it re-enters the real view.
+//! - **Staleness.** Block updates are not sent for far chunks. The save times in the region headers are looked at region by region (one header
+//!   read covers 1024 chunks, nearest region first, one region every [`REGION_EVERY`] ticks, so a pass over the ring takes about a minute at
+//!   render distance 80): a chunk whose save changed is read and sent again. A demoted chunk (the client holds the live copy) is read again when
+//!   its region header says it was saved after the demotion.
+//! - **Faulty chunks.** A reader that panics on a chunk is counted ([`FarStats::panics`]), reported once, and the chunk is skipped for the rest
+//!   of the session.
 //!
 //! With `max-lod-render-distance` 0 (a bare `Net`, vanilla) every entry point returns at its first line.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mc_core::far_read::{FarRead, FarReader};
@@ -32,6 +36,9 @@ use crate::{data, Net};
 #[cfg(test)]
 #[path = "far_ring_fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "far_ring_fresh_tests.rs"]
+mod fresh_tests;
 
 /// A far chunk the save did not have is looked for again after this many ticks (the world may have saved it since).
 pub const ABSENT_RETRY_TICKS: i32 = 600;
@@ -43,11 +50,15 @@ const MAX_PER_TICK: usize = 24;
 const MAX_UNLOAD_PER_TICK: usize = 64;
 /// Cells of the ring looked at in a tick.
 const SCAN_PER_TICK: usize = 512;
-/// Ticks between two looks at the save time of already sent chunks, and how many chunks a look covers.
-const RECHECK_EVERY: i32 = 100;
-const RECHECK_COUNT: usize = 32;
-/// The save time of a demoted chunk: never refreshed.
+/// Ticks between two looks at the save times of one region (the header of a region file holds the time of its 1024 chunks).
+pub const REGION_EVERY: i32 = 40;
+/// The save time of a demoted chunk (the client holds the live copy, not a save): `FarState::demoted_at` says since when.
 const DEMOTED: i32 = i32::MIN;
+
+/// The wall-clock second the region headers count in.
+fn wall_secs() -> i32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i32)
+}
 
 /// One read asked of a reader thread.
 struct Job {
@@ -61,11 +72,15 @@ struct Job {
     zstd: bool,
     /// A look at a chunk sent before: its save time then (nothing is read when the file still says so).
     known: Option<i32>,
+    /// Not a chunk: the save times of region (cx, cz) (a look at its header).
+    region: bool,
 }
 
 enum Outcome {
     /// The save does not have the chunk.
     Absent,
+    /// `(cx, cz, save time)` of the chunks a region header holds.
+    Region(Vec<(i32, i32, i32)>),
     /// The save time is the one known.
     Unchanged,
     /// `foreign`: the chunk holds a block id above vanilla (the packet needs the rewrite of `fallback_sub` for a client that lacks some).
@@ -95,6 +110,9 @@ struct Shared {
     wake: Condvar,
     done: Mutex<Results>,
     closed: AtomicBool,
+    /// Reads whose reader panicked: `(region folder, cx, cz, region look)`. Never run again.
+    bad: Mutex<HashSet<(PathBuf, i32, i32, bool)>>,
+    panics: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -144,6 +162,11 @@ impl FarPool {
         mine
     }
 
+    /// Reads whose reader panicked so far (each such read is skipped from then on).
+    pub fn panics(&self) -> u64 {
+        self.shared.panics.load(Ordering::Relaxed)
+    }
+
     /// Reads waiting or being read (tests wait for it to reach 0).
     pub fn outstanding(&self) -> usize {
         lock(&self.shared.queue).len() + lock(&self.shared.done).done.len()
@@ -182,8 +205,28 @@ fn worker(shared: Arc<Shared>) {
             readers.clear();
         }
         let reader = readers.entry(job.dir.clone()).or_insert_with(|| FarReader::new(job.dir.clone()));
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(reader, &job)));
-        let outcome = run.unwrap_or(Outcome::Absent);
+        let bad_key = (job.dir.clone(), job.cx, job.cz, job.region);
+        let skipped = |job: &Job| if job.region { Outcome::Region(Vec::new()) } else { Outcome::Absent };
+        let outcome = if lock(&shared.bad).contains(&bad_key) {
+            skipped(&job)
+        } else {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(reader, &job))) {
+                Ok(o) => o,
+                Err(e) => {
+                    let msg = e.downcast_ref::<&str>().map(|s| (*s).to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default();
+                    eprintln!(
+                        "[far-ring] the reader panicked on {} ({}, {}) of {}: {msg}; it is skipped for the rest of this session",
+                        if job.region { "region" } else { "chunk" },
+                        job.cx,
+                        job.cz,
+                        job.dir.display()
+                    );
+                    lock(&shared.bad).insert(bad_key);
+                    shared.panics.fetch_add(1, Ordering::Relaxed);
+                    skipped(&job)
+                }
+            }
+        };
         let mut r = lock(&shared.done);
         if r.live.contains(&job.ticket) {
             r.done.push(Done { ticket: job.ticket, cx: job.cx, cz: job.cz, known: job.known, outcome });
@@ -191,7 +234,18 @@ fn worker(shared: Arc<Shared>) {
     }
 }
 
+/// Test hook: reads of these `(region folder, cx, cz)` panic.
+#[cfg(test)]
+pub(crate) static TEST_PANIC: Mutex<Vec<(PathBuf, i32, i32)>> = Mutex::new(Vec::new());
+
 fn run_job(reader: &mut FarReader, job: &Job) -> Outcome {
+    #[cfg(test)]
+    if lock(&TEST_PANIC).iter().any(|(d, x, z)| *d == job.dir && *x == job.cx && *z == job.cz) {
+        panic!("test reader panic");
+    }
+    if job.region {
+        return Outcome::Region(reader.saved_in_region(job.cx, job.cz));
+    }
     if let Some(known) = job.known {
         match reader.saved(job.cx, job.cz) {
             Some(t) if t == known => return Outcome::Unchanged,
@@ -238,6 +292,8 @@ pub(crate) struct FarState {
     wrapped_at: i32,
     /// Chunks the client holds as far chunks: the save time of what was sent (or [`DEMOTED`]).
     sent: HashMap<(i32, i32), i32>,
+    /// For the chunks of `sent` that are [`DEMOTED`]: the wall-clock second of the demotion. A save after it is newer than the client's copy.
+    demoted_at: HashMap<(i32, i32), i32>,
     /// Chunks the save did not have: the tick of the miss.
     absent: HashMap<(i32, i32), i32>,
     inflight: HashSet<(i32, i32)>,
@@ -245,8 +301,14 @@ pub(crate) struct FarState {
     /// Chunks that left the real view and stay: announced to the client next far tick.
     demoted: Vec<(i32, i32)>,
     unload: VecDeque<(i32, i32)>,
-    recheck: Vec<(i32, i32)>,
-    recheck_tick: i32,
+    /// The regions this pass of the save-time look still has to visit (the nearest at the end).
+    regions: Vec<(i32, i32)>,
+    region_tick: i32,
+    /// A region look is out.
+    region_busy: bool,
+    /// Chunks whose save changed since they were sent (nearest first) with the save time they were sent with; the set holds the same keys.
+    refresh: VecDeque<((i32, i32), i32)>,
+    refresh_set: HashSet<(i32, i32)>,
     /// Set by `chunk_map_move_player` while it removes the chunks the player left: the new centre and radius.
     moving: Option<((i32, i32), i32)>,
 }
@@ -282,6 +344,8 @@ pub struct FarStats {
     pub absent: u64,
     /// Chunks announced as demoted.
     pub demoted: u64,
+    /// Reads whose reader thread panicked (each is reported once and skipped from then on).
+    pub panics: u64,
 }
 
 impl Net {
@@ -351,7 +415,7 @@ impl Net {
         let same = link.dim_seen == dim;
         link.dim_seen = dim;
         let old = std::mem::take(&mut link.st);
-        link.st = if same { FarState { sent: old.sent, demoted: old.demoted, unload: old.unload, ..Default::default() } } else { FarState::default() };
+        link.st = if same { FarState { sent: old.sent, demoted_at: old.demoted_at, demoted: old.demoted, unload: old.unload, ..Default::default() } } else { FarState::default() };
     }
 
     /// `chunk_map_move_player` is about to remove the chunks the player left for the new chunk (cx, cz).
@@ -393,6 +457,7 @@ impl Net {
         if inside {
             st.demoted.push(key);
             st.sent.insert(key, DEMOTED);
+            st.demoted_at.insert(key, wall_secs());
             self.far_stats.demoted += 1;
             return true;
         }
@@ -440,6 +505,10 @@ impl Net {
                     st.unload.push_back(key);
                 }
             }
+            let sent = &st.sent;
+            st.demoted_at.retain(|k, _| sent.get(k) == Some(&DEMOTED));
+            st.refresh.retain(|(k, known)| sent.get(k) == Some(known));
+            st.refresh_set = st.refresh.iter().map(|(k, _)| *k).collect();
             // (an unload queued for a chunk that is inside the ring or the view again must not go out)
             st.unload.retain(|k| fr::distance(center, k.0, k.1) > want.max(view));
             st.absent.retain(|k, _| fr::distance(center, k.0, k.1) <= want);
@@ -470,10 +539,27 @@ impl Net {
 
         // 3. the finished reads
         if let Some(pool) = self.far_pool.clone() {
+            self.far_stats.panics = pool.panics();
             for d in if st.ticket == 0 { Vec::new() } else { pool.take(st.ticket) } {
                 let key = (d.cx, d.cz);
+                if let Outcome::Region(list) = d.outcome {
+                    st.region_busy = false;
+                    let mut changed: Vec<((i32, i32), i32)> = Vec::new();
+                    for (cx, cz, t) in list {
+                        let key = (cx, cz);
+                        let Some(&known) = st.sent.get(&key) else { continue };
+                        let newer = if known == DEMOTED { st.demoted_at.get(&key).is_some_and(|&at| t > at) } else { t != known };
+                        if newer && !st.inflight.contains(&key) && st.refresh_set.insert(key) {
+                            changed.push((key, known));
+                        }
+                    }
+                    changed.sort_by_key(|(k, _)| (fr::distance(center, k.0, k.1), *k));
+                    st.refresh.extend(changed);
+                    continue;
+                }
                 st.inflight.remove(&key);
                 match d.outcome {
+                    Outcome::Region(_) => {}
                     Outcome::Absent => {
                         self.far_stats.absent += 1;
                         if d.known.is_none() {
@@ -516,6 +602,7 @@ impl Net {
                     self.send(idx, tick, r.packet.as_ref());
                     self.fb_skip = false;
                     st.sent.insert(r.key, r.saved);
+                    st.demoted_at.remove(&r.key);
                     self.far_stats.sent += 1;
                 }
                 self.pace_sent(idx, take, raw);
@@ -566,29 +653,36 @@ impl Net {
             }
             st.inflight.insert(key);
             self.far_stats.reads += 1;
-            pool.submit(Job { ticket, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: None });
+            pool.submit(Job { ticket, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: None, region: false });
         }
         // the whole ring was looked at: start over after a while (a miss may have been saved since)
         if st.cursor >= st.cells.len() && tick - st.wrapped_at >= ABSENT_RETRY_TICKS / 2 {
             st.cursor = 0;
             st.wrapped_at = tick;
         }
-        // a slow look at the save time of what was sent: a chunk the world saved again is sent again
-        if tick - st.recheck_tick >= RECHECK_EVERY {
-            st.recheck_tick = tick;
-            if st.recheck.is_empty() {
-                st.recheck = st.sent.iter().filter(|(_, t)| **t != DEMOTED).map(|(k, _)| *k).collect();
-                st.recheck.sort_unstable();
+        // chunks whose save changed since they were sent (found by the region looks below): read again, nearest first
+        while st.inflight.len() + st.ready.len() < MAX_AHEAD {
+            let Some((key, known)) = st.refresh.pop_front() else { break };
+            st.refresh_set.remove(&key);
+            if st.sent.get(&key) != Some(&known) || st.inflight.contains(&key) || fr::distance(center, key.0, key.1) > allowed {
+                continue;
             }
-            for _ in 0..RECHECK_COUNT {
-                let Some(key) = st.recheck.pop() else { break };
-                let Some(&known) = st.sent.get(&key) else { continue };
-                if known == DEMOTED || st.inflight.contains(&key) {
-                    continue;
-                }
-                st.inflight.insert(key);
-                self.far_stats.reads += 1;
-                pool.submit(Job { ticket, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: Some(known) });
+            st.inflight.insert(key);
+            self.far_stats.reads += 1;
+            pool.submit(Job { ticket, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: Some(known), region: false });
+        }
+        // a slow look at the save times of what was sent, one region header at a time (nearest region first)
+        if tick - st.region_tick >= REGION_EVERY && !st.region_busy {
+            st.region_tick = tick;
+            if st.regions.is_empty() {
+                let mut v: Vec<(i32, i32)> = st.sent.keys().map(|k| (k.0 >> 5, k.1 >> 5)).collect::<HashSet<_>>().into_iter().collect();
+                let dist = |r: &(i32, i32)| (center.0 - (r.0 * 32 + 16)).abs().max((center.1 - (r.1 * 32 + 16)).abs());
+                v.sort_unstable_by_key(|r| (std::cmp::Reverse(dist(r)), *r));
+                st.regions = v;
+            }
+            if let Some((rx, rz)) = st.regions.pop() {
+                st.region_busy = true;
+                pool.submit(Job { ticket, dir: dir.clone(), cx: rx, cz: rz, has_sky, zstd, known: None, region: true });
             }
         }
     }
