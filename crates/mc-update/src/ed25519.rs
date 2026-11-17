@@ -182,6 +182,7 @@ impl Field {
     }
 
     /// The little-endian number `le` (any length) reduced mod the prime.
+    #[cfg(any(test, feature = "test-signing"))]
     fn reduce_bytes(&self, le: &[u8]) -> U {
         let mut acc = ZERO;
         for i in (0..le.len() * 8).rev() {
