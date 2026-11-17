@@ -195,6 +195,17 @@ pub fn new_guard(cfg: &VoxConfig, day: i64) -> VoxGuardState {
     VoxGuardState { morale: cfg.morale_start, hired: day, ..Default::default() }
 }
 
+/// P2-8: the bed a guard sleeps in: its billet, else its own bed; once the walk to it was given up (`unreach::BED`) the other of the two, else none (the guard goes on
+/// with the rest of its day, it does not stand where it gave up).
+pub fn guard_bed(billet: Option<[i32; 3]>, bed: Option<[i32; 3]>, blocked: u8) -> Option<[i32; 3]> {
+    if blocked & super::walk::unreach::bit(super::walk::unreach::BED) == 0 {
+        return billet.or(bed);
+    }
+    let first = billet.or(bed)?;
+    // (the billet was the first choice; the own bed is the way out, and the other way round)
+    [billet, bed].into_iter().flatten().find(|b| *b != first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,15 +274,4 @@ mod tests {
         dawn_of(&one, &mut w, &mut v);
         assert_eq!(morale(&v), 50 - one.morale_dawn_loss);
     }
-}
-
-/// P2-8: the bed a guard sleeps in: its billet, else its own bed; once the walk to it was given up (`unreach::BED`) the other of the two, else none (the guard goes on
-/// with the rest of its day, it does not stand where it gave up).
-pub fn guard_bed(billet: Option<[i32; 3]>, bed: Option<[i32; 3]>, blocked: u8) -> Option<[i32; 3]> {
-    if blocked & super::walk::unreach::bit(super::walk::unreach::BED) == 0 {
-        return billet.or(bed);
-    }
-    let first = billet.or(bed)?;
-    // (the billet was the first choice; the own bed is the way out, and the other way round)
-    [billet, bed].into_iter().flatten().find(|b| *b != first)
 }
