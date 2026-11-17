@@ -55,7 +55,7 @@ fn local_path(install: &Path, rel: &str) -> PathBuf {
 }
 
 /// Whether the installed file at `rel` is the manifest's (size first, so only equal-sized files are hashed).
-fn is_current(install: &Path, f: &SuiteFile) -> bool {
+pub fn is_current(install: &Path, f: &SuiteFile) -> bool {
     let p = local_path(install, &f.path);
     match std::fs::metadata(&p) {
         Ok(md) if md.is_file() && md.len() == f.size => bundle::file_sha256(&p).map(|h| hex(&h) == f.sha256).unwrap_or(false),
@@ -167,15 +167,93 @@ fn get_small(base: &Base, path: &str, max: u64) -> Result<Vec<u8>, UpdateError> 
     Ok(v)
 }
 
-/// Fetches `<base>/manifest.json` and `<base>/manifest.sig` and verifies them with `pubkey`.
+/// Fetches `<base>/manifest.json` and `<base>/manifest.sig` and verifies them with `pubkey`. A signature that does not match is fetched once more
+/// (both files): a Publish between the two requests gives a manifest and a signature of different builds, which is no tampering (update audit
+/// 2026-11-16, finding 13).
 pub fn fetch_manifest(base: &str, pubkey: Option<&[u8; 32]>) -> Result<SuiteVerified, UpdateError> {
     if pubkey.is_none() {
         return Err(UpdateError::NoPublicKey);
     }
     let b = parse_base(base)?;
-    let m = get_small(&b, "/manifest.json", suite::MAX_MANIFEST_BYTES)?;
-    let s = get_small(&b, "/manifest.sig", 64)?;
-    suite::verify(&m, &s, pubkey)
+    let mut retried = false;
+    loop {
+        let m = get_small(&b, "/manifest.json", suite::MAX_MANIFEST_BYTES)?;
+        let s = get_small(&b, "/manifest.sig", 64)?;
+        match suite::verify(&m, &s, pubkey) {
+            Err(UpdateError::BadSignature) if !retried => retried = true,
+            r => return r,
+        }
+    }
+}
+
+// ---- the update lock and the free-space rule ----
+
+/// The lock of a running update: `.staging/update.lock`, held open for the whole update. On Windows the file is opened with no sharing, so a second
+/// launcher (or the elevated step) cannot open it while the first runs, and the OS frees it when the process dies (no stale lock); elsewhere it is a
+/// `create_new` file that goes with the guard and counts as stale after [`STALE_LOCK`].
+pub struct UpdateLock {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+/// A lock file (non-Windows kind) older than this belongs to a dead process.
+#[cfg(not(windows))]
+const STALE_LOCK: Duration = Duration::from_secs(6 * 3600);
+pub const LOCK_FILE: &str = "update.lock";
+
+impl UpdateLock {
+    /// Takes the lock of `install`'s update, or says another update of this folder is running.
+    pub fn acquire(install: &Path) -> Result<UpdateLock, UpdateError> {
+        let dir = install.join(STAGING_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(LOCK_FILE);
+        let busy = || UpdateError::Refused("another update of this folder is already running (another launcher window?)".into());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // (share_mode 0: no other open of the file while this handle lives)
+            match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&path) {
+                Ok(f) => Ok(UpdateLock { file: Some(f), path }),
+                Err(e) if swap::is_busy_error(&e) => Err(busy()),
+                Err(e) => Err(e.into()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > STALE_LOCK) {
+                let _ = std::fs::remove_file(&path);
+            }
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(f) => Ok(UpdateLock { file: Some(f), path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(busy()),
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+}
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The free-space rule: `needed` bytes plus 10 % must fit in `free` (None = unknown: not checked).
+pub fn check_space(needed: u64, free: Option<u64>, dir: &Path) -> Result<(), UpdateError> {
+    let need = needed + needed / 10;
+    match free {
+        Some(f) if f < need => {
+            let mb = |b: u64| b.div_ceil(1 << 20);
+            let drive = dir.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| "the install drive".into());
+            Err(UpdateError::Refused(format!("the update needs {} MB free on {drive} (only {} MB are free); free some space and try again", mb(need), mb(f))))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()).unwrap_or(0)
 }
 
 // ---- the update ----
@@ -305,7 +383,45 @@ pub fn update(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<Report, UpdateError> {
-    update_with(install, base, v, pubkey, defer, cancel, progress, &mut swap::place)
+    update_with(install, base, v, pubkey, defer, cancel, progress, &|_| false, &mut swap::place)
+}
+
+/// [`update`] with the install rule: `in_use` tells whether an executable file runs; right before the swap (after the download, which can take
+/// minutes) none of the suite's programs may run, else nothing is installed.
+#[allow(clippy::too_many_arguments)]
+pub fn update_guarded(
+    install: &Path,
+    base: &str,
+    v: &SuiteVerified,
+    pubkey: Option<&[u8; 32]>,
+    defer: &[String],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+    in_use: &dyn Fn(&Path) -> bool,
+) -> Result<Report, UpdateError> {
+    update_with(install, base, v, pubkey, defer, cancel, progress, in_use, &mut swap::place)
+}
+
+/// The programs of the suite besides the launcher: (name shown, file stem). A running one blocks an update of this install.
+pub const APPS: [(&str, &str); 4] = [("the game (mc-client)", "mc-client"), ("the Server Manager", "mc-server-manager"), ("World Studio", "mc-world-studio"), ("the dedicated server (mc_serve)", "mc_serve")];
+
+/// `stem` as the file in the install folder.
+pub fn exe_file(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// The apps of `install` that are running now (the names to show).
+pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'static str> {
+    APPS.iter().filter(|(_, stem)| in_use(&install.join(exe_file(stem)))).map(|(name, _)| *name).collect()
+}
+
+/// The sentence for an install that cannot be touched while `running` run.
+pub fn blocked_text(running: &[&str]) -> String {
+    format!("Close {} to install the update.", running.join(", "))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -317,9 +433,34 @@ pub(crate) fn update_with(
     defer: &[String],
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
+    in_use: &dyn Fn(&Path) -> bool,
     place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Report, UpdateError> {
     let base = parse_base(base)?;
+    // (one update per folder: a second launcher window cannot start another into the same .staging)
+    let lock = UpdateLock::acquire(install)?;
+    let r = run_locked(install, &base, v, pubkey, defer, cancel, progress, in_use, place_file);
+    drop(lock);
+    if let Ok(rep) = &r {
+        // (after the lock is released: its open file would keep the folder from being deleted)
+        let staging = install.join(STAGING_DIR);
+        let _ = std::fs::remove_dir_all(if rep.deferred.is_empty() { staging } else { staging.join("blobs") });
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_locked(
+    install: &Path,
+    base: &Base,
+    v: &SuiteVerified,
+    pubkey: Option<&[u8; 32]>,
+    defer: &[String],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+    in_use: &dyn Fn(&Path) -> bool,
+    place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Report, UpdateError> {
     let p = plan(install, &v.manifest, pubkey);
     let staging = install.join(STAGING_DIR);
     let blobs_dir = staging.join("blobs");
@@ -333,6 +474,9 @@ pub(crate) fn update_with(
     };
     if !p.changed.is_empty() {
         std::fs::create_dir_all(&blobs_dir)?;
+        // (what is already staged does not count again: a resumed download needs only the rest)
+        let staged = dir_bytes(&blobs_dir);
+        check_space(total.saturating_sub(staged), crate::sysutil::free_space(install), install)?;
     }
     // 1. every distinct blob, verified, in .staging/blobs/<sha256>
     for f in p.blobs() {
@@ -350,7 +494,7 @@ pub(crate) fn update_with(
         emit(Phase::Downloading, done, &cur, progress);
         let before = done;
         let mut got = 0u64;
-        fetch_blob(&base, f, &blob, cancel, &mut |n| {
+        fetch_blob(base, f, &blob, cancel, &mut |n| {
             if n == 0 {
                 // restart from zero: take back what was counted for the partial file
                 done = before - part_have;
@@ -386,7 +530,13 @@ pub(crate) fn update_with(
             std::fs::copy(&blob, &dst)?;
         }
     }
-    // 3. swap in (all or nothing)
+    // 3. swap in (all or nothing). The download took a while: no program of the suite may have started meanwhile (a running exe over half-replaced
+    // files, or a swap that fails with "access denied"). Nothing is changed yet when this refuses; the staged files stay for the next try.
+    cancelled(cancel)?;
+    let running = running_apps(install, in_use);
+    if !running.is_empty() {
+        return Err(UpdateError::Refused(blocked_text(&running)));
+    }
     let defer_lc: BTreeSet<String> = defer.iter().map(|d| d.to_ascii_lowercase()).collect();
     let (now, later): (Vec<&SuiteFile>, Vec<&SuiteFile>) = p.changed.iter().partition(|f| !defer_lc.contains(&f.path.to_ascii_lowercase()));
     for f in &now {
@@ -430,11 +580,6 @@ pub(crate) fn update_with(
         }
     }
     suite::write_installed(install, v)?;
-    if report.deferred.is_empty() {
-        let _ = std::fs::remove_dir_all(&staging);
-    } else {
-        let _ = std::fs::remove_dir_all(&blobs_dir);
-    }
     emit(Phase::Done, total, "", progress);
     Ok(report)
 }
@@ -702,7 +847,7 @@ mod tests {
         write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
         let host = Host::start(d.path().join("host"), vec![]);
         let calls = AtomicUsize::new(0);
-        let e = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &mut |src, dst| {
+        let e = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|_| false, &mut |src, dst| {
             if calls.fetch_add(1, Ordering::Relaxed) == 1 {
                 return Err(std::io::Error::other("disk full"));
             }
@@ -783,5 +928,129 @@ mod tests {
         assert_eq!((b.hostport.as_str(), b.prefix.as_str()), ("localhost:80", "/suite"));
         assert_eq!(parse_base("http://[::1]:25580").unwrap().hostport, "[::1]:25580");
         assert!(parse_base("").is_err());
+    }
+
+    #[test]
+    fn an_app_started_during_the_download_blocks_the_swap_and_nothing_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        // (the game is started by someone while the blobs come in)
+        let started = AtomicBool::new(false);
+        let e = update_with(
+            &inst,
+            &host.base,
+            &signed(&SEED, &m),
+            Some(&key()),
+            &[],
+            &AtomicBool::new(false),
+            &mut |p| {
+                if p.phase == Phase::Downloading {
+                    started.store(true, Ordering::Relaxed);
+                }
+            },
+            &|p| started.load(Ordering::Relaxed) && p.ends_with(exe_file("mc-client")),
+            &mut swap::place,
+        )
+        .unwrap_err();
+        assert!(matches!(&e, UpdateError::Refused(t) if t.contains("the game") && t.starts_with("Close ")), "{e}");
+        for (p, data) in V1 {
+            assert_eq!(read(&inst, p).unwrap(), data, "{p} is untouched");
+        }
+        assert!(read(&inst, "docs/new.txt").is_none());
+        assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "1", "no new record");
+        assert!(!inst.join(STAGING_DIR).join(LOCK_FILE).exists(), "the lock is released");
+        // the app is closed: the next try goes through (the staged blobs are not downloaded again)
+        let r = update_guarded(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|_| false).unwrap();
+        assert_eq!(r.bytes_downloaded, 0, "the first run's blobs were kept");
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW");
+    }
+
+    #[test]
+    fn a_second_update_of_the_same_folder_is_refused_while_the_first_holds_the_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        let first = UpdateLock::acquire(&inst).unwrap();
+        assert!(matches!(UpdateLock::acquire(&inst), Err(UpdateError::Refused(t)) if t.contains("already running")));
+        let e = run(&inst, &host, &signed(&SEED, &m), &[]).unwrap_err();
+        assert!(matches!(&e, UpdateError::Refused(t) if t.contains("already running")), "{e}");
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v1", "the second update touched nothing");
+        assert!(host.blob_requests().is_empty(), "and downloaded nothing");
+        drop(first);
+        run(&inst, &host, &signed(&SEED, &m), &[]).unwrap();
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW");
+        assert!(!inst.join(STAGING_DIR).exists(), "the finished update leaves no lock or staging behind");
+    }
+
+    #[test]
+    fn a_stale_lock_file_of_a_dead_process_does_not_block() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        // (windows: an unheld file is no lock; elsewhere only an old file counts as stale, so an old mtime is set)
+        put(&inst, ".staging/update.lock", b"");
+        #[cfg(not(windows))]
+        {
+            let f = std::fs::OpenOptions::new().write(true).open(inst.join(".staging/update.lock")).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(7 * 3600)).unwrap();
+        }
+        assert!(UpdateLock::acquire(&inst).is_ok());
+    }
+
+    #[test]
+    fn the_free_space_rule_asks_for_the_download_plus_ten_percent() {
+        let dir = Path::new("D:/games/mc");
+        assert!(check_space(100 << 20, Some(111 << 20), dir).is_ok());
+        let e = check_space(100 << 20, Some(109 << 20), dir).unwrap_err().to_string();
+        assert!(e.contains("110 MB free on") && e.contains("109 MB are free"), "{e}");
+        assert!(check_space(100 << 20, None, dir).is_ok(), "unknown free space is not a refusal");
+        assert!(check_space(0, Some(0), dir).is_ok(), "nothing to download needs nothing");
+    }
+
+    #[test]
+    fn a_manifest_and_signature_of_two_builds_is_fetched_once_more_before_it_is_tampering() {
+        let (m1, m2) = (manifest_for("1", &V1), manifest_for("2", &V2));
+        let (good, good_sig) = sign(&SEED, &m2);
+        let (_, stale_sig) = sign(&SEED, &m1);
+        for (stale_rounds, ok) in [(1usize, true), (2, false)] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let good = good.clone();
+            let server = std::thread::spawn(move || {
+                let (mut sigs, mut manifests) = (0usize, 0usize);
+                // (a publish landed between the two requests of the first round: the signature is the old build's)
+                for _ in 0..4 {
+                    let Ok((mut s, _)) = l.accept() else { break };
+                    let mut first = String::new();
+                    BufReader::new(s.try_clone().unwrap()).read_line(&mut first).unwrap();
+                    if first.is_empty() {
+                        break;
+                    }
+                    let body: Vec<u8> = if first.contains("manifest.json") {
+                        manifests += 1;
+                        good.clone()
+                    } else {
+                        sigs += 1;
+                        if sigs <= stale_rounds { stale_sig.to_vec() } else { good_sig.to_vec() }
+                    };
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = s.write_all(&body);
+                }
+                manifests
+            });
+            let r = fetch_manifest(&base, Some(&key()));
+            assert_eq!(r.is_ok(), ok, "{r:?}");
+            if !ok {
+                assert!(matches!(r, Err(UpdateError::BadSignature)));
+            }
+            // (an empty connection ends the accept loop of the shorter round)
+            let _ = std::net::TcpStream::connect(addr);
+            assert_eq!(server.join().unwrap(), 2, "exactly one retry");
+        }
     }
 }

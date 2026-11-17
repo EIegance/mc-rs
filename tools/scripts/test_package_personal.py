@@ -55,5 +55,62 @@ class CargoProfile(unittest.TestCase):
         self.assertNotIn("codegen-units", prof["release"])
 
 
+class MissingAssets(unittest.TestCase):
+    """A build without the backport files or the legacy sounds is refused (the suite update deletes what the manifest lacks)."""
+
+    def _bp(self, d, good=True):
+        import hashlib
+        import json
+        out = Path(d) / "bp"
+        (out / "x").mkdir(parents=True)
+        data = b"ogg"
+        (out / "x" / "a.ogg").write_bytes(data)
+        sha = hashlib.sha1(data if good else b"other").hexdigest()
+        (out / "extracted.json").write_text(json.dumps({"files": [{"dest": "x/a.ogg", "sha1": sha}]}), encoding="utf-8")
+        return out
+
+    def test_complete_assets_are_no_problem(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            legacy = Path(d) / "legacy"
+            (legacy / "sound").mkdir(parents=True)
+            (legacy / "sound" / "s.ogg").write_bytes(b"x")
+            problems, files = pp.asset_problems(legacy, self._bp(d))
+            self.assertEqual(problems, [])
+            self.assertEqual(len(files), 2)  # the file and extracted.json
+
+    def test_a_missing_legacy_folder_or_empty_one_is_a_problem(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            bp = self._bp(d)
+            problems, _ = pp.asset_problems(Path(d) / "nope", bp)
+            self.assertTrue(any("sound files" in p for p in problems), problems)
+            (Path(d) / "legacy").mkdir()
+            problems, _ = pp.asset_problems(Path(d) / "legacy", bp)
+            self.assertTrue(any("sound files" in p for p in problems), problems)
+
+    def test_missing_or_changed_backport_files_are_problems(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            legacy = Path(d) / "legacy"
+            legacy.mkdir()
+            (legacy / "s.ogg").write_bytes(b"x")
+            problems, _ = pp.asset_problems(legacy, Path(d) / "no-such-bp")
+            self.assertTrue(any("backport assets" in p for p in problems), problems)
+            problems, _ = pp.asset_problems(legacy, self._bp(d, good=False))
+            self.assertTrue(any("changed since" in p for p in problems), problems)
+
+    def test_main_exits_2_before_building_anything(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pp, "GAME", Path(d)), mock.patch.object(pp.backport_assets, "packaged_files", return_value=([], ["gone"])),                 mock.patch.object(pp.cross_build, "run", side_effect=AssertionError("built before the asset check")), mock.patch.object(pp.make_studio_icon, "ensure"):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(pp.main([]), 2)
+            self.assertIn("REFUSED", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

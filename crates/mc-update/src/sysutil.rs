@@ -13,6 +13,7 @@ mod ffi {
     extern "system" {
         pub fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
         pub fn SetDefaultDllDirectories(flags: u32) -> i32;
+        pub fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     }
 }
 
@@ -42,6 +43,25 @@ pub fn system_tool(name: &str) -> PathBuf {
 /// Windows PowerShell 5.1 by absolute path.
 pub fn powershell_exe() -> PathBuf {
     system_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe")
+}
+
+/// The bytes free for this user on the volume of `dir` (`GetDiskFreeSpaceExW`); None when unknown (not Windows, or the call failed): the free-space
+/// rule of the update then does not apply.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: `wide` is NUL-terminated and the three out pointers are valid u64s for the duration of the call.
+        let ok = unsafe { ffi::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+        return (ok != 0).then_some(avail);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// Restricts the DLLs this process loads from now on to the system folder (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`): a `.dll`
@@ -80,5 +100,16 @@ mod tests {
     fn hardening_never_panics_and_is_idempotent() {
         let a = harden_dll_search();
         assert_eq!(a, harden_dll_search());
+    }
+
+    #[test]
+    fn free_space_is_known_on_windows_and_never_panics() {
+        let f = free_space(&std::env::temp_dir());
+        if cfg!(windows) {
+            assert!(f.is_some_and(|n| n > 0), "{f:?}");
+        } else {
+            assert_eq!(f, None);
+        }
+        let _ = free_space(Path::new("Z:/no/such/dir/at/all"));
     }
 }

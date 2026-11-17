@@ -128,6 +128,8 @@ class SuiteTests(unittest.TestCase):
             f.writestr("MC-RS/VERSION", b"version 1")
             f.writestr("MC-RS/run/launcher.json", b"{}")
             f.writestr("MC-RS/updates/client-0.7.0.mcu", b"mcu")
+            f.writestr("MC-RS/updates/notes.txt", b"not a bundle")
+            f.writestr("MC-RS/updates/sub/x.mcu", b"nested")
             f.writestr("MC-RS/data/saves/x", b"precious")
             f.writestr("OTHER/ignored.txt", b"x")
         return z
@@ -148,9 +150,10 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(m["compat"], u.read_compat())
             self.assertTrue(m["created"].endswith("Z"))
             self.assertEqual([e["path"] for e in m["files"]],
-                             ["README.txt", "VERSION", "mc-client.exe", "mc-launcher.exe", "vendor-private/1.6.4/client.jar", "vendor-private/backports/same.ogg"])
-            self.assertEqual(len(list((out / "files").iterdir())), 5, "content-addressed: equal files share a blob")
-            self.assertFalse(any(e["path"].split("/")[0] in ("data", "run", "updates", "game", "servers") for e in m["files"]))
+                             ["README.txt", "VERSION", "mc-client.exe", "mc-launcher.exe", "updates/client-0.7.0.mcu", "vendor-private/1.6.4/client.jar", "vendor-private/backports/same.ogg"])
+            self.assertEqual(len(list((out / "files").iterdir())), 6, "content-addressed: equal files share a blob")
+            self.assertFalse(any(e["path"].split("/")[0] in ("data", "run", "game", "servers") for e in m["files"]))
+            self.assertEqual([e["path"] for e in m["files"] if e["path"].startswith("updates/")], ["updates/client-0.7.0.mcu"], "only the signed client bundle of updates/")
             self.assertIsNone(u.verify_suite(out, u.public_key(bytes(32)))[0], "another key")
             # a tampered blob and a tampered manifest are caught
             blob = out / "files" / m["files"][2]["sha256"]

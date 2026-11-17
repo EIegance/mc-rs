@@ -55,6 +55,10 @@ pub struct SetupApp {
     outcome: Option<Outcome>,
     run_after: bool,
     import: Option<ImportPanel>,
+    /// The user agreed to install a version older than the installed one.
+    older_ok: bool,
+    /// The question shown on the folder page (an older version over a newer install); default answer No.
+    older_question: Option<String>,
 }
 
 impl SetupApp {
@@ -87,6 +91,8 @@ impl SetupApp {
             outcome: None,
             run_after: true,
             import: None,
+            older_ok: args.older_ok,
+            older_question: None,
         };
         // (the drive list asks PowerShell: off the UI thread)
         let (tx, rx) = channel();
@@ -211,7 +217,17 @@ impl SetupApp {
                 self.page = Page::Folder;
                 return;
             }
+            if !self.older_ok {
+                if let Some(q) = install::older_question(&dir, &suite, self.pubkey.as_ref()) {
+                    self.older_question = Some(q);
+                    self.page = Page::Folder;
+                    return;
+                }
+            }
             let mut args = vec!["--auto".to_string(), "--dir".into(), dir.to_string_lossy().into_owned(), "--desktop".into(), if self.desktop { "1" } else { "0" }.into()];
+            if self.older_ok {
+                args.push("--older-ok".into());
+            }
             if !self.offline() {
                 args.extend(["--addr".to_string(), self.addr.trim().to_string()]);
             }
@@ -239,10 +255,10 @@ impl SetupApp {
             Some(p) => Source::Offline(p.clone()),
             None => Source::Web(self.addr.trim().to_string()),
         };
-        let desktop = self.desktop;
+        let (desktop, allow_older) = (self.desktop, self.older_ok);
         std::thread::spawn(move || {
             let c2 = c.clone();
-            let r = install::install(os.as_ref(), &Options { dir, desktop_shortcut: desktop }, &suite, &source, &exe, key.as_ref(), &cancel, &mut |p: &Progress| {
+            let r = install::install(os.as_ref(), &Options { dir, desktop_shortcut: desktop, allow_older }, &suite, &source, &exe, key.as_ref(), &cancel, &mut |p: &Progress| {
                 if let Ok(mut g) = prog.lock() {
                     *g = (p.file.clone(), p.bytes_done, p.bytes_total.max(1));
                 }
@@ -451,6 +467,23 @@ impl SetupApp {
                 ui.add_space(4.0);
                 ui.label("Windows will ask for administrator rights when you press Install.");
             }
+        }
+        if let Some(q) = self.older_question.clone() {
+            ui.add_space(6.0);
+            ui.colored_label(RED, q);
+            ui.horizontal(|ui| {
+                if ui.button("No, keep the installed version").clicked() {
+                    self.older_question = None;
+                }
+                if ui.button("Install it anyway").clicked() {
+                    self.older_ok = true;
+                    self.older_question = None;
+                    if let Some(dir) = self.chosen_dir() {
+                        let ctx = ui.ctx().clone();
+                        self.begin_install(&ctx, dir);
+                    }
+                }
+            });
         }
         if let Some(e) = &self.error {
             ui.colored_label(RED, e);
