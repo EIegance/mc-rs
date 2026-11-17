@@ -218,6 +218,8 @@ pub struct Active {
     /// The step that was asked for (the chat line says when it is another).
     pub wanted: u32,
     pub path: Option<PathBuf>,
+    /// When the picture was set up (the log line says how long the frame took in all).
+    pub started: std::time::Instant,
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
@@ -453,7 +455,7 @@ mod tests {
     #[test]
     fn the_gui_is_measured_on_the_windows_size_while_the_picture_is_drawn() {
         assert_eq!(gui_base(3840, 2160), (3840, 2160));
-        set_active(Some(Active { base: (1920, 1080), size: (3840, 2160), percent: 200, wanted: 200, path: None }));
+        set_active(Some(Active { base: (1920, 1080), size: (3840, 2160), percent: 200, wanted: 200, path: None, started: std::time::Instant::now() }));
         assert_eq!(gui_base(3840, 2160), (1920, 1080));
         // another size (a resize in between) is itself
         assert_eq!(gui_base(1000, 600), (1000, 600));

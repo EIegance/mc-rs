@@ -1939,12 +1939,12 @@ impl App {
             return false;
         }
         let (Some(ctx), Some(v)) = (self.ctx.as_mut(), self.vk.as_ref()) else { return false };
+        let started = std::time::Instant::now();
         let base = (ctx.display_width.max(1), ctx.display_height.max(1));
         let wanted = req.percent.unwrap_or_else(hires_shot::current_percent);
         let (max_dim, vram) = v.hires_limits();
         let base_px = (base.0 as u32, base.1 as u32);
         let (mut percent, mut size) = hires_shot::plan(base_px, wanted, max_dim, vram);
-        let started = std::time::Instant::now();
         loop {
             match v.begin_hires(size.0, size.1, percent as f32 / 100.0) {
                 Ok(()) => break,
@@ -1964,7 +1964,7 @@ impl App {
             }
         }
         eprintln!("[hires] {}x{} ({}) set up in {:.0} ms", size.0, size.1, hires_shot::suffix(percent), started.elapsed().as_secs_f64() * 1000.0);
-        hires_shot::set_active(Some(hires_shot::Active { base, size: (size.0 as i32, size.1 as i32), percent, wanted, path: req.path }));
+        hires_shot::set_active(Some(hires_shot::Active { base, size: (size.0 as i32, size.1 as i32), percent, wanted, path: req.path, started }));
         ctx.display_width = size.0 as i32;
         ctx.display_height = size.1 as i32;
         true
@@ -2001,6 +2001,7 @@ impl App {
         if let (Some(a), Some(ctx)) = (hires_shot::active(), self.ctx.as_mut()) {
             ctx.display_width = a.base.0;
             ctx.display_height = a.base.1;
+            eprintln!("[hires] {} frame done in {:.0} ms (set up, drawn, read back, freed)", hires_shot::suffix(a.percent), a.started.elapsed().as_secs_f64() * 1000.0);
         }
         hires_shot::set_active(None);
     }
