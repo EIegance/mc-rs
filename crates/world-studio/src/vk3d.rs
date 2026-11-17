@@ -55,13 +55,13 @@ pub struct ViewLook {
     pub xray: bool,
     /// The far field beyond the preview area: 0 off, 1 about 1 km, 2 about 2 km, 3 about 4 km of heightfield.
     pub far: u8,
-    /// The far terrain switch (LOD): off = no far field at all (no work, no meshes, no draw), whatever `far` says.
+    /// The far terrain switch (LOD): off = no far field at all (no work, no meshes, no draw), whatever `far` says. Off by default (Studio 2026-11-16).
     pub far_lod: bool,
 }
 
 impl Default for ViewLook {
     fn default() -> Self {
-        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 2, far_lod: true }
+        Self { aa: Aa::Fxaa, mips: true, aniso: 8.0, fog: true, sky: true, sun: true, grade: true, outline: Outline::Iso, ore_ghost: true, xray: false, far: 2, far_lod: false }
     }
 }
 
@@ -308,6 +308,7 @@ mod tests {
     #[test]
     fn the_look_spec_keys_set_the_look() {
         let mut l = ViewLook::default();
+        assert!(!l.far_lod, "the far terrain is off by default");
         assert_eq!(l.aa, Aa::Fxaa);
         l.apply_kv("aa", "taa");
         l.apply_kv("fog", "0");

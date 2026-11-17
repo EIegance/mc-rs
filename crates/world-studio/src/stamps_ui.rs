@@ -836,7 +836,7 @@ impl Sculpt {
             self.orbit.orbit(d.x, d.y);
         }
         if resp.hovered() {
-            let sc = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            let sc = crate::wheel::take(ui.ctx());
             if sc != 0.0 {
                 self.orbit.zoom(sc);
             }
