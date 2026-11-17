@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 342 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 343 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -274,6 +274,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `bed_chat_history` | Bed Chat History | `on` | on / off | - | Live | - | Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten. |
 | `modern_stats_screen` | Modern Stats Screen | `on` | on / off | `MC_MODERN_STATS_SCREEN` | Live | - | The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's. |
 | `option_hints` | Option Hints | `off` | on / off | - | Live | - | Shows hover hints on the sorting screens, the container buttons and the vanilla option pages. |
+| `screenshot_scale` | Screenshot Scale | `2` | 100..400% step 25; file holds 1..4 | - | Live | - | The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times as large as the window (Vulkan only); F2 is vanilla's. |
 | `tab_ping_number` | Ping in Tab List | `on` | on / off | - | Live | - | The player list shows each player's ping in ms beside the bars; off shows the bars only. |
 | `bp_modern_f3` | Modern Debug Screen | `on` | on / off | - | Live | - | The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text. |
 | `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days the world has run, not changed by /time; off counts the time of day. |
