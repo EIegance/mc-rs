@@ -51,9 +51,18 @@ def box_down(rgb, w, h, k):
     return bytes(out), ow, oh
 
 
-def mean_diff(a, b):
+def mean_diff(a, b, w, h):
+    """Mean absolute channel difference outside the chat box (the normal picture holds the "Saved screenshot as ..." lines of the big ones)."""
     assert len(a) == len(b)
-    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+    x1, y0, y1 = w * 1310 // 1920, h * 890 // 1080, h * 975 // 1080
+    total = n = 0
+    for y in range(h):
+        ra, rb = a[y * w * 3:(y + 1) * w * 3], b[y * w * 3:(y + 1) * w * 3]
+        if y0 <= y < y1:
+            ra, rb = ra[x1 * 3:], rb[x1 * 3:]
+        total += sum(abs(p - q) for p, q in zip(ra, rb))
+        n += len(ra)
+    return total / n
 
 
 def main():
@@ -62,6 +71,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--scales", default="1,2,4")
     ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--no-run", action="store_true", help="compare the pictures already in --out (no game run)")
     ap.add_argument("--jar", default="", help="a 1.6.4 client jar for a machine without vendor-private (it is copied to <out>/jar/client.jar)")
     a = ap.parse_args()
     out = Path(a.out)
@@ -80,16 +90,17 @@ def main():
     scales = [x for x in a.scales.split(",") if x]
     plan = ",".join(f"0:{sc}:{(out / f'hires_{sc}x.png').as_posix()}" for sc in scales)
     os.environ.update({"MC_GFX_RENDERER": "vulkan", "MC_HIRES_AGES": plan})
-    for f in out.glob("*.png"):
-        f.unlink()
-    screens.render_rust(SCENE, Path(a.exe))
-    run = screens.RUN / SCENE
-    log = (run / "rust.log").read_text(encoding="utf-8", errors="replace")
     normal = out / "normal_1x.png"
-    shutil.copyfile(run / "rust.png", normal)
-    for line in log.splitlines():
-        if line.startswith("[hires]") or "Vulkan" in line and "error" in line.lower():
-            print(line)
+    if not a.no_run:
+        for f in out.glob("*.png"):
+            f.unlink()
+        screens.render_rust(SCENE, Path(a.exe))
+        run = screens.RUN / SCENE
+        log = (run / "rust.log").read_text(encoding="utf-8", errors="replace")
+        shutil.copyfile(run / "rust.png", normal)
+        for line in log.splitlines():
+            if line.startswith("[hires]") or "Vulkan" in line and "error" in line.lower():
+                print(line)
     w, h, base = screendiff.read_png(normal)
     print(f"normal picture {w}x{h}")
     ok = (w, h) == (w0, h0)
@@ -107,7 +118,7 @@ def main():
         msg = f"{sc}x: {bw}x{bh} ({'exactly ' + str(sc) + 'x' if size_ok else 'WRONG SIZE, wanted ' + str(want)}), {p.stat().st_size / 1e6:.1f} MB"
         if float(sc) == k and size_ok:
             small, ow, oh = box_down(big, bw, bh, k)
-            msg += f", mean pixel diff of the {k}x picture box-filtered down vs the normal one: {mean_diff(small, base):.3f}"
+            msg += f", mean pixel diff of the {k}x picture box-filtered down vs the normal one: {mean_diff(small, base, ow, oh):.3f}"
         print(msg, flush=True)
     return 0 if ok else 1
 
