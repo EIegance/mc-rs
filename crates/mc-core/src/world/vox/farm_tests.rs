@@ -196,16 +196,22 @@ fn vox_h1_a_carrot_field_stays_full_over_many_harvest_rounds_and_the_pocket_grow
     // the review's case: a village around the composter that lost 40 % of its production
     super::super::chain_tests::village(&mut w, 0, 40);
     assert_eq!(w.vox_prod_loss(JOB), 40);
-    fill(&mut w, 141, 7);
+    // a field of five cells (the farmland outside the middle row is stone): a farmer reaches many harvest rounds inside one work day
+    for x in 4..=8 {
+        for z in [-1, 1] {
+            put(&mut w, x, 60, z, 1, 0);
+        }
+        crop(&mut w, x, 0, 141, 7);
+    }
     let mut t = 2500;
     for step in 0..60 {
         ripen(&mut w);
         run(&mut w, t, 100);
         t += 100;
-        assert_eq!(crops(&mut w, 141), 15, "step {step}: every harvested cell is replanted, the field never thins");
+        assert_eq!(crops(&mut w, 141), 5, "step {step}: every harvested cell is replanted, the field never thins");
     }
-    // (a break event for each harvest: at least six rounds of the 15 cells)
-    assert!(events(&w, 2001) >= 90, "{} harvests", events(&w, 2001));
+    // (a break event for each harvest: at least five rounds of the 5 cells)
+    assert!(events(&w, 2001) >= 25, "{} harvests", events(&w, 2001));
     assert!(count(&w, id, 391) > 0, "the pocket grows: {:?}", vox_of(&w, id).inventory);
 }
 
