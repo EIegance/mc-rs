@@ -43,6 +43,7 @@ pub mod inventory;
 pub mod anvil;
 pub mod enchant;
 pub mod custom_art;
+pub mod custom_feature;
 pub mod sonar;
 pub mod fallback;
 pub mod illum;

@@ -20,6 +20,7 @@ pub mod canonical;
 pub mod cave_kinds;
 pub mod cone;
 pub mod caves;
+pub mod custom_features;
 pub mod custom_trees;
 pub mod decimal;
 pub mod decoration;
