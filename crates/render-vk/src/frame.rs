@@ -387,7 +387,7 @@ impl Renderer {
 
     /// HIRES-SHOT: the size of the largest device-local memory heap, bytes (what a high-res frame's targets must fit in).
     pub fn device_local_bytes(&self) -> u64 {
-        self.device.instance().caps().heaps.iter().filter(|h| h.device_local).map(|h| h.size_bytes).max().unwrap_or(0)
+        self.device.instance().caps().memory.heaps.iter().filter(|h| h.device_local).map(|h| h.size_bytes).max().unwrap_or(0)
     }
 
     /// HIRES-SHOT: whether a high-res frame is set up ([`Renderer::begin_hires`]).
