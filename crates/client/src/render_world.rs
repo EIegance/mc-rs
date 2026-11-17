@@ -2087,7 +2087,7 @@ impl WorldRenderer {
                     self.listed.valid = false;
                 }
                 crate::frame_log::span("sort_chunks", || self.sort_chunks(pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
-                if later && self.start_async_sort(pos) {
+                if later && crate::frame_log::span("sort_snap", || self.start_async_sort(pos)) {
                     // (the order follows in a frame or three)
                 } else {
                     crate::frame_log::span("sort_dist", || self.sort_by_distance(pos));
@@ -2493,7 +2493,7 @@ impl WorldRenderer {
         if sync || !good || !fresh {
             let busy = self.walk.worker.as_ref().is_some_and(|w| w.busy());
             if sync || !busy {
-                let job = self.graph_job(view, &corners, sync);
+                let job = crate::frame_log::span("graph_job", || self.graph_job(view, &corners, sync));
                 // (changes older than the walk in use and the one being made are no longer needed)
                 let keep = self.walk.done.as_ref().map_or(job.seq, |d| d.seq.min(job.seq));
                 self.walk.opened.retain(|&(s, _)| s >= keep);
