@@ -23,6 +23,7 @@ fn rig(cfg: VoxConfig, level: i32, inv: Vec<ItemStack>) -> (World, u64) {
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Farmer;
     v.job = Some(JOB);
+    v.locked = true;
     v.level = level;
     v.inventory = inv;
     let id = spawn(&mut w, 0.5, 0.5, v);
@@ -239,6 +240,7 @@ fn vox_h1_two_farmers_never_claim_the_same_cell() {
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Farmer;
     v.job = Some(JOB);
+    v.locked = true;
     let b = spawn(&mut w, 0.5, 1.5, v);
     fill(&mut w, 59, 7);
     // the claim table is sampled: a farmer holds at most one claim at a time, and both farmers got work
