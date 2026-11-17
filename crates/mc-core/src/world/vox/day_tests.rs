@@ -466,6 +466,8 @@ fn ai3_a_villager_80_blocks_from_the_bell_100_ticks_before_the_gathering_ends_go
 fn ai3_a_work_visit_holds_off_the_gathering_for_its_commitment() {
     let mut w = flat(cfg0());
     put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
+    put(&mut w, 0, 62, 0, 1, 0);
+    put(&mut w, 0, 61, 0, ids::BELL as i32, 1);
     let id = worker(&mut w, Prof::Armorer, 3, KILN, Some([0, 61, 0]), 4.5, 4.5);
     let ph = ai3_phases(&mut w, id, DAY1 + 8_950, 700);
     // the gathering starts at 9000: the visit that began at 8950 runs on for 400 goal ticks, then the pick has its way
@@ -480,6 +482,7 @@ fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
     village(&mut w, 1, 0);
     post_with(&mut w, &half_set());
     bed(&mut w, 10, 0);
+    bed(&mut w, 12, 0);
     let a = w.villages.new_village();
     w.villages.list.push(a);
     w.villages.arena[a].center = (0, 61, 0);
@@ -487,7 +490,7 @@ fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
     put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
     let carrier = ai3_carrier(&mut w, -40.5);
     let mut v = VoxVillager::fresh(0);
-    (v.prof, v.job, v.level, v.locked, v.bed) = (Prof::Armorer, Some(KILN), 3, true, Some([10, 61, 0]));
+    (v.prof, v.job, v.level, v.locked, v.bed) = (Prof::Armorer, Some(KILN), 3, true, Some([12, 61, 0]));
     let worker = spawn(&mut w, 4.5, 4.5, v);
     for id in [carrier, worker] {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
