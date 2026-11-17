@@ -216,7 +216,7 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
         w.day_time = t;
         run(&mut w, t, 3000);
         assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
-        trace.push((stalks(&mut w), count(&w, id, 295), w.vox.as_ref().unwrap().store_view(JOB).map(|s| (s.items.clone(), s.fill))));
+        trace.push((stalks(&mut w), crops(&mut w, 59), (4..=8).flat_map(|x| (-1..=1).map(move |z| (x, z))).filter(|(x, z)| w.get_block_metadata(*x, 61, *z) == 7).count(), count(&w, id, 296), count(&w, id, 295), w.vox.as_ref().unwrap().store_view(JOB).map(|s| (s.items.clone(), s.fill))));
         t += 24000;
     }
     assert!(stalks(&mut w) > 8, "bare farmland got planted from the harvest's seeds ({} stalks)", stalks(&mut w));
