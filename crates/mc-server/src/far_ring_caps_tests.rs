@@ -4,6 +4,7 @@
 use super::*;
 use crate::far_ring_tests::{cells, save_world, stage, tick, tick_until, Stage, Temp, VIEW};
 use mc_net::chunk_pace as cp;
+use std::time::Duration;
 
 /// A far chunk ready to send whose packet is `data` bytes (the wire size is that plus the framing).
 fn ready(i: i32, data: usize) -> Ready {

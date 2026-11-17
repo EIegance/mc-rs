@@ -239,6 +239,8 @@ fn stage(dir: &Path, spawn: (i32, i32, i32), offs: &[(i32, i32)], auto: bool) ->
             n.chunk_send_auto = true;
             n.chunk_bytes_cap = crate::REMOTE_CHUNK_BYTES_PER_TICK;
         }
+        // (the dedicated server's default of `far-upload-limit`; the integrated server has none)
+        n.far_upload_bytes_per_tick = crate::far_upload_bytes_per_tick(8);
     }
     let mut idx = Vec::new();
     for (k, &(ox, oz)) in offs.iter().enumerate() {
@@ -386,6 +388,11 @@ fn classify(s: &mut Stage, k: usize, t: &mut Tick) {
 
 /// One server tick, with player 0 stepping `walk` blocks east first (the move is part of the measured tick: a handler does it inside the tick).
 fn tick_one(s: &mut Stage, cnt: &Option<hw::Counter>, walk: Option<f64>) -> Tick {
+    // (what the socket layer tells the server: the bytes of this player still queued on the link at the end of the last tick)
+    for k in 0..s.idx.len() {
+        let l = &s.links[k];
+        s.server.net().players[s.idx[k]].write_backlog = (l.enq - l.drained) as usize;
+    }
     let c0 = hw::cpu_ns(3);
     let i0 = cnt.as_ref().map_or(0, hw::Counter::read);
     if let Some(step) = walk {
@@ -663,16 +670,18 @@ fn far_ring_cost() {
         }
     }
 
-    // the fixed rate on a thin link: nothing slows it down
+    // the fixed rate on a thin link (before slice C nothing slowed it down: an unbounded queue)
     if want("auto") {
-        let mut s = stage(&dir.0, spawn, &[(0, 0)], false);
-        s.links[0].rate = Some(25_000);
-        warm(&mut s, &cnt);
-        s.server.net().far_max = RING;
-        let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
-        log(describe("ON fixed 12/tick, 4 Mbit/s link, FILL", &fill));
-        log(milestones(&fill, total));
-        log(link_line(&s));
+        for (name, rate) in [("4 Mbit/s link", 25_000u64), ("2 Mbit/s link", 12_500)] {
+            let mut s = stage(&dir.0, spawn, &[(0, 0)], false);
+            s.links[0].rate = Some(rate);
+            warm(&mut s, &cnt);
+            s.server.net().far_max = RING;
+            let fill = run(&mut s, &cnt, 8000, 50, None, true, &mut |s, _| s.server.net().far_stats.sent >= total);
+            log(describe(&format!("ON fixed 12/tick, {name}, FILL"), &fill));
+            log(milestones(&fill, total));
+            log(link_line(&s));
+        }
     }
 
     // four players at different spots

@@ -782,7 +782,8 @@ impl FarState {
         map(&self.sent)
             + map(&self.absent)
             + self.inflight.capacity() * (std::mem::size_of::<(i32, i32)>() + 1)
-            + (self.cells.capacity() + self.demoted.capacity() + self.unload.capacity() + self.recheck.capacity()) * std::mem::size_of::<(i32, i32)>()
+            + (self.cells.capacity() + self.demoted.capacity() + self.unload.capacity() + self.regions.capacity()) * std::mem::size_of::<(i32, i32)>()
+            + self.refresh.capacity() * std::mem::size_of::<((i32, i32), i32)>()
             + self.ready.capacity() * std::mem::size_of::<Ready>()
             + ready
     }
