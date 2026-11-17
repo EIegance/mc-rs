@@ -10,7 +10,7 @@
 //!   same blocks.
 //! * [`grow_samples`] is the hook of the Studio's preview: N samples of a feature side by side in one small [`BlockGrid`].
 
-use mc_worldgen_config::custom_features::{Axis, CustomFeature, PrimKind, PrimMode, Primitive, Replace, Spread, FEATURE_HALF, FEATURE_Y_CELLS, FEATURE_Y_MIN};
+use mc_worldgen_config::custom_features::{Axis, CustomFeature, MixEntry, PrimKind, PrimMode, Primitive, Replace, Spread, FEATURE_HALF, FEATURE_Y_CELLS, FEATURE_Y_MIN};
 
 const SALT: u64 = 0xFEA7_0B01_D3A5_0001;
 /// Cells along x and z of a grid (-12..=12) and along y.
@@ -133,17 +133,25 @@ impl Stream {
 fn pick_mix(p: &Primitive, u: f64) -> (u8, u8) {
     let total: f64 = p.material.iter().map(|m| m.weight.max(0.0) as f64).sum();
     if total <= 0.0 {
-        return p.material.first().map_or((0, 0), |m| (m.block.clamp(0, 255) as u8, m.meta & 15));
+        return p.material.first().map_or((0, 0), state);
     }
     let mut t = u * total;
     for m in &p.material {
         let w = m.weight.max(0.0) as f64;
         if t < w {
-            return (m.block.clamp(0, 255) as u8, m.meta & 15);
+            return state(m);
         }
         t -= w;
     }
-    p.material.last().map_or((0, 0), |m| (m.block.clamp(0, 255) as u8, m.meta & 15))
+    p.material.last().map_or((0, 0), state)
+}
+
+/// The block and metadata a mix entry writes. Leaves (18, 161) carry the no-decay bit (4): a feature's leaf blob (a bush) has no log
+/// within 4 blocks and would otherwise vanish when a neighbour updates.
+fn state(m: &MixEntry) -> (u8, u8) {
+    let b = m.block.clamp(0, 255) as u8;
+    let meta = m.meta & 15;
+    (b, if matches!(b, 18 | 161) { meta | 4 } else { meta })
 }
 
 /// One primitive with its numbers drawn for a copy.

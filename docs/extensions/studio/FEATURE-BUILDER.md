@@ -35,7 +35,11 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
     layer above the ground). `axis` for cylinder, cone, line (the size along it is the length). `yaw` degrees about the vertical axis.
   - `mode`: `add` or `carve` (cuts the shape built so far: hollows, arches). Primitives apply in order.
   - `material`: a mix `[{ block, meta, weight }]`, rolled per block; block 0 leaves a gap. A log (17, 162) in a `line` or `cylinder` gets the
-    orientation meta of its axis (kept right through a quarter turn).
+    orientation meta of its axis (kept right through a quarter turn). Leaves (18, 161) get the no-decay bit. Refused as materials (2026-11-17
+    audit): fluids (allowed only in a `surface` or `sea_floor` copy with `replace` = ground), fire, portals, tile-entity blocks (chests,
+    spawners, signs...), attached blocks (torches, rails, doors, buttons...) and the anvil and dragon egg. Sand and gravel are allowed: one that
+    a copy leaves hanging over air, a fluid or fire becomes sandstone or stone (`settle`; a carver that undercuts it later leaves it
+    floating, as vanilla sand does). Plants stay allowed.
   - `chance`: the primitive is only part of some copies.
 - **Variation** `{ rotate, mirror, scale[2], erosion }`: rotate = random quarter turn, mirror = random x flip, scale multiplies sizes and offsets,
   erosion = the chance that a block with an air neighbour is dropped (judged on the grid before erosion).
@@ -55,8 +59,10 @@ everything), `ui_pages.rs` (section call, issue paths, reset).
   density grid. A chunk visits every point whose box touches it, builds the copy (cached) and writes only the cells inside the chunk.
 - Surface, sea floor and floating copies read the ground off the density grid (as formations do) and are written in `generate_base`, after the
   formations (so the Studio map, the 3D view and the LOD seed show them). They can be cut by caves afterwards.
-- Cave copies are written after the carvers. The verdict (which cave of the centre column) is read from the carved centre chunk: the live
-  chunk's blocks from before this pass, or a scratch generator of the same config without custom features for another chunk.
+- Cave copies are written after the carvers. The verdict (which cave of the centre column) is always read from a scratch generator of the
+  same config without custom features (and without chunk blending), also for the chunk being made: the live chunk already holds the surface
+  copies and a blended carve, so reading it made the verdict depend on which chunk asked first (2026-11-17 audit fix).
+- Caches (LRU, pure functions of their keys): 1024 built copies, 256 chunk density grounds shared by all verdicts, 32 scratch chunks.
 - Off = vanilla: no custom features means `None`, no code runs, no Random draw; the config hash and document are unchanged.
 
 ## Live 3D preview

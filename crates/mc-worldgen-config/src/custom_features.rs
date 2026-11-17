@@ -597,6 +597,28 @@ pub fn sea_floor_rocks() -> CustomFeature {
 
 // ------------------------------------------------------------------------------------------------------------------------------ validation
 
+/// Why block `id` cannot be a feature's material, `None` when it can. A copy is written straight into the chunk, so a block that changes on
+/// its first update (a fluid flows, fire spreads, a torch or rail without its support pops off, a portal breaks) or one that needs a tile
+/// entity (a chest, a spawner, a sign: none is made) would not stay as built. A fluid is allowed in a copy on the ground or the sea floor
+/// that is cut into the ground (`replace` = Ground), where the terrain holds it. Sand and gravel are allowed: the generator turns one that
+/// hangs over air into sandstone or stone. Plants (flowers, grass, vines) stay allowed: a bush or a meadow patch wants them.
+pub fn material_problem(id: i32, place: Where, replace: Replace) -> Option<&'static str> {
+    match id {
+        8..=11 if matches!(place, Where::Surface | Where::SeaFloor) && replace == Replace::Ground => None,
+        8..=11 => Some("is a fluid: it flows out of a copy (allowed only on the ground or the sea floor with replace = ground)"),
+        51 => Some("is fire: it spreads and burns out"),
+        90 | 119 => Some("is a portal: it breaks on its first update"),
+        122 | 145 => Some("falls (only sand and gravel are held up by the generator)"),
+        23 | 25 | 52 | 54 | 61 | 62 | 63 | 68 | 84 | 116 | 117 | 130 | 137 | 138 | 140 | 144 | 146 | 149 | 150 | 151 | 154 | 158 => {
+            Some("needs a tile entity, which world generation does not make for a feature")
+        }
+        26 | 27 | 28 | 50 | 55 | 64 | 65 | 66 | 69..=72 | 75 | 76 | 77 | 92 | 93 | 94 | 96 | 127 | 131 | 132 | 143 | 147 | 148 | 157 => {
+            Some("is attached to a neighbour (a torch, rail, door, button...) and pops off when its first update finds none")
+        }
+        _ => None,
+    }
+}
+
 /// The problems of `custom_features` as `(path, message)` (paths start with `custom_features`).
 pub fn problems(list: &[CustomFeature], known_biome: &dyn Fn(i32) -> bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -652,6 +674,8 @@ pub fn problems(list: &[CustomFeature], known_biome: &dyn Fn(i32) -> bool) -> Ve
                 for (mi, m) in q.material.iter().enumerate() {
                     if m.block != 0 && !crate::validate::is_generatable_block(m.block) {
                         put(format!("{pp}.material[{mi}].block"), format!("block {} can not be placed by world generation", m.block));
+                    } else if let Some(why) = material_problem(m.block, f.placement.place, f.placement.replace) {
+                        put(format!("{pp}.material[{mi}].block"), format!("block {} {why}", m.block));
                     }
                     if m.meta > 15 {
                         put(format!("{pp}.material[{mi}].meta"), format!("must be between 0 and 15 (got {})", m.meta));
