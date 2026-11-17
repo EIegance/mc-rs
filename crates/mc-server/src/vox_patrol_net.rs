@@ -10,17 +10,14 @@ use crate::Net;
 /// How close (blocks) to the village's Ledger a King must stand to edit its patrols.
 const EDIT_REACH: f64 = 48.0;
 
-/// The Guards message of village `vi` (record index): the patrols, the guards with their rank, merit, form, morale, gear and billet. `None` while the village has
-/// no patrols or `vox_patrols` is off.
+/// The Guards message of village `vi` (record index): the patrols, the guards with their rank, merit, form, morale, gear and billet. `None` while `vox_patrols` is off;
+/// a village without patrols gets an empty one (sync audit 1116 #5: the tab of a Ledger that has it open clears when the last patrol goes).
 pub fn guards_message(world: &World, vi: usize) -> Option<Message> {
     let vox = world.vox.as_ref()?;
     if !vox.cfg.parts.patrols_on() {
         return None;
     }
     let v = vox.villages.get(vi)?;
-    if v.patrols.is_empty() {
-        return None;
-    }
     let patrols = v.patrols.iter().take(ch::MAX_PATROLS).map(|q| PatrolRow { id: q.id, name: q.name.clone(), pin: q.pin, sector: q.sector }).collect();
     let guards = world
         .vox_guards_of(vi)
@@ -54,6 +51,7 @@ impl Net {
         let rec = &vox.villages[vi];
         if ledger::role_of(rec, &player) != Role::King {
             self.vox_chat(idx, "Only a King of this village may command its guards.");
+            self.vox_refresh_guards(world, vi, idx);
             return;
         }
         // the King is at the Ledger (as for the village edits)
@@ -65,13 +63,22 @@ impl Net {
         });
         if !near {
             self.vox_chat(idx, "You are too far from the Ledger.");
+            self.vox_refresh_guards(world, vi, idx);
             return;
         }
         if let Err(e) = world.vox_patrol_edit_apply(vi, op, entity, patrol, sector, name) {
             self.vox_chat(idx, e);
         }
-        if let Some(m) = guards_message(world, vi) {
-            self.vox_send(idx, &m);
+        self.vox_refresh_guards(world, vi, idx);
+    }
+
+    /// The Guards message of village `vi` to its viewers (sync audit 1116 #2: the sender and every other player who has its Ledger open).
+    fn vox_refresh_guards(&mut self, world: &World, vi: usize, sender: usize) {
+        let Some(m) = guards_message(world, vi) else { return };
+        for i in self.vox_viewers(world, vi, sender) {
+            if self.players[i].vox_registered {
+                self.vox_send(i, &m);
+            }
         }
     }
 }

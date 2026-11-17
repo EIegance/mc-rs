@@ -2335,6 +2335,7 @@ impl App {
             self.handle(Action::Open(Box::new(my_art_screen::MyArtScreen::new())), event_loop);
         }
         // VOX: a VillageInfo (the Ledger block, the Consul) opens the Ledger screen; an open one reads the refreshed data itself
+        vox_ui::set_ledger_open(self.stack.iter().any(|s| s.type_name() == "VoxLedgerScreen"));
         if vox_ui::take_open_ledger() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxLedgerScreen") {
             // (a Ledger that was set up while its setup screen was open: the setup screen gives way)
             if self.stack.last().is_some_and(|s| s.type_name() == "VoxSetupScreen") {
