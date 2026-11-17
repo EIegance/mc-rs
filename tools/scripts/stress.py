@@ -493,7 +493,7 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=
         w0, w1 = window(sc["path"])
         Path(shots).mkdir(parents=True, exist_ok=True)
         env["MC_SHOT_AGES"] = f"{SETTLE + (w0 + w1) // 2}:{Path(shots) / f'{label}-{name}.png'}"
-    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--integrated", str(save), "--graphics", str(g / "rust-graphics.txt"),
+    cmd = [str(exe), "--jar", cb.client_jar(), "--gameDir", str(g), "--integrated", str(save), "--graphics", str(g / "rust-graphics.txt"),
            "--username", "Bench", "--no-tips", "--width", str(size[0]), "--height", str(size[1])]
     timeout = 300 + total_ticks(sc["path"]) // 8
     cb.run_client(cmd, env, frames.with_suffix(".log"), g, timeout)
