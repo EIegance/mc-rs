@@ -257,3 +257,23 @@ fn a_sinkhole_beside_the_sea_or_a_river_is_refused() {
     assert!(wet_chunks >= 10, "only {wet_chunks} chunks hold sea water: the test needs a coast");
     assert!(emptied > 50, "only {emptied} cells emptied: the sinkholes need high ground");
 }
+
+#[test]
+fn zz_probe_sinkholes() {
+    for seed in [SEED, SEED + 1, SEED + 2, 7, 99] {
+        for sea in [63, 66, 68, 70, 72] {
+            let mut c = GenConfig { formations: vec![sinkhole(0)], ..GenConfig::default() };
+            c.formations[0].spacing = 32;
+            c.terrain.sea_level = sea;
+            let list = square(-6, 6);
+            let c2 = c.clone();
+            let n = big(move || OverworldGenerator::with_config(seed, Arc::new(c2)).formation_sites(-96, -96, 95, 95, 128).len());
+            let made = bases(seed, &c, list.clone());
+            let plain = { let mut p = GenConfig::default(); p.terrain.sea_level = sea; bases(seed, &p, list.clone()) };
+            let h = made[0].len() / 256;
+            let emptied: usize = plain.iter().zip(&made).map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x != y && **y == 0).count()).sum();
+            let wet = plain.iter().filter(|a| (0..256).any(|col| matches!(a[col * h + 71], 8 | 9))).count();
+            eprintln!("PROBE seed {seed} sea {sea}: sites {n}, emptied {emptied}, wet chunks {wet}");
+        }
+    }
+}
