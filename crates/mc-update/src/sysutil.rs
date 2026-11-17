@@ -54,14 +54,12 @@ pub fn free_space(dir: &std::path::Path) -> Option<u64> {
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: `wide` is NUL-terminated and the three out pointers are valid u64s for the duration of the call.
-        let ok = unsafe { ffi::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        return (ok != 0).then_some(avail);
+        if unsafe { ffi::GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0 {
+            return Some(avail);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        None
-    }
+    let _ = dir;
+    None
 }
 
 /// Restricts the DLLs this process loads from now on to the system folder (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`): a `.dll`
