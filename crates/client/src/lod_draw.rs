@@ -270,7 +270,7 @@ mod real {
             let shown = self.view.resident_count() >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
             if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
-                self.cover(a, player);
+                crate::frame_log::span("lod_cover", || self.cover(a, player));
             }
             let blocks = if shown { (p.max_distance as u32).max(16) } else { 0 };
             ACTIVE.store(blocks, Ordering::Relaxed);

@@ -203,7 +203,7 @@ impl Drawn {
         if self.sig_fresh.take() == Some(chunks as *const _ as usize) && self.sig.is_some() && !list_check() {
             return;
         }
-        let sig = Sig::of(chunks);
+        let sig = crate::frame_log::span("be_sig", || Sig::of(chunks));
         if self.sig == Some(sig) {
             if list_check() {
                 let mut fresh = Drawn::default();

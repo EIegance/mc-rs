@@ -1452,7 +1452,7 @@ impl Game {
         }
         self.update_band_sky();
         if self.age % PRUNE_TICKS == 0 {
-            self.prune_render_window();
+            crate::frame_log::span("prune", || self.prune_render_window());
         }
         if mc_core::memstat::enabled() && self.age % 600 == 0 {
             mc_core::memstat::report(&format!("client age={}", self.age), &self.mem_counts());
@@ -1504,7 +1504,7 @@ impl Game {
                 Some(w) => w.chunk_map(),
                 None => &self.view_chunks,
             };
-            crate::block_entity_render::tick_tables(chunks, &players);
+            crate::frame_log::span("be_tick", || crate::block_entity_render::tick_tables(chunks, &players));
         }
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -2193,7 +2193,7 @@ impl Game {
         if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
             let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
             let key = crate::cull_memo::Key::new(&frustum, cam, self.mesh.span(), self.mesh.state_rev(), flags);
-            if self.cull_memo.skip(key, || crate::cull_memo::column_signature(w.chunk_map().keys().copied())) {
+            if self.cull_memo.skip(key, || crate::frame_log::span("cull_sig", || crate::cull_memo::column_signature(w.chunk_map().keys().copied()))) {
                 self.mesh.skip_cull();
                 crate::frame_log::count("#cull_skipped", 1);
                 return frustum;
