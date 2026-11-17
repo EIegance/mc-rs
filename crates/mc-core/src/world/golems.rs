@@ -105,6 +105,10 @@ impl World {
             return;
         }
         self.village_add_or_update_attacker(v, a.id);
+        if a.player && self.vox.is_some() {
+            // VOX H3: the guards' aggressor list (a stranger that hit a villager is a target until it dies)
+            self.vox_note_aggressor(v, a.id);
+        }
         if a.player {
             let delta = if l.baby { -3 } else { -1 };
             let name = self.player_name_of(a.id);

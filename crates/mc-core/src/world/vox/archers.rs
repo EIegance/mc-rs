@@ -64,6 +64,13 @@ pub fn use_bow(s: &BowSituation) -> bool {
     s.unreachable || s.dy >= HEIGHT || s.dist >= far_from
 }
 
+/// Whether a guard that carries a kit (`flag::ARCHER`) can shoot at a target `dist` blocks away, `dy` below it, if it chooses to: the tactics' question (`tactics.rs`,
+/// which stances need a bow). The same rule as [`use_bow`] with the bow taken as in hand, a clear line and no ally assumed (the tactics and the weapon swap
+/// each look at those themselves).
+pub fn can_shoot_now(kit: bool, dist: f64, dy: f64) -> bool {
+    kit && use_bow(&BowSituation { dist, dy, unreachable: false, sees: true, ally_in_line: false, using: true })
+}
+
 /// Squared distance of the point `p` from the segment `a`-`b`.
 pub fn point_segment_d2(a: (f64, f64, f64), b: (f64, f64, f64), p: (f64, f64, f64)) -> f64 {
     let (dx, dy, dz) = (b.0 - a.0, b.1 - a.1, b.2 - a.2);
@@ -88,6 +95,8 @@ pub fn stall_step(prev: Option<(u64, f64, i64)>, target: u64, dist: f64, now: i6
     }
 }
 
+/// How close (blocks) to the line of a shot a villager or golem may stand before the guard holds its fire.
+const LINE_WIDTH: f64 = 0.8;
 /// How many blocks around a post are looked down from it for the ground (its height above the ground around it).
 const HEIGHT_SCAN: i32 = 12;
 
@@ -112,19 +121,20 @@ impl World {
         use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, ally_in_line, using })
     }
 
-    /// Whether a villager (not the shooter, not the target) stands within 0.8 blocks of the line from the guard's eyes to `to`.
-    /// TODO(builder): golems are not in `vox_villagers_near`; add them (an entity query around the line) so "no villager, golem or ally in the line" is complete.
+    /// Whether a villager or an iron golem (not the shooter, not the target) stands within `LINE_WIDTH` blocks of the line from the guard's eyes to `to`.
     /// A bandit in the line also blocks the shot here; that is harmless (the guard waits a moment).
     pub(in crate::world) fn vox_ally_in_line(&self, e: &EntityBase, l: &LivingBase, to: (f64, f64, f64), t: u64) -> bool {
         let from = (e.x, e.y + f64::from(l.eye_height(e)), e.z);
         let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, (from.2 + to.2) / 2.0);
         let half = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2)).sqrt() / 2.0 + 1.0;
-        for id in self.vox_villagers_near(mid.0, mid.1, mid.2, half, half) {
+        let b = Aabb::new(mid.0 - half, mid.1 - half, mid.2 - half, mid.0 + half, mid.1 + half, mid.2 + half);
+        let friends = self.entities_in_box_of_by(None, &b, section_class::MOB, |o| matches!(o, Entity::PathMob(m) if matches!(m.kind, MobKind::Villager | MobKind::IronGolem)));
+        for id in friends {
             if id == e.id || id == t {
                 continue;
             }
             let Some((x, _, z, _, min_y, _)) = self.target_body(id) else { continue };
-            if point_segment_d2(from, to, (x, min_y + 0.9, z)) < 0.8 * 0.8 {
+            if point_segment_d2(from, to, (x, min_y + 0.9, z)) < LINE_WIDTH * LINE_WIDTH {
                 return true;
             }
         }
@@ -171,24 +181,68 @@ impl World {
     }
 
     /// User 2026-11-16: "Guards only defend villagers from players not listed on the ledger, and forgive after a player dies like normal." Whether the guard `ax`
-    /// may take the player `t` as its target: the player attacked it and is neither King nor member of the guard's village (no Ledger: everyone is a stranger).
-    /// The grudge ends with the player's death: a dead target fails `entity_alive` in `track_can_target`, and the respawned player is a target again only after a
-    /// new attack.
-    /// TODO(builder): (1) a player that hit ANOTHER villager of the village: add the 1.6.4 village aggressor (`village_nearest_attacker`, what the golem's
-    /// `TrackIronGolem` goal reads) as a second source, through a guard target goal, with the same Ledger screen. (2) Check `l.attacker` is cleared when the
-    /// player dies (the revenge goal compares `last_attacked_time`, so a stale attacker starts nothing; assert it in a test). (3) `p.name` may be a `JString`:
-    /// `.to_string()` is used so either type compiles.
+    /// may take the player `t` as its target: the player attacked it, or attacked another villager of the village (the village aggressor list, `vox_note_aggressor`),
+    /// and is neither King nor member of the guard's village (no Ledger: everyone is a stranger).
+    /// The grudge ends with the player's death: a dead target fails `entity_alive` in `track_can_target`, and a respawned player is a new entity (a new id), so the
+    /// old list entry never matches it again.
     pub(in crate::world) fn vox_guard_defends(&self, l: &LivingBase, ax: &AnimalCtx, t: u64) -> bool {
         let Some(v) = ax.vil.vox.as_deref() else { return false };
-        if v.bandit || v.guard.is_none() || l.attacker != Some(t) {
+        if v.bandit || v.guard.is_none() {
             return false;
         }
         let Some(Entity::Player(p)) = self.entity_map.get(&t) else { return false };
         let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
+        let centre = rec.and_then(|i| self.vox.as_ref().and_then(|w| w.villages.get(i))).map(|r| r.center);
+        let aggressor = centre.is_some_and(|c| self.vox.as_ref().is_some_and(|w| w.rt.aggressors.contains(&(t, c))));
+        if l.attacker != Some(t) && !aggressor {
+            return false;
+        }
         match (rec, self.vox.as_ref()) {
             (Some(i), Some(w)) => w.villages.get(i).is_none_or(|r| matches!(role_of(r, &p.name.to_string()), Role::Stranger)),
             _ => true,
         }
+    }
+
+    /// The village aggressor list (H3, user 2026-11-16): a player that hits a villager of a village is listed for that village until it dies (a respawn is a new
+    /// entity id: the entry is dead weight and is pruned). Ledger members are never listed. Called from `villager_set_attacker` with the village (arena index).
+    pub(in crate::world) fn vox_note_aggressor(&mut self, arena: usize, player: u64) {
+        let Some(rec) = self.vox_rec_of_arena(arena) else { return };
+        let Some(Entity::Player(p)) = self.entity_map.get(&player) else { return };
+        let name = p.name.to_string();
+        let Some(vox) = self.vox.as_ref() else { return };
+        let Some(r) = vox.villages.get(rec) else { return };
+        if !matches!(role_of(r, &name), Role::Stranger) {
+            return;
+        }
+        let key = (player, r.center);
+        let entity_map = &self.entity_map;
+        let Some(vox) = self.vox.as_mut() else { return };
+        if vox.rt.aggressors.len() >= 32 {
+            vox.rt.aggressors.retain(|(id, _)| entity_map.contains_key(id));
+        }
+        vox.rt.aggressors.insert(key);
+    }
+
+    /// The nearest listed aggressor (alive, in the guard's village list) of the guard `e`, for its `TrackIronGolem` goal; `None` when the list is empty (one set check).
+    pub(in crate::world) fn vox_nearest_aggressor(&self, e: &EntityBase, ax: &AnimalCtx) -> Option<u64> {
+        let vox = self.vox.as_ref()?;
+        if vox.rt.aggressors.is_empty() {
+            return None;
+        }
+        let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
+        let centre = vox.villages.get(rec)?.center;
+        let mut best: Option<(f64, u64)> = None;
+        for (id, c) in &vox.rt.aggressors {
+            if *c != centre || !self.entity_alive(*id) {
+                continue;
+            }
+            let Some((x, y, z, ..)) = self.target_body(*id) else { continue };
+            let d = (e.x - x).powi(2) + (e.y - y).powi(2) + (e.z - z).powi(2);
+            if best.is_none_or(|(bd, bid)| d < bd || (d == bd && *id < bid)) {
+                best = Some((d, *id));
+            }
+        }
+        best.map(|b| b.1)
     }
 
     /// F4: whether the arrow of `shooter` flies through the entity `hit`: a guard's arrow passes the golems and villagers of its side and the Kings and members of

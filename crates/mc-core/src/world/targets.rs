@@ -251,6 +251,12 @@ impl World {
             TargetGoal::TrackIronGolem { target, nav_flag, nav_cooldown, .. } => {
                 // the golem's village (the field, whatever the collection says now)
                 let Some(v) = ax.vil.village else { return false };
+                if self.vox.is_some() && ax.kind == MobKind::Villager {
+                    // VOX H3: a guard's own goal: the nearest player on the village aggressor list (`vox_guard_defends` screens the Ledger)
+                    *target = self.vox_nearest_aggressor(e, ax);
+                    let t = *target;
+                    return self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown)));
+                }
                 *target = self.village_nearest_attacker(v, e);
                 let t = *target;
                 if !self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown))) {

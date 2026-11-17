@@ -125,7 +125,7 @@ pub struct TacticsRt {
 /// What a guard knows at one look (all O(1) to fill).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sit {
-    /// The bow rules say this guard can shoot now (a sound bow and arrows from its post store).
+    /// The bow rules say this guard can shoot now (`archers::can_shoot_now`: a kit in its post store and the enemy within the bow's reach).
     pub has_bow: bool,
     pub alarm: bool,
     /// Out with its patrol at night: the patrol's leader rules its place, only the fall-back applies.
@@ -275,9 +275,10 @@ pub fn step(t: &Tactic, s: &Sit, now: i64) -> Next {
 }
 
 impl World {
-    /// The bow rules' answer for this guard (H3 owns the rule; today it is the archer flag of `vox_archer_tick`).
-    fn vox_tactics_bow(v: &VoxVillager) -> bool {
-        v.flags & flag::ARCHER != 0
+    /// The bow rules' answer for this guard against this enemy (`archers::can_shoot_now`: the guard carries a kit and the enemy is within the bow's reach).
+    fn vox_tactics_bow(v: &VoxVillager, pos: (f64, f64, f64), target: (f64, f64, f64)) -> bool {
+        let dist = ((pos.0 - target.0).powi(2) + (pos.1 - target.1).powi(2) + (pos.2 - target.2).powi(2)).sqrt();
+        super::archers::can_shoot_now(v.flags & flag::ARCHER != 0, dist, pos.1 - target.1)
     }
 
     /// The situation of guard `e` against `tid`; `None` when the enemy is gone or the guard is no guard on duty.
@@ -303,7 +304,7 @@ impl World {
         // the cell beside the post block a guard stands on (found per look: 12 block reads at most)
         let post = v.job.map(|p| self.vox_approach((p[0], p[1], p[2]))).map(|p| [p.0, p.1, p.2]);
         Some(Sit {
-            has_bow: Self::vox_tactics_bow(v),
+            has_bow: Self::vox_tactics_bow(v, (e.x, e.y, e.z), (tx, min_y, tz)),
             alarm: self.vox_alarm_here(ax),
             on_patrol,
             post,

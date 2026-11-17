@@ -54,6 +54,10 @@ impl World {
         if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) {
             g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
+        // H3: a player that hit a villager and is no Ledger member is a target until it dies (the village aggressor list; `TrackIronGolem` reads it for a villager)
+        if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::TrackIronGolem { .. })) {
+            ts.goals.push((2, TargetGoal::TrackIronGolem { target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
+        }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {
             ts.goals.push((3, TargetGoal::ActiveMonster { check_visibility: false, check_can_navigate: true, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
         }
