@@ -225,6 +225,9 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (AI-2 / AI-7: the errand is over: the vanilla night door rule applies again, the gates are the walker's no more)
+        ax.vil.vox_errand = false;
+        nav.can_pass_gates = false;
         // (A5-5: a keeper's hand goes empty with its walk to the pen)
         ax.vil.vox_feed = false;
         // (A4-4: the goods of a work visit are put away)
@@ -244,6 +247,8 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
+        // (AI-7: a closed gate among the next two cells of the path is opened)
+        self.vox_gate_walk(e, nav);
         let (tx, ty, tz) = *target;
         match *phase {
             PHASE_PATROL => {

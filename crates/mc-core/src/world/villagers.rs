@@ -200,6 +200,8 @@ impl World {
                 *door = self.villages.nearest_ticking_door(v, fx, fy, fz);
                 door.is_some()
             }
+            // AI-2: a VOX villager on an errand is not shut in
+            Goal::RestrictOpenDoor { .. } if self.vox_errand_active(ax) => false,
             Goal::RestrictOpenDoor { door } => {
                 if self.ambient_darkness < 4 {
                     return false;
@@ -381,6 +383,7 @@ impl World {
             }
             // Goal.shouldContinue: canStart again
             Goal::StopFollowingCustomer => self.vil_goal_can_start(e, l, nav, goal, ax),
+            Goal::RestrictOpenDoor { .. } if self.vox_errand_active(ax) => false,
             Goal::RestrictOpenDoor { door } => {
                 if self.ambient_darkness < 4 {
                     return false;
@@ -417,7 +420,14 @@ impl World {
             }
             Goal::StopFollowingCustomer => nav.path = None,
             // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped)
-            Goal::VoxSchedule { .. } => nav.path = None,
+            // AI-2 / AI-7: the errand begins: the night door rule lets go (its goal may still run until its next check) and the walker passes fence gates
+            Goal::VoxSchedule { .. } => {
+                ax.vil.vox_errand = true;
+                nav.can_open_doors = true;
+                nav.can_walk_through_doors = true;
+                nav.can_pass_gates = true;
+                nav.path = None;
+            }
             Goal::StayIndoors { door, x, .. } => {
                 *x = -1;
                 let d = self.villages.doors[door.expect("started with a door")].clone();
