@@ -197,6 +197,7 @@ fn scan_seeds_for_the_wild_biomes() {
 
 /// What the real Alpine Tarns region holds (not the test bed: the lake is the terrain of a region, read off its radial distance).
 struct Tarn {
+    map: String,
     seed: i64,
     r: i32,
     /// areas (surface blocks) of the water bodies, largest first (bodies under 64 blocks left out)
@@ -212,9 +213,10 @@ struct Tarn {
 fn tarn(seed: i64) -> Tarn {
     let cfg = initial_config("alpine-tarns", WorldGeneratorType::Default).expect("preset").gen;
     let sea = cfg.terrain.sea_level;
+    let layers = cfg.layers.clone();
     let fp = mc_core::overworld::region_footprints(&cfg.layers, seed, -6000.0, -6000.0, 12000.0);
     let &(_, cx, cz, rad) = fp.iter().filter(|f| f.0 == 0).min_by(|a, b| (a.1 * a.1 + a.2 * a.2).total_cmp(&(b.1 * b.1 + b.2 * b.2))).expect("a tarn region within 6 km");
-    let (cx, cz, r) = (cx as i32, cz as i32, rad as i32);
+    let (cx, cz, r) = (cx as i32, cz as i32, (rad * 1.2) as i32);
     let mut world = World::new(true);
     world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(cfg))));
     world.seed_unpinned(seed);
@@ -227,8 +229,15 @@ fn tarn(seed: i64) -> Tarn {
     let n = r as usize + 1;
     let (mut water, mut ground) = (vec![false; n * n], vec![0i32; n * n]);
     let mut deepest = 0;
+    // which 16-block cells lie inside the region (the real, wobbled footprint)
+    let m = (2 * r as usize) / 16 + 1;
+    let inside: Vec<bool> = (0..m * m).map(|k| mc_core::overworld::region_at(&layers, seed, (cx - r + 16 * (k / m) as i32 + 8) as f64, (cz - r + 16 * (k % m) as i32 + 8) as f64).is_some_and(|h| h.0 == 0)).collect();
     for i in 0..n {
         for j in 0..n {
+            if !inside[(2 * i / 16).min(m - 1) * m + (2 * j / 16).min(m - 1)] {
+                ground[i * n + j] = 63;
+                continue;
+            }
             let (x, z) = (cx - r + 2 * i as i32, cz - r + 2 * j as i32);
             let mut top = None;
             for y in (0..128).rev() {
@@ -308,7 +317,18 @@ fn tarn(seed: i64) -> Tarn {
     let rim_max = ring.iter().copied().max().unwrap_or(0);
     let rim_mean = ring.iter().map(|&g| g as f64).sum::<f64>() / ring.len().max(1) as f64;
     let _ = sea;
-    Tarn { seed, r, lakes: lakes.iter().map(|l| l.0).collect(), deepest, rim_max, rim_mean, max_ground: ground.iter().copied().max().unwrap_or(0) }
+    // a map of the region, one char per 16 blocks: '~' water, ' ' outside, else the ground above the sea in 8s (0..9)
+    let mut map = String::new();
+    for jj in (0..n).step_by(8) {
+        for ii in (0..n).step_by(8) {
+            let k = ii * n + jj;
+            map.push(if !inside[(2 * ii / 16).min(m - 1) * m + (2 * jj / 16).min(m - 1)] { ' ' } else if water[k] { '~' } else { char::from_digit(((ground[k] - sea).max(0) / 8).min(9) as u32, 10).unwrap() });
+        }
+        map.push('
+');
+    }
+    Tarn {
+        map, seed, r, lakes: lakes.iter().map(|l| l.0).collect(), deepest, rim_max, rim_mean, max_ground: ground.iter().copied().max().unwrap_or(0) }
 }
 
 /// Each Alpine Tarns region (the preset's own placement) holds one or two LARGE lakes formed by the terrain (a wide deep basin in a mountain bowl),
