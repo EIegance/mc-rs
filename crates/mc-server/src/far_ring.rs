@@ -687,3 +687,20 @@ impl Net {
         }
     }
 }
+
+#[cfg(test)]
+impl FarState {
+    /// The heap this player's ring state holds, from the capacities (the far-ring bench).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        fn map<K, V>(m: &HashMap<K, V>) -> usize {
+            m.capacity() * (std::mem::size_of::<(K, V)>() + 1)
+        }
+        let ready: usize = self.ready.iter().map(|r| std::mem::size_of::<WorldChunks>() + r.packet.compressedData.as_ref().map_or(0, Vec::capacity)).sum();
+        map(&self.sent)
+            + map(&self.absent)
+            + self.inflight.capacity() * (std::mem::size_of::<(i32, i32)>() + 1)
+            + (self.cells.capacity() + self.demoted.capacity() + self.unload.capacity() + self.recheck.capacity()) * std::mem::size_of::<(i32, i32)>()
+            + self.ready.capacity() * std::mem::size_of::<Ready>()
+            + ready
+    }
+}
