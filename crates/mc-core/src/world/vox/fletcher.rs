@@ -3,6 +3,10 @@
 //! sounder one and the worn one goes back to the fletcher's station, where the next work day repairs it. Everything here is gated by `vox-village-work` (the producers and the
 //! walks) and `vox-guards` (the archers); with either off no code of this file runs.
 //!
+//! H3 (review 2026-11-16 F1 / F4 and the user's decisions of that day): bows are situational (`archers.rs`): a guard with a bow kit in its post store keeps the sword
+//! in hand and takes the bow out only for a target it cannot reach, one 3+ blocks below it, or one 8-20 blocks away with a clear line. The paragraph below is the
+//! alpha-5 archer this replaced (the store, the wear and the swap of hand and goal are unchanged).
+//!
 //! The archer: a guard on duty whose post store holds a sound bow and an arrow is an archer. The bow stays in the store (its wear is real item damage there, the smiths' way); the
 //! guard's hand shows a copy and its sword waits in the store meanwhile. The shot is the skeleton's ranged goal (`Goal::ProjectileAttack`, 20-60 tick interval, range 15, the vanilla
 //! arrow entity) in place of the melee goal; one arrow leaves the store per shot (not picked up again) and the bow loses `bow.wear-shot` points of `gear.durability`. Out of arrows, a worn
@@ -21,10 +25,10 @@ pub const BOW: i32 = 261;
 pub const ARROW: i32 = 262;
 /// A fletcher stops making bows with this many in its store, arrows with this many.
 const STOCK_BOWS: i32 = 2;
-const STOCK_ARROWS: i32 = 64;
+const STOCK_ARROWS: i32 = 128;
 /// A post wants arrows up to this many (a fletcher hands over at most `CARRY_ARROWS` at a time).
 const POST_ARROWS: i32 = 32;
-const CARRY_ARROWS: i32 = 16;
+const CARRY_ARROWS: i32 = 32;
 
 /// Whether an item id is something a fletcher hands to a guard post.
 pub fn is_archery(id: i32) -> bool {
@@ -45,15 +49,16 @@ fn best_bow(s: &Store) -> Option<&ItemStack> {
 }
 
 /// The bow a guard of this store would shoot now: a sound bow and at least one arrow.
-fn archer_kit(s: &Store) -> Option<ItemStack> {
+pub(super) fn archer_kit(s: &Store) -> Option<ItemStack> {
     if arrows_in(s) <= 0 {
         return None;
     }
     best_bow(s).map(ItemStack::copy)
 }
 
-/// The delivery a fletcher makes: a bow for the first post with none, else arrows for the first post that holds a bow and fewer than `POST_ARROWS`, else a sounder bow for the
-/// first post whose own is worn (`gear.repair-below`). `posts` are the guard posts' stores in position order. Only sound bows are handed out.
+/// The delivery a fletcher makes: a bow for the first post with none, else arrows for the post that holds a bow and the fewest arrows (below `POST_ARROWS`), else a sounder
+/// bow for the first post whose own is worn (`gear.repair-below`). `posts` are the guard posts' stores in the order bows go out (H3, user 2026-11-16: the posts high on
+/// walls and towers first, `World::vox_archer_posts`). Only sound bows are handed out.
 pub fn choose_bow_delivery(cfg: &VoxConfig, own: &Store, posts: &[([i32; 3], &Store)]) -> Option<([i32; 3], ItemStack)> {
     let bow = best_bow(own).filter(|b| condition_pct(b) >= cfg.gear_repair_below);
     let have = arrows_in(own);
@@ -71,7 +76,8 @@ pub fn choose_bow_delivery(cfg: &VoxConfig, own: &Store, posts: &[([i32; 3], &St
         }
     }
     if have > 0 {
-        if let Some((p, _)) = posts.iter().find(|(_, s)| bows_in(s) > 0 && arrows_in(s) < POST_ARROWS) {
+        // (H3: the emptiest quiver first; ties go to the earlier post of the list)
+        if let Some((p, _)) = posts.iter().filter(|(_, s)| bows_in(s) > 0 && arrows_in(s) < POST_ARROWS).min_by_key(|(_, s)| arrows_in(s)) {
             return Some((*p, ItemStack::new(ARROW, have.min(CARRY_ARROWS), 0)));
         }
     }
@@ -85,7 +91,8 @@ pub fn choose_bow_delivery(cfg: &VoxConfig, own: &Store, posts: &[([i32; 3], &St
 }
 
 impl World {
-    /// Whether the guard `ax` is an archer now (the flag of the archer check).
+    /// Whether the guard `ax` carries a bow kit now (the flag of the archer check: its post store holds a sound bow and an arrow). H3: carrying is not shooting;
+    /// the bow comes out only in the situations of `archers.rs`.
     pub(in crate::world) fn vox_is_archer(ax: &AnimalCtx) -> bool {
         ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::ARCHER != 0)
     }
@@ -157,10 +164,14 @@ impl World {
         (0, Some((st, old)))
     }
 
-    /// The archer check of a guard (called every tick from the villager's goal setup, after `vox_ensure_guard`): a guard under the duty system whose post store holds a sound
-    /// bow and an arrow, on duty, shoots; otherwise it fights in melee. Swaps the hand and the attack goal together, and only while the attack goal is idle.
+    /// The archer check of a guard (called every tick from the villager's goal setup, after `vox_ensure_guard`). H3 (user 2026-11-16, situational bows): a guard on
+    /// duty whose post store holds a sound bow and an arrow carries the bow, and the sword stays its main weapon. The bow comes out (the hand shows it, the sword
+    /// waits in the store, the attack goal is the ranged one) only while `archers::use_bow` says so for its target: out of reach on foot, 3+ blocks below it, or
+    /// 8-20 blocks away with a clear line and no ally in it. Close up, out of arrows or when the conditions end the sword is back. Every 10 ticks idle, every 5 with
+    /// a target; the swap also happens in the middle of a fight (the running attack goal is taken off the active list and starts again through its `canStart`).
     pub(in crate::world) fn vox_archer_tick(&mut self, e: &EntityBase, l: &mut LivingBase, g: &mut GoalSelector, ax: &mut AnimalCtx) {
-        if (self.time + e.id as i64) % 10 != 0 {
+        let period = if ax.attack_target.is_some() { 5 } else { 10 };
+        if (self.time + e.id as i64) % period != 0 {
             return;
         }
         let Some(vox) = self.vox.as_ref() else { return };
@@ -169,15 +180,16 @@ impl World {
         let Some(post) = v.job else { return };
         let hand_bow = l.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
         let kit = if v.duty == duty::ON { vox.store_view(post).and_then(archer_kit) } else { None };
-        let want = kit.is_some();
+        let carries = kit.is_some();
         let Some(idx) = g.goals.iter().position(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) else { return };
         let ranged = matches!(g.goals[idx].1, Goal::ProjectileAttack { .. });
         // (the flag the shot goal reads: it ends when the ammunition does)
-        if want != (v.flags & flag::ARCHER != 0) {
+        if carries != (v.flags & flag::ARCHER != 0) {
             let v = vox_mut(ax);
-            v.flags = if want { v.flags | flag::ARCHER } else { v.flags & !flag::ARCHER };
+            v.flags = if carries { v.flags | flag::ARCHER } else { v.flags & !flag::ARCHER };
         }
-        if (want, want) == (hand_bow, ranged) || g.active.contains(&idx) {
+        let want = carries && ax.attack_target.is_some_and(|t| self.vox_bow_now(&cfg, e, l, t, hand_bow));
+        if (want, want) == (hand_bow, ranged) {
             return;
         }
         let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
@@ -193,7 +205,7 @@ impl World {
                 }
                 l.equipment[0] = Some(bow);
             }
-            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: 15.0 };
+            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: cfg.archer_range_max as f32 };
             Self::vox_gear_tiers(&cfg, l, vox_mut(ax));
             self.vox_post_worn(post, l);
         } else {
@@ -203,11 +215,16 @@ impl World {
             }
             g.goals[idx].1 = Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None };
         }
+        // (a swap in the middle of a fight: the replaced goal no longer runs; the selector starts the new one through its `canStart` at its next pass)
+        // TODO(builder): UNSURE. Check `GoalSelector` restarts a goal dropped from `active` this way (and that skipping the old goal's stop hook leaves no path
+        // behind: the ranged goal's stop only clears its target in 1.6.4). If the selector keeps other state per active goal, call its stop routine here instead.
+        g.active.retain(|i| *i != idx);
     }
 
-    /// One arrow of a guard archer (the ranged goal's shot): an arrow leaves the post's store, the bow wears, then the skeleton's arrow flies. No arrow left: no shot and the
-    /// archer flag drops, which ends the ranged goal (the next check puts the sword back).
-    pub(in crate::world) fn vox_guard_shoot(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, target: u64, power: f32) {
+    /// One arrow of a guard (the ranged goal's shot): an arrow leaves the post's store, the bow wears, then the arrow flies. No arrow left: no shot and the
+    /// archer flag drops, which ends the ranged goal (the next check puts the sword back). H3 (F1): the arrow is a guard's, not a skeleton's: `archer.damage` plus
+    /// `archer.damage-level` per level at any range (the skeleton's `power` is not used), scaled by rank and morale as the sword is, spread `archer.spread`.
+    pub(in crate::world) fn vox_guard_shoot(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, target: u64, _power: f32) {
         let Some(vox) = self.vox.as_mut() else { return };
         let cfg = vox.cfg.clone();
         let post = ax.vil.vox.as_deref().and_then(|v| v.job);
@@ -218,6 +235,20 @@ impl World {
         if let Some(st) = vox.stores.get_mut(&post).and_then(|s| s.items.iter_mut().filter(|st| st.id == BOW && !worn_out(st)).min_by_key(|st| st.metadata)) {
             wear_stack(&cfg, st, cfg.bow_wear_shot);
         }
-        self.skeleton_ranged_attack(e, l, target, power, None, None, None, 1.0);
+        let (level, scale) = ax.vil.vox.as_deref().map_or((1, 1.0), |v| {
+            // (rank bonus and morale, as the melee damage has them: the guard's damage over the same guard's at the starting morale without a rank)
+            let scale = v.guard.as_ref().map_or(1.0, |g| {
+                let base = super::guards::damage_of(&cfg, v.level, g.weapon_tier, cfg.morale_start);
+                if base > 0.0 {
+                    super::patrols::rank_damage(&cfg, v.level, g) / base
+                } else {
+                    1.0
+                }
+            });
+            (v.level.max(1), scale)
+        });
+        // (an arrow's hit is its speed times its damage: 1.6 at the launch)
+        let damage = (cfg.archer_damage + cfg.archer_damage_level * f64::from(level - 1)) / 1.6 * scale;
+        self.vox_guard_arrow(e, l, target, damage, cfg.archer_spread as f32);
     }
 }

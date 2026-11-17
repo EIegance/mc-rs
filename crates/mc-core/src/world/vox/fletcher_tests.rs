@@ -311,3 +311,99 @@ fn vox_a59_a_guard_without_the_overhaul_parts_is_untouched() {
     assert_eq!(count(&w, POST, ARROW), 8, "nothing shot");
     assert_ne!(mob(&w, g).living.equipment[0].as_ref().map(|s| s.id), Some(BOW));
 }
+
+// ---- H3 (review 2026-11-16 F1 / F4; user 2026-11-16: situational bows, the Ledger rule). Written without a compile. ----
+// NOTE(builder): the alpha-5 cases above that expect a guard to take the bow as soon as its post holds one (an idle archer, the 15-block range, the skeleton's
+// damage, 16 arrows a day) describe the behaviour H3 replaced: rewrite them to the situations below.
+
+mod h3 {
+    use super::super::archers::{point_segment_d2, stall_step, use_bow, BowSituation};
+    use super::super::fletcher::{choose_bow_delivery, ARROW, BOW};
+    use super::super::*;
+    use crate::vox_ext::work::Store;
+
+    fn sit(dist: f64) -> BowSituation {
+        BowSituation { dist, dy: 0.0, unreachable: false, sees: true, ally_in_line: false, using: false }
+    }
+
+    fn post(bows: i32, arrows: i32) -> Store {
+        let mut s = Store::new(Prof::Guard.id());
+        for _ in 0..bows {
+            s.put(9, &ItemStack::new(BOW, 1, 0));
+        }
+        if arrows > 0 {
+            s.put(9, &ItemStack::new(ARROW, arrows, 0));
+        }
+        s
+    }
+
+    #[test]
+    fn vox_h3_the_bow_is_for_the_far_the_high_and_the_unreachable() {
+        let c = VoxConfig::default();
+        // on the level: the sword up to 8 blocks, the bow from 8 to 20, nothing beyond
+        assert!(!use_bow(&c, &sit(5.0)) && use_bow(&c, &sit(8.0)) && use_bow(&c, &sit(20.0)) && !use_bow(&c, &sit(21.0)));
+        // shoots at an unreachable target (the chase stalled), however near, down to the melee range
+        assert!(use_bow(&c, &BowSituation { unreachable: true, ..sit(5.0) }));
+        // uses the bow from a wall: 3+ blocks above the target
+        assert!(use_bow(&c, &BowSituation { dy: 3.0, ..sit(5.0) }) && !use_bow(&c, &BowSituation { dy: 2.0, ..sit(5.0) }));
+        // a guard BELOW its target gets nothing from the height rule
+        assert!(!use_bow(&c, &BowSituation { dy: -4.0, ..sit(5.0) }));
+    }
+
+    #[test]
+    fn vox_h3_no_shot_through_a_villager_or_a_wall_and_the_sword_when_close() {
+        let c = VoxConfig::default();
+        assert!(!use_bow(&c, &BowSituation { ally_in_line: true, ..sit(12.0) }), "a villager in the line");
+        assert!(!use_bow(&c, &BowSituation { sees: false, unreachable: true, ..sit(12.0) }), "no line of sight");
+        // swaps to the sword when close, whatever else holds
+        assert!(!use_bow(&c, &BowSituation { unreachable: true, dy: 5.0, using: true, ..sit(3.4) }));
+        // the bow in hand stays out between the melee range and the far band's inner edge (no flicker at 8 blocks)
+        assert!(use_bow(&c, &BowSituation { using: true, ..sit(6.0) }) && !use_bow(&c, &sit(6.0)));
+    }
+
+    #[test]
+    fn vox_h3_a_chase_that_stalls_is_a_target_out_of_reach() {
+        let (r, s) = stall_step(None, 7, 10.0, 100, 60);
+        assert!(!s && r == (7, 10.0, 100));
+        let (r, s) = stall_step(Some(r), 7, 9.8, 140, 60);
+        assert!(!s && r == (7, 10.0, 100), "not half a block closer: the clock runs on");
+        assert!(stall_step(Some(r), 7, 9.8, 160, 60).1, "60 ticks without progress");
+        let (r2, s) = stall_step(Some(r), 7, 9.0, 150, 60);
+        assert!(!s && r2 == (7, 9.0, 150), "progress restarts the clock");
+        assert!(!stall_step(Some(r), 8, 9.8, 400, 60).1, "a new target starts a new clock");
+    }
+
+    #[test]
+    fn vox_h3_the_line_check_measures_the_distance_to_the_segment() {
+        let (a, b) = ((0.0, 1.6, 0.0), (10.0, 0.9, 0.0));
+        assert!(point_segment_d2(a, b, (5.0, 0.9, 0.3)) < 0.64, "a villager between them");
+        assert!(point_segment_d2(a, b, (5.0, 0.9, 2.0)) > 0.64, "one beside the line");
+        assert!(point_segment_d2(a, b, (-3.0, 0.9, 0.0)) > 0.64, "one behind the guard");
+    }
+
+    #[test]
+    fn vox_h3_bows_go_out_in_the_list_order_and_arrows_to_the_emptiest_quiver() {
+        let c = VoxConfig::default();
+        let own = post(2, 64);
+        let (bare_a, bare_b, low, full) = (post(0, 0), post(0, 0), post(1, 4), post(1, 20));
+        // the first post with no bow gets one (the caller orders the list: high posts first, `vox_archer_posts`)
+        let (to, st) = choose_bow_delivery(&c, &own, &[([9, 70, 9], &bare_b), ([1, 61, 1], &bare_a)]).unwrap();
+        assert_eq!((to, st.id), ([9, 70, 9], BOW));
+        // every post has a bow: the arrows go to the one with the fewest, 32 at a time
+        let (to, st) = choose_bow_delivery(&c, &own, &[([1, 61, 1], &full), ([5, 61, 5], &low)]).unwrap();
+        assert_eq!((to, st.id, st.size), ([5, 61, 5], ARROW, 32));
+    }
+
+    // TODO(builder): the world cases (rigs: `guard_at_post` style helpers above, `walk_tests::{flat, put, spawn, run}`):
+    // - shoots at an unreachable target: a zombie behind a 3-high fence 5 blocks away; after `archer.stall-ticks` the guard holds the bow and an arrow entity
+    //   exists; the zombie takes `archer.damage` 3 at level 1 (assert the same 3 at 4 and at 14 blocks: F1).
+    // - uses the bow from a wall: the guard on a 4-high wall, the zombie at its foot: bow in hand within 10 ticks, the guard does not walk off the wall.
+    // - does not shoot through a villager: a villager between guard and zombie at 12 blocks: no arrow leaves the store while it stands there.
+    // - swaps to the sword when close: the zombie walks in; inside 3.5 blocks `equipment[0]` is a sword again and the goal is `MeleeAttack` (also checks the
+    //   mid-fight swap, the UNSURE `g.active.retain` in `vox_archer_tick`).
+    // - does not shoot with no arrows: a post with a bow and no arrow: the guard never holds the bow; the last arrow spent mid-fight puts the sword back.
+    // - friends (F4): an arrow whose line crosses a guard and a villager hurts neither (`vox_arrow_passes`) and nobody retargets (`vox_may_target_ally`).
+    // - the Ledger rule: a member that hits a guard is not targeted; a stranger is, and is not again after it died and respawned (until it attacks again).
+    // - supply: two posts, one on a 4-high tower: the first bow goes to the tower (`vox_post_height`, `vox_archer_posts`).
+    // - off: with `vox-guards` or `vox-village-work` off none of this runs (the alpha-2 guard, the vanilla villager).
+}

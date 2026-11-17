@@ -14,6 +14,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod day;
+pub mod archers;
 pub mod deliver;
 pub mod duty;
 pub mod errand;

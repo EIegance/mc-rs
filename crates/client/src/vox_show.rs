@@ -107,6 +107,9 @@ pub struct GuardGear {
     pub arms: ArmsMode,
     /// The armour slots, in `LivingBase::equipment` order after the hand: boots, leggings, chestplate, helmet.
     pub armour: [bool; 4],
+    /// H3: the guard holds its bow (it does so only while it shoots: the server puts the bow in its hand for the shot and the sword back after): the arms are the
+    /// skeleton's aimed-bow pose. A held bow alone decides, as for the 1.6.4 skeleton; no extra state is sent.
+    pub aim: bool,
 }
 
 impl GuardGear {
@@ -135,7 +138,7 @@ pub fn guard_gear(held: Option<i32>, armour: [bool; 4], sleeping: bool) -> Guard
     } else {
         ArmsMode::Folded
     };
-    GuardGear { arms, armour }
+    GuardGear { arms, armour, aim: held == Some(261) }
 }
 
 /// The arms a guard is drawn with while it swings: a guard with bare fists and no armour punches with separate arms for the stroke.
@@ -483,6 +486,8 @@ mod tests {
     fn a_weapon_holds_the_right_arm_out_and_armour_alone_lets_the_arms_hang() {
         assert_eq!(guard_gear(SWORD, [false; 4], false).arms, ArmsMode::Weapon);
         assert_eq!(guard_gear(Some(261), [false; 4], false).arms, ArmsMode::Weapon);
+        // H3: the bow in hand aims; a sword does not, and a sleeper never does
+        assert!(guard_gear(Some(261), [false; 4], false).aim && !guard_gear(SWORD, [false; 4], false).aim && !guard_gear(Some(261), [false; 4], true).aim);
         assert_eq!(guard_gear(None, [false, false, false, true], false).arms, ArmsMode::Hang);
         assert_eq!(guard_gear(Some(297), IRON, false).arms, ArmsMode::Hang);
         let full = guard_gear(SWORD, IRON, false);

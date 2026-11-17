@@ -131,7 +131,12 @@ impl World {
         }
         let (tx, ty, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
         // VOX hostile villages (alpha 2, E5): a villager that targets a player is a bandit, in range and inside the village bounds
-        if ax.kind == MobKind::Villager && self.vox.is_some() && matches!(self.entity_map.get(&t), Some(Entity::Player(_))) && !self.vox_bandit_may_target(e, ax, tx, tz) {
+        // (H3, user 2026-11-16: or a guard defending its village from a player that is not on its Ledger and attacked it)
+        if ax.kind == MobKind::Villager && self.vox.is_some() && matches!(self.entity_map.get(&t), Some(Entity::Player(_))) && !self.vox_bandit_may_target(e, ax, tx, tz) && !self.vox_guard_defends(l, ax, t) {
+            return false;
+        }
+        // VOX H3 (F4): a villager that is no bandit never takes a villager of its own side or a golem as its target (a stray arrow starts no feud)
+        if ax.kind == MobKind::Villager && self.vox.is_some() && !self.vox_may_target_ally(ax, t) {
             return false;
         }
         // isValidGoalTarget: the village restriction

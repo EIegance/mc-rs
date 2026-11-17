@@ -16,6 +16,25 @@ pub const DEG: f32 = 180.0f32 / std::f32::consts::PI;
 const PI: f32 = std::f32::consts::PI;
 const HALF_PI: f32 = (std::f64::consts::PI / 2.0) as f32;
 
+/// `ModelBiped.setRotationAngles`, the `aimedBow` block (the skeleton's and the player's bow pose): both arms raised forward along the head's look, with the idle
+/// sway on top. One function for the biped (`setup_base`) and the VOX guard's arms (`Villager::render_guard`, H3), so a guard aims exactly like a skeleton.
+pub fn aimed_bow_arms(right: &mut Part, left: &mut Part, head_y: f32, head_x: f32, bob: f32) {
+    let var15 = 0.0f32;
+    let var16 = 0.0f32;
+    right.rotation_z = 0.0;
+    left.rotation_z = 0.0;
+    right.rotation_y = -(0.1 - var15 * 0.6) + head_y;
+    left.rotation_y = 0.1 - var15 * 0.6 + head_y + 0.4;
+    right.rotation_x = -HALF_PI + head_x;
+    left.rotation_x = -HALF_PI + head_x;
+    right.rotation_x -= var15 * 1.2 - var16 * 0.4;
+    left.rotation_x -= var15 * 1.2 - var16 * 0.4;
+    right.rotation_z += cos(bob * 0.09) * 0.05 + 0.05;
+    left.rotation_z -= cos(bob * 0.09) * 0.05 + 0.05;
+    right.rotation_x += sin(bob * 0.067) * 0.05;
+    left.rotation_x -= sin(bob * 0.067) * 0.05;
+}
+
 pub use mc_model::Part;
 
 /// The display lists compiled so far, by part geometry and scale (`Part::geometry_key`); never deleted, like the parts' own lists. Bounded by
@@ -617,20 +636,7 @@ impl Humanoid {
         self.right_arm.rotation_x += sin(bob * 0.067) * 0.05;
         self.left_arm.rotation_x -= sin(bob * 0.067) * 0.05;
         if a.aiming_bow {
-            let var15 = 0.0f32;
-            let var16 = 0.0f32;
-            self.right_arm.rotation_z = 0.0;
-            self.left_arm.rotation_z = 0.0;
-            self.right_arm.rotation_y = -(0.1 - var15 * 0.6) + self.head.rotation_y;
-            self.left_arm.rotation_y = 0.1 - var15 * 0.6 + self.head.rotation_y + 0.4;
-            self.right_arm.rotation_x = -HALF_PI + self.head.rotation_x;
-            self.left_arm.rotation_x = -HALF_PI + self.head.rotation_x;
-            self.right_arm.rotation_x -= var15 * 1.2 - var16 * 0.4;
-            self.left_arm.rotation_x -= var15 * 1.2 - var16 * 0.4;
-            self.right_arm.rotation_z += cos(bob * 0.09) * 0.05 + 0.05;
-            self.left_arm.rotation_z -= cos(bob * 0.09) * 0.05 + 0.05;
-            self.right_arm.rotation_x += sin(bob * 0.067) * 0.05;
-            self.left_arm.rotation_x -= sin(bob * 0.067) * 0.05;
+            aimed_bow_arms(&mut self.right_arm, &mut self.left_arm, self.head.rotation_y, self.head.rotation_x, bob);
         }
     }
 

@@ -77,7 +77,7 @@ impl World {
             Prof::Fletcher => {
                 let vi = self.vox_rec_near(job)?;
                 let own = self.vox.as_ref()?.stores.get(&job)?;
-                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi))?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, own, &self.vox_archer_posts(vi))?;
                 Some(Plan { to: post, from: Some(job), stack: Some(stack) })
             }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
@@ -119,7 +119,7 @@ impl World {
                 }
                 Prof::Fletcher => {
                     let own = self.vox.as_ref()?.stores.get(&pos)?;
-                    if super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi)).is_some() {
+                    if super::fletcher::choose_bow_delivery(cfg, own, &self.vox_archer_posts(vi)).is_some() {
                         return Some(Plan { to: pos, from: None, stack: None });
                     }
                 }
@@ -354,7 +354,7 @@ impl World {
             }
             Prof::Fletcher => {
                 let vox = self.vox.as_ref()?;
-                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, vox.stores.get(&at)?, &self.vox_post_stores(vi))?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, vox.stores.get(&at)?, &self.vox_archer_posts(vi))?;
                 Some((stack, post))
             }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
