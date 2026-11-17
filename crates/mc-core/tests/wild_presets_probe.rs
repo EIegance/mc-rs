@@ -29,6 +29,8 @@ struct Stats {
     /// share of columns whose ground height equals the east neighbour's (flat steps)
     flat_pairs: usize,
     height_hist: BTreeMap<i32, usize>,
+    /// y of the highest water block in the columns whose highest block is water
+    water_top: BTreeMap<i32, usize>,
 }
 
 fn probe(preset: &'static str, seed: i64) -> Stats {
@@ -64,6 +66,9 @@ fn probe(preset: &'static str, seed: i64) -> Stats {
             *s.top.entry(if matches!(tb, 17 | 18 | 78 | 31 | 32 | 37 | 38 | 175 | 106) { col[ground as usize] } else { tb }).or_default() += 1;
             if matches!(col[ground as usize + 1..].iter().find(|&&b| b != 0), Some(8 | 9)) || matches!(col[top_any as usize], 8 | 9) {
                 s.water_cols += 1;
+                if col[top_any as usize] == 9 || col[top_any as usize] == 8 {
+                    *s.water_top.entry(top_any).or_default() += 1;
+                }
                 if ground < sea - 3 {
                     s.deep_water_cols += 1;
                 }
@@ -96,6 +101,9 @@ fn probe(preset: &'static str, seed: i64) -> Stats {
 fn report(preset: &'static str, seed: i64) -> String {
     let s = probe(preset, seed);
     let n = s.cols as f64;
+    let mut wt: Vec<(i32, usize)> = s.water_top.iter().map(|(&k, &v)| (k, v)).collect();
+    wt.sort_by_key(|t| std::cmp::Reverse(t.1));
+    wt.truncate(4);
     let mut top: Vec<(i32, usize)> = s.top.iter().map(|(&k, &v)| (k, v)).collect();
     top.sort_by_key(|t| std::cmp::Reverse(t.1));
     top.truncate(6);
@@ -103,7 +111,7 @@ fn report(preset: &'static str, seed: i64) -> String {
     modes.sort_by_key(|t| std::cmp::Reverse(t.1));
     modes.truncate(6);
     format!(
-        "{preset} seed {seed}: ground {}..{}, water {:.1}% (deep {:.1}%), flat pairs {:.0}%, overhang cells {}, floating cols {}, top blocks {:?}, height modes {:?}",
+        "{preset} seed {seed}: ground {}..{}, water {:.1}% (deep {:.1}%), flat pairs {:.0}%, overhang cells {}, floating cols {}, top blocks {:?}, height modes {:?}, water tops {:?}, ground 64..=70 cols {}",
         s.min_ground,
         s.max_ground,
         100.0 * s.water_cols as f64 / n,
@@ -112,7 +120,9 @@ fn report(preset: &'static str, seed: i64) -> String {
         s.overhang,
         s.floating_cols,
         top,
-        modes
+        modes,
+        wt,
+        s.height_hist.range(64..=70).map(|(_, v)| v).sum::<usize>()
     )
 }
 
