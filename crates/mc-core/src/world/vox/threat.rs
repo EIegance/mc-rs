@@ -1030,8 +1030,13 @@ impl World {
         ids.sort_unstable_by_key(|x| x.0);
         let (mut alive, mut dead) = (Vec::new(), Vec::new());
         for (id, mr) in ids {
-            match self.entity_map.get(&id) {
-                Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => alive.push((id, mr, [m.base.x, m.base.y, m.base.z])),
+            match self.entity_map.get_mut(&id) {
+                Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => {
+                    // (a steered mob never despawns while the threat lasts: zombies and wolves recompute `can_despawn` every tick, so the
+                    // far-from-player counter is held at 0 here instead; `persistent` would be saved and outlive a reload)
+                    m.living.far_from_player_ticks = 0;
+                    alive.push((id, mr, [m.base.x, m.base.y, m.base.z]));
+                }
                 _ => dead.push((id, mr)),
             }
         }
@@ -2118,15 +2123,16 @@ impl World {
                     self.vox_sound_at((bell[0], bell[1], bell[2]), super::events::BELL_RING, 3.0, 0.9);
                 }
             }
-            aware::Ring::LookAround | aware::Ring::Ignored => {
+            // (a ring by day is the gather's call, not a false alarm: it is not counted)
+            aware::Ring::LookAround | aware::Ring::Ignored if (13_000..23_000).contains(&tod) => {
                 let Some(vox) = self.vox.as_mut() else { return };
                 let n = fr.saturating_add(1);
                 vox.rt.threat.false_rings.insert(vid, (day, n));
-                if fr == 0 && (13_000..23_000).contains(&tod) {
+                if fr == 0 {
                     vox.rt.threat.look_until.insert(vid, now + aware::LOOK_TICKS);
                 }
             }
-            aware::Ring::Plain => {}
+            aware::Ring::LookAround | aware::Ring::Ignored | aware::Ring::Plain => {}
         }
     }
 }
