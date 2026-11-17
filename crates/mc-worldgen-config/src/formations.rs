@@ -36,10 +36,46 @@ pub enum FormationKind {
     Hoodoo,
     /// A few overlapping balls squashed to the height.
     Boulder,
+    /// A wind-cut whaleback (WG-PRESETS-E): a long streamlined hull with a blunt, steep windward nose, a tail that sinks into the ground and a
+    /// waist undercut by `taper`. `span` is its length; every yardang of one definition points nearly the same way (the wind of that definition).
+    Yardang,
+    /// A low cone with a bowl in its top (WG-PRESETS-E): a spring mound, a fumarole, a tuff ring. `neck` is the bowl's radius as a share of the
+    /// radius; with `pool` the bowl holds water or lava (`fluid`) to one block under the rim.
+    Crater,
+    /// A hole instead of a rock (WG-PRESETS-E): a round shaft cut into the ground that widens by `taper` into a bell lower down (a cenote, a
+    /// doline). `height` is its depth below `height_from` (the y of its floor when absolute); with `pool` the lowest blocks hold water or lava;
+    /// `top` dresses its floor. It is the one kind that removes ground: see [`FormationKind::carves`].
+    Sinkhole,
 }
 
 impl FormationKind {
-    pub const ALL: [FormationKind; 6] = [FormationKind::Pillar, FormationKind::Spire, FormationKind::Arch, FormationKind::Butte, FormationKind::Hoodoo, FormationKind::Boulder];
+    pub const ALL: [FormationKind; 9] = [
+        FormationKind::Pillar,
+        FormationKind::Spire,
+        FormationKind::Arch,
+        FormationKind::Butte,
+        FormationKind::Hoodoo,
+        FormationKind::Boulder,
+        FormationKind::Yardang,
+        FormationKind::Crater,
+        FormationKind::Sinkhole,
+    ];
+
+    /// Whether the kind removes ground instead of adding rock (the sinkhole). Such a formation never stands in water, leaves the columns under
+    /// the sea or a river alone, and never touches bedrock or a fluid; the other kinds only fill air and water.
+    pub fn carves(self) -> bool {
+        self == FormationKind::Sinkhole
+    }
+
+    /// Whether the kind has a hollow that `pool` can fill.
+    pub fn has_pool(self) -> bool {
+        matches!(self, FormationKind::Crater | FormationKind::Sinkhole)
+    }
+
+    /// Whether the kind reads `span` (the gap of an arch, the length of a yardang).
+    pub fn has_span(self) -> bool {
+        matches!(self, FormationKind::Arch | FormationKind::Yardang)
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -49,6 +85,9 @@ impl FormationKind {
             FormationKind::Butte => "butte",
             FormationKind::Hoodoo => "hoodoo",
             FormationKind::Boulder => "boulder",
+            FormationKind::Yardang => "yardang",
+            FormationKind::Crater => "crater",
+            FormationKind::Sinkhole => "sinkhole",
         }
     }
 
@@ -60,6 +99,9 @@ impl FormationKind {
             FormationKind::Butte => "Butte / mesa spire",
             FormationKind::Hoodoo => "Hoodoo",
             FormationKind::Boulder => "Boulder",
+            FormationKind::Yardang => "Yardang / wind ridge",
+            FormationKind::Crater => "Crater / spring mound",
+            FormationKind::Sinkhole => "Sinkhole / cenote",
         }
     }
 
@@ -72,9 +114,38 @@ impl FormationKind {
             FormationKind::Butte => 0.3,
             FormationKind::Hoodoo => 0.0,
             FormationKind::Boulder => 0.0,
+            FormationKind::Yardang => 0.5,
+            FormationKind::Crater => 0.0,
+            FormationKind::Sinkhole => 0.4,
         }
     }
 }
+
+/// What a formation's pool holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormationFluid {
+    #[default]
+    Water,
+    Lava,
+}
+
+impl FormationFluid {
+    pub fn is_water(&self) -> bool {
+        *self == FormationFluid::Water
+    }
+
+    /// The (still) fluid block.
+    pub fn block(self) -> i32 {
+        match self {
+            FormationFluid::Water => 9,
+            FormationFluid::Lava => 11,
+        }
+    }
+}
+
+/// The deepest pool of a crater or a sinkhole (blocks).
+pub const MAX_FORMATION_POOL: u8 = 32;
 
 /// What `height` is measured from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -209,9 +280,16 @@ pub struct Formation {
     /// A butte's ledges (1..=8).
     #[serde(default = "d_steps")]
     pub steps: u8,
-    /// A hoodoo's neck radius as a share of the cap's (0.2..=0.9).
+    /// A hoodoo's neck radius as a share of the cap's (0.2..=0.9); a crater's bowl radius as a share of the radius.
     #[serde(default = "d_neck")]
     pub neck: f32,
+    /// Crater, sinkhole (WG-PRESETS-E): blocks of fluid in the hollow (0 = dry; at most [`MAX_FORMATION_POOL`]). A crater's bowl is then one
+    /// block deeper than its pool (the fluid stands one block under the rim); a sinkhole's lowest rows fill. Left out of the file and the hash at 0.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub pool: u8,
+    /// What the pool holds. Left out of the file and the hash while it is water.
+    #[serde(default, skip_serializing_if = "FormationFluid::is_water")]
+    pub fluid: FormationFluid,
     #[serde(default, skip_serializing_if = "FormationFilter::is_default")]
     pub filter: FormationFilter,
 }
@@ -261,6 +339,8 @@ impl Formation {
             span: d_span(),
             steps: d_steps(),
             neck: d_neck(),
+            pool: 0,
+            fluid: FormationFluid::Water,
             filter: FormationFilter::default(),
         };
         match kind {
@@ -298,6 +378,32 @@ impl Formation {
                 f.material = FormationMaterial::Block { block: 48, meta: 0 };
                 f.noise = None;
             }
+            FormationKind::Yardang => {
+                f.spacing = 48;
+                f.chance = 0.6;
+                f.radius = [2.5, 4.5];
+                f.height = [5.0, 10.0];
+                f.span = [16.0, 32.0];
+                f.material = FormationMaterial::Block { block: 24, meta: 0 };
+                f.noise = Some(FormationNoise { scale: 7.0, amount: 0.15 });
+            }
+            FormationKind::Crater => {
+                f.spacing = 80;
+                f.chance = 0.5;
+                f.radius = [5.0, 9.0];
+                f.height = [3.0, 7.0];
+                f.neck = 0.5;
+                f.foot = 6;
+                f.noise = Some(FormationNoise { scale: 8.0, amount: 0.2 });
+            }
+            FormationKind::Sinkhole => {
+                f.spacing = 96;
+                f.chance = 0.5;
+                f.radius = [4.0, 7.0];
+                f.height = [10.0, 22.0];
+                f.foot = 0;
+                f.noise = Some(FormationNoise { scale: 6.0, amount: 0.15 });
+            }
         }
         f
     }
@@ -314,6 +420,10 @@ impl Formation {
         let extra = match self.kind {
             FormationKind::Arch => self.span[1].max(self.span[0]) * 0.5 + r + 2.0,
             FormationKind::Boulder => r * 1.9,
+            // (the hull is at most its half length from the centre along the wind and one radius across)
+            FormationKind::Yardang => (self.span[1].max(self.span[0]) * 0.5).max(r) + r + 2.0,
+            // (the bell is up to `1 + 1.5 taper` radii wide, the mouth flares by a quarter)
+            FormationKind::Sinkhole => r * (1.0 + 1.5 * self.taper_or_default().clamp(0.0, 1.0)).max(1.3) + 1.0,
             _ => r,
         };
         extra.ceil() as i32 + 2
@@ -323,6 +433,8 @@ impl Formation {
     pub fn blocks(&self) -> Vec<i32> {
         let mut v = Vec::new();
         match &self.material {
+            // (a sinkhole has no body: only its floor dressing is placed)
+            _ if self.kind.carves() => {}
             FormationMaterial::Stone => v.push(1),
             FormationMaterial::Strata(s) => v.extend(s.bands.iter().map(|b| b.block)),
             FormationMaterial::Block { block, .. } => v.push(*block),
@@ -379,8 +491,14 @@ pub fn problems(list: &[Formation], known_biome: &dyn Fn(i32) -> bool, region_kn
         if !(0..=32).contains(&f.foot) {
             put(format!("{p}.foot"), format!("must be between 0 and 32 blocks (got {})", f.foot));
         }
-        if f.kind == FormationKind::Arch && !range(&f.span, 4.0, 64.0) {
+        if f.kind.has_span() && !range(&f.span, 4.0, 64.0) {
             put(format!("{p}.span"), format!("must be [min, max] blocks with 4 <= min <= max <= 64 (got {:?})", f.span));
+        }
+        if f.pool > MAX_FORMATION_POOL {
+            put(format!("{p}.pool"), format!("must be between 0 and {MAX_FORMATION_POOL} blocks (got {})", f.pool));
+        }
+        if !f.kind.has_pool() && (f.pool != 0 || f.fluid != FormationFluid::Water) {
+            put(format!("{p}.pool"), "only a crater or a sinkhole has a pool".into());
         }
         if !(1..=8).contains(&f.steps) {
             put(format!("{p}.steps"), format!("must be between 1 and 8 (got {})", f.steps));
