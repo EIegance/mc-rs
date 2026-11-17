@@ -19,6 +19,7 @@ mod gradient;
 mod gen3d;
 mod farfeed;
 mod farfield;
+mod biome_preset;
 mod regen_bench;
 mod wheel;
 mod blend_preview;
@@ -461,6 +462,20 @@ impl App {
     }
 
     /// WG-F3: hands the shaping rows' height profiles the document of the frame (the last valid one while there are problems) and the preview seed.
+    /// The folders the biome editor's "New from preset" looks in for the user's other packs: where the recent packs and the open one are.
+    fn publish_pack_folders(&self, ctx: &egui::Context) {
+        let current = if let Source::Pack(p) = &self.source { Some(p.clone()) } else { None };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for p in self.shell.recent.0.iter().filter(|r| r.kind == start::RecentKind::Pack).map(|r| &r.path).chain(current.iter()) {
+            if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                if !dirs.iter().any(|x| x == d) {
+                    dirs.push(d.to_path_buf());
+                }
+            }
+        }
+        biome_preset::publish_folders(ctx, biome_preset::PackFolders { dirs, current });
+    }
+
     fn publish_profiles(&mut self, ctx: &egui::Context) {
         let valid = self.editor.issues().is_empty();
         if valid && self.profile_gen.0 != self.editor.hash() {
@@ -1463,6 +1478,7 @@ impl App {
         self.follow_page_change();
         self.publish_profiles(ctx);
         self.shell.publish_flags(ctx);
+        self.publish_pack_folders(ctx);
         self.refresh_advice();
 
         // (the tree's and the inspector's page counts are worked out once per edit, not once per frame)

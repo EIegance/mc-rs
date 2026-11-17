@@ -634,6 +634,37 @@ pub(crate) fn field_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, path: &str
     ui.end_row();
 }
 
+/// The picker of "New from preset..." and "Import preset...": one sub-menu per group (this pack, each other pack file, the built-in presets).
+fn source_menu(ui: &mut Ui, own: &[crate::biome_preset::Source]) -> Option<crate::biome_preset::Source> {
+    let outside = crate::biome_preset::outside_sources(ui.ctx());
+    let mut groups: Vec<(String, Vec<&crate::biome_preset::Source>)> = Vec::new();
+    for s in own.iter().chain(outside.iter()) {
+        match groups.iter_mut().find(|(g, _)| *g == s.group) {
+            Some((_, v)) => v.push(s),
+            None => groups.push((s.group.clone(), vec![s])),
+        }
+    }
+    let mut pick = None;
+    if groups.is_empty() {
+        ui.weak("No biome to copy from yet.");
+    }
+    for (group, items) in &groups {
+        ui.menu_button(format!("{group} ({})", items.len()), |ui| {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for s in items {
+                    if ui.button(&s.label).clicked() {
+                        pick = Some((*s).clone());
+                    }
+                }
+            });
+            if pick.is_some() {
+                ui.close();
+            }
+        });
+    }
+    pick
+}
+
 /// A biome was just made: its editor opens (the section too, if it was folded), selects it, scrolls to it and focuses its name field as soon as the
 /// edit is in the document (the next frame). Every "new biome" button calls this with the new biome's name.
 pub fn focus_new_biome(ctx: &egui::Context, name: &str) {
@@ -647,11 +678,12 @@ const NEW_BIOME_PASSES: u64 = 30;
 
 /// The band biome editor (the Vertical page's section).
 pub fn biomes(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
-    biomes_titled(ui, cx, ops, "Band biomes", "sec-vertical-biomes");
+    biomes_titled(ui, cx, ops, "Band biomes", "sec-vertical-biomes", false);
 }
 
-/// The same editor under another title and fold state (the Surface page calls it "Biome editor").
-pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &str) {
+/// The same editor under another title and fold state (the Surface page calls it "Biome editor"; there, with `placed`, a biome made from a preset
+/// also gets its weighted placement row, like "New surface biome").
+pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &str, placed: bool) {
     let new_key = egui::Id::new(NEW_BIOME_KEY);
     let now = ui.ctx().cumulative_pass_nr();
     let mut pending: Option<(String, u64)> = ui.data(|d| d.get_temp(new_key));
@@ -665,6 +697,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
         let sel_key = egui::Id::new("band-biome-sel");
         let mut sel: usize = ui.data_mut(|d| d.get_temp(sel_key)).unwrap_or(0).min(list.len().saturating_sub(1));
         let mut focus_name = false;
+        let (mut new_pick, mut import_pick): (Option<Value>, Option<(String, Value)>) = (None, None);
         if let Some((name, _)) = &pending {
             if let Some(i) = list.iter().position(|b| b.get("name").and_then(Value::as_str) == Some(name)) {
                 sel = i;
@@ -696,6 +729,25 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                         focus_new_biome(ui.ctx(), &name);
                     }
                 }
+                let own = crate::biome_preset::this_pack(cx.cur);
+                ui.menu_button("New from preset...", |ui| {
+                    if let Some(s) = source_menu(ui, &own) {
+                        new_pick = Some(s.biome);
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("A new biome with all the settings of another one: a biome of this pack, of your other saved packs or of a built-in preset");
+                if !list.is_empty() {
+                    ui.menu_button("Import preset...", |ui| {
+                        if let Some(s) = source_menu(ui, &own) {
+                            import_pick = Some((s.label, s.biome));
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Replace the settings of the selected biome with those of another biome; its id, name and placement rows stay");
+                }
                 if !list.is_empty() {
                     let used = rules_using(cx.cur, list[sel].get("name").and_then(Value::as_str).unwrap_or(""));
                     let tip = if used > 0 { format!("Removes the biome and the {used} rule(s) that name it") } else { "Removes the biome".to_string() };
@@ -706,10 +758,39 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                 }
             });
         });
+        if let Some(src) = new_pick {
+            if let Some((op, name)) = crate::biome_preset::new_from(cx.cur, cx.reg_ids, &src, placed) {
+                ops.push(op);
+                sel = list.len();
+                focus_new_biome(ui.ctx(), &name);
+            }
+        }
+        let import_key = egui::Id::new("band-biome-import");
+        if let Some((label, src)) = import_pick {
+            ui.data_mut(|d| d.insert_temp(import_key, (sel, label, src)));
+        }
         ui.data_mut(|d| d.insert_temp(sel_key, sel));
         if list.is_empty() {
             ui.weak("No band biomes yet. Add one, or add an example above.");
             return;
+        }
+        // the confirm line of "Import preset..." (for the biome that was selected when it was picked)
+        if let Some((at, label, src)) = ui.data(|d| d.get_temp::<(usize, String, Value)>(import_key)) {
+            if at != sel {
+                ui.data_mut(|d| d.remove_temp::<(usize, String, Value)>(import_key));
+            } else {
+                let title = list[sel].get("title").and_then(Value::as_str).unwrap_or("this biome");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Replace all settings of {title} with those of {label}? Its id, name and placement rows stay; undo brings the old settings back."));
+                    if ui.button("Import").clicked() {
+                        ops.extend(crate::biome_preset::import_over(cx.cur, sel, &src));
+                        ui.data_mut(|d| d.remove_temp::<(usize, String, Value)>(import_key));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        ui.data_mut(|d| d.remove_temp::<(usize, String, Value)>(import_key));
+                    }
+                });
+            }
         }
         let p = format!("band_biomes[{sel}]");
         let own = issues_under(cx, &p).into_iter().filter(|i| i.path == p).collect::<Vec<_>>();
