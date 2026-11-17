@@ -212,6 +212,34 @@ fn blocks_and_the_leaf_radius_follow_the_parameters() {
     assert_eq!(reach(&wide), 4);
 }
 
+/// "Leaf radius" is a parameter of the oak, birch, swamp, jungle and bush: the widest layer of the leaves reaches exactly that far from the
+/// trunk (a stronger tree reaches further, a radius of 1 never past 1), the same with leaves and logs of another block.
+#[test]
+fn the_leaf_radius_of_every_base_that_takes_it_is_the_reach_of_its_leaves() {
+    let reach = |t: &CustomTree| {
+        let (mut m, mut leaves) = (0, 0);
+        let grew = each(t, 300, |c| {
+            leaves += count(c, 18);
+            m = c.iter().filter(|b| b.3 == 18).map(|b| (b.0 - X).abs().max((b.2 - Z).abs())).max().unwrap().max(m);
+        });
+        assert!(grew > 20 && leaves > 0, "{:?}: grew {grew}, leaves {leaves}", t.base);
+        m
+    };
+    for base in [TreeBase::Oak, TreeBase::Birch, TreeBase::Swamp, TreeBase::Jungle, TreeBase::JungleBush] {
+        assert!(base.takes(mc_worldgen_config::TreeParam::LeafRadius), "{base:?}");
+        let top = if base == TreeBase::JungleBush { 3 } else { 4 };
+        let mut last = 0;
+        for lr in 1..=top {
+            let mut t = CustomTree::new("r", base);
+            t.leaf_radius = Some(lr);
+            let m = reach(&t);
+            assert_eq!(m, lr, "{base:?}: leaf radius {lr} reaches {m}");
+            assert!(m > last, "{base:?}: a larger radius reaches further");
+            last = m;
+        }
+    }
+}
+
 #[test]
 fn vines_can_be_switched_off() {
     let vines = |t: &CustomTree| {
