@@ -444,7 +444,7 @@ pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i3
     let plan = plan(&shape, &rng, height);
     let (log, leaf) = (tree.log(), tree.leaves());
     let soil_ok = |b: i32| if tree.soil.is_empty() { b == GRASS || b == DIRT } else { tree.soil.contains(&b) };
-    if !(y + MIN_DY > bottom(world) && y + plan.max_dy() + 1 <= top(world, 256)) {
+    if !(y + MIN_DY > bottom(world) && y + plan.max_dy() < top(world, 256)) {
         return false;
     }
     // the ground: the origin of the foot needs the tree's soil, the other cells of a 2 x 2 foot any solid ground
