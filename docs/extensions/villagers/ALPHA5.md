@@ -1,5 +1,8 @@
 # VOX alpha 5 - a village that works (plan, 2026-11-15)
 
+> **Removed (user 2026-11-16): the village kit and the well bell. Villages generate vanilla (block for block, VOX on or off); the player places beds, workstations and bells. Hostile villages (ALPHA2.md E5) are kept. The old-world bell migration stays.** (PLAN.md section 1.13.) Villagers of a fresh village are unemployed until stations are placed; a village with no bell uses the Ledger setup flow (V15).
+
+
 Code-first alpha (`alpha` skill): this plan -> builders with light tests (each tests its own behaviour) -> one INTEG + preland -> the user checklist (section 5).
 Inputs: PLAN.md (all decisions so far), the user's playtest notes 0.7.13 (V2, V7-V14), `vox-alpha4-proposal.md`, the code on main (A4-0/1/2/3/6/7)
 and on the unlanded integration branch `worktree-agent-a3ac5972798622629` (A4-4 daily life, A4-5 perf: `walk.rs` path budget, `town_bench.rs`).
