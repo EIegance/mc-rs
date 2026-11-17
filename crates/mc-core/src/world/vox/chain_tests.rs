@@ -260,15 +260,19 @@ fn vox_a53_a_farmer_stores_its_surplus_and_takes_a_load_to_the_larder_chest() {
         _ => 0,
     };
     let mut carried = 0;
+    let mut trace = Vec::new();
     for _ in 0..300 {
         run(&mut w, t, 10);
         t += 10;
         carried = bread(&mut w);
+        if trace.last().map_or(0, |x: &(i64, i32)| x.1) != carried {
+            trace.push((t, carried));
+        }
         if carried > 0 {
             break;
         }
     }
-    assert_eq!(carried, 32, "one load of 32 reached the chest");
+    assert_eq!(carried, 32, "one load of 32 reached the chest: {trace:?}");
     let stored = w.vox.as_ref().unwrap().store_count(station, 297, 0);
     let kept: i32 = super::walk_tests::vox_of(&w, id).inventory.iter().filter(|s| s.id == 297).map(|s| s.size).sum();
     assert_eq!(stored + kept + carried, 64, "nothing lost: store {stored}, pocket {kept}, chest {carried}");

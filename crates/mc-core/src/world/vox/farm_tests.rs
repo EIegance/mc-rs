@@ -202,6 +202,7 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
     let cfg = VoxConfig { farm_keep_seeds: 4, ..cfg0() };
     let (mut w, id) = rig(cfg, 1, vec![]);
     let mut t = 4000;
+    let mut trace = Vec::new();
     for _ in 0..6 {
         // eight ripe stalks, seven bare cells at the start
         for x in 4..=8 {
@@ -215,11 +216,12 @@ fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_poc
         w.day_time = t;
         run(&mut w, t, 3000);
         assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
+        trace.push((stalks(&mut w), count(&w, id, 295), w.vox.as_ref().unwrap().store_view(JOB).map(|s| (s.items.clone(), s.fill))));
         t += 24000;
     }
     assert!(stalks(&mut w) > 8, "bare farmland got planted from the harvest's seeds ({} stalks)", stalks(&mut w));
     // the surplus went into the composter's store and its fill: seeds still waiting, the fill, or bone meal made from it
-    let s = w.vox.as_ref().unwrap().store_view(JOB).expect("the composter's store");
+    let s = w.vox.as_ref().unwrap().store_view(JOB).unwrap_or_else(|| panic!("the composter's store: {trace:?}"));
     let stored: i32 = s.items.iter().filter(|st| st.id == 295 || st.id == 351).map(|st| if st.id == 351 { 8 * st.size } else { st.size }).sum::<i32>() + i32::from(s.fill);
     assert!(stored > 0, "the surplus is in the store or its fill: {:?} fill {}", s.items, s.fill);
 }

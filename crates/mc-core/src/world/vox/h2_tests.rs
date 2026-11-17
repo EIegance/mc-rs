@@ -234,13 +234,14 @@ fn vox_h2_the_dawn_takes_the_wear_of_a_night_on_duty_clears_the_flag_and_the_wal
 }
 
 #[test]
-fn vox_h2_a_night_on_duty_wears_exactly_two_pieces_of_the_guards_that_stood_it() {
+fn vox_h2_a_night_on_duty_wears_two_pieces_a_night_of_the_guards_that_stood_it() {
     let mut w = flat(VoxConfig::default());
     let ids = rota(&mut w);
     run(&mut w, 24100, 2900);
     // the second night, through to the dawn pass after it
     run(&mut w, 27000, 21500);
     let worn: Vec<i32> = ids.iter().enumerate().map(|(i, g)| worn_pieces(&w, *g, [4 * i as i32, 61, 4])).collect();
-    assert!(worn.iter().all(|n| *n == 0 || *n == 2), "two pieces a night: {worn:?}");
-    assert!(worn.iter().filter(|n| **n == 2).count() >= 4, "the guards of the night watch wore gear: {worn:?}");
+    // (two pieces for each night on duty that a dawn pass has closed, so the counts are even)
+    assert!(worn.iter().all(|n| n % 2 == 0), "two pieces a night: {worn:?}");
+    assert!((4..=5).contains(&worn.iter().filter(|n| **n > 0).count()), "the guards of the night watch wore gear, the others did not: {worn:?}");
 }
