@@ -25,6 +25,8 @@ const PROBE_CHUNKS: usize = 8;
 
 /// `(feature index, x, z, shape seed)` of a point.
 type Key = (u16, i32, i32, u64);
+/// A carved chunk of the scratch generator, by chunk coordinates.
+type ProbeChunk = ((i32, i32), Arc<Vec<u8>>);
 
 /// Where a copy stands: the world y of its layer 0 and whether it hangs (the shape is turned upside down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub(super) struct FeatureSet {
     grids: HashMap<Key, Arc<FeatureGrid>>,
     probe_cfg: Option<Arc<GenConfig>>,
     probe: Option<Box<OverworldGenerator>>,
-    probe_chunks: Vec<((i32, i32), Arc<Vec<u8>>)>,
+    probe_chunks: Vec<ProbeChunk>,
 }
 
 impl FeatureSet {
@@ -242,9 +244,9 @@ impl OverworldGenerator {
     /// The ground y at a world column on the 4-block grid (`x` and `z` multiples of 4), reading the density grid of its chunk.
     fn custom_ground(&mut self, x: i32, z: i32, rows: i32, memo: &mut HashMap<(i32, i32), Vec<f64>>) -> Option<i32> {
         let (cx, cz) = (x >> 4, z >> 4);
-        if !memo.contains_key(&(cx, cz)) {
+        if let std::collections::hash_map::Entry::Vacant(e) = memo.entry((cx, cz)) {
             let (g, _) = self.density_grid_rows(cx, cz, rows, false);
-            memo.insert((cx, cz), g);
+            e.insert(g);
         }
         column_ground(&memo[&(cx, cz)], rows as usize, ((x & 15) >> 2) as usize, ((z & 15) >> 2) as usize)
     }
@@ -323,7 +325,7 @@ impl OverworldGenerator {
         let anchors: Vec<Anchor> = runs
             .iter()
             .map(|&(a, b)| if ceiling { Anchor { y: b + cand.sink, flip: true } } else { Anchor { y: a - cand.sink, flip: false } })
-            .filter(|a| pl.y_range.map_or(true, |r| a.y >= r[0] && a.y <= r[1]))
+            .filter(|a| pl.y_range.is_none_or(|r| a.y >= r[0] && a.y <= r[1]))
             .collect();
         if anchors.is_empty() {
             return None;
@@ -404,9 +406,7 @@ mod tests {
     #[test]
     fn cave_runs_need_floor_roof_and_room() {
         let mut col = vec![1u8; 40];
-        for y in 10..16 {
-            col[y] = 0;
-        }
+        col[10..16].fill(0);
         assert_eq!(cave_runs(&col), vec![(10, 15)]);
         // too low a cave, open sky and water are not caves
         let mut low = vec![1u8; 40];
@@ -414,19 +414,13 @@ mod tests {
         low[11] = 0;
         assert!(cave_runs(&low).is_empty());
         let mut sky = vec![1u8; 40];
-        for y in 10..40 {
-            sky[y] = 0;
-        }
+        sky[10..40].fill(0);
         assert!(cave_runs(&sky).is_empty());
         let mut wet = vec![1u8; 40];
-        for y in 10..16 {
-            wet[y] = 9;
-        }
+        wet[10..16].fill(9);
         assert!(cave_runs(&wet).is_empty());
         // two caves
-        for y in 20..25 {
-            col[y] = 0;
-        }
+        col[20..25].fill(0);
         assert_eq!(cave_runs(&col), vec![(10, 15), (20, 24)]);
     }
 }
