@@ -1308,6 +1308,36 @@ mod tests {
         }
     }
 
+    /// RD80-MEM-1: a far section's `SectionVis` without `comps` keeps what the walk reads (reach, faces, blocked) and answers every cell of a reached component
+    /// (a superset of the exact answer), nothing for no component; it holds less memory.
+    #[test]
+    fn a_vis_without_its_components_answers_conservatively() {
+        // a wall of faces across the section splits it into two components
+        let mut m = FaceMasks::empty();
+        for z in 0..16 {
+            for y in 0..16 {
+                m.set_bit(1, 8, y, z); // +x faces of the cells x = 8: blocks crossings between x = 8 and x = 9
+                m.set_bit(0, 9, y, z);
+            }
+        }
+        let full = SectionVis::build_with(Some(&m), false);
+        assert!(full.components() > 1, "the wall makes more than one component");
+        let lean = full.without_comps();
+        assert!(lean.is_stripped() && !full.is_stripped());
+        assert_eq!(lean.reach, full.reach);
+        assert_eq!(lean.faces, full.faces);
+        assert_eq!(lean.blocked, full.blocked);
+        assert!(lean.heap_bytes().0 < full.heap_bytes().0 && lean.heap_bytes().1 == 0 && full.heap_bytes().1 >= 2 * 512);
+        let (lo, hi) = ([0, 0, 0], [0, 0, 0]);
+        for reached in [0u64, 1, 2, 3] {
+            let exact = cells_reached(true, None, reached, Some(&full), lo, hi);
+            let lean_answer = cells_reached(true, None, reached, Some(&lean), lo, hi);
+            assert!(lean_answer || !exact, "reached {reached}: the lean answer never says unreached where the exact one says reached");
+        }
+        assert!(!cells_reached(true, None, 0, Some(&lean), lo, hi), "no component reached: no cell");
+        assert!(cells_reached(true, None, 1, Some(&lean), [15, 15, 15], [15, 15, 15]));
+    }
+
     #[test]
     fn shifts_move_cells_by_their_step() {
         let mut b = [0u64; 64];

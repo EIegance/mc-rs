@@ -2021,6 +2021,17 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 mod tests {
     use super::*;
 
+    /// Slice M0 (`MC_MEMSTAT`): the byte account of a section: the block array and the dense nibble arrays, nothing for the uniform ones.
+    #[test]
+    fn a_section_counts_its_dense_arrays() {
+        let mut s = Section::new(0, true);
+        let base = s.heap_bytes();
+        assert!(base >= 4096 && base < 4096 + 512, "the box and the 4096 block ids: {base}");
+        s.block_light.set_at(5, 7);
+        assert_eq!(s.heap_bytes(), base + 2048, "one dense nibble array is 2 KB");
+        assert!(Chunk::empty(0, 0).heap_bytes() < 4096);
+    }
+
     /// SRV-MOB-MOVE: the column scan finds the first block that is not air, ids above 255 (the `add` nibbles) included, inside the range only.
     #[test]
     fn the_column_scan_finds_the_first_block() {

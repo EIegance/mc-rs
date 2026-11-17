@@ -4637,6 +4637,49 @@ mod tests {
         assert!(with_masks > 10, "{with_masks} sections with faces");
     }
 
+    /// A sink that gives every upload a handle and draws nothing.
+    struct Uploads;
+
+    impl TerrainSink for Uploads {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            SectionHandle([1, 0])
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+    }
+
+    /// RD80-MEM-1: a section of a far column keeps no occlusion faces (a real one does), a far one replaced by a real mesh gets them (promotion), and the memstat
+    /// byte counts split them by `far`.
+    #[test]
+    fn a_far_section_keeps_no_occlusion_faces() {
+        // the top face of the cell (3, 4, 5), as the occlusion scan test writes it
+        let top = [[4.0f32, 5.0, 6.0, 0.1, 0.1], [4.0, 5.0, 5.0, 0.1, 0.2], [3.0, 5.0, 5.0, 0.2, 0.2], [3.0, 5.0, 6.0, 0.2, 0.1]];
+        let mut data = Vec::new();
+        for v in &top {
+            data.extend_from_slice(&[v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), v[3].to_bits(), v[4].to_bits(), 0, 0, 0]);
+        }
+        let buf = TessBuffer { data, vertex_count: 4, mode: 7, textured: true, colored: false, has_brightness: false, has_normals: false };
+        let mesh = |key| CompiledChunk { key, layers: [Some(buf.clone()), None], prepared: [None, None], anim: None, pre: None, tint_glass: false, sort: None };
+        let mut r = headless_with(0, Box::new(Uploads));
+        r.opaque = Some(std::sync::Arc::new(crate::occlusion::OpaqueMap::all_opaque()));
+        let (near, far) = ((1, 4, 1), (9, 4, 9));
+        r.replace_far(near, Some(&mesh(near)), false);
+        r.replace_far(far, Some(&mesh(far)), true);
+        assert!(r.occ.contains_key(&near), "a real section keeps its faces");
+        assert!(!r.occ.contains_key(&far), "a far one keeps none");
+        assert!(r.sections.contains_key(&far), "but it is drawn");
+        let is_far = |x: i32, _z: i32| x >= 8;
+        let bytes = r.mem_bytes(&is_far);
+        let get = |k: &str| bytes.iter().find(|b| b.0 == k).unwrap().1;
+        assert_eq!((get("occ_far_n"), get("occ_real_n")), (0, 1));
+        // a far section's promotion: the real mesh brings the faces
+        r.replace_far(far, Some(&mesh(far)), false);
+        assert!(r.occ.contains_key(&far));
+        // a far removal is a plain removal
+        r.replace_far(far, None, true);
+        assert!(!r.occ.contains_key(&far) && !r.sections.contains_key(&far));
+    }
+
     fn layer_lists_match_the_scan(min_sy: i32, rows: i32, on_worker: bool) {
         let rec = Rec::default();
         let mut r = headless_with(0, Box::new(rec.clone()));

@@ -327,6 +327,12 @@ pub fn opaque_rects(atlas: &Atlas) -> Vec<[i32; 4]> {
 }
 
 impl OpaqueMap {
+    /// Tests of other modules: every texel opaque.
+    #[cfg(test)]
+    pub fn all_opaque() -> Self {
+        Self { w: 4, h: 4, holes: vec![0; 25] }
+    }
+
     pub fn from_atlas(atlas: &Atlas) -> Self {
         let (w, h) = (atlas.width.max(1), atlas.height.max(1));
         // pixels start as not opaque; a sprite whose every frame is fully opaque makes its rectangle opaque
