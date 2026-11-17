@@ -1760,7 +1760,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
             let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0);
             r.villager.render_guard(a, SCALE, &crate::vox_show::pose_of(vox), mode, vox.gear.tunic())
         }
-        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
+        Kind::Villager { vox, .. } if crate::vox_show::has_pose(vox) => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
         Kind::SnowGolem => r.snow_golem.render(a, SCALE),

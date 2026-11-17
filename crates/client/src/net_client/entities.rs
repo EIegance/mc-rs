@@ -285,6 +285,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
                 put("vox", v.to_string());
                 // (alpha 2: metadata index 18, the activity byte)
                 put("voxact", byte(d, mc_core::vox_ext::view::META_ACTIVITY as i32).unwrap_or(0).to_string());
+                // (AI-4: metadata index 20, the intent byte; an older server sends none)
+                put("voxint", byte(d, mc_core::vox_ext::view::META_INTENT as i32).unwrap_or(0).rem_euclid(256).to_string());
             }
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),

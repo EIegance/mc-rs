@@ -189,7 +189,7 @@ impl World {
         }
         if let Some((x, y, z)) = *spot {
             if nav.is_done() || *timer % 20 == 1 {
-                self.vox_walk_to(e, l, nav, (x as f64, y as f64, z as f64), 0.6, ax.safe_fall);
+                self.vox_walk_to(e, l, nav, (x as f64, y as f64, z as f64), self.vox_pace(e, ax), ax.safe_fall);
             }
         }
     }
@@ -344,7 +344,7 @@ impl World {
         }
         *spot = Some((floor_d(pos.0), floor_d(pos.1), floor_d(pos.2)));
         if nav.is_done() || timer % 20 == 1 {
-            let ok = self.vox_walk_to(e, l, nav, pos, 0.6, ax.safe_fall);
+            let ok = self.vox_walk_to(e, l, nav, pos, self.vox_pace(e, ax), ax.safe_fall);
             if !ok && self.vox_walk_gave_up(e.id) {
                 end(self);
                 return false;

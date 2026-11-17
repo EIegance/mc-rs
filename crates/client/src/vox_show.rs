@@ -3,13 +3,17 @@
 //! tinted band on the tunic), the 1.6.4 work particles and sounds of the professions ([`work_effect`]) and the title texts. The renderer (`entity_render`) reads
 //! these; nothing here is reached with the overhaul off (no `Vox` state on the mob, so no look). No bubbles and no names (user, round 17).
 
-use mc_core::vox_ext::types::{act, rank, tier, Prof, VoxGuardState, VoxVillager};
+use mc_core::vox_ext::types::{act, intent, rank, tier, Prof, VoxGuardState, VoxVillager};
 
 /// What the renderer needs of one villager this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VoxLook {
     /// [`act`]: metadata index 18.
     pub activity: u8,
+    /// [`intent`]: metadata index 20 without the nod bit (AI-4): what the walk is for; the poses of the body language read it.
+    pub intent: u8,
+    /// The arrival nod runs (bit 7 of metadata index 20).
+    pub nod: bool,
     /// [`rank`]: 0 none, 1 Legionary, 2 Optio, 3 Centurion.
     pub rank: u8,
     /// A bandit (a hostile village's villager or guard): drawn dark red.
@@ -32,6 +36,8 @@ impl VoxLook {
     pub fn of(v: &VoxVillager, ticks: i32, partial: f32, salt: i32) -> Self {
         VoxLook {
             activity: v.activity.min(act::MAX),
+            intent: v.intent.min(intent::MAX),
+            nod: v.nod > 0,
             rank: v.guard.as_ref().map_or(0, |g| g.rank.min(rank::CENTURION)),
             bandit: is_bandit(v),
             time: ticks as f32 + partial,
@@ -147,6 +153,12 @@ pub fn apply_meta(v: &mut VoxVillager, meta: &mc_core::vox_ext::view::Meta, acti
     }
 }
 
+/// AI-4: fills the intent of a client-side [`VoxVillager`] from metadata index 20 (bit 7: the arrival nod). A server without the byte sends nothing: both stay 0.
+pub fn apply_intent(v: &mut VoxVillager, byte: u8) {
+    v.intent = (byte & !intent::NOD).min(intent::MAX);
+    v.nod = u8::from(byte & intent::NOD != 0);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // poses
 
@@ -216,10 +228,46 @@ pub fn is_stirring(prof: Prof) -> bool {
 
 /// The pose a renderer draws for a look: the burst pose at work, else [`pose`].
 pub fn pose_of(look: &VoxLook) -> VoxPose {
-    if look.activity == act::WORK {
+    let mut p = if look.activity == act::WORK {
         work_pose(look.time, look.salt, look.stir)
+    } else if look.activity == act::IDLE {
+        intent_pose(look.intent, look.time, look.salt)
     } else {
         pose(look.activity, look.time)
+    };
+    if look.nod {
+        p.head_x += NOD_DEPTH * (look.time * 0.5).sin().abs();
+    }
+    p
+}
+
+/// Whether a look needs the posed model (an activity, the alarm run, the walk to bed, the arrival nod).
+pub fn has_pose(look: &VoxLook) -> bool {
+    look.activity != 0 || look.nod || matches!(look.intent, intent::ALARM | intent::TO_BED)
+}
+
+/// How far the head dips in the arrival nod (radians), and how deep it hangs on the way to bed.
+pub const NOD_DEPTH: f32 = 0.45;
+pub const SLEEPY_HEAD: f32 = 0.3;
+/// The yawn on the way to bed: every `YAWN_PERIOD` ticks (salted per villager) the head tips back and a hand comes up for `YAWN_LEN` ticks.
+pub const YAWN_PERIOD: i32 = 90;
+pub const YAWN_LEN: i32 = 20;
+
+/// The body language of a walk with no activity (AI-4; poses only, no sound, no particle): the arms up on the alarm (the vanilla panic look), the head hanging and a
+/// yawn on the way to bed. Everything else (the head along the path, the tool in the hand) is the server's look and equipment.
+pub fn intent_pose(it: u8, time: f32, salt: i32) -> VoxPose {
+    match it {
+        intent::ALARM => VoxPose { arms_x: Some(-2.8 + 0.2 * (time * 0.9).sin()), ..VoxPose::default() },
+        intent::TO_BED => {
+            let t = (time as i32).wrapping_add(salt.wrapping_mul(37)).rem_euclid(YAWN_PERIOD);
+            if t < YAWN_LEN {
+                let e = (t as f32 / YAWN_LEN as f32 * std::f32::consts::PI).sin();
+                VoxPose { head_x: SLEEPY_HEAD - 0.7 * e, arms_x: Some(-0.75 - 0.8 * e), ..VoxPose::default() }
+            } else {
+                VoxPose { head_x: SLEEPY_HEAD, ..VoxPose::default() }
+            }
+        }
+        _ => VoxPose::default(),
     }
 }
 

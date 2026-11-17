@@ -222,6 +222,11 @@ impl World {
             *crop = None;
         }
         nav.path = None;
+        // (AI-4: the walk's intent and the nod end with the goal)
+        if ax.vil.vox.as_deref().is_some_and(|v| v.intent != 0 || v.nod != 0) {
+            let v = vox_mut(ax);
+            (v.intent, v.nod) = (0, 0);
+        }
         // (A5-5: a keeper's hand goes empty with its walk to the pen)
         ax.vil.vox_feed = false;
         // (A4-4: the goods of a work visit are put away)
@@ -241,6 +246,7 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
+        self.vox_intent_tick(e, nav, look, ax, *phase, *target);
         let (tx, ty, tz) = *target;
         match *phase {
             PHASE_PATROL => {
@@ -294,14 +300,18 @@ impl World {
         };
         // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
         let near = if *phase == PHASE_SLEEP { self.vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20) } else { dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach };
+        let was_idle = ax.vil.vox.as_deref().is_some_and(|v| v.activity == crate::vox_ext::types::act::IDLE);
         super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
+        if near && was_idle && super::show::phase_activity(*phase) != crate::vox_ext::types::act::IDLE {
+            Self::vox_intent_arrived(ax);
+        }
         if !near {
             *repath -= 1;
             if *repath <= 0 || nav.is_done() {
                 *repath = 40;
                 let (gx, gy, gz) = *goto;
                 // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
-                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     let bit = match *phase {
                         PHASE_SLEEP => flag::UNREACH_BED,
                         PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => flag::UNREACH_JOB,
