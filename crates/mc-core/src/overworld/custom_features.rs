@@ -276,10 +276,11 @@ impl OverworldGenerator {
         if let Some(max) = pl.slope_max {
             let ext = footprint(grid).max(1);
             let (mut lo, mut hi) = (ground, ground);
-            let mut sx = (cand.wx - ext + 3) & !3;
-            while sx <= cand.wx + ext {
-                let mut sz = (cand.wz - ext + 3) & !3;
-                while sz <= cand.wz + ext {
+            // every grid column the footprint touches (rounded out to the 4-block grid)
+            let mut sx = (cand.wx - ext) & !3;
+            while sx < cand.wx + ext + 4 {
+                let mut sz = (cand.wz - ext) & !3;
+                while sz < cand.wz + ext + 4 {
                     if let Some(g) = self.custom_ground(sx, sz, rows, &mut memo) {
                         lo = lo.min(g);
                         hi = hi.max(g);

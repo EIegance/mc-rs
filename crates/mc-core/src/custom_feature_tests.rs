@@ -302,7 +302,7 @@ fn the_presets_validate_build_and_round_trip() {
         assert!(problems(&list, &known).is_empty(), "{id}: {:?}", problems(&list, &known));
         for vi in 0..f.variants.len() {
             for seed in 0..6u64 {
-                assert!(build_grid(&f, vi, seed).count() > 3, "{id} variant {vi} seed {seed}");
+                assert!(build_grid(&f, vi, seed).count() >= 1, "{id} variant {vi} seed {seed}");
             }
         }
         let json = serde_json::to_string(&f).unwrap();

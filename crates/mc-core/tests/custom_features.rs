@@ -138,9 +138,9 @@ fn surface_copies_stand_on_the_ground_and_chunks_do_not_depend_on_the_order() {
     let (sites, ok) = big(move || {
         let mut g = gen_with(SEED, &c2);
         let h = g.column_height();
-        let sites = g.custom_feature_sites(-160, -160, 160, 160, h);
+        let sites = g.custom_feature_sites(-480, -480, 480, 480, h);
         let mut ok = 0;
-        for s in &sites {
+        for s in sites.iter().step_by(3) {
             let mut blocks = vec![0u8; 256 * h];
             g.generate_base(s.x >> 4, s.z >> 4, &mut blocks, &mut |_, _| {});
             let col = (((s.x & 15) * 16 + (s.z & 15)) as usize) * h;
@@ -151,8 +151,8 @@ fn surface_copies_stand_on_the_ground_and_chunks_do_not_depend_on_the_order() {
         }
         (sites, ok)
     });
-    assert!(sites.len() >= 25, "{} sites", sites.len());
-    assert_eq!(ok, sites.len(), "every copy stands on the ground");
+    assert!(sites.len() >= 100, "{} sites", sites.len());
+    assert_eq!(ok, sites.len().div_ceil(3), "every copy stands on the ground");
 }
 
 #[test]
@@ -161,10 +161,10 @@ fn a_copy_across_a_chunk_border_is_whole_on_both_sides() {
     let (n, whole) = big(move || {
         let mut g = gen_with(SEED, &c);
         let h = g.column_height();
-        let sites = g.custom_feature_sites(-160, -160, 160, 160, h);
+        let sites = g.custom_feature_sites(-480, -480, 480, 480, h);
         let mut chunk = std::collections::HashMap::new();
         let (mut n, mut whole) = (0, 0);
-        for s in sites.iter().filter(|s| s.x & 15 == 0) {
+        for s in sites.iter().filter(|s| s.x & 15 == 0).take(24) {
             n += 1;
             let mut at = |bx: i32, bz: i32| -> u8 {
                 let b = chunk.entry((bx >> 4, bz >> 4)).or_insert_with(|| g.generate(bx >> 4, bz >> 4).blocks);
@@ -234,9 +234,9 @@ fn floating_copies_hang_in_the_air_above_the_ground() {
         let mut plain = gen_with(SEED, &GenConfig::default());
         let mut g = gen_with(SEED, &c2);
         let h = g.column_height();
-        let sites = g.custom_feature_sites(-160, -160, 160, 160, h);
+        let sites = g.custom_feature_sites(-480, -480, 480, 480, h);
         let mut bad = Vec::new();
-        for s in &sites {
+        for s in sites.iter().step_by(6) {
             let mut a = vec![0u8; 256 * h];
             plain.generate_base(s.x >> 4, s.z >> 4, &mut a, &mut |_, _| {});
             let mut b = vec![0u8; 256 * h];
@@ -249,7 +249,7 @@ fn floating_copies_hang_in_the_air_above_the_ground() {
         }
         (sites, bad)
     });
-    assert!(sites.len() >= 20 && bad.is_empty(), "{} sites, bad: {:?}", sites.len(), &bad[..bad.len().min(3)]);
+    assert!(sites.len() >= 100 && bad.is_empty(), "{} sites, bad: {:?}", sites.len(), &bad[..bad.len().min(3)]);
 }
 
 #[test]
