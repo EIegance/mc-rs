@@ -71,8 +71,11 @@ fn reach(creative: bool) -> f64 {
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
-/// How often (ticks) `prune_render_window` runs.
+/// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
+/// RD80-1: it runs only when a chunk was removed or the window moved since its last run, or after this many looks regardless (a compile that finished for a column that
+/// had gone while it ran: the window and the loaded set did not change again, so nothing else would send it).
+const PRUNE_LOOKS_MAX: u32 = 30;
 
 /// A `setupFog` call has set `GL_FOG_DISTANCE_MODE_NV` to `GL_EYE_RADIAL_NV` (GL context state: it outlives the world that set it).
 static NV_RADIAL_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -642,6 +645,9 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
+    /// RD80-1: what `prune_render_window` last ran at (the world's removed chunks, the renderer's window epoch) and how many looks have skipped since.
+    prune_at: Option<(u64, u64)>,
+    prune_skipped: u32,
     /// LIVE-GFX: the `gfx_options` generations of `client_relight` and `slab_shading_fix` this game has applied (`reload_renderers` builds the
     /// sections again when one moved), and the mip levels and anisotropy the native terrain's atlas has (`apply_mip_options`).
     live_gen: (u64, u64),
@@ -1006,6 +1012,8 @@ impl Game {
             last_eased_pitch: 0.0,
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
+            prune_at: None,
+            prune_skipped: 0,
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
             leaf_gen: crate::leaf_cull::generation(),
             face_gen: crate::face_cull::generation(),
@@ -1331,10 +1339,19 @@ impl Game {
         if !self.renderer.window_known() {
             return;
         }
-        let chunks = w.chunk_map();
+        // RD80-1: a column can only have become "gone" by a chunk leaving the map or the window moving off it (the walk over every column and every section of an RD 80
+        // window took 5-15 ms of the one frame a second it ran in)
+        let stamp = (w.chunk_removals(), self.renderer.window_epoch());
+        if self.prune_at == Some(stamp) && self.prune_skipped < PRUNE_LOOKS_MAX {
+            self.prune_skipped += 1;
+            return;
+        }
+        self.prune_at = Some(stamp);
+        self.prune_skipped = 0;
         let renderer = &self.renderer;
-        self.mesh.prune_columns(|x, z| !chunks.contains_key(&(x, z)) && !renderer.in_window(x, z));
-        self.renderer.drop_outside_window(|x, z| chunks.contains_key(&(x, z)));
+        // (the cheap test first: nearly every column is in the window)
+        self.mesh.prune_columns(|x, z| !renderer.in_window(x, z) && !w.column_loaded(x, z));
+        self.renderer.drop_outside_window(|x, z| w.column_loaded(x, z));
     }
 
     /// `TextureAtlas.bindAndTick` of the blocks atlas: every animated sprite ticks and a changed frame is uploaded (nothing with `animated_textures` off).

@@ -1382,6 +1382,11 @@ impl WorldRenderer {
         Some((x0, x1, z0, z1))
     }
 
+    /// RD80-1: changes whenever the window moves, is made again or the world is replaced (`bump_window`).
+    pub fn window_epoch(&self) -> u64 {
+        self.win_epoch
+    }
+
     /// Whether the column `(cx, cz)` is one the window's slots hold now (`WorldRenderer.chunks`, as the last `sortChunks` placed
     /// them: the window is a torus, a slot holds the column whose origin is its own). The y of a slot is its index, so only the
     /// column matters.
@@ -1433,7 +1438,7 @@ impl WorldRenderer {
     /// render chunk for a position outside the window: `sortChunks` gives its `WorldRenderer` another one). Returns how many
     /// sections were dropped. Only for a known window (`window_known`).
     pub fn drop_outside_window(&mut self, loaded: impl Fn(i32, i32) -> bool) -> usize {
-        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| !loaded(k.0, k.2) && !self.in_window(k.0, k.2)).collect();
+        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| !self.in_window(k.0, k.2) && !loaded(k.0, k.2)).collect();
         for &k in &keys {
             self.replace(k, None);
         }
