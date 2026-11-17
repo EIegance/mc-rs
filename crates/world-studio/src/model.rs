@@ -58,14 +58,16 @@ pub fn get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// Replaces the value at `path`, which must exist (an edit never adds a key).
+/// Replaces the value at `path`. The last key may be missing (the document leaves a key out while it holds its default: `formations`, `layers.regions`,
+/// a band biome's `decoration`); the first edit creates it. A key the config does not have is refused later, when the document is read back
+/// (every config struct is `deny_unknown_fields`), so a typo never sticks. A missing key in the middle of the path is an error.
 pub fn set(v: &mut Value, path: &str, new: Value) -> Result<(), String> {
     let mut cur = v;
     let segs = parse_path(path)?;
     let last = segs.len().saturating_sub(1);
     for (n, seg) in segs.into_iter().enumerate() {
-        // (WG-REGION) a key the document leaves out while it is empty (`layers.regions`) is created by the first edit
-        if n == last && n > 0 {
+        // a key the document leaves out while it is empty (`layers.regions`, the top-level `formations`) is created by the first edit
+        if n == last {
             if let (Seg::Key(k), Some(o)) = (&seg, cur.as_object_mut()) {
                 if !o.contains_key(k) {
                     o.insert(k.clone(), new);
@@ -313,7 +315,38 @@ mod tests {
         assert_eq!(get(e.doc(), "ores[99].size"), None);
         let mut doc = e.doc().clone();
         assert!(set(&mut doc, "ores[99].size", json!(1)).is_err());
-        assert!(set(&mut doc, "nope", json!(1)).is_err());
+        assert!(set(&mut doc, "nope.x", json!(1)).is_err(), "a missing key in the middle of a path");
+        assert!(vanilla().set("nope", json!(1), 0.0).is_err(), "a key the config does not have is refused on read-back");
+        assert!(vanilla().set("terrain.sea_levle", json!(1), 0.0).is_err());
+        assert!(vanilla().set("layers.regoins", json!([]), 0.0).is_err());
+    }
+
+    /// Every list the document leaves out while it is empty: its first add from vanilla must work and validate.
+    #[test]
+    fn the_first_add_of_every_left_out_list_works_from_vanilla() {
+        use mc_worldgen_config::regions::{RegionDef, RegionInterior, ShoreVariant, WeightedBiome};
+        let region = serde_json::to_value(RegionDef::new("R", RegionInterior::Voronoi { cells: 3, biomes: vec![WeightedBiome { biome: 3, weight: 1.0 }] })).unwrap();
+        let form = serde_json::to_value(mc_worldgen_config::formations::Formation::new(mc_worldgen_config::formations::FormationKind::Boulder)).unwrap();
+        let rivers: Value = json!({"biome": 3, "rivers": "valley"});
+        let shore = serde_json::to_value(ShoreVariant::new(3, [4.0, 8.0])).unwrap();
+        let adds: Vec<(&str, Value)> = vec![
+            ("formations", json!([form])),
+            ("layers.regions", json!([region])),
+            ("layers.biome_rivers", json!([rivers])),
+            ("layers.shore_variants", json!([shore])),
+        ];
+        for (path, v) in adds {
+            let mut e = vanilla();
+            assert!(get(e.doc(), path).is_none(), "{path} is left out of vanilla");
+            assert_eq!(e.set(path, v, 0.0), Ok(true), "{path}");
+            assert!(get(e.doc(), path).is_some(), "{path} is in the document now");
+            assert!(e.issues().iter().all(|i| !i.path.starts_with(path)), "{path}: {:?}", e.issues());
+            // the list can be emptied again (the key leaves the document) and added to once more
+            assert_eq!(e.set(path, json!([]), 1.0), Ok(true), "{path} emptied");
+            assert!(get(e.doc(), path).is_none());
+            assert!(e.undo());
+            assert!(get(e.doc(), path).is_some());
+        }
     }
 
     #[test]

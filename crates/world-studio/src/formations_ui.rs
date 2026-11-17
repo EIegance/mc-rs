@@ -285,4 +285,24 @@ mod tests {
         let g = mc_worldgen_config::GenConfig { formations: vec![sea_stacks(), f], ..Default::default() };
         assert!(mc_worldgen_config::validate(&g).is_empty());
     }
+
+    /// The user's case: "Add Boulder" on a vanilla document (the key is left out while the list is empty), then the biome filter round-trips.
+    #[test]
+    fn add_from_vanilla_and_the_biome_filter_round_trips() {
+        use crate::model::Editor;
+        let mut ed = Editor::new(mc_worldgen_config::WorldgenConfig::vanilla());
+        for (n, k) in FormationKind::ALL.into_iter().enumerate() {
+            let Op::Set(p, v) = add_formation_op(ed.doc(), k) else { panic!() };
+            assert_eq!(ed.set(&p, v, n as f64 * 5.0), Ok(true), "Add {}", k.title());
+        }
+        assert_eq!(ed.cfg().gen.formations.len(), 6);
+        let Op::Set(p, v) = edit(ed.doc(), 2, |f| f.filter.biomes = vec![4, 18]).unwrap() else { panic!() };
+        assert_eq!(ed.set(&p, v, 99.0), Ok(true));
+        assert_eq!(ed.cfg().gen.formations[2].filter.biomes, vec![4, 18]);
+        assert_eq!(crate::model::get(ed.doc(), "formations[2].filter.biomes"), Some(&json!([4, 18])));
+        assert!(ed.cfg().gen.formations[0].filter.biomes.is_empty());
+        let Op::Set(p, v) = crate::surface::remove_entry(ed.doc(), "formations", 0) else { panic!() };
+        assert_eq!(ed.set(&p, v, 120.0), Ok(true));
+        assert_eq!(ed.cfg().gen.formations.len(), 5);
+    }
 }
