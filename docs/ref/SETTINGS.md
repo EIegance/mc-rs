@@ -276,7 +276,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `option_hints` | Option Hints | `off` | on / off | - | Live | - | Shows hover hints on the sorting screens, the container buttons and the vanilla option pages. |
 | `tab_ping_number` | Ping in Tab List | `on` | on / off | - | Live | - | The player list shows each player's ping in ms beside the bars; off shows the bars only. |
 | `bp_modern_f3` | Modern Debug Screen | `on` | on / off | - | Live | - | The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text. |
-| `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days the world has run, not changed by /time; off counts the time of day. |
+| `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days played: time with a player online, a slept night included, not changed by /time; off counts the time of day. |
 | **Camera** | | | | | | | |
 | `zoom_key` | Zoom Key | `on` | on / off | `MC_GFX_ZOOM_KEY` | Live | - | Holding the zoom key (C, set in Controls) zooms in; off disables it. |
 | `zoom_amount` | Zoom Amount | `4` | 2..10x step 1 | `MC_GFX_ZOOM_AMOUNT` | Live | - | How many times the view is magnified while the zoom key is held; 4x is the plain zoom. |

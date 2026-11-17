@@ -102,6 +102,8 @@ pub mod proto2_net;
 pub mod tickstat;
 pub mod win_timer;
 pub mod worldgen_admin;
+#[cfg(test)]
+mod played_tests;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -460,6 +462,8 @@ pub struct Net {
     pub others: Vec<Box<OtherDimension>>,
     /// The overworld's time as it was when it last left the slot (the other dimensions read it: `DerivedWorldData`).
     pub overworld_time: (i64, i64),
+    /// The overworld's played time (the F3 day counter) as of the last tick: what the other dimensions' and the logins' `MCRS|Day` carry.
+    pub played_cache: i64,
     /// A player changing dimension keeps its synced data and attribute changes across the tracker's removal and the new
     /// one's addition: set before the removal, taken by the addition.
     pub(crate) carry_tracking: bool,
@@ -740,6 +744,7 @@ impl Net {
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
             others: Vec::new(),
             overworld_time: (0, 0),
+            played_cache: 0,
             carry_tracking: false,
             carried_tracking: None,
             attr_hashes: std::collections::HashMap::new(),
@@ -1141,9 +1146,16 @@ impl Net {
         WorldTime { time: world.time, timeOfDay: time_of_day }
     }
 
+    /// `MCRS|Day`: the world's played time (the F3 day counter) to a client that listed the channel (the gate drops it for any other).
+    pub(crate) fn send_played(&mut self, idx: usize, tick: i32) {
+        let data = mc_net::day_channel::encode(self.played_cache);
+        self.send(idx, tick, &CustomPayload { channel: JString::from(mc_net::day_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+    }
+
     /// `PlayerManager.sendWorldInfo`: the time, and rain.
     fn send_world_info(&mut self, world: &World, idx: usize, tick: i32) {
         self.send(idx, tick, &Self::world_time_packet(world));
+        self.send_played(idx, tick);
         if world.is_raining() {
             self.send(idx, tick, &GameEvent { event: 1, data: 0 });
         }
@@ -1234,6 +1246,7 @@ impl Net {
         }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(idx, tick, &Self::world_time_packet(world));
+        self.send_played(idx, tick);
         if !self.texture_pack.is_empty() {
             // ServerPlayerEntity.sendResourcePack(url, 16): `MC|TPack`, the url, a NUL, the resolution (`String.getBytes()`: UTF-8 here)
             let data = format!("{}\u{0}{}", self.texture_pack, 16).into_bytes();
@@ -2338,6 +2351,9 @@ impl Server {
         let started = std::time::Instant::now();
         self.with_net(|net, world| {
             net.ticks += 1;
+            // (the F3 day counter runs while a player is online, in any dimension)
+            world.played_active = !net.players.is_empty();
+            net.played_cache = world.played_ticks;
             // (`MinecraftServer.tick`: the profiler starts at the first tick after `/debug start`)
             if net.profile_requested {
                 net.profile_requested = false;
@@ -2354,6 +2370,9 @@ impl Server {
                 let pkt = Net::world_time_packet(world);
                 let t = net.ticks;
                 net.broadcast_dim(0, t, &pkt);
+                for i in 0..net.players.len() {
+                    net.send_played(i, t);
+                }
             }
         });
         // (`save-off` sets `ServerWorld.savingDisabled` on every world: `ServerChunkCache.tick` unloads nothing)

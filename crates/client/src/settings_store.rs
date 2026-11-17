@@ -418,7 +418,7 @@ pub fn value(key: &str) -> Option<String> {
     with(|s| s.get(key).map(str::to_string))
 }
 
-/// The F3 day counter (`f3_day_counter`, on by default; no typed view): the modern debug screen's day is the world's age in days.
+/// The F3 day counter (`f3_day_counter`, on by default; no typed view): the modern debug screen's day is the days played (time with a player online).
 pub fn f3_day_counter() -> bool {
     with(|s| s.effective("f3_day_counter", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
 }

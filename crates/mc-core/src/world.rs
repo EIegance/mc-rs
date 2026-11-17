@@ -1032,6 +1032,13 @@ pub struct World {
     pub feature_notify: bool,
     /// `WorldData.timeOfDay` (the day cycle; `time` is the total).
     pub day_time: i64,
+    /// The F3 day counter (overworld, server): the ticks the world ran with a player online, a skipped night included (`/time` never changes it).
+    /// Saved in `data/mcrs_played.dat` by the host; a world without the file starts from its age.
+    pub played_ticks: i64,
+    /// The server sets it each tick: a player is online (in any dimension), so the world's played time runs.
+    pub played_active: bool,
+    /// Client: the played time the server sent (`MCRS|Day`); None on a server without the channel (F3 then counts the world age).
+    pub played_net: Option<i64>,
     /// Weather (`WorldData` rain / thunder times and flags, `World.rain` / `thunder` gradients).
     pub weather: Weather,
     /// `World.ambientDarkness` (`skylightSubtracted`).
@@ -1436,6 +1443,9 @@ impl World {
             torch_burnout_log: Vec::new(),
             feature_notify: false,
             day_time: 0,
+            played_ticks: 0,
+            played_active: false,
+            played_net: None,
             weather: Weather::default(),
             ambient_darkness: 0,
             siege: siege::Siege::default(),

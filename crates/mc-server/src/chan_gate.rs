@@ -17,6 +17,7 @@ pub(crate) const CH_SPEC: u8 = 1;
 pub(crate) const CH_DUST: u8 = 2;
 pub(crate) const CH_HOOK: u8 = 4;
 pub(crate) const CH_BITE: u8 = 8;
+pub(crate) const CH_DAY: u8 = 16;
 
 /// The bit a gated channel has in `ServerPlayer::channels` (the art channel is gated by the art registry).
 fn bit_of(channel: &str) -> Option<u8> {
@@ -25,6 +26,7 @@ fn bit_of(channel: &str) -> Option<u8> {
         dust_channel::CHANNEL => CH_DUST,
         hook_channel::CHANNEL => CH_HOOK,
         hook_channel::BITE_CHANNEL => CH_BITE,
+        mc_net::day_channel::CHANNEL => CH_DAY,
         _ => return None,
     })
 }
@@ -67,6 +69,10 @@ impl Net {
     pub(crate) fn channels_resend(&mut self, world: &World, idx: usize, newly: u8) {
         if newly & CH_SPEC != 0 && !self.spectators.is_empty() {
             self.spectator_send(idx);
+        }
+        if newly & CH_DAY != 0 {
+            let tick = self.ticks;
+            self.send_played(idx, tick);
         }
         if newly & CH_DUST != 0 {
             let eid = self.players[idx].eid;
