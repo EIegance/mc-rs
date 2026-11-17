@@ -338,6 +338,7 @@ fn main() {
         net.chunk_bytes_cap = mc_server::REMOTE_CHUNK_BYTES_PER_TICK;
         // (SRV-RD: the far ring, 0 = off)
         net.far_max = s.max_lod_render_distance;
+        net.far_upload_bytes_per_tick = mc_server::far_upload_bytes_per_tick(s.far_upload_limit);
         net.lod_cache = s.lod_server_cache;
         net.announce_achievements = s.announce_achievements;
         net.stats_survival_only = s.stats_survival_only;

@@ -62,6 +62,9 @@ pub const EXTENDED_MAX_VIEW_DISTANCE: i32 = 80;
 /// `lod-server-cache` when the file lacks the key (the registry row's default is the same).
 pub const LOD_SERVER_CACHE_DEFAULT: bool = false;
 
+/// `far-upload-limit` when the file lacks the key (the registry row's default is the same): Mbit/s, all players together; 0 = no limit.
+pub const FAR_UPLOAD_LIMIT_DEFAULT: i32 = 8;
+
 /// The largest `max-lod-render-distance` (SRV-RD groundwork for the future LOD code; 0 = off).
 pub const MAX_LOD_RENDER_DISTANCE: i32 = 80;
 
@@ -138,6 +141,9 @@ pub struct DedicatedSettings {
     /// that a Rust client is sent the chunks the save holds (`far_ring`), 0..=80, and never past the client's render distance. 0 (the default, and
     /// when the file lacks the key) = off = vanilla.
     pub max_lod_render_distance: i32,
+    /// The extension `far-upload-limit` (SRV-RD slice C; not a vanilla property): the most far-ring data, in Mbit/s, all players together are sent (0 = no
+    /// limit), 0..=1000. Default [`FAR_UPLOAD_LIMIT_DEFAULT`] (also when the file lacks the key, which is never written).
+    pub far_upload_limit: i32,
     /// The extension `lod-server-cache` (LOD-SERVER-CACHE; not a vanilla property): with `max-lod-render-distance` above 0 the server keeps an on-disk LOD
     /// store of the world and sends distant-terrain sections to Rust clients that ask (`lod_service`). Default [`LOD_SERVER_CACHE_DEFAULT`] (also when the file
     /// lacks the key, which is never written).
@@ -415,6 +421,7 @@ impl DedicatedSettings {
             no_portals: !p.contains("deep-no-portals") || p.get_bool("deep-no-portals", true),
         };
         let view_distance = clamp_view_distance(view_distance_requested, extended_view_distance);
+        let far_upload_limit = if p.contains("far-upload-limit") { p.get_int("far-upload-limit", FAR_UPLOAD_LIMIT_DEFAULT).clamp(0, 1000) } else { FAR_UPLOAD_LIMIT_DEFAULT };
         let lod_server_cache = if p.contains("lod-server-cache") { p.get_bool("lod-server-cache", LOD_SERVER_CACHE_DEFAULT) } else { LOD_SERVER_CACHE_DEFAULT };
         let max_lod_render_distance = if p.contains("max-lod-render-distance") { clamp_lod_render_distance(p.get_int("max-lod-render-distance", 0)) } else { 0 };
         let simulation_distance = if p.contains("simulation-distance") { Some(p.get_int("simulation-distance", mc_core::world::VANILLA_SIMULATION_DISTANCE)) } else { None };
@@ -537,6 +544,7 @@ impl DedicatedSettings {
             mob_perf,
             deep_rules,
             max_lod_render_distance,
+            far_upload_limit,
             lod_server_cache,
             simulation_distance,
             share_skins,
@@ -1131,6 +1139,20 @@ login-timeout=soon
         assert_eq!((clamp_view_distance(3, false), clamp_view_distance(16, false), clamp_view_distance(16, true), clamp_view_distance(40, true)), (3, 15, 16, 40));
         assert_eq!((clamp_view_distance(80, true), clamp_view_distance(99, true), clamp_view_distance(99, false)), (80, 80, 15));
         assert_eq!(clamp_view_distance(1, true), 1);
+    }
+
+    #[test]
+    fn far_upload_limit_defaults_to_8_mbit_is_limited_to_0_to_1000_and_never_written() {
+        let lim = |text: &[u8]| read_text(text).0.far_upload_limit;
+        assert_eq!(lim(b""), 8);
+        assert!(!read_text(b"").1.contains("far-upload"), "not written when absent");
+        assert_eq!(lim(b"far-upload-limit=0\n"), 0);
+        assert_eq!(lim(b"far-upload-limit=25\n"), 25);
+        assert_eq!(lim(b"far-upload-limit=99999\n"), 1000);
+        assert_eq!(lim(b"far-upload-limit=-3\n"), 0);
+        assert_eq!(lim(b"far-upload-limit=fast\n"), 8, "a bad number is the default");
+        assert_eq!(mc_settings::setting("far-upload-limit").and_then(|r| r.default_value(true, true)), Some("8"), "the registry's default");
+        assert_eq!((crate::far_upload_bytes_per_tick(0), crate::far_upload_bytes_per_tick(8), crate::far_upload_bytes_per_tick(-1)), (0, 50_000, 0));
     }
 
     #[test]

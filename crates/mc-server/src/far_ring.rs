@@ -15,6 +15,11 @@
 //!   read covers 1024 chunks, nearest region first, one region every [`REGION_EVERY`] ticks, so a pass over the ring takes about a minute at
 //!   render distance 80): a chunk whose save changed is read and sent again. A demoted chunk (the client holds the live copy) is read again when
 //!   its region header says it was saved after the demotion.
+//! - **Upload caps (slice C).** Far data never builds a queue in front of real chunks on a slow link: a far chunk goes out only while (a) the
+//!   connection's byte budget lasts ([`CONN_BYTES_PER_TICK`], 1 MB/s, a token bucket, on the fixed-rate path as well), (b) the unwritten bytes of
+//!   the socket plus this tick's far bytes are under [`BACKLOG_MAX`] (`Player::write_backlog`, set by the transport), (c) with the HZ-2 pacer at
+//!   most [`FAR_MAX_UNACKED`] batches wait for their ack, and (d) the server-wide budget (`far-upload-limit`, `Net::far_upload_bytes_per_tick`,
+//!   split evenly between the players that have far chunks ready) lasts. A memory connection (the integrated server) has none of these.
 //! - **Faulty chunks.** A reader that panics on a chunk is counted ([`FarStats::panics`]), reported once, and the chunk is skipped for the rest
 //!   of the session.
 //!
@@ -39,6 +44,9 @@ mod fix_tests;
 #[cfg(test)]
 #[path = "far_ring_fresh_tests.rs"]
 mod fresh_tests;
+#[cfg(test)]
+#[path = "far_ring_caps_tests.rs"]
+mod caps_tests;
 
 /// A far chunk the save did not have is looked for again after this many ticks (the world may have saved it since).
 pub const ABSENT_RETRY_TICKS: i32 = 600;
@@ -52,6 +60,20 @@ const MAX_UNLOAD_PER_TICK: usize = 64;
 const SCAN_PER_TICK: usize = 512;
 /// Ticks between two looks at the save times of one region (the header of a region file holds the time of its 1024 chunks).
 pub const REGION_EVERY: i32 = 40;
+/// The far bytes one connection may be sent a second (1 MB/s = 8 Mbit/s), as a token bucket refilled every tick.
+pub const CONN_BYTES_PER_TICK: i64 = 50_000;
+/// The most a connection's bucket holds (two ticks of refill).
+const CONN_BURST: i64 = 2 * CONN_BYTES_PER_TICK;
+/// A far chunk is sent only while the socket's unwritten bytes and the far bytes of this tick are under this: a real chunk queued after it waits about
+/// this much (0.2 s at 2 Mbit/s).
+pub const BACKLOG_MAX: usize = 48 * 1024;
+/// With the HZ-2 pacer, far chunks are sent only while at most this many batches wait for their ack (the pacer's own limit is 8, which on a thin link
+/// leaves 350 to 390 KB of far data in front of a real chunk).
+pub const FAR_MAX_UNACKED: usize = 2;
+/// The server-wide bucket holds this many ticks of the limit.
+const GLOBAL_BURST_TICKS: i64 = 4;
+/// What a far packet costs on the wire besides its data (the packet id, the counts and the arrays).
+const PACKET_OVERHEAD: usize = 24;
 /// The save time of a demoted chunk (the client holds the live copy, not a save): `FarState::demoted_at` says since when.
 const DEMOTED: i32 = i32::MIN;
 
@@ -275,6 +297,11 @@ struct Ready {
     foreign: bool,
 }
 
+/// The bytes a ready far chunk takes on the wire (its compressed data and the packet's framing).
+fn wire_size(r: &Ready) -> usize {
+    r.packet.compressedData.as_ref().map_or(0, Vec::len) + PACKET_OVERHEAD
+}
+
 /// One player's far ring.
 #[derive(Default)]
 pub(crate) struct FarState {
@@ -311,6 +338,8 @@ pub(crate) struct FarState {
     refresh_set: HashSet<(i32, i32)>,
     /// Set by `chunk_map_move_player` while it removes the chunks the player left: the new centre and radius.
     moving: Option<((i32, i32), i32)>,
+    /// This connection's far byte bucket (negative: it went over by a chunk and pays it back).
+    credit: i64,
 }
 
 /// What the server knows about one player's `MCRS|Far` state.
@@ -346,6 +375,8 @@ pub struct FarStats {
     pub demoted: u64,
     /// Reads whose reader thread panicked (each is reported once and skipped from then on).
     pub panics: u64,
+    /// Bytes of far chunk packets sent to socket connections (what the upload caps count).
+    pub bytes: u64,
 }
 
 impl Net {
@@ -480,11 +511,13 @@ impl Net {
             return;
         }
         let tick = self.ticks;
+        self.far_refill();
         let view = self.chunk_map.view_distance;
         // (the centre of the chunk map's real view, which follows the player only after 8 blocks of drift: the ring and the view must agree
         // on it, or the ring covers a real chunk at the view edge)
         let center = ((self.players[idx].tracked_x as i32) >> 4, (self.players[idx].tracked_z as i32) >> 4);
         let mut st = std::mem::take(&mut self.players[idx].far.st);
+        st.credit = (st.credit + CONN_BYTES_PER_TICK).min(CONN_BURST);
         let want = if want > view { want } else { 0 };
 
         // 1. the ring changed: the cells again, and what no longer belongs to it
@@ -587,7 +620,7 @@ impl Net {
         // 4. send
         if !real_waiting && !st.ready.is_empty() {
             let budget = self.pace_budget(idx).min(MAX_PER_TICK);
-            let take = budget.min(st.ready.len());
+            let take = self.far_affordable(idx, &st, budget);
             if take > 0 {
                 let batch: Vec<Ready> = st.ready.drain(..take).collect();
                 let keys: Vec<(i32, i32)> = batch.iter().map(|r| r.key).collect();
@@ -595,8 +628,10 @@ impl Net {
                     self.send_far_marker(idx, tick, fr::Mark::Expect, part);
                 }
                 let mut raw = 0;
+                let mut wire = 0usize;
                 for r in batch {
                     raw += r.raw;
+                    wire += wire_size(&r);
                     // (a chunk of vanilla ids only needs no rewrite whatever the client: it is not inflated and scanned again)
                     self.fb_skip = !r.foreign;
                     self.send(idx, tick, r.packet.as_ref());
@@ -604,6 +639,11 @@ impl Net {
                     st.sent.insert(r.key, r.saved);
                     st.demoted_at.remove(&r.key);
                     self.far_stats.sent += 1;
+                }
+                if !self.players[idx].memory {
+                    st.credit -= wire as i64;
+                    self.far_credit -= wire as i64;
+                    self.far_stats.bytes += wire as u64;
                 }
                 self.pace_sent(idx, take, raw);
             }
@@ -614,6 +654,49 @@ impl Net {
             self.far_ask(world, idx, &mut st, tick, view, want);
         }
         self.players[idx].far.st = st;
+    }
+
+    /// How many of the ready chunks (in order, at most `budget`) player `idx` may be sent now under the upload caps (see the module docs). A chunk
+    /// is sent while room is left, so the last one may go over (its bytes are paid back from the next ticks' refill).
+    fn far_affordable(&self, idx: usize, st: &FarState, budget: usize) -> usize {
+        let n = budget.min(st.ready.len());
+        let p = &self.players[idx];
+        if p.memory {
+            return n;
+        }
+        if self.pace_active(idx) && p.pace.pacer.unacked() >= FAR_MAX_UNACKED {
+            return 0;
+        }
+        let mut room = st.credit.min(self.far_share);
+        let mut link = p.write_backlog;
+        let mut take = 0;
+        for r in st.ready.iter().take(n) {
+            if room <= 0 || link >= BACKLOG_MAX {
+                break;
+            }
+            let w = wire_size(r);
+            room -= w as i64;
+            link += w;
+            take += 1;
+        }
+        take
+    }
+
+    /// Once a tick, before the first player's far step: the buckets are refilled and the server-wide one is split between the players that have far
+    /// chunks ready or being read (`far_share`).
+    fn far_refill(&mut self) {
+        if self.far_credit_tick == self.ticks {
+            return;
+        }
+        self.far_credit_tick = self.ticks;
+        let limit = self.far_upload_bytes_per_tick as i64;
+        if limit == 0 {
+            self.far_share = i64::MAX;
+            return;
+        }
+        self.far_credit = (self.far_credit + limit).min(limit * GLOBAL_BURST_TICKS);
+        let active = self.players.iter().filter(|p| !p.memory && (!p.far.st.ready.is_empty() || !p.far.st.inflight.is_empty())).count().max(1) as i64;
+        self.far_share = self.far_credit.max(0) / active;
     }
 
     fn send_far_marker(&mut self, idx: usize, tick: i32, kind: fr::Mark, keys: &[(i32, i32)]) {

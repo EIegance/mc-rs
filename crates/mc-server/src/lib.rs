@@ -137,6 +137,10 @@ pub fn chunk_send_rate_for(setting: i32) -> usize {
     let _ = setting;
     VANILLA_CHUNK_SEND_RATE
 }
+/// `far-upload-limit` (Mbit/s, all players together; 0 = none) as bytes a tick.
+pub fn far_upload_bytes_per_tick(mbit: i32) -> usize {
+    mbit.max(0) as usize * 6_250
+}
 /// The fixed rate of a client that cannot ack when `chunk-send-rate` is Auto (the rate before Auto existed).
 pub const FALLBACK_CHUNK_SEND_RATE: usize = 12;
 /// The `Net` field `chunk_send_auto` for the setting: Auto (0) while the performance layer is on.
@@ -221,6 +225,9 @@ pub struct ServerPlayer {
     /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
     /// closes the connection at its next write (`disconnect.overflow`).
     pub send_overflow: bool,
+    /// The bytes handed to the socket and not yet written at the end of the last flush (set by the transport; the far ring keeps it small so a real
+    /// chunk is not queued behind far data).
+    pub write_backlog: usize,
     /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
     /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
     pub close_requested: bool,
@@ -374,6 +381,7 @@ impl ServerPlayer {
             disconnected: false,
             closed_at: None,
             send_overflow: false,
+            write_backlog: 0,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
@@ -572,6 +580,12 @@ pub struct Net {
     pub chunk_bytes_cap: usize,
     /// `max-lod-render-distance` (SRV-RD, extension, 0 = off = vanilla): the farthest chunk, past `view-distance`, a client is sent from the save (`far_ring`).
     pub far_max: i32,
+    /// `far-upload-limit` (SRV-RD slice C): the most far-ring bytes a tick all players together are sent (0: no limit; a bare `Net` and the integrated server have none).
+    pub far_upload_bytes_per_tick: usize,
+    /// The server-wide far byte bucket, the tick it was last refilled, and each active player's share of it this tick (`far_ring`).
+    pub(crate) far_credit: i64,
+    pub(crate) far_credit_tick: i32,
+    pub(crate) far_share: i64,
     /// Reader threads of the far ring.
     pub far_threads: usize,
     /// The far ring's brake: it follows the server's tick times.
@@ -797,6 +811,10 @@ impl Net {
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
             far_max: 0,
+            far_upload_bytes_per_tick: 0,
+            far_credit: 0,
+            far_credit_tick: i32::MIN,
+            far_share: i64::MAX,
             far_threads: 2,
             far_brake: Default::default(),
             far_pool: None,

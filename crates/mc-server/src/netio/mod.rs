@@ -903,6 +903,8 @@ impl Listener {
                         e.encrypt(&mut c.wbuf[n..]);
                     }
                 }
+                // (SRV-RD slice C: the far ring sends no far chunk while this much is queued in front of a real one)
+                p.write_backlog = c.th.as_ref().map_or(c.wbuf.len(), |t| t.sh.pending.load(Acquire));
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
                 let mut p = net.departed.remove(i);

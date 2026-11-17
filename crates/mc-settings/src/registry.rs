@@ -1498,6 +1498,10 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
         .at(U::Server, "Server"),
+    slider("far-upload-limit", Server, "Far Upload Limit", 0, 1000, 1, " Mbit/s", "8", Restart)
+        .dedicated()
+        .hint("The most all players together are sent of distant saved chunks (Max LOD Distance) each second; 0 is no limit. Real chunks are never held back by it.")
+        .at(U::Server, "Server"),
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()
         .hint("With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask.")
