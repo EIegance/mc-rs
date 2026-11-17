@@ -29,7 +29,9 @@ pub fn default_shape_json() -> Value {
 pub fn new_tree(name: &str, base: &str) -> Value {
     let mut t = json!({"name": name, "base": base});
     if base == "shape" {
+        // every number is written out: a later change to the defaults never reaches a tree that already exists
         t["shape"] = default_shape_json();
+        t["height"] = json!([5, 8]);
     }
     t
 }

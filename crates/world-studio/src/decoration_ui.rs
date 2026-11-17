@@ -567,6 +567,7 @@ pub fn set_custom_base(cur: &Value, idx: usize, i: usize, base: &str) -> Option<
         t.insert("base".into(), json!(base));
         if base == "shape" {
             t.insert("shape".into(), crate::tree_shape_ui::default_shape_json());
+            t.insert("height".into(), json!([5, 8]));
         }
         v[i] = Value::Object(t);
         d.insert("custom_trees".into(), Value::Array(v));

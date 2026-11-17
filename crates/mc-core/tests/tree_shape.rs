@@ -329,3 +329,15 @@ fn the_plan_marks_trunk_cells_as_clear_only_and_roots_as_supported() {
     }
     assert!(p.logs.values().any(|v| v.1 == Need::Dig));
 }
+
+#[test]
+fn a_shape_tree_without_its_shape_grows_from_the_frozen_v1_table() {
+    // (the validator refuses such a tree; an old file that has one still grows the tree it always did)
+    let bare = CustomTree::new("s", TreeBase::Shape);
+    let frozen = tree(TreeShape::frozen_v1());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    each(&bare, 8, |_, c| a.push(c.to_vec()));
+    each(&frozen, 8, |_, c| b.push(c.to_vec()));
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}

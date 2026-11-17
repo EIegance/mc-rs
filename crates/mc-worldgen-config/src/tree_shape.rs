@@ -250,6 +250,18 @@ fn frac_problem(out: &mut Vec<(String, String)>, f: &str, v: f64, lo: f64, hi: f
 }
 
 impl TreeShape {
+    /// The table a `Shape` tree without a `shape` key is read with. It is FROZEN (version 1): a literal, never `Default::default()`, so a later
+    /// change to the defaults new trees start from cannot change a tree that is already in a config. (The validator also asks for the key, and
+    /// the Studio writes the full shape when it creates the tree.)
+    pub fn frozen_v1() -> Self {
+        Self {
+            trunk: Trunk { thickness: 1, style: TrunkStyle::Straight, lean_angle: 30, bend_height: 0.5, tops: 2, random_lean: 0 },
+            branches: Branches { count: [0, 0], length: [3, 5], angle: 35, start: 0.45 },
+            canopy: Canopy { shape: CanopyShape::Blob, radius: [2, 3], height: 4, density: 1.0, at_branch_ends: false },
+            roots: RootStyle::None,
+        }
+    }
+
     /// Everything wrong with the numbers: `(field, message)`, the field relative to the shape (`trunk.thickness`).
     pub fn problems(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -307,7 +319,12 @@ mod tests {
         use crate::custom_trees::{CustomTree, TreeBase};
         let t: CustomTree = serde_json::from_str(r#"{"name": "x", "base": "shape"}"#).unwrap();
         assert_eq!(t.base, TreeBase::Shape);
-        assert!(t.shape.is_none() && t.problems().is_empty());
+        // no implicit defaults: a Shape tree without its shape is refused (the Studio writes the defaults in when it creates the tree)
+        assert!(t.shape.is_none());
+        assert_eq!(t.problems().into_iter().map(|p| p.0).collect::<Vec<_>>(), ["shape"]);
+        let mut filled = t.clone();
+        filled.shape = Some(TreeShape::default());
+        assert!(filled.problems().is_empty());
         assert_eq!(t.height(), [5, 8]);
         // a tree of an older config has no shape and writes none
         let old = CustomTree::new("o", TreeBase::Oak);
@@ -323,5 +340,14 @@ mod tests {
         assert_eq!(s.problems().into_iter().map(|p| p.0).collect::<Vec<_>>(), ["shape.canopy.density"]);
         let back: CustomTree = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn the_frozen_v1_table_never_changes() {
+        // the literal below is the contract: if `TreeShape::default()` is ever tuned, this must stay as it is
+        let want = r#"{"trunk":{"thickness":1,"style":"straight","lean_angle":30,"bend_height":0.5,"tops":2,"random_lean":0},"branches":{"count":[0,0],"length":[3,5],"angle":35,"start":0.45},"canopy":{"shape":"blob","radius":[2,3],"height":4,"density":1.0,"at_branch_ends":false},"roots":"none"}"#;
+        let got = serde_json::to_string(&TreeShape::frozen_v1()).unwrap();
+        assert_eq!(got, want);
+        assert!(TreeShape::frozen_v1().problems().is_empty());
     }
 }

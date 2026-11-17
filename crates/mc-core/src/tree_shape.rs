@@ -437,7 +437,7 @@ fn liquid(b: i32) -> bool {
 
 /// Grows the tree at (x, y, z) (y = the first air block above the ground). True when it grew.
 pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i32, y: i32, z: i32) -> bool {
-    let shape = tree.shape.clone().unwrap_or_default();
+    let shape = tree.shape.clone().unwrap_or_else(TreeShape::frozen_v1);
     let rng = JavaRandom::new(rnd.next_long());
     let hr = tree.height();
     let height = roll(&rng, [hr[0].max(3), hr[1].clamp(3, MAX_SHAPE_HEIGHT)]);

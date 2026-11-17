@@ -468,10 +468,15 @@ impl CustomTree {
         if self.soil.len() > 16 {
             bad("soil", format!("at most 16 ground blocks (got {})", self.soil.len()));
         }
-        if let Some(s) = &self.shape {
-            for (f, m) in s.problems() {
-                bad(&format!("shape.{f}"), m);
+        match &self.shape {
+            Some(s) => {
+                for (f, m) in s.problems() {
+                    bad(&format!("shape.{f}"), m);
+                }
             }
+            // (no implicit defaults: a later change to them must not change a tree that is already in a world's config)
+            None if self.base == TreeBase::Shape => bad("shape", "a custom shape tree must carry its shape settings (the Studio writes them when the tree is created)".into()),
+            None => {}
         }
         out
     }
