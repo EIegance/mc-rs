@@ -22,6 +22,9 @@ const GRASS: i32 = 2;
 const DIRT: i32 = 3;
 const LOG: i32 = 17;
 const LEAVES: i32 = 18;
+/// The second log and leaf blocks (the modern backports' acacia and dark oak): the same metadata bits.
+const LOG2: i32 = 162;
+const LEAVES2: i32 = 161;
 /// How far below the foot (roots) and above it (trunk and canopy) a planned cell may lie.
 const MIN_DY: i32 = -3;
 const MAX_DY: i32 = MAX_SHAPE_HEIGHT + 24;
@@ -306,10 +309,25 @@ pub fn plan(shape: &TreeShape, rng: &JavaRandom, height: i32) -> Plan {
     }
     leaves.retain(|c| inside(c) && !plan.logs.contains_key(c));
     // --- decay: a leaf more than 3 blocks (through leaves) from every log is made permanent
-    let mut dist: BTreeMap<Cell, i32> = plan.logs.keys().map(|c| (*c, 0)).collect();
-    let mut queue: VecDeque<Cell> = plan.logs.keys().copied().collect();
+    plan.leaves = far_leaves(plan.logs.keys().copied(), &leaves);
+    plan
+}
+
+/// Each leaf of `leaves` and whether it lies more than 3 blocks (through leaves) from every one of `logs`: such a leaf would decay, so it
+/// carries the no-decay bit.
+pub fn far_leaves(logs: impl IntoIterator<Item = Cell>, leaves: &BTreeSet<Cell>) -> BTreeMap<Cell, bool> {
+    let mut dist: BTreeMap<Cell, i32> = BTreeMap::new();
+    let mut queue: VecDeque<Cell> = VecDeque::new();
+    for c in logs {
+        if dist.insert(c, 0).is_none() {
+            queue.push_back(c);
+        }
+    }
     while let Some(c) = queue.pop_front() {
         let d = dist[&c];
+        if d >= 4 {
+            continue;
+        }
         for n in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
             let q = (c.0 + n.0, c.1 + n.1, c.2 + n.2);
             if leaves.contains(&q) && !dist.contains_key(&q) {
@@ -318,8 +336,7 @@ pub fn plan(shape: &TreeShape, rng: &JavaRandom, height: i32) -> Plan {
             }
         }
     }
-    plan.leaves = leaves.into_iter().map(|c| (c, dist.get(&c).is_none_or(|&d| d >= 4))).collect();
-    plan
+    leaves.iter().map(|&c| (c, dist.get(&c).is_none_or(|&d| d >= 4))).collect()
 }
 
 /// The leaf cells of one canopy whose trunk (or branch) ends at `center` (a log at its top row), radius `r`, `hh` rows.
@@ -469,12 +486,6 @@ pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i3
             }
         }
     }
-    for (&(dx, dy, dz), &persistent) in &plan.leaves {
-        let (ax, ay, az) = (x + dx, y + dy, z + dz);
-        if replaceable(world.get_block(ax, ay, az), leaf.id) {
-            set(world, ax, ay, az, leaf.id, if persistent { leaf.meta | 4 } else { leaf.meta });
-        }
-    }
     // a branch that meets a solid block ends there (the trunk's cells are never cut)
     let trunk: BTreeSet<Cell> = plan.trunk.iter().copied().collect();
     let mut cut: BTreeSet<Cell> = BTreeSet::new();
@@ -489,6 +500,9 @@ pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i3
             }
         }
     }
+    // the logs first (a leaf cell is never a log cell, and leaves count as clear space, so the order changes no verdict) ...
+    let axis_bits = matches!(log.id, LOG | LOG2);
+    let mut placed: Vec<Cell> = Vec::new();
     for (&(dx, dy, dz), &(ax, need)) in &plan.logs {
         if cut.contains(&(dx, dy, dz)) {
             continue;
@@ -504,8 +518,15 @@ pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i3
             Need::Dig => replaceable(b, leaf.id) || soil_ok(b),
         };
         if ok {
-            set(world, px, py, pz, log.id, if log.id == LOG { log.meta | ax } else { log.meta });
+            set(world, px, py, pz, log.id, if axis_bits { log.meta | ax } else { log.meta });
+            placed.push((dx, dy, dz));
         }
+    }
+    // ... then the leaves, whose no-decay bit counts only the logs that were placed (a cut branch holds no leaf up)
+    let grows: BTreeSet<Cell> = plan.leaves.keys().copied().filter(|&(dx, dy, dz)| replaceable(world.get_block(x + dx, y + dy, z + dz), leaf.id)).collect();
+    let leaf_bits = matches!(leaf.id, LEAVES | LEAVES2);
+    for ((dx, dy, dz), persistent) in far_leaves(placed, &grows) {
+        set(world, x + dx, y + dy, z + dz, leaf.id, if persistent && leaf_bits { leaf.meta | 4 } else { leaf.meta });
     }
     true
 }

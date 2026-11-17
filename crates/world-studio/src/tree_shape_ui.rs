@@ -76,7 +76,7 @@ pub fn rows(ui: &mut Ui, cx: &Cx, tp: &str, t: &Value, ops: &mut Vec<Op>) {
     let sp = format!("{tp}.shape");
     if t.get("shape").is_none() {
         // a tree written by hand without a shape: one click puts the defaults in, to edit
-        ui.label("Shape").on_hover_text("This tree has no shape settings yet: it grows as the default round tree");
+        ui.label("Shape").on_hover_text("This tree has no shape settings yet: the world does not grow it until it has them (Edit the shape puts the defaults in)");
         ui.add_enabled_ui(!cx.read_only, |ui| {
             if ui.button("Edit the shape").clicked() {
                 ops.push(Op::Set(sp.clone(), default_shape_json()));

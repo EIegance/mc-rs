@@ -36,6 +36,31 @@ const OPPOSITE: [usize; 4] = [2, 3, 0, 1];
 pub(crate) fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let flags = if world.feature_notify { 3 } else { 2 };
     world.set_block_with_metadata(x, y, z, id, meta, flags);
+    WRITES.with(|w| {
+        if let Some(v) = w.borrow_mut().as_mut() {
+            v.push((x, y, z));
+        }
+    });
+}
+
+thread_local! {
+    /// The cells [`set`] wrote while [`record_writes`] runs (TREES-T1 decorations: a custom tree is decorated on the blocks it wrote itself).
+    static WRITES: std::cell::RefCell<Option<Vec<(i32, i32, i32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` and returns its result and every cell the tree generators wrote meanwhile (in write order, a cell may repeat). Draws nothing and
+/// changes no block, so a recorded tree is the tree it was.
+pub(crate) fn record_writes<R>(f: impl FnOnce() -> R) -> (R, Vec<(i32, i32, i32)>) {
+    let outer = WRITES.with(|w| w.replace(Some(Vec::new())));
+    let r = f();
+    let mine = WRITES.with(|w| w.replace(None)).unwrap_or_default();
+    WRITES.with(|w| {
+        *w.borrow_mut() = outer.map(|mut o| {
+            o.extend_from_slice(&mine);
+            o
+        });
+    });
+    (r, mine)
 }
 
 /// The y limit of a tree's space (WG-D7): `vanilla` (256, or the 128 some trees carry in 1.6.4) in a world with the vanilla bounds, the top

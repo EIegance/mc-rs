@@ -361,7 +361,11 @@ impl TreePreview {
 /// The panel of the tree with this id, kept in egui's memory between frames.
 pub fn panel(ui: &mut egui::Ui, id: egui::Id, tree: &serde_json::Value) {
     let state: Arc<Mutex<TreePreview>> = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(TreePreview::default()))).clone());
-    let parsed: Result<CustomTree, String> = serde_json::from_value(tree.clone()).map_err(|e| e.to_string());
+    // a tree the world refuses gets no preview (the world would not grow it): the first problem says why
+    let parsed: Result<CustomTree, String> = serde_json::from_value::<CustomTree>(tree.clone()).map_err(|e| e.to_string()).and_then(|t| match t.problems().first() {
+        Some((f, m)) => Err(format!("{f}: {m}")),
+        None => Ok(t),
+    });
     let guard = state.lock();
     if let Ok(mut p) = guard {
         p.show(ui, parsed.as_ref().map_err(String::clone));

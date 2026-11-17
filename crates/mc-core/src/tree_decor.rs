@@ -1,11 +1,12 @@
 //! Decorations of a custom tree (TREES-T1): vines, cocoa pods, mushrooms, a snow cap, fallen leaves and logs, a block at the foot.
 //!
-//! They run after the tree grew, on **its own** logs and leaves: [`snapshot`] lists the logs and leaves of the area before the base generator
-//! places the tree, [`decorate`] lists them again afterwards and keeps the difference (a neighbouring tree is not decorated twice). Each
-//! decoration draws from a `JavaRandom` of its own (derived from one seed, a different one per decoration), so switching one on or off does not
-//! change another, and none of them touches the random of the vanilla generator. Everything is visited in a fixed order (sorted cells), so the same
-//! seed gives the same tree. Nothing is read or written in a chunk that is not loaded (a population has 2 x 2 loaded: the tree's reach is
-//! the same as the generator's).
+//! They run after the tree grew, on **its own** logs and leaves: the cells the base generator wrote ([`crate::tree::record_writes`]) that hold
+//! a log or a leaf afterwards. Nothing is scanned, so a neighbouring tree is never decorated and the result does not depend on which chunks
+//! happen to be loaded. Each decoration draws from a `JavaRandom` of its own (derived from one seed, a different one per decoration), so
+//! switching one on or off does not change another, and none of them touches the random of the vanilla generator. Everything is visited in a
+//! fixed order (sorted cells), so the same seed gives the same tree. Every read and write stays within [`DECOR_REACH`] blocks of the foot,
+//! horizontally: a population has the 2 x 2 chunks around a foot at 8 to 23 loaded, so that square is always there and the decorations never
+//! cut at a chunk border nor load a chunk (outside a population, a cell of a chunk that is not loaded is left alone).
 #![deny(clippy::disallowed_methods)] // worldgen: no platform libm, use mc_jvm::det_math
 
 use std::collections::BTreeSet;
@@ -14,10 +15,13 @@ use crate::block;
 use crate::tree::{bottom, set, top};
 use crate::world::World;
 use mc_jvm::JavaRandom;
-use mc_worldgen_config::{BaseBlock, CustomTree, FallenLeaves, FallenLogs, MushroomDecor, MushroomKind, MushroomSpot, SnowDecor, SnowMode, TreeBase, TreeDecor, VineDecor, MAX_SHAPE_HEIGHT, MAX_SHAPE_REACH};
+use mc_worldgen_config::{BaseBlock, CustomTree, FallenLeaves, FallenLogs, MushroomDecor, MushroomKind, MushroomSpot, SnowDecor, SnowMode, TreeDecor, VineDecor};
 
 const LOG: i32 = 17;
 const LEAVES: i32 = 18;
+/// The second log and leaf blocks (acacia and dark oak of the modern backports): the same bits.
+const LOG2: i32 = 162;
+const LEAVES2: i32 = 161;
 const VINE: i32 = 106;
 const COCOA: i32 = 127;
 const SNOW_LAYER: i32 = 78;
@@ -36,26 +40,8 @@ const MAX_TRUNK_MUSHROOMS: usize = 4;
 
 type Pos = (i32, i32, i32);
 
-/// The logs and leaves in the area of a tree.
-pub(crate) struct Snapshot {
-    logs: BTreeSet<Pos>,
-    leaves: BTreeSet<Pos>,
-}
-
-/// The horizontal reach and the height above the foot to look at, by base.
-fn extent(tree: &CustomTree) -> (i32, i32) {
-    let h = tree.height()[1];
-    match tree.base {
-        TreeBase::Shape => (MAX_SHAPE_REACH, h.clamp(3, MAX_SHAPE_HEIGHT) + 24),
-        TreeBase::BigOak => (12, h + 6),
-        TreeBase::GiantJungle | TreeBase::MegaSpruce => (8, h + 6),
-        _ => (7, h + 6),
-    }
-}
-
-fn loaded(world: &World, x: i32, z: i32) -> bool {
-    world.is_chunk_loaded_at(x >> 4, z >> 4)
-}
+/// How far from the foot (horizontally) a decoration may read or write: the margin of a population's 2 x 2 chunks around the foot.
+pub(crate) const DECOR_REACH: i32 = 8;
 
 /// Where a tree's logs and leaves are: `tree`'s own blocks, and the ordinary ones (17, 18).
 struct Kinds {
@@ -75,37 +61,6 @@ impl Kinds {
     fn is_leaf(&self, b: i32) -> bool {
         b == LEAVES || b == self.leaf
     }
-}
-
-fn scan(world: &mut World, tree: &CustomTree, x: i32, y: i32, z: i32) -> Snapshot {
-    let k = Kinds::new(tree);
-    let (r, up) = extent(tree);
-    let (lo, hi) = ((y - 3).max(bottom(world)), (y + up).min(top(world, 256) - 1));
-    let mut s = Snapshot { logs: BTreeSet::new(), leaves: BTreeSet::new() };
-    for xx in x - r..=x + r {
-        for zz in z - r..=z + r {
-            if !loaded(world, xx, zz) {
-                continue;
-            }
-            for yy in lo..=hi {
-                let b = world.get_block(xx, yy, zz);
-                if b == 0 {
-                    continue;
-                }
-                if k.is_log(b) {
-                    s.logs.insert((xx, yy, zz));
-                } else if k.is_leaf(b) {
-                    s.leaves.insert((xx, yy, zz));
-                }
-            }
-        }
-    }
-    s
-}
-
-/// The logs and leaves around the foot (x, y, z) before the tree grows.
-pub(crate) fn snapshot(world: &mut World, tree: &CustomTree, x: i32, y: i32, z: i32) -> Snapshot {
-    scan(world, tree, x, y, z)
 }
 
 /// What the decorations of one tree work on.
@@ -128,22 +83,27 @@ fn sub(seed: i64, salt: i64) -> JavaRandom {
     JavaRandom::new(seed.wrapping_add(salt.wrapping_mul(0x1234_5678_9ABC_DEF1)))
 }
 
-/// A write that stays inside the loaded chunks and the world's rows.
-fn put(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
-    if y < bottom(world) || y >= top(world, 256) || !loaded(world, x, z) {
+/// A cell the decorations may touch: within [`DECOR_REACH`] of the foot and in a loaded chunk (always the case in a population).
+fn reach(world: &World, c: &Cx, x: i32, z: i32) -> bool {
+    (x - c.x).abs() <= DECOR_REACH && (z - c.z).abs() <= DECOR_REACH && world.is_chunk_loaded_at(x >> 4, z >> 4)
+}
+
+/// A write that stays inside the decorations' square and the world's rows.
+fn put(world: &mut World, c: &Cx, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
+    if y < bottom(world) || y >= top(world, 256) || !reach(world, c, x, z) {
         return false;
     }
     set(world, x, y, z, id, meta);
     true
 }
 
-fn is_air(world: &mut World, x: i32, y: i32, z: i32) -> bool {
-    loaded(world, x, z) && world.get_block(x, y, z) == 0
+fn is_air(world: &mut World, c: &Cx, x: i32, y: i32, z: i32) -> bool {
+    reach(world, c, x, z) && world.get_block(x, y, z) == 0
 }
 
 /// Ground that holds something up: solid, and neither a log nor a leaf.
 fn ground_ok(world: &mut World, c: &Cx, x: i32, y: i32, z: i32) -> bool {
-    if y < bottom(world) || !loaded(world, x, z) {
+    if y < bottom(world) || !reach(world, c, x, z) {
         return false;
     }
     let b = world.get_block(x, y, z);
@@ -152,7 +112,7 @@ fn ground_ok(world: &mut World, c: &Cx, x: i32, y: i32, z: i32) -> bool {
 
 /// The air cell on the ground of column (x, z) near the foot's row (2 above to 2 below), if there is one.
 fn surface(world: &mut World, c: &Cx, x: i32, z: i32) -> Option<i32> {
-    if !loaded(world, x, z) {
+    if !reach(world, c, x, z) {
         return None;
     }
     for gy in (c.y - 2..=c.y + 2).rev() {
@@ -166,24 +126,35 @@ fn surface(world: &mut World, c: &Cx, x: i32, z: i32) -> Option<i32> {
     None
 }
 
-/// Adds `d` to the tree that grew at (x, y, z). `seed` is a draw of the decorator's random, `before` the area before the tree.
+/// Adds `d` to the tree that grew at (x, y, z). `seed` is a draw of the decorator's random, `wrote` the cells the tree's generator wrote.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn decorate(world: &mut World, seed: i64, tree: &CustomTree, d: &TreeDecor, before: &Snapshot, x: i32, y: i32, z: i32, force_cold: bool) {
-    let after = scan(world, tree, x, y, z);
-    let logs: BTreeSet<Pos> = after.logs.difference(&before.logs).copied().collect();
-    let leaves: BTreeSet<Pos> = after.leaves.difference(&before.leaves).copied().collect();
+pub(crate) fn decorate(world: &mut World, seed: i64, tree: &CustomTree, d: &TreeDecor, wrote: &[Pos], x: i32, y: i32, z: i32, force_cold: bool) {
+    let kinds = Kinds::new(tree);
+    let (mut logs, mut leaves) = (BTreeSet::new(), BTreeSet::new());
+    for &p in wrote {
+        if (p.0 - x).abs() > DECOR_REACH || (p.2 - z).abs() > DECOR_REACH {
+            continue;
+        }
+        let b = world.get_block(p.0, p.1, p.2);
+        if kinds.is_log(b) {
+            logs.insert(p);
+        } else if kinds.is_leaf(b) {
+            leaves.insert(p);
+        }
+    }
     let columns: BTreeSet<(i32, i32)> = logs.iter().map(|p| (p.0, p.2)).collect();
     let mut foot: BTreeSet<(i32, i32)> = logs.iter().filter(|p| p.1 == y).map(|p| (p.0, p.2)).collect();
     foot.insert((x, z));
     let (l, v) = (tree.log(), tree.leaves());
-    let c = Cx { kinds: Kinds::new(tree), leaf: [v.id, v.meta], log: [l.id, l.meta], x, y, z, logs, leaves, columns, foot };
+    let c = Cx { kinds, leaf: [v.id, v.meta], log: [l.id, l.meta], x, y, z, logs, leaves, columns, foot };
     if let Some(b) = &d.base_block {
         base_block(world, &c, &sub(seed, 1), b);
     }
-    if let Some(f) = &d.fallen_leaves {
+    // (a base that grew no leaves, or no logs, drops none: a huge mushroom, a dead tree, a fallen log)
+    if let (Some(f), false) = (&d.fallen_leaves, c.leaves.is_empty()) {
         fallen_leaves(world, &c, &sub(seed, 2), f);
     }
-    if let Some(f) = &d.fallen_logs {
+    if let (Some(f), false) = (&d.fallen_logs, c.logs.is_empty()) {
         fallen_logs(world, &c, &sub(seed, 3), f);
     }
     if let Some(m) = &d.mushrooms {
@@ -208,7 +179,7 @@ fn chance(rnd: &JavaRandom, p: f64) -> bool {
 fn base_block(world: &mut World, c: &Cx, rnd: &JavaRandom, b: &BaseBlock) {
     for &(fx, fz) in &c.foot {
         if ground_ok(world, c, fx, c.y - 1, fz) {
-            put(world, fx, c.y - 1, fz, b.block.id, b.block.meta);
+            put(world, c, fx, c.y - 1, fz, b.block.id, b.block.meta);
         }
     }
     let r = b.radius;
@@ -222,7 +193,7 @@ fn base_block(world: &mut World, c: &Cx, rnd: &JavaRandom, b: &BaseBlock) {
                 continue;
             }
             if let Some(gy) = surface(world, c, px, pz) {
-                put(world, px, gy - 1, pz, b.block.id, b.block.meta);
+                put(world, c, px, gy - 1, pz, b.block.id, b.block.meta);
             }
         }
     }
@@ -231,7 +202,7 @@ fn base_block(world: &mut World, c: &Cx, rnd: &JavaRandom, b: &BaseBlock) {
 /// Leaf blocks (no-decay) on the ground within `radius` of the foot.
 fn fallen_leaves(world: &mut World, c: &Cx, rnd: &JavaRandom, f: &FallenLeaves) {
     let r = f.radius;
-    let meta = if c.leaf[0] == LEAVES { c.leaf[1] | 4 } else { c.leaf[1] };
+    let meta = if matches!(c.leaf[0], LEAVES | LEAVES2) { c.leaf[1] | 4 } else { c.leaf[1] };
     for dx in -r..=r {
         for dz in -r..=r {
             let (px, pz) = (c.x + dx, c.z + dz);
@@ -242,7 +213,7 @@ fn fallen_leaves(world: &mut World, c: &Cx, rnd: &JavaRandom, f: &FallenLeaves) 
                 continue;
             }
             if let Some(gy) = surface(world, c, px, pz) {
-                put(world, px, gy, pz, c.leaf[0], meta);
+                put(world, c, px, gy, pz, c.leaf[0], meta);
             }
         }
     }
@@ -267,14 +238,16 @@ fn fallen_logs(world: &mut World, c: &Cx, rnd: &JavaRandom, f: &FallenLogs) {
         let mut run = 0;
         for k in 0..len {
             let (px, pz) = (sx + dx * k, sz + dz * k);
-            if c.columns.contains(&(px, pz)) || !is_air(world, px, gy, pz) || !ground_ok(world, c, px, gy - 1, pz) {
+            if c.columns.contains(&(px, pz)) || !is_air(world, c, px, gy, pz) || !ground_ok(world, c, px, gy - 1, pz) {
                 break;
             }
             run += 1;
         }
         if run >= 2 {
+            // (the axis bits only on a log: on planks or wool they would be another block)
+            let meta = if matches!(c.log[0], LOG | LOG2) { c.log[1] | axis } else { c.log[1] };
             for k in 0..run {
-                put(world, sx + dx * k, gy, sz + dz * k, c.log[0], c.log[1] | axis);
+                put(world, c, sx + dx * k, gy, sz + dz * k, c.log[0], meta);
             }
         }
     }
@@ -304,7 +277,7 @@ fn mushrooms(world: &mut World, c: &Cx, rnd: &JavaRandom, m: &MushroomDecor) {
                 }
                 let kind = pick_mushroom(rnd, m.kind);
                 if let Some(gy) = surface(world, c, px, pz) {
-                    put(world, px, gy, pz, BROWN_MUSHROOM + kind, 0);
+                    put(world, c, px, gy, pz, BROWN_MUSHROOM + kind, 0);
                     placed += 1;
                 }
             }
@@ -319,12 +292,12 @@ fn mushrooms(world: &mut World, c: &Cx, rnd: &JavaRandom, m: &MushroomDecor) {
             }
             for (dx, dz, _) in SIDES {
                 let (px, pz) = (p.0 + dx, p.2 + dz);
-                if !is_air(world, px, p.1, pz) || !chance(rnd, m.chance) || placed >= MAX_TRUNK_MUSHROOMS {
+                if !is_air(world, c, px, p.1, pz) || !chance(rnd, m.chance) || placed >= MAX_TRUNK_MUSHROOMS {
                     continue;
                 }
                 let kind = pick_mushroom(rnd, m.kind);
                 // (meta 14: the cap on every side)
-                put(world, px, p.1, pz, BROWN_MUSHROOM_BLOCK + kind, 14);
+                put(world, c, px, p.1, pz, BROWN_MUSHROOM_BLOCK + kind, 14);
                 placed += 1;
             }
         }
@@ -340,8 +313,8 @@ fn vines(world: &mut World, c: &Cx, rnd: &JavaRandom, v: &VineDecor) {
         }
         for (dx, dz, meta) in SIDES {
             let (px, pz) = (p.0 + dx, p.2 + dz);
-            if is_air(world, px, p.1, pz) && chance(rnd, v.trunk) {
-                put(world, px, p.1, pz, VINE, meta);
+            if is_air(world, c, px, p.1, pz) && chance(rnd, v.trunk) {
+                put(world, c, px, p.1, pz, VINE, meta);
             }
         }
     }
@@ -349,17 +322,17 @@ fn vines(world: &mut World, c: &Cx, rnd: &JavaRandom, v: &VineDecor) {
     for p in leaves {
         for (dx, dz, meta) in SIDES {
             let (px, pz) = (p.0 + dx, p.2 + dz);
-            if !is_air(world, px, p.1, pz) || !chance(rnd, v.leaves) {
+            if !is_air(world, c, px, p.1, pz) || !chance(rnd, v.leaves) {
                 continue;
             }
-            put(world, px, p.1, pz, VINE, meta);
+            put(world, c, px, p.1, pz, VINE, meta);
             let mut yy = p.1;
             for _ in 1..v.length {
                 yy -= 1;
-                if !is_air(world, px, yy, pz) {
+                if !is_air(world, c, px, yy, pz) {
                     break;
                 }
-                put(world, px, yy, pz, VINE, meta);
+                put(world, c, px, yy, pz, VINE, meta);
             }
         }
     }
@@ -375,13 +348,13 @@ fn cocoa(world: &mut World, c: &Cx, rnd: &JavaRandom, p_pod: f64) {
         }
         for (dx, dz, _) in SIDES {
             let (px, pz) = (p.0 + dx, p.2 + dz);
-            if !is_air(world, px, p.1, pz) || !chance(rnd, p_pod) || placed >= MAX_COCOA {
+            if !is_air(world, c, px, p.1, pz) || !chance(rnd, p_pod) || placed >= MAX_COCOA {
                 continue;
             }
             // the pod faces the log: facing f such that the log lies in direction f
             let facing = (0..4).find(|&f| FACING_X[f] == -dx && FACING_Z[f] == -dz).unwrap_or(0) as i32;
             let age = rnd.next_int_bounded(3);
-            put(world, px, p.1, pz, COCOA, age << 2 | facing);
+            put(world, c, px, p.1, pz, COCOA, age << 2 | facing);
             placed += 1;
         }
     }
@@ -395,8 +368,8 @@ fn snow(world: &mut World, c: &Cx, rnd: &JavaRandom, s: &SnowDecor, force_cold: 
     }
     let leaves: Vec<Pos> = c.leaves.iter().copied().collect();
     for p in leaves {
-        if is_air(world, p.0, p.1 + 1, p.2) && chance(rnd, s.chance) {
-            put(world, p.0, p.1 + 1, p.2, SNOW_LAYER, 0);
+        if is_air(world, c, p.0, p.1 + 1, p.2) && chance(rnd, s.chance) {
+            put(world, c, p.0, p.1 + 1, p.2, SNOW_LAYER, 0);
         }
     }
 }
