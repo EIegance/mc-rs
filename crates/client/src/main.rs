@@ -3276,6 +3276,10 @@ impl App {
             }
             // (HIRES-SHOT, a test hook: with `MC_HIRES_AGES=0:<scale>:<file>,...` the scene is drawn once more for each entry at the picture's size, a frame
             // each, before the normal picture is saved)
+            if hires_frame {
+                // (this frame is a high-res picture: the normal one is the next)
+                ready = false;
+            }
             if ready && self.loading.is_none() && !self.hires_plan.is_empty() {
                 if !hires_shot::pending() {
                     if let Some((_, percent, path)) = self.hires_plan.pop_front() {

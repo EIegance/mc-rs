@@ -62,9 +62,14 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--scales", default="1,2,4")
     ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--jar", default="", help="a 1.6.4 client jar for a machine without vendor-private (it is copied to <out>/jar/client.jar)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.jar:
+        (out / "jar").mkdir(exist_ok=True)
+        shutil.copyfile(a.jar, out / "jar" / "client.jar")
+        s.GAME = out / "jar"
     ensure_world()
     path = screens.SCENES / f"{SCENE}.txt"
     text = path.read_text(encoding="utf-8")
