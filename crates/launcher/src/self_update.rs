@@ -5,9 +5,12 @@
 //! 1. checks the staged file against the signed hash it was given,
 //! 2. waits until the old launcher has exited (its exe can be opened for writing again; at most [`WAIT`]),
 //! 3. renames the old launcher to `<exe>.old`, moves the staged one in and checks it,
-//! 4. starts the new launcher; if anything fails (the move, the hash, the start) the old launcher is put back and started again.
+//! 4. starts the new launcher; if anything fails (the move, the hash, the start) the old launcher is put back and started again;
+//! 5. waits for the new launcher to say it is up ([`STARTED_FILE`], written by [`mark_started`] once its window shows): a new launcher that is not
+//!    running and never said so crashed at start, and the old one is put back and started (update audit 2026-11-16, finding 5).
 //!
-//! The new launcher deletes the `.old` file (`swap::cleanup_old`) and the helper copy on its start ([`cleanup`]).
+//! The new launcher deletes the `.old` file once it is up ([`mark_started`]) and the helper copy on its start ([`cleanup`]). A launcher that stays
+//! staged because the helper failed is applied again at the next start ([`retry_at_start`], at most [`MAX_TRIES`] times).
 
 use crate::suite_ctl;
 use mc_update::sha::hex;
@@ -19,6 +22,13 @@ use std::time::{Duration, Instant};
 pub const WAIT: Duration = Duration::from_secs(60);
 pub const HELPER: &str = "launcher-updater";
 pub const LOG: &str = "launcher-update.log";
+/// How long the helper waits for the new launcher's "I am up" file.
+pub const STARTED_WAIT: Duration = Duration::from_secs(15);
+/// The file the new launcher writes in `.staging` when its window shows.
+pub const STARTED_FILE: &str = "launcher-started.ok";
+/// How often a staged launcher is applied again at start before it is left alone (the Updates page then offers the update again).
+pub const MAX_TRIES: u32 = 2;
+const TRIES_FILE: &str = "self-update-tries";
 /// The helper's optional fourth argument: start the new launcher without administrator rights.
 pub const DEELEVATE: &str = "--deelevate";
 
@@ -96,6 +106,8 @@ pub struct Env<'a> {
     pub restart: &'a mut dyn FnMut(&Path) -> io::Result<()>,
     pub wait: Duration,
     pub poll: Duration,
+    /// How long to wait for the new launcher to report that it is up.
+    pub started_wait: Duration,
 }
 
 /// The helper's work (steps 1-4 above). Ok means the new launcher is in place and was started; Err means the old one is as it was (and was
@@ -139,12 +151,77 @@ fn swap_in(install: &Path, rel: &str, sha256: &str, env: &mut Env) -> Result<(),
         return Err(format!("the new launcher was not installed, the old one is back: {e}"));
     }
     // 4. start it; a launcher that does not start is not kept
+    let marker = staging(install).join(STARTED_FILE);
+    let _ = std::fs::remove_file(&marker);
     if let Err(e) = (env.restart)(&target) {
         rollback(&target, &old);
         return Err(format!("the new launcher did not start, the old one is back: {e}"));
     }
-    let _ = std::fs::remove_file(&old);
-    Ok(())
+    // 5. the old file goes only when the new launcher is up (or is still starting); one that is gone without a word crashed
+    let start = Instant::now();
+    loop {
+        if marker.is_file() {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&old);
+            return Ok(());
+        }
+        if start.elapsed() >= env.started_wait {
+            break;
+        }
+        std::thread::sleep(env.poll);
+    }
+    if (env.in_use)(&target) {
+        // (running, only slow: it deletes the old file itself when its window shows)
+        return Ok(());
+    }
+    rollback(&target, &old);
+    Err("the new launcher crashed at start, the old one is back".into())
+}
+
+/// The new launcher's "I am up" (its window shows): tells the helper, deletes the rollback copy of itself and forgets the retry count.
+pub fn mark_started(install: &Path) {
+    let st = staging(install);
+    let _ = std::fs::create_dir_all(&st);
+    let _ = std::fs::write(st.join(STARTED_FILE), b"ok");
+    let _ = std::fs::remove_file(st.join(TRIES_FILE));
+    if let Ok(me) = std::env::current_exe() {
+        let _ = std::fs::remove_file(with_suffix(&me, ".old"));
+    }
+}
+
+/// The signed hash of a launcher that sits staged (the helper failed or never ran) and is not what runs now: `Some(sha256)` when
+/// `.staging/files/<rel>` is exactly the file the install record lists for `rel` and `me` (the running launcher) is a different file.
+pub fn staged_launcher(install: &Path, rel: &str, me: &Path, key: Option<&[u8; 32]>) -> Option<String> {
+    let staged = staged_path(install, rel);
+    if !staged.is_file() {
+        return None;
+    }
+    let record = mc_update::suite::read_installed(install, key)?;
+    let want = record.manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(rel))?.sha256.clone();
+    (file_hash(&staged).ok()? == want && file_hash(me).ok()? != want).then_some(want)
+}
+
+/// Counts one more try for a staged launcher; false when [`MAX_TRIES`] are used.
+fn take_try(install: &Path) -> bool {
+    let f = staging(install).join(TRIES_FILE);
+    let n: u32 = std::fs::read_to_string(&f).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    if n >= MAX_TRIES {
+        return false;
+    }
+    std::fs::write(&f, (n + 1).to_string()).is_ok()
+}
+
+/// At the launcher's start: a new launcher that stayed staged is applied now (the helper is started and this launcher must close). True when it was.
+pub fn retry_at_start(install: &Path, key: Option<&[u8; 32]>) -> bool {
+    let Some(rel) = suite_ctl::own_manifest_path(install) else { return false };
+    let Ok(me) = std::env::current_exe() else { return false };
+    let Some(sha) = staged_launcher(install, &rel, &me, key) else { return false };
+    if !take_try(install) {
+        log(install, "the staged launcher was not applied again: too many tries");
+        return false;
+    }
+    log(install, &format!("applying the staged {rel} again"));
+    start_helper(install, &rel, &sha, false).is_ok()
 }
 
 fn rollback(target: &Path, old: &Path) {
@@ -171,7 +248,7 @@ pub fn helper_main(install: &Path, rel: &str, sha256: &str, deelevate: bool) -> 
         let (program, args) = restart_invocation(p, deelevate && cfg!(windows));
         std::process::Command::new(program).args(args).current_dir(install).spawn().map(|_| ())
     };
-    let mut env = Env { in_use: &suite_ctl::exe_in_use, restart: &mut restart, wait: WAIT, poll: Duration::from_millis(250) };
+    let mut env = Env { in_use: &suite_ctl::exe_in_use, restart: &mut restart, wait: WAIT, poll: Duration::from_millis(250), started_wait: STARTED_WAIT };
     match apply(install, rel, sha256, &mut env) {
         Ok(()) => {
             log(install, "the new launcher is installed and started");
@@ -188,6 +265,7 @@ pub fn helper_main(install: &Path, rel: &str, sha256: &str, deelevate: bool) -> 
 pub fn cleanup(install: &Path) {
     let st = staging(install);
     let _ = std::fs::remove_file(st.join(if cfg!(windows) { format!("{HELPER}.exe") } else { HELPER.to_string() }));
+    let _ = std::fs::remove_file(st.join(STARTED_FILE));
     let files = st.join("files");
     if files.is_dir() && !has_file(&files) {
         let _ = std::fs::remove_dir_all(&files);

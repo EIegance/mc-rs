@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 enum State {
     Idle,
-    UpToDate { version: String },
+    UpToDate { version: String, restore: Option<Box<Available>> },
     Available(Available),
     /// The host serves a build OLDER than the installed one: not an update; "Install the older version" is the user's explicit request.
     Older(Available),
@@ -45,6 +45,7 @@ enum Act {
     Check,
     Update,
     Downgrade,
+    Restore,
     Cancel,
     StopWaiting,
     SourceChanged,
@@ -74,6 +75,10 @@ pub struct SuiteUi {
     app_error: Option<String>,
     /// The source the last check asked (a changed text box checks again when it loses focus).
     source_checked: String,
+    /// The window was closed while an update installed: the close was refused and happens when the update is done.
+    close_pending: bool,
+    /// `self_update::mark_started` ran (the first frame of this launcher).
+    started_marked: bool,
 }
 
 impl SuiteUi {
@@ -105,12 +110,25 @@ impl SuiteUi {
             installed,
             app_error: None,
             source_checked: String::new(),
+            close_pending: false,
+            started_marked: false,
         }
     }
 
     /// An update is being installed: Play and the like wait.
     pub fn is_busy(&self) -> bool {
         matches!(self.state, State::Updating(_) | State::Restarting)
+    }
+
+    /// The launcher's window must not close now: an update is installing (a launcher killed mid-swap leaves a half-replaced install). The close is
+    /// refused (true) and carried out by [`tick`](Self::tick) when the update is over. A launcher that is closing for its own replacement
+    /// (`Restarting`) is not blocked.
+    pub fn on_close_request(&mut self) -> bool {
+        let busy = matches!(self.state, State::Updating(_));
+        if busy {
+            self.close_pending = true;
+        }
+        busy
     }
 
     /// An update is on offer (the banner and the tab hint).
@@ -224,9 +242,9 @@ impl SuiteUi {
                 self.checking = false;
                 self.refresh_installed();
                 match r {
-                    Ok(Check::UpToDate { version }) => {
+                    Ok(Check::UpToDate { version, restore }) => {
                         self.note = None;
-                        self.state = State::UpToDate { version };
+                        self.state = State::UpToDate { version, restore };
                     }
                     Ok(Check::Available(a)) => {
                         self.note = None;
@@ -308,6 +326,13 @@ impl SuiteUi {
     /// True when the launcher must close now.
     pub fn tick(&mut self, ctx: &egui::Context, source: &str, auto: bool) -> bool {
         let mut quit = false;
+        if !self.started_marked {
+            // (the first frame: this launcher is up; a self-update helper waiting for that keeps the new launcher)
+            self.started_marked = true;
+            if self.off.is_none() {
+                self_update::mark_started(&self.install);
+            }
+        }
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(m) => {
@@ -322,6 +347,11 @@ impl SuiteUi {
                 }
                 Err(TryRecvError::Empty) => {}
             }
+        }
+        if self.close_pending && !matches!(self.state, State::Updating(_)) {
+            // (the update is over: the close the user asked for during it)
+            self.close_pending = false;
+            quit = true;
         }
         if matches!(self.state, State::Waiting(..)) {
             if self.last_wait_poll.elapsed() >= Duration::from_secs(1) {
@@ -357,10 +387,16 @@ impl SuiteUi {
                 ("World Studio", suite_ctl::WORLD_STUDIO, "Opens World Studio (world generation and the modding tools). It runs as its own program."),
             ] {
                 let exists = suite_ctl::app_path(&self.install, stem).is_file();
+                // (an app started during an update would run over half-replaced files)
+                let busy = self.is_busy();
                 let r = ui
-                    .add_enabled(exists, egui::Button::new(label).min_size(egui::vec2(130.0, 24.0)))
+                    .add_enabled(exists && !busy, egui::Button::new(label).min_size(egui::vec2(130.0, 24.0)))
                     .on_hover_text(tip)
-                    .on_disabled_hover_text(format!("{} is not next to the launcher, so it cannot be started from here.", suite_ctl::exe_file(stem)));
+                    .on_disabled_hover_text(if busy {
+                        "The suite is updating. It can be started when the update is done.".to_string()
+                    } else {
+                        format!("{} is not next to the launcher, so it cannot be started from here.", suite_ctl::exe_file(stem))
+                    });
                 if r.clicked() {
                     self.app_error = suite_ctl::start_app(&self.install, stem).err();
                 }
@@ -373,6 +409,9 @@ impl SuiteUi {
 
     /// One line on the Play page when an update is on offer. True when its button was pressed (open the Updates page).
     pub fn banner(&self, ui: &mut egui::Ui) -> bool {
+        if self.close_pending {
+            ui.colored_label(theme::warn(ui), "Updating - the launcher closes when it is done.");
+        }
         let Some(v) = self.available_version() else { return false };
         let mut open = false;
         ui.horizontal(|ui| {
@@ -420,8 +459,15 @@ impl SuiteUi {
             State::Idle => {
                 ui.weak(if self.checking { "Checking..." } else { "Not checked yet." });
             }
-            State::UpToDate { version } => {
+            State::UpToDate { version, restore } => {
                 ui.colored_label(theme::ok(ui), format!("You have the newest version ({version})."));
+                if let Some(r) = restore {
+                    ui.add_space(4.0);
+                    ui.weak(format!("{} program file(s) come from a server update, not from this suite.", r.changed));
+                    if ui.button("Restore the suite's version").on_hover_text("Puts the suite's own copies of those files back (the version this launcher's update source serves).").clicked() {
+                        act = Act::Restore;
+                    }
+                }
             }
             State::Available(a) => {
                 describe(ui, a);
@@ -517,6 +563,13 @@ impl SuiteUi {
                     self.begin_update(ctx, &source);
                 }
             }
+            Act::Restore => {
+                // (the same suite, installed over the files a server update replaced: the engine compares the files themselves)
+                if let State::UpToDate { restore: Some(a), .. } = std::mem::replace(&mut self.state, State::Idle) {
+                    self.state = State::Available(*a);
+                    self.begin_update(ctx, &source);
+                }
+            }
             Act::Cancel => self.cancel.store(true, Ordering::Relaxed),
             Act::StopWaiting => {
                 if let State::Waiting(a, _) = std::mem::replace(&mut self.state, State::Idle) {
@@ -540,5 +593,46 @@ fn describe(ui: &mut egui::Ui, a: &Available) {
         egui::ScrollArea::vertical().id_salt("suite_notes").max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.label(a.notes.trim());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_update::suite::testing::{manifest_for, signed};
+
+    fn available() -> Available {
+        let v = signed(&[9; 32], &manifest_for("0.7.2", &[("a", b"1")]));
+        Available { version: "0.7.2".into(), commit: "abcd".into(), notes: String::new(), changed: 1, removed: 0, download_bytes: 1, verified: v, downgrade: false }
+    }
+
+    fn ui() -> SuiteUi {
+        let mut u = SuiteUi::new();
+        // (never touches the folder of the test binary)
+        u.off = Some("test".into());
+        u
+    }
+
+    #[test]
+    fn the_window_cannot_be_closed_while_an_update_installs_and_closes_when_it_is_done() {
+        let ctx = egui::Context::default();
+        let mut u = ui();
+        assert!(!u.on_close_request(), "idle: closes at once");
+        u.state = State::Available(available());
+        assert!(!u.on_close_request(), "an update on offer is no reason to stay");
+        u.state = State::Updating(available());
+        assert!(u.on_close_request(), "mid-update: the close is refused");
+        assert!(u.is_busy());
+        assert!(!u.tick(&ctx, "localhost:1", false), "still installing: stays open");
+        u.state = State::Done("Updated".into());
+        assert!(u.tick(&ctx, "localhost:1", false), "done: the close the user asked for happens now");
+        assert!(!u.tick(&ctx, "localhost:1", false), "only once");
+    }
+
+    #[test]
+    fn a_launcher_closing_for_its_own_replacement_is_not_held_back() {
+        let mut u = ui();
+        u.state = State::Restarting;
+        assert!(!u.on_close_request(), "the helper waits for this launcher to exit");
     }
 }

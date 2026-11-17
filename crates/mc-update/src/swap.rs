@@ -175,14 +175,32 @@ pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_fil
     }
 }
 
-/// Removes the `.old` files an earlier update left (best effort).
+/// Removes the `.old` files an earlier update left (best effort). An `X.exe.old` whose `X.exe` is missing is the only copy of that program (the
+/// swap was cut between moving the old file aside and placing the new one): it is put back, never deleted (update audit 2026-11-16, finding 4).
 pub fn cleanup_old(install: &Path) {
+    cleanup_old_keeping(install, None);
+}
+
+/// [`cleanup_old`] that leaves `<keep>.old` alone: the running launcher's own old file is the rollback of a self-update whose new launcher has not
+/// shown a window yet (it is deleted when it has, see the launcher's `self_update::mark_started`).
+pub fn cleanup_old_keeping(install: &Path, keep: Option<&str>) {
     let Ok(rd) = std::fs::read_dir(install) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-        if stem.ends_with(".old") && (stem.trim_end_matches(".old").ends_with(".exe") || stem.trim_end_matches(".old").ends_with(".dll")) {
-            let _ = std::fs::remove_file(e.path());
+        if let Some(target_name) = stem.strip_suffix(".old") {
+            if keep.is_some_and(|k| k.eq_ignore_ascii_case(target_name)) {
+                continue;
+            }
+            if target_name.ends_with(".exe") || target_name.ends_with(".dll") {
+                let target = install.join(target_name);
+                if target.exists() {
+                    let _ = std::fs::remove_file(e.path());
+                } else if name == stem {
+                    // (the plain `.old`: the one the swap made; numbered ones are older leftovers)
+                    let _ = std::fs::rename(e.path(), &target);
+                }
+            }
         }
     }
 }
@@ -547,5 +565,38 @@ mod tests {
         let (st, pk) = staged(d.path());
         std::fs::remove_file(st.join(bundle::STAGED_MARK)).unwrap();
         assert!(apply_staged_checked(d.path(), &st, Some(&pk), 1).is_err());
+    }
+
+    #[test]
+    fn cleanup_restores_an_old_file_whose_program_is_missing_and_deletes_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str, c: &[u8]| std::fs::write(d.path().join(n), c).unwrap();
+        // killed between "move the old file aside" and "place the new one": the .old is the only copy
+        w("mc-client.exe.old", b"only copy");
+        // a finished swap: the program is there, the .old is garbage (also a numbered one and a dll)
+        w("mc-launcher.exe", b"new");
+        w("mc-launcher.exe.old", b"old");
+        w("a.dll", b"new");
+        w("a.dll.old1", b"older");
+        w("notes.txt.old", b"not ours");
+        cleanup_old(d.path());
+        assert_eq!(std::fs::read(d.path().join("mc-client.exe")).unwrap(), b"only copy", "restored, not deleted");
+        assert!(!d.path().join("mc-client.exe.old").exists());
+        assert!(!d.path().join("mc-launcher.exe.old").exists() && !d.path().join("a.dll.old1").exists());
+        assert_eq!(std::fs::read(d.path().join("mc-launcher.exe")).unwrap(), b"new");
+        assert!(d.path().join("notes.txt.old").exists(), "only programs and libraries are touched");
+    }
+
+    #[test]
+    fn cleanup_keeping_spares_the_running_launchers_rollback_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str| std::fs::write(d.path().join(n), b"x").unwrap();
+        w("mc-launcher.exe");
+        w("mc-launcher.exe.old");
+        w("mc-client.exe");
+        w("mc-client.exe.old");
+        cleanup_old_keeping(d.path(), Some("MC-Launcher.exe"));
+        assert!(d.path().join("mc-launcher.exe.old").exists());
+        assert!(!d.path().join("mc-client.exe.old").exists());
     }
 }

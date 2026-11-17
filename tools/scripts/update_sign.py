@@ -295,6 +295,13 @@ SUITE_SKIP_TOP = ("data", "run", "game", "servers", "updates", ".staging")
 SUITE_RESERVED = ("suite-installed.json", "suite-installed.sig")
 
 
+def suite_wants_update_bundle(rel):
+    """`updates/<name>.mcu` (one level): the signed client update an installed server announces in-game (update audit 2026-11-16, finding 9). The rest
+    of `updates/` (a host's own bundles, anything else) stays out of the suite."""
+    parts = rel.split("/")
+    return len(parts) == 2 and parts[0].lower() == "updates" and parts[1].lower().endswith(".mcu") and len(parts[1]) > 4
+
+
 def suite_valid_path(p):
     """Mirror of `mc_update::suite::valid_path`: a path a suite manifest may list."""
     if not p or len(p) > 260 or "\\" in p or ":" in p or p.startswith("/") or any(ord(c) < 32 for c in p):
@@ -315,7 +322,7 @@ def suite_members(zip_path, top="MC-RS/"):
                 continue
             rel = info.filename[len(top):]
             first = rel.split("/")[0].lower()
-            if first in SUITE_SKIP_TOP or first in SUITE_RESERVED:
+            if (first in SUITE_SKIP_TOP and not suite_wants_update_bundle(rel)) or first in SUITE_RESERVED:
                 continue
             if not suite_valid_path(rel):
                 raise SystemExit(f"REFUSED: {rel!r} may not go in the suite manifest")
