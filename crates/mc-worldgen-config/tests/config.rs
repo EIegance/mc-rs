@@ -275,8 +275,8 @@ fn bad_files_give_readable_errors() {
 
 #[test]
 fn newer_and_too_old_formats_are_refused() {
-    let e = WorldgenConfig::load(r#"{"format":2}"#).unwrap_err().to_string();
-    assert!(e.contains("newer version") && e.contains("up to format 1"), "{e}");
+    let e = WorldgenConfig::load(r#"{"format":3}"#).unwrap_err().to_string();
+    assert!(e.contains("newer version") && e.contains("up to format 2"), "{e}");
     let e = WorldgenConfig::load(r#"{"format":0}"#).unwrap_err().to_string();
     assert!(e.contains("too old"), "{e}");
 }
