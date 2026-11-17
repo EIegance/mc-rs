@@ -384,6 +384,11 @@ pub struct FaceMasks {
 const GL_QUADS: u32 = 7;
 
 impl FaceMasks {
+    /// Slice M0 (`MC_MEMSTAT`): the bytes of one `Arc<FaceMasks>` (the Arc's counts, the six slots, a 512 byte table per direction with a face).
+    pub fn heap_bytes(&self) -> usize {
+        16 + std::mem::size_of::<Self>() + self.bits.iter().flatten().count() * 512
+    }
+
     fn new() -> Box<Self> {
         Box::new(Self { bits: Default::default() })
     }

@@ -1316,6 +1316,16 @@ impl Game {
                 v.push((name, n));
             }
         }
+        // Slice M0: bytes per structure (KB), far columns apart from the real ones, the live heap (the counting allocator, `memstat` builds) and the process
+        let far_set = self.remote.as_ref().map(|r| &r.net.far);
+        let far = |x: i32, z: i32| far_set.is_some_and(|f| f.is_far((x, z)));
+        v.extend(self.renderer.mem_bytes(&far));
+        if let Some(w) = self.world.as_ref() {
+            let [fn_, fkb, rn, rkb, table] = w.chunk_bytes(&far);
+            v.extend([("chunks_far_n", fn_), ("chunks_far_KB", fkb), ("chunks_real_n", rn), ("chunks_real_KB", rkb), ("chunk_table_KB", table)]);
+        }
+        let mem = crate::debug_info::memory();
+        v.extend([("ws_MB", (mem.used >> 20) as usize), ("private_MB", (mem.allocated >> 20) as usize), ("live_heap_MB", mc_core::memstat::live_bytes() >> 20)]);
         v.push(("pickups", self.pickups.len()));
         v.push(("particles", self.particles.counts().iter().sum()));
         if let Some(r) = self.remote.as_ref() {
@@ -2688,7 +2698,9 @@ impl Game {
             if let Some(hashes) = self.mesh_hashes.as_mut() {
                 hashes.0.insert(key, mesh_hash(mesh.as_ref().filter(|m| m.layers.iter().any(|l| l.as_ref().is_some_and(|b| !b.is_empty())))));
             }
-            crate::frame_log::span("mesh_upload", || self.renderer.replace(key, mesh.as_ref()));
+            // (RD80-MEM-1: a far column's section keeps no cull data)
+            let far = self.remote.as_ref().is_some_and(|r| r.net.far.is_far((key.0, key.2)));
+            crate::frame_log::span("mesh_upload", || self.renderer.replace_far(key, mesh.as_ref(), far));
             // `RenderChunk.compile` renders every block of the section through the shared block objects: a stair, a fence and a slab keep
             // the shape of the last one rendered (a server game's world only: the others' selection boxes are tested against the table)
             if self.remote.is_some() {

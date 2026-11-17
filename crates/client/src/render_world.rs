@@ -109,6 +109,8 @@ struct TranslucentSort {
     scratch: Vec<(f64, (i32, i32, i32))>,
     /// When the last frame's sort ran (the frame length for [`sort_jobs_for`]).
     last: Option<std::time::Instant>,
+    /// Slice M0 (`MC_MEMSTAT`): jobs sent so far, for a section within 20 chunks of the eye, for a farther one, and of both the first sort of a layer (never sorted: NaN).
+    jobs: [u64; 3],
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -784,6 +786,12 @@ pub struct GraphView {
     pub frustum: crate::frustum::Frustum,
 }
 
+/// RD80-MEM-1: `MC_FAR_KEEP_CULL=1` keeps the occlusion faces and the graph's components of far sections too (the A side of the memory A/B).
+fn far_keeps_cull() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_FAR_KEEP_CULL").is_some_and(|v| v != "0"))
+}
+
 /// Whether the sections' drawn faces are collected (`occlusion::FaceMasks`): for C1's occlusion culling or SOD-6's section graph.
 fn wants_faces() -> bool {
     crate::occlusion::enabled() || crate::section_graph::wanted()
@@ -1337,6 +1345,9 @@ impl WorldRenderer {
             if self.tsort.worker.as_ref().is_some_and(|w| w.send(job)) {
                 e.busy = true;
                 self.tsort.in_flight += 1;
+                let (dx, dz) = (f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.2) * 16.0 + 8.0 - eye[2]);
+                self.tsort.jobs[usize::from(dx * dx + dz * dz > 320.0 * 320.0)] += 1;
+                self.tsort.jobs[2] += u64::from(e.eye.iter().any(|c| c.is_nan()));
             }
         }
         self.tsort.scratch = want;
@@ -1482,8 +1493,72 @@ impl WorldRenderer {
         [self.sections.len(), self.sections.values().map(|l| l.0.iter().filter(|&&n| n != 0).count()).sum()]
     }
 
+    /// Slice M0 (`MC_MEMSTAT`): the bytes (KB) of what the renderer keeps per section, `far` columns apart from the real ones, and the translucent sort's job counts
+    /// (columns more than 20 chunks from the eye are "far" there: a re-sort of one).
+    pub fn mem_bytes(&self, far: &dyn Fn(i32, i32) -> bool) -> Vec<(&'static str, usize)> {
+        fn map_kb<K, V, S>(m: &HashMap<K, V, S>) -> usize {
+            m.capacity() * (std::mem::size_of::<K>() + std::mem::size_of::<V>() + 1) >> 10
+        }
+        // [far, real]: occ n / bytes, vis n / bytes / comps bytes (stripped: n), sort sources n / bytes
+        let (mut occ, mut vis, mut comps, mut stripped, mut tsn, mut tsb) = ([0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2]);
+        let mut occ_b = [0usize; 2];
+        let mut vis_b = [0usize; 2];
+        for (k, m) in &self.occ {
+            let i = usize::from(!far(k.0, k.2));
+            occ[i] += 1;
+            occ_b[i] += m.heap_bytes();
+        }
+        for (k, e) in &self.graph {
+            let i = usize::from(!far(k.0, k.2));
+            if let Some(v) = e.vis.as_deref() {
+                let (all, c) = v.heap_bytes();
+                vis[i] += 1;
+                vis_b[i] += all;
+                comps[i] += c;
+                stripped[i] += usize::from(v.is_stripped());
+            }
+        }
+        for (k, e) in &self.tsort.entries {
+            let i = usize::from(!far(k.0, k.2));
+            tsn[i] += 1;
+            tsb[i] += e.src.buf.data.capacity() * 4 + e.src.centres.capacity() * 12 + std::mem::size_of::<crate::translucent_sort::SortSource>();
+        }
+        let maps = map_kb(&self.occ) + map_kb(&self.graph) + map_kb(&self.sections) + map_kb(&self.sec_ver) + map_kb(&self.section_anim) + map_kb(&self.tsort.entries) + map_kb(&self.tint_glass);
+        vec![
+            ("occ_far_n", occ[0]),
+            ("occ_far_KB", occ_b[0] >> 10),
+            ("occ_real_n", occ[1]),
+            ("occ_real_KB", occ_b[1] >> 10),
+            ("vis_far_n", vis[0]),
+            ("vis_far_KB", vis_b[0] >> 10),
+            ("vis_real_n", vis[1]),
+            ("vis_real_KB", vis_b[1] >> 10),
+            ("comps_far_KB", comps[0] >> 10),
+            ("comps_real_KB", comps[1] >> 10),
+            ("stripped_far_n", stripped[0]),
+            ("stripped_real_n", stripped[1]),
+            ("tsort_far_n", tsn[0]),
+            ("tsort_far_KB", tsb[0] >> 10),
+            ("tsort_real_n", tsn[1]),
+            ("tsort_real_KB", tsb[1] >> 10),
+            ("tsort_jobs_near", self.tsort.jobs[0] as usize),
+            ("tsort_jobs_far", self.tsort.jobs[1] as usize),
+            ("tsort_first_jobs", self.tsort.jobs[2] as usize),
+            ("rw_maps_KB", maps),
+            ("rw_slots_KB", self.slots.capacity() * std::mem::size_of::<Slot>() >> 10),
+        ]
+    }
+
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
+        self.replace_far(key, mesh, false);
+    }
+
+    /// [`replace`](Self::replace) for a section of a far column (`far`, RD80-MEM-1): drawn only, no entity and no block entity of it is ever asked an occlusion proof, so
+    /// the section keeps no `FaceMasks` (`masks` answers None, "no face": the conservative case) and its `SectionVis` keeps no `comps` (the walk reads every cell of its
+    /// components as reached). Its graph data, which the walk reads, is made from the faces as always. `MC_FAR_KEEP_CULL=1`: kept, as for a real section.
+    pub fn replace_far(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>, far: bool) {
+        let far = far && mesh.is_some() && !far_keeps_cull();
         // (the faces the new list draws replace those of the old one in the same step)
         self.mask_epoch = next_mask_epoch();
         let old_masks = self.occ.remove(&key);
@@ -1492,23 +1567,29 @@ impl WorldRenderer {
         self.graph.remove(&key);
         // (PERF-STREAM: what the meshing worker made of the layers, when it was made with this renderer's map)
         let pre = mesh.and_then(|m| m.pre.as_deref()).filter(|p| self.opaque.as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(o, &p.opaque)));
+        let mut fresh: Option<std::sync::Arc<crate::occlusion::FaceMasks>> = None;
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
             let masks = match pre {
                 Some(p) => p.masks.clone(),
                 None => crate::frame_log::span("rp_faces", || crate::occlusion::FaceMasks::scan(buf, opaque).map(std::sync::Arc::from)),
             };
             if let Some(masks) = masks {
-                self.occ.insert(key, masks);
+                if !far {
+                    self.occ.insert(key, masks.clone());
+                }
+                fresh = Some(masks);
             }
         }
         let pre_graph = pre.and_then(|p| p.graph.as_ref()).filter(|g| g.1 == crate::section_graph::seams_open());
+        // (a far section's data without `comps`)
+        let lean = |v: Option<std::sync::Arc<crate::section_graph::SectionVis>>| if far { v.map(|v| std::sync::Arc::new(v.without_comps())) } else { v };
         if let (true, Some(g)) = (crate::section_graph::wanted() && mesh.is_some(), pre_graph) {
-            self.graph.insert(key, crate::section_graph::Entry { vis: g.0.vis.clone(), spill: g.0.spill });
+            self.graph.insert(key, crate::section_graph::Entry { vis: lean(g.0.vis.clone()), spill: g.0.spill });
         } else if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
             let (vis, spill) = crate::frame_log::span("graph_build", || {
-                let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
-                (vis, crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
+                let vis = m.layers[0].as_ref().and_then(|_| fresh.as_ref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
+                (lean(vis), crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
             });
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
         }
@@ -2325,7 +2406,7 @@ impl WorldRenderer {
             }
             let o = slot.origin;
             let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-            if !visible(key) || self.graph_drawn(s) {
+            if !visible(key) || self.graph_drawn(s) || slot.graph.vis.as_deref().is_some_and(|v| v.is_stripped()) {
                 continue;
             }
             ghosts += 1;
@@ -2343,6 +2424,10 @@ impl WorldRenderer {
             let slot = &self.slots[i];
             if slot.lists[0] == 0 || slot.graph.vis.is_none() {
                 return false;
+            }
+            // (a far section keeps no faces: it counts as blocking, so the audit never blames the graph for it)
+            if slot.graph.vis.as_deref().is_some_and(|v| v.is_stripped()) {
+                return true;
             }
             let l = [x & 15, y & 15, z & 15];
             let axis = dir >> 1;

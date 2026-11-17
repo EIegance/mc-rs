@@ -357,8 +357,29 @@ impl SectionVis {
         Self { reach: vec![1], faces: vec![FULL; 6], blocked: [NONE; 6], comps: vec![[!0u64; 64]] }
     }
 
+    /// Slice M0 (`MC_MEMSTAT`): the bytes of one `Arc<SectionVis>`, and of them the part `comps` holds: `(all, comps)`.
+    pub fn heap_bytes(&self) -> (usize, usize) {
+        let comps = self.comps.capacity() * 512;
+        (16 + std::mem::size_of::<Self>() + self.reach.capacity() * 8 + self.faces.capacity() * std::mem::size_of::<Layer>() + comps, comps)
+    }
+
+    /// Slice M1: the same section without its `comps` (RD80-MEM-1): for a far section, whose cells no entity box is ever tested against.
+    /// [`cells_of_components`](Self::cells_of_components) answers every cell for it, so the walk's reach of it stays the conservative "reached".
+    pub fn without_comps(&self) -> Self {
+        Self { reach: self.reach.clone(), faces: self.faces.clone(), blocked: self.blocked, comps: Vec::new() }
+    }
+
+    /// Slice M1: the `comps` were dropped ([`without_comps`](Self::without_comps)).
+    pub fn is_stripped(&self) -> bool {
+        self.comps.is_empty()
+    }
+
     /// The cells of the components `mask` names.
     fn cells_of_components(&self, mask: u64) -> Bits {
+        if self.comps.is_empty() && mask != 0 {
+            // (dropped: every cell of a component the walk reached may have been reached)
+            return [!0u64; 64];
+        }
         let mut out = [0u64; 64];
         let mut bits = mask;
         while bits != 0 {

@@ -129,6 +129,11 @@ impl Clone for Section {
 }
 
 impl Section {
+    /// Slice M0 (`MC_MEMSTAT`): the heap bytes of the section (its box, the block ids, the nibble arrays).
+    pub fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Section>() + self.blocks.capacity() + self.add.as_ref().map_or(0, |a| a.capacity()) + self.data.heap_bytes() + self.block_light.heap_bytes() + self.sky_light.as_ref().map_or(0, |n| n.heap_bytes())
+    }
+
     /// SRV-FARM: the content stamp of the block ids and metadata (see the field). Stable while nothing writes them.
     #[inline]
     pub fn content_stamp(&self) -> (u64, u64) {
@@ -578,6 +583,15 @@ impl JavaKey for BlockPos {
 }
 
 impl Chunk {
+    /// Slice M0 (`MC_MEMSTAT`): the heap bytes the chunk owns beyond its own struct (the sections, the per-column vectors; block entities by count).
+    pub fn heap_bytes(&self) -> usize {
+        self.sections.iter().flatten().map(|s| s.heap_bytes()).sum::<usize>()
+            + self.biomes.capacity()
+            + self.height_map.capacity() * 4
+            + self.recheck_gap.capacity()
+            + self.block_entities.len() * 200
+    }
+
     /// `WorldChunk.addBlockEntity` -> `setBlockEntityAt` for a chunk that is not loaded yet: the entity is stored only
     /// if the block there has a block entity (an existing one is marked removed). Positions outside the chunk (vanilla
     /// indexes out of its arrays or stores them at odd places) are not ported.
