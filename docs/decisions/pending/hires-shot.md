@@ -21,4 +21,4 @@ Decisions not settled by the brief:
    own; the chat line `Saved screenshot as <name>` comes when the file is complete; the game waits (60 s) for a writer at exit.
 6. Test hook: `MC_HIRES_AGES=<tick>:<scale>:<file>,...` (scripted games) and, with `--scene --screenshot`, the same entries (tick ignored) are
    drawn before the normal picture.
-7. Registry page Quality of Life / Interface > Screens, Vulkan only (`.vk()`). No `COMPAT` bump: no packet, block or item changes.
+7. Registry: tree page Camera (the Quality of Life page was full at 12), game page Interface > Screens, Vulkan only (`.vk()`). No `COMPAT` bump: no packet, block or item changes.

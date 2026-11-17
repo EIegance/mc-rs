@@ -899,9 +899,9 @@ pub static SETTINGS: &[Setting] = &[
     // HIRES-SHOT: the High-Res Screenshot key (Shift + F2, set in Controls) draws one frame at this many times the window's size. The slider has
     // the notches 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 (the game's row snaps to them; the launcher's generic slider moves in quarters and the game
     // takes the nearest of the eight).
-    Setting::new("screenshot_scale", QualityOfLife, "Screenshot Scale", Control::Slider { min: 100, max: 400, step: 25, unit: "%", low: None, high: None, file_div: 100 }, Fixed("2"), Live)
+    Setting::new("screenshot_scale", Zoom, "Screenshot Scale", Control::Slider { min: 100, max: 400, step: 25, unit: "%", low: None, high: None, file_div: 100 }, Fixed("2"), Live)
         .vk()
-        .hint("The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times as large as the window (Vulkan only); F2 is vanilla's.")
+        .hint("The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size.")
         .at(U::Interface, "Screens"),
     // ---- Quality of Life > Zoom ----
     tog("zoom_key", Zoom, "Zoom Key", "on", Live)

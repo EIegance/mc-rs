@@ -81,6 +81,11 @@ pub fn current_percent() -> u32 {
     percent_of_word(word.as_deref())
 }
 
+/// The scale as the settings screens show it: the file text of the step now.
+pub fn word() -> String {
+    scale_text(current_percent())
+}
+
 /// The next smaller step, if there is one.
 pub fn lower(percent: u32) -> Option<u32> {
     STEPS.iter().rev().copied().find(|s| *s < percent)
