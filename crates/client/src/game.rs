@@ -1504,7 +1504,8 @@ impl Game {
                 Some(w) => w.chunk_map(),
                 None => &self.view_chunks,
             };
-            crate::frame_log::span("be_tick", || crate::block_entity_render::tick_tables(chunks, &players));
+            let world_gen = self.world.as_ref().map(|w| w.chunk_set_generation());
+            crate::frame_log::span("be_tick", || crate::block_entity_render::tick_tables(chunks, world_gen, &players));
         }
         self.store_container();
         self.tick_world(ctx, playing, paused);
@@ -2193,7 +2194,7 @@ impl Game {
         if let Some(w) = self.world.as_ref().filter(|_| !crate::cp3_switch::off("cullmemo")) {
             let flags = u8::from(crate::region_cull::enabled()) | u8::from(self.mesh.pending_cull()) << 1;
             let key = crate::cull_memo::Key::new(&frustum, cam, self.mesh.span(), self.mesh.state_rev(), flags);
-            if self.cull_memo.skip(key, || crate::frame_log::span("cull_sig", || crate::cull_memo::column_signature(w.chunk_map().keys().copied()))) {
+            if self.cull_memo.skip(key, || (0, w.chunk_set_generation())) {
                 self.mesh.skip_cull();
                 crate::frame_log::count("#cull_skipped", 1);
                 return frustum;
@@ -2213,6 +2214,8 @@ impl Game {
                 thread_local! {
                     static COLS: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                     static COLS_ALL: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                    /// RD80-1: the chunk-set generation `COLS_ALL` lists the columns of (0: none): a walk over the 46 MB table only when a chunk came or went.
+                    static COLS_ALL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
                 }
                 // (below this many loaded columns the hand-over to a worker costs more than half the work)
                 const PAR_MIN_COLUMNS: usize = 1500;
@@ -2227,8 +2230,12 @@ impl Game {
                     let par = chunks.len() >= PAR_MIN_COLUMNS && !crate::cp3_switch::off("cullpar");
                     if par {
                         let mut all = COLS_ALL.with(|c| std::mem::take(&mut *c.borrow_mut()));
-                        all.clear();
-                        all.extend(chunks.keys().copied());
+                        let set_gen = w.chunk_set_generation();
+                        if COLS_ALL_GEN.get() != set_gen || all.len() != chunks.len() {
+                            all.clear();
+                            all.extend(chunks.keys().copied());
+                            COLS_ALL_GEN.set(set_gen);
+                        }
                         let (a, b) = all.split_at(all.len() / 2);
                         let (view, fr) = (self.mesh.cull_view(), &frustum);
                         let vis_in = |key| {
@@ -3547,7 +3554,7 @@ impl Game {
                 crate::block_entity_render::update_chest_shapes(w, cam);
             }
             // `MobSpawner.getDisplayEntity()`: the mobs the spawners show (made at the first draw)
-            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()));
+            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()), self.world.as_ref().map(|w| w.chunk_set_generation()));
             if !to_make.is_empty() {
                 crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make);
             }
@@ -3570,6 +3577,7 @@ impl Game {
                 ctx,
                 &crate::block_entity_render::View {
                     chunks,
+                    world_gen: self.world.as_ref().map(|w| w.chunk_set_generation()),
                     cam,
                     partial,
                     has_sky,

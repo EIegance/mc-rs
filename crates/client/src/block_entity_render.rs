@@ -20,6 +20,9 @@ const PI: f32 = std::f64::consts::PI as f32;
 /// What the dispatcher knows each frame: the chunks (blocks, metadata, block entities), the camera.
 pub struct View<'a> {
     pub chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>,
+    /// RD80-1: `World::chunk_set_generation` of the world `chunks` is the map of (None for a scene's bare map): with the block-entity generation it says the key sets did not
+    /// change, so the cached lists need no walk over every chunk.
+    pub world_gen: Option<u64>,
     pub cam: (f64, f64, f64),
     pub partial: f32,
     pub has_sky: bool,
@@ -95,6 +98,10 @@ struct Drawn {
     sig: Option<Sig>,
     /// The `sig` the displays of the spawners (`SPAWNERS`) were last cleaned of forgotten spawners for.
     spawner_sig: Option<Sig>,
+    /// RD80-1: the chunk-set generation of the world the caller is working on (the callers set it after `Drawn::take`; None: ask the chunks).
+    world_gen: Option<u64>,
+    /// RD80-1: (chunk-set generation, block-entity generation) `sig` was made at: the same pair now means the same `sig`, and `refresh` does not look at a chunk.
+    sig_gens: Option<(u64, u64)>,
 }
 
 /// C3: the block entities of one chunk column in `Drawn::cands`.
@@ -203,7 +210,13 @@ impl Drawn {
         if self.sig_fresh.take() == Some(chunks as *const _ as usize) && self.sig.is_some() && !list_check() {
             return;
         }
+        // (RD80-1: read before the walk, so a change during it shows next time)
+        let gens = self.world_gen.map(|g| (g, mc_core::chunk::block_entity_generation()));
+        if gens.is_some() && gens == self.sig_gens && self.sig.is_some() && !list_check() {
+            return;
+        }
         let sig = crate::frame_log::span("be_sig", || Sig::of(chunks));
+        self.sig_gens = gens;
         if self.sig == Some(sig) {
             if list_check() {
                 let mut fresh = Drawn::default();
@@ -322,6 +335,7 @@ fn column_beyond(col: &Col, cam: (f64, f64, f64), factor: f64) -> bool {
 pub fn render_all(ctx: &mut Ctx, v: &View) {
     let _tag = render_gl::emu_tag::Scope::new(render_gl::emu_tag::Tag::BlockEntities);
     let mut drawn = Drawn::take();
+    drawn.world_gen = v.world_gen;
     drawn.prepare(v.chunks, v.has_sky, v.cam, crate::entity_cull::factor());
     drawn.sig_fresh = None;
     // C3: the frame's counts: hidden ones skipped (not drawn at all), hidden ones drawn dry, the rest drawn whole
@@ -452,6 +466,7 @@ pub fn update_chest_shapes(w: &mut mc_core::world::World, cam: (f64, f64, f64)) 
     let mut drawn = Drawn::take();
     let factor = crate::entity_cull::factor();
     let (map, has_sky) = (chunks as *const _ as usize, w.has_sky_light);
+    drawn.world_gen = Some(w.chunk_set_generation());
     drawn.fill_near(chunks, has_sky, cam, factor);
     let Drawn { out, chests, .. } = &mut drawn;
     chests.clear();
@@ -1097,10 +1112,27 @@ fn tables_in(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<Pos> {
     found
 }
 
+thread_local! {
+    /// RD80-1: the enchanting tables of the map (its address), the chunk-set generation and the block-entity generation they were listed at.
+    static TABLES_AT: RefCell<Option<((usize, u64, u64), Vec<Pos>)>> = const { RefCell::new(None) };
+}
+
+/// [`tables_in`], kept while no chunk came or went and no block-entity map changed its keys (a walk over 26 000 chunks every tick otherwise).
+fn tables_found(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>) -> Vec<Pos> {
+    let Some(g) = world_gen else { return tables_in(chunks) };
+    let key = (chunks as *const _ as usize, g, mc_core::chunk::block_entity_generation());
+    if let Some(found) = TABLES_AT.with(|t| t.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        return found;
+    }
+    let found = tables_in(chunks);
+    TABLES_AT.with(|t| *t.borrow_mut() = Some((key, found.clone())));
+    found
+}
+
 /// `World.updateEntities`' block entity loop on the client, once per game tick: every enchanting table ticks (its state is made
 /// when the block entity first exists; one that is gone is forgotten).
-pub fn tick_tables(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, players: &[(f64, f64, f64)]) {
-    let found = tables_in(chunks);
+pub fn tick_tables(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>, players: &[(f64, f64, f64)]) {
+    let found = tables_found(chunks, world_gen);
     TABLES.with(|cell| {
         let mut map = cell.borrow_mut();
         let present: std::collections::HashSet<Pos> = found.iter().copied().collect();
@@ -1276,9 +1308,9 @@ fn make_display_entity(w: &mut mc_core::world::World, s: &mut mc_core::block_ent
 /// The spawners among the loaded chunks' block entities that have no display entity yet (or one made before their last `readNbt`),
 /// and forgets those whose block entity is gone: what [`make_spawner_displays`] is to make before the frame's block entities are drawn
 /// (the original makes the entity at its first draw).
-pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
     if cache_enabled() {
-        return spawners_to_display_cached(chunks);
+        return spawners_to_display_cached(chunks, world_gen);
     }
     let found = scan_spawners(chunks);
     SPAWNERS.with(|cell| {
@@ -1291,8 +1323,9 @@ pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(
 
 /// PERF-3: [`spawners_to_display`] from the kept spawner list (the scan of every chunk runs only when the block-entity key sets changed);
 /// the displays are still compared with each spawner's `display_serial` every call.
-fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
     let mut drawn = Drawn::take();
+    drawn.world_gen = world_gen;
     drawn.refresh(chunks);
     let spawner_at = |&(x, y, z): &Pos| match chunks.get(&(x >> 4, z >> 4))?.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 })? {
         BlockEntity::MobSpawner(s) => Some(s),
@@ -2037,6 +2070,50 @@ mod list_cache_tests {
         assert!(d.cands.is_empty());
     }
 
+    /// RD80-1: with the world's chunk-set generation given, `refresh` does not walk the chunks while neither a chunk came or went nor a block-entity key set changed, and
+    /// the lists it keeps equal a fresh scan after every kind of change (a chunk put in, a block entity added or removed, a chunk replaced); the tables list follows too.
+    #[test]
+    fn the_generation_fast_path_follows_the_world() {
+        let mut w = mc_core::world::World::new(true);
+        let mut d = Drawn::default();
+        let mut rng = Lcg(0xBEEF);
+        let mut skipped = 0;
+        for step in 0..600 {
+            let (cx, cz) = (rng.next(4) - 2, rng.next(4) - 2);
+            match rng.next(6) {
+                0 => w.insert_chunk(Chunk::empty(cx, cz)),
+                1 | 2 => {
+                    if let Some(c) = w.chunk_mut(cx, cz) {
+                        let id = if rng.next(3) == 0 { 116 } else { 54 };
+                        let (lx, y, lz) = (rng.next(16), 60 + rng.next(4), rng.next(16));
+                        put(c, lx, y, lz, id);
+                        c.add_block_entity(BlockEntity::create(id).unwrap(), cx * 16 + lx, y, cz * 16 + lz).unwrap();
+                    }
+                }
+                3 => {
+                    if let Some(c) = w.chunk_mut(cx, cz) {
+                        let keys = c.block_entities.key_list();
+                        if let Some(k) = keys.first() {
+                            c.block_entities.remove(k);
+                        }
+                    }
+                }
+                _ => {} // nothing changes: the next refresh is the fast path
+            }
+            d.world_gen = Some(w.chunk_set_generation());
+            let before = d.sig_gens;
+            d.refresh(w.chunk_map());
+            skipped += usize::from(before.is_some() && before == d.sig_gens);
+            let mut fresh = Drawn::default();
+            fresh.scan_candidates(w.chunk_map());
+            assert_eq!(d.cands, fresh.cands, "step {step}");
+            assert_eq!(d.spawners, scan_spawners(w.chunk_map()).iter().map(|f| f.0).collect::<Vec<_>>(), "spawners at step {step}");
+            let tables = tables_found(w.chunk_map(), Some(w.chunk_set_generation()));
+            assert_eq!(tables, tables_in(w.chunk_map()), "tables at step {step}");
+        }
+        assert!(skipped > 100, "the fast path ran {skipped} times");
+    }
+
     #[test]
     fn the_cached_spawner_displays_equal_the_scan_and_follow_the_serial() {
         let mut chunks: ChunkMap<Chunk> = Default::default();
@@ -2050,12 +2127,12 @@ mod list_cache_tests {
         SPAWNERS.with(|c| c.borrow_mut().clear());
         place(&mut chunks, 5, 40, 5);
         place(&mut chunks, -3, 41, 2);
-        let list = |chunks: &ChunkMap<Chunk>| spawners_to_display_cached(chunks).iter().map(|f| f.0).collect::<Vec<_>>();
+        let list = |chunks: &ChunkMap<Chunk>| spawners_to_display_cached(chunks, None).iter().map(|f| f.0).collect::<Vec<_>>();
         assert_eq!(list(&chunks), vec![(-3, 41, 2), (5, 40, 5)]);
         // (the displays are not made here: every call lists them again, as the scan does)
         assert_eq!(list(&chunks), vec![(-3, 41, 2), (5, 40, 5)]);
         // a made display with the spawner's serial is not listed again; a changed serial is
-        let to_make = spawners_to_display_cached(&chunks);
+        let to_make = spawners_to_display_cached(&chunks, None);
         make_spawner_displays(None, to_make);
         assert!(list(&chunks).is_empty());
         if let Some(BlockEntity::MobSpawner(s)) = chunks.get_mut(&(0, 0)).unwrap().block_entities.get_mut(&BlockPos { x: 5, y: 40, z: 5 }) {

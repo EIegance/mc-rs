@@ -385,6 +385,12 @@ pub struct BlockEntityMap {
 
 static NEXT_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// RD80-1: a number that moves whenever any block-entity map in the process gets another key set (every `insert` / `remove` / `clear` takes a stamp from the same counter).
+/// Equal numbers at two moments: no map changed its keys in between (the client's signatures of the block entities of its 26 000 chunks need no scan then).
+pub fn block_entity_generation() -> u64 {
+    NEXT_STAMP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl BlockEntityMap {
     /// The version of the key set (see the type).
     pub fn stamp(&self) -> u64 {
