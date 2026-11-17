@@ -198,6 +198,10 @@ impl World {
         while let Some((x, y, z)) = stack.pop() {
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let (nx, nz) = (x + dx, z + dz);
+                // (a column that is not loaded is not read, it would be loaded: the space is not known to be closed)
+                if !self.chunks.contains_key(&(nx >> 4, nz >> 4)) {
+                    return false;
+                }
                 // (a closed gate is a wall of the space)
                 if self.get_block(nx, y, nz) == 107 && self.get_block_metadata(nx, y, nz) & 4 == 0 {
                     gate = true;
