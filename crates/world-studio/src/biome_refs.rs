@@ -276,7 +276,7 @@ pub fn placed_count(cur: &Value, id: i64) -> usize {
         .iter()
         .filter(|r| {
             let mut probe = Walk { id, hits: Vec::new() };
-            probe.region(&mut r.clone(), "r");
+            probe.region(&mut Value::clone(r), "r");
             !probe.hits.is_empty()
         })
         .count();
@@ -379,7 +379,7 @@ mod tests {
             ("layers.sub_biomes", json!([{"parent": 40, "biome": 41, "odds": 3}, {"parent": 1, "biome": 40, "odds": 3}])),
             ("layers.biome_sizes", json!([{"biome": 40, "size": 2.0}, {"biome": 41, "size": 2.0}])),
             ("layers.biome_rivers", json!([{"biome": 40, "rivers": "avoid"}, {"biome": 41, "rivers": "avoid"}])),
-            ("layers.shore_variants", json!([{"biome": 40, "width": [2.0, 4.0]}, {"biome": 41, "width": [2.0, 4.0], "replaces": [40], "parents": [40, 1]}])),
+            ("layers.shore_variants", json!([{"biome": 40, "width": [2.0, 4.0]}, {"biome": 41, "width": [2.0, 4.0], "replaces": [16], "parents": [40, 1]}, {"biome": 41, "width": [2.0, 4.0], "replaces": [40]}])),
         ];
         let mut doc = e.doc().clone();
         for (p, v) in edits.drain(..) {
@@ -418,9 +418,10 @@ mod tests {
         assert_eq!(g.rare_variants[0].shore, None);
         assert_eq!(g.rare_variants[1].parents, [1]);
         assert!(g.rare_variants[1].neighbours.is_empty());
+        // (the variant of 40 went; the one that replaced only 40 went with it, an emptied list would mean the beach; the other lost 40 from its parents)
         assert_eq!(g.shore_variants.len(), 1);
         assert_eq!(g.shore_variants[0].biome, 41);
-        assert!(g.shore_variants[0].replaces.is_empty() && g.shore_variants[0].parents == [1]);
+        assert!(g.shore_variants[0].replaces == [16] && g.shore_variants[0].parents == [1]);
         assert_eq!(e.cfg().gen.band_biomes.len(), 1);
         assert_eq!(e.cfg().gen.band_biomes[0].id, 41);
     }
@@ -436,7 +437,7 @@ mod tests {
         crate::model::set(&mut doc, "formations", json!([formation("f_both", json!([40, 41]), json!([])), formation("f_only", json!([40]), json!([])), formation("f_region", json!([]), json!(["only40"])), formation("f_free", json!([]), json!([]))])).unwrap();
         crate::model::set(&mut doc, "carvers.extra", json!([])).unwrap();
         // a feature rule of the other biome that is limited to biome 40
-        let rules = json!([{"feature": "tree", "count": 1.0, "place": {"biomes": [40]}}, {"feature": "tree", "count": 1.0, "place": {"biomes": [40, 1]}}]);
+        let rules = json!([{"feature": "tree", "count": 1.0, "biomes": [40]}, {"feature": "tree", "count": 1.0, "biomes": [40, 1]}]);
         crate::model::set(&mut doc, "band_biomes[1].decoration", json!({"features": rules})).unwrap_or_else(|e| panic!("{e}"));
         e.set_many(&diff(e.doc(), &doc), "fill", 1.0).unwrap_or_else(|er| panic!("{er}"));
         let refs = references(e.doc(), 40);
@@ -452,7 +453,7 @@ mod tests {
         assert_eq!(g.formations[0].filter.biomes, [41]);
         let rules = &g.band_biomes[0].decoration.as_ref().unwrap().features;
         assert_eq!(rules.len(), 1, "the rule limited to 40 alone goes, the other keeps biome 1");
-        assert_eq!(rules[0].place.biomes, [1]);
+        assert_eq!(rules[0].biomes, [1]);
     }
 
     #[test]

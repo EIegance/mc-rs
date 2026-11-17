@@ -1424,7 +1424,7 @@ mod tests {
         let mut e = Editor::new(WorldgenConfig::vanilla());
         for k in 0..4 {
             let (op, _) = add_biome(e.doc(), &[]).unwrap();
-            apply(&mut e, |_| op, k as f64);
+            apply(&mut e, |_| vec![op], k as f64);
         }
         let greens: Vec<u32> = e.cfg().gen.band_biomes.iter().map(|b| b.colors.grass).collect();
         let mut distinct = greens.clone();
