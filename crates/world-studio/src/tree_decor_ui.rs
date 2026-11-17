@@ -239,7 +239,7 @@ mod tests {
         let doc = e.doc().clone();
         let issues = e.issues().to_vec();
         let vanilla = doc.clone();
-        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &issues, read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &issues, read_only: false, focus_ore: None, reg_names: &[] };
         let t = doc["band_biomes"][0]["decoration"]["custom_trees"][0].clone();
         let mut ops = Vec::new();
         for base in TreeBase::ALL {

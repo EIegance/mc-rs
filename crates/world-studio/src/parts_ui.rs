@@ -25,20 +25,14 @@ const KEY: &str = "studio-parts-request";
 
 /// Asks the app for a part window (any page, any frame).
 pub fn request(ctx: &egui::Context, r: Request) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(KEY), r));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(KEY), Some(r)));
     ctx.request_repaint();
 }
 
 /// The request of the moment, once.
 pub fn take_request(ctx: &egui::Context) -> Option<Request> {
     let id = egui::Id::new(KEY);
-    ctx.data_mut(|d| {
-        let r = d.get_temp::<Request>(id);
-        if r.is_some() {
-            d.remove_temp::<Request>(id);
-        }
-        r
-    })
+    ctx.data_mut(|d| d.remove_temp::<Option<Request>>(id)).flatten()
 }
 
 /// An "Export ..." button for one item of an editor (a biome, a formation, a structure ...): opens the export window with it ticked.
