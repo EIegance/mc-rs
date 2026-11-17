@@ -326,5 +326,5 @@ fn zz_dbg_guard_archer() {
             log += &format!("t{t} g({:.1},{:.1}) duty{} flags{:x} hand{:?} tgt{:?} arrows{} {} {:?}\n", m.base.x, m.base.z, v.duty, v.flags, m.living.equipment[0].as_ref().map(|s| s.id), m.mob.attack_target, arrows_flying(&w), zs, goals);
         }
     }
-    panic!("DBG\n{log}");
+    panic!("DBG {}", log.replace(char::from(10), " / "));
 }
