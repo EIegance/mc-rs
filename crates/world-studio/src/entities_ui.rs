@@ -213,6 +213,37 @@ impl EntityContent {
         Ok(format!("Loaded {v} variant{}, {t} texture{} and {r} spawn rule{} from the world's packs.", plural(v), plural(t), plural(r)))
     }
 
+    /// Parts import (`.mcpart`): add variants, textures and spawn rules that were checked and renamed by the import plan. The problems of the ones
+    /// that could not be added.
+    pub fn add_imported(&mut self, variants: Vec<(String, EntityDef)>, textures: Vec<(String, Vec<u8>)>, rules: Vec<SpawnRule>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (stem, png) in textures {
+            match normalize_png(&png) {
+                Ok(s) => self.textures.push(TextureItem::from_sheet(&stem, s)),
+                Err(e) => problems.push(format!("the texture {stem} could not be added: {e}")),
+            }
+        }
+        for (name, def) in variants {
+            self.items.push(VariantItem { name, def });
+        }
+        self.rules.extend(rules);
+        if self.sel.is_none() && !self.items.is_empty() {
+            self.sel = Some(0);
+        }
+        problems
+    }
+
+    /// Takes back what [`Self::add_imported`] added: the named variants and textures and the last `rules` spawn rules.
+    pub fn remove_imported(&mut self, variants: &[String], textures: &[String], rules: usize) {
+        self.items.retain(|i| !variants.contains(&i.name));
+        self.textures.retain(|t| !textures.contains(&t.stem));
+        let keep = self.rules.len().saturating_sub(rules);
+        self.rules.truncate(keep);
+        self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
+        self.sel_tex = self.sel_tex.filter(|i| *i < self.textures.len());
+        self.biome_edit = None;
+    }
+
     fn import_texture(&mut self, path: &Path, stem_hint: Option<&str>) -> Result<usize, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let sheet = normalize_png(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -762,6 +793,7 @@ fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<Text
             if ui.button("Add a spawn rule for it").on_hover_text("Add a row for this variant on the Spawns page").clicked() {
                 *to_spawns = true;
             }
+            crate::parts_ui::export_button(ui, crate::parts::Kind::Entity, &it.name);
             if ui.button("Remove the variant").on_hover_text("Take it out of the pack being made. Mobs of it in a world become the plain base mob").clicked() {
                 *remove = true;
             }

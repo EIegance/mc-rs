@@ -107,6 +107,10 @@ pub struct GenConfig {
     /// left out of the document and the config hash while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formations: Vec<crate::formations::Formation>,
+    /// Custom features (the Studio's feature builder): boulders, rock piles, fallen logs, arches... built from shape primitives and scattered by
+    /// placement rules (`custom_features.rs`). Empty (the default, and vanilla) = none; left out of the document and the config hash while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_features: Vec<crate::custom_features::CustomFeature>,
     /// The Beta 1.7.3 terrain mode (WG-BETA-1, `mc-core/src/beta/`): the whole world is made by the b1.7.3 generator (its terrain, caves and population,
     /// with the 11 `beta_*` biomes of [`BandBiome::beta_set`]). `None` (the default, and vanilla) = the 1.6.4 generator; left out of the document and
     /// the config hash while `None`.
@@ -139,6 +143,7 @@ impl GenConfig {
             bands: Vec::new(),
             band_biomes: Vec::new(),
             formations: Vec::new(),
+            custom_features: Vec::new(),
             beta: None,
         }
     }

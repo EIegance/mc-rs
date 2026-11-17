@@ -350,6 +350,12 @@ impl PackPage {
             if ui.add_enabled(can_build, egui::Button::new("Export ...")).on_hover_text("Write the pack as an .mcsp file (to share, or to put in the packs folder of the game)").clicked() {
                 out = Some(PackAction::Export);
             }
+            if ui.button("Export parts ...").on_hover_text("Pick single pieces of this pack (a biome, a structure, a loot table ...) and write them with what they need into a .mcpart file").clicked() {
+                crate::parts_ui::request(ui.ctx(), crate::parts_ui::Request::Export(Vec::new()));
+            }
+            if ui.add_enabled(!env.read_only, egui::Button::new("Import parts ...")).on_hover_text("Add the pieces of a .mcpart file to this pack").clicked() {
+                crate::parts_ui::request(ui.ctx(), crate::parts_ui::Request::Import);
+            }
             if env.world.is_some() {
                 let tip = if env.read_only { "The game has this world open: close it first" } else { "Add this pack to the opened world and make its world gen the active config (a backup of the world's content folder is made first; \"Activate previous\" on the world gen undoes the config)" };
                 if ui.add_enabled(can_build && !env.read_only, egui::Button::new("Apply to this world")).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {

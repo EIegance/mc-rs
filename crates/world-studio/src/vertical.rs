@@ -833,6 +833,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
                     .on_hover_text("Replace the settings of the selected biome with those of another biome; its id, name and placement rows stay");
                 }
                 if !list.is_empty() {
+                    crate::parts_ui::export_button(ui, crate::parts::Kind::Biome, list[sel].get("name").and_then(Value::as_str).unwrap_or(""));
                     let refs = list[sel].get("id").and_then(Value::as_i64).map(|id| crate::biome_refs::references(cx.cur, id)).unwrap_or_default();
                     let tip = if refs.is_empty() { "Removes the biome".to_string() } else { format!("Removes the biome and repairs what names it ({}): rows, variants and rules of it go, lists lose it. Undo brings everything back.", crate::biome_refs::describe(&refs)) };
                     if ui.button("Remove this biome").on_hover_text(tip).clicked() {

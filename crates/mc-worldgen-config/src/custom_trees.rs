@@ -10,6 +10,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::decoration::TreeKind;
+use crate::tree_decor::TreeDecor;
+use crate::tree_shape::TreeShape;
 
 /// The most custom trees one biome may define.
 pub const MAX_CUSTOM_TREES: usize = 12;
@@ -38,6 +40,8 @@ pub enum TreeBase {
     FallenLog,
     /// New: a bare oak trunk with a few log branches.
     DeadTree,
+    /// New (World Studio): a free-form tree built from a trunk, branches, a canopy and roots (`shape`).
+    Shape,
 }
 
 /// The parameters a base takes (`CustomTree::takes`).
@@ -55,10 +59,13 @@ pub enum TreeParam {
     BranchSlope,
     Variant,
     Soil,
+    Shape,
+    LeafKeep,
+    Decor,
 }
 
 impl TreeBase {
-    pub const ALL: [TreeBase; 13] = [
+    pub const ALL: [TreeBase; 14] = [
         TreeBase::Oak,
         TreeBase::BigOak,
         TreeBase::Birch,
@@ -72,6 +79,7 @@ impl TreeBase {
         TreeBase::MegaSpruce,
         TreeBase::FallenLog,
         TreeBase::DeadTree,
+        TreeBase::Shape,
     ];
 
     pub fn id(self) -> &'static str {
@@ -89,6 +97,7 @@ impl TreeBase {
             TreeBase::MegaSpruce => "mega_spruce",
             TreeBase::FallenLog => "fallen_log",
             TreeBase::DeadTree => "dead_tree",
+            TreeBase::Shape => "shape",
         }
     }
 
@@ -107,6 +116,7 @@ impl TreeBase {
             TreeBase::MegaSpruce => "Mega spruce (2 x 2)",
             TreeBase::FallenLog => "Fallen log",
             TreeBase::DeadTree => "Dead tree",
+            TreeBase::Shape => "Custom shape",
         }
     }
 
@@ -130,10 +140,10 @@ impl TreeBase {
         use TreeBase as B;
         use TreeParam as P;
         match p {
-            P::Height => self != B::JungleBush,
+            P::Height => true,
             P::Log => self != B::HugeMushroom,
             P::Leaves => !matches!(self, B::HugeMushroom | B::FallenLog | B::DeadTree),
-            P::LeafRadius => matches!(self, B::Oak | B::Birch | B::Swamp | B::Jungle | B::JungleBush),
+            P::LeafRadius => matches!(self, B::Oak | B::Birch | B::Swamp | B::Jungle | B::JungleBush | B::BigOak | B::GiantJungle | B::Pine),
             P::Vines => matches!(self, B::Oak | B::Jungle | B::GiantJungle),
             P::Bare => self == B::Spruce,
             P::Crown => self == B::Pine,
@@ -141,6 +151,9 @@ impl TreeBase {
             P::LeafDensity | P::BranchSlope => self == B::BigOak,
             P::Variant => self == B::HugeMushroom,
             P::Soil => !matches!(self, B::BigOak | B::JungleBush | B::FallenLog),
+            P::Shape => self == B::Shape,
+            P::LeafKeep => !matches!(self, B::HugeMushroom | B::FallenLog | B::DeadTree | B::Shape),
+            P::Decor => true,
         }
     }
 
@@ -162,14 +175,26 @@ impl TreeBase {
             TreeBase::MegaSpruce => [14, 22],
             TreeBase::FallenLog => [4, 6],
             TreeBase::DeadTree => [4, 7],
+            TreeBase::Shape => [5, 8],
         }
     }
 
     /// The widest layer of the leaves (blocks from the trunk) the generator has.
     pub fn default_leaf_radius(self) -> i32 {
         match self {
-            TreeBase::Swamp => 3,
+            TreeBase::Swamp | TreeBase::BigOak => 3,
             _ => 2,
+        }
+    }
+
+    /// The leaf radius a config may ask for: `(min, max)`.
+    pub fn leaf_radius_range(self) -> (i32, i32) {
+        match self {
+            TreeBase::JungleBush => (1, 3),
+            TreeBase::BigOak => (2, 4),
+            TreeBase::Pine => (1, 6),
+            TreeBase::GiantJungle => (1, 5),
+            _ => (1, 4),
         }
     }
 
@@ -288,6 +313,16 @@ pub struct CustomTree {
     /// the ground block as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soil: Vec<i32>,
+    /// Custom shape: the trunk, branches, canopy and roots; absent = the defaults (a round oak-like tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<TreeShape>,
+    /// The share of leaves that grow (0 to 1; absent = all of them, vanilla). A leaf is dropped by a random of its own, so the rest of the tree is
+    /// the same tree. (The free-form shape has its own `canopy.density`.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_keep: Option<f64>,
+    /// Vines, cocoa pods, mushrooms, a snow cap, fallen leaves and logs, a block at the foot (see [`TreeDecor`]); absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decor: Option<TreeDecor>,
 }
 
 impl CustomTree {
@@ -309,6 +344,9 @@ impl CustomTree {
             branch_slope: None,
             variant: None,
             soil: Vec::new(),
+            shape: None,
+            leaf_keep: None,
+            decor: None,
         }
     }
 
@@ -367,6 +405,9 @@ impl CustomTree {
             ("branch_slope", TreeParam::BranchSlope, self.branch_slope.is_some()),
             ("variant", TreeParam::Variant, self.variant.is_some()),
             ("soil", TreeParam::Soil, !self.soil.is_empty()),
+            ("shape", TreeParam::Shape, self.shape.is_some()),
+            ("leaf_keep", TreeParam::LeafKeep, self.leaf_keep.is_some()),
+            ("decor", TreeParam::Decor, self.decor.is_some()),
         ];
         all.into_iter().filter(|(_, _, set)| *set).map(|(n, p, _)| (n, p)).collect()
     }
@@ -402,6 +443,7 @@ impl CustomTree {
                 TreeBase::Pine => (5, 48),
                 TreeBase::Spruce => (4, 48),
                 TreeBase::HugeMushroom => (3, 12),
+                TreeBase::JungleBush => (1, 4),
                 TreeBase::FallenLog => (2, 12),
                 TreeBase::DeadTree => (3, 16),
                 TreeBase::MegaSpruce => (10, 48),
@@ -414,9 +456,9 @@ impl CustomTree {
         }
         let h = self.height();
         if let Some(r) = self.leaf_radius {
-            let hi = if self.base == TreeBase::JungleBush { 3 } else { 4 };
-            if !(1..=hi).contains(&r) {
-                bad("leaf_radius", format!("must be between 1 and {hi} (got {r})"));
+            let (lo, hi) = self.base.leaf_radius_range();
+            if !(lo..=hi).contains(&r) {
+                bad("leaf_radius", format!("must be between {lo} and {hi} (got {r})"));
             }
         }
         if let Some(b) = self.bare {
@@ -439,6 +481,16 @@ impl CustomTree {
                 bad("leaf_density", format!("must be between 0.3 and 1.6 (got {d})"));
             }
         }
+        if let Some(k) = self.leaf_keep {
+            if !k.is_finite() || !(0.0..=1.0).contains(&k) {
+                bad("leaf_keep", format!("must be between 0 and 1 (got {k})"));
+            }
+        }
+        if let Some(d) = &self.decor {
+            for (f, m) in d.problems() {
+                bad(&format!("decor.{f}"), m);
+            }
+        }
         if let Some(s) = self.branch_slope {
             if !s.is_finite() || !(0.15..=0.7).contains(&s) {
                 bad("branch_slope", format!("must be between 0.15 and 0.7 (got {s})"));
@@ -453,6 +505,16 @@ impl CustomTree {
         }
         if self.soil.len() > 16 {
             bad("soil", format!("at most 16 ground blocks (got {})", self.soil.len()));
+        }
+        match &self.shape {
+            Some(s) => {
+                for (f, m) in s.problems() {
+                    bad(&format!("shape.{f}"), m);
+                }
+            }
+            // (no implicit defaults: a later change to them must not change a tree that is already in a world's config)
+            None if self.base == TreeBase::Shape => bad("shape", "a custom shape tree must carry its shape settings (the Studio writes them when the tree is created)".into()),
+            None => {}
         }
         out
     }
