@@ -167,3 +167,14 @@ fn an_item_changes_rows_by_floor_below_zero() {
     w.item_tick_rest(&mut it, 0.5, -3.5, 0.5);
     assert!(it.base.removed, "the row changed: merged");
 }
+
+/// A comparator reads a barrel (207) through its block entity: a barrel whose block entity is missing or of another kind reads as empty (0), no panic.
+#[test]
+fn a_barrel_with_a_foreign_or_missing_block_entity_gives_signal_zero() {
+    use crate::block_entity::{BlockEntity, FurnaceBlockEntity};
+    let (mut w, _p) = plateau();
+    w.set_block_with_metadata(8, 70, 8, 207, 0, 0);
+    assert_eq!(w.analog_signal(207, 8, 70, 8), Some(0), "no block entity");
+    w.set_block_entity(8, 70, 8, BlockEntity::Furnace(FurnaceBlockEntity::default()));
+    assert_eq!(w.analog_signal(207, 8, 70, 8), Some(0), "a furnace's block entity is not a barrel");
+}
