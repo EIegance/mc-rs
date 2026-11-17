@@ -163,8 +163,7 @@ fn the_wild_biomes_have_their_terrain() {
             let stone = *s.top.get(&1).unwrap_or(&0);
             assert!(stone < s.cols * 9 / 10, "{preset}: bare stone almost everywhere");
         }
-        // the lakes of the tarns and the oases of the dunes reach the water
-        assert!(probe("alpine-tarns", 12345).water_cols > 0, "no tarn lake");
+        // the oases of the dunes reach the water (the lakes of the tarns are the region's: see the test below)
         assert!(probe("dune-sea", 12345).water_cols > 0, "no oasis water");
     });
 }
@@ -193,5 +192,146 @@ fn scan_seeds_for_the_wild_biomes() {
         panic!("scan:
 {}", out.join("
 "));
+    });
+}
+
+/// What the real Alpine Tarns region holds (not the test bed: the lake is the terrain of a region, read off its radial distance).
+struct Tarn {
+    seed: i64,
+    r: i32,
+    /// areas (surface blocks) of the water bodies, largest first (bodies under 64 blocks left out)
+    lakes: Vec<usize>,
+    /// water depth of the deepest column
+    deepest: i32,
+    /// the highest ground in the ring 40..160 blocks round the lakes, and the mean ground of that ring
+    rim_max: i32,
+    rim_mean: f64,
+    max_ground: i32,
+}
+
+fn tarn(seed: i64) -> Tarn {
+    let cfg = initial_config("alpine-tarns", WorldGeneratorType::Default).expect("preset").gen;
+    let sea = cfg.terrain.sea_level;
+    let fp = mc_core::overworld::region_footprints(&cfg.layers, seed, -6000.0, -6000.0, 12000.0);
+    let &(_, cx, cz, rad) = fp.iter().filter(|f| f.0 == 0).min_by(|a, b| (a.1 * a.1 + a.2 * a.2).total_cmp(&(b.1 * b.1 + b.2 * b.2))).expect("a tarn region within 6 km");
+    let (cx, cz, r) = (cx as i32, cz as i32, rad as i32);
+    let mut world = World::new(true);
+    world.source = Some(Box::new(ChunkSource::with_config(seed, WorldGeneratorType::Default, true, Arc::new(cfg))));
+    world.seed_unpinned(seed);
+    for x in (cx - r).div_euclid(16)..=(cx + r).div_euclid(16) {
+        for z in (cz - r).div_euclid(16)..=(cz + r).div_euclid(16) {
+            world.load_chunk(x, z);
+        }
+    }
+    // a grid of every second column over the square of the region
+    let n = r as usize + 1;
+    let (mut water, mut ground) = (vec![false; n * n], vec![0i32; n * n]);
+    let mut deepest = 0;
+    for i in 0..n {
+        for j in 0..n {
+            let (x, z) = (cx - r + 2 * i as i32, cz - r + 2 * j as i32);
+            let mut top = None;
+            for y in (0..128).rev() {
+                let b = world.get_block(x, y, z);
+                if !matches!(b, 0 | 17 | 18 | 78 | 31 | 32 | 37 | 38 | 175 | 106) {
+                    top = Some((y, b));
+                    break;
+                }
+            }
+            let (y, b) = top.unwrap_or((0, 1));
+            if matches!(b, 8 | 9 | 79) {
+                water[i * n + j] = true;
+                let mut y2 = y;
+                while y2 > 0 && matches!(world.get_block(x, y2, z), 8 | 9 | 79) {
+                    y2 -= 1;
+                }
+                ground[i * n + j] = y2;
+                deepest = deepest.max(y - y2);
+            } else {
+                ground[i * n + j] = y;
+            }
+        }
+    }
+    // connected water bodies (4-neighbour flood fill)
+    let mut label = vec![usize::MAX; n * n];
+    let mut lakes: Vec<(usize, Vec<usize>)> = Vec::new();
+    for s in 0..n * n {
+        if !water[s] || label[s] != usize::MAX {
+            continue;
+        }
+        let id = lakes.len();
+        let (mut stack, mut cells) = (vec![s], Vec::new());
+        label[s] = id;
+        while let Some(c) = stack.pop() {
+            cells.push(c);
+            let (i, j) = (c / n, c % n);
+            for (di, dj) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let (a, b) = (i as i32 + di, j as i32 + dj);
+                if a < 0 || b < 0 || a >= n as i32 || b >= n as i32 {
+                    continue;
+                }
+                let k = a as usize * n + b as usize;
+                if water[k] && label[k] == usize::MAX {
+                    label[k] = id;
+                    stack.push(k);
+                }
+            }
+        }
+        lakes.push((cells.len() * 4, cells));
+    }
+    lakes.retain(|l| l.0 >= 64);
+    lakes.sort_by_key(|l| std::cmp::Reverse(l.0));
+    // the ring round the lakes: land 20..80 grid steps (40..160 blocks) from any lake cell, by a distance map grown from the lake cells (chessboard)
+    let mut dist = vec![i32::MAX; n * n];
+    let mut queue: std::collections::VecDeque<usize> = lakes.iter().flat_map(|l| l.1.iter().copied()).collect();
+    for &c in &queue {
+        dist[c] = 0;
+    }
+    while let Some(c) = queue.pop_front() {
+        let (i, j) = ((c / n) as i32, (c % n) as i32);
+        if dist[c] >= 80 {
+            continue;
+        }
+        for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let (a, b) = (i + di, j + dj);
+            if a < 0 || b < 0 || a >= n as i32 || b >= n as i32 {
+                continue;
+            }
+            let k = a as usize * n + b as usize;
+            if dist[k] == i32::MAX {
+                dist[k] = dist[c] + 1;
+                queue.push_back(k);
+            }
+        }
+    }
+    let ring: Vec<i32> = (0..n * n).filter(|&k| (20..=80).contains(&dist[k])).map(|k| ground[k]).collect();
+    let rim_max = ring.iter().copied().max().unwrap_or(0);
+    let rim_mean = ring.iter().map(|&g| g as f64).sum::<f64>() / ring.len().max(1) as f64;
+    let _ = sea;
+    Tarn { seed, r, lakes: lakes.iter().map(|l| l.0).collect(), deepest, rim_max, rim_mean, max_ground: ground.iter().copied().max().unwrap_or(0) }
+}
+
+/// Each Alpine Tarns region (the preset's own placement) holds one or two LARGE lakes formed by the terrain (a wide deep basin in a mountain bowl),
+/// with the ground round them rising well above the water. `WILD_PROBE=1` fails the test with the numbers.
+#[test]
+fn the_alpine_tarns_region_holds_one_or_two_large_lakes() {
+    big(|| {
+        let sea = initial_config("alpine-tarns", WorldGeneratorType::Default).expect("preset").gen.terrain.sea_level;
+        let all: Vec<Tarn> = [12345i64, 7, 42, 1001].into_iter().map(tarn).collect();
+        let lines: Vec<String> = all
+            .iter()
+            .map(|t| format!("seed {} r {}: lakes {:?}, deepest {}, rim max {} mean {:.1}, max ground {} (sea {sea})", t.seed, t.r, t.lakes, t.deepest, t.rim_max, t.rim_mean, t.max_ground))
+            .collect();
+        if std::env::var_os("WILD_PROBE").is_some() {
+            panic!("tarn report:\n{}", lines.join("\n"));
+        }
+        for t in &all {
+            let ctx = lines.join("\n");
+            assert!((1..=2).contains(&t.lakes.len()), "seed {}: {} water bodies\n{ctx}", t.seed, t.lakes.len());
+            assert!(t.lakes.iter().all(|&a| a >= 1500), "seed {}: a small pond among {:?}\n{ctx}", t.seed, t.lakes);
+            assert!(t.deepest >= 8, "seed {}: the lake is shallow ({})\n{ctx}", t.seed, t.deepest);
+            assert!(t.rim_max >= sea + 35 && t.rim_mean >= sea as f64 + 12.0, "seed {}: no rim round the lake\n{ctx}", t.seed);
+            assert!(t.max_ground < 126, "seed {}: ground reaches the height limit\n{ctx}", t.seed);
+        }
     });
 }
