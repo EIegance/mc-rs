@@ -167,6 +167,19 @@ pub fn leader(members: &[(u8, u16, (i64, i64))]) -> Option<usize> {
     (0..members.len()).min_by(|&a, &b| members[b].0.cmp(&members[a].0).then(members[b].1.cmp(&members[a].1)).then(members[a].2.cmp(&members[b].2)))
 }
 
+/// H4: the shortest move of a patrol leader (blocks) that turns the patrol's heading.
+pub const HEADING_MIN_STEP: f64 = 0.5;
+
+/// H4 (F8): the heading of a march from the leader's movement: the yaw (degrees, Minecraft convention: forward is `(-sin, cos)`) of the step `from` -> `to`
+/// when it is longer than [`HEADING_MIN_STEP`], else `None` (the heading stays: a leader that looks about or fights on the spot does not swing the wedge).
+pub fn heading_step(from: (f64, f64), to: (f64, f64)) -> Option<f32> {
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+    if dx * dx + dz * dz <= HEADING_MIN_STEP * HEADING_MIN_STEP {
+        return None;
+    }
+    Some((-dx).atan2(dz).to_degrees() as f32)
+}
+
 /// Where member `i` (0-based among the followers, best first) holds its slot, relative to the leader: behind-left, behind-right, behind (2.5 blocks), then
 /// further rows; rotated by the leader's yaw (degrees, Minecraft convention). `(dx, dz)`.
 pub fn slot_offset(i: usize, yaw_deg: f32) -> (f64, f64) {
@@ -305,6 +318,23 @@ pub fn within_leash(leader: (f64, f64, f64), p: (f64, f64, f64), leash: i32) -> 
 fn dist2(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
     let (dx, dy, dz) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
     dx * dx + dy * dy + dz * dz
+}
+
+#[cfg(test)]
+mod h4_tests {
+    use super::*;
+
+    #[test]
+    fn the_heading_follows_the_movement_and_never_a_short_step() {
+        assert_eq!(heading_step((0.0, 0.0), (0.3, 0.3)), None, "under half a block: the heading stays");
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(close(heading_step((0.0, 0.0), (0.0, 2.0)).unwrap(), 0.0), "south (+z) is yaw 0");
+        assert!(close(heading_step((0.0, 0.0), (-2.0, 0.0)).unwrap(), 90.0), "west (-x) is yaw 90");
+        assert!(close(heading_step((0.0, 0.0), (2.0, 0.0)).unwrap(), -90.0), "east (+x) is yaw -90");
+        // the slots lie behind the heading: marching south, the first slots are north of the leader
+        let (_, dz) = slot_offset(0, heading_step((0.0, 0.0), (0.0, 2.0)).unwrap());
+        assert!(dz < 0.0);
+    }
 }
 
 #[cfg(test)]

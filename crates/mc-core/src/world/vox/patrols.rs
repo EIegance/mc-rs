@@ -6,7 +6,7 @@ use super::super::ai::Navigation;
 use super::guards::{damage_of, health_of, new_guard};
 use super::schedule::vox_mut;
 use super::*;
-use crate::entity::MobBase;
+use crate::entity::{MobBase, PathMob};
 use crate::vox_ext::ranks::{self, Form, Member};
 use crate::vox_ext::types::{act, flag, rank, Patrol, VoxGuardState};
 use std::sync::Arc;
@@ -28,6 +28,36 @@ pub struct GuardInfo {
 /// Whether a guard goes out tonight: enough morale and not set to garrison.
 pub fn eligible(cfg: &VoxConfig, g: &VoxGuardState) -> bool {
     !g.garrison && g.morale >= cfg.patrol_morale_min
+}
+
+/// H4: the half sizes (horizontal, vertical) of the box around a patrol's leader whose members form its list (the alpha-2 group range).
+const SQUAD_RANGE_H: f64 = 40.0;
+const SQUAD_RANGE_V: f64 = 24.0;
+/// H4: a follower farther than this from its slot hurries (`SLOT_HURRY_SPEED` instead of `SLOT_SPEED`), so the wedge closes up on the march.
+const SLOT_HURRY_DIST: f64 = 4.0;
+const SLOT_SPEED: f64 = 0.6;
+const SLOT_HURRY_SPEED: f64 = 0.7;
+/// H4: the patrols' records are pruned of the lists older than a day when there are more than this many.
+const SQUADS_KEEP: usize = 256;
+
+/// H4: whether a villager marches with patrol `key` (vanilla village arena index, patrol id) tonight: an adult guard of that patrol and village, no bandit,
+/// alive and out tonight ([`eligible`]). The leader is kept while this holds (a leader below its retreat line stays the leader and takes the group home).
+fn squad_fit(cfg: &VoxConfig, v: Option<&VoxVillager>, age: i32, health: f32, village: Option<usize>, key: (Option<usize>, u8)) -> bool {
+    let Some(v) = v else { return false };
+    v.prof == Prof::Guard && !v.bandit && age >= 0 && health > 0.0 && village == key.0 && v.guard.as_ref().is_some_and(|g| g.patrol == key.1 && eligible(cfg, g))
+}
+
+/// A position (x, y, z) and an elected leader: (entity id, UUID, position, yaw).
+type Pos3 = (f64, f64, f64);
+type Elected = (u64, (i64, i64), Pos3, f32);
+
+/// Whether time of day `t` lies in `[start, end)`, a window that may wrap past midnight.
+fn in_window(t: i32, start: i32, end: i32) -> bool {
+    if start <= end {
+        (start..end).contains(&t)
+    } else {
+        t >= start || t < end
+    }
 }
 
 /// The health and melee bonus of a rank (Optio and Centurion; user round 14).
@@ -59,7 +89,7 @@ pub fn apply_rank_stats(cfg: &VoxConfig, v: &VoxVillager, l: &mut LivingBase) {
     l.attack_damage = Some(super::guards::guard_damage(cfg, v, l));
 }
 
-/// What a marching guard knows of its group (the guards of its patrol within 40 blocks that are out tonight, itself included).
+/// What a marching guard knows of its group (H4: the patrol's member list around its leader, itself included; see `World::vox_squad_refresh`).
 struct Squad {
     leader_is_me: bool,
     leader: (f64, f64, f64),
@@ -197,7 +227,16 @@ impl World {
             });
         }
         let p = assigns.iter().map(|a| a.patrol).max().unwrap_or(0);
+        // H4: tonight's patrols elect their leaders afresh at their first step (the records of last night are dropped: the Centurion leads at the bell)
+        let arenas: std::collections::HashSet<Option<usize>> = guards
+            .iter()
+            .filter_map(|g| match self.entity_map.get(&g.eid) {
+                Some(Entity::PathMob(m)) => Some(m.vil.village),
+                _ => None,
+            })
+            .collect();
         let Some(vox) = self.vox.as_mut() else { return };
+        vox.rt.squads.retain(|k, _| !arenas.contains(&k.0));
         let rec = &mut vox.villages[vi];
         rec.patrols.retain(|q| q.id <= p);
         for id in 1..=p {
@@ -281,32 +320,150 @@ impl World {
         }
     }
 
-    /// What the guard knows of its group: the leader, its slot, the retreats, the aura.
+    /// H4 (F8, #16): keeps the record of guard `e`'s patrol fresh (`VoxRuntime::squads`). The leader is kept while it is fit ([`squad_fit`]: alive, out
+    /// tonight, of the patrol); a patrol without a fit leader elects one over all its loaded members by rank and merit ([`Self::vox_squad_elect`]): distance
+    /// plays no part, so a straggler regroups on the real leader instead of leading itself (#12). The member list, the one villager query of a step, is
+    /// rebuilt around the leader once a step (`patrol.leader-scan`) by the first member that asks; every other member reads it (no query per guard).
+    fn vox_squad_refresh(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx) {
+        let Some(patrol) = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map(|g| g.patrol).filter(|p| *p != 0) else { return };
+        let key = (ax.vil.village, patrol);
+        let now = self.time;
+        let step = i64::from(cfg.patrol_leader_scan.max(1));
+        let me_fit = squad_fit(cfg, ax.vil.vox.as_deref(), ax.age, l.health, ax.vil.village, key);
+        let Some(vox) = self.vox.as_ref() else { return };
+        let (kept, fresh) = match vox.rt.squads.get(&key) {
+            Some(s) => (Some((s.leader, s.leader_uuid)), now >= s.built && now - s.built < step),
+            None => (None, false),
+        };
+        // where the kept leader stands, while it is still fit
+        let kept_at = kept.and_then(|(id, _)| {
+            if id == e.id {
+                return me_fit.then_some((e.x, e.y, e.z));
+            }
+            match self.entity_map.get(&id) {
+                Some(Entity::PathMob(m)) if squad_fit(cfg, m.vil.vox.as_deref(), m.age, m.living.health, m.vil.village, key) => Some((m.base.x, m.base.y, m.base.z)),
+                _ => None,
+            }
+        });
+        if fresh && kept_at.is_some() {
+            return;
+        }
+        let (leader, uuid, at, yaw) = match (kept, kept_at) {
+            (Some((id, u)), Some(p)) => (id, u, p, 0.0),
+            // (nobody of the patrol is fit: no record is written, `vox_squad` finds none and the guard hunts alone)
+            _ => match self.vox_squad_elect(cfg, e, l, ax, key) {
+                Some(x) => x,
+                None => return,
+            },
+        };
+        let in_box = |p: (f64, f64, f64)| (p.0 - at.0).abs() <= SQUAD_RANGE_H && (p.1 - at.1).abs() <= SQUAD_RANGE_V && (p.2 - at.2).abs() <= SQUAD_RANGE_H;
+        // (the guard that asks is a husk in the map while it ticks, and out of the map in the tests: it is added by hand, never twice)
+        let mut members: Vec<u64> = self
+            .vox_villagers_near(at.0, at.1, at.2, SQUAD_RANGE_H, SQUAD_RANGE_V)
+            .into_iter()
+            .filter(|&id| id != e.id && matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if squad_fit(cfg, m.vil.vox.as_deref(), m.age, m.living.health, m.vil.village, key)))
+            .collect();
+        if me_fit && in_box((e.x, e.y, e.z)) {
+            members.push(e.id);
+        }
+        members.push(leader);
+        members.sort_unstable();
+        members.dedup();
+        let Some(w) = self.vox.as_mut() else { return };
+        w.rt.squad_queries += 1;
+        if w.rt.squads.len() > SQUADS_KEEP {
+            w.rt.squads.retain(|_, s| now - s.built < 24000);
+        }
+        let s = w.rt.squads.entry(key).or_insert_with(|| crate::vox_ext::SquadRt { heading: yaw, last: (at.0, at.2), ..Default::default() });
+        if s.leader != leader || s.leader_uuid != uuid {
+            // a new leader: the patrol keeps the way it marched; the heading follows the new leader's steps from where it stands
+            (s.leader, s.leader_uuid, s.last) = (leader, uuid, (at.0, at.2));
+        }
+        s.members = members;
+        s.built = now;
+    }
+
+    /// H4: the election of patrol `key` over all its loaded fit members wherever they stand (one pass over the entity map, only when the patrol has no fit
+    /// leader: its first step of a night, after the leader's death, after a load): the best rank, then merit, then UUID (`ranks::leader`). The leader's
+    /// (entity id, UUID, position, yaw); the yaw is the first heading of a new record (until the leader's first step).
+    fn vox_squad_elect(&self, cfg: &VoxConfig, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx, key: (Option<usize>, u8)) -> Option<Elected> {
+        // (id, (rank, merit, uuid), position, yaw)
+        let mut c: Vec<(u64, (u8, u16, (i64, i64)), Pos3, f32)> = Vec::new();
+        if squad_fit(cfg, ax.vil.vox.as_deref(), ax.age, l.health, ax.vil.village, key) {
+            let g = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref())?;
+            c.push((e.id, (g.rank, g.merit, e.uuid), (e.x, e.y, e.z), e.yaw));
+        }
+        for (&id, en) in self.entity_map.iter() {
+            let Entity::PathMob(m) = en else { continue };
+            if id == e.id || m.kind != MobKind::Villager || !squad_fit(cfg, m.vil.vox.as_deref(), m.age, m.living.health, m.vil.village, key) {
+                continue;
+            }
+            let Some(g) = m.vil.vox.as_deref().and_then(|v| v.guard.as_ref()) else { continue };
+            c.push((id, (g.rank, g.merit, m.base.uuid), (m.base.x, m.base.y, m.base.z), m.base.yaw));
+        }
+        let i = ranks::leader(&c.iter().map(|r| r.1).collect::<Vec<_>>())?;
+        let (id, (_, _, uuid), pos, yaw) = c[i];
+        Some((id, uuid, pos, yaw))
+    }
+
+    /// H4 (F8, #11): the leader's note of a step: the patrol's heading follows its movement since the last note that moved it (`ranks::heading_step`).
+    fn vox_squad_note(&mut self, e: &EntityBase, ax: &AnimalCtx) {
+        let Some(patrol) = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map(|g| g.patrol).filter(|p| *p != 0) else { return };
+        let Some(s) = self.vox.as_mut().and_then(|w| w.rt.squads.get_mut(&(ax.vil.village, patrol))) else { return };
+        if s.leader != e.id {
+            return;
+        }
+        if let Some(h) = ranks::heading_step(s.last, (e.x, e.z)) {
+            s.heading = h;
+            s.last = (e.x, e.z);
+        }
+    }
+
+    /// What the guard knows of its group: the leader, its slot, the retreats, the aura. H4: read from the patrol's record ([`Self::vox_squad_refresh`] runs
+    /// first): the members are its list, read live by id (no query); a guard outside the list (a straggler) still has the patrol's leader and walks to it.
     fn vox_squad(&self, cfg: &VoxConfig, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx) -> Option<Squad> {
         struct Row {
+            id: u64,
             me: bool,
             rank: u8,
             merit: u16,
             uuid: (i64, i64),
             pos: (f64, f64, f64),
-            yaw: f32,
             frac: f32,
         }
         let g = ax.vil.vox.as_deref()?.guard.as_ref()?;
         if g.patrol == 0 {
             return None;
         }
-        let mut rows = vec![Row { me: true, rank: g.rank, merit: g.merit, uuid: e.uuid, pos: (e.x, e.y, e.z), yaw: e.yaw, frac: l.health / l.max_health.max(1.0) }];
-        for id in self.vox_villagers_near(e.x, e.y, e.z, 40.0, 24.0) {
-            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
-            let Some(v) = m.vil.vox.as_deref() else { continue };
-            let Some(og) = v.guard.as_ref() else { continue };
-            if v.prof != Prof::Guard || v.bandit || m.age < 0 || og.patrol != g.patrol || m.vil.village != ax.vil.village || !eligible(cfg, og) {
+        let key = (ax.vil.village, g.patrol);
+        let s = self.vox.as_ref()?.rt.squads.get(&key)?;
+        let row_of = |id: u64, m: &PathMob| -> Option<Row> {
+            if !squad_fit(cfg, m.vil.vox.as_deref(), m.age, m.living.health, m.vil.village, key) {
+                return None;
+            }
+            let og = m.vil.vox.as_deref()?.guard.as_ref()?;
+            Some(Row { id, me: false, rank: og.rank, merit: og.merit, uuid: m.base.uuid, pos: (m.base.x, m.base.y, m.base.z), frac: m.living.health / m.living.max_health.max(1.0) })
+        };
+        let mut rows = vec![Row { id: e.id, me: true, rank: g.rank, merit: g.merit, uuid: e.uuid, pos: (e.x, e.y, e.z), frac: l.health / l.max_health.max(1.0) }];
+        for &id in &s.members {
+            if id == e.id {
                 continue;
             }
-            rows.push(Row { me: false, rank: og.rank, merit: og.merit, uuid: m.base.uuid, pos: (m.base.x, m.base.y, m.base.z), yaw: m.base.yaw, frac: m.living.health / m.living.max_health.max(1.0) });
+            if let Some(Entity::PathMob(m)) = self.entity_map.get(&id) {
+                rows.extend(row_of(id, m));
+            }
         }
-        let li = ranks::leader(&rows.iter().map(|r| (r.rank, r.merit, r.uuid)).collect::<Vec<_>>())?;
+        let li = match rows.iter().position(|r| r.id == s.leader) {
+            Some(i) => i,
+            None => match self.entity_map.get(&s.leader) {
+                Some(Entity::PathMob(m)) if row_of(s.leader, m).is_some() => {
+                    rows.extend(row_of(s.leader, m));
+                    rows.len() - 1
+                }
+                // (the leader fell since the list was built: the best of the list until the next refresh)
+                _ => ranks::leader(&rows.iter().map(|r| (r.rank, r.merit, r.uuid)).collect::<Vec<_>>())?,
+            },
+        };
         let mut followers: Vec<usize> = (0..rows.len()).filter(|&i| i != li).collect();
         followers.sort_by(|&a, &b| rows[b].rank.cmp(&rows[a].rank).then(rows[b].merit.cmp(&rows[a].merit)).then(rows[a].uuid.cmp(&rows[b].uuid)));
         let slot = followers.iter().position(|&i| rows[i].me).unwrap_or(0);
@@ -320,7 +477,8 @@ impl World {
         Some(Squad {
             leader_is_me: lead.me,
             leader: lead.pos,
-            yaw: lead.yaw,
+            // H4 (#11): the wedge follows the march (the leader's movement), not where the leader looks
+            yaw: s.heading,
             slot,
             size: rows.len(),
             retreated: rows.iter().filter(|r| f64::from(r.frac) < thr(r)).count(),
@@ -342,12 +500,30 @@ impl World {
         if (self.time + e.id as i64) % step != 0 {
             return;
         }
+        // H4 (#15): the band's coverage is runtime only: after a load in the night (or a clock set into it) it is gone until the next dusk. The first patrol
+        // step of a guard of a village without an entry, inside the patrol window, runs the dusk again: the same sectors (by the night), the same chunks. The
+        // dusk always writes an entry (an empty one too), so this runs once per village and night.
+        if !muster && in_window(self.day_time.rem_euclid(24000) as i32, cfg.guard_patrol_start, cfg.guard_patrol_end) {
+            if let Some(vi) = self.vox_guard_village(e.x, e.z) {
+                if self.vox.as_ref().is_some_and(|w| !w.rt.covered_by.contains_key(&vi)) {
+                    if let Some(c) = self.vox.as_ref().map(|w| w.cfg.clone()) {
+                        self.vox_patrols_dusk(&c, vi);
+                    }
+                }
+            }
+        }
+        // H4 (F8): the patrol's record (leader, member list) is refreshed once a step for the whole patrol; every member reads it in `vox_squad`
+        self.vox_squad_refresh(cfg, e, l, ax);
         let Some(sq) = self.vox_squad(cfg, e, l, ax) else {
             if !muster {
                 self.vox_hunt_step(cfg, e, l, nav, ax, centre, spot, timer, step as i32, 0);
             }
             return;
         };
+        // the leader's movement turns the patrol's heading
+        if sq.leader_is_me {
+            self.vox_squad_note(e, ax);
+        }
         // the aura: x1.1 damage within 12 blocks of the Centurion; its retreat line is lower
         if let Some(g) = ax.vil.vox.as_ref().and_then(|v| v.guard.as_ref()) {
             let level = ax.vil.vox.as_ref().map_or(1, |v| v.level);
@@ -394,7 +570,8 @@ impl World {
             let (tx, ty, tz) = if muster { (f64::from(centre.0) + 0.5, f64::from(centre.1), f64::from(centre.2) + 0.5) } else { sq.leader };
             self.vox_walk_to(e, l, nav, (tx, ty, tz), 0.6, ax.safe_fall);
         } else if d_slot > f64::from(cfg.patrol_slot_slack) {
-            self.vox_walk_to(e, l, nav, (sx, sq.leader.1, sz), 0.6, ax.safe_fall);
+            // (H4: a follower well off its slot hurries a little, so the wedge closes up on the march)
+            self.vox_walk_to(e, l, nav, (sx, sq.leader.1, sz), if d_slot > SLOT_HURRY_DIST { SLOT_HURRY_SPEED } else { SLOT_SPEED }, ax.safe_fall);
         }
     }
 
@@ -541,9 +718,21 @@ impl World {
             Some(Entity::PathMob(m)) => m.vil.village,
             _ => None,
         };
-        // the free members of the patrol
+        // the free members of the patrol (H4: the patrol's member list while this leader's record is fresh, else one villager query)
+        let step = i64::from(cfg.patrol_leader_scan.max(1));
+        let now = self.time;
+        let cached = self.vox.as_ref().and_then(|v| v.rt.squads.get(&(my_village, patrol))).filter(|s| s.leader == lid && now >= s.built && now - s.built < step).map(|s| s.members.clone());
+        let near = match cached {
+            Some(ids) => ids,
+            None => {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.squad_queries += 1;
+                }
+                self.vox_villagers_near(pos.0, pos.1, pos.2, SQUAD_RANGE_H, SQUAD_RANGE_V)
+            }
+        };
         let mut members: Vec<(u64, (f64, f64, f64))> = Vec::new();
-        for id in self.vox_villagers_near(pos.0, pos.1, pos.2, 40.0, 24.0) {
+        for id in near {
             if id == lid || self.vox.as_ref().is_none_or(|v| v.rt.assign.contains_key(&id)) {
                 continue;
             }
@@ -612,6 +801,7 @@ impl World {
             return;
         }
         let cfg = vox.cfg.clone();
+        self.vox_squad_refresh(&cfg, e, l, ax);
         let Some(sq) = self.vox_squad(&cfg, e, l, ax) else { return };
         let forget = |w: &mut World| {
             if let Some(v) = w.vox.as_mut() {
@@ -1103,5 +1293,231 @@ mod tests {
         let (mut spot, mut timer) = (None, 0);
         w.vox_hunt_step(&cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 4, 0), &mut spot, &mut timer, 1, 0);
         assert_eq!((spot, timer), (None, 40));
+    }
+
+    // ---- H4 (review 2026-11-16, F8): the patrol's record, its leader, its heading, its member list, the coverage after a load ----
+
+    /// One tick of the patrol goal (`vox_patrol_tick`) for guard `id` at world time `t`, the guard out of the map as in the tests above and its VOX state
+    /// written back. The hunt spot it chose this tick (a fresh goal's scratch each call: only a leader's hunt sets one).
+    fn patrol_tick(w: &mut World, cfg: &VoxConfig, id: u64, t: i64) -> Option<(i32, i32, i32)> {
+        w.time = t;
+        let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!("a guard") };
+        let mut ax = ctx(&m);
+        let mut nav = Navigation::new();
+        let (mut spot, mut timer) = (None, 0);
+        w.vox_patrol_tick(cfg, &m.base, &mut m.living, &mut nav, &mut ax, (0, 61, 0), &mut spot, &mut timer);
+        m.vil = ax.vil;
+        w.entity_map.insert(id, Entity::PathMob(m));
+        spot
+    }
+
+    /// Ticks `ticks` world ticks from `from` for the guards `ids` (each takes its step once in 20 ticks); the hunt spot of each guard at its last step.
+    fn march(w: &mut World, ids: &[u64], from: i64, ticks: i64) -> std::collections::HashMap<u64, Option<(i32, i32, i32)>> {
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        let mut spots = std::collections::HashMap::new();
+        for t in from..from + ticks {
+            for &id in ids {
+                let s = patrol_tick(w, &cfg, id, t);
+                if (t + id as i64) % i64::from(cfg.patrol_leader_scan.max(1)) == 0 {
+                    spots.insert(id, s);
+                }
+            }
+        }
+        spots
+    }
+
+    /// What guard `id` knows of its patrol now (the record refreshed first, as the goal does).
+    fn squad_of(w: &mut World, id: u64) -> Squad {
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        let Some(Entity::PathMob(m)) = w.entity_map.remove(&id) else { panic!("a guard") };
+        let ax = ctx(&m);
+        w.vox_squad_refresh(&cfg, &m.base, &m.living, &ax);
+        let sq = w.vox_squad(&cfg, &m.base, &m.living, &ax).expect("a patrol");
+        w.entity_map.insert(id, Entity::PathMob(m));
+        sq
+    }
+
+    /// Where a follower's slot is.
+    fn slot_at(sq: &Squad) -> (f64, f64) {
+        let (ox, oz) = ranks::slot_offset(sq.slot, sq.yaw);
+        (sq.leader.0 + ox, sq.leader.2 + oz)
+    }
+
+    fn pos_of(w: &World, id: u64) -> (f64, f64, f64) {
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("a guard") };
+        (m.base.x, m.base.y, m.base.z)
+    }
+
+    /// Four guards mustered into one patrol (the tests' guards belong to no vanilla village: the record's key is `(None, patrol)`): the ids, the
+    /// Centurion, the Optio, the patrol id.
+    fn one_patrol() -> (World, Vec<u64>, u64, u64, u8) {
+        let (mut w, ids) = town(4);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let gs = w.vox_guards_of(0);
+        assert!(gs.iter().all(|g| g.g.patrol == gs[0].g.patrol), "one patrol of four");
+        let centurion = gs.iter().find(|g| g.g.rank == rank::CENTURION).expect("a Centurion").eid;
+        let optio = gs.iter().find(|g| g.g.rank == rank::OPTIO).expect("an Optio").eid;
+        (w, ids, centurion, optio, gs[0].g.patrol)
+    }
+
+    #[test]
+    fn a_leader_that_turns_its_head_moves_no_slot_and_its_march_turns_the_wedge() {
+        let (mut w, ids, leader, _, patrol) = one_patrol();
+        let followers: Vec<u64> = ids.iter().copied().filter(|&i| i != leader).collect();
+        march(&mut w, &ids, 400, 20);
+        assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].leader, leader);
+        let before: Vec<(f64, f64)> = followers.iter().map(|&f| slot_at(&squad_of(&mut w, f))).collect();
+        // the leader looks behind itself (a sound, a fight), standing where it stood
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&leader) {
+            m.base.yaw += 180.0;
+            m.living.head_yaw += 180.0;
+        }
+        march(&mut w, &ids, 420, 20);
+        let after: Vec<(f64, f64)> = followers.iter().map(|&f| slot_at(&squad_of(&mut w, f))).collect();
+        assert_eq!(before, after, "the slots follow the march, not the look");
+        // the leader walks 3 blocks east: the heading turns to -90 (east) and every slot lies west of it
+        let lx = match w.entity_map.get_mut(&leader) {
+            Some(Entity::PathMob(m)) => {
+                m.base.x += 3.0;
+                m.base.x
+            }
+            _ => panic!("the leader"),
+        };
+        march(&mut w, &ids, 440, 20);
+        let h = w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].heading;
+        assert!((h + 90.0).abs() < 0.01, "{h}");
+        for &f in &followers {
+            let (sx, _) = slot_at(&squad_of(&mut w, f));
+            assert!(sx < lx, "a slot behind the march: {sx} < {lx}");
+        }
+    }
+
+    #[test]
+    fn a_straggler_50_blocks_out_regroups_on_the_real_leader_and_neither_leads_nor_hunts() {
+        let (mut w, ids, leader, optio, patrol) = one_patrol();
+        let straggler = *ids.iter().find(|&&i| i != leader && i != optio).expect("a Legionary");
+        // 40 east and 30 south of where it stood: 50 blocks from the patrol
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&straggler) {
+            m.base.x += 40.0;
+            m.base.z += 30.0;
+        }
+        let spots = march(&mut w, &ids, 400, 20);
+        assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].leader, leader, "the Centurion leads, wherever the straggler stands");
+        let sq = squad_of(&mut w, straggler);
+        assert!(!sq.leader_is_me, "a straggler never leads itself");
+        assert_eq!(spots[&straggler], None, "it does not hunt");
+        let lp = pos_of(&w, leader);
+        let to = w.vox.as_ref().unwrap().rt.walks.get(&straggler).map(|x| x.to);
+        assert_eq!(to, Some((floor_d(lp.0), floor_d(lp.1), floor_d(lp.2))), "it walks to the leader");
+    }
+
+    #[test]
+    fn the_leader_dies_the_optio_leads_at_once_and_the_slots_refill() {
+        let (mut w, ids, leader, optio, patrol) = one_patrol();
+        let legionaries: Vec<u64> = ids.iter().copied().filter(|&i| i != leader && i != optio).collect();
+        march(&mut w, &ids, 400, 20);
+        let mut slots: Vec<usize> = legionaries.iter().map(|&l| squad_of(&mut w, l).slot).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, vec![1, 2], "the Optio holds slot 0");
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&leader) {
+            m.living.health = 0.0;
+        }
+        // the very next member to ask (here inside the record's step) elects again: the Optio, by rank
+        let sq = squad_of(&mut w, legionaries[0]);
+        assert_eq!(sq.leader, pos_of(&w, optio));
+        assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].leader, optio);
+        let alive: Vec<u64> = ids.iter().copied().filter(|&i| i != leader).collect();
+        march(&mut w, &alive, 420, 20);
+        assert!(squad_of(&mut w, optio).leader_is_me);
+        let mut slots: Vec<usize> = legionaries.iter().map(|&l| squad_of(&mut w, l).slot).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, vec![0, 1], "the slots close up");
+    }
+
+    #[test]
+    fn a_leader_below_its_retreat_line_keeps_the_lead_and_takes_the_group_home() {
+        let (mut w, ids, leader, optio, patrol) = one_patrol();
+        march(&mut w, &ids, 400, 20);
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&leader) {
+            m.living.health = m.living.max_health * 0.1;
+        }
+        let sq = squad_of(&mut w, optio);
+        assert!(sq.leader_retreats && !sq.leader_is_me, "the group follows its hurt leader home (alpha 2)");
+        assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].leader, leader);
+    }
+
+    #[test]
+    fn a_patrol_makes_one_member_query_a_step_not_one_per_guard() {
+        let (mut w, ids) = town(12);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        let patrols: std::collections::BTreeSet<u8> = w.vox_guards_of(0).iter().map(|g| g.g.patrol).collect();
+        assert_eq!(patrols.len(), 2, "two patrols of six");
+        w.vox.as_mut().unwrap().rt.squad_queries = 0;
+        march(&mut w, &ids, 400, 200);
+        // 2 patrols x 10 steps; the old code made one per guard and step plus one per leader scan: 12 x 10 + 2 x 10 = 140
+        let q = w.vox.as_ref().unwrap().rt.squad_queries;
+        assert!((18..=22).contains(&q), "{q}");
+        // and every guard still knows its leader
+        for &id in &ids {
+            let sq = squad_of(&mut w, id);
+            assert!(sq.size == 6, "{}", sq.size);
+        }
+    }
+
+    #[test]
+    fn a_load_in_the_night_restores_the_band_within_one_step_and_a_load_by_day_does_not() {
+        let (mut w, ids) = town(7);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.day_time = 15000;
+        w.vox_patrols_muster(&cfg, 0);
+        w.vox_patrols_dusk(&cfg, 0);
+        let covered = w.vox.as_ref().unwrap().rt.covered_chunks.clone();
+        assert!(!covered.is_empty());
+        // a load: the runtime starts empty, nothing is refused
+        w.vox.as_mut().unwrap().rt = Default::default();
+        assert!(w.vox.as_ref().unwrap().rt.covered_chunks.is_empty());
+        march(&mut w, &ids, 400, 20);
+        assert_eq!(w.vox.as_ref().unwrap().rt.covered_chunks, covered, "the same band as the dusk's");
+        let inside = *covered.iter().next().unwrap();
+        let refused = (0..200).filter(|&t| {
+            w.time = t;
+            w.vox_patrols_spawn_refused(inside.0 * 16 + 3, 64, inside.1 * 16 + 5)
+        });
+        assert!(refused.count() > 0);
+        // the dusk ran once: an entry stays, the next steps do not run it again
+        assert!(w.vox.as_ref().unwrap().rt.covered_by.contains_key(&0));
+        // by day the band stays empty
+        w.day_time = 5000;
+        w.vox.as_mut().unwrap().rt = Default::default();
+        march(&mut w, &ids, 600, 20);
+        assert!(w.vox.as_ref().unwrap().rt.covered_chunks.is_empty() && w.vox.as_ref().unwrap().rt.covered_by.is_empty());
+    }
+
+    #[test]
+    fn with_the_patrols_off_no_record_is_kept() {
+        let (mut w, ids, _, _, _) = one_patrol();
+        let off = VoxConfig { parts: crate::vox_ext::VoxParts { patrols: false, ..Default::default() }, ..VoxConfig::default() };
+        for t in 400..440 {
+            for &id in &ids {
+                patrol_tick(&mut w, &off, id, t);
+            }
+        }
+        let rt = &w.vox.as_ref().unwrap().rt;
+        assert!(rt.squads.is_empty() && rt.squad_queries == 0);
+    }
+
+    #[test]
+    fn the_muster_drops_last_nights_records() {
+        let (mut w, ids, leader, optio, patrol) = one_patrol();
+        march(&mut w, &ids, 400, 20);
+        // a night in which the Optio came to lead (the Centurion was away): its record names the Optio
+        w.vox.as_mut().unwrap().rt.squads.get_mut(&(None, patrol)).unwrap().leader = optio;
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        assert!(w.vox.as_ref().unwrap().rt.squads.is_empty());
+        march(&mut w, &ids, 420, 20);
+        assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(None, patrol)].leader, leader, "the Centurion leads at the bell");
     }
 }
