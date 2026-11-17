@@ -99,7 +99,14 @@ impl World {
             nav.path = None;
             return false;
         }
+        // AI-5 (M6, `stand.rs`): a walker giving way waits on its side cell (its walk's progress clock runs on: a wait is no progress)
+        if self.vox_walk_yielding(e.id) {
+            return true;
+        }
         if self.vox_walk_keep(e, nav, speed) {
+            return true;
+        }
+        if self.vox_crowd_stuck(e, l, nav, speed, safe_fall) {
             return true;
         }
         if self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).is_some_and(|w| self.time < w.retry) {
@@ -123,6 +130,79 @@ impl World {
     /// AI-3: the villager's last walk went to `goto` and was seen a moment ago with a path running (a goal that replaced the walking one keeps it).
     pub(in crate::world) fn vox_walk_continues(&self, id: u64, goto: (i32, i32, i32)) -> bool {
         self.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).is_some_and(|w| w.has_path && w.to == goto && self.time - w.seen <= 4)
+    }
+
+    /// AI-5 (M6): the walker gives way (`yield_until`): true while it waits; when the wait is over the walk searches a new path.
+    fn vox_walk_yielding(&mut self, id: u64) -> bool {
+        let now = self.time;
+        let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&id)) else { return false };
+        if w.yield_until == 0 {
+            return false;
+        }
+        if now < w.yield_until {
+            return true;
+        }
+        w.yield_until = 0;
+        w.has_path = false;
+        false
+    }
+
+    /// AI-5 (M6): the ticks the villager's current walk has gone without getting closer (0 without a walk).
+    pub(in crate::world) fn vox_walk_idle(&self, id: u64) -> i64 {
+        self.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).map_or(0, |w| self.time - w.since)
+    }
+
+    /// AI-5 (M6): giving way, on the progress beat of a walk whose path runs but that has not moved a block since the last beat, with a villager in contact
+    /// ahead (`stand.rs` `vox_blocker`). Against a walker the lower uuid hash goes on (its path is kept; past the first stage of the ladder the ladder of
+    /// `stage_of` takes over), the higher steps off the line and waits. A standing villager running the VOX goal is nudged once (it steps aside on its own
+    /// tick) while the walker keeps its path; one that did not move for the nudge, or that does not read nudges, is stepped around. True when handled.
+    fn vox_crowd_stuck(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, speed: f64, safe_fall: i32) -> bool {
+        use super::stand::{STEP_TICKS, YIELD_BASE, YIELD_SPREAD};
+        let now = self.time;
+        let giveup = self.vox.as_ref().map_or(600, |v| i64::from(v.cfg.walk_giveup));
+        let Some(w) = self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)) else { return false };
+        if !w.has_path || nav.is_done() || (e.x - w.at.0).powi(2) + (e.z - w.at.1).powi(2) >= 1.0 {
+            return false;
+        }
+        let (idle, nudged) = (now - w.since, w.nudged);
+        let Some(o) = self.vox_blocker(e, nav) else { return false };
+        let me = super::stand::rank_of(e);
+        let mut hold = |w: &mut World, nudged: u64| {
+            if let Some(wk) = w.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+                wk.at = (e.x, e.z);
+                wk.nudged = nudged;
+            }
+            nav.speed = speed;
+            true
+        };
+        let wait = if o.moving_aside {
+            // (it is making way already)
+            return hold(self, 0);
+        } else if o.walking && o.vox {
+            if me < o.hash {
+                if stage_of(idle, giveup) > 0 {
+                    return false;
+                }
+                return hold(self, 0);
+            }
+            YIELD_BASE + (me % YIELD_SPREAD) as i64
+        } else if o.vox && !o.walking && nudged != o.id {
+            self.vox_nudge(o.id, (e.x, e.z));
+            return hold(self, o.id);
+        } else {
+            // (it did not move for the nudge, or it does not read one: around it)
+            0
+        };
+        let Some(cell) = self.vox_aside_cell(e, (o.x, o.z)) else { return false };
+        if !self.nav_move_to(e, l, nav, f64::from(cell.0) + 0.5, f64::from(cell.1), f64::from(cell.2) + 0.5, speed, safe_fall) {
+            return false;
+        }
+        if let Some(wk) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+            wk.yield_until = now + STEP_TICKS + wait;
+            wk.at = (e.x, e.z);
+            wk.nudged = 0;
+        }
+        true
     }
 
     /// AI-1: the walk's path is still running and the walker has moved: nothing to search.

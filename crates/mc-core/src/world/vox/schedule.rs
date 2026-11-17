@@ -41,6 +41,20 @@ pub const PHASE_FARM: u8 = 16;
 /// Alpha 5 (A5-1): a guard's gear visit at its post (`duty.rs`): the walk to the post, then `duty.gear-ticks` ticks of putting the gear on or off.
 pub const PHASE_GEAR: u8 = 17;
 
+/// AI-5 (M6): a walker within this many blocks of its stand cell has arrived (work); one stuck short of it for `WORK_STUCK` ticks within the old reach of
+/// the station works from where it stands; a gatherer at its cell steps to another free cell of the ring about once in `20 * SHUFFLE` ticks.
+const STAND_REACH: f64 = 1.5;
+const WORK_STUCK: i64 = 100;
+const SHUFFLE: i32 = 20;
+
+/// The middle of a cell's floor (x and z).
+fn cx_of(c: (i32, i32, i32)) -> f64 {
+    c.0 as f64 + 0.5
+}
+fn cz_of(c: (i32, i32, i32)) -> f64 {
+    c.2 as f64 + 0.5
+}
+
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
     dx * dx + dy * dy + dz * dz
@@ -209,11 +223,21 @@ impl World {
     }
 
     /// The cell a phase walks to for its target: the target itself for the phases that stand at it, else a standable cell beside it.
-    fn vox_goto(&mut self, p: u8, t: (i32, i32, i32)) -> (i32, i32, i32) {
-        if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_PLAZA | PHASE_FARM) {
-            t
-        } else {
-            self.vox_approach(t)
+    ///
+    /// AI-5 (M6, `stand.rs`): the cell is the villager's own claim: a cell of the ring around the bell for a gathering or a meal, the free side nearest the
+    /// walker for a station or a beat's place, the meeting-area cell the plaza gave it. The bed keeps its plain approach (the sleeper lies down by the head).
+    fn vox_goto(&mut self, e: &EntityBase, p: u8, t: (i32, i32, i32)) -> (i32, i32, i32) {
+        match p {
+            PHASE_GATHER | PHASE_MEAL => self.vox_stand_ring(e, t),
+            PHASE_PLAZA => {
+                self.vox_stand_cell(e.id, t);
+                t
+            }
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM => t,
+            PHASE_SLEEP => self.vox_approach(t),
+            // (a beat's place that is itself a cell to stand on - the cell inside the own door, a seat by the bell, a friend's doorstep - is stood on, its own)
+            PHASE_BEAT if self.vox_step_cell_ok(t.0, t.1, t.2) && self.vox_stand_cell(e.id, t) => t,
+            _ => self.vox_stand_beside(e, t),
         }
     }
 
@@ -225,7 +249,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = self.vox_goto(p, t);
+        let goto = self.vox_goto(e, p, t);
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -254,7 +278,7 @@ impl World {
             return true;
         }
         // (the next goal that walks to the same cell keeps the path: see `vox_goal_stop`)
-        let next = self.vox_goto(p, t);
+        let next = self.vox_goto(e, p, t);
         let now = self.time;
         if let Some(v) = self.vox.as_mut() {
             v.rt.next_goto.insert(e.id, (now, next));
@@ -272,6 +296,8 @@ impl World {
         }
         if !keep {
             nav.path = None;
+            // (AI-5: the stand cell is let go; a pick that walks on to the same cell keeps it)
+            self.vox_stand_release(id);
         }
         // (AI-2: the errand is over: the vanilla night door rule applies again. AI-7: the walker keeps its gates until it is outside the fence: `vox_gate_pass_tick`)
         ax.vil.vox_errand = false;
@@ -301,6 +327,16 @@ impl World {
         *task += 1;
         // (AI-7: a closed gate among the next two cells of the path is opened)
         self.vox_gate_walk(e, nav);
+        // AI-5 (M6, `stand.rs`): the stand cell is held while the goal runs; a villager a walker nudged steps aside first (the phase waits for it)
+        if *task % 20 == 0 {
+            self.vox_stand_refresh(e.id);
+        }
+        let holds = matches!(*phase, PHASE_SLEEP | PHASE_POST | PHASE_PATROL | PHASE_MUSTER)
+            || ax.vil.vox.as_deref().is_some_and(|v| matches!(v.activity, crate::vox_ext::types::act::SLEEP | crate::vox_ext::types::act::SIT));
+        if self.vox_crowd_tick(e, l, nav, holds, ax.safe_fall) {
+            super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
+            return;
+        }
         self.vox_intent_tick(e, nav, look, ax, *phase, *target);
         let (tx, ty, tz) = *target;
         match *phase {
@@ -354,7 +390,16 @@ impl World {
             _ => 5.0,
         };
         // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
-        let near = if *phase == PHASE_SLEEP { self.vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20) } else { dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach };
+        let near = if *phase == PHASE_SLEEP {
+            self.vox_bed_near(e, (tx, ty, tz), nav.is_done() && *task > 20)
+        } else if *phase == PHASE_WORK && *goto != *target {
+            // AI-5 (M6): at work is at the own stand cell (not 4 blocks of the station, through a wall); a walker stuck short of its cell within the old
+            // reach works from there once its walk has made no progress for `WORK_STUCK` ticks
+            dist2(e, cx_of(*goto), goto.1 as f64, cz_of(*goto)) <= STAND_REACH * STAND_REACH
+                || (dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach && nav.is_done() && self.vox_walk_idle(e.id) >= WORK_STUCK)
+        } else {
+            dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach
+        };
         let was_idle = ax.vil.vox.as_deref().is_some_and(|v| v.activity == crate::vox_ext::types::act::IDLE);
         super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
         if near && was_idle && super::show::phase_activity(*phase) != crate::vox_ext::types::act::IDLE {
@@ -455,7 +500,23 @@ impl World {
                 }
                 // loiter around the bell
                 if !seated && !(*phase == PHASE_GATHER && self.vox_beat_friend(&cfg, e, l, nav, ax)) && nav.is_done() && l.random.next_int_bounded(20) == 0 {
-                    if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
+                    if *goto != *target {
+                        // AI-5 (M6): back to the own cell of the ring (after a friend's visit, a step aside); at it, now and then a step to the nearest free
+                        // cell of the ring, instead of the random loiter that piled the gatherers onto each other
+                        let away = dist2(e, cx_of(*goto), goto.1 as f64, cz_of(*goto)) > 0.5;
+                        if away || l.random.next_int_bounded(SHUFFLE) == 0 {
+                            let to = if away { Some(*goto) } else { self.vox_stand_shuffle(e, *target) };
+                            if let Some(c) = to {
+                                *goto = c;
+                                if !self.nav_move_to(e, l, nav, cx_of(c), c.1 as f64, cz_of(c), 0.5, ax.safe_fall) {
+                                    // (a cell it cannot reach: the next free one, walked to at a later loiter)
+                                    if let Some(n) = self.vox_stand_shuffle(e, *target) {
+                                        *goto = n;
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 4, 2, None, |_w, _x, _y, _z| 0.0f32) {
                         self.nav_move_to(e, l, nav, x as f64, y as f64, z as f64, 0.5, ax.safe_fall);
                     }
                 }

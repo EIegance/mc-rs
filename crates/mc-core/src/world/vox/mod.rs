@@ -38,6 +38,7 @@ pub mod scan;
 pub mod schedule;
 pub mod show;
 pub mod sleep;
+pub mod stand;
 pub mod stores;
 pub mod tiers;
 pub mod village_data;
@@ -74,6 +75,8 @@ mod doors_tests;
 mod intent_tests;
 #[cfg(test)]
 mod p2_tests;
+#[cfg(test)]
+mod stand_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

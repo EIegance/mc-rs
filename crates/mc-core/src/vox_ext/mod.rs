@@ -98,6 +98,9 @@ pub struct VoxWalk {
     pub sidestepped: bool,
     pub failed: [(i32, i32, i32); 4],
     pub failed_n: u8,
+    /// AI-5 (M6): the walker gives way (steps aside, waits) until this world time (0: it does not); the villager it nudged at its last stuck check.
+    pub yield_until: i64,
+    pub nudged: u64,
 }
 
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
@@ -161,6 +164,8 @@ pub struct VoxRuntime {
     pub cull: std::collections::HashMap<u64, u64>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
+    /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
+    pub stand: crate::world::vox::stand::StandRt,
 }
 
 impl VoxRuntime {
