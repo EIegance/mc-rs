@@ -2738,10 +2738,8 @@ impl App {
     fn undo_parts(&mut self) {
         let Some(u) = self.parts.undo.take() else { return };
         let mut note = "Took the import back.".to_string();
-        if u.doc_step {
-            if !parts_ui::undo_doc(&mut self.editor, &u.key) {
-                note = "Took back the entities, structures and loot tables; the world gen edit was followed by other edits, so use Undo / the history for it.".into();
-            }
+        if u.doc_step && !parts_ui::undo_doc(&mut self.editor, &u.key) {
+            note = "Took back the entities, structures and loot tables; the world gen edit was followed by other edits, so use Undo / the history for it.".into();
         }
         self.ents.remove_imported(&u.entities, &u.textures, &u.rules);
         self.structs.remove_imported(&u.structures);
