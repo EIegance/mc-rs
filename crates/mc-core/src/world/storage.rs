@@ -887,6 +887,8 @@ impl World {
     /// last save and the time moved on) and their entities to storage, then the files to disk. With the queued storage (the servers) this
     /// waits for the IO thread (`ChunkIo.waitUntilFinished`, `RegionIo.flush`).
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
+        // (VOX AI-7: no gate a villager opened stays open in the saved chunks)
+        self.vox_gates_close_for_save(true);
         if !self.queue_all_chunks() {
             return Ok(());
         }
@@ -897,6 +899,7 @@ impl World {
     /// now), but with the queued storage the IO thread writes them and the region files after this returns, as vanilla's does.
     /// (The `MinecraftServer.saveWorlds` of the 900-tick autosave and of the shutdown both call `ServerWorld.save(true, null)`: one rule.)
     pub fn autosave_chunks(&mut self) {
+        self.vox_gates_close_for_save(false);
         if !self.queue_all_chunks() {
             return;
         }

@@ -273,9 +273,8 @@ impl World {
         if !keep {
             nav.path = None;
         }
-        // (AI-2 / AI-7: the errand is over: the vanilla night door rule applies again, the gates are the walker's no more)
+        // (AI-2: the errand is over: the vanilla night door rule applies again. AI-7: the walker keeps its gates until it is outside the fence: `vox_gate_pass_tick`)
         ax.vil.vox_errand = false;
-        nav.can_pass_gates = false;
         // (AI-4: the walk's intent and the nod end with the goal)
         if ax.vil.vox.as_deref().is_some_and(|v| v.intent != 0 || v.nod != 0) {
             let v = vox_mut(ax);

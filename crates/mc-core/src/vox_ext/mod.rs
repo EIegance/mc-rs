@@ -159,8 +159,8 @@ pub struct VoxRuntime {
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
-    /// AI-7: the fence gates villagers opened (position, tick opened), closed again by `World::vox_gates_close`.
-    pub gates: Vec<(i32, i32, i32, i64)>,
+    /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
+    pub gates: Vec<crate::world::vox::gates::OpenGate>,
 }
 
 impl VoxRuntime {
