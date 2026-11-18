@@ -26,6 +26,10 @@ pub mod gates;
 pub mod gear;
 pub mod guards;
 pub mod hostile;
+/// K1/K2 (children): aging, the child's meal, the birth's bed room, the trade at grow-up.
+pub mod kids;
+/// K3 (children): the play.
+pub mod kids_play;
 pub mod larder;
 pub mod moving;
 pub mod nbt;
@@ -76,6 +80,8 @@ mod intent_tests;
 mod p2_tests;
 #[cfg(test)]
 mod h2_tests;
+#[cfg(test)]
+mod kids_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

@@ -83,6 +83,10 @@ impl World {
                 if let Some(p) = self.vox_child_shadow(&cfg, e, cst) {
                     return p;
                 }
+                // K3 (children, `kids_play.rs`): the bed jumps at wake, the hungry wait and the games of the play windows
+                if let Some(p) = self.vox_kid_pick(&cfg, e, v, cst, tod) {
+                    return p;
+                }
             }
             return self.vox_beat_child(&cfg, e, cst, tod);
         }
