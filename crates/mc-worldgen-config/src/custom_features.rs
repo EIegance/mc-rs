@@ -23,6 +23,9 @@ pub const MIN_FEATURE_CELL: u32 = 8;
 pub const MAX_FEATURE_CELL: u32 = 1024;
 pub const MAX_CLUSTER_RADIUS: f32 = 32.0;
 pub const MAX_CLUSTER_COUNT: u32 = 12;
+/// The furthest (blocks, up or down) a draped column may be moved from the anchor's ground.
+pub const DRAPE_MAX: i32 = 6;
+pub const MAX_DRAPE_ON: usize = 8;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -58,10 +61,13 @@ pub enum PrimKind {
     Line,
     /// A noisy sphere (boulders, bushes, lumps).
     Blob,
+    /// A ring (torus) round `axis`: the size along the axis is the thickness of the tube, the other two the outer diameters. Lying flat
+    /// (axis y) it is a ring on the ground; on edge (axis x or z) with its centre at the ground, the upper half is an arch.
+    Torus,
 }
 
 impl PrimKind {
-    pub const ALL: [PrimKind; 6] = [PrimKind::Sphere, PrimKind::Cuboid, PrimKind::Cylinder, PrimKind::Cone, PrimKind::Line, PrimKind::Blob];
+    pub const ALL: [PrimKind; 7] = [PrimKind::Sphere, PrimKind::Cuboid, PrimKind::Cylinder, PrimKind::Cone, PrimKind::Line, PrimKind::Blob, PrimKind::Torus];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -71,12 +77,13 @@ impl PrimKind {
             PrimKind::Cone => "Cone",
             PrimKind::Line => "Line (log)",
             PrimKind::Blob => "Blob (noisy sphere)",
+            PrimKind::Torus => "Ring (torus)",
         }
     }
 
     /// Whether the kind has an axis.
     pub fn has_axis(self) -> bool {
-        matches!(self, PrimKind::Cylinder | PrimKind::Cone | PrimKind::Line)
+        matches!(self, PrimKind::Cylinder | PrimKind::Cone | PrimKind::Line | PrimKind::Torus)
     }
 }
 
@@ -160,6 +167,10 @@ pub struct Primitive {
     /// What it is made of: one block or a mix rolled per block.
     #[serde(default = "d_material")]
     pub material: Vec<MixEntry>,
+    /// The top layer (empty = none): a block of this primitive with nothing over it in the finished copy becomes one of these (grass on a
+    /// mound, snow on a rock). Block 0 in the mix keeps the block as it is. On a hanging copy this is the face that points down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<MixEntry>,
 }
 
 fn d_size() -> [[f32; 2]; 3] {
@@ -171,7 +182,7 @@ fn d_material() -> Vec<MixEntry> {
 
 impl Primitive {
     pub fn new(kind: PrimKind) -> Self {
-        let mut p = Self { kind, mode: PrimMode::Add, size: d_size(), offset: [[0.0; 2]; 3], axis: Axis::Y, flip: false, yaw: [0.0; 2], noise: 0.0, chance: 1.0, material: d_material() };
+        let mut p = Self { kind, mode: PrimMode::Add, size: d_size(), offset: [[0.0; 2]; 3], axis: Axis::Y, flip: false, yaw: [0.0; 2], noise: 0.0, chance: 1.0, material: d_material(), top: Vec::new() };
         match kind {
             PrimKind::Sphere | PrimKind::Cuboid | PrimKind::Cylinder | PrimKind::Cone => {}
             PrimKind::Line => {
@@ -181,6 +192,9 @@ impl Primitive {
             }
             PrimKind::Blob => {
                 p.noise = 0.35;
+            }
+            PrimKind::Torus => {
+                p.size = [[7.0, 9.0], [2.0, 2.0], [7.0, 9.0]];
             }
         }
         p
@@ -382,6 +396,14 @@ pub struct Placement {
     /// A column whose lowest block hangs over air or water is extended down by up to this many blocks, so the feature is rooted on uneven ground.
     #[serde(default = "d_foot")]
     pub foot: i32,
+    /// Follow the ground: every column of the copy is moved up or down to the ground of its own column (at most [`DRAPE_MAX`] blocks from
+    /// the anchor's; a column whose ground is further off is left out). For flat things: a flower patch, scree, a ring of mushrooms.
+    /// On the ground and the sea floor only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drape: bool,
+    /// With `drape`: a column is only written where its ground block is one of these ids (empty = any ground).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drape_on: Vec<i32>,
 }
 
 fn d_spacing() -> u32 {
@@ -424,6 +446,8 @@ impl Default for Placement {
             cluster: None,
             replace: Replace::Soft,
             foot: d_foot(),
+            drape: false,
+            drape_on: Vec::new(),
         }
     }
 }
@@ -492,7 +516,7 @@ impl CustomFeature {
 
     /// The blocks the feature places (ids), for the validator.
     pub fn blocks(&self) -> Vec<i32> {
-        self.variants.iter().flat_map(|v| v.primitives.iter()).flat_map(|p| p.material.iter().map(|m| m.block)).collect()
+        self.variants.iter().flat_map(|v| v.primitives.iter()).flat_map(|p| p.material.iter().chain(p.top.iter()).map(|m| m.block)).collect()
     }
 }
 
@@ -504,9 +528,9 @@ impl Default for CustomFeature {
 
 // ------------------------------------------------------------------------------------------------------------------------------ presets
 
-/// The ready-made starting points of the builder: `(id, feature)`.
+/// The ready-made starting points of the builder: `(id, feature)` of every entry of the [`library`].
 pub fn presets() -> Vec<(&'static str, CustomFeature)> {
-    vec![("mossy_boulder", mossy_boulder()), ("rock_pile_cluster", rock_pile_cluster()), ("fallen_log", fallen_log()), ("stone_arch", stone_arch()), ("sea_floor_rocks", sea_floor_rocks())]
+    library().into_iter().map(|p| (p.id, p.feature)).collect()
 }
 
 fn mix_stone(cobble: f32, mossy: f32, gravel: f32) -> Vec<MixEntry> {
@@ -595,6 +619,482 @@ pub fn sea_floor_rocks() -> CustomFeature {
     f
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------ the library
+
+/// One ready-made feature of the builder's library.
+#[derive(Clone, Debug)]
+pub struct Preset {
+    /// The stable id (snake case).
+    pub id: &'static str,
+    /// The shelf it is listed under in the Studio.
+    pub group: &'static str,
+    /// One line on what it is.
+    pub about: &'static str,
+    pub feature: CustomFeature,
+}
+
+/// The library: every ready-made feature, grouped. None names a biome: the user says where each one goes.
+pub fn library() -> Vec<Preset> {
+    let p = |id, group, about, feature| Preset { id, group, about, feature };
+    const ROCKS: &str = "Rocks";
+    const PLANTS: &str = "Wood and plants";
+    const SNOW: &str = "Snow and ice";
+    const CAVES: &str = "Caves";
+    const WATER: &str = "Water";
+    const RUINS: &str = "Ruins";
+    vec![
+        p("mossy_boulder", ROCKS, "A mossy cobblestone boulder, half sunk in the ground.", mossy_boulder()),
+        p("rock_pile_cluster", ROCKS, "A scatter of small rocks.", rock_pile_cluster()),
+        p("stone_arch", ROCKS, "A block of stone with a hole worn through it.", stone_arch()),
+        p("tor", ROCKS, "A stack of weathered boulders, the bare top of a hill.", tor()),
+        p("standing_stone", ROCKS, "A lone upright stone, taller than a man.", standing_stone()),
+        p("stone_circle", ROCKS, "A ring of standing stones on level ground.", stone_circle()),
+        p("rock_spire", ROCKS, "A tall needle of rock.", rock_spire()),
+        p("natural_bridge", ROCKS, "A slender span of rock, worn through by wind and rain.", natural_bridge()),
+        p("scree_patch", ROCKS, "Loose gravel and stones lying on the slope.", scree_patch()),
+        p("ore_boulder", ROCKS, "A boulder showing a seam of coal, and sometimes iron.", ore_boulder()),
+        p("hoodoo", ROCKS, "A sandstone pillar under a harder cap.", hoodoo()),
+        p("fallen_log", PLANTS, "A fallen tree trunk.", fallen_log()),
+        p("hollow_log", PLANTS, "The hollow trunk of a great fallen spruce.", hollow_log()),
+        p("tree_stump", PLANTS, "What is left of a felled tree, sometimes with a mushroom on it.", tree_stump()),
+        p("dead_tree", PLANTS, "A bare trunk with a broken limb or two.", dead_tree()),
+        p("shrub", PLANTS, "A low leafy bush around a short stem.", shrub()),
+        p("wildflower_patch", PLANTS, "Dandelions and roses in the long grass.", wildflower_patch()),
+        p("fairy_ring", PLANTS, "A ring of mushrooms in the grass.", fairy_ring()),
+        p("grassy_knoll", PLANTS, "A low grassy hummock.", grassy_knoll()),
+        p("ice_spike", SNOW, "A spike of ice thrust up through the snow.", ice_spike()),
+        p("snowdrift", SNOW, "Snow heaped up by the wind.", snowdrift()),
+        p("snowy_boulder", SNOW, "A boulder with a cap of old snow.", snowy_boulder()),
+        p("ice_floe", SNOW, "A sheet of ice adrift on open water.", ice_floe()),
+        p("stalagmites", CAVES, "Stone teeth grown up from a cave floor.", stalagmites()),
+        p("stalactites", CAVES, "Stone teeth hanging from a cave roof.", stalactites()),
+        p("cave_column", CAVES, "A pillar joining floor and roof in a low cave.", cave_column()),
+        p("cave_rubble", CAVES, "Loose stone fallen from a cave roof.", cave_rubble()),
+        p("cave_mushrooms", CAVES, "Mushrooms growing in the dark.", cave_mushrooms()),
+        p("sea_floor_rocks", WATER, "Rocks on the sea bed.", sea_floor_rocks()),
+        p("sea_stack", WATER, "A pillar of rock standing off the shore.", sea_stack()),
+        p("sunken_log", WATER, "A waterlogged trunk on the sea bed.", sunken_log()),
+        p("ruined_wall", RUINS, "The last courses of an old stone brick wall.", ruined_wall()),
+        p("cairn", RUINS, "A small heap of stones left to mark the way.", cairn()),
+    ]
+}
+
+/// A mix from `(block, meta, weight)` rows.
+fn mix(rows: &[(i32, u8, f32)]) -> Vec<MixEntry> {
+    rows.iter().map(|&(b, m, w)| MixEntry::new(b, m, w)).collect()
+}
+
+/// A fixed offset.
+fn at(x: f32, y: f32, z: f32) -> [[f32; 2]; 3] {
+    [[x, x], [y, y], [z, z]]
+}
+
+fn prim(kind: PrimKind, size: [[f32; 2]; 3], offset: [[f32; 2]; 3], material: Vec<MixEntry>) -> Primitive {
+    let mut p = Primitive::new(kind);
+    p.size = size;
+    p.offset = offset;
+    p.material = material;
+    p
+}
+
+/// A primitive with an axis (cylinder, cone, line, ring).
+fn prim_along(kind: PrimKind, axis: Axis, size: [[f32; 2]; 3], offset: [[f32; 2]; 3], material: Vec<MixEntry>) -> Primitive {
+    let mut p = prim(kind, size, offset, material);
+    p.axis = axis;
+    p
+}
+
+/// One block at a fixed place (a mushroom, a post).
+fn dot(x: f32, y: f32, z: f32, material: Vec<MixEntry>, chance: f32) -> Primitive {
+    let mut p = prim_along(PrimKind::Line, Axis::Y, [[1.0, 1.0]; 3], at(x, y, z), material);
+    p.chance = chance;
+    p
+}
+
+fn named(name: &str, variants: Vec<FeatureVariant>, variation: Variation, placement: Placement) -> CustomFeature {
+    CustomFeature { version: 1, name: name.into(), hidden: false, variants, variation, placement }
+}
+
+fn variant(name: &str, weight: f32, primitives: Vec<Primitive>) -> FeatureVariant {
+    FeatureVariant { name: name.into(), weight, primitives }
+}
+
+/// No turn, no mirror, no scale, no erosion (for shapes whose parts must meet exactly).
+fn still() -> Variation {
+    Variation { rotate: false, mirror: false, scale: [1.0, 1.0], erosion: 0.0 }
+}
+
+/// Quarter turns and mirror only.
+fn turned(erosion: f32) -> Variation {
+    Variation { rotate: true, mirror: true, scale: [1.0, 1.0], erosion }
+}
+
+fn rock_mix() -> Vec<MixEntry> {
+    mix(&[(1, 0, 60.0), (4, 0, 30.0), (48, 0, 5.0), (13, 0, 5.0)])
+}
+
+fn mushrooms() -> Vec<MixEntry> {
+    mix(&[(39, 0, 60.0), (40, 0, 40.0)])
+}
+
+pub fn tor() -> CustomFeature {
+    let base = blob([[5.0, 7.0], [3.0, 4.0], [5.0, 7.0]], at(0.0, 1.0, 0.0), rock_mix());
+    let mid = blob([[4.0, 5.0], [3.0, 4.0], [4.0, 5.0]], [[-1.0, 1.0], [3.5, 4.0], [-1.0, 1.0]], rock_mix());
+    let mut top = blob([[2.5, 3.5], [2.0, 3.0], [2.5, 3.5]], [[-1.5, 1.5], [6.0, 6.5], [-1.5, 1.5]], rock_mix());
+    top.chance = 0.7;
+    named(
+        "Tor",
+        vec![variant("", 1.0, vec![base, mid, top])],
+        Variation { rotate: true, mirror: true, scale: [0.9, 1.3], erosion: 0.12 },
+        Placement { spacing: 96, chance: 0.35, sink: [1, 2], slope_max: Some(5), foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn standing_stone() -> CustomFeature {
+    let mut stone = prim(PrimKind::Cuboid, [[2.0, 3.4], [5.0, 7.0], [1.0, 2.0]], at(0.0, 2.0, 0.0), mix(&[(1, 0, 50.0), (4, 0, 30.0), (48, 0, 20.0)]));
+    stone.noise = 0.25;
+    named(
+        "Standing stone",
+        vec![variant("", 1.0, vec![stone])],
+        Variation { rotate: true, mirror: true, scale: [0.9, 1.2], erosion: 0.08 },
+        Placement { spacing: 120, chance: 0.3, sink: [0, 1], slope_max: Some(2), foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn stone_circle() -> CustomFeature {
+    let mat = || mix(&[(1, 0, 45.0), (4, 0, 30.0), (48, 0, 25.0)]);
+    let mut prims = Vec::new();
+    for (x, z) in [(6.0, 0.0), (-6.0, 0.0), (0.0, 6.0), (0.0, -6.0), (4.0, 4.0), (4.0, -4.0), (-4.0, 4.0), (-4.0, -4.0)] {
+        let mut s = prim(PrimKind::Cuboid, [[1.0, 3.0], [4.0, 6.0], [1.0, 3.0]], [[x, x], [1.5, 2.0], [z, z]], mat());
+        s.noise = 0.2;
+        s.chance = 0.85;
+        prims.push(s);
+    }
+    let mut slab = prim(PrimKind::Cuboid, [[3.0, 3.0], [1.0, 1.0], [3.0, 5.0]], at(0.0, 0.0, 0.0), mat());
+    slab.chance = 0.4;
+    prims.push(slab);
+    named(
+        "Stone circle",
+        vec![variant("", 1.0, prims)],
+        turned(0.05),
+        Placement { spacing: 384, chance: 0.35, sink: [0, 0], slope_max: Some(2), foot: 4, ..Placement::default() },
+    )
+}
+
+pub fn rock_spire() -> CustomFeature {
+    let mat = || mix(&[(1, 0, 70.0), (4, 0, 25.0), (13, 0, 5.0)]);
+    let base = blob([[4.0, 6.0], [2.0, 3.0], [4.0, 6.0]], [[-1.0, 1.0], [0.5, 0.5], [-1.0, 1.0]], mat());
+    let mut spire = prim_along(PrimKind::Cone, Axis::Y, [[4.0, 6.0], [11.0, 15.0], [4.0, 6.0]], at(0.0, 6.0, 0.0), mat());
+    spire.noise = 0.3;
+    named(
+        "Rock spire",
+        vec![variant("", 1.0, vec![base, spire])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.1], erosion: 0.08 },
+        Placement { spacing: 144, chance: 0.3, sink: [1, 2], slope_max: Some(6), foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn natural_bridge() -> CustomFeature {
+    // a ring standing on edge, its centre at the ground: the upper half is the span
+    let mut ring = prim_along(PrimKind::Torus, Axis::X, [[2.4, 3.0], [10.0, 13.0], [10.0, 14.0]], [[0.0, 0.0], [0.0, 0.5], [0.0, 0.0]], mix(&[(1, 0, 65.0), (4, 0, 25.0), (48, 0, 10.0)]));
+    ring.noise = 0.25;
+    named(
+        "Natural bridge",
+        vec![variant("", 1.0, vec![ring])],
+        turned(0.08),
+        Placement { spacing: 224, chance: 0.3, sink: [0, 1], slope_max: Some(3), foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn scree_patch() -> CustomFeature {
+    // the top block of the ground, column by column
+    let mut bed = prim_along(PrimKind::Cylinder, Axis::Y, [[6.0, 10.0], [1.0, 1.0], [6.0, 10.0]], at(0.0, -1.0, 0.0), mix(&[(13, 0, 45.0), (4, 0, 20.0), (1, 0, 10.0), (0, 0, 25.0)]));
+    bed.noise = 0.6;
+    let stone = |chance: f32| {
+        let mut s = blob([[1.5, 2.5], [1.5, 2.5], [1.5, 2.5]], [[-3.0, 3.0], [0.0, 0.5], [-3.0, 3.0]], mix(&[(4, 0, 60.0), (1, 0, 40.0)]));
+        s.chance = chance;
+        s
+    };
+    named(
+        "Scree patch",
+        vec![variant("", 1.0, vec![bed, stone(0.7), stone(0.4)])],
+        turned(0.0),
+        Placement { spacing: 64, chance: 0.35, sink: [0, 0], replace: Replace::Ground, foot: 0, drape: true, drape_on: vec![1, 2, 3], ..Placement::default() },
+    )
+}
+
+pub fn ore_boulder() -> CustomFeature {
+    let rock = blob([[3.0, 5.0], [3.0, 4.0], [3.0, 5.0]], [[0.0, 0.0], [1.0, 1.5], [0.0, 0.0]], mix(&[(1, 0, 70.0), (16, 0, 18.0), (15, 0, 6.0), (4, 0, 6.0)]));
+    named(
+        "Ore-streaked boulder",
+        vec![variant("", 1.0, vec![rock])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.3], erosion: 0.1 },
+        Placement { spacing: 96, chance: 0.25, sink: [1, 2], slope_max: Some(4), ..Placement::default() },
+    )
+}
+
+pub fn hoodoo() -> CustomFeature {
+    // the shaft and the cap have fixed sizes so they meet; the scale makes each copy its own height
+    let mut shaft = prim_along(PrimKind::Cylinder, Axis::Y, [[2.0, 3.4], [7.0, 7.0], [2.0, 3.4]], at(0.0, 2.5, 0.0), mix(&[(24, 0, 85.0), (172, 0, 15.0)]));
+    shaft.noise = 0.2;
+    let cap = prim_along(PrimKind::Cylinder, Axis::Y, [[4.0, 5.0], [2.0, 2.0], [4.0, 5.0]], at(0.0, 6.5, 0.0), mix(&[(172, 0, 60.0), (24, 0, 40.0)]));
+    named(
+        "Hoodoo",
+        vec![variant("", 1.0, vec![shaft, cap])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.3], erosion: 0.05 },
+        Placement { spacing: 72, chance: 0.35, sink: [0, 1], slope_max: Some(3), foot: 3, cluster: Some(Cluster { count: [1, 3], radius: 7.0 }), ..Placement::default() },
+    )
+}
+
+pub fn hollow_log() -> CustomFeature {
+    let spruce = || mix(&[(17, 1, 1.0)]);
+    let trunk = prim_along(PrimKind::Cylinder, Axis::X, [[6.0, 10.0], [3.0, 3.0], [3.0, 3.0]], at(0.0, 1.0, 0.0), spruce());
+    let mut hole = prim_along(PrimKind::Line, Axis::X, [[12.0, 12.0], [1.0, 1.0], [1.0, 1.0]], at(0.0, 1.0, 0.0), spruce());
+    hole.mode = PrimMode::Carve;
+    let mut shroom = dot(0.0, 3.0, 0.0, mushrooms(), 0.4);
+    shroom.offset[0] = [-2.0, 2.0];
+    named(
+        "Hollow log",
+        vec![variant("", 1.0, vec![trunk, hole, shroom])],
+        turned(0.0),
+        Placement { spacing: 80, chance: 0.3, sink: [0, 0], slope_max: Some(2), foot: 2, ..Placement::default() },
+    )
+}
+
+pub fn tree_stump() -> CustomFeature {
+    let oak = || mix(&[(17, 0, 1.0)]);
+    let low = prim_along(PrimKind::Line, Axis::Y, [[1.0, 1.0]; 3], at(0.0, 0.0, 0.0), oak());
+    let high = prim_along(PrimKind::Line, Axis::Y, [[1.0, 1.0], [2.0, 2.0], [1.0, 1.0]], at(0.0, 0.5, 0.0), oak());
+    named(
+        "Tree stump",
+        vec![variant("low", 3.0, vec![low, dot(0.0, 1.0, 0.0, mushrooms(), 0.35)]), variant("high", 2.0, vec![high, dot(0.0, 2.0, 0.0, mushrooms(), 0.25)])],
+        still(),
+        Placement { spacing: 24, chance: 0.4, sink: [0, 0], slope_max: Some(2), foot: 1, cluster: Some(Cluster { count: [1, 3], radius: 5.0 }), ..Placement::default() },
+    )
+}
+
+pub fn dead_tree() -> CustomFeature {
+    let oak = || mix(&[(17, 0, 1.0)]);
+    let trunk = |h: f32| prim_along(PrimKind::Line, Axis::Y, [[1.0, 1.0], [h, h], [1.0, 1.0]], at(0.0, (h - 1.0) * 0.5, 0.0), oak());
+    let limb = |axis: Axis, x: f32, y: f32, z: f32, chance: f32| {
+        let mut l = prim_along(PrimKind::Line, axis, [[2.0, 2.0]; 3], at(x, y, z), oak());
+        l.chance = chance;
+        l
+    };
+    named(
+        "Dead tree",
+        vec![
+            variant("short", 3.0, vec![trunk(4.0), limb(Axis::X, 1.5, 2.0, 0.0, 0.7)]),
+            variant("tall", 2.0, vec![trunk(6.0), limb(Axis::X, 1.5, 3.0, 0.0, 0.8), limb(Axis::Z, 0.0, 4.0, -1.5, 0.6)]),
+        ],
+        turned(0.0),
+        Placement { spacing: 56, chance: 0.3, sink: [0, 0], slope_max: Some(3), foot: 1, ..Placement::default() },
+    )
+}
+
+pub fn shrub() -> CustomFeature {
+    let leaves = blob([[2.5, 3.5], [2.0, 3.0], [2.5, 3.5]], at(0.0, 1.0, 0.0), mix(&[(18, 0, 1.0)]));
+    let stem = dot(0.0, 0.0, 0.0, mix(&[(17, 0, 1.0)]), 1.0);
+    named(
+        "Shrub",
+        vec![variant("", 1.0, vec![leaves, stem])],
+        Variation { rotate: true, mirror: true, scale: [1.0, 1.0], erosion: 0.1 },
+        Placement { spacing: 16, chance: 0.45, sink: [0, 0], slope_max: Some(3), foot: 0, cluster: Some(Cluster { count: [1, 3], radius: 5.0 }), ..Placement::default() },
+    )
+}
+
+pub fn wildflower_patch() -> CustomFeature {
+    let mut patch = prim_along(PrimKind::Cylinder, Axis::Y, [[6.0, 10.0], [1.0, 1.0], [6.0, 10.0]], at(0.0, 0.0, 0.0), mix(&[(0, 0, 62.0), (31, 1, 18.0), (37, 0, 11.0), (38, 0, 9.0)]));
+    patch.noise = 0.6;
+    named(
+        "Wildflower patch",
+        vec![variant("", 1.0, vec![patch])],
+        turned(0.0),
+        Placement { spacing: 48, chance: 0.4, sink: [0, 0], foot: 0, drape: true, drape_on: vec![2], ..Placement::default() },
+    )
+}
+
+pub fn fairy_ring() -> CustomFeature {
+    let ring = prim_along(PrimKind::Torus, Axis::Y, [[7.0, 9.0], [1.4, 1.4], [7.0, 9.0]], at(0.0, 0.0, 0.0), mix(&[(40, 0, 45.0), (39, 0, 25.0), (0, 0, 30.0)]));
+    named(
+        "Fairy ring",
+        vec![variant("", 1.0, vec![ring])],
+        turned(0.0),
+        Placement { spacing: 256, chance: 0.3, sink: [0, 0], slope_max: Some(2), foot: 0, drape: true, drape_on: vec![2, 110], ..Placement::default() },
+    )
+}
+
+pub fn grassy_knoll() -> CustomFeature {
+    let mut mound = blob([[7.0, 11.0], [4.0, 6.0], [7.0, 11.0]], at(0.0, 0.0, 0.0), mix(&[(3, 0, 90.0), (1, 0, 10.0)]));
+    mound.top = mix(&[(2, 0, 1.0)]);
+    named(
+        "Grassy knoll",
+        vec![variant("", 1.0, vec![mound])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.2], erosion: 0.0 },
+        Placement { spacing: 72, chance: 0.35, sink: [0, 1], slope_max: Some(3), foot: 2, ..Placement::default() },
+    )
+}
+
+pub fn ice_spike() -> CustomFeature {
+    let ice = || mix(&[(79, 0, 85.0), (80, 0, 15.0)]);
+    let base = blob([[4.0, 6.0], [2.0, 3.0], [4.0, 6.0]], at(0.0, 0.5, 0.0), mix(&[(80, 0, 70.0), (79, 0, 30.0)]));
+    let mut spike = prim_along(PrimKind::Cone, Axis::Y, [[3.0, 5.0], [9.0, 14.0], [3.0, 5.0]], at(0.0, 4.0, 0.0), ice());
+    spike.noise = 0.15;
+    let shard = prim_along(PrimKind::Cone, Axis::Y, [[2.0, 3.4], [4.0, 6.0], [2.0, 3.4]], at(0.0, 1.5, 0.0), ice());
+    named(
+        "Ice spike",
+        vec![variant("spike", 1.0, vec![base, spike]), variant("shard", 2.0, vec![shard])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.2], erosion: 0.0 },
+        Placement { spacing: 40, chance: 0.4, sink: [1, 2], slope_max: Some(4), foot: 3, cluster: Some(Cluster { count: [1, 4], radius: 8.0 }), ..Placement::default() },
+    )
+}
+
+pub fn snowdrift() -> CustomFeature {
+    let drift = blob([[5.0, 9.0], [2.0, 3.0], [3.0, 6.0]], at(0.0, 0.0, 0.0), mix(&[(80, 0, 1.0)]));
+    named(
+        "Snowdrift",
+        vec![variant("", 1.0, vec![drift])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.3], erosion: 0.0 },
+        Placement { spacing: 32, chance: 0.45, sink: [0, 1], slope_max: Some(3), foot: 1, ..Placement::default() },
+    )
+}
+
+pub fn snowy_boulder() -> CustomFeature {
+    let mut rock = blob([[3.0, 5.0], [2.5, 4.0], [3.0, 5.0]], [[0.0, 0.0], [1.0, 1.5], [0.0, 0.0]], mix(&[(1, 0, 55.0), (4, 0, 45.0)]));
+    rock.top = mix(&[(80, 0, 1.0)]);
+    named(
+        "Snowy boulder",
+        vec![variant("", 1.0, vec![rock])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.4], erosion: 0.1 },
+        Placement { spacing: 40, chance: 0.35, sink: [1, 2], slope_max: Some(3), ..Placement::default() },
+    )
+}
+
+pub fn ice_floe() -> CustomFeature {
+    // floating 0 blocks over the sea: the top block of the water
+    let mut sheet = prim_along(PrimKind::Cylinder, Axis::Y, [[4.0, 9.0], [1.0, 1.0], [4.0, 9.0]], at(0.0, 0.0, 0.0), mix(&[(79, 0, 1.0)]));
+    sheet.noise = 0.5;
+    named(
+        "Ice floe",
+        vec![variant("", 1.0, vec![sheet])],
+        turned(0.0),
+        Placement {
+            spacing: 24,
+            chance: 0.4,
+            place: Where::Floating,
+            height: [0, 0],
+            water: Water::Only,
+            water_depth: [3, 64],
+            sink: [0, 0],
+            foot: 0,
+            cluster: Some(Cluster { count: [1, 4], radius: 9.0 }),
+            ..Placement::default()
+        },
+    )
+}
+
+fn stone_tooth() -> FeatureVariant {
+    let tooth = prim_along(PrimKind::Cone, Axis::Y, [[2.0, 3.4], [3.0, 6.0], [2.0, 3.4]], at(0.0, 1.0, 0.0), mix(&[(1, 0, 80.0), (4, 0, 20.0)]));
+    variant("", 1.0, vec![tooth])
+}
+
+fn tooth_placement(place: Where) -> Placement {
+    Placement { spacing: 24, chance: 0.5, place, sink: [0, 1], foot: 2, cluster: Some(Cluster { count: [2, 5], radius: 4.0 }), ..Placement::default() }
+}
+
+pub fn stalagmites() -> CustomFeature {
+    named("Stalagmites", vec![stone_tooth()], Variation { rotate: true, mirror: true, scale: [0.8, 1.3], erosion: 0.0 }, tooth_placement(Where::CaveFloor))
+}
+
+pub fn stalactites() -> CustomFeature {
+    named("Stalactites", vec![stone_tooth()], Variation { rotate: true, mirror: true, scale: [0.8, 1.3], erosion: 0.0 }, tooth_placement(Where::CaveCeiling))
+}
+
+pub fn cave_column() -> CustomFeature {
+    let mat = || mix(&[(1, 0, 75.0), (4, 0, 25.0)]);
+    let base = blob([[3.0, 5.0], [2.0, 3.0], [3.0, 5.0]], at(0.0, 0.0, 0.0), mat());
+    // taller than the build box: it only fills the air of the cave, so it ends at the roof
+    let mut shaft = prim_along(PrimKind::Cylinder, Axis::Y, [[2.0, 3.4], [20.0, 20.0], [2.0, 3.4]], at(0.0, 8.0, 0.0), mat());
+    shaft.noise = 0.35;
+    named(
+        "Cave column",
+        vec![variant("", 1.0, vec![base, shaft])],
+        turned(0.05),
+        Placement { spacing: 64, chance: 0.5, place: Where::CaveFloor, sink: [1, 1], foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn cave_rubble() -> CustomFeature {
+    let heap = blob([[3.0, 6.0], [1.5, 2.5], [3.0, 6.0]], at(0.0, 0.0, 0.0), mix(&[(13, 0, 45.0), (4, 0, 40.0), (1, 0, 15.0)]));
+    named(
+        "Cave rubble",
+        vec![variant("", 1.0, vec![heap])],
+        Variation { rotate: true, mirror: true, scale: [0.8, 1.2], erosion: 0.15 },
+        Placement { spacing: 28, chance: 0.5, place: Where::CaveFloor, sink: [0, 1], foot: 1, ..Placement::default() },
+    )
+}
+
+pub fn cave_mushrooms() -> CustomFeature {
+    named(
+        "Cave mushrooms",
+        vec![variant("", 1.0, vec![dot(0.0, 0.0, 0.0, mix(&[(39, 0, 70.0), (40, 0, 30.0)]), 1.0)])],
+        still(),
+        Placement { spacing: 32, chance: 0.5, place: Where::CaveFloor, sink: [0, 0], foot: 0, cluster: Some(Cluster { count: [3, 7], radius: 3.0 }), ..Placement::default() },
+    )
+}
+
+pub fn sea_stack() -> CustomFeature {
+    let base = blob([[7.0, 9.0], [5.0, 7.0], [7.0, 9.0]], at(0.0, 1.0, 0.0), rock_mix());
+    let mut shaft = prim_along(PrimKind::Cylinder, Axis::Y, [[4.0, 6.0], [18.0, 18.0], [4.0, 6.0]], at(0.0, 7.0, 0.0), rock_mix());
+    shaft.noise = 0.3;
+    named(
+        "Sea stack",
+        vec![variant("", 1.0, vec![base, shaft])],
+        turned(0.1),
+        Placement { spacing: 96, chance: 0.4, place: Where::SeaFloor, water: Water::Only, water_depth: [3, 8], sink: [1, 2], foot: 4, ..Placement::default() },
+    )
+}
+
+pub fn sunken_log() -> CustomFeature {
+    let log = prim_along(PrimKind::Line, Axis::X, [[5.0, 8.0], [1.0, 1.0], [1.0, 1.0]], at(0.0, 0.0, 0.0), mix(&[(17, 0, 1.0)]));
+    named(
+        "Sunken log",
+        vec![variant("", 1.0, vec![log])],
+        turned(0.0),
+        Placement { spacing: 40, chance: 0.3, place: Where::SeaFloor, water: Water::Only, water_depth: [2, 10], sink: [0, 0], foot: 1, ..Placement::default() },
+    )
+}
+
+pub fn ruined_wall() -> CustomFeature {
+    let brick = || mix(&[(98, 0, 45.0), (98, 1, 25.0), (98, 2, 15.0), (4, 0, 15.0)]);
+    let breach = || {
+        let mut b = blob([[3.0, 5.0], [3.0, 5.0], [3.0, 5.0]], [[2.0, 5.0], [3.0, 4.0], [0.0, 0.0]], brick());
+        b.mode = PrimMode::Carve;
+        b
+    };
+    let wall = prim(PrimKind::Cuboid, [[6.0, 10.0], [4.0, 6.0], [1.0, 1.0]], [[0.0, 0.0], [1.0, 1.5], [0.0, 0.0]], brick());
+    let long = prim(PrimKind::Cuboid, [[7.0, 7.0], [4.0, 6.0], [1.0, 1.0]], [[0.0, 0.0], [1.0, 1.5], [0.0, 0.0]], brick());
+    let side = prim(PrimKind::Cuboid, [[1.0, 1.0], [4.0, 5.0], [5.0, 5.0]], [[-3.0, -3.0], [1.0, 1.0], [3.0, 3.0]], brick());
+    named(
+        "Ruined wall",
+        vec![variant("wall", 2.0, vec![wall, breach()]), variant("corner", 1.0, vec![long, side, breach()])],
+        turned(0.25),
+        Placement { spacing: 200, chance: 0.3, sink: [0, 1], slope_max: Some(2), foot: 3, ..Placement::default() },
+    )
+}
+
+pub fn cairn() -> CustomFeature {
+    let heap = prim_along(PrimKind::Cone, Axis::Y, [[4.4, 5.0], [3.0, 3.0], [4.4, 5.0]], at(0.0, 1.0, 0.0), mix(&[(4, 0, 70.0), (48, 0, 30.0)]));
+    // a cobblestone wall post on top
+    let post = dot(0.0, 3.0, 0.0, mix(&[(139, 0, 1.0)]), 0.5);
+    named(
+        "Cairn",
+        vec![variant("", 1.0, vec![heap, post])],
+        still(),
+        Placement { spacing: 160, chance: 0.3, sink: [0, 0], slope_max: Some(3), foot: 2, ..Placement::default() },
+    )
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------ validation
 
 /// Why block `id` cannot be a feature's material, `None` when it can. A copy is written straight into the chunk, so a block that changes on
@@ -671,14 +1171,22 @@ pub fn problems(list: &[CustomFeature], known_biome: &dyn Fn(i32) -> bool) -> Ve
                 if !q.material.is_empty() && !(q.material.iter().all(|m| m.weight.is_finite() && m.weight >= 0.0) && q.material.iter().map(|m| m.weight).sum::<f32>() > 0.0) {
                     put(format!("{pp}.material"), "the weights must be finite, not negative, and add up to more than 0".into());
                 }
-                for (mi, m) in q.material.iter().enumerate() {
-                    if m.block != 0 && !crate::validate::is_generatable_block(m.block) {
-                        put(format!("{pp}.material[{mi}].block"), format!("block {} can not be placed by world generation", m.block));
-                    } else if let Some(why) = material_problem(m.block, f.placement.place, f.placement.replace) {
-                        put(format!("{pp}.material[{mi}].block"), format!("block {} {why}", m.block));
-                    }
-                    if m.meta > 15 {
-                        put(format!("{pp}.material[{mi}].meta"), format!("must be between 0 and 15 (got {})", m.meta));
+                if q.top.len() > MAX_FEATURE_MIX {
+                    put(format!("{pp}.top"), format!("at most {MAX_FEATURE_MIX} blocks in the mix (got {})", q.top.len()));
+                }
+                if !q.top.is_empty() && !(q.top.iter().all(|m| m.weight.is_finite() && m.weight >= 0.0) && q.top.iter().map(|m| m.weight).sum::<f32>() > 0.0) {
+                    put(format!("{pp}.top"), "the weights must be finite, not negative, and add up to more than 0".into());
+                }
+                for (field, mix) in [("material", &q.material), ("top", &q.top)] {
+                    for (mi, m) in mix.iter().enumerate() {
+                        if m.block != 0 && !crate::validate::is_generatable_block(m.block) {
+                            put(format!("{pp}.{field}[{mi}].block"), format!("block {} can not be placed by world generation", m.block));
+                        } else if let Some(why) = material_problem(m.block, f.placement.place, f.placement.replace) {
+                            put(format!("{pp}.{field}[{mi}].block"), format!("block {} {why}", m.block));
+                        }
+                        if m.meta > 15 {
+                            put(format!("{pp}.{field}[{mi}].meta"), format!("must be between 0 and 15 (got {})", m.meta));
+                        }
                     }
                 }
             }
@@ -727,6 +1235,20 @@ pub fn problems(list: &[CustomFeature], known_biome: &dyn Fn(i32) -> bool) -> Ve
         }
         if !(0..=8).contains(&pl.foot) {
             put(format!("{pp}.foot"), format!("must be between 0 and 8 blocks (got {})", pl.foot));
+        }
+        if pl.drape && !matches!(pl.place, Where::Surface | Where::SeaFloor) {
+            put(format!("{pp}.drape"), "a copy can follow the ground only on the ground or the sea floor".into());
+        }
+        if !pl.drape_on.is_empty() && !pl.drape {
+            put(format!("{pp}.drape_on"), "only used when the copy follows the ground (drape)".into());
+        }
+        if pl.drape_on.len() > MAX_DRAPE_ON {
+            put(format!("{pp}.drape_on"), format!("at most {MAX_DRAPE_ON} ground blocks (got {})", pl.drape_on.len()));
+        }
+        for (j, &b) in pl.drape_on.iter().enumerate() {
+            if !(1..=255).contains(&b) {
+                put(format!("{pp}.drape_on[{j}]"), format!("must be a block id between 1 and 255 (got {b})"));
+            }
         }
         if let Some(c) = &pl.cluster {
             if !(1..=MAX_CLUSTER_COUNT).contains(&c.count[0]) || c.count[1] < c.count[0] || c.count[1] > MAX_CLUSTER_COUNT {
