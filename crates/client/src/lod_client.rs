@@ -249,6 +249,9 @@ pub struct LodClient {
     /// The cache's change notes the drawing side has not seen.
     #[cfg(feature = "vulkan")]
     changed: Vec<mc_lod::SectionKey>,
+    /// What each of `changed` can reach of its neighbours (`LodIngest::take_changed_reach`).
+    #[cfg(feature = "vulkan")]
+    reach: Vec<(mc_lod::SectionKey, u8)>,
     #[cfg(feature = "vulkan")]
     draw_wait: u32,
 }
@@ -288,6 +291,8 @@ impl LodClient {
             draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
             #[cfg(feature = "vulkan")]
             changed: Vec::new(),
+            #[cfg(feature = "vulkan")]
+            reach: Vec::new(),
             #[cfg(feature = "vulkan")]
             draw_wait: 0,
             ingest: Some(ingest),
@@ -349,6 +354,8 @@ impl LodClient {
                 draw: crate::lod_draw::LodDraw::start(ingest.store_handle()),
                 #[cfg(feature = "vulkan")]
                 changed: Vec::new(),
+                #[cfg(feature = "vulkan")]
+                reach: Vec::new(),
                 #[cfg(feature = "vulkan")]
                 draw_wait: 0,
                 ingest: Some(ingest),
@@ -732,10 +739,11 @@ impl LodClient {
         // (the drawing side reads the notes; without it they must not pile up)
         #[cfg(feature = "vulkan")]
         {
-            let notes = ingest.take_changed();
-            if std::env::var_os("MC_LOD_SRC_LOG").is_some() { for k in &notes { eprintln!("[lod-note] t{} L{} {:?}", crate::bench::tick_index(), k.level(), k.origin()); } }
+            let notes = ingest.take_changed_reach();
+            if std::env::var_os("MC_LOD_SRC_LOG").is_some() { for (k, f) in &notes { eprintln!("[lod-note] t{} L{} {:?} f{:#x}", crate::bench::tick_index(), k.level(), k.origin(), f); } }
             if self.draw.is_some() {
-                self.changed.extend(notes);
+                self.changed.extend(notes.iter().map(|n| n.0));
+                self.reach.extend(notes);
             }
         }
         #[cfg(not(feature = "vulkan"))]
@@ -768,6 +776,7 @@ impl LodClient {
     #[cfg(feature = "vulkan")]
     pub fn draw_tick(&mut self, args: crate::lod_draw::DrawArgs<'_>) {
         let changed = std::mem::take(&mut self.changed);
+        let reach = std::mem::take(&mut self.reach);
         // (the terrain may not exist yet when the cache opens, a world that starts straight away: the drawing side is asked for again once a second)
         self.draw_wait = self.draw_wait.wrapping_add(1);
         if self.draw.is_none() && self.draw_wait.is_multiple_of(20) {
@@ -780,6 +789,7 @@ impl LodClient {
             }
         }
         if let Some(d) = self.draw.as_mut() {
+            d.note_reach(&reach);
             d.tick(&args, &changed);
         }
     }

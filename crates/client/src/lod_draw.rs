@@ -287,6 +287,11 @@ mod real {
             self.renderer.stats()
         }
 
+        /// The neighbours the changed keys of the coming [`LodDraw::tick`] can reach (see `LodView::note_reach`).
+        pub fn note_reach(&mut self, notes: &[(SectionKey, u8)]) {
+            self.view.note_reach(notes);
+        }
+
         /// Once a tick.
         pub fn tick(&mut self, a: &DrawArgs<'_>, changed: &[SectionKey]) {
             self.age = self.age.wrapping_add(1);
