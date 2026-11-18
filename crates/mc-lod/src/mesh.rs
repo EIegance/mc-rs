@@ -1073,7 +1073,7 @@ mod tests {
             })
         };
         let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
-        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false));
+        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
     }
