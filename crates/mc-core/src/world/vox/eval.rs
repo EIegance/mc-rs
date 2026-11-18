@@ -463,6 +463,10 @@ impl World {
                 }
                 let (prof, level) = (v.prof.id(), if up { v.level } else { v.level + 1 });
                 self.vox_chron(vidx, |d| crate::vox_ext::chronicle::level_row(d, up, prof, level));
+                // VOX-MOMENTS hook 6: the top level is the village's moment at the next gather
+                if up {
+                    self.vox_moments_mastered(vidx, e.id, st.level);
+                }
             }
             if v.level >= 2 {
                 v.locked = true;

@@ -48,6 +48,8 @@ impl World {
         // VOX-THREATS hook 2: the threats' 20-tick step (live strikes, awareness, off-screen results, credited repairs)
         if self.time % 20 == 0 {
             self.vox_threat_tick();
+            // VOX-MOMENTS hook 1: the rain mark and the start of a due moment
+            self.vox_moments_tick();
         }
         let dt = self.day_time;
         let now = self.time;
@@ -111,6 +113,8 @@ impl World {
         }
         if p.village_life {
             self.vox_events_dawn(cfg, vi, day);
+            // VOX-MOMENTS hook 2: what became due overnight (reads the aftermath before the threat dawn ends it)
+            self.vox_moments_dawn(cfg, vi, day);
             // VOX-THREATS hook: the threat director and the damage ledger's day
             self.vox_threat_dawn(cfg, vi, day);
         }

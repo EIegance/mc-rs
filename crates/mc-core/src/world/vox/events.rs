@@ -451,6 +451,10 @@ impl World {
         if kind == show_kind::CALL && !self.vox_call_covers(vid, bell) {
             return None;
         }
+        // VOX-MOMENTS hook 3: a moment is not for everyone (the puddles are the children's)
+        if crate::vox_ext::moments::is_moment(kind) && !crate::vox_ext::moments::joins(kind, ax.age, v.prof) {
+            return self.vox_birth_pick(cfg, v, ax, vid, tod);
+        }
         let (from, to) = ev::window(kind, cfg);
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
             return Some((super::schedule::PHASE_EVENT, pos(bell)));
@@ -574,6 +578,8 @@ impl World {
                     }
                 }
             }
+            // VOX-MOMENTS hook 3: the village-life moments (`moments.rs`)
+            k if crate::vox_ext::moments::is_moment(k) => self.vox_moment_show_tick(e, ax, vid, target, k),
             _ => {}
         }
     }

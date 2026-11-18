@@ -27,6 +27,7 @@ pub mod gear;
 pub mod guards;
 pub mod hostile;
 pub mod larder;
+pub mod moments;
 pub mod moving;
 pub mod nbt;
 pub mod patrols;

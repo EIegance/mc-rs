@@ -16,6 +16,7 @@ pub mod home_score;
 pub mod hostile;
 pub mod ledger;
 pub mod levels;
+pub mod moments;
 pub mod needs;
 pub mod prof;
 pub mod ranks;
@@ -164,6 +165,8 @@ pub struct VoxRuntime {
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
     /// VOX-THREATS: the live threats, their mobs, the awareness, the masons' claims (`world/vox/threat.rs`; never saved).
     pub threat: crate::world::vox::threat::ThreatRt,
+    /// VOX-MOMENTS: the due village-life moments, the rain and harvest marks (`world/vox/moments.rs`; never saved).
+    pub life: moments::LifeRt,
 }
 
 impl VoxRuntime {
