@@ -356,7 +356,12 @@ impl World {
     pub(super) fn vox_villager_try_damage(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64) -> bool {
         let amount = l.attack_damage_value().unwrap_or(1.0) as f32;
         let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
-        self.mob_deal_damage(attacker, target, amount)
+        let hit = self.mob_deal_damage(attacker, target, amount);
+        if hit {
+            // H2: the sword wears when it strikes (nothing without the overhaul's work switch)
+            self.vox_guard_strike_wear(l);
+        }
+        hit
     }
 
     // ---- the golem's goals (routed from the villager goals)

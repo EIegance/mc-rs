@@ -5,7 +5,6 @@ use super::guards::guard_bed;
 use super::walk::unreach;
 use super::walk_tests::{flat, put, run, spawn, vox_of};
 use super::*;
-use crate::vox_ext::types::flag;
 
 #[test]
 fn p2_the_retry_wait_doubles_with_each_give_up_of_a_kind_and_the_dawn_resets_it() {
@@ -89,7 +88,7 @@ fn p2_a_carrier_ends_the_delivery_when_the_walk_was_given_up() {
         let v = vox_of(&w, id);
         if v.to.is_none() {
             ended = Some(k);
-            assert!(v.flags & flag::DELIVERED != 0);
+            assert_eq!(v.walks, u8::MAX, "nothing left to carry today");
             break;
         }
     }

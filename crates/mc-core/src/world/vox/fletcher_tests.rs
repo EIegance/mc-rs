@@ -124,6 +124,7 @@ fn vox_a59_a_fletcher_walks_the_bow_and_then_the_arrows_to_the_post() {
     // the next day's walk (one a day: the dawn evaluation clears the flag, which this village-less test world has none of) brings the arrows
     let mut v = vox_of(&w, id);
     v.flags &= !flag::DELIVERED;
+    v.walks = 0;
     let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) else { panic!() };
     m.vil.vox = Some(share(v));
     for _ in 0..60 {

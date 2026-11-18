@@ -414,10 +414,10 @@ impl World {
                 if prof == Prof::Farmer {
                     self.vox_farm_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, *task);
                     if cfg.parts.work && *task % 100 == 50 {
-                        self.vox_work_produce(&cfg, ax, day);
+                        self.vox_work_produce(&cfg, e, ax, day);
                     }
                 } else if *task % 100 == 0 {
-                    self.vox_produce(&cfg, ax, day);
+                    self.vox_produce(&cfg, e, ax, day);
                 }
             }
             PHASE_GEAR => {
@@ -544,10 +544,10 @@ impl World {
     }
 
     /// Daily production of the food roles (plan 1.12 with round 17): a fisherman whose water exists brings fish, a butcher's pen is handled at dawn.
-    fn vox_produce(&mut self, cfg: &VoxConfig, ax: &mut AnimalCtx, day: i64) {
+    fn vox_produce(&mut self, cfg: &VoxConfig, e: &EntityBase, ax: &mut AnimalCtx, day: i64) {
         if cfg.parts.work {
             // alpha 5 (A5-3): the producers store what they make (`stores.rs`)
-            self.vox_work_produce(cfg, ax, day);
+            self.vox_work_produce(cfg, e, ax, day);
             return;
         }
         let Some(v) = ax.vil.vox.as_deref() else { return };

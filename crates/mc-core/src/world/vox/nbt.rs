@@ -12,7 +12,8 @@ use mc_jvm::JString;
 /// 3: the guard's `Dry` and `Killed` keys (SAVE-AUDIT 1115: a build that does not know a key reads a record of a higher version raw and writes it back
 /// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
 /// 4: alpha 5 (A5-0) added `Xp`, `Duty`, `Carry` and `To` to the villager; a V3 record loads with `Xp` converted from its `Prog` (1.7), no duty, nothing carried.
-pub const VERSION: i32 = 4;
+/// 5: H2 added `Walks` (the delivery walks started today); a V4 record loads with 0.
+pub const VERSION: i32 = 5;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
 /// 4: alpha 5 (A5-0) added the top-level `Stores` (the workstations' villager-only stores); a V3 file loads with none.
@@ -167,6 +168,9 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     if let Some(t) = v.to {
         n.put("To", Nbt::IntArray(t.to_vec()));
     }
+    if v.walks != 0 {
+        n.put("Walks", Nbt::Byte(v.walks as i8));
+    }
     if v.origin_uuid != (0, 0) {
         n.put("OriginMost", Nbt::Long(v.origin_uuid.0));
         n.put("OriginLeast", Nbt::Long(v.origin_uuid.1));
@@ -254,6 +258,7 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.duty = gi(n, "Duty").map_or(0, |d| d.clamp(0, crate::vox_ext::types::duty::MAX as i32) as u8);
     v.carry = n.get_compound("Carry").and_then(stack_from_nbt);
     v.to = ga(n, "To");
+    v.walks = gi(n, "Walks").map_or(0, |d| (d & 0xFF) as u8);
     v.origin_uuid = (gl(n, "OriginMost").unwrap_or(0), gl(n, "OriginLeast").unwrap_or(0));
     if let Some(l) = n.get_list("Offers") {
         for e in &l.elements {
@@ -652,6 +657,20 @@ mod tests {
     // ---- alpha 5 (A5-0): `Vox` V4 and `mcrs_villages.dat` V4
 
     #[test]
+    fn vox_h2_the_walks_of_the_day_round_trip_and_a_record_without_them_reads_none() {
+        let mut v = VoxVillager::fresh(1);
+        assert!(vox_to_nbt(&v).get("Walks").is_none(), "none today writes no key");
+        for walks in [0u8, 2, u8::MAX] {
+            v.walks = walks;
+            assert_eq!(vox_from_nbt(&vox_to_nbt(&v)).expect("reads").walks, walks, "{walks}");
+        }
+        // a V4 record (no `Walks`) loads with none
+        let mut n = vox_to_nbt(&VoxVillager::fresh(1));
+        n.put("V", Nbt::Byte(4));
+        assert_eq!(vox_from_nbt(&n).expect("reads").walks, 0);
+    }
+
+    #[test]
     fn vox_a5_a_v4_villager_round_trips_xp_duty_carry_and_destination() {
         use crate::vox_ext::types::duty;
         let mut v = VoxVillager::fresh(1);
@@ -661,9 +680,9 @@ mod tests {
         v.carry = Some(ItemStack::new(306, 1, 17));
         v.to = Some([-4, 65, 12]);
         let n = vox_to_nbt(&v);
-        assert_eq!(gi(&n, "V"), Some(4));
+        assert_eq!(gi(&n, "V"), Some(VERSION));
         let back = vox_from_nbt(&n).expect("reads");
-        assert_eq!((back.xp, back.duty, back.to, back.version), (83, duty::GEARING, Some([-4, 65, 12]), 4));
+        assert_eq!((back.xp, back.duty, back.to, back.version), (83, duty::GEARING, Some([-4, 65, 12]), VERSION as u8));
         let c = back.carry.expect("the carried stack");
         assert_eq!((c.id, c.size, c.metadata), (306, 1, 17));
         // nothing carried / no duty writes no keys, and an out of range duty reads as the highest valid one
@@ -702,13 +721,13 @@ mod tests {
         n.remove("Xp");
         n.put("V", Nbt::Byte(3));
         assert_eq!(vox_from_nbt(&n).unwrap().xp, 0);
-        // a V4 record's own Xp wins over its Prog
+        // a V4 (or later) record's own Xp wins over its Prog
         let mut w = v.clone();
         w.xp = 7;
         assert_eq!(vox_from_nbt(&vox_to_nbt(&w)).unwrap().xp, 7);
-        // a V5 record is a newer build's: kept raw, not read
+        // a record one version above ours is a newer build's: kept raw, not read
         let mut newer = vox_to_nbt(&v);
-        newer.put("V", Nbt::Byte(5));
+        newer.put("V", Nbt::Byte(VERSION as i8 + 1));
         assert!(is_newer_version(&newer) && vox_from_nbt(&newer).is_none());
         assert!(!is_newer_version(&vox_to_nbt(&v)));
     }

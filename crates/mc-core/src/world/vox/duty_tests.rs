@@ -188,9 +188,11 @@ fn vox_a5_the_gear_moves_between_body_and_store_wears_at_night_and_a_worn_out_pi
     w.vox_gear_down(&cfg, &mut m.living, &mut v, POST);
     assert_eq!(w.vox.as_ref().unwrap().stores[&POST].items.len(), 5);
     assert_eq!(m.living.attack_damage, Some(2.0));
-    // a night's duty wears each piece (real item damage)
+    // a night's duty: the gear goes on as it is, the wear comes at the dawn (H2: two of the five pieces, real item damage)
     w.vox_gear_up(&cfg, &mut m.living, &mut v, POST, None, true);
-    assert!(m.living.equipment.iter().flatten().all(|s| s.metadata > 0), "{:?}", m.living.equipment);
+    assert!(m.living.equipment.iter().flatten().all(|s| s.metadata == 0), "{:?}", m.living.equipment);
+    w.vox_night_wear(&cfg, &mut m.living, POST, 1, 0);
+    assert_eq!(m.living.equipment.iter().flatten().filter(|s| s.metadata > 0).count(), 2, "{:?}", m.living.equipment);
     w.vox_gear_down(&cfg, &mut m.living, &mut v, POST);
     // a used-up helmet is not worn: the next set lacks it; the others are
     {
