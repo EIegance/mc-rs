@@ -662,6 +662,7 @@ impl LodClient {
 
     /// The light of a block's neighbourhood changed (with the ring on, the chunk's distant terrain follows; without it light changes are not noted).
     pub fn light_changed(&mut self, x: i32, z: i32, now: Instant) {
+        dbg_src("light", x >> 4, z >> 4);
         if self.ring.is_some() {
             self.chunk_changed(x >> 4, z >> 4, now);
         }
@@ -669,6 +670,7 @@ impl LodClient {
 
     /// A chunk packet put chunk (cx, cz) in the world.
     pub fn chunk_loaded(&mut self, cx: i32, cz: i32, now: Instant) {
+        dbg_src("loaded", cx, cz);
         if !self.live {
             return;
         }
@@ -681,6 +683,7 @@ impl LodClient {
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
     pub fn chunk_changed(&mut self, cx: i32, cz: i32, now: Instant) {
+        dbg_src("changed", cx, cz);
         if !self.live {
             return;
         }
@@ -691,10 +694,12 @@ impl LodClient {
 
     /// A block change at block column (x, z).
     pub fn block_changed(&mut self, x: i32, z: i32, now: Instant) {
+        dbg_src("block", x >> 4, z >> 4);
         self.chunk_changed(x >> 4, z >> 4, now);
     }
 
     pub fn chunk_unloaded(&mut self, cx: i32, cz: i32) {
+        dbg_src("unloaded", cx, cz);
         if let Some(i) = &self.ingest {
             i.unmark_live(cx, cz);
         }
@@ -738,6 +743,7 @@ impl LodClient {
             crate::net_client::chunks::tap_unwatch(chunk_key.0, chunk_key.1);
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
+            dbg_src("SUBMIT", chunk_key.0, chunk_key.1);
             let prio = dist2(chunk_key, center) as u64;
             ingest.submit_chunks(self.dim as i8, self.has_sky, prio, vec![snap]);
             self.submitted += 1;
@@ -836,6 +842,13 @@ impl Drop for LodClient {
                 }
             });
         }
+    }
+}
+
+fn dbg_src(src: &str, cx: i32, cz: i32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("MC_LOD_SRC_LOG").is_some()) {
+        eprintln!("[lod-src] t{} {} {} {}", crate::bench::tick_index(), src, cx, cz);
     }
 }
 
