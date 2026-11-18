@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(unpack_quad(*ups[0]).8, crate::morph::top_byte(1));
         // a side of the section (no neighbour: open): the top row of voxels is its own quad that carries the rise, the rows below one plain quad
         let east: Vec<_> = m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_EAST).map(|q| (unpack_quad(*q), crate::morph::quad_rise(q))).collect();
-        assert_eq!(east.len(), 2);
+        assert_eq!(east.len(), 2, "{east:?}");
         assert!(east.iter().any(|(q, r)| (q.1, q.4, *r) == (10, 1, 1)), "the top voxel's side face rises with the top");
         assert!(east.iter().any(|(q, r)| (q.1, q.4, *r) == (0, 10, 0)), "the wall below does not move");
         assert!(m.solid.iter().all(|q| unpack_quad(*q).5 != FACE_DOWN || q[1] >> 24 == 0), "a bottom face never moves");
