@@ -13,7 +13,8 @@ use crate::vox_ext::{VoxParts, VoxVillager};
 const JOB: [i32; 3] = [2, 61, 0];
 
 fn cfg0() -> VoxConfig {
-    VoxConfig { schedule_offset: 0, ..Default::default() }
+    // (day 0 is a full moon: the plain day here, as in `kids_tests.rs`)
+    VoxConfig { schedule_offset: 0, moon_full_watch: false, moon_rest_day: false, ..Default::default() }
 }
 
 /// A pond of water sources at y 59..=60 over x 6..=14, z -6..=6 (the flat world's stone dug out); the bank is x 5 (and z -7, z 7, x 15).

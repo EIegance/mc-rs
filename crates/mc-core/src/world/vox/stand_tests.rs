@@ -163,11 +163,13 @@ fn twenty_villagers_gathering_at_the_bell_stand_on_distinct_cells() {
         vs.push(gatherer(&mut w, 0.5 + 12.0 * a.cos(), 0.5 + 12.0 * a.sin()));
     }
     run(&mut w, DAY1 + 9000, 700);
-    for (k, more) in [(1, 500), (2, 1000), (3, 2000)] {
-        eprintln!("TRACE after {k}: standing {}", vs.iter().filter(|&&id| nav_done(&w, id)).count());
-        run(&mut w, DAY1 + 9700 + (k - 1) * 1000, more);
+    // (the crowd takes its time to settle: the last ones step in as the first ones are standing)
+    let mut t = DAY1 + 9700;
+    while vs.iter().filter(|&&id| nav_done(&w, id)).count() < 16 && t < DAY1 + 10900 {
+        run(&mut w, t, 100);
+        t += 100;
     }
-    eprintln!("TRACE final: standing {}", vs.iter().filter(|&&id| nav_done(&w, id)).count());
+    eprintln!("TRACE settled at +{}: standing {}", t - DAY1 - 9000, vs.iter().filter(|&&id| nav_done(&w, id)).count());
     for &id in &vs {
         let p = at(&w, id);
         eprintln!("TRACE {id} phase={} done={} pos=({:.1},{:.1}) cell={:?}", phase(&w, id), nav_done(&w, id), p.0, p.2, w.vox_stand_of(id));
