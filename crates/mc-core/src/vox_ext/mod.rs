@@ -104,6 +104,21 @@ pub struct VoxWalk {
     pub failed_n: u8,
 }
 
+/// H4 (F8): what a patrol remembers of itself (runtime; `VoxRuntime::squads`, by (the vanilla village arena index of its guards, patrol id)): its leader
+/// (entity id and UUID; kept while it is alive and out tonight, else the election of the whole patrol by rank), the way it marches (degrees, Minecraft
+/// yaw: from the leader's movement, never from where it looks), where the leader stood when the heading was last taken, the patrol's members around the
+/// leader (entity ids, sorted: the one villager query of a step, read by every member) and the world time that list was built. Cleared per village at the
+/// muster; a load starts empty (the first step elects again).
+#[derive(Clone, Debug, Default)]
+pub struct SquadRt {
+    pub leader: u64,
+    pub leader_uuid: (i64, i64),
+    pub heading: f32,
+    pub last: (f64, f64),
+    pub members: Vec<u64>,
+    pub built: i64,
+}
+
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
 #[derive(Clone, Debug, Default)]
 pub struct VoxRuntime {
@@ -168,6 +183,10 @@ pub struct VoxRuntime {
     /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
     /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
     pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
+    /// H4: the patrols' leaders, headings and member lists (`world/vox/patrols.rs`), and the villager queries made for those lists (a counter for the
+    /// tests and benches, like `path_budget.searches`).
+    pub squads: std::collections::HashMap<(Option<usize>, u8), SquadRt>,
+    pub squad_queries: u64,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
     /// VOX fisher: each fisherman's (entity id) fishing spots and the stage of its throw (`world/vox/fisher.rs`); runtime, never saved.
