@@ -21,7 +21,7 @@ pub const SPRUCE: u8 = 1;
 pub const BIRCH: u8 = 2;
 pub const JUNGLE: u8 = 3;
 /// No tree's top leaf is higher than this over its base.
-pub const MAX_TOP: i32 = 26;
+pub const MAX_TOP: i32 = 32;
 
 /// SplitMix64 over (seed, two coordinates, a salt): the one source of the forests' randomness (no `Random`, no state).
 pub fn mix(seed: i64, a: i32, b: i32, salt: u32) -> u64 {
@@ -46,6 +46,11 @@ pub enum Shape {
     Cone { bare: i32 },
     /// `WorldGenShrub`: one log and a dome of leaves of radius 2, 1, 0.
     Shrub,
+    /// `WorldGenBigTree` (the big oak): a trunk and a round crown of radius `r` ending `height` over the base, a little thinned at its rim.
+    Ball { r: i32 },
+    /// `WorldGenHugeTrees` (the huge jungle tree): a 2 x 2 trunk, a parasol of three discs (radius 5, 4, 3) on top and discs of radius 3, 2, 1 on branch
+    /// ends four blocks out, every two to five blocks down the upper half.
+    Huge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,13 +72,41 @@ impl Tree {
         match self.shape {
             Shape::Round { r } => r,
             Shape::Cone { .. } | Shape::Shrub => 2,
+            Shape::Ball { r } => r,
+            Shape::Huge => 5,
         }
+    }
+
+    /// The farthest a leaf is from the trunk's place along an axis (the huge tree's branch ends: 4 + 3 + the 2 x 2 trunk's second cell).
+    pub fn reach(&self) -> i32 {
+        match self.shape {
+            Shape::Huge => 8,
+            _ => self.radius() + 1,
+        }
+    }
+
+    /// The jungle trees hang vines (on the trunk and the canopy's edge) that the clear-space check of a later tree near them refuses.
+    pub fn has_vines(&self) -> bool {
+        self.wood == JUNGLE && !matches!(self.shape, Shape::Shrub)
+    }
+
+    /// The trunk's cells from its place: one, or the 2 x 2 of the huge tree.
+    pub fn trunk(&self) -> &'static [(i32, i32)] {
+        match self.shape {
+            Shape::Huge => &[(0, 0), (1, 0), (0, 1), (1, 1)],
+            _ => &[(0, 0)],
+        }
+    }
+
+    /// A number in `0..n` from the tree's hash and a counter (the huge tree's branch draws).
+    fn draw(&self, k: u32, n: u32) -> u32 {
+        (mix(self.hash as i64, k as i32, 0x7A, 0xB7) >> 20) as u32 % n
     }
 
     /// The highest leaf, in blocks over the base (the base is the block over the ground).
     pub fn top(&self) -> i32 {
         match self.shape {
-            Shape::Round { .. } | Shape::Cone { .. } => self.height,
+            Shape::Round { .. } | Shape::Cone { .. } | Shape::Ball { .. } | Shape::Huge => self.height,
             Shape::Shrub => 2,
         }
     }
@@ -117,6 +150,54 @@ impl Tree {
                     layer(dy, 2 - dy, false, self);
                 }
             }
+            Shape::Ball { r } => {
+                // (a squashed sphere: its middle `r` under the top; the rim keeps one leaf in three of what is outside 0.6 of the radius)
+                let mid = self.height - r;
+                for dy in (self.height - 2 * r).max(0)..=self.height {
+                    let up = dy - mid;
+                    let rad2 = r * r - up * up + r;
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            let d2 = dx * dx + dz * dz;
+                            if d2 > rad2 || (d2 * 5 > rad2 * 3 && !self.corner_kept(dx, dy, dz) && self.corner_kept(dz, dy, dx + 1)) {
+                                continue;
+                            }
+                            f(dx, dy, dz);
+                        }
+                    }
+                }
+            }
+            Shape::Huge => {
+                // WorldGenHugeTrees.placeLeavesRing: a disc round the 2 x 2 trunk's corner, a quarter of its rim cells missing
+                let mut ring = |cx: i32, cz: i32, layer: i32, r: i32, t: &Tree| {
+                    for dx in cx - r..=cx + r + 1 {
+                        for dz in cz - r..=cz + r + 1 {
+                            let (ox, oz) = (dx - cx, dz - cz);
+                            let d2 = ox * ox + oz * oz;
+                            let in_ring = (ox >= 0 || oz >= 0 || d2 <= r * r) && (ox <= 0 && oz <= 0 || d2 <= (r + 1) * (r + 1));
+                            let hole = d2 > (r - 1) * (r - 1) && (t.hash >> ((dx * 7 + dz * 13 + layer * 3).rem_euclid(30) * 2)) & 3 == 0;
+                            if in_ring && !hole {
+                                f(dx, layer, dz);
+                            }
+                        }
+                    }
+                };
+                let h = self.height;
+                for layer in h - 2..=h {
+                    ring(0, 0, layer, 2 + 1 - (layer - h), self);
+                }
+                let mut yy = h - 2 - self.draw(0, 4) as i32;
+                let mut k = 1;
+                while yy > h / 2 {
+                    let angle = self.draw(k, 3600) as f32 * (std::f32::consts::TAU / 3600.0);
+                    let (bx, bz) = ((0.5 + angle.cos() * 4.0) as i32, (0.5 + angle.sin() * 4.0) as i32);
+                    for layer in yy - 2..=yy {
+                        ring(bx, bz, layer, 1 - (layer - yy), self);
+                    }
+                    yy -= 2 + self.draw(k + 1, 4) as i32;
+                    k += 2;
+                }
+            }
         }
     }
 
@@ -137,8 +218,7 @@ pub struct Forest {
 
 fn oak(h: u64) -> (Shape, i32, u8, u8) {
     if (h >> 16).is_multiple_of(10) {
-        // (the big oak, as a wide round canopy)
-        (Shape::Round { r: 3 }, 7 + ((h >> 24) % 5) as i32, OAK, OAK)
+        (Shape::Ball { r: 4 }, 8 + ((h >> 24) % 6) as i32, OAK, OAK)
     } else {
         (Shape::Round { r: 2 }, 4 + ((h >> 24) % 3) as i32, OAK, OAK)
     }
@@ -168,12 +248,12 @@ fn swamp(h: u64) -> (Shape, i32, u8, u8) {
 }
 
 fn jungle(h: u64) -> (Shape, i32, u8, u8) {
-    // BiomeGenJungle: one in ten a big oak, else one in two a shrub, else one in three the huge tree, else the jungle tree
-    match (h >> 16) % 30 {
-        0..=2 => (Shape::Round { r: 3 }, 7 + ((h >> 24) % 5) as i32, OAK, OAK),
-        3..=16 => (Shape::Shrub, 1, JUNGLE, OAK),
-        17..=20 => (Shape::Round { r: 3 }, 10 + ((h >> 24) % 16) as i32, JUNGLE, JUNGLE),
-        _ => (Shape::Round { r: 2 }, 4 + ((h >> 24) % 7) as i32, JUNGLE, JUNGLE),
+    // BiomeGenJungle: one in ten a big oak, else one in two a shrub, else one in three the huge tree, else the jungle tree (WorldGenTrees: 4 + rand(7) + rand(3))
+    match (h >> 16) % 1000 {
+        0..=99 => (Shape::Ball { r: 4 }, 8 + ((h >> 24) % 6) as i32, OAK, OAK),
+        100..=549 => (Shape::Shrub, 1, JUNGLE, OAK),
+        550..=699 => (Shape::Huge, 10 + ((h >> 28) % 20) as i32 + ((h >> 40) % 3) as i32, JUNGLE, JUNGLE),
+        _ => (Shape::Round { r: 2 }, 4 + ((h >> 24) % 7) as i32 + ((h >> 40) % 3) as i32, JUNGLE, JUNGLE),
     }
 }
 
@@ -202,13 +282,52 @@ pub fn trees_of_chunk(seed: i64, cx: i32, cz: i32, biome: u8) -> Vec<Tree> {
         let hash = mix(seed, cx, cz, i + 1);
         let (shape, height, wood, leaf) = (f.pick)(hash);
         let mut t = Tree { x: 0, z: 0, height, wood, leaf, shape, hash };
-        let r = t.radius() as u64;
-        let span = 16 - 2 * r;
-        t.x = (r + (hash & 0xFF) % span) as u8;
-        t.z = (r + ((hash >> 8) & 0xFF) % span) as u8;
-        let covered = out.iter().any(|o| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs()) <= o.radius());
-        if !covered {
+        // (anywhere in the chunk: a canopy reaches over the chunk's edge, and the chunks it reaches into take it in: [`trees_near`])
+        t.x = ((hash & 0xFF) % 16) as u8;
+        t.z = (((hash >> 8) & 0xFF) % 16) as u8;
+        let dist = |o: &Tree| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs());
+        // (a try under an earlier canopy grows nothing; and the generators' clear-space checks: the spruce and the pine take only air and leaves in their crown's
+        // radius, so no trunk stands within 3; the jungle trees and the huge tree refuse the vines the earlier jungle trees hang: within 3, the huge one 5)
+        let blocked = out.iter().any(|o| {
+            let d = dist(o);
+            d <= o.radius()
+                || (matches!(t.shape, Shape::Cone { .. }) && d <= 3)
+                || (o.has_vines() && match t.shape {
+                    Shape::Huge => d <= 5,
+                    Shape::Round { .. } => t.wood == JUNGLE && d <= 3,
+                    Shape::Ball { .. } => d <= 3,
+                    _ => false,
+                })
+        });
+        // (and the terrain: the conifers and the huge tree take no block but air and leaves in their crown's radius, so a rise beside the trunk stops them: one
+        // in four conifers and one in three huge trees stand on a slope that does)
+        let slope = (hash >> 50) % 12;
+        let on_slope = match t.shape {
+            Shape::Cone { .. } => slope < 3,
+            Shape::Huge => slope < 4,
+            _ => false,
+        };
+        if !blocked && !on_slope {
             out.push(t);
+        }
+    }
+    out
+}
+
+/// The trees whose canopies reach into chunk `(cx, cz)`: the trees of its eight neighbours and its own as `(x, z, tree)`, the trunk's place in blocks from the
+/// chunk's corner (-16..32). `biome_of(cx, cz)` is a chunk's forest biome (the biome of its middle column). A tree is a place and a shape: the ground it
+/// stands on is the caller's, and a tree whose trunk is in a neighbour is drawn on the ground at the nearest column of this chunk.
+pub fn trees_near(seed: i64, cx: i32, cz: i32, mut biome_of: impl FnMut(i32, i32) -> u8) -> Vec<(i32, i32, Tree)> {
+    let mut out = Vec::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            for t in trees_of_chunk(seed, cx + dx, cz + dz, biome_of(cx + dx, cz + dz)) {
+                let (x, z) = (dx * 16 + t.x as i32, dz * 16 + t.z as i32);
+                let reach = t.reach();
+                if x + reach >= 0 && x - reach < 16 && z + reach >= 0 && z - reach < 16 {
+                    out.push((x, z, t));
+                }
+            }
         }
     }
     out
@@ -217,16 +336,26 @@ pub fn trees_of_chunk(seed: i64, cx: i32, cz: i32, biome: u8) -> Vec<Tree> {
 /// What a biome's forest is on average (levels 4 and up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stats {
-    /// Trees that grow in a chunk (the tries that are not under an earlier canopy).
+    /// Trees that grow in a chunk (the tries that are not blocked).
     pub per_chunk: f32,
     /// Leaf blocks of one tree.
     pub leaf_blocks: f32,
     /// The most common leaf type.
     pub leaf: u8,
+    /// The fraction of the ground columns whose top is a leaf (from above, the canopy's cover).
+    pub cover: f32,
+    /// The canopy's height over the ground (the top leaf's row + 1) at 32 evenly spaced quantiles of the covered columns, ascending.
+    pub tops: [u8; 32],
 }
 
-/// The averages of the biome's tree list over a fixed sample of chunks (seed-independent, so a node's statistics do not depend on where it is).
+static STATS: [std::sync::OnceLock<Option<Stats>>; 256] = [const { std::sync::OnceLock::new() }; 256];
+
+/// The averages of the biome's tree list over a fixed sample of chunks (seed-independent, so a node's statistics do not depend on where it is; made once).
 pub fn stats(biome: u8) -> Option<Stats> {
+    *STATS[biome as usize].get_or_init(|| compute_stats(biome))
+}
+
+fn compute_stats(biome: u8) -> Option<Stats> {
     forest_of(biome)?;
     let (mut trees, mut blocks, mut kinds) = (0u32, 0u64, [0u32; 4]);
     let mut i = 0;
@@ -242,7 +371,41 @@ pub fn stats(biome: u8) -> Option<Stats> {
         return None;
     }
     let leaf = (0..4u8).max_by_key(|&k| (kinds[k as usize], 3 - k)).unwrap_or(OAK);
-    Some(Stats { per_chunk: trees as f32 / i as f32, leaf_blocks: blocks as f32 / trees as f32, leaf })
+    // the canopy seen from above: per ground column the highest leaf row + 1, over a sample of 192 chunks (a tree's own chunk and its neighbours' reaching in)
+    let (mut covered, mut cols) = (0u64, 0u64);
+    let mut hist = [0u64; MAX_TOP as usize + 2];
+    for k in 0..192 {
+        let (cx, cz) = (k * 7 + 3, 100 - k * 3);
+        let mut top = [0u8; 256];
+        for (x, z, t) in trees_near(0x5EED, cx, cz, |_, _| biome) {
+            t.for_each_leaf(|dx, dy, dz| {
+                let (lx, lz) = (x + dx, z + dz);
+                if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                    let c = (lz * 16 + lx) as usize;
+                    top[c] = top[c].max((dy + 1) as u8);
+                }
+            });
+        }
+        for &h in &top {
+            cols += 1;
+            if h > 0 {
+                covered += 1;
+                hist[(h as usize).min(MAX_TOP as usize + 1)] += 1;
+            }
+        }
+    }
+    let mut tops = [1u8; 32];
+    let mut acc = 0u64;
+    let mut h = 0usize;
+    for (q, t) in tops.iter_mut().enumerate() {
+        let want = (covered as f64 * (q as f64 + 0.5) / 32.0) as u64;
+        while acc <= want && h < hist.len() {
+            acc += hist[h];
+            h += 1;
+        }
+        *t = h.saturating_sub(1).clamp(1, MAX_TOP as usize + 1) as u8;
+    }
+    Some(Stats { per_chunk: trees as f32 / i as f32, leaf_blocks: blocks as f32 / trees as f32, leaf, cover: covered as f32 / cols.max(1) as f32, tops })
 }
 
 /// The leaf blocks counted in the voxels of a far node (levels 2 and up): `blocks[((vy - vy0) * 32 + vz) * 32 + vx]`.
@@ -253,11 +416,13 @@ pub struct Canopy {
     pub leaf: Vec<u8>,
     /// The highest voxel row that holds leaves (`vy0 - 1`: none).
     pub top_vy: i64,
+    /// Levels 4 and up: the voxel columns (`vz * 32 + vx`) whose canopy lies inside their ground voxel: it is the leaves' voxel instead (the row holding the ground's top).
+    pub ground: Vec<bool>,
 }
 
 impl Canopy {
     pub fn new(vy0: i64, ny: usize) -> Canopy {
-        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1 }
+        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1, ground: vec![false; 1024] }
     }
 
     pub fn add(&mut self, vx: usize, vy: i64, vz: usize, blocks: f32, leaf: u8) {
@@ -289,19 +454,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chunks_trees_are_a_pure_function_and_stay_in_their_chunk() {
+    fn a_chunks_trees_are_a_pure_function_and_stay_within_reach() {
         for biome in [3u8, 4, 5, 6, 21] {
             for (cx, cz) in [(0, 0), (-7, 3), (100_000, -100_000)] {
                 let a = trees_of_chunk(42, cx, cz, biome);
                 assert_eq!(a, trees_of_chunk(42, cx, cz, biome), "biome {biome}: the same call, the same trees");
                 for t in &a {
-                    let r = t.radius();
-                    assert!((r..16 - r).contains(&(t.x as i32)) && (r..16 - r).contains(&(t.z as i32)), "biome {biome}: the trunk keeps the radius from the edge");
+                    assert!(t.x < 16 && t.z < 16, "biome {biome}: the trunk is in its chunk");
                     assert!(t.top() <= MAX_TOP && t.height >= 1);
                     let mut n = 0;
                     t.for_each_leaf(|dx, dy, dz| {
                         n += 1;
-                        assert!((0..16).contains(&(t.x as i32 + dx)) && (0..16).contains(&(t.z as i32 + dz)), "biome {biome}: a leaf left the chunk");
+                        assert!(dx.abs() <= t.reach() && dz.abs() <= t.reach(), "biome {biome}: a leaf {dx} {dz} out of the reach {}", t.reach());
                         assert!((0..=t.top()).contains(&dy), "biome {biome}: leaf row {dy} of a tree {} high", t.top());
                     });
                     assert!(n >= 5, "biome {biome}: a tree of {n} leaves");
@@ -310,6 +474,35 @@ mod tests {
         }
         assert_ne!(trees_of_chunk(42, 0, 0, 4), trees_of_chunk(43, 0, 0, 4), "the seed moves the trees");
         assert_ne!(trees_of_chunk(42, 0, 0, 4), trees_of_chunk(42, 1, 0, 4), "the chunk moves the trees");
+    }
+
+    #[test]
+    fn the_trees_near_a_chunk_are_the_ones_that_reach_it() {
+        let near = trees_near(7, 3, -2, |_, _| 21);
+        let own = trees_of_chunk(7, 3, -2, 21);
+        assert!(own.iter().all(|t| near.iter().any(|(x, z, n)| n == t && *x == t.x as i32 && *z == t.z as i32)), "its own trees are all there");
+        assert!(near.len() > own.len(), "a jungle's canopies reach over the edges");
+        for (x, z, t) in &near {
+            assert!(x + t.reach() >= 0 && x - t.reach() < 16 && z + t.reach() >= 0 && z - t.reach() < 16);
+        }
+        assert!(trees_near(7, 3, -2, |_, _| 1).is_empty(), "plains have none");
+    }
+
+    #[test]
+    fn the_huge_jungle_tree_has_a_parasol_and_a_two_by_two_trunk() {
+        let t = Tree { x: 8, z: 8, height: 20, wood: JUNGLE, leaf: JUNGLE, shape: Shape::Huge, hash: 0x1234_5678_9ABC_DEF0 };
+        assert_eq!(t.trunk().len(), 4);
+        let (mut top_rows, mut widest) = ([0u32; 3], 0);
+        t.for_each_leaf(|dx, dy, dz| {
+            if dy >= 18 {
+                top_rows[(dy - 18) as usize] += 1;
+            }
+            widest = widest.max(dx.abs()).max(dz.abs());
+            assert!((0..=20).contains(&dy));
+        });
+        assert!(top_rows.iter().all(|&n| n > 15), "the three discs of the parasol: {top_rows:?}");
+        assert!(top_rows[0] > top_rows[2], "wider at the bottom: {top_rows:?}");
+        assert!((5..=8).contains(&widest), "reach {widest}");
     }
 
     #[test]

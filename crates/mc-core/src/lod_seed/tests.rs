@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 3, "the forests changed the cached seed sections");
+    assert_eq!(SAMPLER_VERSION, 4, "the forests changed the cached seed sections");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);
@@ -535,14 +535,15 @@ fn count_block(node: &BTreeMap<i32, Section>, id: u8) -> usize {
 }
 
 /// Every voxel whose block differs between `on` and `off` is a leaf or a log in what was air (the light under a canopy differs too: not compared).
-fn only_trees_differ(on: &BTreeMap<i32, Section>, off: &BTreeMap<i32, Section>) {
+fn only_trees_differ(on: &BTreeMap<i32, Section>, off: &BTreeMap<i32, Section>, swap_ok: bool) {
     for (sy, a) in on {
         for i in 0..mc_lod::SECTION_VOLUME {
             let (va, vb) = (a.get_index(i), off.get(sy).map_or(voxel::OPEN_AIR, |b| b.get_index(i)));
             if voxel::state(va) != voxel::state(vb) {
                 let tree = is_block(va, forest::LEAVES) || is_block(va, forest::LOG);
                 assert!(tree, "row {sy} voxel {i}: {va:x?} over {vb:x?} is not a tree");
-                assert!(voxel::is_air(vb), "row {sy} voxel {i}: a tree replaced {vb:x?}");
+                // (levels 4 and up: a canopy that lies inside its ground voxel is that voxel's own top)
+                assert!(swap_ok || voxel::is_air(vb), "row {sy} voxel {i}: a tree replaced {vb:x?}");
             }
         }
     }
@@ -582,7 +583,7 @@ fn forests_off_is_the_bare_land_and_on_adds_only_trees() {
         (a.freeze, b.freeze) = (false, false);
         let (on, off) = (a.node(level, x, z), b.node(level, x, z));
         assert_eq!(count_block(&off, forest::LEAVES) + count_block(&off, forest::LOG), 0, "level {level}: the bare land has no trees");
-        only_trees_differ(&on, &off);
+        only_trees_differ(&on, &off, level >= FOREST_STATS_LEVEL);
         if level == 0 {
             assert!(count_block(&on, forest::LOG) > 0, "level 0 has trunks");
         } else {
@@ -655,7 +656,7 @@ fn far_leaf_voxels_keep_a_fill_quartile_and_a_type() {
     for level in [2u8, 4] {
         let (x, z) = a_forest_node(&i, level);
         let node = forested(&i).node(level, x, z);
-        let mut thin = 0;
+        let (mut thin, mut leaves) = (0, 0);
         for sec in node.values() {
             for k in 0..mc_lod::SECTION_VOLUME {
                 let v = sec.get_index(k);
@@ -663,10 +664,17 @@ fn far_leaf_voxels_keep_a_fill_quartile_and_a_type() {
                     let fill = mc_lod::mip::leaf_fill(v, level);
                     assert!(fill > 0.0 && fill <= 1.0);
                     thin += usize::from(fill < 1.0);
+                    leaves += 1;
                 }
             }
         }
-        assert!(thin > 0, "level {level}: a canopy that does not fill its voxels says so (LK-3 quartile)");
+        assert!(leaves > 0, "level {level}: leaves");
+        if level < FOREST_STATS_LEVEL {
+            assert!(thin > 0, "level {level}: a canopy that does not fill its voxels says so (LK-3 quartile)");
+        } else {
+            // (levels 4 and up: the cover is the chance of a leaf voxel, the voxel itself is whole)
+            assert_eq!(thin, 0, "level {level}: whole leaf voxels");
+        }
     }
 }
 
@@ -678,4 +686,41 @@ fn a_wire_config_the_generator_would_refuse_is_not_decoded() {
     let bytes = info(5, g, WorldBounds::VANILLA).to_wire();
     assert!(SeedInfo::from_wire(&bytes).is_none(), "octaves 10^8 is refused, no seed terrain");
     assert!(SeedInfo::from_wire(&vanilla(5).to_wire()).is_some(), "the vanilla config still decodes");
+}
+
+/// The snow of a cold forest sits on its canopies as thin layers at level 0; the level-1 mip has no snow cube on leaves (the renderer whitens the leaf top).
+#[test]
+fn level_one_has_no_snow_cube_on_leaves() {
+    let i = vanilla(4242);
+    let mut s = forested(&i);
+    let (mut checked, mut on_leaves) = (0usize, 0usize);
+    let mut under: BTreeMap<String, usize> = BTreeMap::new();
+    for x in 0..16 {
+        for z in -8..8 {
+            let node = s.node(1, x, z);
+            if count_block(&node, 78) < 20 || count_block(&node, forest::LEAVES) < 40 {
+                continue;
+            }
+            checked += 1;
+            for sec in node.values() {
+                for vy in 1..32usize {
+                    for vz in 0..32usize {
+                        for vx in 0..32usize {
+                            if !is_block(sec.get(vx, vy, vz), 78) {
+                                continue;
+                            }
+                            let b = sec.get(vx, vy - 1, vz);
+                            let what = if voxel::is_air(b) { "air".to_string() } else { format!("id{}", voxel::block_id(b)) };
+                            on_leaves += usize::from(is_block(b, forest::LEAVES));
+                            *under.entry(what).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no cold forest node found");
+    // (the child sections' borders are the only places a snow layer may still stand on leaves: the group below is in another child; the rest is ground snow)
+    let total: usize = under.values().sum();
+    assert!(total > 100 && on_leaves * 50 < total, "snow on leaves {on_leaves} of {total}; what the level-1 snow voxels stand on: {under:?}");
 }

@@ -33,6 +33,8 @@ pub const KINDS: usize = 3;
 pub const LAYER_WORDS: usize = (EDGE * EDGE) as usize;
 /// The slot of a biome's row in the colour table that holds its plant cover.
 pub const COVER_SLOT: usize = 6;
+/// The slot of a biome's cold marker (the far canopies' snow, `lod_tables::SNOW_BIOME`).
+pub const SNOW_SLOT: usize = 7;
 /// The plains' id (the biome of a column nothing knows).
 const PLAINS: u8 = 1;
 const UNKNOWN: u16 = 0xFFFF;

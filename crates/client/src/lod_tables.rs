@@ -181,6 +181,11 @@ pub fn plant_cover(biome: i32) -> u32 {
     ((attempts as f32 * 0.03).min(0.45) * 255.0).round() as u32
 }
 
+/// The temperature at or under which the population lays snow (`BiomeGenBase.getFloatTemperature <= 0.15`): the far canopies' snow.
+const SNOW_TEMPERATURE: f32 = 0.15;
+/// Slot 7's value of a cold biome (the shader's `SNOW_BIOME`).
+pub const SNOW_BIOME: u32 = 0x53_4E4F;
+
 /// The tint colour of a kind in a biome (`0x00RRGGBB`).
 fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
     // LOD data audit M5: a custom surface biome (an id past the vanilla 22) tints with the colours its definition carries, as the real chunks' renderer does
@@ -318,6 +323,10 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
             tints[biome as usize * 8 + kind as usize] = tint_color(colors, biome, kind);
         }
         tints[biome as usize * 8 + crate::lod_tint::COVER_SLOT] = plant_cover(biome);
+        // slot 7: the cold biomes' marker, the shader's snow on the tops of far leaf voxels (the near chunks' snow layers on the leaves, which the mips drop)
+        if mc_core::biome::Biome::by_id(biome).is_some_and(|b| b.temperature <= SNOW_TEMPERATURE) {
+            tints[biome as usize * 8 + crate::lod_tint::SNOW_SLOT] = SNOW_BIOME;
+        }
     }
     // the layers: the largest sprite edge among the tiles (a power of two, at most MAX_LAYER_EDGE), every tile's chain at that edge
     let widest = tiles.iter().skip(1).map(|t| t[1] as usize).max().unwrap_or(16).max(1);
@@ -404,7 +413,9 @@ mod tests {
         sprites.push(Sprite::test_sprite("missingno", 0, 0, 16));
         let t = build(&Atlas::test_atlas(64, 64, sprites), &colors(), 8, true);
         assert_eq!(t.tints[8 + crate::lod_tint::COVER_SLOT], plant_cover(1));
-        assert_eq!(t.tints[7], 0xFF_FFFF, "the spare slot 7 is untouched");
+        assert_eq!(t.tints[7], 0xFF_FFFF, "the ocean's slot 7 is untouched");
+        assert_eq!(t.tints[5 * 8 + 7], SNOW_BIOME, "the taiga is marked cold");
+        assert_eq!(t.tints[4 * 8 + 7], 0xFF_FFFF, "the forest is not");
     }
 
     #[test]

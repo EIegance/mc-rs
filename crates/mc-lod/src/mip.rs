@@ -190,6 +190,7 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
                     for (i, slot) in g.iter_mut().enumerate() {
                         *slot = k.get(bx + (i & 1), by + (i >> 2), bz + ((i >> 1) & 1));
                     }
+                    drop_snow_on_leaves(&mut g, |i| if by > 0 { k.get(bx + (i & 1), by - 1, bz + ((i >> 1) & 1)) } else { 0 }, table);
                     out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
                 }
             }
@@ -215,6 +216,27 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
         }
     }
     Section::from_voxels(parent, source, stamp, out, table)
+}
+
+/// The snow layer block.
+const SNOW_LAYER: u16 = 78;
+
+/// A snow layer on leaves is not a block of the mip: it would be a snow cube a voxel high on the canopy (the layer sits in the group's top layer over the
+/// leaves of its bottom layer and wins as a flat of four, or it is alone in the group over the leaves of the group below: `below(i)` is the voxel under child
+/// `i` of the bottom layer). The renderer whitens the top of far leaf voxels in cold biomes instead (`lod.wgsl`, snow on far canopies).
+fn drop_snow_on_leaves(g: &mut [Voxel; 8], below: impl Fn(usize) -> Voxel, table: &ClassTable) {
+    if !g.iter().any(|&v| voxel::block_id(v) == SNOW_LAYER) {
+        return;
+    }
+    let bare = |v: Voxel| voxel::pack(0, voxel::biome(v), voxel::light(v));
+    for i in 0..4 {
+        if voxel::block_id(g[i + 4]) == SNOW_LAYER && table.is_leaves(g[i]) {
+            g[i + 4] = bare(g[i + 4]);
+        }
+        if voxel::block_id(g[i]) == SNOW_LAYER && table.is_leaves(below(i)) {
+            g[i] = bare(g[i]);
+        }
+    }
 }
 
 /// The first level whose air voxels are sealed ([`seal_caves`]).
@@ -329,6 +351,25 @@ mod tests {
         assert_eq!(reduce_group(&[v(STONE); 8], &t), v(STONE));
         assert_eq!(reduce_group(&[AIR; 8], &t), 0);
         assert_eq!(voxel::block_id(reduce_group(&[v(WATER); 8], &t)), WATER);
+    }
+
+    #[test]
+    fn a_snow_layer_over_leaves_is_not_a_snow_cube_in_the_mip() {
+        let mut t = table();
+        t.set(78, crate::voxel::Class::Opaque, false);
+        // leaves at row 1, the snow on them at row 2 (the parity that splits them into two groups): the mip has no snow cube; on stone the snow stays
+        for (under, want_snow) in [(LEAVES, false), (STONE, true)] {
+            let child = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 1 { v(under) } else if x < 2 && z < 2 && y == 2 { v(78) } else { 0 }, &t);
+            let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &[Some(&child), None, None, None, None, None, None, None], &t);
+            assert_eq!(voxel::block_id(p.get(0, 1, 0)) == 78, want_snow, "over {under}");
+            assert_eq!(voxel::block_id(p.get(0, 0, 0)), under, "the group of the leaves / the stone is itself");
+        }
+        // the same in one group (leaves at row 0, snow on them at row 1): the leaves, as the stone keeps its snow cube
+        for (under, want_snow) in [(LEAVES, false), (STONE, true)] {
+            let child = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 0 { v(under) } else if x < 2 && z < 2 && y == 1 { v(78) } else { 0 }, &t);
+            let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &[Some(&child), None, None, None, None, None, None, None], &t);
+            assert_eq!(voxel::block_id(p.get(0, 0, 0)) == 78, want_snow, "in one group over {under}");
+        }
     }
 
     #[test]

@@ -97,6 +97,13 @@ const NOISE_P1: f32 = 1.5;
 const NOISE_CELL_PX: f32 = 2.0;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
+// snow on far canopies: the marker of a cold biome in slot 7 of the tint table ("SNO"), the snow's colour and how much of it covers the leaf top
+const SNOW_BIOME: u32 = 0x534E4Fu;
+const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
+const SNOW_CAP: f32 = 0.85;
+const SNOW_CAP_NEAR: f32 = 0.4;
+const SNOW_PX_NEAR: f32 = 0.08;
+const SNOW_PX_FAR: f32 = 0.45;
 const LEAF_LAYERS_MAX: f32 = 8.0;
 // LK-4: the clipmap's levels, the texels of a window's edge, the margin kept inside a window (texels)
 const CLIP_LEVELS: u32 = 6u;
@@ -830,6 +837,14 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let water_pass = frame.misc.w >= 0.5;
     if (!water_pass) {
         col = vec4<f32>(col.rgb * tint_rgb, col.a);
+        // snow on far canopies: the top of a leaf voxel of two blocks or more in a cold biome (the biome table's slot 7) wears the snow layer the near chunks lay on
+        // their leaves (the mips drop it with the plants); the sides stay green, as at level 0
+        if (foliage && in.face == 1u && in.qd.z > 1.5 && tints[biome * 8u + 7u] == SNOW_BIOME) {
+            // (near, where a voxel is many pixels wide, a frost that keeps the leaf texture; far, where it is a few pixels, the full white: the blend runs on the blocks a pixel spans)
+            let px_blocks = max(length(dx), length(dy));
+            let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, smoothstep(SNOW_PX_NEAR, SNOW_PX_FAR, px_blocks));
+            col = vec4<f32>(mix(col.rgb, SNOW_COLOR * (0.8 + 0.5 * dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11))), cap), col.a);
+        }
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     // (vanilla's crossed squares take no directional shade)
