@@ -67,6 +67,12 @@ fn row_greyed(s: &Setting, vulkan: bool) -> bool {
         }
 }
 
+/// Whether a page's grid lists the row itself: a sub-option is listed inside its parent (VOX one switch), and the editor row that opens the game's
+/// Customize Villagers window has nothing to do here (the sub-options are right there).
+pub fn listed_on_page(s: &Setting) -> bool {
+    !s.is_sub_option() && s.key != "villager_editor"
+}
+
 /// The rows of a page, in the order of the game's screen, then the launcher-only rows (the Backports switches, `Shown::Launcher`).
 pub fn page_rows(id: PageId, build: &BuildFeatures) -> Vec<&'static Setting> {
     mc_settings::launcher_page_settings(id).filter(|s| row_visible(s, build)).collect()
@@ -226,7 +232,7 @@ impl ExtensionsTab {
         let mut changes: Vec<(&'static str, Option<String>)> = Vec::new();
         let mut any_greyed = false;
         egui::Grid::new(("ext_rows", self.page as u8)).num_columns(2).spacing([14.0, 7.0]).show(ui, |ui| {
-            for s in &rows {
+            for s in rows.iter().filter(|s| listed_on_page(s)) {
                 let t = target(s, vulkan);
                 let greyed = row_greyed(s, vulkan);
                 any_greyed |= greyed;
@@ -235,6 +241,25 @@ impl ExtensionsTab {
                 ui.end_row();
             }
         });
+        // (VOX one switch: the sub-options of a switch fold out under it, greyed while it is off)
+        for parent in rows.iter().filter(|s| listed_on_page(s)) {
+            let subs: Vec<&'static Setting> = rows.iter().copied().filter(|s| s.parent == Some(parent.key)).collect();
+            if subs.is_empty() {
+                continue;
+            }
+            let parent_on = store.is_on(parent.key);
+            egui::CollapsingHeader::new("Customize").id_salt(("ext_sub", parent.key)).show(ui, |ui| {
+                ui.add_enabled_ui(parent_on, |ui| {
+                    egui::Grid::new(("ext_sub_rows", parent.key)).num_columns(2).spacing([14.0, 7.0]).show(ui, |ui| {
+                        for s in subs {
+                            let enabled = s.needs.is_none_or(|k| store.is_on(k));
+                            row(ui, store, s, s, enabled, hints, &mut self.curve_draft, &mut changes);
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        }
         if any_greyed {
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Needs the Vulkan renderer.").size(11.5).weak());

@@ -390,6 +390,10 @@ pub struct Setting {
     pub side: Side,
     /// A toggle key that must be on for this one to be usable (greyed otherwise).
     pub needs: Option<&'static str>,
+    /// The toggle key this row is a sub-option of (VOX one switch, user 2026-11-18): the row is not listed on its own, the lists show only the parent
+    /// and reach the sub-options through it (the game's "Customize Villagers..." window, the launcher's and the Server Manager's fold-out). The key,
+    /// the default and the file are unchanged, and a sub-option also `needs` its parent, so it is greyed while the parent is off.
+    pub parent: Option<&'static str>,
     /// One short sentence, shown only with Option Hints on.
     pub hint: &'static str,
     /// Old environment variable names still honoured (`MC_GFX_<KEY>`, `MC_CTRL_SPRINT`, ...).
@@ -457,6 +461,11 @@ impl Setting {
         }
     }
 
+    /// Whether the row is a sub-option of another switch ([`Setting::parent`]): the lists show it only inside its parent.
+    pub fn is_sub_option(&self) -> bool {
+        self.parent.is_some()
+    }
+
     /// Whether a page lists a button for it (not a file-only key, not the partner key of another button).
     pub fn has_button(&self) -> bool {
         self.shown == Shown::Everywhere
@@ -474,7 +483,7 @@ impl Setting {
     }
 
     const fn new(key: &'static str, page: PageId, label: &'static str, control: Control, default: DefaultValue, apply: Apply) -> Setting {
-        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere, view: if matches!(control, Control::Editor(_)) { View::None } else { View::Gfx }, ui: UiPage::Interface, category: "", cost: None }
+        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, parent: None, hint: "", env_aliases: &[], shown: Shown::Everywhere, view: if matches!(control, Control::Editor(_)) { View::None } else { View::Gfx }, ui: UiPage::Interface, category: "", cost: None }
     }
 
     /// Places the row on a big page under a category header (SET-UI).
@@ -514,6 +523,11 @@ impl Setting {
         Setting { needs: Some(key), ..self }
     }
 
+    /// A sub-option of the toggle `key` (also `needs` it).
+    const fn parent(self, key: &'static str) -> Setting {
+        Setting { parent: Some(key), needs: Some(key), ..self }
+    }
+
     const fn integrated(self, server_key: &'static str) -> Setting {
         Setting { side: Side::Integrated { server_key }, ..self }
     }
@@ -545,6 +559,11 @@ pub fn page(id: PageId) -> &'static Page {
 /// The setting with this key (a key of the file, or a `server.properties` key of a dedicated-only setting).
 pub fn setting(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.key == key)
+}
+
+/// The sub-options of the switch `key`, in registry order.
+pub fn sub_options(key: &str) -> impl Iterator<Item = &'static Setting> + '_ {
+    SETTINGS.iter().filter(move |s| s.parent == Some(key))
 }
 
 /// The "..." pages of a page, in order.
