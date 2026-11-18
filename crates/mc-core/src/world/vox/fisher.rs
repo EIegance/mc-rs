@@ -288,7 +288,9 @@ impl World {
             return None;
         }
         let loss = self.vox_prod_loss(job);
-        if fish_today(v, day) >= day_quota(cfg, v.level, loss, job, day) {
+        // (the last fish of the day is counted when it is hooked: the goal stays through the reel and the landing, which end the day's work (`work_day`))
+        let landing = self.vox.as_ref()?.rt.fishing.get(&e.id).is_some_and(|f| matches!(f.stage, Stage::Reel | Stage::Landed) && f.day == day);
+        if !landing && fish_today(v, day) >= day_quota(cfg, v.level, loss, job, day) {
             return None;
         }
         let rescan = match self.vox.as_ref()?.rt.fishing.get(&e.id) {
