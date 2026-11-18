@@ -1336,14 +1336,15 @@ fn fnv64(bytes: &[u8]) -> u64 {
 /// The pictures of one fixed scene (levels 0 and 1, ground and water, eight poses from tier A to tier C) as hashes taken on the code before LG-1 (4-vertex quad strips
 /// instead of 6-vertex lists) and LG-3 (device-local arenas): neither changes a pixel, so they must stay (the VMs' software rasteriser made these numbers).
 const PINNED: [u64; 8] = [
-    0xa10f_24fc_c801_a86d,
-    0x2982_7c61_5b8d_a84a,
-    0x63b6_6b46_4942_96d9, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
-    0xce8d_4bde_4b1a_5a7a,
+    // (re-pinned with LOD v2 T4, the far grain draws real texels of the tile instead of its 4 x 4 mip: every pose but 4 has tier C pixels; checked on the pictures, 2026-11-17)
+    0xdace_9caa_d4a4_106c,
+    0xc929_2cd4_a108_44c3,
+    0x6ba8_d63d_eeae_b1b1, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
+    0x83c6_04bd_9319_d366,
     0xae2d_f8cc_84b4_3af3,
-    0x9faa_6596_e524_8c53,
-    0x9ee5_6e56_0cc0_6c72,
-    0x9ee9_fa3a_d9b1_8bf8,
+    0x7f9f_1ff2_e32c_0467,
+    0xabd2_89ca_6933_21dc,
+    0x2281_1980_fd16_7c4a,
 ];
 
 fn pinned_scene_hashes(e: &Env, mode: lod::ArenaMode) -> [u64; 8] {
