@@ -150,8 +150,9 @@ fn real_world() -> World {
     w
 }
 
-fn table(want: usize) -> Vec<String> {
+fn table(want: usize) -> (Vec<String>, Vec<(&'static str, Stats, Stats)>) {
     let mut out = Vec::new();
+    let mut pairs = Vec::new();
     let mut sampler = Sampler::new(&SeedInfo::vanilla(SEED)).unwrap();
     sampler.forests = true;
     let mut w = real_world();
@@ -196,8 +197,9 @@ fn table(want: usize) -> Vec<String> {
         out.push(format!("{name} ({} sites) ideal: cover {:.3}, trees/chunk {:.1}", found.len(), cov as f32 / (chunks.max(1) * 256) as f32, ntrees as f32 / chunks.max(1) as f32));
         out.push(real.line("  real"));
         out.push(list.line("  list"));
+        pairs.push((name, real, list));
     }
-    out
+    (out, pairs)
 }
 
 #[test]
@@ -206,9 +208,18 @@ fn the_statistical_forests_match_the_population() {
         .stack_size(512 << 20)
         .spawn(|| {
             let want: usize = std::env::var("FOREST_SITES").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-            let t = table(want);
+            let (t, pairs) = table(want);
             if std::env::var("FOREST_TRUTH").is_ok() {
-                panic!("FOREST TRUTH TABLE\n{}", t.join("\n"));
+                panic!("FOREST TRUTH TABLE
+{}", t.join("
+"));
+            }
+            // (the tuning's bands: the list's canopy cover within 25 % of vanilla's, its trunk blocks within a factor of 1.5)
+            for (name, real, list) in &pairs {
+                assert!(real.cols > 0, "{name}: no site found");
+                let cover = |s: &Stats| s.covered as f32 / s.cols as f32;
+                assert!((0.8..=1.25).contains(&(cover(list) / cover(real))), "{name}: cover {} against {}", cover(list), cover(real));
+                assert!((0.67..=1.5).contains(&(list.logs as f32 / real.logs.max(1) as f32)), "{name}: logs {} against {}", list.logs, real.logs);
             }
         })
         .unwrap()
