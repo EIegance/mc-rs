@@ -16,6 +16,9 @@ pub struct SkyEnv {
     /// DEEP-HOLE-VIEW (not vanilla): in a world whose rows reach below 0, the radius (blocks) of the dark floor drawn at y 0 behind the terrain, so a
     /// hole down into the Deep that the client has no sections of shows darkness and not the sky's colours. None: vanilla's sky.
     pub deep_void: Option<f32>,
+    /// SMOOTH-SKIES (not vanilla): the end of the sky's fog in blocks, set while the setting is on and the Vulkan renderer runs: the sky planes are
+    /// widened to reach it (`smooth_sky::sky_scale`). None: vanilla's planes.
+    pub sky_far: Option<f32>,
     pub day_time: i64,
     pub rain: f32,
     pub thunder: f32,
@@ -90,7 +93,7 @@ pub fn target_at(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32) -> Option<
 
 impl Default for SkyEnv {
     fn default() -> Self {
-        Self { band: None, deep_void: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
+        Self { band: None, deep_void: None, sky_far: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
     }
 }
 

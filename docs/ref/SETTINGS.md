@@ -33,6 +33,7 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `fog_start` | Fog Start | `0.8` | `off` / `0.8` / `0.6` / `0.4` / `0.2` | `MC_GFX_FOG_START` | Live | No cost | With the Preset mode, where the fog begins as a share of the render distance; Off draws none. |
 | `fog_scale` | Fog Scale | `1` | 25..400% step 5; file holds 0.25..4 | `MC_GFX_FOG_SCALE` | Live | No cost | Where the fog over the render distance starts and ends, as a share of the game's own; 100% is vanilla. |
 | `fog_curve` | Edit Fog Curve... | `0.25:0,1:1` | curve as `x:y,x:y,...` (editor) | `MC_GFX_FOG_CURVE` | Live | No cost | Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog. |
+| `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | Softens the far edge of the world and the sky above it at high render distances: the fog eases out at the edge and the sky reaches it. |
 | `depth_fog` | Depth Fog | `100` | 0..100% step 1 | `MC_GFX_DEPTH_FOG` | Live | No cost | How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour. |
 | **Sky and Clouds** | | | | | | | |
 | `sky` | Sky | `on` | on / off | `MC_GFX_SKY` | Live | No cost | Off draws no sky planes, no dark disc at the horizon and no sunrise glow. |
@@ -54,7 +55,6 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
 | `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
 | `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
-| `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | A soft fog fall-off at the far edge of distant terrain instead of a hard cut. |
 | `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen. |
 | `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
 | **Shine** | | | | | | | |

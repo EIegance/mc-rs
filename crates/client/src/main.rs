@@ -242,6 +242,7 @@ mod sound_stream;
 mod voice;
 mod sky;
 mod sky_render;
+mod smooth_sky;
 mod special_sprites;
 mod survival;
 mod time;

@@ -350,6 +350,12 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_FOG_CURVE"])
         .hint("Your own fog curve for the Custom Curve mode; the default is vanilla's linear fog.")
         .at(U::Graphics, "Fog").cost(C::NoCost),
+    // SMOOTH-SKIES (not vanilla): works with or without the distant terrain
+    tog("smooth_skies", FogSkyClouds, "Smooth Skies", "on", Live)
+        .store()
+        .vk()
+        .hint("Softens the far edge of the world and the sky above it at high render distances: the fog eases out at the edge and the sky reaches it.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     pct("depth_fog", FogSkyClouds, "Depth Fog")
         .env(&["MC_GFX_DEPTH_FOG"])
         .hint("How far the fog colour darkens towards the void as you go down; 100% is vanilla, 0% keeps the surface colour.")
@@ -882,12 +888,6 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
-    tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
-        .store()
-        .vk()
-        .needs("lod")
-        .hint("A soft fog fall-off at the far edge of distant terrain instead of a hard cut.")
-        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()
         .vk()
