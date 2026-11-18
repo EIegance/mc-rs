@@ -165,7 +165,7 @@ fn twenty_villagers_gathering_at_the_bell_stand_on_distinct_cells() {
     run(&mut w, DAY1 + 9000, 700);
     // (the crowd takes its time to settle: the last ones step in as the first ones are standing)
     let mut t = DAY1 + 9700;
-    while vs.iter().filter(|&&id| nav_done(&w, id)).count() < 16 && t < DAY1 + 10900 {
+    while vs.iter().filter(|&&id| nav_done(&w, id)).count() < 16 && t < DAY1 + 10100 {
         run(&mut w, t, 100);
         t += 100;
     }

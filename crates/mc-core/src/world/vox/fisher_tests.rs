@@ -30,6 +30,9 @@ fn pond(w: &mut World) {
 
 /// A fisherman of `level` with its station at `JOB`, standing at `(x, z)`, `inv` in its pocket.
 fn fisher(w: &mut World, level: i32, x: f64, z: f64, inv: Vec<ItemStack>) -> u64 {
+    if w.player_ids.is_empty() {
+        onlooker(w);
+    }
     put(w, JOB[0], JOB[1], JOB[2], i32::from(Prof::Fisherman.workstation().unwrap()), 0);
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Fisherman;
@@ -53,24 +56,13 @@ fn run_until(w: &mut World, from: i64, ticks: i64, mut done: impl FnMut(&World) 
     None
 }
 
-fn trace(w: &World, id: u64, t: i64) {
-    if (3180..3230).contains(&t) {
-        if let Entity::PathMob(m) = &w.entity_map[&id] {
-            let g: Vec<String> = m.goals.goals.iter().map(|(p, g)| format!("{p}:{}", match g { crate::entity::Goal::VoxSchedule { phase, target, task, .. } => format!("vox{phase}@{target:?} task{task}"), _ => "-".into() })).collect();
-            let fs = w.vox.as_ref().unwrap().rt.fishing.get(&id).map(|f| (format!("{:?}", f.stage), f.until, f.cur));
-            eprintln!("T{t} active={:?} fs={fs:?} goals={:?} hp={} removed={}", m.goals.active, g.iter().filter(|x| x.contains("vox")).collect::<Vec<_>>(), m.living.health, m.base.removed);
-        }
-    }
-    if t % 250 != 0 {
-        return;
-    }
-    let v = vox_of(w, id);
-    let ph = match &w.entity_map[&id] {
-        Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
-        _ => 0,
-    };
-    let fs = w.vox.as_ref().unwrap().rt.fishing.get(&id).map(|f| (format!("{:?}", f.stage), f.until, f.cur, f.spots.len()));
-    eprintln!("TRACE t={t} fs={fs:?} phase={ph} act={} fish={} hook={:?} pos={:?} work_day={}", v.activity, fish_today(&v, 0), fx::unpack(v.hook), at(w, id), v.work_day);
+/// A player far from the pond: with no player at all the entities stop ticking after 1200 calls (`ServerWorld.idleTimeout`).
+fn onlooker(w: &mut World) {
+    let mut p = w.new_server_player("fisher", (0, 60, 0), 0, 0);
+    World::set_position_and_angles(&mut p.base, &mut p.living, 40.0, 61.0, 40.0, 0.0, 0.0);
+    let id = w.add_player_entity(Entity::Player(Box::new(p)));
+    w.player_ids.push(id);
+    w.players.push((40.0, 61.0, 40.0));
 }
 
 #[test]
@@ -129,10 +121,7 @@ fn vox_fisher_walks_to_the_bank_casts_into_the_water_and_brings_in_the_days_catc
     pond(&mut w);
     let id = fisher(&mut w, 1, 2.5, 1.5, vec![]);
     let (mut floated, mut on_water, mut faced, mut rod, mut bit) = (false, false, false, false, false);
-    let mut tt = 1999;
     let done = run_until(&mut w, 2000, 5000, |w| {
-        tt += 1;
-        trace(w, id, tt);
         let v = vox_of(w, id);
         let h = fx::unpack(v.hook);
         if h.state == state::FLOAT {
