@@ -324,7 +324,9 @@ fn play_world(cfg: VoxConfig) -> World {
 }
 
 /// The beat a child at `base` (out of the map) is given at `tod` of `day`.
-fn pick_at(w: &mut World, base: &EntityBase, v: &VoxVillager, day: i64, tod: i32) -> (Option<(u8, (i32, i32, i32))>, Option<Cur>) {
+type PickAt = (Option<(u8, (i32, i32, i32))>, Option<Cur>);
+
+fn pick_at(w: &mut World, base: &EntityBase, v: &VoxVillager, day: i64, tod: i32) -> PickAt {
     let cfg = w.vox.as_ref().expect("VOX").cfg.clone();
     w.day_time = day * 24000 + i64::from(tod);
     w.time = w.day_time;

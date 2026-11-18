@@ -2262,7 +2262,7 @@ mod tests {
         assert_eq!(live.entry, Entry::Gate, "re-judged with the walls it sees");
         assert!(live.anchor[2] < 8 - 16, "the muster is outside, north: {:?}", live.anchor);
         assert!(!rt.mobs.is_empty() && rt.mobs.values().all(|m| !m.released), "they stand at the muster, steered");
-        for (id, _) in rt.mobs.iter() {
+        for id in rt.mobs.keys() {
             let Some(Entity::PathMob(m)) = w.entity_map.get(id) else { panic!() };
             assert!(m.goals.goals.iter().all(|(_, g)| matches!(g, Goal::Swim)) && !m.living.can_despawn);
         }
