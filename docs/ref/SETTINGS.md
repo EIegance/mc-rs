@@ -239,7 +239,7 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
-| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions in your worlds; a server decides for itself. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only. |
 | `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that runs a newer version of the game says so in the chat when you join; the launcher offers the update. Off says nothing. |
 | `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server that runs a newer version, the update downloads in the background and installs at the next start; it is checked first. |
 | **Voice Chat** | | | | | | | |
