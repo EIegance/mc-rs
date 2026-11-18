@@ -7,10 +7,11 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-16 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, see its `STATE 2026-11-16` snapshot; main = 61f3aa1e0, COMPAT 38).
-- Builds: list in `docs/BUILDS.md`; 0.7.14 (1c0b5fa6, villager alpha 4 + all 0.7.13 playtest notes) on the user's PC, checklist `docs/playtest/PLAYTEST-0.7.14.md`. 0.7.15 (batch 13: entity UUID lead-reload crash fix, villager spike fix, alpha 5 foundation) in its gate.
-- Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). A5-0/1/7 landed; A5-2/3/4/5 ready for batch 14; A5-6 running; A5-8/9 later.
-- LOD v2: plan `docs/extensions/lod/V2-PLAN.md` + `BEST-LOD-TECH.md`, `LOD-TECH-2-HORIZON.md`, `LOD-TECH-HARDENED.md` (build order). V2-0 rig landed; seam root-cause fix (lod-seam) running; V2-2 reworked for frame-thread cost; LK-7, V2-1 shelved.
+Updated 2026-11-18 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, snapshot 7 + 11-18 entries; main = d27d452c5, COMPAT 41, integ-b19 at COMPAT 42).
+- Builds: list in `docs/BUILDS.md`. Latest build 0.7.16 (438e2225: gate verify OK, screens 422/422) on the user's PC, checklist `docs/playtest/PLAYTEST-0.7.16.md`; VERSION 0.7.17. Before it: 0.7.15, 0.7.14.
+- Landed since 0.7.15: villager alpha 5 (A5-2..9) and batch 2 + vox-fix1/2 (threats, guards forgive ~15 s, kids, siege, fisher); LOD morph + zoom kept, forest density + canopy snow, seam and churn fixes, V2-2 (off by default); RD80 CPU slices 1-2 + far ring; Studio audits + feature library presets; settings-a; land-cross-screens (VM cross client for screens).
+- Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). All A5 rows landed; batch 3 fixes in INTEG-B19.
+- LOD v2: plan `docs/extensions/lod/V2-PLAN.md` + `BEST-LOD-TECH.md`, `LOD-TECH-2-HORIZON.md`, `LOD-TECH-HARDENED.md` (build order). LOD-SEAM landed; V2-2 landed off by default; LK-7, V2-1 shelved; dither opt-in.
 - User playtest notes: `docs/playtest/NOTES-0.7.13.md` (open items in QUEUE PLAYTEST-1115). Work queue: `docs/QUEUE.md`; closed rows in `docs/history/queue-*.md`.
 - VMs: `gcp` (default), `ibm` (delete ~2026-11-20), Oracle (disk too small for a full preland).
 - Rules (memory): no spawning during a land; agents make their own worktree in `U:/mcwt/<name>`; graphics features off / lossless perf on; LODs client-side (discrete GPUs); no version kick; Fable sparingly.

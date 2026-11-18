@@ -178,6 +178,9 @@ pub fn voxelize_chunk(chunk: &mut Chunk, dim: i8, has_sky: bool, stamp: u32) -> 
 pub struct Commit {
     /// Level-0 sections written or removed (their content changed).
     pub l0: Vec<SectionKey>,
+    /// For each of them (same order): the neighbours whose mesh the change can alter (`mc_lod::mesh::neighbor_reach`; every neighbour for a section that was not
+    /// there before).
+    pub reach: Vec<(SectionKey, u8)>,
 }
 
 /// Writes the columns into the store's level-0 sections: each chunk replaces its own 16 x 16 quarter of every row of its bounds (blocks that
@@ -194,7 +197,8 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
     let mut commit = Commit::default();
     for (key, list) in parts {
         let old = store.get(key)?;
-        let mut dense = old.as_ref().map(Section::to_dense).unwrap_or_else(|| vec![voxel::OPEN_AIR; SECTION_VOLUME]);
+        let before = old.as_ref().map(Section::to_dense);
+        let mut dense = before.clone().unwrap_or_else(|| vec![voxel::OPEN_AIR; SECTION_VOLUME]);
         let mut stamp = 0;
         for &(ci, si) in &list {
             let c = &cols[ci];
@@ -217,6 +221,7 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
             Some(Source::Seed) | Some(Source::Mixed) => Source::Mixed,
             _ => Source::Real,
         };
+        let faces = before.as_ref().map_or(mc_lod::mesh::ALL_FACES, |b| mc_lod::mesh::neighbor_reach(b, &dense));
         let fresh = Section::from_voxels(key, source, stamp, dense, table);
         match &old {
             Some(o) if o.version() == fresh.version() && o.source == source => continue,
@@ -225,6 +230,7 @@ pub fn commit_l0(store: &LodStore, cols: &[ChunkColumn], table: &ClassTable) -> 
         }
         store.put(&fresh)?;
         commit.l0.push(key);
+        commit.reach.push((key, faces));
     }
     Ok(commit)
 }
@@ -403,6 +409,32 @@ mod tests {
         let second = commit_l0(&st, &[again], class_table()).unwrap();
         assert!(second.l0.is_empty(), "same blocks: nothing to write");
         assert_eq!(st.get(first.l0[0]).unwrap().unwrap().stamp, 10);
+    }
+
+    #[test]
+    fn a_commit_names_the_neighbours_a_change_can_reach() {
+        use mc_lod::mesh::{ALL_FACES, FACE_DOWN, FACE_WEST};
+        let (_d, st) = store();
+        let mut chunk = floor_chunk(0, 0, 39);
+        let first = commit_l0(&st, &[voxelize_chunk(&mut chunk, 0, true, 10)], class_table()).unwrap();
+        assert!(!first.l0.is_empty());
+        assert!(first.reach.iter().all(|r| r.1 == ALL_FACES), "a section that was not there reaches every neighbour");
+        assert_eq!(first.reach.iter().map(|r| r.0).collect::<Vec<_>>(), first.l0, "one entry per written section, in order");
+        let row0 = first.l0.iter().copied().find(|k| k.y() == 0).unwrap();
+        let reach_of = |c: &mut Chunk| -> u8 {
+            let r = commit_l0(&st, &[voxelize_chunk(c, 0, true, 11)], class_table()).unwrap();
+            r.reach.into_iter().find(|e| e.0 == row0).map_or(255, |e| e.1)
+        };
+        // deep inside the section (chunk x 8, y 20, z 8): only its own mesh changes
+        chunk.set_block(8, 20, 8, GLASS, 0, true);
+        assert_eq!(reach_of(&mut chunk), 0);
+        // on the west border of the section, and low in it
+        chunk.set_block(0, 20, 8, GLASS, 0, true);
+        assert_eq!(reach_of(&mut chunk), 1 << FACE_WEST);
+        chunk.set_block(8, 2, 8, GLASS, 0, true);
+        assert_eq!(reach_of(&mut chunk), 1 << FACE_DOWN);
+        // nothing changed: nothing written
+        assert_eq!(reach_of(&mut chunk), 255);
     }
 
     /// The mip of `parent` computed straight from the store's children with the L1 rule.

@@ -67,7 +67,7 @@ pub enum State {
     InRepair = 1,
 }
 
-/// One changed block. Saved as 6 ints (24 bytes): x, y, z, bits (id 12, meta 4, cause 2, added 1, state 1, event 12), tick low, tick high.
+/// One changed block. Saved as 6 ints (24 bytes): x, y, z, bits (id 12, meta 4, cause 2, added 1, door hinge 1, event 12), tick low, tick high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Entry {
     pub pos: [i32; 3],
@@ -82,6 +82,9 @@ pub struct Entry {
     pub event: i32,
     /// The world tick it broke.
     pub tick: i64,
+    /// A door: its upper half's hinge bit (meta 1 on the upper half, the mirrored hinge); the rebuilt upper half gets it back. Saved in the
+    /// bit the state had (a load reads the state as `Waiting` anyway); false for anything else.
+    pub hinge: bool,
 }
 
 impl Entry {
@@ -174,7 +177,7 @@ pub fn upper_door(id: i32, meta: i32) -> bool {
 pub fn filter_blast(candidates: &[([i32; 3], i32, i32, bool)], centre: [i32; 3], room: usize) -> Vec<Entry> {
     let mut v: Vec<&([i32; 3], i32, i32, bool)> = candidates.iter().filter(|b| !protected(b.1, b.3) && !junk(b.1) && !upper_door(b.1, b.2)).collect();
     let d2 = |p: [i32; 3]| (0..3).map(|i| ((p[i] - centre[i]) as i64).pow(2)).sum::<i64>();
-    v.sort_by_key(|b| (d2(b.0), b.0));
+    v.sort_by_key(|b| (d2(b.0), (b.0[0] - centre[0]).pow(2) + (b.0[2] - centre[2]).pow(2), b.0[1], b.0));
     v.into_iter().take(room).map(|b| Entry::broken(b.0, b.1, b.2, Cause::Blast)).collect()
 }
 
@@ -265,7 +268,7 @@ impl Ledger {
         o.push(self.entries.len() as i32);
         o.push(0); // (reserved: the credit of an unloaded village's masons was dropped, user 2026-11-17)
         for e in &self.entries {
-            let bits = (e.id & 0xFFF) | (e.meta & 15) << 12 | (e.cause as i32) << 16 | (e.added as i32) << 18 | (e.state as i32) << 19 | (e.event & 0xFFF) << 20;
+            let bits = (e.id & 0xFFF) | (e.meta & 15) << 12 | (e.cause as i32) << 16 | (e.added as i32) << 18 | (e.hinge as i32) << 19 | (e.event & 0xFFF) << 20;
             o.extend_from_slice(&[e.pos[0], e.pos[1], e.pos[2], bits, e.tick as i32, (e.tick >> 32) as i32]);
         }
     }
@@ -280,15 +283,18 @@ impl Ledger {
                 2 => Cause::Ramp,
                 _ => Cause::Beaten,
             };
+            let id = c[3] & 0xFFF;
             entries.push(Entry {
                 pos: [c[0], c[1], c[2]],
-                id: c[3] & 0xFFF,
+                id,
                 meta: (c[3] >> 12) & 15,
                 cause,
                 added: (c[3] >> 18) & 1 != 0,
                 state: State::Waiting,
                 event: (c[3] >> 20) & 0xFFF,
                 tick: (c[4] as u32 as i64) | ((c[5] as i64) << 32),
+                // (bit 19 was the state before vox-fix3: an older save's door that was in repair comes back mirrored, nothing else)
+                hinge: matches!(id, WOOD_DOOR | IRON_DOOR) && (c[3] >> 19) & 1 != 0,
             });
         }
         Ledger { entries }
@@ -322,10 +328,13 @@ mod tests {
         // a chest, stone brick, a bed, air, a door's upper and lower half, a workstation, obsidian
         let list = [([0, 64, 5], 54, 2, false), ([1, 64, 5], 98, 0, false), ([2, 64, 5], 26, 0, false), ([1, 65, 5], 0, 0, false), ([1, 66, 5], 64, 8, false), ([1, 63, 5], 64, 0, false), ([3, 64, 5], 58, 0, true), ([1, 62, 5], 49, 0, false)];
         let got = filter_blast(&list, [1, 64, 5], 12);
-        assert_eq!(got.iter().map(|e| e.id).collect::<Vec<_>>(), vec![98, 54, 64]);
+        assert_eq!(got[0].id, 98, "nearest first");
+        let mut ids = got.iter().map(|e| e.id).collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![54, 64, 98], "the order of equally near blocks is not part of the contract");
         assert_eq!(filter_blast(&list, [1, 64, 5], 1).len(), 1);
         // the chest's entry holds a block and a facing, nothing else: its contents were dropped by the blast, it comes back empty
-        assert_eq!((got[1].id, got[1].meta), (54, 2));
+        assert_eq!(got.iter().find(|e| e.id == 54).map(|e| e.meta), Some(2));
     }
 
     #[test]
@@ -429,6 +438,22 @@ mod tests {
         assert_eq!(back.entries[0].event, 4100 & 0xFFF);
         assert_eq!(Ledger::decode(&[]), Ledger::default());
         assert_eq!(Ledger::decode(&[5, 1, 2]).entries.len(), 0);
+    }
+
+    #[test]
+    fn a_door_keeps_its_hinge_through_a_save_and_nothing_else_gets_one() {
+        let mut l = Ledger::default();
+        let mut door = Entry::broken([1, 64, 1], WOOD_DOOR, 3, Cause::Beaten);
+        door.hinge = true;
+        assert!(l.record(door, 7, 50));
+        assert!(l.record(Entry::broken([2, 64, 1], IRON_DOOR, 1, Cause::Blast), 7, 50));
+        assert!(l.record(Entry::broken([3, 64, 1], 98, 0, Cause::Blast), 7, 50));
+        l.set_state([3, 64, 1], State::InRepair);
+        let mut o = Vec::new();
+        l.encode_into(&mut o);
+        let back = Ledger::decode(&o);
+        assert_eq!(back.entries.iter().map(|e| e.hinge).collect::<Vec<_>>(), vec![true, false, false], "the state is not a hinge");
+        assert_eq!((back.entries[0].id, back.entries[0].meta), (WOOD_DOOR, 3));
     }
 
     #[test]

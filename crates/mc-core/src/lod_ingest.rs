@@ -16,7 +16,7 @@ use crate::far_read::{FarRead, FarReader};
 use crate::lod_vox::{self, ChunkColumn, ChunkSnapshot};
 use mc_lod::mip::update_pyramid;
 use mc_lod::{voxel, JobPool, LodStore, Section, SectionKey, Source};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -95,8 +95,9 @@ struct Core {
     /// Serializes every read-modify-write of sections (commits and mip rebuilds).
     commit: Mutex<()>,
     pyr: Mutex<Pyr>,
-    /// Keys written since the last [`LodIngest::take_changed`] (the renderer's feed, L3).
-    changed: Mutex<BTreeSet<SectionKey>>,
+    /// Keys written since the last [`LodIngest::take_changed`] (the renderer's feed, L3), each with the neighbours its change can reach (`mc_lod::mesh::neighbor_reach`,
+    /// bit per face; the notes of one key add up).
+    changed: Mutex<BTreeMap<SectionKey, u8>>,
     /// Chunks the game holds right now: the import leaves them to the live path (the save lags the loaded chunk).
     live: Mutex<HashSet<(i32, i32)>>,
     stats: Counters,
@@ -195,6 +196,14 @@ impl Core {
         *lock(&self.last_error) = Some(format!("{what}: {e}"));
     }
 
+    /// Notes written keys whose change reaches every neighbour (the mips, removals, what a server or the seed sent).
+    fn note_all(&self, keys: impl IntoIterator<Item = SectionKey>) {
+        let mut c = lock(&self.changed);
+        for k in keys {
+            *c.entry(k).or_insert(0) |= mc_lod::mesh::ALL_FACES;
+        }
+    }
+
     fn note_worker(&self) {
         if let Some(n) = std::thread::current().name() {
             lock(&self.workers).insert(n.to_string());
@@ -206,7 +215,12 @@ impl Core {
         match lod_vox::commit_l0(&self.store, cols, lod_vox::class_table()) {
             Ok(c) => {
                 self.stats.l0_written.fetch_add(c.l0.len() as u64, Ordering::Relaxed);
-                lock(&self.changed).extend(c.l0.iter().copied());
+                {
+                    let mut ch = lock(&self.changed);
+                    for &(k, faces) in &c.reach {
+                        *ch.entry(k).or_insert(0) |= faces;
+                    }
+                }
                 let mut p = lock(&self.pyr);
                 let now = Instant::now();
                 p.first.get_or_insert(now);
@@ -242,7 +256,7 @@ impl Core {
         match r {
             Ok(touched) => {
                 self.stats.pyramid_flushes.fetch_add(1, Ordering::Relaxed);
-                lock(&self.changed).extend(touched);
+                self.note_all(touched);
             }
             Err(e) => {
                 self.fail("mips", &e);
@@ -356,7 +370,7 @@ impl SeedSink {
             }
         }
         core.queue_removed(&keys);
-        lock(&core.changed).extend(keys.iter().copied());
+        core.note_all(keys.iter().copied());
         keys
     }
 
@@ -429,7 +443,7 @@ impl SeedSink {
             }
         }
         core.stats.seed_nodes.fetch_add(1, Ordering::Relaxed);
-        lock(&core.changed).extend(changed);
+        core.note_all(changed);
         lock(&core.remote_done).push((0, level, x, z));
         core.stats.seed_put_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
@@ -571,7 +585,7 @@ impl LodIngest {
             top_level,
             commit: Mutex::new(()),
             pyr: Mutex::new(Pyr { keys: BTreeSet::new(), first: None, last: Instant::now() }),
-            changed: Mutex::new(BTreeSet::new()),
+            changed: Mutex::new(BTreeMap::new()),
             live: Mutex::new(HashSet::new()),
             stats: Counters::default(),
             epoch: AtomicU64::new(1),
@@ -632,6 +646,12 @@ impl LodIngest {
 
     /// The sections written or removed (every level) since the last call.
     pub fn take_changed(&self) -> Vec<SectionKey> {
+        std::mem::take(&mut *lock(&self.core.changed)).into_keys().collect()
+    }
+
+    /// [`LodIngest::take_changed`] with, for each key, the neighbours (bit per face, `mc_lod::mesh::ALL_FACES` = all) whose mesh its change can alter: the renderer
+    /// meshes the key again and only those neighbours.
+    pub fn take_changed_reach(&self) -> Vec<(SectionKey, u8)> {
         std::mem::take(&mut *lock(&self.core.changed)).into_iter().collect()
     }
 
@@ -777,7 +797,7 @@ impl LodIngest {
                 }
             }
             core.stats.l0_written.fetch_add(changed.len() as u64, Ordering::Relaxed);
-            lock(&core.changed).extend(changed);
+            core.note_all(changed);
             lock(&core.remote_done).extend(landed);
             core.stats.remote_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
@@ -1113,6 +1133,34 @@ mod tests {
         assert!(ing.take_changed().is_empty(), "the feed is drained");
         // one batch rebuild served both
         assert_eq!(ing.stats().pyramid_flushes, 1);
+    }
+
+    #[test]
+    fn the_feed_says_which_neighbours_a_change_reaches() {
+        use mc_lod::mesh::{ALL_FACES, FACE_EAST};
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        let mut c = floor(0, 0);
+        let mut e = floor(1, 0);
+        ing.submit_chunks(0, true, 1, vec![snap(&c), snap(&e)]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        let first = ing.take_changed_reach();
+        assert!(first.iter().any(|e| e.0.level() == 0) && first.iter().all(|e| e.1 == ALL_FACES), "new sections and mips reach every neighbour: {first:?}");
+        // a block deep inside the section: its own L0 note reaches no neighbour; the mips above are not told
+        c.set_block(8, 20, 8, 20, 0, true);
+        ing.submit_chunks(0, true, 2, vec![snap(&c)]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        let deep = ing.take_changed_reach();
+        let l0: Vec<_> = deep.iter().filter(|e| e.0.level() == 0).collect();
+        assert!(l0.len() == 1 && l0[0].1 == 0, "{deep:?}");
+        assert!(deep.iter().filter(|e| e.0.level() > 0).all(|e| e.1 == ALL_FACES));
+        // the east half of the section (chunk 1) edited at the section's east border
+        e.set_block(15, 20, 8, 20, 0, true);
+        ing.submit_chunks(0, true, 3, vec![snap(&e)]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        let edge = ing.take_changed_reach();
+        let l0: Vec<_> = edge.iter().filter(|e| e.0.level() == 0).collect();
+        assert!(l0.len() == 1 && l0[0].1 == 1 << FACE_EAST, "{edge:?}");
     }
 
     #[test]
