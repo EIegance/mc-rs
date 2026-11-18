@@ -53,7 +53,7 @@ impl VoxLook {
             gear: GuardGear::default(),
             level: v.level.clamp(1, 5) as u8,
             hook: mc_core::vox_ext::fishing::unpack(v.hook),
-            hook_age: (ticks.wrapping_sub(v.hook_tick)) as f32 + partial,
+            hook_age: ticks.wrapping_sub(v.hook_tick) as f32 + partial,
         }
     }
 }

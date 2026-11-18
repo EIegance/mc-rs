@@ -131,7 +131,7 @@ fn vox_fisher_walks_to_the_bank_casts_into_the_water_and_brings_in_the_days_catc
     assert!(bit, "a fish bit");
     let quota = day_quota(&cfg0(), 1, 0, JOB, 0);
     assert_eq!(quota, 2);
-    assert!(fish_today(&v, 0) >= quota && fish_today(&v, 0) <= quota + 1, "the day's catch (a big one lands one more): {}", fish_today(&v, 0));
+    assert!((quota..=quota + 1).contains(&fish_today(&v, 0)), "the day's catch (a big one lands one more): {}", fish_today(&v, 0));
     assert!(count_item(&v.inventory, 350) >= quota, "the catch is in the pocket as cooked fish: {:?}", v.inventory);
     assert_eq!(v.hook, 0, "the line is wound up");
     let sound = |n: &str| w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if *name == n));
@@ -211,7 +211,7 @@ fn vox_fisher_a_reload_in_the_middle_of_the_fishing_casts_again_and_gives_no_sec
     assert!(cast_again, "it walked back to a spot and cast again");
     assert!(done.is_some(), "the day's catch is in");
     let n = fish_today(&vox_of(&w, id), 0);
-    assert!(n >= quota && n <= quota + 1, "one day's catch, not two: {n} of {quota}");
+    assert!((quota..=quota + 1).contains(&n), "one day's catch, not two: {n} of {quota}");
 }
 
 #[test]
