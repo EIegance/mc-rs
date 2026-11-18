@@ -191,7 +191,7 @@ pub struct Defender {
 
 /// The price multiplier of `name` at a village with these defenders on `day` (1.0: no discount).
 pub fn defender_mult(list: &[Defender], name: &str, day: i64) -> f64 {
-    list.iter().find(|d| d.until_day >= day && d.name.eq_ignore_ascii_case(name)).map_or(1.0, |d| 1.0 - f64::from(d.pct.clamp(0, DEFENDER_MAX_PCT)) / 100.0)
+    list.iter().find(|d| d.until_day >= day && d.until_day <= day + DEFENDER_DAYS && d.name.eq_ignore_ascii_case(name)).map_or(1.0, |d| 1.0 - f64::from(d.pct.clamp(0, DEFENDER_MAX_PCT)) / 100.0)
 }
 
 /// A player's help on `day`: a kill (`saved`: a villager stood near the mob). The discount builds up while the last one still counts, else it starts over.
@@ -209,7 +209,8 @@ pub fn note_help(list: &mut Vec<Defender>, name: &str, day: i64, saved: bool) {
 
 /// The dawn of `day`: a discount that ran out is forgotten.
 pub fn prune_defenders(list: &mut Vec<Defender>, day: i64) {
-    list.retain(|d| d.until_day >= day);
+    // (M1: a discount further out than a kill can give is from before a `/time set` back)
+    list.retain(|d| d.until_day >= day && d.until_day <= day + DEFENDER_DAYS);
 }
 
 /// The waiting moments of a village (`VoxVillage::life`, saved as the int array `Life`, written only when not default): the due moment, the `ThreatState::day`
@@ -245,7 +246,7 @@ impl VillageLife {
 
     /// The dawn of `day`: what waited too long is forgotten.
     pub fn expire(&mut self, day: i64) {
-        if self.due.is_some_and(|d| d.until_day < day) {
+        if self.due.is_some_and(|d| d.until_day < day || d.until_day > day + KEEP_DAYS) {
             self.due = None;
         }
     }

@@ -192,6 +192,17 @@ impl World {
         if (want, want) == (hand_bow, ranged) {
             return;
         }
+        // G2: a guard that just swapped keeps its weapon for `WEAPON_HOLD` ticks (only a lost kit forces the sword at once): no draw restarts in a crowd
+        if carries {
+            let Some(vox) = self.vox.as_mut() else { return };
+            if vox.rt.weapon_swap.get(&e.id).is_some_and(|t| (0..super::archers::WEAPON_HOLD).contains(&(self.time - *t))) {
+                return;
+            }
+            if vox.rt.weapon_swap.len() > 256 {
+                vox.rt.weapon_swap.clear();
+            }
+            vox.rt.weapon_swap.insert(e.id, self.time);
+        }
         let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         if want {
             let Some(bow) = kit else { return };

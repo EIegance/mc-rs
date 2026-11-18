@@ -110,6 +110,11 @@ pub fn dawn_missed(ate: bool, before: u8, ever_sat: bool) -> u8 {
     }
 }
 
+/// K3: whether the child sat the evening meal of its previous evaluation day (`meal_day` is the day of its last meal try, -1 when it never sat one).
+pub fn sat_last_meal(meal_day: i64, prev_eval_day: i64) -> bool {
+    meal_day >= 0 && meal_day == prev_eval_day
+}
+
 /// The meals missed in a row now: none once it ate today, else what its dawn counted.
 pub fn missed_now(flags: i32, flags_prev: i32) -> u8 {
     if flags & flag::ATE != 0 {
@@ -373,6 +378,8 @@ mod tests {
         assert_eq!(dawn_missed(false, 2, true), 2);
         // one meal and it is back to 0
         assert_eq!(dawn_missed(true, 2, true), 0);
+        // K3: the meal of the previous evaluation day, not any meal ever
+        assert!(sat_last_meal(5, 5) && !sat_last_meal(4, 5) && !sat_last_meal(-1, -1) && !sat_last_meal(-1, 5));
         // the two bits round-trip and leave the rest of flags_prev alone
         let prev = flag::ATE | flag::SLEPT;
         for m in 0..=2 {

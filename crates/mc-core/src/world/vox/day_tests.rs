@@ -113,6 +113,20 @@ fn a5_6_a_villager_with_no_trades_is_not_on_xp() {
     assert!(rules::xp_mode(&cfg0(), Prof::Guard) && rules::xp_mode(&cfg0(), Prof::Farmer));
 }
 
+#[test]
+fn k2_level_five_by_trade_xp_queues_the_masters_day() {
+    let cfg = cfg0();
+    let (mut w, id) = trader(cfg.clone(), 4, crate::vox_ext::work::level_xp(&cfg, 5), rules::required_mask(5));
+    super::chain_tests::village(&mut w, 1, 0);
+    w.vox.as_mut().unwrap().villages[0].happiness = 100;
+    w.villager_trade(id, 0);
+    run(&mut w, 3100, 60);
+    let v = vox_of(&w, id);
+    assert_eq!(v.level, 5, "the close of the trade screen levels it up");
+    let due = w.vox.as_ref().unwrap().villages[0].life.due.expect("the master's day is due");
+    assert_eq!((due.kind, due.star), (crate::vox_ext::moments::kind::MASTER, w.entity_map[&id].base().uuid));
+}
+
 // ---- the day frame ------------------------------------------------------------------------------------------------------------------------------------------
 
 fn worker(w: &mut World, prof: Prof, level: i32, job: [i32; 3], bell: Option<[i32; 3]>, x: f64, z: f64) -> u64 {

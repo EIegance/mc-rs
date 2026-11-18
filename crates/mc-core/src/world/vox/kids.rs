@@ -71,8 +71,9 @@ impl World {
     }
 
     /// K1: a child's dawn (the early branch of `vox_dawn_eval`): the meals it missed in a row, its Food flag cleared for the new day, its rate.
-    pub(in crate::world) fn vox_kid_dawn(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &mut VoxVillager) {
-        let missed = k::dawn_missed(v.flags & flag::ATE != 0, k::missed_of(v.flags_prev), v.meal_day >= 0);
+    pub(in crate::world) fn vox_kid_dawn(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &mut VoxVillager, prev_eval: i64) {
+        // (K3: a miss counts only when the child sat the evening meal of the day it last evaluated; a clock set back by `/time set` is no missed meal)
+        let missed = k::dawn_missed(v.flags & flag::ATE != 0, k::missed_of(v.flags_prev), k::sat_last_meal(v.meal_day, prev_eval));
         v.flags_prev = k::with_missed(v.flags_prev, missed);
         v.flags &= !(flag::ATE | flag::FED);
         let (x, y, z) = Self::vox_cell_of(e);

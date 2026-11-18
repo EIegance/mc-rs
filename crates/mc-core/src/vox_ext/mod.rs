@@ -186,6 +186,8 @@ pub struct VoxRuntime {
     /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
     /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
     pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
+    /// G2: the world time a guard last swapped bow and sword (guard entity id -> time): the swap waits `archers::WEAPON_HOLD` ticks.
+    pub weapon_swap: std::collections::HashMap<u64, i64>,
     /// H4: the patrols' leaders, headings and member lists (`world/vox/patrols.rs`), and the villager queries made for those lists (a counter for the
     /// tests and benches, like `path_budget.searches`).
     /// Keyed by (the VOX village id, the patrol id; user 2026-11-17).
