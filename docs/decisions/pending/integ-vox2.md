@@ -3,7 +3,7 @@
 Merged in order: vox-h12, kids, fisher, h3t (tip e5832df4b), sync-b, threats, siege, moments, h4, ai-5. Plan: `U:/mcwt/reports/vox-batch2-merge-plan.md`.
 
 - **Renumbering:** `PHASE_REPAIR = 18`, `PHASE_FISH = 19` (runtime only). Villager `Vox` NBT `VERSION` stays 6. `VILLAGES_VERSION` 4 -> 5 (Threat, Life,
-  Defend). `mc_update::COMPAT` 39 -> 40 (the villages file, the fisher's metadata 21, new villager state).
+  Defend). `mc_update::COMPAT` 40 (main, batch 17) -> 41 (the villages file, the fisher's metadata 21, new villager state).
 - **Unloaded villages are frozen** (user 18:00): `resolve_offscreen`, the pending counters, `Cause::Offscreen`, `Ledger::credit` and the siege pressure
   are removed. The director's clock counts loaded days only (a loaded dawn moves `last_end_day` / `born_day` on by the unloaded gap). A strike that cannot be
   set up in a loaded village is called off (no losses). The saved ints they used are written as 0 and ignored (threat save version stays 2: never shipped).
