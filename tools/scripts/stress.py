@@ -125,6 +125,9 @@ CLIENT = {
     "farfast80d": {"title": "RD 80 against a dedicated server (view 20, far ring to 80) + LOD, flight at 1 block a tick", "world": "world80", "cam": cam_bench, "view": 80, "dedicated": True,
                    "min_rd": 80, "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
                    "path": {"warm": 2400, "spin": 0, "fly": 600, "tail": 0, "speed": 1.0, "flyyaw": -90, "back": 1, "daytime": 6000, "clear": 1}},
+    "farwalk80d": {"title": "RD 80 against a dedicated server (view 20, far ring to 80) + LOD, walking pace (0.22 blocks a tick, out and back)", "world": "world80", "cam": cam_bench, "view": 80,
+                   "dedicated": True, "min_rd": 80, "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+                   "path": {"warm": 2400, "spin": 0, "fly": 600, "tail": 0, "speed": 0.22, "flyyaw": -90, "back": 1, "daytime": 6000, "clear": 1}},
     "lod256": {"title": "distant terrain at its maximum distance (256), RD 16, look-around", "world": "bench", "cam": cam_bench, "view": 16,
                "gfx": {"lod": "on", "lod_distance": "256"},
                "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
@@ -206,7 +209,7 @@ def low1_fps(walls):
 
 # the main-thread spans the RD 80 work reads (frame-log columns, ms of CPU per frame): their mean and worst frame go into the metrics as `sp_<name>` / `spmax_<name>`
 SPANS = ("release_held", "cull", "cull_sig", "entities", "ticks", "be_tick", "be_sig", "prune", "lod_cover", "graph", "terrain", "t_vis", "tsort", "t_wsort", "net_tick",
-         "updatechunks", "world", "gui", "t_blockents", "mesh_upload", "integrate", "graph_job", "sort_snap", "sort_take", "sort_chunks")
+         "updatechunks", "world", "gui", "t_blockents", "mesh_upload", "integrate", "graph_job", "sort_snap", "sort_take", "sort_chunks", "anim_catchup")
 
 
 def frame_stats(rows, w0, w1):

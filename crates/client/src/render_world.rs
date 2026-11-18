@@ -2139,7 +2139,7 @@ impl WorldRenderer {
         }
         // SOD-8: the first pass of the frame (the opaque layer) makes the sprites current for all of the frame's terrain passes
         if pass == 0 && crate::anim_lazy::active() {
-            self.bring_sprites_up_to_date(visible);
+            crate::frame_log::span("anim_catchup", || self.bring_sprites_up_to_date(visible));
         }
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
