@@ -720,7 +720,7 @@ fn level_one_has_no_snow_cube_on_leaves() {
         }
     }
     assert!(checked > 0, "no cold forest node found");
-    // (the nodes' section borders are the only places a snow layer may still stand on leaves: the group below is in another child)
-    assert!(on_leaves * 20 < under.values().sum::<usize>().max(1) * 20 / 10, "snow on leaves {on_leaves}; what the level-1 snow voxels stand on: {under:?}");
-    assert!(false, "histogram: {under:?} leaves {on_leaves}");
+    // (the child sections' borders are the only places a snow layer may still stand on leaves: the group below is in another child; the rest is ground snow)
+    let total: usize = under.values().sum();
+    assert!(total > 100 && on_leaves * 50 < total, "snow on leaves {on_leaves} of {total}; what the level-1 snow voxels stand on: {under:?}");
 }
