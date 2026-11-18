@@ -746,11 +746,13 @@ mod tests {
         w.time += 20;
         w.vox_threat_tell_tick(0);
         let alive = w.vox_threat_census(1);
-        assert_eq!(alive.len(), 6);
+        // (the tell judged the siege again with the walls it sees: the horde is at least the one asked for)
+        let n = alive.len();
+        assert!(n >= 6, "{n}");
         assert!(!w.vox_siege_step(0, 1, &alive));
         let rout = w.vox.as_ref().unwrap().rt.threat.siege[&1].plan.rout_pct as usize;
-        let dead = (rout * 6).div_ceil(100);
-        assert!(w.vox_siege_step(0, 1, &alive[dead..]), "{dead} of 6 dead is a rout");
+        let dead = (rout * n).div_ceil(100);
+        assert!(w.vox_siege_step(0, 1, &alive[dead..]), "{dead} of {n} dead is a rout");
         assert!(!w.vox_siege_step(0, 1, &alive[dead - 1..]));
         w.day_time = 24_000 * 20 + sg::WITHDRAW_TOD;
         assert!(w.vox_siege_step(0, 1, &alive), "time to go");

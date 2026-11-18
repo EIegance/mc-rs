@@ -52,6 +52,18 @@ fn run_until(w: &mut World, from: i64, ticks: i64, mut done: impl FnMut(&World) 
     None
 }
 
+fn trace(w: &World, id: u64, t: i64) {
+    if t % 250 != 0 {
+        return;
+    }
+    let v = vox_of(w, id);
+    let ph = match &w.entity_map[&id] {
+        Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
+        _ => 0,
+    };
+    eprintln!("TRACE t={t} phase={ph} act={} fish={} hook={:?} pos={:?} work_day={}", v.activity, fish_today(&v, 0), fx::unpack(v.hook), at(w, id), v.work_day);
+}
+
 #[test]
 fn vox_fisher_finds_the_bank_facing_open_water_and_keeps_its_spots_apart() {
     let mut w = flat(cfg0());
@@ -108,7 +120,10 @@ fn vox_fisher_walks_to_the_bank_casts_into_the_water_and_brings_in_the_days_catc
     pond(&mut w);
     let id = fisher(&mut w, 1, 2.5, 1.5, vec![]);
     let (mut floated, mut on_water, mut faced, mut rod, mut bit) = (false, false, false, false, false);
+    let mut tt = 1999;
     let done = run_until(&mut w, 2000, 5000, |w| {
+        tt += 1;
+        trace(w, id, tt);
         let v = vox_of(w, id);
         let h = fx::unpack(v.hook);
         if h.state == state::FLOAT {

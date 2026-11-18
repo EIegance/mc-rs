@@ -163,6 +163,10 @@ fn twenty_villagers_gathering_at_the_bell_stand_on_distinct_cells() {
         vs.push(gatherer(&mut w, 0.5 + 12.0 * a.cos(), 0.5 + 12.0 * a.sin()));
     }
     run(&mut w, DAY1 + 9000, 700);
+    for &id in &vs {
+        let p = at(&w, id);
+        eprintln!("TRACE {id} phase={} done={} pos=({:.1},{:.1}) cell={:?}", phase(&w, id), nav_done(&w, id), p.0, p.2, w.vox_stand_of(id));
+    }
     let mut claims = HashSet::new();
     for &id in &vs {
         assert_eq!(phase(&w, id), PHASE_GATHER, "{id} gathers");

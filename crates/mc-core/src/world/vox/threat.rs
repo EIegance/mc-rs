@@ -2222,12 +2222,12 @@ mod tests {
             w.vox_threat_tick();
         }
         assert_eq!(rec(&w).threat, before, "nothing rolled, nothing credited, nothing resolved");
-        // loaded again on day 60: the 39 days away are not counted towards the month
+        // loaded again on day 60: the 40 days away (20..59) are not counted towards the month
         w.vox.as_mut().unwrap().villages[0].center = (8, 64, 8);
         w.day_time = 60 * 24_000 + 100;
         w.vox_threat_dawn(&cfg, 0, 60);
         let t = &rec(&w).threat;
-        assert_eq!((t.last_end_day, t.born_day, t.dawn_day), (19 + 39, 1 + 39, 61));
+        assert_eq!((t.last_end_day, t.born_day, t.dawn_day), (19 + 40, 1 + 40, 61));
         assert_eq!(t.ledger.entries.len(), 20, "no repair credit for the days away");
     }
 

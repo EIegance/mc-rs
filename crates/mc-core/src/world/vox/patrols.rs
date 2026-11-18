@@ -484,7 +484,7 @@ impl World {
             },
         };
         let mut followers: Vec<usize> = (0..rows.len()).filter(|&i| i != li).collect();
-        followers.sort_by(|&a, &b| rows[b].rank.cmp(&rows[a].rank).then(rows[b].merit.cmp(&rows[a].merit)).then(rows[a].uuid.cmp(&rows[b].uuid)));
+        followers.sort_by(|&a, &b| rows[b].rank.cmp(&rows[a].rank).then(rows[b].merit.cmp(&rows[a].merit)).then(rows[a].uuid.cmp(&rows[b].uuid)).then(rows[a].id.cmp(&rows[b].id)));
         let slot = followers.iter().position(|&i| rows[i].me).unwrap_or(0);
         let thr = |r: &Row| if r.rank == rank::CENTURION { cfg.rank_aura_retreat } else { cfg.guard_go_home_health };
         let ar = f64::from(cfg.rank_aura_radius);
