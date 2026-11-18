@@ -98,7 +98,9 @@ const FAR_SCALE: f32 = 1.5;
 const VAR_PX0: f32 = 1.0;
 const VAR_PX1: f32 = 4.0;
 // far leaves: the darkening a fill quartile of a coarse leaf voxel adds (opaque: the sparser the foliage, the darker the shade it shows)
-const FAR_LEAF_FILL_DARK: f32 = 0.08;
+const FAR_LEAF_FILL_DARK: f32 = 0.05;
+// far leaves: how far the hole shade (frame.cam.w) is eased toward 1: the holes of a far canopy show the bright ground and snow behind, not a dark void (tuned on the taiga shots)
+const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
@@ -770,7 +772,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         if (foliage && far) {
             // far leaves (user 2026-11-18): opaque, the filtered colour shaded by what the holes show (frame.cam.w) and by the voxel's fill quartile; no hashed holes
             let fq = f32((in.word1 >> 2u) & 3u);
-            col = vec4<f32>(col.rgb * mix(frame.cam.w, 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
+            col = vec4<f32>(col.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
         } else if (foliage) {
             // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
             let sc = in.qd.z;

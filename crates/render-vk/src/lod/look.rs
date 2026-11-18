@@ -419,7 +419,9 @@ pub const FAR_SCALE: f32 = 1.5;
 pub const VAR_PX0: f32 = 1.0;
 pub const VAR_PX1: f32 = 4.0;
 /// The darkening a fill quartile of a coarse leaf voxel adds to its opaque far face: the shader's `FAR_LEAF_FILL_DARK`.
-pub const FAR_LEAF_FILL_DARK: f32 = 0.08;
+pub const FAR_LEAF_FILL_DARK: f32 = 0.05;
+/// How far the hole shade of a far leaf face is eased toward 1 (the holes show the bright ground behind): the shader's `FAR_LEAF_HOLE_EASE`.
+pub const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 
 /// Whether a voxel of `scale` blocks is on a far level (one stretched texture per face).
 pub fn is_far(scale: f32) -> bool {
@@ -458,6 +460,7 @@ pub fn far_variation(vox: [i32; 3], face: u32, lvl: u32, amp: f32, w: f32) -> f3
 
 /// The opaque shade of a far leaf face: the filtered colour times what the holes show (`dark` = frame.cam.w, 1 = none) mixed by the coverage, times the fill darkening.
 pub fn far_leaf_shade(dark: f32, coverage: f32, fill_code: u32) -> f32 {
+    let dark = dark + (1.0 - dark) * FAR_LEAF_HOLE_EASE;
     (dark + (1.0 - dark) * coverage) * (1.0 - FAR_LEAF_FILL_DARK * fill_code as f32)
 }
 
@@ -1101,6 +1104,7 @@ mod far_tests {
         assert!(s.contains(&format!("const FAR_SCALE: f32 = {FAR_SCALE:?};")));
         assert!(s.contains(&format!("const VAR_PX0: f32 = {VAR_PX0:?};")) && s.contains(&format!("const VAR_PX1: f32 = {VAR_PX1:?};")));
         assert!(s.contains(&format!("const FAR_LEAF_FILL_DARK: f32 = {FAR_LEAF_FILL_DARK:?};")));
+        assert!(s.contains(&format!("const FAR_LEAF_HOLE_EASE: f32 = {FAR_LEAF_HOLE_EASE:?};")));
         // the noise grain is gone from the shader, whatever the level
         assert!(!s.contains("noise_delta") && !s.contains("NOISE_P0") && !s.contains("NOISE_CELL_PX"));
         // the variation is gated by the far test and drawn per voxel (the world block shifted by the level)
@@ -1165,11 +1169,11 @@ mod far_tests {
 
     #[test]
     fn a_far_leaf_face_is_opaque_and_darker_for_a_sparser_voxel() {
-        // full coverage: no shade from the holes; a quartile of fill takes 8 % each
+        // full coverage: no shade from the holes; a quartile of fill takes 5 % each
         assert!((far_leaf_shade(0.6, 1.0, 0) - 1.0).abs() < 1e-6);
-        assert!((far_leaf_shade(0.6, 1.0, 3) - 0.76).abs() < 1e-6);
-        // no coverage: the shade of what the holes show
-        assert!((far_leaf_shade(0.6, 0.0, 0) - 0.6).abs() < 1e-6);
+        assert!((far_leaf_shade(0.6, 1.0, 3) - 0.85).abs() < 1e-6);
+        // no coverage: the shade of what the holes show, eased halfway to 1
+        assert!((far_leaf_shade(0.6, 0.0, 0) - 0.8).abs() < 1e-6);
         // the far leaf path cuts nothing: it sets alpha to 1 and never reaches the hashed threshold
         let s = shader();
         let a = s.find("if (foliage && far) {").expect("far leaf branch");

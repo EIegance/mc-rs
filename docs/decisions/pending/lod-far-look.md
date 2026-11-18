@@ -6,6 +6,6 @@
 - Variation: per voxel face (hash of the world block >> level, face, level), 4 steps (-1, -1/3, 1/3, 1) x 5 %, luminance only, weight = smoothstep(1, 4) of the voxel's
   size in pixels (the fade "with distance" is by screen size: it is also the anti-shimmer rule). Not on water, not on cards. `frame.look.y` now carries the 5 %
   (was the noise intensity 1.0); env `MC_LOD_VARIATION` replaces `MC_LOD_NOISE`. No setting (user: no new setting).
-- Far leaves: opaque, filtered colour x mix(cam.w, 1, coverage) x (1 - 0.08 x fill quartile). No hashed holes / alpha-to-coverage at levels >= 1; level 0 foliage
+- Far leaves: opaque, filtered colour x mix(eased cam.w, 1, coverage) x (1 - 0.05 x fill quartile); the hole shade is eased halfway to 1 (first cut with the full 0.6 shade made the far taiga band too dark). No hashed holes / alpha-to-coverage at levels >= 1; level 0 foliage
   unchanged. Snow cap on far canopies unchanged.
 - Not touched: lod_render readiness / queue, lod_cull.wgsl (the lod-keep-detail builder owns them), no COMPAT bump (client-only look).
