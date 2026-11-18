@@ -274,8 +274,10 @@ struct Sec {
     /// The slot in the section table.
     slot: u32,
     parts: [Part; 2],
-    /// Where the faces 1..5 start in the solid quads (they are stored sorted by face).
-    faces: [u32; 5],
+    /// Where the faces 1..5 start in the solid quads (they are stored sorted by face), then where the plant cards (LK-6) start.
+    faces: [u32; 6],
+    /// V2-1: the skirt quads at the end of the solid part, per side (-Z, +Z, -X, +X).
+    skirts: [u32; 4],
     /// LK-5: the words of the section's side data in the side buffer (first word, count), if it has some.
     side: Option<(u32, u32)>,
 }
@@ -316,6 +318,8 @@ struct Inner {
     side_alloc: RangeAlloc,
     /// LK-5: the ambient occlusion strength of the frame lane (`set_ambient_occlusion`).
     ao: bool,
+    /// LK-6: the plant cards of the finest level are drawn (`set_distant_plants`); the cards' range comes from the plan's focal length.
+    plants: bool,
     tables_ready: bool,
     /// LK-2: the block textures and what they are sampled with (made by `set_tables`; None until then), the staging of the animated layers' rewrites per frame
     /// slot, and the rewrites waiting for the next `prepare`.
@@ -334,6 +338,8 @@ struct Inner {
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
     window: [i32; 2],
+    /// The outer edge of the cover mask in blocks (`cover_rect`), for the terrain's light ramp.
+    seam: Option<[f32; 4]>,
     /// GP-1 R1: the full detail ring is on (the water surface of level 0 is lowered to vanilla's height, `lod.wgsl`).
     ring: bool,
     /// The newest frame serial recorded (the tag of a deferred free).
@@ -380,7 +386,7 @@ struct DrawItem {
     first: u32,
     count: u32,
     /// The ranges of quads to draw (offsets from `first`; LOD-G6) and how many there are.
-    runs: [[u32; 2]; 3],
+    runs: [[u32; 2]; cull::CMDS_PER_SECTION],
     n: u32,
     /// The push constants: the section's corner relative to the camera, blocks per voxel, layer, level.
     pc: [u32; 8],
@@ -423,11 +429,13 @@ pub fn uniform_bytes(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32]) -> Vec<
 
 /// [`uniform_bytes`] with the ring flag (the window block's last word).
 pub fn uniform_bytes_ring(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool) -> Vec<u8> {
-    uniform_bytes_look(p, window, mask, ring, false)
+    uniform_bytes_look(p, window, mask, ring, false, (0.0, 0.0), 0.0)
 }
 
-/// [`uniform_bytes_ring`] with the ambient occlusion flag (LK-5, the `ao` lane after `look`: x strength 0 / 1).
-pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool) -> Vec<u8> {
+/// [`uniform_bytes_ring`] with the ambient occlusion flag (LK-5, the `ao` lane after `look`: x strength 0 / 1) and the plants' band (slice 5, the lane's y and z: the
+/// Chebyshev distances in blocks from the camera where the cards start to fade and are gone, 0 = Distant Plants off) and the texture filter's match (the lane's w: the Chebyshev
+/// distance up to which the shader point-samples like the real terrain, which has no mip levels in vanilla; 0 = the usual tiers; `look.x` says the terrain has mip levels).
+pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool, band: (f32, f32), point_end: f32) -> Vec<u8> {
     let mut b = Vec::with_capacity(UNIFORM_SIZE);
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
     for v in p.proj.iter().chain(p.model_view.iter()) {
@@ -462,7 +470,7 @@ pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
         b.extend_from_slice(&v.to_le_bytes());
     }
     // the ambient occlusion lane (LK-5): x strength (0 off, 1 on: vanilla's corner rule), y the finest level it is drawn at is unused (the mesh decides), zw spare
-    for v in [if ao && !ao_disabled() { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0] {
+    for v in [if ao && !ao_disabled() { 1.0f32 } else { 0.0 }, band.0, band.1, if p.mip_levels == 0 { point_end } else { 0.0 }] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     for px in p.lightmap.iter() {
@@ -479,6 +487,12 @@ pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
     }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// `MC_LOD_PLANTS=0` switches the distant plant cards off whatever the option says (development: the A/B of the look rig on one build).
+fn plants_disabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_PLANTS").is_ok_and(|v| v == "0"))
 }
 
 /// `MC_LOD_AO=0` switches the distant terrain's ambient occlusion off whatever the option says (development: the A/B of the look rig on one build).
@@ -514,6 +528,22 @@ pub fn mask_get(mask: &[u32], window: [i32; 2], cx: i32, cz: i32) -> bool {
     } else {
         false
     }
+}
+
+/// The bounding rectangle of the marked chunk columns in blocks `[min x, min z, max x, max z]` (the outer edge of the real terrain, where the light ramp of
+/// the last chunk starts); None for an empty mask.
+pub fn cover_rect(window: [i32; 2], mask: &[u32]) -> Option<[f32; 4]> {
+    let (mut x0, mut x1, mut z0, mut z1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+    for (wi, w) in mask.iter().enumerate().take(MASK_WORDS) {
+        let mut bits = *w;
+        while bits != 0 {
+            let i = (wi << 5) | bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let (x, z) = (i % MASK_EDGE, i / MASK_EDGE);
+            (x0, x1, z0, z1) = (x0.min(x), x1.max(x), z0.min(z), z1.max(z));
+        }
+    }
+    (x0 != usize::MAX).then(|| [((window[0] + x0 as i32) * 16) as f32, ((window[1] + z0 as i32) * 16) as f32, ((window[0] + x1 as i32 + 1) * 16) as f32, ((window[1] + z1 as i32 + 1) * 16) as f32])
 }
 
 /// An empty mask (the right length for [`LodRenderer::set_cover`]).
@@ -564,6 +594,7 @@ impl LodRenderer {
             side: HostBuffer::new(device, SIDE_WORDS as u64 * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod side data")?,
             side_alloc: RangeAlloc::new(SIDE_WORDS),
             ao: false,
+            plants: false,
             tables_ready: false,
             tile_array: None,
             samplers: [vk::Sampler::null(); 2],
@@ -579,6 +610,7 @@ impl LodRenderer {
             mask: new_mask(),
             ring: false,
             window: [0, 0],
+            seam: None,
             serial: 0,
             resident_quads: 0,
             dropped: 0,
@@ -649,6 +681,12 @@ impl LodRenderer {
         g.mask.clear();
         g.mask.extend_from_slice(&mask[..mask.len().min(MASK_WORDS)]);
         g.mask.resize(MASK_WORDS, 0);
+        g.seam = cover_rect(window, &g.mask);
+    }
+
+    /// LOD seam (slice 4): the outer edge of the real terrain in blocks, `[min x, min z, max x, max z]` (None: no chunk column is drawn by the exact renderer).
+    pub fn seam_rect(&self) -> Option<[f32; 4]> {
+        self.lock().seam
     }
 
     /// GP-1 R1: the full detail ring is on or off. On, the still water surface of level 0 sits at vanilla's height (the real chunks beside it do); off, the
@@ -672,6 +710,11 @@ impl LodRenderer {
     /// LK-5: the distant terrain's ambient occlusion (vanilla's corner rule) is on or off (the Smooth Lighting option); live.
     pub fn set_ambient_occlusion(&self, on: bool) {
         self.lock().ao = on;
+    }
+
+    /// LK-6: the plants of the finest level are drawn as two crossed cards each (fading out from 6 to 3 pixels a block; the cull drops them beyond that); live.
+    pub fn set_distant_plants(&self, on: bool) {
+        self.lock().plants = on;
     }
 
     pub fn remove(&self, key: u64) {
@@ -834,6 +877,27 @@ impl LodRenderer {
 }
 
 impl Inner {
+    /// Slice 5 (texture filter match): the Chebyshev distance from the camera up to which the distant terrain is point-sampled like the real terrain when that has no mip levels:
+    /// the real chunks' radius plus the plants' band, so the seam, the cards and the filter all change in one stretch. Not tied to Distant Plants; 0 without a cover. `MC_LOD_POINT=0` turns it off.
+    fn point_end(&self, cam: (f64, f64, f64)) -> f32 {
+        // (no cover, no seam: there is nothing to match, the usual tiers)
+        if self.select.cover.is_none() || std::env::var_os("MC_LOD_POINT").is_some_and(|v| v == "0") {
+            0.0
+        } else {
+            look::band(self.select.cover, cam.0, cam.2).1
+        }
+    }
+
+    /// Slice 5: the plants' band for a camera: the Chebyshev distances (blocks from the camera) where the cards start to fade and where they are gone, `(0, 0)` when Distant
+    /// Plants is off (`MC_LOD_PLANTS=0` switches them off whatever the option says: development A/B). The cull drops a section's cards beyond the second.
+    fn card_band(&self, cam: (f64, f64, f64)) -> (f32, f32) {
+        if self.plants && !plants_disabled() {
+            look::band(self.select.cover, cam.0, cam.2)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     fn init(&mut self) -> Result<(), VkError> {
         let d = self.device.raw().clone();
         let both = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
@@ -1155,7 +1219,7 @@ impl Inner {
             return true;
         }
         // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
-        let (solid, faces) = cull::face_layout(solid);
+        let (solid, faces, skirts) = cull::face_layout(solid);
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
@@ -1216,7 +1280,7 @@ impl Inner {
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
         let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(o)) };
-        let mut entry = cull::pack_entry(origin, level, sp, wp, born, faces);
+        let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
         }
@@ -1225,7 +1289,7 @@ impl Inner {
         } else {
             self.pending_quads.push(PendingSec { key, slot, entry, copies });
         }
-        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, side });
+        self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, skirts, side });
         true
     }
 
@@ -1453,6 +1517,7 @@ impl Inner {
             segs,
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
+            card_range: self.card_band(p.cam).1,
         };
         self.plans[frame_slot][layer] = Plan {
             serial,
@@ -1490,7 +1555,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_look(p, self.window, &self.mask, self.ring, self.ao);
+        let block = uniform_bytes_look(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1567,8 +1632,10 @@ impl Inner {
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),
+            card_range: self.card_band(p.cam).1,
         };
         let max2 = p.max_distance * p.max_distance;
+        let card_range = walk.card_range;
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         for (&key, s) in &self.sections {
@@ -1597,9 +1664,22 @@ impl Inner {
             let (runs, n) = if layer == 0 {
                 let fmin = [min[0] as f32, min[1] as f32, min[2] as f32];
                 let fmax = [max[0] as f32, max[1] as f32, max[2] as f32];
-                cull::face_runs(&s.faces, part.count, if self.face_cull { cull::face_mask(fmin, fmax) } else { 63 })
+                let faces = if self.face_cull { cull::face_mask(fmin, fmax) } else { 63 };
+                let cards = if card_range > 0.0 && dx.max(dz) <= card_range as f64 { cull::CARD_MASK } else { 0 };
+                let mask = faces
+                    | cards
+                    | if s.skirts == [0; 4] {
+                        0
+                    } else {
+                        cull::skirt_mask(s.skirts, faces, walk.skirt_sides(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32))
+                    };
+                cull::face_runs(&s.faces, part.count, s.skirts, mask)
             } else {
-                ([[0, part.count], [0, 0], [0, 0]], 1)
+                {
+                    let mut one = [[0u32; 2]; cull::CMDS_PER_SECTION];
+                    one[0] = [0, part.count];
+                    (one, 1)
+                }
             };
             if n == 0 {
                 stats.culled += 1;
@@ -1711,13 +1791,20 @@ mod tests {
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);
-        let on = uniform_bytes_look(&p, [-5, 7], &new_mask(), false, true);
+        let on = uniform_bytes_look(&p, [-5, 7], &new_mask(), false, true, (0.0, 0.0), 0.0);
         assert_eq!(f32::from_le_bytes(on[ao_at..ao_at + 4].try_into().unwrap()), 1.0);
         assert_eq!(b[..ao_at], on[..ao_at]);
         assert_eq!(b[ao_at + 4..], on[ao_at + 4..]);
+        // slice 5: the plants' band rides in the lane's y and z
+        let cards = uniform_bytes_look(&p, [-5, 7], &new_mask(), false, false, (176.0, 208.0), 208.0);
+        let at = |v: &[u8], i: usize| f32::from_le_bytes(v[ao_at + 4 * i..ao_at + 4 * i + 4].try_into().unwrap());
+        assert_eq!((at(&cards, 1), at(&cards, 2), at(&cards, 3)), (176.0, 208.0, 208.0), "no mip levels: the point radius rides in w");
+        let mipped = uniform_bytes_look(&DrawParams { mip_levels: 4, ..p }, [-5, 7], &new_mask(), false, false, (176.0, 208.0), 208.0);
+        assert_eq!(at(&mipped, 3), 0.0, "with mip levels the terrain is filtered: no point radius");
+        assert_eq!((at(&b, 1), at(&b, 2)), (0.0, 0.0), "off: no band");
         // the cull block (LOD-G1: the occlusion fields follow the arena segments)
         assert_eq!(cull::CULL_UNIFORM_BYTES, 560);
-        assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default() }.to_bytes().len(), 560);
+        assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default(), card_range: 0.0 }.to_bytes().len(), 560);
         // the window lanes: after proj, mv, fog colour, fog, misc, cam
         let at = 128 + 16 * 6;
         assert_eq!(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()), -5);
@@ -1732,6 +1819,21 @@ mod tests {
         // the camera lane holds the floored block position
         let at = 128 + 16 * 3;
         assert_eq!(f32::from_le_bytes(b[at..at + 4].try_into().unwrap()), 1.0);
+    }
+
+    #[test]
+    fn the_cover_rect_is_the_outer_edge_of_the_marked_columns() {
+        let w = [-10, 20];
+        let mut m = new_mask();
+        assert_eq!(cover_rect(w, &m), None, "an empty mask (a disconnect, another dimension): no seam");
+        mask_set(&mut m, w, -10, 20);
+        assert_eq!(cover_rect(w, &m), Some([-160.0, 320.0, -144.0, 336.0]), "one column: its own 16 x 16");
+        mask_set(&mut m, w, 3, 25);
+        mask_set(&mut m, w, -2, 22);
+        assert_eq!(cover_rect(w, &m), Some([-160.0, 320.0, 64.0, 416.0]), "the bounding box; holes inside it do not matter");
+        mask_set(&mut m, w, -10 + MASK_EDGE as i32 - 1, 20 + MASK_EDGE as i32 - 1);
+        let r = cover_rect(w, &m).unwrap();
+        assert_eq!([r[2], r[3]], [((w[0] + MASK_EDGE as i32) * 16) as f32, ((w[1] + MASK_EDGE as i32) * 16) as f32], "the last bit of the window");
     }
 
     #[test]

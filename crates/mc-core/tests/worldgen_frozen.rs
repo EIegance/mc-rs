@@ -95,7 +95,7 @@ fn frozen_hash(preset: &'static str, seed: i64) -> String {
 /// The place rows (WG-PRESETS-A): the chunk area at the origin holds none of a region preset's places for most seeds (a region is rare), so each place
 /// preset has a row `<preset>+region` (`+coast` for Chalk Coasts) that hashes the 6 x 6 chunks, fully populated, round the first region of the preset
 /// nearest the origin for one pinned seed (round the first chalk coast cell for the coast). Tall presets are made in a tall world.
-const PLACE_ROWS: [(&str, &str, i64); 29] = [
+const PLACE_ROWS: [(&str, &str, i64); 43] = [
     ("chalk-coasts+coast", "chalk-coasts", 11),
     ("grand-range+region", "grand-range", 0),
     ("grand-range-tall+region", "grand-range-tall", 0),
@@ -128,6 +128,22 @@ const PLACE_ROWS: [(&str, &str, i64); 29] = [
     ("new-lands+sandstone_canyons", "new-lands", 101),
     ("new-lands+atoll", "new-lands", 101),
     ("new-lands+highland_lochs", "new-lands", 101),
+    // WG-PRESETS-D: the first cell of each wild biome (the formations are the point: boulders, spires, arches), seed 0 (the Ice Needles: seed 1)
+    ("alpine-tarns+region", "alpine-tarns", 0),
+    ("maple-ridges+maple_ridges", "maple-ridges", 0),
+    ("terraced-hills+terraced_hills", "terraced-hills", 0),
+    ("red-arches+red_arches", "red-arches", 0),
+    ("basalt-shore+basalt_shore", "basalt-shore", 0),
+    ("fungal-hollow+fungal_hollow", "fungal-hollow", 0),
+    ("dune-sea+dune_sea", "dune-sea", 0),
+    ("ice-needles+ice_needles", "ice-needles", 1),
+    // WG-PRESETS-E: the first cell of each hollow biome, seed 0 (the Crevasse Glacier: seed 1)
+    ("cenote-jungle+cenote_jungle", "cenote-jungle", 0),
+    ("hollow-hills+hollow_hills", "hollow-hills", 0),
+    ("geyser-basin+geyser_basin", "geyser-basin", 0),
+    ("windcut-steppe+windcut_steppe", "windcut-steppe", 0),
+    ("crevasse-glacier+crevasse_glacier", "crevasse-glacier", 1),
+    ("sunken-groves+sunken_groves", "sunken-groves", 0),
 ];
 
 /// The block position of the place a row looks at.

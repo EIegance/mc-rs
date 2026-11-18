@@ -643,6 +643,16 @@ pub const BIOME_LAKE_ROWS: [Spec; 2] = [
     dec("decorators[].lava_lake_chance", "Lava lake (1 chunk in)", 0.0, CHANCE as f64, 0.1, "A lava lake is tried in one chunk of this biome in this many. 0 = none, 1 = every chunk. Empty = the world value (Lakes & dungeons). Decimals are allowed: 2.5 means a chance of 2 in 5."),
 ];
 
+/// Studio audit C: the per-biome cave and ravine amounts of `decorators[]` (a custom biome has the same keys in its `decorator`). Absent
+/// while a biome has the world's caves, so they are not in [`SPECS`]; the Decoration page and the biome editor draw them.
+pub const BIOME_CARVE_ROWS: [Spec; 2] = [
+    dec("decorators[].cave_amount", "Cave amount", 0.0, mc_worldgen_config::MAX_CARVE_AMOUNT, 0.05, "How many of the world's caves (Caves and ravines page) this biome has: 1 = the same, 0 = none, 0.5 = half of the cave systems, 2 = twice as many (at most 4). Empty = the world's caves. A cave that runs into a biome with fewer caves stops at its border."),
+    dec("decorators[].ravine_amount", "Ravine amount", 0.0, mc_worldgen_config::MAX_CARVE_AMOUNT, 0.05, "How many of the world's ravines (Caves and ravines page) this biome has: 1 = the same, 0 = none, 0.5 = half, 2 = twice as many (at most 4). Empty = the world's ravines. A ravine that runs into a biome with fewer ravines stops at its border."),
+];
+
+/// Studio audit C: the tooltip of the per-biome surface ruins switch (`decorators[].surface_ruins`; absent = the ruins' own biome lists).
+pub const RUINS_TIP: &str = "Whether the rare small ruins (a sunken courtyard, a fallen watchtower, a well, a pillar ring) may start in this biome. Default: the ruins' own rule (grassy vanilla land, never your own biomes). The world's Surface ruins switch (Structures page) still has to be on.";
+
 /// Every value (the leaves of the JSON) of the document, in the order of the spec table, then of the document.
 pub fn instances(doc: &Value) -> Vec<Inst> {
     fn walk(v: &Value, path: String, out: &mut Vec<Inst>) {
@@ -919,6 +929,25 @@ mod tests {
             assert!(accepted(Value::Null), "{path}: null is unset");
             assert!(s.tip.contains("0 = none") && !s.label.is_empty());
         }
+    }
+
+    /// Studio audit C: the per-biome cave and ravine amounts take 0 to 4 like the validator, and an empty one is absent (the world's).
+    #[test]
+    fn the_biome_carve_rows_match_the_validator_and_an_empty_one_is_absent() {
+        let doc = vanilla_doc();
+        for s in &BIOME_CARVE_ROWS {
+            let path = s.pat.replace("[]", "[4]");
+            assert!(crate::model::get(&doc, &path).is_none(), "unset = no key in the document");
+            let Kind::Dec { lo, hi, .. } = s.kind else { panic!("a decimal row") };
+            assert_eq!((lo, hi), (0.0, mc_worldgen_config::MAX_CARVE_AMOUNT));
+            let accepted = |v: Value| with(&doc, &path, v).is_some_and(|c| !touches(&validate(&c), &path, false));
+            let refused = |v: Value| with(&doc, &path, v).is_none_or(|c| touches(&validate(&c), &path, false));
+            assert!(accepted(json!(lo)) && accepted(json!(hi)) && accepted(json!(0.5)) && accepted(json!(2.5)), "{path}");
+            assert!(refused(json!(lo - 0.5)) && refused(json!(hi + 0.5)), "{path}");
+            assert!(accepted(Value::Null), "{path}: null is unset");
+            assert!(s.tip.contains("0 = none") && s.tip.contains("Empty = the world") && !s.label.is_empty());
+        }
+        assert!(RUINS_TIP.contains("Structures page"));
     }
 
     /// The ruins are worldgen options (2026-11-15): off in a plain config, a checkbox each (Structures page, Deep page), and they round-trip.

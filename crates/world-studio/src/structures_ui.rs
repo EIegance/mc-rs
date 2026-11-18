@@ -212,6 +212,29 @@ impl StructuresPage {
         Ok(format!("Loaded {added} structure{} from the world's pack.{}", if added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" ({} problem{} - see the server log)", problems.len(), if problems.len() == 1 { "" } else { "s" }) }))
     }
 
+    /// Parts import (`.mcpart`): add structures that were checked and renamed by the import plan. The problems of the ones that could not be added.
+    pub fn add_imported(&mut self, list: Vec<(String, StructureDef, Vec<u8>)>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (name, def, file) in list {
+            match Schematic::read(&file) {
+                Ok(schem) => self.items.push(Item { name, def, file, schem }),
+                Err(e) => problems.push(format!("the structure {name} has no readable schematic: {e}")),
+            }
+        }
+        self.touch();
+        if self.sel.is_none() && !self.items.is_empty() {
+            self.sel = Some(0);
+        }
+        problems
+    }
+
+    /// Takes back what [`Self::add_imported`] added.
+    pub fn remove_imported(&mut self, added: &[(String, StructureDef, Vec<u8>)]) {
+        self.items.retain(|i| !added.iter().any(|(n, d, f)| *n == i.name && *d == i.def && *f == i.file));
+        self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
+        self.touch();
+    }
+
     /// Read a schematic file and add it (or, with blocks 1.6.4 does not have, ask).
     fn import(&mut self, path: &Path) {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -277,7 +300,7 @@ impl StructuresPage {
         }
     }
 
-    fn add(&mut self, name: &str, schem: Schematic) {
+    pub(crate) fn add(&mut self, name: &str, schem: Schematic) {
         let mut def = StructureDef { title: name.to_string(), ..StructureDef::default() };
         // a big schematic is a structure, a house-sized one a village piece
         if schem.width > st::MAX_VILLAGE_SIDE || schem.length > st::MAX_VILLAGE_SIDE || schem.height > st::MAX_VILLAGE_HEIGHT {
@@ -375,6 +398,7 @@ impl StructuresPage {
                         });
                     }
                 }
+                crate::parts_ui::export_button(ui, crate::parts::Kind::Structure, &it.name);
                 if ui.add_enabled(!env.read_only, egui::Button::new("Remove")).on_hover_text("Take it out of the pack being made (worlds that already built it keep what they built)").clicked() {
                     remove = true;
                 }

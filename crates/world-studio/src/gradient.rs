@@ -297,7 +297,7 @@ mod tests {
         let e = editor();
         let empty = Editor::new(WorldgenConfig::vanilla());
         for (doc, ro) in [(e.doc().clone(), false), (e.doc().clone(), true), (empty.doc().clone(), false)] {
-            let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &[], read_only: ro, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: &doc, vanilla: &vanilla, issues: &[], read_only: ro, focus_ore: None, reg_names: &[] };
             let mut ops = Vec::new();
             crate::ui_pages::test_frame(&ctx, |ui| rules_bar(ui, &cx, 0, &mut ops));
             assert!(ops.is_empty());

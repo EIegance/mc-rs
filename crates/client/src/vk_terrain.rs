@@ -87,6 +87,8 @@ impl VkTerrainSink {
             let ids = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b));
             terrain.set_translucent_no_depth(no_depth || sorted);
             terrain.set_translucent_cull(sorted);
+            // (LOD seam: the last real chunk's light ramps toward the distant terrain's; with no distant terrain in this pass the ramp is off)
+            terrain.set_seam_rect(lod.as_ref().and_then(|(l, _)| l.seam_rect()));
             i.native_pass(|nf| {
                 let draw_lod = |nf: &render_vk::emu::NativeFrame<'_>| {
                     if let Some((l, max_distance)) = &lod {

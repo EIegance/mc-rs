@@ -23,6 +23,7 @@ mod real {
     use mc_lod::select::Node;
     use crate::lod_tables::LodTables;
     use crate::lod_tint::{TintShared, TintWorker};
+    use super::{mask_due, MaskKey};
 
     /// The distance (blocks) the distant terrain is drawn to while it has something to show; 0 = not drawing.
     static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -49,8 +50,6 @@ mod real {
     }
     /// Sections resident before the fog moves out (a world with no cache yet keeps vanilla's fog).
     const MIN_RESIDENT: usize = 4;
-    /// The cover mask is made again this often (ticks).
-    const MASK_EVERY: u32 = 5;
 
     /// Runs `f` at this point of the emulator's command stream, or now without an emulator.
     fn in_stream(f: impl FnOnce() + Send + 'static) {
@@ -146,11 +145,14 @@ mod real {
         sent_mask: Option<([i32; 2], Vec<u32>)>,
         /// RD80-1: what the last `cover` (made without the ring) was made from: (`DrawArgs::meshed_gen`, the window, the player's column). The same again: the mask is the same.
         cover_key: Option<CoverKey>,
+        /// What the mask was last made from (see `mask_key`): a change makes it again at once.
+        mask_key: Option<MaskKey>,
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
         /// counter runs it (its phase is its own, not the terrain's: water has no seam to match).
         animator: Option<crate::lod_tables::TableAnim>,
         /// LK-5: the ambient occlusion flag last sent to the renderer (the Smooth Lighting option; sent when it changes).
         ao_sent: Option<bool>,
+        plants_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
@@ -173,6 +175,8 @@ mod real {
         pub now: Instant,
         pub dim: i8,
         pub pos: (f64, f64, f64),
+        /// The camera's yaw (degrees): what is in front of the eye is refined first.
+        pub yaw: f32,
         pub distance_chunks: u32,
         pub quality_px: f64,
         /// How far the server was seen to send, chunks.
@@ -184,6 +188,8 @@ mod real {
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
         /// RD80-1: `WorldRenderer::meshed_generation`: `meshed` answers the same while it is the same number.
         pub meshed_gen: u64,
+        /// LOD seam: moves whenever the exact renderer's meshes change (`WorldRenderer::mesh_epoch`): the cover mask follows at once.
+        pub mesh_epoch: u64,
         /// LK-4: the biomes (`z << 4 | x`, 255 = unknown) of a loaded real chunk.
         pub chunk_biomes: &'a dyn Fn(i32, i32) -> Option<Vec<u8>>,
         pub atlas: &'a Arc<crate::atlas::Atlas>,
@@ -192,7 +198,14 @@ mod real {
         pub fancy: bool,
         /// LK-5: Smooth Lighting is on (the option's Minimum or Maximum): the distant terrain gets vanilla's corner ambient occlusion.
         pub smooth_lighting: bool,
+        /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
+        pub plants: bool,
     }
+
+    pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
+        (a.mesh_epoch, player, a.window, a.served_radius, a.ring_chunks)
+    }
+
 
     /// The square the real chunks cover, blocks (end exclusive): the window, no farther than the server sends.
     pub fn cover_rect(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32) -> Option<(i64, i64, i64, i64)> {
@@ -226,8 +239,10 @@ mod real {
                 ring_key: None,
                 sent_mask: None,
                 cover_key: None,
+                mask_key: None,
                 animator: None,
                 ao_sent: None,
+                plants_sent: None,
             })
         }
 
@@ -246,6 +261,21 @@ mod real {
 
         pub fn node_stale(&mut self, n: (u8, i32, i32)) {
             self.view.node_stale(Node { level: n.0, x: n.1, z: n.2 });
+        }
+
+        /// V2-2 (T7): the horizon field follows the seed source (`gen`: which seed info it was made from).
+        pub fn sync_horizon_seed(&mut self, gen: Option<u64>, seed: &Option<mc_core::lod_seed::SeedInfo>) {
+            self.view.sync_horizon_seed(gen, seed);
+        }
+
+        /// V2-2: the seed source's queue in the order the horizon gives.
+        pub fn order_seed_asks(&self, nodes: &mut [(u8, i32, i32)], center: (i32, i32)) {
+            self.view.order_seed_asks(nodes, center);
+        }
+
+        /// V2-2: the player is under the ground.
+        pub fn underground(&self) -> bool {
+            self.view.underground()
         }
 
         /// The nodes of the plan to ask the server for (up to `max`), with the version the cache holds.
@@ -267,17 +297,26 @@ mod real {
                 let (l, on) = (self.renderer.clone(), a.smooth_lighting);
                 in_stream(move || l.set_ambient_occlusion(on));
             }
+            if self.plants_sent != Some(a.plants) {
+                self.plants_sent = Some(a.plants);
+                let (l, on) = (self.renderer.clone(), a.plants);
+                in_stream(move || l.set_distant_plants(on));
+            }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             let cover = match a.ring_chunks {
                 Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),
                 None => cover_rect(a.window, player, a.served_radius),
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
+            self.view.set_look(a.pos, a.yaw);
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
-            if ring_changed || (a.ring_chunks.is_some() && self.ring.is_some()) || self.age % MASK_EVERY == 1 {
+            // (events first: a chunk meshed or dropped, the player in another chunk, the window or the served radius moved; the 5th tick stays as the fallback)
+            let key = mask_key(a, player);
+            if mask_due(self.mask_key, key, self.age, ring_changed, a.ring_chunks.is_some() && self.ring.is_some()) {
+                self.mask_key = Some(key);
                 crate::frame_log::span("lod_cover", || self.cover(a, player));
             }
             let blocks = if shown { (p.max_distance as u32).max(16) } else { 0 };
@@ -438,7 +477,7 @@ mod real {
             }
             self.meshed_columns = n;
             // (the ring moves the mask every tick: an equal one is not sent again; without it the mask goes out as it always did)
-            if self.ring.is_some() && self.sent_mask.as_ref().is_some_and(|(w, m)| *w == window && *m == self.mask) {
+            if self.sent_mask.as_ref().is_some_and(|(w, m)| *w == window && *m == self.mask) {
                 return;
             }
             self.sent_mask = Some((window, self.mask.clone()));
@@ -498,8 +537,21 @@ mod real {
     }
 }
 
+/// The cover mask is made again this often (ticks).
+const MASK_EVERY: u32 = 5;
+
+/// What the cover mask is made from: the exact renderer's mesh epoch, the player's chunk, the window, the served radius and the ring.
+pub type MaskKey = (u64, (i32, i32), Option<(i32, i32, i32, i32)>, i32, Option<i32>);
+
+/// Whether the cover mask is made again this tick: the ring moved or is on, what it is made from changed (an event), or it is the 5th tick (the fallback).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn mask_due(prev: Option<MaskKey>, now: MaskKey, age: u32, ring_moved: bool, ring_on: bool) -> bool {
+    ring_moved || ring_on || prev != Some(now) || age % MASK_EVERY == 1
+}
+
 #[cfg(feature = "vulkan")]
 pub use real::{fog_ease, fog_extent, pass_hook, DrawArgs, LodDraw};
+
 #[cfg(all(test, feature = "vulkan"))]
 pub use real::selection_of;
 
@@ -516,3 +568,28 @@ mod none {
 
 #[cfg(not(feature = "vulkan"))]
 pub use none::{fog_ease, fog_extent};
+
+#[cfg(test)]
+#[allow(clippy::items_after_test_module)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn the_cover_mask_is_made_again_on_an_event_not_only_every_fifth_tick() {
+        let k: MaskKey = (7, (3, 4), Some((-10, 10, -10, 10)), 10, None);
+        assert!(mask_due(None, k, 2, false, false), "the first time");
+        // a quiet tick that is not the 5th: nothing to do
+        assert!(!mask_due(Some(k), k, 2, false, false));
+        assert!(!mask_due(Some(k), k, 3, false, false));
+        assert!(mask_due(Some(k), k, 6, false, false), "the fallback tick");
+        // a chunk meshed (the epoch moved), the player in another chunk, a new window or served radius, another ring: at once
+        assert!(mask_due(Some(k), (8, k.1, k.2, k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, (4, 4), k.2, k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, Some((-9, 11, -10, 10)), k.3, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, 11, k.4), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, k.3, Some(4)), 2, false, false));
+        // the ring: every tick as before
+        assert!(mask_due(Some(k), k, 2, false, true));
+        assert!(mask_due(Some(k), k, 2, true, false));
+    }
+}

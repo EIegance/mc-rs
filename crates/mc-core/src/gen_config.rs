@@ -90,6 +90,9 @@ mod tests {
                 place_lakes: d.place_lakes,
                 water_lake_chance: None,
                 lava_lake_chance: None,
+                cave_amount: None,
+                ravine_amount: None,
+                surface_ruins: None,
             };
             assert_eq!(a, &b, "biome {}", d.biome);
         }

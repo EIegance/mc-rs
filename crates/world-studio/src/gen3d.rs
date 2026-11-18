@@ -27,7 +27,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::biome_layer::WorldGeneratorType;
-use mc_core::overworld::{carve_chunk_anchored, OverworldGenerator, RawChunk};
+use mc_core::overworld::{carve_amounts_key, carve_chunk_amounts, CarveAmounts, OverworldGenerator, RawChunk};
 use mc_core::world::{ChunkSource, World};
 use mc_worldgen_config::GenConfig;
 
@@ -101,7 +101,7 @@ pub fn band_surface_key(gen: &GenConfig) -> String {
 /// [`band_surface_key`] of one band biome.
 fn band_key_one(b: &mc_worldgen_config::BandBiome) -> String {
     format!(
-        "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}",
+        "{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{:?}:{:?}:{}:{:?}:{:?}:{:?}",
         b.name,
         b.id,
         b.kind,
@@ -114,7 +114,11 @@ fn band_key_one(b: &mc_worldgen_config::BandBiome) -> String {
         b.shaping,
         b.surface_rules,
         // (WG-T2) the node graph, without its editor positions
-        b.graph.as_ref().map(|g| g.key()).unwrap_or_default()
+        b.graph.as_ref().map(|g| g.key()).unwrap_or_default(),
+        // (the layers, the sculpted stamps and the rock strata shape the ground and its stone: an edit of one remakes the terrain)
+        b.layers,
+        b.stamps,
+        b.strata
     )
 }
 
@@ -165,27 +169,31 @@ impl Keys {
         let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
         Self {
             base_global: format!(
-                "{seed}|{}|{}|{}|{}|{:?}",
+                "{seed}|{}|{}|{}|{}|{:?}|{}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
-                gen.layers.test_bed
+                gen.layers.test_bed,
+                j(serde_json::to_string(&gen.formations))
             ),
             biomes: gen.band_biomes.iter().map(|b| (format!("{}:{}", b.name, b.id), band_key_one(b))).collect(),
             // (the vertical biomes, WG-E1, decide surface blocks; WG-E3: only what generation reads of a band biome, so a colour or a
             // spawn list edit remakes nothing)
             base: format!(
-                "{seed}|{}|{}|{}|{}|{}|{:?}",
+                "{seed}|{}|{}|{}|{}|{}|{:?}|{}",
                 j(serde_json::to_string(&gen.terrain)),
                 j(serde_json::to_string(&gen.surface)),
                 j(serde_json::to_string(&gen.layers)),
                 j(serde_json::to_string(&gen.bands)),
                 band_surface_key(gen),
                 // (WG-F3) the builder's forced biome is not serialised with the layers, so it is part of the key by itself
-                gen.layers.test_bed
+                gen.layers.test_bed,
+                // (the top-level rock formations)
+                j(serde_json::to_string(&gen.formations))
             ),
-            carve: j(serde_json::to_string(&gen.carvers)),
+            // (Studio audit C: the per-biome cave and ravine amounts carve too)
+            carve: format!("{}|{}", j(serde_json::to_string(&gen.carvers)), carve_amounts_key(gen)),
             pop: format!(
                 "{}|{}|{}|{}|{}|{}|{}",
                 j(serde_json::to_string(&gen.decorators)),
@@ -626,7 +634,7 @@ pub fn dirty_chunks(old: &GenConfig, new: &GenConfig, ok: &Keys, nk: &Keys, base
     if ok.base_global != nk.base_global || ok.biomes.len() != nk.biomes.len() || ok.biomes.iter().zip(&nk.biomes).any(|(a, b)| a.0 != b.0) {
         return None;
     }
-    if !old.formations.is_empty() || !new.formations.is_empty() || !old.bands.is_empty() || !new.bands.is_empty() || old.band_biomes.len() != new.band_biomes.len() {
+    if !old.formations.is_empty() || !new.formations.is_empty() || !old.custom_features.is_empty() || !new.custom_features.is_empty() || !old.bands.is_empty() || !new.bands.is_empty() || old.band_biomes.len() != new.band_biomes.len() {
         return None;
     }
     // (a wide blend kernel of ANY biome reads its neighbours' heights, a changed one included)
@@ -803,7 +811,9 @@ fn job_body(shared: &Arc<Shared>, tx: &mpsc::Sender<Msg3>, job: &Job) {
                                         let ids: Vec<i32> = base.biomes.iter().map(|&b| b as i32).collect();
                                         // (the volcano hollows stand in the regions near the chunk)
                                         let anchors = gen_of(job, &mut gen).cavity_anchors(cx, cz);
-                                        let _ = carve_chunk_anchored(job.req.seed, &job.req.gen.carvers, &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
+                                        // (Studio audit C: with the per-biome cave and ravine amounts, as the game carves)
+                                        let amounts = CarveAmounts::of(&job.req.gen);
+                                        let _ = carve_chunk_amounts(job.req.seed, &job.req.gen.carvers, amounts.as_ref(), &anchors, cx, cz, &mut blocks, &ids, &mc_core::biome::CustomBiomes::from_config(&job.req.gen), &mut |_, _| {});
                                         Arc::new(RawChunk { blocks, biomes: base.biomes, random_after: base.random_after, bands: base.bands.clone(), meta: base.meta.clone() })
                                     } else {
                                         // (the caves pass is off: the chunk is the one before the carvers)

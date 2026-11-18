@@ -77,7 +77,11 @@ fn a_config_with_custom_trees_round_trips_and_validates() {
 #[test]
 fn bases_know_their_vanilla_twins_and_defaults() {
     for b in TreeBase::ALL {
-        let t = CustomTree::new("x", b);
+        let mut t = CustomTree::new("x", b);
+        if b == TreeBase::Shape {
+            // (a shape tree carries its shape; the validator refuses one without)
+            t.shape = Some(mc_worldgen_config::TreeShape::default());
+        }
         assert!(t.problems().is_empty(), "{b:?}: {:?}", t.problems());
         let h = t.height();
         assert!(h[0] <= h[1]);
