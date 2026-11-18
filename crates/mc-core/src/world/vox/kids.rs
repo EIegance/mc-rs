@@ -29,8 +29,7 @@ impl World {
             ax.age -= k::pull_back(g);
         }
         let tod = self.day_time.rem_euclid(24000);
-        if tod >= i64::from(cfg.schedule_meal_start)
-            && tod < i64::from(cfg.schedule_sleep_start)
+        if (i64::from(cfg.schedule_meal_start)..i64::from(cfg.schedule_sleep_start)).contains(&tod)
             && (now + e.id as i64).rem_euclid(k::MEAL_TICKS) == k::MEAL_TICKS / 2
             && ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::ATE == 0)
         {
