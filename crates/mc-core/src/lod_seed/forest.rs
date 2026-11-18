@@ -287,19 +287,27 @@ pub fn trees_of_chunk(seed: i64, cx: i32, cz: i32, biome: u8) -> Vec<Tree> {
         t.z = (((hash >> 8) & 0xFF) % 16) as u8;
         let dist = |o: &Tree| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs());
         // (a try under an earlier canopy grows nothing; and the generators' clear-space checks: the spruce and the pine take only air and leaves in their crown's
-        // radius, so no trunk stands within 3; the jungle trees and the huge tree refuse the vines the earlier jungle trees hang: within 3, the huge one 4)
+        // radius, so no trunk stands within 3; the jungle trees and the huge tree refuse the vines the earlier jungle trees hang: within 3, the huge one 5)
         let blocked = out.iter().any(|o| {
             let d = dist(o);
             d <= o.radius()
                 || (matches!(t.shape, Shape::Cone { .. }) && d <= 3)
                 || (o.has_vines() && match t.shape {
-                    Shape::Huge => d <= 4,
+                    Shape::Huge => d <= 5,
                     Shape::Round { .. } => t.wood == JUNGLE && d <= 3,
                     Shape::Ball { .. } => d <= 3,
                     _ => false,
                 })
         });
-        if !blocked {
+        // (and the terrain: the conifers and the huge tree take no block but air and leaves in their crown's radius, so a rise beside the trunk stops them: one
+        // in four conifers and one in three huge trees stand on a slope that does)
+        let slope = (hash >> 50) % 12;
+        let on_slope = match t.shape {
+            Shape::Cone { .. } => slope < 3,
+            Shape::Huge => slope < 4,
+            _ => false,
+        };
+        if !blocked && !on_slope {
             out.push(t);
         }
     }
