@@ -13,7 +13,8 @@ use mc_jvm::JString;
 /// untouched, where a key added without a bump was dropped on a rollback). Bump this with every key added to a known record.
 /// 4: alpha 5 (A5-0) added `Xp`, `Duty`, `Carry` and `To` to the villager; a V3 record loads with `Xp` converted from its `Prog` (1.7), no duty, nothing carried.
 /// 5: H2 added `Walks` (the delivery walks started today); a V4 record loads with 0.
-pub const VERSION: i32 = 5;
+/// 6: the fisher added `Fish` and `FishDay` (the fish caught with the rod that day); a V5 record loads with none.
+pub const VERSION: i32 = 6;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
 /// 4: alpha 5 (A5-0) added the top-level `Stores` (the workstations' villager-only stores); a V3 file loads with none.
@@ -164,6 +165,10 @@ pub fn vox_to_nbt(v: &VoxVillager) -> NbtCompound {
     if v.walks != 0 {
         n.put("Walks", Nbt::Byte(v.walks as i8));
     }
+    if v.fish != 0 {
+        n.put("Fish", Nbt::Byte(v.fish as i8));
+        n.put("FishDay", Nbt::Long(v.fish_day));
+    }
     if v.origin_uuid != (0, 0) {
         n.put("OriginMost", Nbt::Long(v.origin_uuid.0));
         n.put("OriginLeast", Nbt::Long(v.origin_uuid.1));
@@ -252,6 +257,8 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.carry = n.get_compound("Carry").and_then(stack_from_nbt);
     v.to = ga(n, "To");
     v.walks = gi(n, "Walks").map_or(0, |d| (d & 0xFF) as u8);
+    v.fish = gi(n, "Fish").map_or(0, |d| (d & 0xFF) as u8);
+    v.fish_day = gl(n, "FishDay").unwrap_or(-1);
     v.origin_uuid = (gl(n, "OriginMost").unwrap_or(0), gl(n, "OriginLeast").unwrap_or(0));
     if let Some(l) = n.get_list("Offers") {
         for e in &l.elements {

@@ -20,6 +20,7 @@ pub mod errand;
 pub mod eval;
 pub mod events;
 pub mod farm;
+pub mod fisher;
 pub mod fletcher;
 pub mod food;
 pub mod gates;
@@ -68,6 +69,8 @@ mod duty_tests;
 mod chain_tests;
 #[cfg(test)]
 mod fletcher_tests;
+#[cfg(test)]
+mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
 #[cfg(test)]

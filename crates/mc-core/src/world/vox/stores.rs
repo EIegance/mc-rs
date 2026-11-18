@@ -228,8 +228,8 @@ impl World {
         if let Some(v) = ax.vil.vox.as_deref() {
             // (a fisherman's catch: `1 + level` cooked fish, with the basic role met at the last dawn)
             if v.prof == Prof::Fisherman && v.work_day != day && v.report.iter().any(|r| r.need == Need::RoleBasic && r.state == NeedState::Met) {
-                let base = if cfg.parts.village_life { 1 + v.level.max(1) } else { 3 };
-                let n = thin(base, loss, pos_hash(job), day);
+                // (VOX fisher: what the rod caught today counts; the station makes up only the rest of the day's catch, `fisher.rs`)
+                let n = super::fisher::day_quota(cfg, v.level, loss, job, day) - super::fisher::fish_today(v, day);
                 let v = vox_mut(ax);
                 v.work_day = day;
                 if n > 0 {

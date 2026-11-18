@@ -287,6 +287,8 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
                 put("voxact", byte(d, mc_core::vox_ext::view::META_ACTIVITY as i32).unwrap_or(0).to_string());
                 // (AI-4: metadata index 20, the intent byte; an older server sends none)
                 put("voxint", byte(d, mc_core::vox_ext::view::META_INTENT as i32).unwrap_or(0).rem_euclid(256).to_string());
+                // (VOX fisher: metadata index 21, the bobber; an older server sends none)
+                put("voxhook", int(d, mc_core::vox_ext::view::META_HOOK as i32).unwrap_or(0).to_string());
             }
         }
         "bat" => put("roosting", (byte(d, 16).unwrap_or(0) & 1).to_string()),
@@ -716,6 +718,13 @@ impl Entities {
                         (o.grass_anim, o.last_grass_anim, o.eating_anim, o.last_eating_anim, o.anim_driven);
                 }
                 (new.vil.golem_attack_ticks, new.vil.golem_looking_ticks) = (old.vil.golem_attack_ticks, old.vil.golem_looking_ticks);
+                // (VOX fisher: the tick the bobber last changed, which times the flight of the cast and the reel: kept while the hook int is the same)
+                if let (Some(nv), Some(ov)) = (new.vil.vox.as_mut(), old.vil.vox.as_deref()) {
+                    let tick = if nv.hook == ov.hook { ov.hook_tick } else { old.base.ticks };
+                    if nv.hook_tick != tick {
+                        std::sync::Arc::make_mut(nv).hook_tick = tick;
+                    }
+                }
             }
             if let (Entity::Item(new), Entity::Item(old)) = (&mut e, &r.entity) {
                 new.age = old.age;
@@ -1740,7 +1749,8 @@ impl Entities {
             if m.kind == mc_core::entity::MobKind::Villager {
                 // (only for a villager within 32 blocks of the player: farther ones are neither seen nor heard)
                 let near = self.own_pos.is_some_and(|p| (p.0 - m.base.x).powi(2) + (p.1 - m.base.y).powi(2) + (p.2 - m.base.z).powi(2) < 32.0 * 32.0);
-                if let Some(v) = m.vil.vox.as_deref().filter(|v| near && v.activity != 0) {
+                // (VOX fisher: a fisherman at its spot shows its bobber and splashes, not the work bursts)
+                if let Some(v) = m.vil.vox.as_deref().filter(|v| near && v.activity != 0 && !mc_core::vox_ext::fishing::unpack(v.hook).fishing) {
                     let fx = crate::vox_show::work_effect(v.prof, v.activity, m.base.ticks, m.base.id as i32);
                     if let Some((name, dy, vx)) = fx.particle {
                         particles.push(ClientParticle { name: name.into(), pos: (m.base.x, m.base.y + dy, m.base.z), vel: (vx, 0.0, 0.0) });

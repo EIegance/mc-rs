@@ -228,6 +228,8 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
                         v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(0)));
                         v.push((mc_core::vox_ext::view::META_LOOK as i32, Byte(0)));
                         v.push((mc_core::vox_ext::view::META_INTENT as i32, Byte(0)));
+                        // (VOX fisher: the bobber, an int; an older client stores the unknown index and draws none)
+                        v.push((mc_core::vox_ext::view::META_HOOK as i32, Int(0)));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(0))),
@@ -371,6 +373,7 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
                         v.push((mc_core::vox_ext::view::META_ACTIVITY as i32, Byte(mc_core::vox_ext::view::villager_activity(x))));
                         v.push((mc_core::vox_ext::view::META_LOOK as i32, Byte(mc_core::vox_ext::view::villager_look(b.uuid))));
                         v.push((mc_core::vox_ext::view::META_INTENT as i32, Byte(mc_core::vox_ext::view::villager_intent(x))));
+                        v.push((mc_core::vox_ext::view::META_HOOK as i32, Int(mc_core::vox_ext::view::villager_hook(x))));
                     }
                 }
                 K::IronGolem => v.push((16, Byte(c.living.golem_player_created as i8))),
@@ -1860,6 +1863,10 @@ impl Net {
                 }
                 if id == mc_core::vox_ext::view::META_INTENT as i32 && !t.synced.has(id) {
                     t.synced.add(id, 0);
+                }
+                if id == mc_core::vox_ext::view::META_HOOK as i32 && !t.synced.has(id) {
+                    // (an int: type 2, as metadata index 17)
+                    t.synced.add(id, 2);
                 }
                 t.synced.update(id, v, false);
             }

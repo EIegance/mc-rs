@@ -30,7 +30,8 @@ pub fn phase_intent(phase: u8, alarm: bool, rain: bool) -> u8 {
         return intent::ALARM;
     }
     let base = match phase {
-        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => intent::TO_WORK,
+        // (VOX fisher: the walk to the shore is a walk to work, the rod in the hand)
+        PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_FISH => intent::TO_WORK,
         PHASE_GATHER | PHASE_MEAL | PHASE_PLAZA | PHASE_EVENT | PHASE_MUSTER => intent::TO_MEET,
         PHASE_SLEEP => intent::TO_BED,
         PHASE_DELIVER => intent::CARRYING,
@@ -201,6 +202,10 @@ fn is_show_item(id: i32) -> bool {
 pub(in crate::world) fn tick_held(l: &mut LivingBase, ax: &AnimalCtx) {
     let Some(v) = ax.vil.vox.as_deref() else { return };
     if matches!(v.prof, Prof::Guard | Prof::Bandit) || ax.vil.vox_feed {
+        return;
+    }
+    // (VOX fisher: the catch a fisherman holds up stays in the hand until the landed stage ends; `fisher.rs` put it there)
+    if v.activity == act::WORK && crate::vox_ext::fishing::unpack(v.hook).state == crate::vox_ext::fishing::state::LANDED {
         return;
     }
     let cur = l.equipment[0].as_ref().map(|s| s.id);

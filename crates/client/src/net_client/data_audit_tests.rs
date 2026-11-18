@@ -141,3 +141,31 @@ fn a_remote_anglers_line_stays_cast_through_a_data_packet() {
     e.data(2, &byte(0, 8));
     assert_eq!(player(&e, 2).fish_hook, Some(10), "still casting after the sprint flag");
 }
+
+/// VOX fisher: metadata index 21 (the bobber) reaches the client villager, and a rebuild for another entry keeps the tick the bobber last changed at (the
+/// flight of the cast and the reel is timed by it).
+#[test]
+fn vox_fisher_the_hook_int_reaches_the_villager_and_its_tick_survives_other_data() {
+    use mc_core::vox_ext::{fishing, types::Prof, view};
+    let mut e = Entities::new();
+    let meta = view::pack_meta(Prof::Fisherman, 1, false, false);
+    let spawn = Some(vec![Some(SyncedEntry { type_: 2, id: view::META_INDEX as i32, value: Some(SyncedValue::Int(meta)), dirty: true })]);
+    assert!(e.add_mob(7, 120, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &spawn));
+    let set_ticks = |e: &mut Entities, t: i32| {
+        if let Entity::PathMob(m) = &mut e.map.get_mut(&7).expect("the villager").entity {
+            m.base.ticks = t;
+        }
+    };
+    let vox = |e: &Entities| match &e.map[&7].entity {
+        Entity::PathMob(m) => (**m.vil.vox.as_ref().expect("a VOX villager")).clone(),
+        _ => panic!("a mob"),
+    };
+    assert_eq!(vox(&e).hook, 0, "no bobber from a spawn without index 21");
+    set_ticks(&mut e, 50);
+    let h = fishing::pack(fishing::state::CAST, true, (3.0, -0.5, 0.0));
+    e.data(7, &int(view::META_HOOK as i32, h));
+    assert_eq!((vox(&e).hook, vox(&e).hook_tick), (h, 50));
+    set_ticks(&mut e, 60);
+    e.data(7, &byte(view::META_ACTIVITY as i32, 1));
+    assert_eq!((vox(&e).hook, vox(&e).hook_tick), (h, 50), "another entry keeps the throw's tick");
+}
