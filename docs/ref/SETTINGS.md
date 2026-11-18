@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 345 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 346 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -222,6 +222,7 @@ Every key of the settings registry: 345 rows on 9 pages, in registry order, one 
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
 | **Villagers** | | | | | | | |
+| `vox_looks` | Villager Looks | `on` | on / off | - | Live | - | Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes. |
 | `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
 | `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
 | `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
