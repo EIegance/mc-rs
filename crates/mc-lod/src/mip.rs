@@ -190,7 +190,17 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
                     for (i, slot) in g.iter_mut().enumerate() {
                         *slot = k.get(bx + (i & 1), by + (i >> 2), bz + ((i >> 1) & 1));
                     }
-                    drop_snow_on_leaves(&mut g, |i| if by > 0 { k.get(bx + (i & 1), by - 1, bz + ((i >> 1) & 1)) } else { 0 }, table);
+                    // (the voxel under a child of the bottom layer: this child's row below, or at its bottom row the top row of the lower child of the same octant column)
+                    let lower = if c >= 4 { kids[c - 4] } else { None };
+                    drop_snow_on_leaves(
+                        &mut g,
+                        |i| match (by, lower) {
+                            (0, Some(l)) => l.get(bx + (i & 1), 31, bz + ((i >> 1) & 1)),
+                            (0, None) => 0,
+                            _ => k.get(bx + (i & 1), by - 1, bz + ((i >> 1) & 1)),
+                        },
+                        table,
+                    );
                     out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
                 }
             }
@@ -369,6 +379,23 @@ mod tests {
             let child = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 0 { v(under) } else if x < 2 && z < 2 && y == 1 { v(78) } else { 0 }, &t);
             let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &[Some(&child), None, None, None, None, None, None, None], &t);
             assert_eq!(voxel::block_id(p.get(0, 0, 0)) == 78, want_snow, "in one group over {under}");
+        }
+    }
+
+    /// lod-fix3 L7: the snow at the bottom row of an upper child sits on the top row of the lower child (a canopy that crosses the child boundary).
+    #[test]
+    fn a_snow_layer_at_the_bottom_row_of_a_child_over_leaves_in_the_lower_child_is_dropped_too() {
+        let mut t = table();
+        t.set(78, crate::voxel::Class::Opaque, false);
+        for (under, want_snow) in [(LEAVES, false), (STONE, true)] {
+            let lower = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 31 { v(under) } else { 0 }, &t);
+            let upper = filled(SectionKey::new(0, 0, 0, 1, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 0 { v(78) } else { 0 }, &t);
+            let kids = [Some(&lower), None, None, None, Some(&upper), None, None, None];
+            let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &kids, &t);
+            assert_eq!(voxel::block_id(p.get(0, 16, 0)) == 78, want_snow, "over {under}");
+            // (no lower child: nothing under the snow to say it is a canopy: it stays)
+            let alone = downsample(SectionKey::new(0, 1, 0, 0, 0), &[None, None, None, None, Some(&upper), None, None, None], &t);
+            assert_eq!(voxel::block_id(alone.get(0, 16, 0)), 78, "no lower child");
         }
     }
 

@@ -126,12 +126,22 @@ impl TintClip {
         self.table.get(biome as usize * 8 + COVER_SLOT).copied().unwrap_or(0) & 0xFF
     }
 
-    /// The top byte of a texel of `kind`: the plant cover of the grass layer (the shader mixes the far grass top toward the tall grass by it), 0xFF for the others.
-    fn alpha(&self, biome: u8, kind: usize) -> u32 {
-        if kind == 0 {
-            self.table_cover(biome) << 24
+    /// 255 when the biome is cold (its table row's slot 7 is `SNOW_BIOME`), else 0: the far canopies' snow flag (lod-fix3 H1; the quads carry no biome byte).
+    fn table_cold(&self, biome: u8) -> u32 {
+        if self.table.get(biome as usize * 8 + SNOW_SLOT).copied() == Some(crate::lod_tables::SNOW_BIOME) {
+            255
         } else {
-            0xFF00_0000
+            0
+        }
+    }
+
+    /// The top byte of a texel of `kind`: the plant cover of the grass layer (the shader mixes the far grass top toward the tall grass by it), the cold flag of the
+    /// foliage layer (the shader wears the snow on the canopy tops by it; 255 in a cold biome, averaged like the cover), 0xFF for the water.
+    fn alpha(&self, biome: u8, kind: usize) -> u32 {
+        match kind {
+            0 => self.table_cover(biome) << 24,
+            1 => self.table_cold(biome) << 24,
+            _ => 0xFF00_0000,
         }
     }
 
@@ -364,6 +374,13 @@ impl TintClip {
         (sum / n.max(1)) as u32
     }
 
+    /// The cold flag (0..=255) of the foliage layer at texel `i` of a level-0 row set: the share of cold biomes in the blend window.
+    fn level0_cold(&self, row: &[Vec<u8>], i: usize, n: i32) -> u32 {
+        let side = row.len();
+        let sum: i32 = row.iter().map(|line| line[i..i + side].iter().map(|&b| self.table_cold(b) as i32).sum::<i32>()).sum();
+        (sum / n.max(1)) as u32
+    }
+
     /// Computes row `z` of level `k` into `out` (`KINDS` rows of 256 words, the slot order of x).
     fn compute_row(&self, k: usize, z: i32, out: &mut [Vec<u32>; KINDS]) {
         let (ox, _) = self.org[k].unwrap();
@@ -376,9 +393,14 @@ impl TintClip {
             for t in 0..EDGE as usize {
                 let c = self.level0_colours(&rows, t, n);
                 let cover = self.level0_cover(&rows, t, n);
+                let cold = self.level0_cold(&rows, t, n);
                 let s = ((ox + t as i32) & 255) as usize;
                 for kind in 0..KINDS {
-                    out[kind][s] = if kind == 0 { cover << 24 } else { 0xFF00_0000 } | c[kind] as u32 & 0xFF_FFFF;
+                    out[kind][s] = match kind {
+                        0 => cover << 24,
+                        1 => cold << 24,
+                        _ => 0xFF00_0000,
+                    } | c[kind] as u32 & 0xFF_FFFF;
                 }
             }
             return;
@@ -393,7 +415,7 @@ impl TintClip {
                     let at = |dx: i32, dz: i32| self.colours[layer * LAYER_WORDS + slot(x * 2 + dx, z * 2 + dz)] as i32;
                     let c4 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                     let sum = |sh: i32| c4.iter().map(|c| (c >> sh) & 255).sum::<i32>();
-                    let a = if kind == 0 { ((c4.iter().map(|c| (c >> 24) & 255).sum::<i32>() / 4) as u32) << 24 } else { 0xFF00_0000 };
+                    let a = if kind <= 1 { ((c4.iter().map(|c| (c >> 24) & 255).sum::<i32>() / 4) as u32) << 24 } else { 0xFF00_0000 };
                     o[s] = a | biome_blend::join(sum(16), sum(8), sum(0), 4) as u32 & 0xFF_FFFF;
                 }
             } else {
@@ -750,9 +772,8 @@ mod tests {
         assert_eq!(raw(&c, 0, 0, -10, 5) >> 24, 30);
         assert_eq!(raw(&c, 0, 0, 10, 5) >> 24, 200);
         assert_eq!(raw(&c, 0, 0, 2, 5) >> 24, (30 * 6 + 200 * 3) / 9);
-        for kind in 1..KINDS {
-            assert_eq!(raw(&c, 0, kind, -10, 5) >> 24, 0xFF, "foliage and water carry no cover");
-        }
+        assert_eq!(raw(&c, 0, 1, -10, 5) >> 24, 0, "no cold biome: the foliage layer carries no cold flag");
+        assert_eq!(raw(&c, 0, 2, -10, 5) >> 24, 0xFF, "water carries no cover");
         // the colour is untouched by the byte
         assert_eq!(c.colour(0, 0, 10, 5), table()[FOREST as usize * 8 + 1]);
         // a level-1 texel: the mean of its four texels' covers
@@ -765,6 +786,34 @@ mod tests {
         t2[PLAINS as usize * 8 + COVER_SLOT] = 77;
         f.set_table(t2);
         assert_eq!(raw(&f, 0, 0, 0, 0) >> 24, 77);
+    }
+
+    #[test]
+    fn the_foliage_layers_top_byte_is_the_cold_flag_blended_and_averaged_like_the_cover() {
+        // lod-fix3 H1: the shader cannot read a biome off the quads (the byte is 0), it reads the cold flag of the column's foliage texel
+        let mut t = table();
+        t[SWAMP as usize * 8 + SNOW_SLOT] = crate::lod_tables::SNOW_BIOME; // the "taiga" of this test
+        let mut c = TintClip::new();
+        c.set_table(t);
+        c.move_to(0, 0);
+        feed(&mut c, -8..=7, -8..=7, edge);
+        drain(&mut c);
+        assert_eq!(raw(&c, 0, 1, -10, 5) >> 24, 255, "a taiga column's foliage texel is flagged");
+        assert_eq!(raw(&c, 0, 1, 10, 5) >> 24, 0, "a forest column's is not");
+        assert_eq!(raw(&c, 0, 1, 2, 5) >> 24, 255 * 6 / 9, "beside the edge the share of cold columns in the blend window");
+        let kids: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dz)| raw(&c, 0, 1, 2 + dx, 4 + dz) >> 24).sum();
+        assert_eq!(raw(&c, 1, 1, 1, 2) >> 24, kids / 4, "a level-1 texel averages its four");
+        assert_eq!(raw(&c, 1, 1, -5, 2) >> 24, 255, "the coarser levels keep the flag of a cold area");
+        // the grass and water layers are untouched by it, the colour too
+        assert_eq!(raw(&c, 0, 2, -10, 5) >> 24, 0xFF);
+        assert_eq!(c.colour(0, 1, 10, 5), table()[FOREST as usize * 8 + 2]);
+        // a table with no cold biome flags nothing at any level
+        let mut f = TintClip::new();
+        f.set_table(table());
+        f.move_to(0, 0);
+        feed(&mut f, -8..=7, -8..=7, edge);
+        drain(&mut f);
+        assert_eq!(raw(&f, 1, 1, -5, 2) >> 24, 0);
     }
 
     #[test]

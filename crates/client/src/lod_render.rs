@@ -138,6 +138,21 @@ pub struct ViewParams {
     pub cover: Option<(i64, i64, i64, i64)>,
 }
 
+/// The zoom cone without its direction: the factor and the width (the bits, so the comparison is exact and `Eq`).
+fn zoom_class(z: Option<ZoomSel>) -> Option<(u64, u64)> {
+    z.map(|z| (z.factor.to_bits(), z.half.to_bits()))
+}
+
+/// Whether the plan key changed enough to plan at once: any change of the numbers, of the zoom factor or the cone's width, or the cone appearing or going. A turn of the
+/// head that only changes the cone's direction (2 degree steps) plans at most every [`REPLAN_DIRTY`] (the cone is widened by one step, so the screen's edge stays covered):
+/// holding the zoom key and panning replanned and rebuilt the mesh queue every 2 degrees (lod-fix3 M5).
+fn key_changed(old: &FullKey, new: &FullKey, since: Duration) -> bool {
+    if old == new {
+        return false;
+    }
+    old.0 != new.0 || zoom_class(old.1) != zoom_class(new.1) || since >= REPLAN_DIRTY
+}
+
 /// What a plan depends on (see [`ViewParams::plan_key`]).
 type PlanKey = (i8, u64, u64, Option<(i64, i64)>);
 /// The plan key and the view cone (L5) a plan was made for.
@@ -577,7 +592,9 @@ impl LodView {
         let due = match &self.last_plan {
             None => true,
             Some((at, x, z, k)) => {
-                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS || *k != key || (self.dirty && now.duration_since(*at) >= if v22() { REPLAN_DIRTY } else { LEGACY_REPLAN_DIRTY })
+                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS
+                    || key_changed(k, &key, now.duration_since(*at))
+                    || (self.dirty && now.duration_since(*at) >= if v22() { REPLAN_DIRTY } else { LEGACY_REPLAN_DIRTY })
             }
         };
         if due && !self.plan_in_flight {
@@ -688,7 +705,9 @@ impl LodView {
         // adds the sections that are not queued yet: resubmitting thousands of jobs a plan was most of the frame thread's time)
         let moved = self.queue_cam.is_none_or(|c| (cam.0 - c.0).hypot(cam.1 - c.1) >= REPLAN_BLOCKS * 0.5);
         // (L5: a new view cone also rebuilds it: the old cone's jobs would hold the workers, and the new cone's priorities are its own)
-        let cone_changed = self.plan_zoom != r.zoom || self.cone.len() != r.zoomed.len();
+        // (the cone's factor or width, not its direction: a head turn of 2 degrees changes the nodes the cone lists, and `request_missing` below queues the new ones; the whole
+        // queue is not cancelled and put in order again for it: lod-fix3 M5)
+        let cone_changed = zoom_class(self.plan_zoom) != zoom_class(r.zoom);
         self.plan_zoom = r.zoom;
         self.cone = r.zoomed.iter().copied().collect();
         if moved || cone_changed || !v22() {
@@ -871,6 +890,13 @@ impl SectionCache {
     }
 }
 
+/// Whether the parent of a section of `level` made from `source` is a mip of it, the target of the level morph (the rise toward the parent's top is predicted with the
+/// mip rule). Seed LOD from level 2 up is sampled at its own spacing, not mipped (`lod_seed.rs`), so a seed section of level 1 or more has a sampled parent whose top
+/// the mip rule does not predict: it takes the plain cut (lod-fix3 H2; the morph aimed at the mip top and the hills popped at the level switch). Level 0 -> 1 is a mip.
+fn morphs_toward_mip(level: u8, source: Source) -> bool {
+    !(level >= 1 && source == Source::Seed)
+}
+
 fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
@@ -892,7 +918,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     let nb = Neighbors { sides };
     // (V2 level morph: the column tops carry their rise toward the parent level's top; `MC_LOD_MORPH=0` builds the plain meshes, the renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) {
+    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
@@ -912,6 +938,41 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_head_turn_while_zoomed_replans_at_most_twice_a_second_and_never_rebuilds_the_queue() {
+        let base: PlanKey = (0, 1, 2, None);
+        let cone = |yaw: f64, half: f64, factor: f64| Some(ZoomSel { factor, yaw_deg: yaw, half });
+        let (a, b) = ((base, cone(10.0, 0.5, 4.0)), (base, cone(12.0, 0.5, 4.0)));
+        assert!(!key_changed(&a, &a, Duration::from_secs(9)), "the same key never plans");
+        // only the direction: waits for REPLAN_DIRTY
+        assert!(!key_changed(&a, &b, Duration::from_millis(100)));
+        assert!(key_changed(&a, &b, REPLAN_DIRTY));
+        // the factor, the width, the cone appearing or going, any other number: at once
+        assert!(key_changed(&a, &(base, cone(10.0, 0.5, 5.0)), Duration::ZERO));
+        assert!(key_changed(&a, &(base, cone(10.0, 0.6, 4.0)), Duration::ZERO));
+        assert!(key_changed(&a, &(base, None), Duration::ZERO));
+        assert!(key_changed(&(base, None), &a, Duration::ZERO));
+        assert!(key_changed(&a, &((1, 1, 2, None), cone(10.0, 0.5, 4.0)), Duration::ZERO));
+        // the queue is rebuilt for the cone's class only, not its direction
+        assert_eq!(zoom_class(cone(10.0, 0.5, 4.0)), zoom_class(cone(300.0, 0.5, 4.0)));
+        assert_ne!(zoom_class(cone(10.0, 0.5, 4.0)), zoom_class(cone(10.0, 0.5, 8.0)));
+        assert_eq!(zoom_class(None), None);
+    }
+
+    #[test]
+    fn the_level_morph_aims_only_at_parents_that_are_mips() {
+        // real chunks and mixed mips: every level's parent is a mip of it
+        for l in 0..=5 {
+            assert!(morphs_toward_mip(l, Source::Real), "real level {l}");
+            assert!(morphs_toward_mip(l, Source::Mixed), "mixed level {l}");
+        }
+        // seed LOD: level 0 -> 1 is a mip, from level 1 the parent (level 2 up) is sampled
+        assert!(morphs_toward_mip(0, Source::Seed));
+        for l in 1..=5 {
+            assert!(!morphs_toward_mip(l, Source::Seed), "seed level {l}");
+        }
+    }
     use mc_core::lod_ingest::LodIngest;
     use mc_lod::section::{Section, Source};
     use mc_lod::voxel;
