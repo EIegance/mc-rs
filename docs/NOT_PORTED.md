@@ -87,7 +87,7 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/entities.rs:1986` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:1071` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
 | `crates/mc-core/src/world/fishing.rs:636` | a fishing bobber that could not be added is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/golems.rs:290` | a mob hurting {other:?} is not ported | golem callers pass living targets or entities with a collision box | np3-damage-matrix |
+| `crates/mc-core/src/world/golems.rs:296` | a mob hurting {other:?} is not ported | golem callers pass living targets or entities with a collision box | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:72` | the death message of damage source {name} is not ported | the only unmapped PlayerDamage name is "thrown" (damage 0, never recorded) | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:96` | the fall location {other} is not ported | next_fall_location is only ladder / vines / water | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:171` | an attacker of that kind is not ported: {:?} | attacker ids are living entities or removed names | np3-damage-matrix |
@@ -108,9 +108,9 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/mining.rs:888` | a beacon over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1586` | a command block over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1926` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/mobs.rs:1789` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1884` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1887` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1807` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1902` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1905` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:835` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
@@ -132,11 +132,11 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/projectiles.rs:320` | a throwable whose thrower is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/projectiles.rs:345` | a throwable whose thrower is gone is not ported (thrower {tid}: {:?}) | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-core/src/world/projectiles.rs:495` | an ender pearl whose thrower is gone is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/projectiles.rs:719` | an arrow stuck in a nether portal block is not ported (the block has no collision shape: unreachable) | nether portal block 90 has no collision shape: never hit | np7-dimension-portals |
-| `crates/mc-core/src/world/projectiles.rs:992` | an arrow whose shooter is neither a player nor a mob is not ported | only a player, a skeleton or nobody shoots an arrow | np3-damage-matrix |
-| `crates/mc-core/src/world/projectiles.rs:995` | an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-core/src/world/projectiles.rs:1073` | thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns |
-| `crates/mc-core/src/world/projectiles.rs:1075` | thorns damage to an arrow's shooter that is neither a player nor a mob is not ported | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites |
+| `crates/mc-core/src/world/projectiles.rs:723` | an arrow stuck in a nether portal block is not ported (the block has no collision shape: unreachable) | nether portal block 90 has no collision shape: never hit | np7-dimension-portals |
+| `crates/mc-core/src/world/projectiles.rs:996` | an arrow whose shooter is neither a player nor a mob is not ported | only a player, a skeleton or nobody shoots an arrow | np3-damage-matrix |
+| `crates/mc-core/src/world/projectiles.rs:999` | an arrow whose shooter (entity {sid}) is gone, with no position known, is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-core/src/world/projectiles.rs:1077` | thorns damage to an arrow's shooter that left the world and is neither a player nor a mob is not ported | skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np10-pearl-thorns |
+| `crates/mc-core/src/world/projectiles.rs:1079` | thorns damage to an arrow's shooter that is neither a player nor a mob is not ported | `arrow_attacker` panics first for any shooter in the map that is no player or mob; skeletons and players are the only arrow shooters (a dispenser's arrow has none) | np9-open-sites |
 | `crates/mc-core/src/world/protection.rs:87` | an enchantment id outside 0..255 (ArrayIndexOutOfBoundsException) is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/redstone.rs:245` | signal of block {id} (a redstone signal source) not ported yet | all 19 is_signal_source ids have arms | np1-block-arms |
 | `crates/mc-core/src/world/redstone_io.rs:31` | use of block {other} is not ported | only levers and buttons reach use_block from play | np1-block-arms |
@@ -176,4 +176,4 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-server/src/menu_net.rs:854` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/menu_net.rs:942` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/netio/mod.rs:1057` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
-| `crates/mc-server/src/tracker.rs:1016` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |
+| `crates/mc-server/src/tracker.rs:1019` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |
