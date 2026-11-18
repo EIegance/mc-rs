@@ -503,8 +503,8 @@ mod tests {
         let (k1, k2) = (ui_state.next_key(), ui_state.next_key());
         assert_ne!(k1, k2);
         // both within one second: never merged into one step
-        assert!(apply_edits(&mut e, &edits(61), &k1, 10.0).unwrap());
-        assert!(apply_edits(&mut e, &edits(64), &k2, 10.2).unwrap());
+        assert!(apply_edits(&mut e, &edits(65), &k1, 10.0).unwrap());
+        assert!(apply_edits(&mut e, &edits(66), &k2, 10.2).unwrap());
         assert_eq!(e.undo_steps().len(), 2);
         // the first import cannot be undone while the second is the newest step
         assert!(!undo_doc(&mut e, &k1));
@@ -522,8 +522,8 @@ mod tests {
         assert!(undo_doc(&mut e, &k3), "undo must still work");
         assert_eq!(i64::from(e.cfg().gen.terrain.sea_level), 60 + ((520 - 1) % 2) as i64);
         // an import that changed nothing made no step
-        let same = edits(i64::from(e.cfg().gen.terrain.sea_level));
-        assert!(!apply_edits(&mut e, &same, &ui_state.next_key(), 9_100.0).unwrap());
+        let level = i64::from(e.cfg().gen.terrain.sea_level);
+        assert!(!apply_edits(&mut e, &edits(level), &ui_state.next_key(), 9_100.0).unwrap());
     }
 
     #[test]
