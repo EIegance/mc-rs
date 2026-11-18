@@ -936,13 +936,35 @@ impl Inner {
         }
     }
 
-    /// V2 level morph: the lanes of a frame, from the plan's selection (the numbers the GPU walk selects levels with) and the camera; off without a plan.
-    fn morph_lanes(&self, cam: (f64, f64, f64)) -> look::MorphLanes {
-        let s = &self.select;
-        if !s.enabled {
+    /// L5 (`mc_lod::zoom`, docs/extensions/lod/ZOOM.md): the plan's selection with the focal length of this frame: the plan's (the base rule's) times the
+    /// zoom factor of the frame's projection (`proj[5]` = 1 / tan(fov / 2)). Exactly the plan's at every normal field of view (the factor is 1 up to a
+    /// 1.25x narrowing) and with `MC_LOD_ZOOM=0`. The walk, the level morph and the thin dither read this one ([`Inner::walk_select`]), so the switch
+    /// distances, the morph bands and the dither bands follow a zoom glide frame by frame; a finer node is drawn only where the plan made it ready.
+    fn frame_select(&self, proj: &[f32; 16]) -> Selection {
+        let mut s = self.select;
+        if mc_lod::zoom::enabled() {
+            let f = mc_lod::zoom::factor_of_proj(f64::from(proj[5]));
+            if f > 1.0 {
+                s.focal_px = (f64::from(s.focal_px) * f) as f32;
+            }
+        }
+        s
+    }
+
+    /// V2 thin dither: the selection the walk runs with this frame: the frame's ([`Inner::frame_select`], L5), with the dither off for `MC_LOD_DITHER=0` (the
+    /// cull's roles and the fragment lanes both follow this one selection, so they never disagree).
+    fn walk_select(&self, proj: &[f32; 16]) -> Selection {
+        let s = self.frame_select(proj);
+        Selection { dither: s.dither && dither_cell_px().is_some(), ..s }
+    }
+
+    /// V2 level morph: the lanes of a frame, from the frame's selection (the numbers the GPU walk selects levels with, [`Inner::walk_select`]) and the camera;
+    /// off without a plan.
+    fn morph_lanes(&self, cam: (f64, f64, f64), sel: &Selection) -> look::MorphLanes {
+        if !sel.enabled {
             return look::MorphLanes::OFF;
         }
-        let mut l = look::morph_lanes(s.quality_px, s.focal_px, s.top_level, s.cover, cam.0, cam.2);
+        let mut l = look::morph_lanes(sel.quality_px, sel.focal_px, sel.top_level, sel.cover, cam.0, cam.2);
         if morph_disabled() {
             // (no vertex moves; the cover stays: the thin dither's guard reads it)
             l.sel[3] = 0.0;
@@ -950,17 +972,11 @@ impl Inner {
         l
     }
 
-    /// V2 thin dither: the selection the walk runs with this frame: the plan's, with the dither off for `MC_LOD_DITHER=0` (the cull's roles and the fragment lanes
-    /// both follow this one flag, so they never disagree).
-    fn walk_select(&self) -> Selection {
-        Selection { dither: self.select.dither && dither_cell_px().is_some(), ..self.select }
-    }
-
-    /// V2 thin dither: the lanes of a frame, from the plan's selection and the camera's matrices over the draw's extent; off without a plan or with the dither off.
-    fn dither_lanes(&self, p: &DrawParams<'_>, extent: vk::Extent2D) -> look::DitherLanes {
-        let s = self.walk_select();
+    /// V2 thin dither: the lanes of a frame, from the frame's selection ([`Inner::walk_select`]) and the camera's matrices over the draw's extent; off without a
+    /// plan or with the dither off.
+    fn dither_lanes(&self, p: &DrawParams<'_>, extent: vk::Extent2D, sel: &Selection) -> look::DitherLanes {
         match dither_cell_px() {
-            Some(cell) if s.enabled && s.dither => look::dither_lanes(s.quality_px, s.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell),
+            Some(cell) if sel.enabled && sel.dither => look::dither_lanes(sel.quality_px, sel.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell),
             _ => look::DitherLanes::OFF,
         }
     }
@@ -1590,7 +1606,7 @@ impl Inner {
             layer: layer as u32,
             arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
             max_distance: p.max_distance as f32,
-            select: self.walk_select(),
+            select: self.walk_select(&p.proj),
             segs,
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
@@ -1632,7 +1648,8 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam), &self.dither_lanes(p, extent));
+        let sel = self.walk_select(&p.proj);
+        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1705,7 +1722,7 @@ impl Inner {
             layer: layer as u32,
             arenas: 0,
             max_distance: p.max_distance as f32,
-            select: self.walk_select(),
+            select: self.walk_select(&p.proj),
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),

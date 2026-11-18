@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::Section;
 use mc_lod::mesh::{mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
-use mc_lod::select::{column_y_range, pyramid, select, Layers, Node, SelectParams};
+use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
+use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
 use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
@@ -42,6 +43,39 @@ pub const REPLAN_BLOCKS: f64 = 16.0;
 pub const REPLAN_DIRTY: Duration = Duration::from_millis(500);
 /// The legacy value (one plan a second while data lands).
 pub const LEGACY_REPLAN_DIRTY: Duration = Duration::from_millis(1000);
+
+/// L5 (zoom detail): the mesh priority of the view cone's extra nodes, before every other leaf (`16 + distance`) and after the ancestors (0..5); 8 bins
+/// of 256 blocks keep them nearest first.
+const CONE_PRIO: u64 = 8;
+
+/// L5: what the frame shows, published by the game's camera set-up every frame (`publish_view`) and read by the LOD tick for the plan's view cone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewLook {
+    /// The vertical field of view on screen and the one the zoom glides to (degrees).
+    pub fov_now: f32,
+    pub fov_target: f32,
+    /// Width / height.
+    pub aspect: f32,
+    /// The camera's look direction in world space (the model-view's -z row: third person and the orbit view included).
+    pub forward: [f32; 3],
+}
+
+static VIEW_LOOK: Mutex<Option<ViewLook>> = Mutex::new(None);
+
+/// L5: the frame's field of view and look direction (the world camera's set-up calls it once a frame).
+pub fn publish_view(look: ViewLook) {
+    *VIEW_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(look);
+}
+
+/// L5: the view cone the next plan refines (None: no zoom, no published frame yet, or `MC_LOD_ZOOM=0`).
+pub fn zoom_for_plan() -> Option<ZoomSel> {
+    if !mc_lod::zoom::enabled() {
+        return None;
+    }
+    let v = (*VIEW_LOOK.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let f = v.forward.map(f64::from);
+    ZoomSel::plan(f, f64::from(v.fov_now), f64::from(v.fov_target), f64::from(v.aspect))
+}
 
 /// LOD v2 slice V2-2 (fast refine + the horizon field) is on unless `MC_LOD_V22=0` (A/B measurements and a way back; no settings row: it changes no picture).
 pub fn v22() -> bool {
@@ -106,6 +140,8 @@ pub struct ViewParams {
 
 /// What a plan depends on (see [`ViewParams::plan_key`]).
 type PlanKey = (i8, u64, u64, Option<(i64, i64)>);
+/// The plan key and the view cone (L5) a plan was made for.
+type FullKey = (PlanKey, Option<ZoomSel>);
 
 impl ViewParams {
     /// What a plan depends on: the cover's size, not its place (it follows the player a chunk at a time).
@@ -124,6 +160,9 @@ struct PlanResult {
     nodes: Vec<(Node, Vec<SectionKey>)>,
     leaves: Vec<Node>,
     info: PlanInfo,
+    /// L5: the view cone asked for, and the leaves it added beyond the base selection.
+    zoom: Option<ZoomSel>,
+    zoomed: Vec<Node>,
 }
 
 struct MeshResult {
@@ -154,6 +193,8 @@ pub struct ViewStats {
     pub horizon: HorizonStats,
     /// Frame-thread nanoseconds spent in: applying plans, the horizon tick, the upload hand-over, the readiness check (the V2-2 measurements).
     pub prof: [u64; 4],
+    /// L5: the leaves the applied plan's view cone added beyond the base selection (0 when not zoomed).
+    pub zoomed_nodes: usize,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -216,7 +257,7 @@ pub struct LodView {
     node_index: FxMap<Node, usize>,
     epoch: u64,
     plan_in_flight: bool,
-    last_plan: Option<(Instant, f64, f64, PlanKey)>,
+    last_plan: Option<(Instant, f64, f64, FullKey)>,
     dirty: bool,
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
     touched: FxSet<Node>,
@@ -245,6 +286,10 @@ pub struct LodView {
     prof: [u64; 4],
     /// Where the camera was when the mesh queue was last built from scratch, and the epoch it was built in.
     queue_cam: Option<(f64, f64)>,
+    /// L5: the view cone the next plan refines ([`LodView::set_zoom`]), the one of the applied plan, and the applied plan's extra leaves.
+    zoom: Option<ZoomSel>,
+    plan_zoom: Option<ZoomSel>,
+    cone: FxSet<Node>,
 }
 
 impl LodView {
@@ -286,6 +331,9 @@ impl LodView {
             horizon_seed_gen: None,
             prof: [0; 4],
             queue_cam: None,
+            zoom: None,
+            plan_zoom: None,
+            cone: FxSet::default(),
         }
     }
 
@@ -306,6 +354,11 @@ impl LodView {
         self.look = Some((-r.sin(), r.cos()));
     }
 
+    /// L5: the view cone the next plan refines (`zoom_for_plan`); a change plans again at once.
+    pub fn set_zoom(&mut self, zoom: Option<ZoomSel>) {
+        self.zoom = zoom;
+    }
+
     /// V2-2: the player is under the ground (the refine goes on as if standing on the surface, with fewer workers: the game comes first).
     pub fn underground(&self) -> bool {
         self.horizon.underground()
@@ -321,7 +374,9 @@ impl LodView {
             let (dx, dz) = (cx - i64::from(c.0), cz - i64::from(c.1));
             let class = if on { self.horizon.class(Node { level, x, z }) } else { Vis::Seen };
             let behind = on && self.behind(((cx << 4) as f64, (cz << 4) as f64));
-            (class, std::cmp::Reverse(level), behind, dx * dx + dz * dz)
+            // (L5: the zoomed view cone's nodes first within a class; no cone, no change)
+            let off_cone = !self.cone.contains(&Node { level, x, z });
+            (class, off_cone, std::cmp::Reverse(level), behind, dx * dx + dz * dz)
         };
         nodes.sort_by_cached_key(key);
     }
@@ -388,7 +443,7 @@ impl LodView {
         let waits = |keys: &Vec<SectionKey>| !keys.iter().all(|k| self.layers.contains(*k));
         let waiting = self.wanted.iter().filter(|(_, keys)| waits(keys)).count();
         let waiting_view = self.wanted.iter().filter(|(n, keys)| waits(keys) && self.horizon.class(*n) != Vis::Hidden).count();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, ..self.stats }
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -456,6 +511,8 @@ impl LodView {
         self.dirty = true;
         self.horizon.reset();
         self.queue_cam = None;
+        self.plan_zoom = None;
+        self.cone.clear();
     }
 
     fn priority(key: SectionKey, cam: (f64, f64)) -> u64 {
@@ -468,7 +525,11 @@ impl LodView {
     fn request(&mut self, key: SectionKey, cam: (f64, f64)) {
         // (the ancestors first, coarsest first: they are what the walk falls back to while the finer nodes load; then the leaves, nearest first)
         let node = Node::of_key(key);
-        let mut prio = if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
+        // (L5: the zoomed view cone's extra nodes go before the other leaves, nearest first in bins of 256 blocks; they are in front of the eye)
+        let cone = self.cone.contains(&node);
+        let mut prio = if cone {
+            CONE_PRIO + (Self::priority(key, cam) >> 8).min(7)
+        } else if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
             16 + Self::priority(key, cam)
         } else {
             (mc_lod::DEFAULT_TOP_LEVEL - key.level().min(mc_lod::DEFAULT_TOP_LEVEL)) as u64
@@ -477,7 +538,7 @@ impl LodView {
             // (V2-2: what the eye can see goes first, what it is about to see next, hidden land when nothing else waits; in front of the eye before behind it)
             let o = key.origin();
             let s = key.block_size() as f64 * 0.5;
-            if self.behind((o[0] as f64 + s, o[2] as f64 + s)) {
+            if !cone && self.behind((o[0] as f64 + s, o[2] as f64 + s)) {
                 prio += 1 << 12;
             }
             prio += match self.horizon.class(node) {
@@ -512,7 +573,7 @@ impl LodView {
             }
         }
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
-        let key = p.plan_key();
+        let key = (p.plan_key(), self.zoom);
         let due = match &self.last_plan {
             None => true,
             Some((at, x, z, k)) => {
@@ -525,7 +586,7 @@ impl LodView {
             self.last_plan = Some((now, cam.0, cam.1, key));
             self.stats.plans += 1;
             let (store, epoch, dim, seq) = (self.store.clone(), self.epoch, p.dim, self.land_seq);
-            let sp = SelectParams::new(cam.0, cam.1, p.cover, p.max_distance, p.quality_px);
+            let sp = SelectParams { zoom: self.zoom, ..SelectParams::new(cam.0, cam.1, p.cover, p.max_distance, p.quality_px) };
             let quality = p.quality_px;
             self.plans.submit(0, move || plan_job(&store, epoch, dim, &sp, quality, seq));
         }
@@ -626,7 +687,11 @@ impl LodView {
         // (V2-2: the queue is put in order again from scratch only when the camera moved: its priorities are distances. A plan that only lists new data
         // adds the sections that are not queued yet: resubmitting thousands of jobs a plan was most of the frame thread's time)
         let moved = self.queue_cam.is_none_or(|c| (cam.0 - c.0).hypot(cam.1 - c.1) >= REPLAN_BLOCKS * 0.5);
-        if moved || !v22() {
+        // (L5: a new view cone also rebuilds it: the old cone's jobs would hold the workers, and the new cone's priorities are its own)
+        let cone_changed = self.plan_zoom != r.zoom || self.cone.len() != r.zoomed.len();
+        self.plan_zoom = r.zoom;
+        self.cone = r.zoomed.iter().copied().collect();
+        if moved || cone_changed || !v22() {
             self.meshes.cancel_queued();
             self.queued.clear();
             self.queue_cam = Some(cam);
@@ -723,7 +788,18 @@ impl LodView {
 const NEIGHBORS: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
 
 fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality_px: f64, seq: u64) -> PlanResult {
-    let leaves = select(sp);
+    // (L5: the base selection, refined in the zoomed view cone within the extra-node budget; without a cone exactly `select`. The cone's leaves are
+    // listed first among the leaves, so the server is asked for them first)
+    let planned = select_planned(sp, mc_lod::zoom::EXTRA_NODES);
+    let zoomed = planned.zoomed;
+    let leaves = if zoomed.is_empty() {
+        planned.leaves
+    } else {
+        let cone: FxSet<Node> = zoomed.iter().copied().collect();
+        let mut v = zoomed.clone();
+        v.extend(planned.leaves.into_iter().filter(|n| !cone.contains(n)));
+        v
+    };
     let mut nodes = Vec::new();
     let mut have = Vec::new();
     for n in pyramid(&leaves, sp.top_level) {
@@ -741,7 +817,7 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
         nodes.push((n, keys));
     }
     let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover };
-    PlanResult { epoch, seq, have, nodes, leaves, info }
+    PlanResult { epoch, seq, have, nodes, leaves, info, zoom: sp.zoom, zoomed }
 }
 
 /// Sections the mesh jobs read lately (the section itself and its neighbours): the jobs run nearest first, so a job's neighbours were mostly read by the one
@@ -942,6 +1018,38 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "stats {:?}", view.stats());
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// L5: a zoomed view plans level 0 far ahead in the view cone (nothing finer behind), lists those leaves first, and the plan after the zoom drops them.
+    #[test]
+    fn a_zoom_refines_the_view_cone_and_unzooming_coarsens_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(1280.0, None);
+        let l0 = |v: &LodView, x: f64, z: f64| v.plan_nodes().iter().any(|n| n.level == 0 && n.distance(x, z) == 0.0);
+        // not zoomed: level 0 ends near 771 blocks (2 px at the base focal length)
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats.plans >= 1 && !v.plan_in_flight && !v.wanted.is_empty());
+        assert!(!l0(&view, 0.0, 1100.0));
+        assert_eq!(view.stats().zoomed_nodes, 0);
+        // zoom 4 at 70 degrees, looking along +z
+        let zoom = ZoomSel::plan([0.0, 0.0, 1.0], 17.5, 17.5, 16.0 / 9.0);
+        assert!(zoom.is_some());
+        view.set_zoom(zoom);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats.plans >= 2 && !v.plan_in_flight);
+        assert!(l0(&view, 0.0, 1100.0), "level 0 far ahead");
+        assert!(!l0(&view, 0.0, -1100.0), "nothing finer behind");
+        let s = view.stats();
+        assert!(s.zoomed_nodes > 100 && s.zoomed_nodes <= mc_lod::zoom::EXTRA_NODES, "{s:?}");
+        // the cone's leaves come first among the leaves (the server is asked for them first)
+        let first_leaf = view.wanted.iter().position(|(n, _)| view.leaves.contains(n)).expect("leaves");
+        assert!(view.cone.contains(&view.wanted[first_leaf].0));
+        // the zoom ends: the next plan drops the cone
+        view.set_zoom(None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats.plans >= 3 && !v.plan_in_flight);
+        assert!(!l0(&view, 0.0, 1100.0));
+        assert_eq!(view.stats().zoomed_nodes, 0);
     }
 
     #[test]
