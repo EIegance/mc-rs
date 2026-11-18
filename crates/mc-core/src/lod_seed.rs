@@ -193,6 +193,8 @@ pub struct Sampler {
     pub freeze: bool,
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
+    /// The forest biome (the biome of the middle column) of the chunks the trees of a neighbour reach, by chunk.
+    forest_biomes: HashMap<(i32, i32), u8>,
 }
 
 impl Sampler {
@@ -204,7 +206,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test) })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new() })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -254,7 +256,7 @@ impl Sampler {
         let (biomes, mut meta) = self.raw(cx, cz);
         if self.forests {
             // (before the freeze, as the population does: the snow falls on the canopies)
-            self.plant_trees(cx, cz, &biomes, &mut meta);
+            self.plant_trees(cx, cz, biomes[8 << 4 | 8], &mut meta);
         }
         if freeze {
             self.freeze(&biomes, &mut meta);
@@ -312,15 +314,36 @@ impl Sampler {
         ChunkColumn { dim: 0, cx, cz, stamp: self.stamp, min_sy, slabs: slabs.into_iter().map(|s| s.map(Vec::into_boxed_slice)).collect() }
     }
 
-    /// The chunk's trees ([`forest::trees_of_chunk`]) as logs and leaves in the raw chunk: each on the highest block of its column when that is grass or dirt
-    /// (`WorldGenTrees`' soil), leaves in air only, the trunk through its own canopy. A tree that would leave the top of the world is not made.
-    fn plant_trees(&mut self, cx: i32, cz: i32, biomes: &[u8; 256], meta: &mut Option<Box<[u8]>>) {
+    /// The forest biome of chunk `(cx, cz)` (the biome of its middle column, as level 0 reads it) for a chunk the sampler has not made: the trees of the
+    /// neighbours that reach into a chunk are chosen by their own chunk's biome. A world with Beta chunks has no neighbour forests (its chunks keep their own).
+    fn forest_biome(&mut self, cx: i32, cz: i32) -> u8 {
+        if let Some(&b) = self.forest_biomes.get(&(cx, cz)) {
+            return b;
+        }
+        let b = if self.beta.is_some() || self.gen.has_beta_regions() {
+            255
+        } else {
+            self.gen.biome_source.get_biomes(cx * 16 + 8, cz * 16 + 8, 1, 1).first().map_or(255, |&b| b as u8)
+        };
+        if self.forest_biomes.len() >= 1 << 16 {
+            self.forest_biomes.clear();
+        }
+        self.forest_biomes.insert((cx, cz), b);
+        b
+    }
+
+    /// The trees that reach chunk `(cx, cz)` ([`forest::trees_near`]; `own` is the chunk's own forest biome) as logs and leaves in the raw chunk: each on the
+    /// highest block of its column when that is grass or dirt (`WorldGenTrees`' soil; a tree whose trunk is in a neighbour stands on the nearest column of
+    /// this chunk), leaves in air only, the trunk through its own canopy. A tree that would leave the top of the world is not made.
+    fn plant_trees(&mut self, cx: i32, cz: i32, own: u8, meta: &mut Option<Box<[u8]>>) {
         let h = self.height;
-        let trees = forest::trees_of_chunk(self.info.seed, cx, cz, biomes[8 << 4 | 8]);
+        let seed = self.info.seed;
+        let near = forest::trees_near(seed, cx, cz, |a, b| if (a, b) == (cx, cz) { own } else { self.forest_biome(a, b) });
         let blocks = &mut self.buf;
-        for t in trees {
-            let (x, z) = (t.x as i32, t.z as i32);
-            let col = (x as usize * 16 + z as usize) * h;
+        let inside = |v: i32| (0..16).contains(&v);
+        for (x, z, t) in near {
+            let (gx, gz) = (x.clamp(0, 15), z.clamp(0, 15));
+            let col = (gx as usize * 16 + gz as usize) * h;
             // (the ground under the trees already made: the list never puts a trunk under an earlier canopy, a cut corner aside)
             let Some(gy) = (0..h).rev().find(|&y| !matches!(blocks[col + y], 0 | forest::LOG | forest::LEAVES)) else { continue };
             if !matches!(blocks[col + gy], 2 | 3) {
@@ -331,15 +354,23 @@ impl Sampler {
                 continue;
             }
             t.for_each_leaf(|dx, dy, dz| {
-                let i = ((x + dx) as usize * 16 + (z + dz) as usize) * h + (base + dy) as usize;
+                let (lx, lz) = (x + dx, z + dz);
+                if !inside(lx) || !inside(lz) {
+                    return;
+                }
+                let i = (lx as usize * 16 + lz as usize) * h + (base + dy) as usize;
                 if blocks[i] == 0 {
                     blocks[i] = forest::LEAVES;
                     set_meta(meta, i, t.leaf, 256 * h);
                 }
             });
             for &(tx, tz) in t.trunk() {
+                let (lx, lz) = (x + tx, z + tz);
+                if !inside(lx) || !inside(lz) {
+                    continue;
+                }
                 for dy in 0..t.height {
-                    let i = ((x + tx) as usize * 16 + (z + tz) as usize) * h + (base + dy) as usize;
+                    let i = (lx as usize * 16 + lz as usize) * h + (base + dy) as usize;
                     if matches!(blocks[i], 0 | forest::LEAVES) {
                         blocks[i] = forest::LOG;
                         set_meta(meta, i, t.wood, 256 * h);
@@ -353,7 +384,7 @@ impl Sampler {
     /// on the ground of the voxel column its trunk stands in, counted block by block into the voxels. Level [`FOREST_STATS_LEVEL`] and up: a column holds a
     /// tree with the probability `1 - exp(-n)` of its `n` expected trees (a hash of the seed and the column's block), and then the leaf blocks that keep
     /// the biome's mean, in the voxel over its ground's own.
-    fn far_canopy(&self, level: u8, x: i32, z: i32, cols: &[FarCol]) -> Option<forest::Canopy> {
+    fn far_canopy(&mut self, level: u8, x: i32, z: i32, cols: &[FarCol]) -> Option<forest::Canopy> {
         let size = 1i64 << level;
         let top_cap = self.height as i64 - 1;
         let (min_g, max_g) = cols.iter().filter(|c| c.plantable()).fold((i64::MAX, i64::MIN), |(lo, hi), c| (lo.min(c.g as i64), hi.max(c.g as i64)));
@@ -367,21 +398,35 @@ impl Sampler {
         if level < FOREST_STATS_LEVEL {
             let chunks = 32 * size / 16;
             let (cx0, cz0) = (x as i64 * chunks, z as i64 * chunks);
-            for cz in 0..chunks {
-                for cx in 0..chunks {
-                    // (the biome of the chunk's middle column, as level 0 reads it: the voxel column that holds block (8, 8) of the chunk)
+            let span = 32 * size;
+            // (one ring of chunks round the node: their canopies reach in)
+            for cz in -1..=chunks {
+                for cx in -1..=chunks {
+                    let inner = (0..chunks).contains(&cx) && (0..chunks).contains(&cz);
                     let (bx, bz) = (cx * 16, cz * 16);
-                    let mid = &cols[((bz + 8) / size) as usize * 32 + ((bx + 8) / size) as usize];
-                    for t in forest::trees_of_chunk(seed, (cx0 + cx) as i32, (cz0 + cz) as i32, mid.biome) {
+                    let biome = if inner {
+                        // (the biome of the chunk's middle column, as level 0 reads it: the voxel column that holds block (8, 8) of the chunk)
+                        cols[((bz + 8) / size) as usize * 32 + ((bx + 8) / size) as usize].biome
+                    } else {
+                        self.forest_biome((cx0 + cx) as i32, (cz0 + cz) as i32)
+                    };
+                    for t in forest::trees_of_chunk(seed, (cx0 + cx) as i32, (cz0 + cz) as i32, biome) {
                         let (tx, tz) = (bx + t.x as i64, bz + t.z as i64);
-                        let c = &cols[(tz / size) as usize * 32 + (tx / size) as usize];
+                        let reach = t.reach() as i64;
+                        if tx + reach < 0 || tx - reach >= span || tz + reach < 0 || tz - reach >= span {
+                            continue;
+                        }
+                        // (the ground of the trunk's voxel column, or of the nearest one of the node)
+                        let c = &cols[(tz.clamp(0, span - 1) / size) as usize * 32 + (tx.clamp(0, span - 1) / size) as usize];
                         let base = c.g as i64 + 1;
                         if !c.plantable() || base + t.top().max(t.height) as i64 >= top_cap {
                             continue;
                         }
                         t.for_each_leaf(|dx, dy, dz| {
                             let (lx, ly, lz) = (tx + dx as i64, base + dy as i64, tz + dz as i64);
-                            can.add((lx / size) as usize, ly.div_euclid(size), (lz / size) as usize, 1.0, t.leaf);
+                            if (0..span).contains(&lx) && (0..span).contains(&lz) {
+                                can.add((lx / size) as usize, ly.div_euclid(size), (lz / size) as usize, 1.0, t.leaf);
+                            }
                         });
                     }
                 }

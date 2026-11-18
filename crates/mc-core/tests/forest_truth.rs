@@ -178,10 +178,15 @@ fn table(want: usize) -> Vec<String> {
             for cx in ax + 1..=ax + 3 {
                 for cz in az + 1..=az + 3 {
                     let mut seen = [false; 256];
-                    let trees = mc_core::lod_seed::forest::trees_of_chunk(SEED, cx, cz, ids[0]);
-                    ntrees += trees.len() as u32;
-                    for t in &trees {
-                        t.for_each_leaf(|dx, _, dz| seen[((t.z as i32 + dz) * 16 + t.x as i32 + dx) as usize] = true);
+                    let trees = mc_core::lod_seed::forest::trees_near(SEED, cx, cz, |_, _| ids[0]);
+                    ntrees += mc_core::lod_seed::forest::trees_of_chunk(SEED, cx, cz, ids[0]).len() as u32;
+                    for (x, z, t) in &trees {
+                        t.for_each_leaf(|dx, _, dz| {
+                            let (lx, lz) = (x + dx, z + dz);
+                            if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                                seen[(lz * 16 + lx) as usize] = true;
+                            }
+                        });
                     }
                     cov += seen.iter().filter(|&&b| b).count() as u32;
                     chunks += 1;
