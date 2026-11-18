@@ -54,6 +54,13 @@ fn run_until(w: &mut World, from: i64, ticks: i64, mut done: impl FnMut(&World) 
 }
 
 fn trace(w: &World, id: u64, t: i64) {
+    if (3180..3230).contains(&t) {
+        if let Entity::PathMob(m) = &w.entity_map[&id] {
+            let g: Vec<String> = m.goals.goals.iter().map(|(p, g)| format!("{p}:{}", match g { crate::entity::Goal::VoxSchedule { phase, target, task, .. } => format!("vox{phase}@{target:?} task{task}"), _ => "-".into() })).collect();
+            let fs = w.vox.as_ref().unwrap().rt.fishing.get(&id).map(|f| (format!("{:?}", f.stage), f.until, f.cur));
+            eprintln!("T{t} active={:?} fs={fs:?} goals={:?} hp={} removed={}", m.goals.active, g.iter().filter(|x| x.contains("vox")).collect::<Vec<_>>(), m.living.health, m.base.removed);
+        }
+    }
     if t % 250 != 0 {
         return;
     }
