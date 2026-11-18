@@ -420,7 +420,7 @@ pub struct PriceParts {
     pub defender_pct: i16,
 }
 
-/// The breakdown of one offer's price. `base` is in whole units, the steps in tenths of a unit; `base * 10 + size + happy + clamp + stranger` is
+/// The breakdown of one offer's price. `base` is in whole units, the steps in tenths of a unit; `base * 10 + size + happy + clamp + stranger + defender` is
 /// the unrounded total and `shown` is what the offer asks for (the total rounded, with the offer's own limits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PriceRow {

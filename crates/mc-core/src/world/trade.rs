@@ -478,7 +478,7 @@ impl World {
             (Some(r), Some(n)) if r.members.iter().chain(r.kings.iter()).any(|m| m.eq_ignore_ascii_case(n)) => Who::Member,
             _ => Who::Stranger,
         };
-        // (the defender's discount is part of the personal step, so the breakdown still adds up)
+        // (the defender's discount is its own step of the breakdown, after the personal one; the steps still add up)
         let f = explain::price_factors(adults, rec.map_or(50, |r| r.happiness), who, &vw.cfg).with_defender(self.vox_defender_mult(village, customer.as_deref()));
         let rows = explain::breakdowns(&state.offers, &f);
         Some((f, rows))

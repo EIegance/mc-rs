@@ -418,8 +418,13 @@ impl World {
         // the bobber lies where it landed: pushed about by another villager (up to `LEAVE2`), the offset from the fisherman follows, so the
         // bobber does not move with him (audit F1; `set_hook` writes only when the eighth-block offset changes, the client keeps the bite's
         // timing for an offset-only change)
-        if let Some(st) = ax.vil.vox.as_deref().map(|v| fx::unpack(v.hook)).filter(|h| h.fishing && matches!(h.state, state::FLOAT | state::BITE)).map(|h| h.state) {
-            set_hook(ax, fx::pack(st, true, rel(e, f.target)));
+        // (CAST too, so a push during the flight retargets it; only a move of 2 or more eighths is written, so a fisherman on an eighth-block
+        // boundary does not flip the offset every tick)
+        if let Some(h) = ax.vil.vox.as_deref().map(|v| fx::unpack(v.hook)).filter(|h| h.fishing && matches!(h.state, state::CAST | state::FLOAT | state::BITE)) {
+            let new = rel(e, f.target);
+            if (h.off.0 - new.0).abs() >= 0.25 || (h.off.1 - new.1).abs() >= 0.25 || (h.off.2 - new.2).abs() >= 0.25 {
+                set_hook(ax, fx::pack(h.state, true, new));
+            }
         }
         let due = now >= f.until;
         let stage = f.stage;

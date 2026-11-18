@@ -1635,12 +1635,14 @@ impl World {
     /// The cell a mason stands on to repair `t` (audit T9): beside it at its level, then one, two and three below (a hole high in a wall is
     /// worked from the ground at its foot, `repair_reach2`; never from the wall's top), last one above (a hole in the ground); per level the side
     /// nearest the mason (the village side of a wall). None found: the plain approach.
-    fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32)) -> (i32, i32, i32) {
+    fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32), ri: Option<usize>) -> (i32, i32, i32) {
+        // an open ledger cell (a neighbouring hole of the same breach) is never a stand: it is a hole, or the next cell to repair
+        let open = |w: &World, c: (i32, i32, i32)| ri.and_then(|ri| w.vox.as_ref()?.villages.get(ri)).is_some_and(|r| r.threat.ledger.has([c.0, c.1, c.2]));
         for dy in [0, -1, -2, -3, 1] {
             let mut best: Option<((i32, i32, i32), f64)> = None;
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let c = (t.0 + dx, t.1 + dy, t.2 + dz);
-                if self.vox_step_cell_ok(c.0, c.1, c.2) {
+                if self.vox_step_cell_ok(c.0, c.1, c.2) && !open(self, c) {
                     let d = dist2(e, f64::from(c.0) + 0.5, e.y, f64::from(c.2) + 0.5);
                     if best.is_none_or(|(_, bd)| d < bd) {
                         best = Some((c, d));
@@ -1675,7 +1677,8 @@ impl World {
             let s = match *stand {
                 Some(s) => s,
                 None => {
-                    let s = self.vox_threat_repair_stand(e, target);
+                    let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
+                    let s = self.vox_threat_repair_stand(e, target, ri);
                     *stand = Some(s);
                     s
                 }
@@ -2532,10 +2535,10 @@ mod tests {
         }
         put(&mut w, 5, 67, 0, 0, 0);
         let mason = w.new_animal(MobKind::Pig, 5.5, 64.0, 3.5);
-        let stand = w.vox_threat_repair_stand(&mason.base, (5, 67, 0));
+        let stand = w.vox_threat_repair_stand(&mason.base, (5, 67, 0), None);
         assert_eq!(stand, (5, 64, 1), "three below, on the mason's side of the wall");
         let far = w.new_animal(MobKind::Pig, 5.5, 64.0, -3.5);
-        assert_eq!(w.vox_threat_repair_stand(&far.base, (5, 67, 0)), (5, 64, -1), "the other side for a mason out there");
+        assert_eq!(w.vox_threat_repair_stand(&far.base, (5, 67, 0), None), (5, 64, -1), "the other side for a mason out there");
         // from that cell the hole is in reach; a cell at the mason's own height keeps the old reach
         let d2 = 1.0 + 3.5 * 3.5;
         assert!(d2 <= repair_reach2(64.0, 67));

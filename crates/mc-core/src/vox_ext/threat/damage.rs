@@ -177,7 +177,7 @@ pub fn upper_door(id: i32, meta: i32) -> bool {
 pub fn filter_blast(candidates: &[([i32; 3], i32, i32, bool)], centre: [i32; 3], room: usize) -> Vec<Entry> {
     let mut v: Vec<&([i32; 3], i32, i32, bool)> = candidates.iter().filter(|b| !protected(b.1, b.3) && !junk(b.1) && !upper_door(b.1, b.2)).collect();
     let d2 = |p: [i32; 3]| (0..3).map(|i| ((p[i] - centre[i]) as i64).pow(2)).sum::<i64>();
-    v.sort_by_key(|b| (d2(b.0), b.0));
+    v.sort_by_key(|b| (d2(b.0), (b.0[0] - centre[0]).pow(2) + (b.0[2] - centre[2]).pow(2), b.0[1], b.0));
     v.into_iter().take(room).map(|b| Entry::broken(b.0, b.1, b.2, Cause::Blast)).collect()
 }
 
