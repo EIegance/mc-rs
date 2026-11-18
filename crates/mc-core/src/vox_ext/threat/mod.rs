@@ -610,7 +610,12 @@ pub fn plan_siege(size: i32, d: &Defences, sc: &Scale, village_tier: u8, seed: i
         // a sapper never comes alone
         creepers = 0;
     }
-    let ramp_blocks = if entry == Entry::Ramp { ramp_need(d.wall_height.max(2)).min(sc.ramp_blocks) } else { 0 };
+    // (a breach keeps the scale's ramp capacity: when every sapper dies before the wall, `fallback_entry` and the live ramp read it)
+    let ramp_blocks = match entry {
+        Entry::Ramp => ramp_need(d.wall_height.max(2)).min(sc.ramp_blocks),
+        Entry::Breach => sc.ramp_blocks,
+        _ => 0,
+    };
     let rampers = if entry == Entry::Ramp { zombies.min(2 + ramp_blocks as i32 / 3) } else { 0 };
     Assault {
         zombies,

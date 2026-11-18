@@ -551,6 +551,16 @@ impl World {
                     })
                     .collect();
                 list.sort_unstable();
+                // (a kind with nobody of it loaded in the radius is not owed: else the aftermath, and with it the director, would wait forever)
+                let (any_guard, any_civ) = (list.iter().any(|x| x.2), list.iter().any(|x| !x.2));
+                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
+                    if !any_guard {
+                        rec.threat.pending_guards = 0;
+                    }
+                    if !any_civ {
+                        rec.threat.pending_villagers = 0;
+                    }
+                }
                 let mut alive = adults;
                 for (_, id, guard) in list {
                     if alive <= th::SAFE_ADULTS {
@@ -571,6 +581,12 @@ impl World {
                         }
                     }
                 }
+                // (the village is down to its safe size: the rest is not owed, as at the top)
+                if alive <= th::SAFE_ADULTS {
+                    if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
+                        (rec.threat.pending_villagers, rec.threat.pending_guards) = (0, 0);
+                    }
+                }
             }
         }
         if stock > 0 {
@@ -587,6 +603,12 @@ impl World {
                 .map(|(id, _)| *id)
                 .collect();
             list.sort_unstable();
+            // (no animal loaded in the radius: nothing to take, not owed)
+            if list.is_empty() {
+                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
+                    rec.threat.pending_livestock = 0;
+                }
+            }
             for id in list {
                 if self.vox.as_ref().and_then(|v| v.villages.get(vi)).is_none_or(|r| r.threat.pending_livestock == 0) {
                     break;
@@ -1587,6 +1609,7 @@ impl World {
     ///  2. each is recorded, then set to air with no block drop; a container's contents drop as items (vanilla), it comes back empty;
     ///  3. the vanilla explosion with `destructive = false`: sound, particles, knockback and entity damage (villagers take half), no block change,
     ///     no fire.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_sapper_blast(&mut self, vi: usize, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, max: usize) {
         let c = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
         let room = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(0, |r| r.threat.ledger.room(r.threat.day)).min(max);
