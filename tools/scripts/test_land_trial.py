@@ -289,6 +289,8 @@ class AutoBisect(Repo):
         self.assertEqual(cmd[3:], ["test", "--vm", "azure", "--", "--profile", "release", "-k", "mc-core/x::t", "-k", "y::u"])
         self.assertEqual(git(self.root, "rev-parse", "--abbrev-ref", "HEAD"), "main")
         seen.clear()
+        c.args.local = True  # no cross build in this check (its own test: test_land_screens / test_land)
+        seen.clear()
         c.run = lambda cmd, env=None, cwd=None, check=None, timeout=None: (0, "SCREENS OK 1/1") if cmd[0] != "git" else real(cmd, env, cwd, check)
         self.assertFalse(land.rerun_failing(c, shas[0], [], ["menu"]))
         self.assertEqual(git(self.root, "rev-parse", "--abbrev-ref", "HEAD"), "main")
