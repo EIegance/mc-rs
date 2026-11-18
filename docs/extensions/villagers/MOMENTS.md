@@ -11,7 +11,7 @@ hand. No text, no GUI, no new particles (rockets and the bell are the existing o
 
 | Moment | Trigger (real state) | What the player sees | Window |
 |---|---|---|---|
-| Feast of thanks | A threat ended (`Act::Aftermath`) with no villager or guard lost, fewer than 3 animals lost and fewer than 12 blocks still broken | The evening after: everyone at the bell celebrating with the food of their trade in the hand (bread, pork, fish, apples, cookies), two rockets, and up to 3 adults each hand the nearest player (within 6 blocks) a small gift of their trade | meal start .. 13500 |
+| Feast of thanks | A threat ended (`Act::Aftermath`) with no villager or guard lost, fewer than 3 animals lost and fewer than 12 blocks still broken | The evening after: everyone at the bell celebrating with the food of their trade in the hand (bread, pork, fish, apples, cookies), one rocket (no gifts, user 2026-11-17) | meal start .. 13500 |
 | Vigil | A threat ended and a villager or a guard died | The evening after (the funeral of each death stays the existing gather event): everyone at the bell in the mourning pose with a torch in the hand, three low tolls | meal start .. 13000 |
 | (subdued day) | A threat ended with nobody dead but the pens or walls paid | Nothing at the bell: no feast. The masons repairing the wall are the scene | - |
 | Harvest dance | The moon week's rest day (new moon), and the bell chests hold clearly more food than at the last rest day (+25 % + 8 points, and 2 per adult) | In the gather: the village dances at the bell with food in the hand, one bell ring | gather |
@@ -28,8 +28,14 @@ Guards never join (they keep their watch); bandit (hostile) villages have no mom
   its own window once the village's show slot is free, no threat is in its tell or strike, no alarm rings, and a player is near the village. A due
   moment waits 2 days (the harvest dance only its rest day, the rain only the moment it stops), then it is forgotten. So after a costly siege the
   funeral is at the gather and the vigil the same evening.
-- State is runtime only (`VoxRuntime::life`): a reload forgets a due moment and the harvest / rain marks. Nothing is saved, no packet changes, no
-  client change (pose = the existing activity byte, the hand = equipment slot 0).
+- A waiting moment is saved with the village (`VoxVillage::life`, key `Life`, villages file V5): the due moment, the answered threat and the harvest
+  mark. The master is kept as its UUID and found again among the loaded villagers when the moment starts (not found: forgotten). A due rain is never
+  saved. The step counters, the star and the rain mark are runtime (`VoxRuntime::life`). No packet changes, no client change (pose = the existing
+  activity byte, the hand = equipment slot 0). A spectator is no audience for the start.
+- **Defenders' prices (user 2026-11-17):** a player who kills a threat mob of a village (`rt.threat.mobs`) pays less at that village's traders: 2 % per
+  kill, 6 % more when a villager stood within 8 blocks of the mob (saved), together at most 20 %, through the day after the last kill (1-2 days). Saved
+  as `Defend` (name, last day, percent); pruned at the village dawn; folded into the personal step of the price (`explain::PriceFactors::with_defender`).
+  No setting; part of `events.moments`.
 - Cost: dawn = a few field reads per village; every 20 ticks one weather compare, plus one pass over the village records only while a moment is
   due or the rain just stopped; the show tick only for villagers standing at a bell. No Random draws.
 
@@ -40,7 +46,7 @@ Guards never join (they keep their watch); bandit (hostile) villages have no mom
 
 ## Tests
 
-`vox_ext/moments.rs` (7: mood, windows, priority, steps and gifts, harvest and rain rules, who joins and the hand) and `world/vox/moments.rs`
+`vox_ext/moments.rs` (mood, windows, priority, steps, the saved life, the defenders' discount, harvest and rain rules, who joins and the hand) and `world/vox/moments.rs`
 (6: aftermath -> thanks / vigil once, subdued / hostile / off, the start conditions, the rain, the master and the harvest, empty worlds).
 Missing: a full walk test (villagers with a bell reach it and hold the bread); needs the arena-village fixture of `events.rs`.
 

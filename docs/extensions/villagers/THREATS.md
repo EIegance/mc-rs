@@ -8,6 +8,15 @@ No settings (user 2026-11-16): threats are part of the villager overhaul's villa
 the rule files. With the overhaul off nothing here is reached; every choice is a hash of (seed, village, day) or an order, never a draw from the
 world's Random.
 
+## 0. User decision 2026-11-17 18:00 (overrides the off-screen parts below)
+
+"If the village isn't being loaded in then nothing happens to it, just like the rest of the game." There is **no off-screen resolution at all**: no
+off-screen siege, loss, damage or repair credit. The director rolls and advances a threat only while the village's centre chunk is loaded (a player
+need not be present or engage; loaded is enough). The month's guarantee counts loaded days only: at a loaded dawn, the days since the last loaded dawn
+move `last_end_day` and `born_day` on. A threat whose village unloaded in the middle is frozen where it is; it is over at the next loaded dawn of a
+later day. A strike whose muster ground cannot be set up is called off (no losses). Code: `resolve_offscreen`, the pending counters, `Cause::Offscreen`,
+`Ledger::credit` and the siege pressure are gone (the saved ints they used are written as 0 and ignored). Sections 6 and 16's off-screen text is history.
+
 ## 1. The user's decisions (2026-11-17, binding)
 
 1. **Only present monsters.** Zombie / skeleton sieges, with spiders and witches joining; creepers only as a planned sapper of a siege; vanilla
