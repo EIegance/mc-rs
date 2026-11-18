@@ -213,7 +213,7 @@ pub fn plan(seed: i64, village: i32, day: i64, side: u8, a: &Assault, d: &Defenc
         rout_pct: 60 + ((hm >> 8) % 5) as u8 * 5,
         moment,
         feint_ticks: 600 + ((h >> 32) % 4) as i32 * 200,
-        supply: a.ramp_blocks + a.ramp_blocks / 2,
+        supply: a.ramp_blocks.saturating_add(a.ramp_blocks / 2),
         pressure_pct,
     }
 }

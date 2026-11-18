@@ -86,7 +86,7 @@ impl World {
     fn vox_siege_players(&self, x: f64, z: f64, r: f64) -> i32 {
         self.player_ids
             .iter()
-            .filter(|id| match self.entity_map.get(id) {
+            .filter(|id| match self.entity_map.get(*id) {
                 Some(Entity::Player(p)) => (p.base.x - x).powi(2) + (p.base.z - z).powi(2) <= r * r,
                 _ => false,
             })
