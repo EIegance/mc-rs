@@ -210,9 +210,7 @@ fn the_statistical_forests_match_the_population() {
             let want: usize = std::env::var("FOREST_SITES").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
             let (t, pairs) = table(want);
             if std::env::var("FOREST_TRUTH").is_ok() {
-                panic!("FOREST TRUTH TABLE
-{}", t.join("
-"));
+                panic!("FOREST TRUTH TABLE\n{}", t.join("\n"));
             }
             // (the tuning's bands: the list's canopy cover within 25 % of vanilla's, its trunk blocks within a factor of 1.5)
             for (name, real, list) in &pairs {
