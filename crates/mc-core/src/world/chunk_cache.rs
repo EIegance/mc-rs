@@ -124,6 +124,8 @@ impl World {
 
     /// `WorldChunk.unload()` + `saveChunk` + `saveEntities`, then the chunk leaves the cache.
     fn unload_chunk_now(&mut self, cx: i32, cz: i32, index: Option<&super::storage::TickIndex>) {
+        // (VOX AI-7: an open gate is closed before the chunk is written)
+        self.vox_gates_close_in_chunk(cx, cz);
         // WorldChunk.unload(): its entities are queued for removal (at the next tickEntities); saveEntities writes them
         // (section by section, in list order)
         let mut ids: Vec<u64> = Vec::new();

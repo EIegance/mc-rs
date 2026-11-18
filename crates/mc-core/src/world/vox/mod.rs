@@ -16,10 +16,13 @@ pub mod clothing;
 pub mod day;
 pub mod deliver;
 pub mod duty;
+pub mod errand;
 pub mod eval;
 pub mod events;
 pub mod farm;
+pub mod fletcher;
 pub mod food;
+pub mod gates;
 pub mod gear;
 pub mod guards;
 pub mod hostile;
@@ -40,6 +43,8 @@ pub mod tiers;
 pub mod village_data;
 pub mod walk;
 #[cfg(test)]
+mod a5_audit_tests;
+#[cfg(test)]
 mod audit1115_tests;
 #[cfg(test)]
 mod balance_report;
@@ -52,6 +57,8 @@ mod walk_tests;
 #[cfg(test)]
 mod beats_tests;
 #[cfg(test)]
+mod free_time_tests;
+#[cfg(test)]
 mod daily_life_tests;
 #[cfg(test)]
 mod moments_tests;
@@ -59,6 +66,14 @@ mod moments_tests;
 mod duty_tests;
 #[cfg(test)]
 mod chain_tests;
+#[cfg(test)]
+mod fletcher_tests;
+#[cfg(test)]
+mod doors_tests;
+#[cfg(test)]
+mod intent_tests;
+#[cfg(test)]
+mod p2_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

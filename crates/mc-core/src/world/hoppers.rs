@@ -583,7 +583,7 @@ impl World {
             return true;
         }
         let grown = shape.grown(0.25, 0.0, 0.25);
-        let found = self.items_in_box(&grown).into_iter().find(|id| matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed));
+        let found = self.items_in_box(&grown).into_iter().find(|id| matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed && !i.is_show()));
         if let Some(id) = found {
             self.hopper_pick_up(me, id);
         }
@@ -882,13 +882,13 @@ impl World {
         // getItem(world, x, y + 1, z): the first live item entity in the unit box
         let b = crate::entity::Aabb::new(x, y + 1.0, z, x + 1.0, y + 2.0, z + 1.0);
         let mut found = self.entities_in_box(None, &b).into_iter().find(|id| {
-            matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed)
+            matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed && !i.is_show())
         });
         // `bp_hopper_bowl` (modern `getSuckShapes`): the items lying in the bowl (the cavity inside the rim walls, from the floor up) are taken as well
         if found.is_none() && self.hopper_bowl_on() && me.len() == 1 && me[0] == (x as i32, y as i32, z as i32) && self.get_block(x as i32, y as i32, z as i32) == 154 {
             let bowl = crate::entity::Aabb::new(x + 0.125, y + 0.625, z + 0.125, x + 0.875, y + 1.0, z + 0.875);
             found = self.entities_in_box(None, &bowl).into_iter().find(|id| {
-                matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed)
+                matches!(self.entity_map.get(id), Some(Entity::Item(i)) if !i.base.removed && !i.is_show())
             });
         }
         match found {

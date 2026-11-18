@@ -71,6 +71,8 @@ pub struct Navigation {
     pub last_stuck_check_pos: (f64, f64, f64),
     pub can_walk_through_doors: bool,
     pub can_open_doors: bool,
+    /// VOX (AI-7): a closed fence gate is passable (the walker opens it; `world/vox/gates.rs`). Off for every vanilla mob.
+    pub can_pass_gates: bool,
     pub can_float: bool,
     pub can_swim: bool,
     pub avoid_sunlight: bool,
@@ -86,6 +88,7 @@ impl Clone for Navigation {
             last_stuck_check_pos: self.last_stuck_check_pos,
             can_walk_through_doors: self.can_walk_through_doors,
             can_open_doors: self.can_open_doors,
+            can_pass_gates: self.can_pass_gates,
             can_float: self.can_float,
             can_swim: self.can_swim,
             avoid_sunlight: self.avoid_sunlight,
@@ -101,6 +104,7 @@ impl Clone for Navigation {
             last_stuck_check_pos: _,
             can_walk_through_doors: _,
             can_open_doors: _,
+            can_pass_gates: _,
             can_float: _,
             can_swim: _,
             avoid_sunlight: _,
@@ -112,6 +116,7 @@ impl Clone for Navigation {
         self.last_stuck_check_pos = source.last_stuck_check_pos;
         self.can_walk_through_doors = source.can_walk_through_doors;
         self.can_open_doors = source.can_open_doors;
+        self.can_pass_gates = source.can_pass_gates;
         self.can_float = source.can_float;
         self.can_swim = source.can_swim;
         self.avoid_sunlight = source.avoid_sunlight;
@@ -134,6 +139,7 @@ impl Navigation {
             last_stuck_check_pos: (0.0, 0.0, 0.0),
             can_walk_through_doors: true,
             can_open_doors: false,
+            can_pass_gates: false,
             can_float: false,
             can_swim: false,
             avoid_sunlight: false,
@@ -353,6 +359,9 @@ struct HeapEntry {
     n: u32,
 }
 
+/// VOX AI-7: the extra length (blocks) a walk accepts to go round a closed fence gate instead of through it.
+const GATE_DETOUR: usize = 8;
+
 /// One search: the nodes (keyed by hash, as vanilla's `Int2ObjectHashMap`), the heap. Kept in `World::path_search` and reused
 /// (SP12: the buffers keep their capacity).
 pub(super) struct Search {
@@ -366,6 +375,7 @@ pub(super) struct Search {
     can_float: bool,
     can_open_doors: bool,
     can_walk_through_doors: bool,
+    can_pass_gates: bool,
     memo: BlockMemo,
     /// The nodes are found by cell in the memo's bands instead of through `by_hash` (which is then empty). Only while every
     /// node lies inside the memo window (height 0..256, at most 127 columns wide), where `node_hash` tells two cells apart
@@ -397,6 +407,7 @@ impl Default for Search {
             can_float: false,
             can_open_doors: false,
             can_walk_through_doors: false,
+            can_pass_gates: false,
             memo: BlockMemo::new(),
             dense_nodes: false,
             use_memo: true,
@@ -663,12 +674,12 @@ impl World {
     /// search makes it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pathfinder_blocking_type(&mut self, e: &EntityBase, x: i32, y: i32, z: i32, bounds: (i32, i32, i32), can_float: bool, can_open_doors: bool, can_walk_through_doors: bool) -> i32 {
-        self.blocking_type_raw(e, (can_float, can_open_doors, can_walk_through_doors), x, y, z, bounds, &mut false)
+        self.blocking_type_raw(e, (can_float, can_open_doors, can_walk_through_doors, false), x, y, z, bounds, &mut false)
     }
 
     /// One evaluation of `getBlockingType` inside a search (a memo miss): records the sections it reads when the search is recorded.
     #[inline]
-    fn eval_cell(&mut self, e: &EntityBase, s: &mut Search, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
+    fn eval_cell(&mut self, e: &EntityBase, s: &mut Search, flags: (bool, bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
         if s.rec {
             s.note_reads(x, y, z, bounds);
         }
@@ -681,7 +692,7 @@ impl World {
     /// `getBlockingType` inside a search: answered from the search's memo when it has the cell.
     #[inline]
     fn blocking_type(&mut self, e: &EntityBase, s: &mut Search, x: i32, y: i32, z: i32, bounds: (i32, i32, i32)) -> i32 {
-        let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors);
+        let flags = (s.can_float, s.can_open_doors, s.can_walk_through_doors, s.can_pass_gates);
         if !s.memo.active {
             return self.eval_cell(e, s, flags, x, y, z, bounds);
         }
@@ -712,8 +723,8 @@ impl World {
     /// `PathFinder.getBlockingType`: 0 blocked, 1 open, 2 open with water / a trapdoor, -1 water when floating, -2
     /// lava, -3 rails (from off rails) / fences / gates / walls, -4 a closed trapdoor.
     /// `impure` is set when the answer read the entity's own cell (rails) or state (`is_in_lava`), which a stored path search cannot reuse.
-    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32), impure: &mut bool) -> i32 {
-        let (can_float, can_open_doors, can_walk_through_doors) = flags;
+    fn blocking_type_raw(&mut self, e: &EntityBase, flags: (bool, bool, bool, bool), x: i32, y: i32, z: i32, bounds: (i32, i32, i32), impure: &mut bool) -> i32 {
+        let (can_float, can_open_doors, can_walk_through_doors, can_pass_gates) = flags;
         let mut wet = false;
         for bx in x..x + bounds.0 {
             for by in y..y + bounds.1 {
@@ -756,7 +767,7 @@ impl World {
                         if rt0 != 9 && rt1 != 9 {
                             return -3;
                         }
-                    } else if !can_walk_through(self, id, bx, by, bz) && (!can_open_doors || id != 64) {
+                    } else if !can_walk_through(self, id, bx, by, bz) && (!can_open_doors || id != 64) && !(can_pass_gates && id == 107) {
                         if rt == 11 || id == 107 || rt == 32 {
                             return -3;
                         }
@@ -871,6 +882,26 @@ impl World {
 
     #[allow(clippy::too_many_arguments)]
     fn find_path(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), r: i32, range: f32, safe_fall: i32) -> Option<Path> {
+        let path = self.find_path_gates(e, in_water, nav, target, r, range, safe_fall, nav.can_pass_gates);
+        if !nav.can_pass_gates {
+            return path;
+        }
+        // VOX AI-7: a closed gate costs a walk `GATE_DETOUR` blocks: a path through one is dropped for the way round when that reaches the same cell and is
+        // at most that much longer (a pen or a field is not a shortcut)
+        let Some(p) = path.as_ref() else { return path };
+        let through = p.nodes.iter().any(|&(x, y, z)| self.get_block(x, y, z) == 107 && self.get_block_metadata(x, y, z) & 4 == 0);
+        if !through {
+            return path;
+        }
+        match self.find_path_gates(e, in_water, nav, target, r, range, safe_fall, false) {
+            Some(round) if round.nodes.last() == p.nodes.last() && round.nodes.len() <= p.nodes.len() + GATE_DETOUR => Some(round),
+            _ => path,
+        }
+    }
+
+    /// `find_path` with the gate ability given (`gates`) instead of read from the navigation.
+    #[allow(clippy::too_many_arguments)]
+    fn find_path_gates(&mut self, e: &EntityBase, in_water: bool, nav: &Navigation, target: (f64, f64, f64), r: i32, range: f32, safe_fall: i32, gates: bool) -> Option<Path> {
         // the WorldRegion: vanilla loads (generates) chunks it reaches
         let (ex, ez) = (floor_d(e.x), floor_d(e.z));
         for cx in (ex - r) >> 4..=(ex + r) >> 4 {
@@ -908,7 +939,7 @@ impl World {
             start: start_cell,
             target: target_cell,
             bounds,
-            flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2,
+            flags: (nav.can_float && !in_water_start) as u8 | (nav.can_open_doors as u8) << 1 | (nav.can_walk_through_doors as u8) << 2 | (gates as u8) << 3,
             range: range.to_bits(),
             safe_fall,
             budget: self.path_budget,
@@ -937,6 +968,7 @@ impl World {
         let chunks_before = self.chunks.map().len();
         let mut s = self.path_search.take().unwrap_or_default();
         s.reset(nav.can_float, nav.can_open_doors, nav.can_walk_through_doors, rows);
+        s.can_pass_gates = gates;
         s.rec = record.is_some();
         let saved_float = s.can_float;
         if in_water_start {

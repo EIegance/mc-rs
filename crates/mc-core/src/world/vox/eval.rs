@@ -504,6 +504,7 @@ impl World {
                 l.health = l.max_health;
             }
         }
+        self.vox_unreach_clear(e.id);
         v.need_bits = met as i32;
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);

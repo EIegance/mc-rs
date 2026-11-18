@@ -1,7 +1,8 @@
 //! VOX alpha 5, A5-6 tests (`day.rs`, `eval.rs`, `trade.rs`): trade XP and the building that unlocks each level, the profession's hours, the moon week, the elder, the child
 //! that follows a worker, the duty of the day, slower-growing babies. Each has its control run with the switch off (the alpha-4 behaviour).
 
-use super::schedule::{PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_SLEEP, PHASE_WORK};
+use super::chain_tests::{half_set, post_with, stack, store_ids, village, KILN, POST};
+use super::schedule::{PHASE_BEAT, PHASE_DELIVER, PHASE_EVENT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_PLAZA, PHASE_SLEEP, PHASE_WORK};
 use super::walk_tests::{at, bed, dist, flat, put, run, spawn, vox_of};
 use super::*;
 use crate::entity::Goal;
@@ -326,4 +327,190 @@ fn a5_6_guards_sleep_in_after_a_full_moon() {
     let mut off = cfg0();
     off.parts.work = false;
     assert!(!w(1, 6000).vox_guard_asleep(&off, 6000));
+}
+
+/// Day 1 is an ordinary day (day 0 is a full moon: the village is in bed early).
+const DAY1: i64 = 24_000;
+
+// ---- AI-3: commitment and ETA in the pick -----------------------------------------------------------------------------------------------------------------------
+
+/// An armorer at `x` with the helmet in its hands on the way to the post (its bed at (10, 0)).
+fn ai3_carrier(w: &mut World, x: f64) -> u64 {
+    put(w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
+    let mut v = VoxVillager::fresh(0);
+    v.prof = Prof::Armorer;
+    v.job = Some(KILN);
+    v.level = 3;
+    v.locked = true;
+    v.flags |= flag::WORKED;
+    v.carry = Some(stack(302, 0));
+    v.to = Some(POST);
+    v.bed = Some([10, 61, 0]);
+    spawn(w, x, 0.5, v)
+}
+
+/// A run-length summary of a phase list, for failure messages.
+fn ai3_rle(ph: &[u8]) -> String {
+    let mut out: Vec<(u8, usize)> = Vec::new();
+    for &p in ph {
+        match out.last_mut() {
+            Some(l) if l.0 == p => l.1 += 1,
+            _ => out.push((p, 1)),
+        }
+    }
+    out.iter().map(|(p, n)| format!("{p}x{n}")).collect::<Vec<_>>().join(" ")
+}
+
+fn ai3_phases(w: &mut World, id: u64, from: i64, ticks: i64) -> Vec<u8> {
+    (from..from + ticks)
+        .map(|t| {
+            run(w, t, 1);
+            phase(w, id)
+        })
+        .collect()
+}
+
+#[test]
+fn ai3_a_carrier_keeps_its_delivery_through_the_start_of_the_meal_until_the_hand_over() {
+    let mut w = flat(cfg0());
+    village(&mut w, 1, 0);
+    post_with(&mut w, &half_set());
+    let id = ai3_carrier(&mut w, -10.5);
+    let mut done = None;
+    for t in DAY1 + 10_900..DAY1 + 11_400 {
+        run(&mut w, t, 1);
+        if store_ids(&w, POST).iter().any(|s| s.0 == 302) {
+            done = Some(t);
+            break;
+        }
+        if t >= 10_930 {
+            assert_eq!(phase(&w, id), PHASE_DELIVER, "tick {t}: the stack is still in the hands (the meal starts at 11000)");
+        }
+    }
+    let done = done.expect("the helmet reaches the post");
+    assert!(done > DAY1 + 11_000, "the walk was long enough to cross the start of the meal (done at {done})");
+    assert!(vox_of(&w, id).to.is_none() && vox_of(&w, id).carry.is_none());
+}
+
+#[test]
+fn ai3_no_new_delivery_starts_in_the_evening_meal() {
+    let started = |t0: i64| {
+        let mut w = flat(cfg0());
+        village(&mut w, 1, 0);
+        post_with(&mut w, &half_set());
+        let id = ai3_carrier(&mut w, 4.5);
+        {
+            let v = w.vox.as_mut().expect("VOX");
+            v.store_put(KILN, Prof::Armorer.id(), &stack(302, 0));
+        }
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+            let v = m.vil.vox.as_mut().expect("VOX villager");
+            let v = std::sync::Arc::make_mut(v);
+            (v.carry, v.to) = (None, None);
+        }
+        ai3_phases(&mut w, id, DAY1 + t0, 300).contains(&PHASE_DELIVER)
+    };
+    // (a fresh walk starts in the villager's own work window only: the frame gate of the alpha 5 audit, which also keeps it out of the meal)
+    assert!(started(6_000), "control: a producer with a piece in its store delivers in its work window");
+    assert!(!started(11_100), "in the meal it does not leave the table");
+}
+
+fn ai3_bell_world() -> World {
+    let mut w = flat(cfg0());
+    put(&mut w, 0, 62, 0, 1, 0);
+    put(&mut w, 0, 61, 0, ids::BELL as i32, 1);
+    w
+}
+
+fn ai3_walker(w: &mut World, x: f64) -> u64 {
+    let mut v = VoxVillager::fresh(0);
+    v.bell = Some([0, 61, 0]);
+    v.bed = Some([10, 61, 0]);
+    spawn(w, x, 0.5, v)
+}
+
+/// The blocks a villager walks per tick at the schedule pace, measured: `rules::PACE` has to be of this size.
+#[test]
+fn ai3_the_pace_constant_is_the_measured_walking_speed() {
+    let mut w = ai3_bell_world();
+    let id = ai3_walker(&mut w, -45.5);
+    let mut ticks = 0;
+    for t in DAY1 + 11_000..DAY1 + 11_800 {
+        run(&mut w, t, 1);
+        if dist(at(&w, id), 0.5, 0.5) < 5.0 {
+            ticks = t - DAY1 - 11_000;
+            break;
+        }
+    }
+    assert!(ticks > 0, "it reached the bell");
+    let speed = 40.0 / ticks as f64;
+    assert!(speed > 0.5 * rules::PACE && speed < 2.0 * rules::PACE, "measured {speed} blocks per tick in {ticks} ticks, PACE {}", rules::PACE);
+}
+
+#[test]
+fn ai3_a_villager_80_blocks_from_the_bell_100_ticks_before_the_gathering_ends_goes_on_to_the_meal() {
+    let mut w = ai3_bell_world();
+    let far = ai3_walker(&mut w, -59.5);
+    let near = ai3_walker(&mut w, 9.5);
+    let (mut far_ph, mut near_ph) = (Vec::new(), Vec::new());
+    for t in DAY1 + 10_900..DAY1 + 11_000 {
+        run(&mut w, t, 1);
+        far_ph.push(phase(&w, far));
+        near_ph.push(phase(&w, near));
+    }
+    assert!(!far_ph.iter().any(|p| matches!(*p, PHASE_GATHER | PHASE_PLAZA)), "the far one never takes up the gathering: {far_ph:?}");
+    assert!(far_ph.contains(&PHASE_MEAL), "it walks for the meal at the bell");
+    assert!(near_ph.iter().any(|p| matches!(*p, PHASE_GATHER | PHASE_PLAZA)), "control: one at the bell still gathers");
+}
+
+#[test]
+fn ai3_a_work_visit_holds_off_the_gathering_for_its_commitment() {
+    let mut w = flat(cfg0());
+    put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
+    put(&mut w, 0, 62, 0, 1, 0);
+    put(&mut w, 0, 61, 0, ids::BELL as i32, 1);
+    let id = worker(&mut w, Prof::Armorer, 3, KILN, Some([0, 61, 0]), 4.5, 4.5);
+    let ph = ai3_phases(&mut w, id, DAY1 + 8_950, 700);
+    // the gathering starts at 9000: the visit that began at 8950 runs on for 400 goal ticks, then the pick has its way
+    assert_eq!(ph[100], PHASE_WORK, "tick 9050 is still the work visit: {}", ai3_rle(&ph));
+    assert!(ph[..300].iter().all(|p| *p == PHASE_WORK || *p == PHASE_NONE), "no gathering before the commitment ends");
+    assert!(matches!(ph[699], PHASE_GATHER | PHASE_PLAZA), "later it gathers: {:?}", ph[699]);
+}
+
+#[test]
+fn ai3_an_alarm_interrupts_a_work_visit_and_a_delivery_within_ten_ticks() {
+    let mut w = flat(cfg0());
+    village(&mut w, 1, 0);
+    post_with(&mut w, &half_set());
+    bed(&mut w, 10, 0);
+    bed(&mut w, 12, 0);
+    let a = w.villages.new_village();
+    w.villages.list.push(a);
+    w.villages.arena[a].center = (0, 61, 0);
+    w.villages.arena[a].radius = 40;
+    put(&mut w, KILN[0], KILN[1], KILN[2], i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
+    let carrier = ai3_carrier(&mut w, -40.5);
+    let mut v = VoxVillager::fresh(0);
+    (v.prof, v.job, v.level, v.locked, v.bed) = (Prof::Armorer, Some(KILN), 3, true, Some([12, 61, 0]));
+    let worker = spawn(&mut w, 4.5, 4.5, v);
+    for id in [carrier, worker] {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+            m.vil.village = Some(a);
+        }
+    }
+    run(&mut w, DAY1 + 6_000, 100);
+    assert_eq!((phase(&w, worker), phase(&w, carrier)), (PHASE_WORK, PHASE_DELIVER), "before the alarm");
+    w.vox.as_mut().expect("VOX").rt.alarm.insert(1, (DAY1 + 6_100 + 600, 0));
+    let mut seen = [0i64; 2];
+    let mut log: Vec<(u8, u8)> = Vec::new();
+    for t in DAY1 + 6_100..DAY1 + 6_110 {
+        run(&mut w, t, 1);
+        log.push((phase(&w, worker), phase(&w, carrier)));
+        for (i, id) in [worker, carrier].into_iter().enumerate() {
+            if seen[i] == 0 && matches!(phase(&w, id), PHASE_SLEEP | PHASE_EVENT) {
+                seen[i] = t;
+            }
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "both left their phase for the alarm's bed or bell within 10 ticks: {seen:?} {log:?}");
 }

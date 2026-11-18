@@ -344,7 +344,7 @@ impl World {
             let len = (dx * dx + dz * dz).sqrt().max(0.5);
             (it.base.velocity_x, it.base.velocity_y, it.base.velocity_z) = (dx / len * 0.12, 0.18, dz / len * 0.12);
             it.velocity_set = true;
-            it.pickup_delay = 32767;
+            it.pickup_delay = crate::entity::SHOW_PICKUP_DELAY;
             it.age = 5988;
             self.add_entity(Entity::Item(it));
         }
@@ -381,8 +381,9 @@ impl World {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
-                if !self.vox_walk_to(e, l, nav, (f64::from(tx) + 0.5, f64::from(ty), f64::from(tz) + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                if !self.vox_walk_to(e, l, nav, (f64::from(tx) + 0.5, f64::from(ty), f64::from(tz) + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     vox_mut(ax).flags |= flag::UNREACH_BELL;
+                    self.vox_unreach_set(e.id, super::walk::unreach::SPOT);
                 }
             }
             return;

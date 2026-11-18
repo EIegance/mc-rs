@@ -33,6 +33,7 @@ that joins and leaves. A crash, a panic, a crash report or the 2 minute budget f
 before VERSION / docs/BUILDS.md change. --no-smoke skips it; --smoke-validation also turns the Vulkan validation layer on (needs the SDK).
 """
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -252,6 +253,11 @@ def main(argv):
         for f, arc in bp_files:
             z.write(f, "MC-RS/" + arc)
         print(f"[personal] backport assets: {max(len(bp_files) - 1, 0)} files")
+        # VOX A5-8: the villager hats, faces and badges the user drew (vendor-private/textures/Villagers/, optional; the templates folder stays out)
+        looks = sorted(f for f in (ROOT / "vendor-private" / "textures" / "Villagers").glob("*.png") if re.fullmatch(r"(hat|badge|face)_[A-Za-z0-9_-]+\.png", f.name))
+        for f in looks:
+            z.write(f, "MC-RS/vendor-private/backports/textures/entity/villager/vox/" + f.name)
+        print(f"[personal] villager looks: {len(looks)} files")
         # the launcher's settings (run/launcher.json, missing fields take their defaults): start on the Rust build
         z.writestr("MC-RS/run/launcher.json", '{"build": "Rust", "perf_layer": true}\n')
         z.writestr("MC-RS/play.bat", PLAY_BAT.replace("\n", "\r\n"))

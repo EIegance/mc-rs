@@ -513,7 +513,10 @@ impl World {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
-                self.vox_walk_to(e, l, nav, (bx as f64 + 0.5, by as f64, bz as f64 + 0.5), 0.6, ax.safe_fall);
+                // (P2-7: the walk to the show was given up: the event pick leaves this villager alone for the wait of `unreach::EVENT`)
+                if !self.vox_walk_to(e, l, nav, (bx as f64 + 0.5, by as f64, bz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    self.vox_unreach_set(e.id, super::walk::unreach::EVENT);
+                }
             }
             super::show::set_event_activity(ax, act::IDLE);
             return;

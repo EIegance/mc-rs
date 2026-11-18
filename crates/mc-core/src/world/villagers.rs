@@ -200,6 +200,8 @@ impl World {
                 *door = self.villages.nearest_ticking_door(v, fx, fy, fz);
                 door.is_some()
             }
+            // AI-2: a VOX villager on an errand is not shut in
+            Goal::RestrictOpenDoor { .. } if self.vox_errand_active(ax) => false,
             Goal::RestrictOpenDoor { door } => {
                 if self.ambient_darkness < 4 {
                     return false;
@@ -381,6 +383,7 @@ impl World {
             }
             // Goal.shouldContinue: canStart again
             Goal::StopFollowingCustomer => self.vil_goal_can_start(e, l, nav, goal, ax),
+            Goal::RestrictOpenDoor { .. } if self.vox_errand_active(ax) => false,
             Goal::RestrictOpenDoor { door } => {
                 if self.ambient_darkness < 4 {
                     return false;
@@ -416,9 +419,17 @@ impl World {
                 self.nav_move_along(e, l, nav, p, s);
             }
             Goal::StopFollowingCustomer => nav.path = None,
+            // (AI-1: no search here, outside the path budget: the first goal tick walks through `vox_walk_to`; a path left by another goal is dropped.
+            // AI-3: not the path of the goal this one replaced on its way to the same cell)
+            // AI-2 / AI-7: the errand begins: the night door rule lets go (its goal may still run until its next check) and the walker passes fence gates
             Goal::VoxSchedule { goto, .. } => {
-                let (gx, gy, gz) = *goto;
-                self.nav_move_to(e, l, nav, gx as f64 + 0.5, gy as f64, gz as f64 + 0.5, 0.6, ax.safe_fall);
+                ax.vil.vox_errand = true;
+                nav.can_open_doors = true;
+                nav.can_walk_through_doors = true;
+                nav.can_pass_gates = true;
+                if !self.vox_walk_continues(e.id, *goto) {
+                    nav.path = None;
+                }
             }
             Goal::StayIndoors { door, x, .. } => {
                 *x = -1;
@@ -474,7 +485,7 @@ impl World {
         let _ = &ax;
         match goal {
             Goal::FleeZombie { target, .. } => *target = None,
-            Goal::VoxSchedule { .. } => self.vox_goal_stop(goal, nav, ax),
+            Goal::VoxSchedule { .. } => self.vox_goal_stop(e.id, goal, nav, ax),
             Goal::StopFollowingCustomer => ax.vil.customer = None,
             Goal::StayIndoors { door, x, y } => {
                 let d = &self.villages.doors[door.expect("started with a door")];

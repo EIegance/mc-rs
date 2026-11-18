@@ -338,3 +338,113 @@ fn with_village_life_off_the_day_is_the_alpha_1_one() {
     let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
     assert!(m.goals.goals.iter().all(|(_, g)| !matches!(g, crate::entity::Goal::VoxSchedule { phase, .. } if *phase == schedule::PHASE_SLEEP)));
 }
+
+/// AI-1: a 60 block walk keeps its path: a handful of searches (one per step of 14 blocks, not one per 40 ticks) and a steady heading.
+#[test]
+fn a_long_walk_arrives_with_few_searches_and_without_wobble() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 25, 0);
+    let id = spawn(&mut w, -35.5, 0.5, with_bed(25, 0));
+    let mut marks = Vec::new();
+    for t in 11900..13400 {
+        run(&mut w, t, 1);
+        if t % 20 == 0 {
+            marks.push(at(&w, id));
+        }
+    }
+    assert!(dist(at(&w, id), 25.5, -0.5) <= 2.0, "{:?}", at(&w, id));
+    let searches = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
+    // (a bound with room: the step of a long walk is the best of a few random candidates, so the count and the heading depend on the villager's random stream, which every
+    // new draw of the day's code shifts; 8 start rows measured 9-11 searches and 2-4 turns on the merged tree. One search per 40 ticks would be 37.)
+    assert!(searches <= 12, "{searches} path searches for a 60 block walk");
+    // the heading of the 20-tick moves: a turn of more than 45 degrees is a wobble (the walk is a straight line on flat ground)
+    let moves: Vec<(f64, f64)> = marks.windows(2).map(|p| (p[1].0 - p[0].0, p[1].2 - p[0].2)).filter(|m| m.0 * m.0 + m.1 * m.1 > 0.25).collect();
+    let turns = moves.windows(2).filter(|p| {
+        let c = (p[0].0 * p[1].0 + p[0].1 * p[1].1) / ((p[0].0.hypot(p[0].1)) * (p[1].0.hypot(p[1].1)));
+        c < 0.7
+    }).count();
+    assert!(turns <= 5, "{turns} turns of the heading: {moves:?}");
+}
+
+/// AI-1: a given-up kind is left alone until its expiry and then tried again; another kind is not touched.
+#[test]
+fn a_given_up_bed_expires_and_the_other_kinds_are_not_blocked() {
+    let sleeping = |w: &World, id| vox_of(w, id).flags & flag::SLEEPING_NOW != 0;
+    // the meal given up: the bed is still walked to
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 8, 0);
+    let id = spawn(&mut w, 0.5, 0.5, with_bed(8, 0));
+    (w.time, w.day_time) = (11900, 11900);
+    w.vox_unreach_set(id, walk::unreach::MEAL);
+    run(&mut w, 11900, 1500);
+    assert!(sleeping(&w, id), "{:?}", vox_of(&w, id));
+    // the bed given up: it does not walk there until the expiry, and does then
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 8, 0);
+    let id = spawn(&mut w, 0.5, 0.5, with_bed(8, 0));
+    (w.time, w.day_time) = (11900, 11900);
+    w.vox_unreach_set(id, walk::unreach::BED);
+    assert_eq!(w.vox_unreach_mask(id), walk::unreach::bit(walk::unreach::BED));
+    let until = w.vox.as_ref().expect("VOX").rt.unreach[&id][walk::unreach::BED as usize];
+    assert_eq!(until, 11900 + walk::unreach::RETRY);
+    // (shortened: the pick of the late night is not what this test is about)
+    w.vox.as_mut().expect("VOX").rt.unreach.get_mut(&id).expect("set")[walk::unreach::BED as usize] = 12500;
+    run(&mut w, 11900, 590);
+    assert!(!sleeping(&w, id), "{:?}", vox_of(&w, id));
+    assert_ne!(w.vox_unreach_mask(id), 0);
+    run(&mut w, 12490, 1500);
+    assert_eq!(w.vox_unreach_mask(id), 0);
+    assert!(sleeping(&w, id), "{:?}", vox_of(&w, id));
+}
+
+/// AI-1: a sealed bed is given up (the wall opens later): the villager tries again after the expiry and sleeps the same night, not the next day.
+#[test]
+fn a_blocked_bed_is_retried_after_the_expiry() {
+    let mut w = flat(VoxConfig { walk_giveup: 100, schedule_offset: 0, ..Default::default() });
+    bed(&mut w, 12, 0);
+    for x in 9..=15 {
+        for z in -4..=3 {
+            if x == 9 || x == 15 || z == -4 || z == 3 {
+                for y in 61..=63 {
+                    put(&mut w, x, y, z, 1, 0);
+                }
+            }
+        }
+    }
+    let id = spawn(&mut w, 0.5, 0.5, with_bed(12, 0));
+    run(&mut w, 12000, 600);
+    assert!(vox_of(&w, id).flags & flag::UNREACH_BED != 0);
+    assert!(w.vox_unreach_mask(id) & walk::unreach::bit(walk::unreach::BED) != 0);
+    // the wall comes down at 12600 (a walk gets its normal patience back); the expiry (shortened to 12900) then lets it walk to the bed
+    std::sync::Arc::make_mut(&mut w.vox.as_mut().expect("VOX").cfg).walk_giveup = 600;
+    for x in 9..=15 {
+        for z in -4..=3 {
+            for y in 61..=63 {
+                if x == 9 || x == 15 || z == -4 || z == 3 {
+                    put(&mut w, x, y, z, 0, 0);
+                }
+            }
+        }
+    }
+    w.vox.as_mut().expect("VOX").rt.unreach.get_mut(&id).expect("given up")[walk::unreach::BED as usize] = 12900;
+    run(&mut w, 12600, 250);
+    assert_eq!(vox_of(&w, id).flags & flag::SLEEPING_NOW, 0, "still given up");
+    run(&mut w, 12850, 1500);
+    assert!(vox_of(&w, id).flags & flag::SLEEPING_NOW != 0, "{:?} at {:?}", vox_of(&w, id), at(&w, id));
+}
+
+/// AI-1: the hurry rules (pure) and the late walker.
+#[test]
+fn the_pace_rises_on_the_alarm_and_in_the_rain() {
+    assert_eq!(rules::hurry(0.6, false, false), 0.6);
+    assert_eq!(rules::hurry(0.6, true, false), 0.85);
+    assert_eq!(rules::hurry(0.6, true, true), 0.85);
+    assert!((rules::hurry(0.6, false, true) - 0.7).abs() < 1e-9);
+    assert_eq!(rules::hurry(1.0, true, true), 1.0);
+}
+
+/// AI-1: the stuck ladder follows `walk.giveup` (600: a sidestep from 100 ticks, the other side from 250).
+#[test]
+fn the_stuck_ladder_has_three_stages() {
+    assert_eq!([0, 99, 100, 249, 250, 599].map(|i| walk::stage_of(i, 600)), [0, 0, 1, 1, 2, 2]);
+}

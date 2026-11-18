@@ -64,6 +64,8 @@ pub struct VoxWorld {
     /// The next village-level pass (world time), and the day of the last daily pass.
     pub next_pass: i64,
     pub last_pass_day: i64,
+    /// The runtime fields of the villages (guard watch, porters, production loss) were rebuilt since the load (a mid-day load has no dawn pass to do it).
+    pub rt_synced: bool,
     /// Monsters killed by a mob since its last tick (by entity id): a guard's morale reads and clears its entry.
     pub kills: std::collections::HashMap<u64, i32>,
     /// The chest found near a bell (by bell position): (day looked, chest).
@@ -89,6 +91,13 @@ pub struct VoxWalk {
     /// No new path search before this world time (a failed search backs off 20 ticks).
     pub retry: i64,
     pub gave_up: bool,
+    /// AI-1: a path of this walk is running (a walk keeps it until it ends or the walker stops moving), and where the walker stood at the last check.
+    pub has_path: bool,
+    pub at: (f64, f64),
+    /// AI-1: the last search of this walk was a sidestep (the next one is a plain one), and a ring of the step cells whose path ended short of them.
+    pub sidestepped: bool,
+    pub failed: [(i32, i32, i32); 4],
+    pub failed_n: u8,
 }
 
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
@@ -100,6 +109,8 @@ pub struct VoxRuntime {
     pub covered_by: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// E2: the world time each cleric (entity id) may splash again.
     pub cleric_cd: std::collections::HashMap<u64, i64>,
+    /// A5 audit: the world time before which a producer or porter (entity id) whose delivery pick found nothing to carry does not look again.
+    pub deliver_cd: std::collections::HashMap<u64, i64>,
     /// E4: the alarm of a village (village id -> (ends at, may ring again from)); the running show (village id -> (kind, ends at); kind 0 none, 1 funeral,
     /// 2 promotion, 3 feast, 4 festival, 5 alarm); the tolls and fireworks already done of the show (village id -> count).
     pub alarm: std::collections::HashMap<i32, (i64, i64)>,
@@ -118,12 +129,18 @@ pub struct VoxRuntime {
     pub leash_ok: std::collections::HashMap<u64, u64>,
     /// A3-2a: the walk each villager (entity id) is on, for the give-up (`world/vox/walk.rs`).
     pub walks: std::collections::HashMap<u64, VoxWalk>,
+    /// AI-1: the targets a villager (entity id) gave up, per target kind (`world/vox/walk.rs` `unreach`): the world time each is tried again (0 = not given up).
+    pub unreach: std::collections::HashMap<u64, [i64; crate::world::vox::walk::unreach::N]>,
+    /// AI-1 (P2-6): how often the villager gave up a target of each kind since the dawn (the retry wait doubles with each repeat); cleared with `unreach`.
+    pub unreach_n: std::collections::HashMap<u64, [u8; crate::world::vox::walk::unreach::N]>,
     /// A4-5: the path budget of each village (`world/vox/walk.rs`).
     pub path_budget: crate::world::vox::walk::PathBudgets,
     /// A4-5: the hostile mobs of the world for the night look of the alarm (`world/vox/events.rs`): the tick and entity count they were listed at, and their positions.
     pub hostiles: Option<HostileList>,
     /// The tick `walks` was last pruned.
     pub walks_pruned: i64,
+    /// AI-3 (M3: per villager): the tick and the `goto` of the pick that replaced a running schedule goal: the goal's stop keeps the path when the next goal walks to the same cell.
+    pub next_goto: std::collections::HashMap<u64, (i64, (i32, i32, i32))>,
     /// A3-6: the beats of the villagers (`world/vox/beats.rs`): caches rebuilt on use, never saved.
     pub beats: beats::BeatRt,
     /// E4 / E5: titles to send to the players near a village (kind 0 tier-up, 1 conquest; tier; village name; position of the bell); the server drains it.
@@ -142,6 +159,8 @@ pub struct VoxRuntime {
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
+    /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
+    pub gates: Vec<crate::world::vox::gates::OpenGate>,
 }
 
 impl VoxRuntime {
@@ -173,6 +192,7 @@ impl VoxWorld {
             skipped_night_day: -1,
             next_pass: 0,
             last_pass_day: -1,
+            rt_synced: false,
             kills: Default::default(),
             chests: Default::default(),
             rt: VoxRuntime::default(),

@@ -184,13 +184,15 @@ struct State {
     ui_flags: u8,
     village: Option<VillageInfo>,
     open_ledger: bool,
+    /// Whether a Ledger screen is on the screen stack (the game sets it every frame): a VillageRefresh only updates an open one.
+    ledger_open: bool,
     /// The last SetupStatus (a VillageInfo clears it: the Ledger is set up), and whether it is new and the setup screen is to open.
     setup: Option<SetupInfo>,
     open_setup: bool,
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { progress: None, stores: None, guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, setup: None, open_setup: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { progress: None, stores: None, guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, ledger_open: false, setup: None, open_setup: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,6 +330,12 @@ pub fn take_open_ledger() -> bool {
     with(|s| std::mem::take(&mut s.open_ledger))
 }
 
+/// The game says whether a Ledger screen is open (every frame). A VillageRefresh (an edit's answer, somebody else's edit) updates the village only while one is, and
+/// never opens one: an answer that comes in after Esc is dropped.
+pub fn set_ledger_open(open: bool) {
+    with(|s| s.ledger_open = open);
+}
+
 /// The setup status of the Ledger the setup screen shows (None: none yet, or the Ledger has been set up since).
 pub fn setup() -> Option<SetupInfo> {
     with(|s| s.setup.clone())
@@ -402,7 +410,13 @@ pub fn on_message(data: &[u8]) {
                 .iter()
                 .filter_map(|o| Some(Offer { a: stack_of(&o.a)?, b: stack_of(&o.b), r: stack_of(&o.r)?, uses: i32::from(o.uses), max: i32::from(o.max), tier: o.tier }))
                 .collect();
-            // (a refresh of the same window keeps its XP bar and store; another villager's are dropped)
+            // (a refresh of the same window keeps its XP bar, store and village split; another window's or villager's are dropped: the village tab of a trader outside any
+            // village is sent no Happy and no Stores, and must not show the last Ledger's)
+            if s.trader.as_ref().is_none_or(|t| t.window != i32::from(window) || t.entity != entity) {
+                s.happy = None;
+                s.progress = None;
+                s.stores = None;
+            }
             if s.progress.as_ref().is_some_and(|p| p.entity != entity) {
                 s.progress = None;
                 s.stores = None;
@@ -417,6 +431,14 @@ pub fn on_message(data: &[u8]) {
             s.open_ledger = true;
             s.setup = None;
             s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
+        }
+        ch::Message::VillageRefresh(info) => {
+            // (sync audit 1116: only an open Ledger of this very village is updated, and none is opened)
+            if let ch::Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers } = *info {
+                if s.ledger_open && s.village.as_ref().is_some_and(|v| v.village == village) {
+                    s.village = Some(VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers });
+                }
+            }
         }
         ch::Message::Ui { flags } => s.ui_flags = flags,
         ch::Message::SetupStatus { x, y, z, reply, inside, village, name, distance, radius, room, floor, consul, free } => {
@@ -982,6 +1004,85 @@ mod tests {
         assert!(!take_open_ledger());
         let v = village().unwrap();
         assert!(v.is_king() && v.invite_only);
+        new_connection();
+    }
+
+    fn info(village: i32, name: &str, role: u8) -> ch::Message {
+        ch::Message::VillageInfo {
+            village,
+            role,
+            name: name.into(),
+            kingdom: String::new(),
+            kings: vec![],
+            members: vec![],
+            ledger: Some([1, 2, 3]),
+            invite_only: false,
+            happiness: 60,
+            population: 12,
+            size_pct: 4,
+            mourn_pct: 0,
+            mourn_days: 0,
+            guard_morale: -1,
+            villagers: vec![],
+        }
+    }
+
+    fn refresh(m: ch::Message) {
+        on_message(&ch::encode(&ch::Message::VillageRefresh(Box::new(m))).unwrap());
+    }
+
+    /// Sync audit 1116 #2 and #3: a refresh updates the open Ledger of its village (the role too: a demoted King loses the King view), never opens one, and is dropped after
+    /// Esc, for another village, or with no village shown.
+    #[test]
+    fn a_village_refresh_updates_an_open_ledger_and_never_opens_one() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        new_connection();
+        // no Ledger was ever shown: dropped
+        set_ledger_open(true);
+        refresh(info(2, "Nowhere", ch::ROLE_KING));
+        assert!(village().is_none() && !take_open_ledger());
+        // the Ledger opens (a VillageInfo), then another player's edit changes it
+        on_message(&ch::encode(&info(2, "Oakvale", ch::ROLE_KING)).unwrap());
+        assert!(take_open_ledger());
+        refresh(info(2, "Steveton", ch::ROLE_KING));
+        assert_eq!(village().map(|v| v.name), Some("Steveton".to_string()));
+        assert!(!take_open_ledger(), "a refresh opens no screen");
+        // demoted by the other King
+        refresh(info(2, "Steveton", ch::ROLE_STRANGER));
+        assert!(!village().unwrap().is_king());
+        // another village's refresh does not touch this one
+        refresh(info(3, "Other", ch::ROLE_KING));
+        assert_eq!(village().map(|v| (v.village, v.name)), Some((2, "Steveton".to_string())));
+        // Esc: the answer of an edit that arrives afterwards neither reopens the screen nor changes what it showed
+        set_ledger_open(false);
+        refresh(info(2, "Late", ch::ROLE_KING));
+        assert!(!take_open_ledger());
+        assert_eq!(village().map(|v| v.name), Some("Steveton".to_string()));
+        new_connection();
+    }
+
+    /// Sync audit 1116 #4: the Village tab of a trader outside any village (no Happy, no Stores for it) shows nothing of the village of the last Ledger or trader; a refresh of
+    /// the same window keeps them.
+    #[test]
+    fn the_village_tab_of_a_new_trade_window_starts_empty() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        new_connection();
+        let slot = |id| ch::WireSlot::new(id, 1, 0);
+        let offers = || vec![ch::OfferRow { a: slot(388), b: ch::WireSlot::empty(), r: slot(297), uses: 0, max: 4, tier: 1 }];
+        let send = |window: i8, entity: i32| on_message(&ch::encode(&ch::Message::Offers { window, entity, prof: 1, level: 1, offers: offers() }).unwrap());
+        // the Ledger of village A was open: its happiness split stays in the state
+        on_message(&ch::encode(&ch::Message::Happy { village: 1, needs: 1, needs_max: 50, safety: 2, leisure: 3, rows: vec![] }).unwrap());
+        on_message(&ch::encode(&ch::Message::Stores { village: 1, stores: vec![] }).unwrap());
+        send(4, 9);
+        assert!(happy().is_none() && stores().is_none(), "a trader outside a village is sent neither");
+        // the trader's own village: its messages follow the Offers
+        on_message(&ch::encode(&ch::Message::Happy { village: 2, needs: 4, needs_max: 50, safety: 2, leisure: 3, rows: vec![] }).unwrap());
+        on_message(&ch::encode(&ch::Message::Stores { village: 2, stores: vec![] }).unwrap());
+        send(4, 9);
+        assert!(happy().is_some() && stores().is_some(), "the same window refreshed after a trade keeps them");
+        // another window of another villager
+        send(5, 10);
+        assert!(happy().is_none() && stores().is_none());
         new_connection();
     }
 }
