@@ -224,6 +224,10 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
             if (m == 0u) {
                 ok = own;
                 split0 = splits;
+                // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
+                if (splits && u.sel.z <= 0.0) {
+                    return 0u;
+                }
             } else {
                 ok = splits;
             }
