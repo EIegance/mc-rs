@@ -13,13 +13,10 @@ State: main d27d452c5 (COMPAT 41 on main; 42 on integ-b19). Build 0.7.16 (438e22
 |---|---|---|---|---|
 | INTEG-B19 | INTEG on main d27d452c5: vox-fix3 (T7/T9/T10, F1, M2, review fixes) + town-bench + lod-reingest + lod-fix3 (H1 taiga snow, H2 morph); merge main, re-preland, land alone via stamp; COMPAT 42 | M | builder (INTEG) | prelanding (integ-b19 56679e49d on old base 44b6b512f) |
 | RD80-CPU-3 | Audit slice 3: translucent sort + render thread; picture gate + PC A/B | M | Sonnet | running (rd80-cpu-3) |
-| LOD-L8-L9 | LOD lows left from lod-b18-audit.md (L8, L9) after lod-fix3 | S | builder | todo (low) |
-| GSNOW | Ground snow on far plains (lod-forest2-gsnow 5d5d11b6: unit test passes, shots barely changed) | S | builder | todo (shelved: no visible gain, not in 0.7.16; revisit at a snowy-plains spot) |
 | USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD resolution-aware detail; Alpine Tarns turquoise water (not applied); villager textures: 0 files in vendor-private at 0.7.16 packaging | S | user | open |
 | WORLDGEN-0005-RENAME | When the user installs 0.7.12+ and stops the server: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json back to 0005-206971192855eddd.json before its first start (user asked) | S | coordinator | open (user install; check if done) |
 | IBM-VM-DELETE | Delete the IBM VM `ibm` ~2026-11-20 ($200 credit); never STOP it (NVMe wiped); move running agents' work off first | S | coordinator | todo (11-20) |
 | ORACLE-DISK | Oracle VM (193 GB) can't hold a full preland (~96 GB a target) - prelands there die ENOSPC; grow it or use it only for oracle captures (user call) | S | user | open |
-| LEFTOVERS-1101 | From the 11-01/02 notes: INST-2 build_host resume test flaky under load (make deterministic); foliage/decor min/max Y limits (trees done 29349d618); ENCH Unbreaking-all key defaults off (user said on) | S | Haiku | todo (low) |
 
 ## LOD V2 (docs/extensions/lod/V2-PLAN.md + answers rounds 1-3; tech: BEST-LOD-TECH.md, LOD-TECH-2-HORIZON.md, LOD-TECH-HARDENED.md; discrete GPUs only)
 Build order (HARDENED): rig -> seams + skirts -> fast refine + T7 -> format 4 bump -> T1 morph -> T4 -> T3 -> T2 GPU mesher -> zoom / population / T5 / gate. V2-0 rig landed (batch 12).
