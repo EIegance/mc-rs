@@ -188,8 +188,11 @@ pub struct VoxRuntime {
     pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
     /// H4: the patrols' leaders, headings and member lists (`world/vox/patrols.rs`), and the villager queries made for those lists (a counter for the
     /// tests and benches, like `path_budget.searches`).
-    pub squads: std::collections::HashMap<(Option<usize>, u8), SquadRt>,
+    /// Keyed by (the VOX village id, the patrol id; user 2026-11-17).
+    pub squads: std::collections::HashMap<(i32, u8), SquadRt>,
     pub squad_queries: u64,
+    /// H4: the VOX village id each guard (entity id) marches for: filled at the muster of its village, or once at its first step after a reload.
+    pub squad_home: std::collections::HashMap<u64, i32>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
     /// VOX fisher: each fisherman's (entity id) fishing spots and the stage of its throw (`world/vox/fisher.rs`); runtime, never saved.
