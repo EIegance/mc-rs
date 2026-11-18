@@ -54,7 +54,8 @@ impl World {
                 villagers: t.lost_villagers + t.pending_villagers,
                 guards: t.lost_guards + t.pending_guards,
                 livestock: t.lost_livestock + t.pending_livestock,
-                blocks: t.ledger.entries.len() as i32 + t.pending_blocks,
+                // (this threat's broken blocks only: the ledger outlives the threat that filled it, and ramp dirt is no damage)
+                blocks: t.ledger.entries.iter().filter(|e| !e.added && e.event == (t.day & 0xFFF) as i32).count() as i32 + t.pending_blocks,
             };
             if let Some(k) = mo::mood(t.kind, toll).and_then(mo::moment_of) {
                 life.offer(vid, Due { kind: k, until_day: day + mo::KEEP_DAYS, star: 0 });
