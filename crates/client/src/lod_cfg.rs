@@ -8,8 +8,8 @@
 use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
-pub const KEYS: [&str; 12] =
-    ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants"];
+pub const KEYS: &[&str] =
+    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

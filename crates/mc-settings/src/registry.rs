@@ -96,7 +96,7 @@ const fn slider(key: &'static str, page: PageId, label: &'static str, min: i32, 
 /// A Backports switch (BP-0): on by default (the core's own defaults are off, `mc_backports::Backports::default()`), launcher only, usable only with
 /// the master switch on, applied with the next world. The caller adds `.integrated(..)` when the server acts on it.
 const fn bp(key: &'static str, page: PageId, label: &'static str, hint: &'static str) -> Setting {
-    tog(key, page, label, "on", NextWorld).needs("backports").shown(Shown::Launcher).hint(hint)
+    tog(key, page, label, "on", NextWorld).needs("backports").shown(Shown::Launcher).store().hint(hint)
 }
 
 /// A 0 to 100 per cent slider at 100.
@@ -262,6 +262,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How many chunks the OpenGL renderer draws; the leftmost notch follows Video Settings.")
         .at(U::Graphics, "Rendering").cost(C::HighCost),
     slider("entity_distance", Video, "Entity Distance", 25, 400, 5, "%", "100", Live)
+        .ext()
         .env(&["MC_ENTITY_DISTANCE"])
         .hint("How far mobs, items and chests are drawn, as a share of vanilla's; 100% is vanilla, 25% the least.")
         .at(U::Graphics, "Rendering").cost(C::MediumCost),
@@ -274,6 +275,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How solid the falling rain and snow are drawn; 100% is vanilla.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     tog("skin_transparency", Video, "Skin Transparency", "off", Live)
+        .ext()
         .env(&["MC_SKIN_TRANSPARENCY"])
         .hint("Semi-transparent pixels of a player's skin blend with what is behind them; off is vanilla's opaque draw.")
         .at(U::Graphics, "Rendering").cost(C::NoCost),
@@ -420,6 +422,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The terrain's vertices are placed exactly, so no pixel shows through where two sections meet.")
         .at(U::Graphics, "Fixes").cost(C::NoCost),
     tog("item_model_fix", Fixes, "Item Model Fix", "on", Live)
+        .ext()
         .env(&["MC_ITEM_MODEL_FIX"])
         .hint("Held and dropped items are built without the thin gaps along their edges.")
         .at(U::Graphics, "Fixes").cost(C::NoCost),
@@ -430,53 +433,65 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
+        .ext()
         .env(&["MC_PERF_LAYER"])
         .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     choice("fill_order", Performance, "Chunk Fill", FILL_ORDERS, "vanilla", NextWorld)
+        .ext()
         .needs("perf_layer")
         .env(&["MC_FILL_ORDER"])
         .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
     ends(slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "0", NextWorld), Some(End::Auto), None)
+        .ext()
         .integrated("chunk-send-rate")
         .needs("perf_layer")
         .env(&["MC_CHUNK_SEND_RATE"])
         .hint("Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     tog("local_chunks_raw", Optimisations, "Raw Local Chunks", "on", NextWorld)
+        .ext()
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("net_decode_thread", Optimisations, "Network Decode Thread", "on", NextWorld)
+        .ext()
         .env(&["MC_NET_DECODE_THREAD"])
         .hint("Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("toroidal_window", Optimisations, "Toroidal Window", "on", Live)
+        .ext()
         .env(&["MC_TOROIDAL_WINDOW"])
         .hint("Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("chunk_prep_thread", Optimisations, "Chunk Prep Thread", "on", Live)
+        .ext()
         .env(&["MC_CHUNK_PREP_THREAD"])
         .hint("What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("mesh_inline_cap", Optimisations, "Mesh Inline Cap", "on", Live)
+        .ext()
         .env(&["MC_MESH_INLINE_CAP"])
         .hint("If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("chunk_apply_cap", Optimisations, "Chunk Apply Cap", "on", Live)
+        .ext()
         .env(&["MC_CHUNK_APPLY_CAP"])
         .hint("A burst of received chunks (a teleport) goes into the world over several frames; the same chunks in the same order.")
         .at(U::PerfAdvanced, "Chunk Loading").cost(C::SavesTime),
     tog("hud_cache", Optimisations, "HUD Cache", "on", Live)
+        .ext()
         .env(&["MC_HUD_CACHE"])
         .hint("The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("entity_parallel", PerfAdvanced, "Parallel Entities", "off", Live)
+        .ext()
         .env(&["MC_ENTITY_PAR"])
         .hint("Worker threads draw the plain mobs in view for the emulator thread; the picture is the same.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
+        .ext()
         .env(&["MC_FAR_CHUNKS"])
         .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
@@ -487,6 +502,7 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     Setting::new("occlusion_culling", PerfCulling, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
+        .ext()
         .env(&["MC_OCCLUSION_CULLING"])
         .hint("Entities and chests wholly behind drawn terrain are skipped; every frame stays pixel-identical.")
         .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
@@ -540,10 +556,12 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap.")
         .at(U::PerfAdvanced, "Frame Rate"),
     ends(slider("background_fps", FrameRate, "Background FPS", 1, 60, 1, " fps", "0", Live), Some(End::Off), None)
+        .ext()
         .env(&["MC_BG_FPS"])
         .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times.")
         .at(U::Performance, "Frame Rate").cost(C::SavesTime),
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
+        .ext()
         .env(&["MC_UNCAPPED_FPS"])
         .hint("No vsync and no frame limit, for performance testing.")
         .at(U::Performance, "Frame Rate").cost(C::HighCost),
@@ -649,6 +667,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::PerfAdvanced, "Culling").cost(C::SavesTime),
     // ---- Low-End ----
     choice("cull_leaves", LowEnd, "Cull Leaves", CULL_LEAVES, "off", Live)
+        .ext()
         .env(&["MC_CULL_LEAVES"])
         .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
@@ -661,29 +680,34 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Off drops the swirls of mobs and witches that have a potion effect.")
         .at(U::Performance, "Low-End").cost(C::SavesTime),
     tog("non_native_rendering", LowEnd, "Non-Native Rendering", "off", Live)
+        .ext()
         .vk()
         .env(&["MC_NON_NATIVE_RENDERING"])
         .hint("Off draws the world at the window's own size, with no scaling or upscaling; On lets Render Scale and the upscaler apply.")
         .at(U::Performance, "Resolution").cost(C::SavesTime),
     slider("render_scale", LowEnd, "Render Scale", 25, 100, 5, "%", "100", Live)
+        .ext()
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_RENDER_SCALE"])
         .hint("The world is drawn at this share of the window's size and stretched to fit; the menus stay sharp, 100% is the normal picture.")
         .at(U::Performance, "Resolution").cost(C::SavesTime),
     choice("upscaler", LowEnd, "Upscaler", UPSCALERS, "bilinear", Live)
+        .ext()
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_UPSCALER"])
         .hint("How the smaller picture is stretched; Sharp Bilinear and FSR 1 sharpen it, TAAU uses past frames and replaces Anti-Aliasing.")
         .at(U::Performance, "Resolution").cost(C::LowCost),
     slider("upscale_sharpness", LowEnd, "Sharpness", 0, 100, 5, "%", "50", Live)
+        .ext()
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_UPSCALE_SHARPNESS"])
         .hint("How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler.")
         .at(U::Performance, "Resolution").cost(C::LowCost),
     slider("taau_sharpness", LowEnd, "TAAU Sharpness", 0, 100, 5, "%", "70", Live)
+        .ext()
         .vk()
         .needs("non_native_rendering")
         .env(&["MC_TAAU_SHARPNESS"])
@@ -741,53 +765,66 @@ pub static SETTINGS: &[Setting] = &[
     pct("sound_voice", Sounds, "Voice Chat").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
         .at(U::Sounds, "Sound"),
     tog("directional_music", Sounds, "Directional Music", "off", Live)
+        .ext()
         .hint("Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's.")
         .at(U::Sounds, "Sound"),
     // ---- Voice Chat (VOICE V1: the microphone side; the network comes with V2) ----
     tog("voice_enabled", VoiceChat, "Voice Chat", "on", Live)
+        .store()
         .hint("Proximity voice chat; off never opens the microphone and sends or plays nothing.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_mode", VoiceChat, "Talk Mode", TALK_MODES, "ptt", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_mic_device", VoiceChat, "Microphone", MIC_DEVICES, "default", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Which input device to use; Default follows the system.")
         .at(U::Gameplay, "Voice Chat"),
     slider("voice_activation_db", VoiceChat, "Activation Level", -80, 0, 1, " dB", "-50", Live)
+        .store()
         .needs("voice_enabled")
         .hint("The level your voice must reach to open the microphone in Activation mode.")
         .at(U::Gameplay, "Voice Chat"),
     slider("voice_mic_gain", VoiceChat, "Mic Volume", 0, 400, 5, "%", "100", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Amplifies or lowers the microphone before anything else.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_denoise", VoiceChat, "Noise Suppression", "off", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Removes steady background noise (RNNoise); costs a little CPU while you talk.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_agc", VoiceChat, "Auto Gain", "off", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Evens out how loud you are, quiet voices up and shouts down.")
         .at(U::Gameplay, "Voice Chat"),
     choice("voice_bitrate", VoiceChat, "Voice Quality", VOICE_BITRATES, "24", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Opus bitrate of your voice; higher sounds better and sends more data, and a server may cap it.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_mic_test", VoiceChat, "Mic Test", "off", Live)
+        .store()
         .needs("voice_enabled")
         .hint("Plays your microphone back through the game (hold the Voice Chat key in Push to Talk); it turns off at the next start.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_icons", VoiceChat, "Voice Icons", "on", Live)
+        .store()
         .needs("voice_enabled")
         .hint("A speaker beside the name of a player who talks, a red one for a player you muted: above heads and in the Tab list.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_hud", VoiceChat, "Voice Indicator", "on", Live)
+        .store()
         .needs("voice_enabled")
         .hint("A microphone at the bottom left and who is talking at the top left, while a server has voice chat.")
         .at(U::Gameplay, "Voice Chat"),
     tog("voice_lan", VoiceChat, "Voice on LAN", "off", NextWorld)
+        .store()
         .needs("voice_enabled")
         .hint("Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent.")
         .at(U::Gameplay, "Voice Chat"),
@@ -797,62 +834,74 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Voice Chat"),
     // ---- Video > Distant Terrain (LOD, docs/extensions/lod/PLAN.md; Vulkan only: L1 has the data model and the cache, the drawing comes with L3/L4) ----
     tog("lod", DistantTerrain, "Distant Terrain", "off", Live)
+        .store()
         .vk()
         .hint("Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     slider("lod_distance", DistantTerrain, "Terrain Distance", 16, 256, 8, "", "80", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("How many chunks away the distant terrain reaches; a server may allow less.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     choice("lod_quality", DistantTerrain, "Detail", LOD_QUALITIES, "balanced", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     tog("lod_fade", DistantTerrain, "Terrain Fade-In", "on", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("Distant terrain that appears or gets finer fades in instead of popping.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     choice("lod_fog", DistantTerrain, "Distant Fog", LOD_FOGS, "far", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // GP-1 R1 (docs/extensions/perf/GPU-PLAN.md): real chunk meshes out to N chunks, the distant terrain's finest level beyond (default off until the seam is accepted)
     tog("lod_ring", DistantTerrain, "Full Detail Ring", "off", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     slider("lod_ring_chunks", DistantTerrain, "Full Detail Distance", 2, 32, 1, "", "8", Live)
+        .store()
         .vk()
         .needs("lod_ring")
         .hint("How many chunks around you are drawn as full chunks; the distant terrain starts there.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // LOD-LOOK LK-6: crossed-square plants of the finest level as cards
     tog("lod_plants", DistantTerrain, "Distant Plants", "on", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("A soft fog fall-off at the far edge of distant terrain instead of a hard cut.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
+        .store()
         .vk()
         .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
         .at(U::Performance, "Chunk Loading").cost(C::NoCost),
     // SEEDGEN-LOD (docs/extensions/lod/SEEDGEN-LOD-PLAN.md): the client makes the distant terrain it has no real data for from the world's seed
     tog("lod_seed", DistantTerrain, "Terrain From Seed", "on", Live)
+        .store()
         .vk()
         .needs("lod")
         .hint("Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     ends(slider("lod_seed_threads", DistantTerrain, "Seed Terrain Threads", 1, 16, 1, "", "0", Live), Some(End::Auto), None)
+        .store()
         .vk()
         .needs("lod_seed")
         .hint("Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6.")
@@ -880,46 +929,58 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Graphics, "Shine").cost(C::MediumCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
+        .ext()
         .env(&["MC_CTRL_SPRINT"])
         .hint("Holding Left Ctrl while moving forward starts the sprint, besides the double tap.")
         .at(U::Gameplay, "Controls"),
     tog("instant_travel", QualityOfLife, "Instant Travel", "on", Live)
+        .ext()
         .env(&["MC_INSTANT_TRAVEL"])
         .hint("No Downloading terrain screen when you change dimension; off is vanilla's screen.")
         .at(U::Gameplay, "Travel"),
     tog("portal_death_screen", Fixes, "Respawn In Portals", "on", Live)
+        .ext()
         .hint("Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on.")
         .at(U::Gameplay, "Travel"),
     tog("survival_pick_block", QualityOfLife, "Survival Pick Block", "on", Live)
+        .ext()
         .hint("The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick.")
         .at(U::Gameplay, "Controls"),
     tog("bed_chat_history", Fixes, "Bed Chat History", "on", Live)
+        .ext()
         .hint("Lines sent from the chat in bed are kept, so Up brings them back; off is vanilla, where they are forgotten.")
         .at(U::Interface, "Screens"),
     tog("vox_looks", Villagers, "Villager Looks", "on", Live)
+        .ext()
         .hint("Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes.")
         .at(U::Gameplay, "Villagers"),
     tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
+        .ext()
         .hint("Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion.")
         .at(U::Gameplay, "Controls"),
     tog("modern_stats_screen", QualityOfLife, "Modern Stats Screen", "on", Live)
+        .ext()
         .env(&["MC_MODERN_STATS_SCREEN"])
         .hint("The Statistics button opens a modern-style screen with tabs and sortable columns; off is vanilla's.")
         .at(U::Interface, "Screens"),
     tog("stats_per_world", QualityOfLife, "Stats per World", "on", NextWorld)
+        .ext()
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user.")
         .at(U::Gameplay, "Statistics"),
     // The client's half of skin sharing. The server's permission is `share-skins` (a dedicated-server row in the Server section below,
     // shown by the Server Manager's Extensions tab): the server hands a skin out only when that is on.
     tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
+        .ext()
         .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing.")
         .at(U::Gameplay, "Multiplayer"),
     // EXT-SORT: the whole extension is off until this is on (user 2026-10-25); the sort key is a row of Controls
     tog("inv_sort", QualityOfLife, "Inventory Sorting", "off", Live)
+        .store()
         .hint("Turns on sorting of the inventory and of chests with the sort key (R, set in Controls); off, nothing changes.")
         .at(U::Interface, "Inventory Sorting"),
     tog("option_hints", QualityOfLife, "Option Hints", "off", Live)
+        .store()
         .hint("Shows hover hints on the sorting screens, the container buttons and the vanilla option pages.")
         .at(U::Interface, "Screens"),
     // ---- Quality of Life > Zoom ----
@@ -950,15 +1011,19 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Camera"),
     // ---- Quality of Life > Camera (the Zoom page, which takes the orbit camera too: Quality of Life holds twelve controls already) ----
     tog("orbit_cam", Zoom, "Orbit Camera", "on", Live)
+        .store()
         .hint("The orbit key (F4, set in Controls) swings the view out to look at yourself from every side; off disables it.")
         .at(U::Interface, "Camera"),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
+        .store()
         .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in.")
         .at(U::Interface, "Camera"),
     slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 32, 1, "", "24", Live)
+        .store()
         .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out.")
         .at(U::Interface, "Camera"),
     slider("orbit_fov", Zoom, "Orbit FOV", 50, 100, 1, "%", "100", Live)
+        .store()
         .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view.")
         .at(U::Interface, "Camera"),
     // ---- Quality of Life > HUD (HUD-FADE; the FPS Counter moved here from Quality of Life, which held 12 controls already) ----
@@ -1002,20 +1067,24 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "HUD"),
     // TAB-PING (the page of Quality of Life is full: 12 rows): the player list's ping in ms beside the bars; the store reads it
     tog("tab_ping_number", Hud, "Ping in Tab List", "on", Live)
+        .store()
         .hint("The player list shows each player's ping in ms beside the bars; off shows the bars only.")
         .at(U::Interface, "Screens"),
     // (a Backports feature that is also in the game; client only, so it does not need the launcher-only master switch)
     tog("bp_modern_f3", Hud, "Modern Debug Screen", "on", Live)
+        .store()
         .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text.")
         .at(U::Interface, "Screens"),
     // F3 day counter (client only): the modern debug screen's "Day N" counts the days played (time with a player online, skipped nights included) instead of the time of day
     tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
+        .store()
         .hint("The F3 screen counts the days played (time with a player online, slept nights count); off counts the time of day.")
         .at(U::Interface, "Screens"),
     // HIRES-SHOT: the High-Res Screenshot key (Shift + F2, set in Controls) draws one frame at this many times the window's size. The slider has
     // the notches 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 (the game's row snaps to them; the launcher's generic slider moves in quarters and the game
     // takes the nearest of the eight).
     Setting::new("screenshot_scale", Zoom, "Screenshot Scale", Control::Slider { min: 100, max: 400, step: 25, unit: "%", low: None, high: None, file_div: 100 }, Fixed("2"), Live)
+        .store()
         .vk()
         .hint("The High-Res Screenshot key (Shift + F2, set in Controls) saves a picture this many times the window's size.")
         .at(U::Interface, "Camera"),
@@ -1046,38 +1115,49 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Light Overlay"),
     // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
     choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
+        .store()
         .hint("How a sorted chest is laid out: in rows, in columns, or by group of items.")
         .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_inventory", InventorySorting, "Inventory", SORT_CHESTS, "groups", Live)
+        .store()
         .hint("How the main inventory is laid out after the slot rules.")
         .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
+        .store()
         .hint("Slow sorts work on servers that limit how fast you may click.")
         .at(U::Interface, "Inventory Sorting"),
     // EXT-SORT-7: both change a vanilla screen or input, so both are off even with sorting on
     tog("inv_sort_buttons", InventorySorting, "Sort Buttons", "off", Live)
+        .store()
         .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers.")
         .at(U::Interface, "Inventory Sorting"),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
+        .store()
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied.")
         .at(U::Interface, "Inventory Sorting"),
     // MOUSETWEAKS (docs/extensions/mousetweaks/PLAN.md): client only, no server row (every gesture is a few ordinary window clicks); all act on gestures vanilla ignores
     tog("mouse_tweaks", InventorySorting, "Mouse Tweaks", "on", Live)
+        .store()
         .hint("Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_collect", InventorySorting, "Drag to Collect", "on", Live)
+        .store()
         .hint("Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_shift_drag", InventorySorting, "Shift-Drag to Move", "on", Live)
+        .store()
         .hint("Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too.")
         .at(U::Interface, "Mouse Tweaks"),
     choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
+        .store()
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+        .ext()
         .hint("Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click.")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
+        .ext()
         .needs("craft_shift_into_grid")
         .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
         .at(U::Gameplay, "Controls"),
@@ -1087,243 +1167,299 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Inventory Sorting"),
     // ---- Gameplay ----
     slider("simulation_distance", Gameplay, "Simulation", 1, 15, 1, "", "7", NextWorld)
+        .ext()
         .integrated("simulation-distance")
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
     slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "20", Live)
+        .ext()
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks.")
         .at(U::World, "Simulation"),
     tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
+        .ext()
         .integrated("tick-limit-to-view")
         .hint("Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
+        .ext()
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
         .at(U::Gameplay, "Statistics"),
     tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
+        .ext()
         .integrated("entity-net-smooth")
         .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
+        .ext()
         .integrated("stats-survival-only")
         .hint("Statistics count only in survival and hardcore; creative and adventure pause them.")
         .at(U::Gameplay, "Statistics"),
     tog("enchanting_rework", Gameplay, "Enchanting Rework", "off", NextWorld)
+        .ext()
         .integrated("enchanting-rework")
         .hint("Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file.")
         .at(U::Gameplay, "Enchanting"),
     tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
+        .ext()
         .integrated("illumination-enchant")
         .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer).")
         .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
+        .ext()
         .integrated("mob-difficulty")
         .hint("Hostile mobs grow faster, stronger and smarter with the level of the player they chase.")
         .at(U::Gameplay, "Mobs"),
     // ---- Gameplay > Villagers (VOX, `docs/extensions/villagers/PLAN.md` section 0): the master switch and the parts; the numbers are in villagers.properties ----
     tog("villager_overhaul", Villagers, "Villager Overhaul", "on", NextWorld)
+        .ext()
         .integrated("villager-overhaul")
         .hint("Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_levels", Villagers, "Needs & Levels", "on", NextWorld)
+        .ext()
         .integrated("vox-levels")
         .needs("villager_overhaul")
         .hint("Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_economy", Villagers, "Village Economy", "on", NextWorld)
+        .ext()
         .integrated("vox-economy")
         .needs("villager_overhaul")
         .hint("Offers re-roll every two days with a stock; village size and happiness change the prices.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_happiness", Villagers, "Village Happiness", "on", NextWorld)
+        .ext()
         .integrated("vox-happiness")
         .needs("villager_overhaul")
         .hint("Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_guards", Villagers, "Guards", "on", NextWorld)
+        .ext()
         .integrated("vox-guards")
         .needs("villager_overhaul")
         .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_patrols", Villagers, "Guard Patrols", "on", NextWorld)
+        .ext()
         .integrated("vox-patrols")
         .needs("vox_guards")
         .hint("Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_cleric_magic", Villagers, "Cleric Magic", "on", NextWorld)
+        .ext()
         .integrated("vox-cleric-magic")
         .needs("villager_overhaul")
         .hint("Clerics splash potions to defend the village by day; high-level clerics support a patrol at night.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
+        .ext()
         .integrated("vox-village-life")
         .needs("villager_overhaul")
         .hint("Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_hostile", Villagers, "Hostile Villages", "on", NextWorld)
+        .ext()
         .integrated("vox-hostile-villages")
         .needs("villager_overhaul")
         .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_work", Villagers, "Village Work", "on", NextWorld)
+        .ext()
         .integrated("vox-village-work")
         .needs("villager_overhaul")
         .hint("Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14.")
         .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----
     tog("breakable_bedrock", WorldRules, "Breakable Bedrock", "on", NextWorld)
+        .ext()
         .integrated("breakable-bedrock")
         .hint("TNT and TNT minecarts break bedrock, ten blasts next to a block and fewer at once.")
         .at(U::World, "Rules"),
     tog("fix_traveller_position", WorldRules, "Traveller Position Fix", "on", NextWorld)
+        .ext()
         .integrated("fix-traveller-position")
         .hint("Watchers see a player who came through a portal at its real place; vanilla shows it misplaced for about 40 s.")
         .at(U::World, "Rules"),
     tog("dry_nether_end", WorldRules, "Dry Nether and End", "on", NextWorld)
+        .ext()
         .integrated("dry-nether-end")
         .shown(Shown::Launcher)
         .hint("The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops.")
         .at(U::World, "Rules"),
     tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
+        .ext()
         .integrated("announce-sleep")
         .hint("Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla.")
         .at(U::World, "Rules"),
     tog("spectator_mode", WorldRules, "Spectator Mode", "on", NextWorld)
+        .ext()
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
     tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
+        .ext()
         .integrated("server-hardening")
         .hint("Refuses far move jumps, block uses far away or in unloaded chunks, and books over 50 pages; off is vanilla 1.6.4.")
         .at(U::World, "Rules"),
     tog("modern_commands", WorldRules, "Modern Commands", "on", NextWorld)
+        .ext()
         .integrated("modern-commands")
         .hint("Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant.")
         .at(U::World, "Rules"),
     tog("modern_trapdoors", WorldRules, "Modern Trapdoors", "on", NextWorld)
+        .ext()
         .integrated("modern-trapdoors")
         .hint("Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft.")
         .at(U::World, "Rules"),
     tog("world_gen", Structures, "World Generation", "off", NextWorld)
+        .ext()
         .integrated("worldgen")
         .hint("New worlds keep their own world generation settings in a worldgen folder; Create World offers presets.")
         .at(U::World, "World Generation"),
     tog("content_packs", Structures, "Content Packs", "on", NextWorld)
+        .ext()
         .integrated("content-packs")
         .hint("Worlds load the packs in their content folder and servers send them to joining players.")
         .at(U::World, "Rules"),
     tog("world_newer_warning", WorldRules, "Newer World Warning", "on", NextWorld)
+        .ext()
         .integrated("world-newer-warning")
         .hint("Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up.")
         .at(U::World, "Rules"),
     tog("ca_enabled", WorldRules, "Custom Art", "on", NextWorld)
+        .ext()
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
     tog("sonar_block", WorldRules, "Sonar Block", "off", NextWorld)
+        .ext()
         .integrated("sonar-block")
         .hint("Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
+        .ext()
         .integrated("snow-golem-damage")
         .hint("Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3.")
         .at(U::Gameplay, "Mobs"),
     // ---- Gameplay > Mobs, Mob Caps (SP-SERVER-ROWS: the single-player server reads these; the dedicated server has the same keys in server.properties) ----
     tog("enderman_griefing", MobRules, "Enderman Griefing", "on", NextWorld)
+        .ext()
         .integrated("enderman-griefing")
         .hint("Endermen pick up and put down blocks, and off stops it as the mobGriefing rule does (on is vanilla).")
         .at(U::Gameplay, "Mobs"),
     slider("monster_spawn_max_light", MobRules, "Monster Spawn Light", 0, 15, 1, "", "7", NextWorld)
+        .ext()
         .integrated("monster-spawn-max-light")
         .hint("Hostile mobs spawn only where torch and lava light is at most this (the night sky does not count), and 7 is vanilla.")
         .at(U::Gameplay, "Mobs"),
     tog("deep_hunt", MobRules, "Deep Hunt", "on", NextWorld)
+        .ext()
         .integrated("deep-hunt")
         .hint("Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla.")
         .at(U::Gameplay, "Mobs"),
     tog("deep_no_portals", MobRules, "No Deep Portals", "on", NextWorld)
+        .ext()
         .integrated("deep-no-portals")
         .hint("No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working.")
         .at(U::Gameplay, "Mobs"),
     tog("dormant_mobs", MobRules, "Dormant Mobs", "on", NextWorld)
+        .ext()
         .integrated("dormant-mobs")
         .hint("Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla.")
         .at(U::World, "Simulation"),
     tog("crowd_push_cap", MobRules, "Crowd Push Cap", "on", NextWorld)
+        .ext()
         .integrated("crowd-push-cap")
         .hint("Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla.")
         .at(U::World, "Simulation"),
     slider("mob_cap_monsters", MobCaps, "Monster Cap", 0, 1000, 1, "", "70", NextWorld)
+        .ext()
         .integrated("mob-cap-monsters")
         .hint("Hostile mobs per player area before natural spawning stops; 70 is vanilla.")
         .at(U::World, "Simulation"),
     tog("mob_cap_split_monsters", MobCaps, "Split Monster Cap", "off", NextWorld)
+        .ext()
         .integrated("mob-cap-split-monsters")
         .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap.")
         .at(U::World, "Simulation"),
     slider("mob_cap_monsters_surface", MobCaps, "Surface Cap", 0, 1000, 1, "", "70", NextWorld)
+        .ext()
         .integrated("mob-cap-monsters-surface")
         .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast).")
         .at(U::World, "Simulation"),
     slider("mob_cap_monsters_underground", MobCaps, "Underground Cap", 0, 1000, 1, "", "70", NextWorld)
+        .ext()
         .integrated("mob-cap-monsters-underground")
         .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous).")
         .at(U::World, "Simulation"),
     slider("mob_cap_animals", MobCaps, "Animal Cap", 0, 1000, 1, "", "10", NextWorld)
+        .ext()
         .integrated("mob-cap-animals")
         .hint("Passive animals per player area before natural spawning stops; 10 is vanilla.")
         .at(U::World, "Simulation"),
     slider("mob_cap_ambient", MobCaps, "Ambient Cap", 0, 1000, 1, "", "15", NextWorld)
+        .ext()
         .integrated("mob-cap-ambient")
         .hint("Ambient mobs (bats) per player area before natural spawning stops; 15 is vanilla.")
         .at(U::World, "Simulation"),
     slider("mob_cap_water", MobCaps, "Water Mob Cap", 0, 1000, 1, "", "5", NextWorld)
+        .ext()
         .integrated("mob-cap-water")
         .hint("Water creatures (squid) per player area before natural spawning stops; 5 is vanilla.")
         .at(U::World, "Simulation"),
     tog("deep_mob_cap", MobCaps, "Deep Mob Cap", "on", NextWorld)
+        .ext()
         .integrated("deep-mob-cap")
         .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_monsters", MobCaps, "Deep Monster Cap", 0, 1000, 1, "", "70", NextWorld)
+        .ext()
         .integrated("mob-cap-deep-monsters")
         .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_animals", MobCaps, "Deep Animal Cap", 0, 1000, 1, "", "10", NextWorld)
+        .ext()
         .integrated("mob-cap-deep-animals")
         .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_ambient", MobCaps, "Deep Ambient Cap", 0, 1000, 1, "", "15", NextWorld)
+        .ext()
         .integrated("mob-cap-deep-ambient")
         .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_water", MobCaps, "Deep Water Cap", 0, 1000, 1, "", "5", NextWorld)
+        .ext()
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     tog("server_relight", MobRules, "Server Relight", "on", NextWorld)
+        .ext()
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla.")
         .at(U::World, "Rules"),
     tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
+        .ext()
         .integrated("network-io-threads")
         .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
         .at(U::World, "Simulation"),
     // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
     tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
+        .ext()
         .integrated("sort-assist")
         .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
         .at(U::Interface, "Inventory Sorting"),
     tog("enchanting_hints", Gameplay, "Enchanting Hints", "off", Live)
+        .ext()
         .env(&["MC_ENCHANTING_HINTS"])
         .hint("With the rework on, the table and the anvil spell out what it changes.")
         .at(U::Gameplay, "Enchanting"),
     // ---- Backports (launcher only; every feature is its own switch, all on by default; the master switch turns them all off) ----
     tog("backports", Backports, "Backports", "on", NextWorld)
+        .store()
         .integrated("bp-master")
         .shown(Shown::Launcher)
         .hint("Modern Minecraft features in 1.6.4; off turns every backport below off, on lets each switch decide.")
@@ -1500,10 +1636,12 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
+        .store()
         .hint("A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing.")
         .at(U::Gameplay, "Multiplayer"),
     // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
     tog("update_auto", Gameplay, "Update Automatically", "off", Live)
+        .store()
         .shown(Shown::FileOnly)
         .hint("After you join a server on a newer version, the update downloads in the background and installs at the next start.")
         .at(U::Gameplay, "Multiplayer"),
@@ -1514,15 +1652,18 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Performance, "Diagnostics"),
     // ---- Advanced > Flight Recorder ----
     tog("flight_recorder", FlightRecorder, "Flight Recorder", "on", Live)
+        .ext()
         .env(&["MC_FLIGHT_RECORDER"])
         .hint("Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file.")
         .at(U::Performance, "Diagnostics").cost(C::LowCost),
     slider("flight_seconds", FlightRecorder, "Seconds Kept", 5, 120, 5, " s", "30", Live)
+        .ext()
         .needs("flight_recorder")
         .env(&["MC_FLIGHT_SECONDS"])
         .hint("How much history a capture holds; the memory grows with it.")
         .at(U::Performance, "Diagnostics").cost(C::LowCost),
     choice("flight_key", FlightRecorder, "Capture Key", FLIGHT_KEYS, "R", Live)
+        .ext()
         .needs("flight_recorder")
         .env(&["MC_FLIGHT_KEY"])
         .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")

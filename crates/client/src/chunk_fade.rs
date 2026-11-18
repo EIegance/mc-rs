@@ -12,7 +12,7 @@ use crate::gfx_options::parse_bool;
 
 /// The keys in the order of the file (the tests pin the file order with it).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: [&str; 2] = ["chunk_fade_in", "chunk_fade_time"];
+pub const KEYS: &[&str] = &["chunk_fade_in", "chunk_fade_time"];
 
 /// `chunk_fade_time` in hundredths of a second: the range and the default.
 pub const TIME_RANGE_CS: (u16, u16) = (20, 200);

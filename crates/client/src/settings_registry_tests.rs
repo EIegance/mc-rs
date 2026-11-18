@@ -3,19 +3,15 @@
 
 use crate::ext_options::{self as ext, ExtOptions};
 use crate::gfx_options::{self as gfx, GfxOptions};
-use mc_settings::{setting, Control, End, Setting, Shown, Side, SETTINGS};
+use mc_settings::{setting, Control, End, Setting, Side, View, SETTINGS};
 
 /// The notches of the Max FPS slider before Unlimited: Game Setting, 10 to 260 in tens, Unlimited (the index of Unlimited).
 const FPS_NOTCHES: i32 = 27;
 
-/// The keys the registry does not take from the code: the Option Hints switch is new in the registry (SET-3 reads it); the inventory sorting
-/// keys have no typed view either (`inv_sort/mod.rs` reads them from the store).
-const REGISTRY_ONLY: &[&str] = &["option_hints", "tab_ping_number", "f3_day_counter", "bp_modern_f3", "orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov", "update_from_servers", "update_auto", "inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle", "inv_sort_editor", "mouse_tweaks", "mt_collect", "mt_shift_drag", "mt_wheel", "voice_editor", "gpu_bench_screen", "screenshot_scale"];
-
-/// Whether the code has no typed view of the row: the keys above, and the launcher-only rows (the Backports switches, which the features read
-/// from the store when they are wired, BP-1 onwards).
+/// Whether the code has no typed view of the row: the store holds its word ([`View::Store`]: the modules' own words, Option Hints, the Backports
+/// switches, the update switches) or it opens a screen ([`View::None`]).
 fn registry_only(s: &Setting) -> bool {
-    REGISTRY_ONLY.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || s.shown == Shown::Launcher
+    matches!(s.view, View::Store | View::None)
 }
 
 fn code_keys() -> Vec<String> {
@@ -40,9 +36,21 @@ fn every_key_of_the_code_is_in_the_registry_once() {
         let n = SETTINGS.iter().filter(|s| s.key == k).count();
         assert_eq!(n, 1, "{k}: the key is in the code's list but {n} times in mc-settings (add a row to crates/mc-settings/src/registry.rs)");
     }
-    // ... and the registry invents no client key
+    // ... and the registry invents no client key: each client row's `view` is the code's list the key is in
+    let (gfx_keys, ext_keys) = (gfx::file_order(), ext::KEYS);
     for s in SETTINGS.iter().filter(|s| s.side != Side::Dedicated) {
-        assert!(seen.contains(s.key) || registry_only(s), "{} is in the registry but in no key list of the code", s.key);
+        let (in_gfx, in_ext) = (gfx_keys.iter().any(|k| k == s.key), ext_keys.contains(&s.key));
+        match s.view {
+            View::Gfx => assert!(in_gfx && !in_ext, "{}: view Gfx, but the key is not (only) in gfx_options::file_order() (give the row .ext() or .store())", s.key),
+            View::Ext => assert!(in_ext && !in_gfx, "{}: view Ext, but the key is not (only) in ext_options::KEYS", s.key),
+            View::Store | View::None => assert!(!in_gfx && !in_ext, "{}: view {:?}, but the key is in a typed view's list", s.key, s.view),
+            View::Server => panic!("{}: a client row with view Server", s.key),
+        }
+        assert_eq!(s.view == View::None, matches!(s.control, Control::Editor(_)), "{}: only the screen-opening rows have no value", s.key);
+    }
+    // the dedicated server's rows have no client view
+    for s in SETTINGS.iter().filter(|s| s.side == Side::Dedicated) {
+        assert_eq!(s.view, View::Server, "{}", s.key);
     }
 }
 

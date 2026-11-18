@@ -274,3 +274,47 @@ fn the_row_of_three_of_the_performance_pages_fits_where_the_row_of_two_does() {
     }
     assert_eq!(super::page_index(UiPage::PerfAdvanced), super::page_index(UiPage::Performance));
 }
+
+/// SETTINGS-A: an edit of a row reaches the part of the client its `view` names, and a row that waits for the next world or a restart is listed
+/// by `pending()` whichever part holds it (Dry Nether and End, the Backports switches, the update switches).
+#[test]
+fn an_edit_of_every_stored_row_reads_back_and_the_waiting_ones_are_pending() {
+    use mc_settings::{Apply, View};
+    let env = Env { vulkan_built: true, vulkan_running: true, perf_layer_build: cfg!(feature = "perf-layer") };
+    let mut waiting = Vec::new();
+    for s in SETTINGS.iter().filter(|s| matches!(s.view, View::Ext | View::Store) && s.has_ui_row()) {
+        let before = snapshot();
+        let current = before.get(s.key).unwrap_or_else(|| panic!("{}: no word in the snapshot", s.key)).to_string();
+        let new = match s.control {
+            Control::Toggle => if current == "on" { "off" } else { "on" },
+            Control::Choice(list) => match list.iter().map(|(v, _)| *v).find(|v| *v != current) {
+                Some(v) => v,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if s.view == View::Ext {
+            // (a row whose change is put into another module at once is left to that module's tests: the statics are process-wide)
+            let (now, mut probe) = (ext_options::current(), ext_options::current());
+            probe.set(s.key, new);
+            if !ext_options::live_changes(Some(&now), &probe).is_empty() {
+                continue;
+            }
+        }
+        apply_edits(&mut |_| {}, &[(s, Edit::Set(new.to_string()))], env);
+        assert_eq!(snapshot().get(s.key), Some(new), "{} ({:?}): the edit did not reach its view", s.key, s.view);
+        let (restart, world) = pending();
+        assert_eq!(restart.contains(&s.key), s.apply == Apply::Restart, "{}: restart line", s.key);
+        assert_eq!(world.contains(&s.key), s.apply == Apply::NextWorld, "{}: next-world line", s.key);
+        if s.apply != Apply::Live {
+            waiting.push(s.key);
+        }
+        // (back to the start: the next row sees only its own edit)
+        apply_edits(&mut |_| {}, &[(s, Edit::Set(current.clone()))], env);
+        let (restart, world) = pending();
+        assert!(!restart.contains(&s.key) && !world.contains(&s.key), "{}: an edit back to the start's word is no longer pending", s.key);
+    }
+    for key in ["dry_nether_end", "bp_ghast_aim", "backports"] {
+        assert!(waiting.contains(&key), "{key} was not checked");
+    }
+}

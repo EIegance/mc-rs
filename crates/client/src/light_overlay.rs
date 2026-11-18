@@ -32,7 +32,7 @@ pub const DEFAULT_KEY: i32 = 67;
 
 /// The six keys of the options file, in the order the file lists them.
 #[cfg(test)]
-pub const KEYS: [&str; 6] = ["light_overlay", "light_overlay_mode", "light_overlay_radius", "light_overlay_red", "light_overlay_source", "light_overlay_hide_safe"];
+pub const KEYS: &[&str] = &["light_overlay", "light_overlay_mode", "light_overlay_radius", "light_overlay_red", "light_overlay_source", "light_overlay_hide_safe"];
 
 /// The radius in blocks: the range and the default.
 pub const RADIUS_RANGE: (u8, u8) = (4, 32);

@@ -52,7 +52,7 @@ pub fn key_text(code: i32, shown: String) -> String {
 }
 
 /// The registry keys of the voice settings that have no typed view: the store holds their words.
-pub const KEYS: [&str; 12] = [
+pub const KEYS: &[&str] = &[
     "voice_enabled",
     "voice_mode",
     "voice_mic_device",

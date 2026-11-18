@@ -67,6 +67,8 @@ fn alias_key(name: &str) -> Option<&'static str> {
 #[derive(Clone)]
 pub struct Store {
     file: HashMap<String, String>,
+    /// The map this store was made with (the file as the game opened it): what a row waiting for the next world or a restart is measured against.
+    start: HashMap<String, String>,
     path: Option<PathBuf>,
     dirty: bool,
     /// The keys an edit touched: the environment variables of such a key no longer win over the file (the edit is newer).
@@ -82,12 +84,17 @@ pub struct Store {
 
 impl Store {
     pub fn new(file: HashMap<String, String>, path: Option<PathBuf>) -> Store {
-        Store { file, path, dirty: false, edited: HashSet::new(), stamp: None, unsaved: HashSet::new(), carried: Vec::new() }
+        Store { start: file.clone(), file, path, dirty: false, edited: HashSet::new(), stamp: None, unsaved: HashSet::new(), carried: Vec::new() }
     }
 
     /// The `key=value` map (lower-case keys, the words of the file).
     pub fn map(&self) -> &HashMap<String, String> {
         &self.file
+    }
+
+    /// The `key=value` map the store started with (the edits of this run left out).
+    pub fn start_map(&self) -> &HashMap<String, String> {
+        &self.start
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {

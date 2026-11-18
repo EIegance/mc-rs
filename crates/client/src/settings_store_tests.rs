@@ -73,7 +73,7 @@ fn the_samples_cover_every_key_of_the_code() {
         assert!(g.contains_key(&k), "the graphics sample lacks {k}");
     }
     for k in ext::KEYS {
-        assert!(e.contains_key(k), "the extensions sample lacks {k}");
+        assert!(e.contains_key(*k), "the extensions sample lacks {k}");
     }
 }
 

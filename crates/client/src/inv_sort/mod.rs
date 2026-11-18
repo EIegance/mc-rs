@@ -45,7 +45,7 @@ pub const DEPOSIT_KEY_NAME: &str = "key.sortdeposit";
 pub const DEPOSIT_DEFAULT_KEY: i32 = 34;
 
 /// The registry keys of the extension: they have no typed view, the store holds their words (like `option_hints`).
-pub const KEYS: [&str; 6] = ["inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle"];
+pub const KEYS: &[&str] = &["inv_sort", "inv_sort_chest", "inv_sort_inventory", "inv_sort_speed", "inv_sort_buttons", "inv_sort_middle"];
 
 /// `(key, word)` of every key as the settings screens show it: the store's word, else the default.
 pub fn words() -> Vec<(String, String)> {

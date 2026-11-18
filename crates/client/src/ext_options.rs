@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(test))]
 use std::sync::Mutex;
 
 use crate::{bg_fps, ctrl_sprint, entity_cull, flight, instant_travel, item_model_fix, leaf_cull, occlusion, render_scale, skin_alpha, uncapped};
@@ -46,7 +47,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 95] = [
+pub const KEYS: &[&str] = &[
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -894,7 +895,25 @@ struct State {
     cur: ExtOptions,
 }
 
+#[cfg(not(test))]
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+// Test builds: the state of each test thread (the tests run in one process on parallel threads; a test that edits an option must not change what
+// another test reads), as the settings store does.
+#[cfg(test)]
+thread_local! {
+    static STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` on the state slot of this process (a test: of this thread).
+fn slot<R>(f: impl FnOnce(&mut Option<State>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g)
+    }
+    #[cfg(test)]
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 fn env_lookup(name: &str) -> Option<String> {
@@ -902,14 +921,15 @@ fn env_lookup(name: &str) -> Option<String> {
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    // (a run that never called `init`, a test: the environment only, nothing written)
-    let state = g.get_or_insert_with(|| {
-        let store = crate::settings_store::with(|s| s.clone());
-        let start = resolve_store(&store, &[], &env_lookup);
-        State { start, cur: start }
-    });
-    f(state)
+    slot(|g| {
+        // (a run that never called `init`, a test: the environment only, nothing written)
+        let state = g.get_or_insert_with(|| {
+            let store = crate::settings_store::with(|s| s.clone());
+            let start = resolve_store(&store, &[], &env_lookup);
+            State { start, cur: start }
+        });
+        f(state)
+    })
 }
 
 /// Opens the settings store in `game_dir` (`rust-extensions.txt`, migrating today's files, see `settings_store.rs`) and resolves the options of this
@@ -918,7 +938,7 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
     crate::settings_store::init(game_dir, args);
     let store = crate::settings_store::with(|s| s.clone());
     let start = resolve_store(&store, args, &env_lookup);
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { start, cur: start });
+    slot(|g| *g = Some(State { start, cur: start }));
     start
 }
 
