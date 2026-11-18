@@ -160,6 +160,17 @@ impl ZoomState {
         self.scroll.unwrap_or(f32::from(configured))
     }
 
+    /// The divisor the glide goes to: the amount while the key is held, 1 after (what [`ZoomState::frame`] aims at). LOD L5 plans the distant terrain's
+    /// detail for it at once.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub fn target(&self, o: &Options) -> f32 {
+        if self.held {
+            self.amount(o.amount)
+        } else {
+            1.0
+        }
+    }
+
     /// One frame: `held` says whether the zoom is asked for (the key down, no screen open), `dt` the real seconds since the last frame.
     /// Letting go forgets the amount a wheel turn set.
     pub fn frame(&mut self, held: bool, o: &Options, dt: f32) {
@@ -242,6 +253,22 @@ mod tests {
         z.frame(false, &d, 0.016);
         assert_eq!(z.divisor().to_bits(), 1.0f32.to_bits());
         assert_eq!(z.mouse_divisor(false, &d), 1.0);
+    }
+
+    /// LOD L5 reads the target: the amount from the press on (also while the glide is still under way), 1 from the release on.
+    #[test]
+    fn the_target_is_where_the_glide_goes() {
+        let opt = Options { easing: true, ..o() };
+        let mut z = ZoomState::default();
+        assert_eq!(z.target(&opt), 1.0);
+        z.frame(true, &opt, 1.0 / 60.0);
+        assert!(z.divisor() < 4.0);
+        assert_eq!(z.target(&opt), 4.0);
+        z.scroll(&[1], opt.amount);
+        assert_eq!(z.target(&opt), z.amount(opt.amount));
+        z.frame(false, &opt, 1.0 / 60.0);
+        assert!(z.divisor() > 1.0);
+        assert_eq!(z.target(&opt), 1.0);
     }
 
     #[test]
