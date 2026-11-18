@@ -262,6 +262,12 @@ struct Group {
     cmds: Vec<DrawCmd>,
 }
 
+/// RD80-CPU-3 A/B switch (`MC_CP3_OFF` holds `oplist`): the GPU culling's list is made for each opaque pass, as before.
+fn off_oplist() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("MC_CP3_OFF").is_ok_and(|v| v.split(',').any(|t| t.trim() == "oplist")))
+}
+
 /// Reused allocations of the draw list.
 #[derive(Default)]
 struct Scratch {
@@ -270,6 +276,8 @@ struct Scratch {
     run: Vec<DrawCmd>,
     /// The GPU culling's list (table slots) and the room per region slot.
     list: Vec<u32>,
+    /// RD80-CPU-3: the queued pass `list` was made for (None: no pass of this frame's queue, or the list was changed since).
+    list_for: Option<usize>,
     room: Vec<u32>,
     /// The ordered translucent pass' list and what a pass has found out about each region slot (0 not yet, 1 drawn from `region_arena`, 2 left out).
     ordered: OrderedList,
@@ -324,6 +332,9 @@ struct QueuedPass {
     /// The solid pass: no alpha test (pipeline variant [`VARIANT_SOLID`]).
     solid: bool,
     draws: Vec<u32>,
+    /// RD80-CPU-3: the cut-out pass queued right after the solid pass of the same opaque layer: the same draws, so the GPU culling's list (table slots)
+    /// the solid pass made is the one this pass needs (see `Scratch::list_for`).
+    shares_list: bool,
     /// A translucent colour pass without depth writes (pipeline variant [`VARIANT_NO_DEPTH`]).
     no_depth: bool,
     /// With `no_depth`: the back faces are culled too (the translucent sort, pipeline variant [`VARIANT_SORTED`]).
@@ -1763,6 +1774,7 @@ impl Inner {
 
     fn queue_pass(&mut self, params: PassParams, draws: &[u32]) {
         self.light_pixels = params.lightmap;
+        self.scratch.list_for = None;
         if self.passes.len() >= MAX_PASSES {
             if !self.warned {
                 eprintln!("[render-vk] terrain: more than {MAX_PASSES} passes in a frame; the rest are dropped");
@@ -1779,18 +1791,18 @@ impl Inner {
             if self.book.solid_quads() > 0 {
                 // (sections with solid buckets are drawn in that order whatever the option says; the solid pass has no alpha test only when it is usable.
                 // The list is copied for the second pass: a pass owns its draws)
-                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+                self.passes.push(QueuedPass { params: params.clone(), buckets: draw::SOLID_BUCKETS, solid: usable, draws: draws.to_vec(), shares_list: false, no_depth: false, cull: false, plan: None });
                 if self.passes.len() < MAX_PASSES {
-                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+                    self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), shares_list: true, no_depth: false, cull: false, plan: None });
                 }
                 return;
             }
-            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), no_depth: false, cull: false, plan: None });
+            self.passes.push(QueuedPass { params, buckets: draw::ALL_BUCKETS, solid: false, draws: draws.to_vec(), shares_list: false, no_depth: false, cull: false, plan: None });
             return;
         }
         let no_depth = self.translucent_no_depth && params.layer == 1 && !params.depth_only;
         let cull = no_depth && self.translucent_cull;
-        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), no_depth, cull, plan: None });
+        self.passes.push(QueuedPass { params, buckets: draw::CUTOUT_BUCKETS, solid: false, draws: draws.to_vec(), shares_list: false, no_depth, cull, plan: None });
     }
 
     /// Whether the fragment shader without `discard` gives the picture of the alpha-tested one for the solid quads in a pass over `params`. The meshing
@@ -2758,22 +2770,29 @@ impl Inner {
             self.gpu = Some(g);
         }
         let layer = self.passes[i].params.layer;
-        // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
-        let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
-        let list = &mut self.scratch.list;
-        list.clear();
-        let bit = 1u8 << layer;
-        for &handle in &self.passes[i].draws {
-            // (a ghost draws nothing; the GPU's regions are drawn in their slots' order, not the list's)
-            if handle & GHOST != 0 {
-                continue;
+        // (RD80-CPU-3: the cut-out pass of the opaque layer has the solid pass' draws, layer and waiting uploads, so the list the solid pass made is still in
+        // `scratch.list`; `MC_CP3_OFF=oplist` makes it again)
+        let shared = i > 0 && self.passes[i].shares_list && self.scratch.list_for == Some(i - 1) && self.passes[i - 1].params.layer == layer && !off_oplist();
+        if !shared {
+            // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
+            let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
+            let list = &mut self.scratch.list;
+            list.clear();
+            let bit = 1u8 << layer;
+            for &handle in &self.passes[i].draws {
+                // (a ghost draws nothing; the GPU's regions are drawn in their slots' order, not the list's)
+                if handle & GHOST != 0 {
+                    continue;
+                }
+                let Some(s) = handle.checked_sub(1) else { continue };
+                if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
+                    continue;
+                }
+                list.push(s);
             }
-            let Some(s) = handle.checked_sub(1) else { continue };
-            if self.book.layer_mask(s) & bit == 0 || (!waiting.is_empty() && waiting.contains(&(s, layer))) {
-                continue;
-            }
-            list.push(s);
         }
+        self.scratch.list_for = Some(i);
+        let list = &mut self.scratch.list;
         if list.is_empty() {
             return Ok(Some(PassPlan::default()));
         }
