@@ -19,6 +19,23 @@ pub fn band(cover: Option<[i32; 4]>, cam_x: f64, cam_z: f64) -> (f32, f32) {
     (radius + BAND_FULL, radius + BAND_END)
 }
 
+/// The plants' band ended where the level morph starts: a level-0 card is never lifted, so past the morph's start (level 0: `morph_start(sel) * 2 / sel` blocks, Chebyshev)
+/// a risen top (up to 3 blocks) would bury the grass and flowers on it. The band `(full, end)` of [`band`] keeps its radius and is squeezed (full and end together) so
+/// that `end` is at most the morph's start, never closer than 16 blocks to the real chunks' radius. `sel` is the cull's `quality / focal`; no selection = unchanged.
+pub fn band_under_morph(b: (f32, f32), quality_px: f32, focal_px: f32) -> (f32, f32) {
+    let sel = quality_px / focal_px.max(1.0);
+    if sel.is_nan() || sel <= 0.0 {
+        return b;
+    }
+    let start = morph_start(sel) * 2.0 / sel;
+    if b.1 <= start {
+        return b;
+    }
+    let radius = b.0 - BAND_FULL;
+    let end = start.max(radius + 16.0);
+    (radius + BAND_FULL * (end - radius) / BAND_END, end)
+}
+
 /// The weight of a card `d` blocks (Chebyshev) from the camera in a band `(full, end)`, the shader's `card_w`: `1 - smoothstep(full, end, d)`. The ground's tint weight is `1 - ` this.
 pub fn card_weight(d: f32, band: (f32, f32)) -> f32 {
     let t = ((d - band.0) / (band.1 - band.0)).clamp(0.0, 1.0);
@@ -149,6 +166,250 @@ pub fn ao_face(opaque: &dyn Fn([i32; 3]) -> bool, owner: [i32; 3], face: u8, f: 
     let lo = c00 + (c10 - c00) * u;
     let hi = c01 + (c11 - c01) * u;
     lo + (hi - lo) * v
+}
+
+/// V2 level morph (docs/extensions/lod/MORPH.md): the CPU mirror of `lod.wgsl` `morph_weight` and the two uniform lanes it reads.
+///
+/// The cull draws a column node at level L where its nearest point is at least `a_L = 2^L / sel` blocks away (horizontal, Euclidean), `sel` = quality / focal; so the
+/// land of level L hands over to level L + 1 at `ds = 2 * 2^L / sel`. A column top of level L has moved the whole way to its parent's top (weight 1) from
+/// [`MORPH_END`] `* ds` of Chebyshev distance: every point at `ds` or more (Euclidean) is beyond `ds / sqrt(2) = 0.707 ds`, so wherever the parent level is drawn
+/// beside it the two agree. It has not moved (weight 0) up to [`morph_start`] `* ds`: a level-L node beside finer land is next to a split node nearer than `ds / 2`,
+/// so its vertices on that border are within `ds / 2` plus that node's diagonal (`32 sqrt(2)` voxels).
+pub const MORPH_END: f32 = 0.7;
+/// The ramp never starts later than this fraction of the switch distance (a coarse `lod_quality` keeps a band at least 0.04 ds wide; the skirts cover the rest).
+pub const MORPH_START_MAX: f32 = 0.66;
+/// The guard: no morph within [`MORPH_GUARD0`] blocks (Chebyshev) of the square of the real chunks, the whole morph from [`MORPH_GUARD1`] (level 0 meets the real
+/// blocks unmoved).
+pub const MORPH_GUARD0: f32 = 16.0;
+pub const MORPH_GUARD1: f32 = 32.0;
+
+/// The two lanes of the pass' uniform block (`Frame.morph`, `Frame.cover`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphLanes {
+    /// x: quality / focal (the cull's `sel.x`), y: the blocks a voxel of the top level spans, z: [`morph_start`], w: on (0 / 1).
+    pub sel: [f32; 4],
+    /// The square of the real chunks relative to the camera, blocks `(x0, z0, x1, z1)`; zeros without one.
+    pub cover: [f32; 4],
+}
+
+impl MorphLanes {
+    /// No morph: every weight is 0, the picture is the unmorphed one.
+    pub const OFF: MorphLanes = MorphLanes { sel: [0.0; 4], cover: [0.0; 4] };
+}
+
+/// Where the ramp starts, as a fraction of the switch distance (see [`MORPH_END`]).
+pub fn morph_start(sel: f32) -> f32 {
+    (0.5 + 16.0 * std::f32::consts::SQRT_2 * sel).min(MORPH_START_MAX)
+}
+
+/// The lanes of a frame: the selection of the plan (the same `quality / focal` expression as `cull.rs` writes to the walk) and the camera.
+pub fn morph_lanes(quality_px: f32, focal_px: f32, top_level: u32, cover: Option<[i32; 4]>, cam_x: f64, cam_z: f64) -> MorphLanes {
+    let sel = quality_px / focal_px.max(1.0);
+    if sel.is_nan() || sel <= 0.0 {
+        return MorphLanes::OFF;
+    }
+    let cover = cover.map_or([0.0; 4], |[x0, z0, x1, z1]| [(x0 as f64 - cam_x) as f32, (z0 as f64 - cam_z) as f32, (x1 as f64 - cam_x) as f32, (z1 as f64 - cam_z) as f32]);
+    MorphLanes { sel: [sel, (1u32 << top_level.min(15)) as f32, morph_start(sel), 1.0], cover }
+}
+
+/// The shader's `morph_weight`: `h` the camera-relative horizontal position (blocks), `scale` the blocks a voxel of the quad's level spans.
+pub fn morph_weight(h: [f32; 2], scale: f32, l: &MorphLanes) -> f32 {
+    if l.sel[3] < 0.5 || scale >= l.sel[1] {
+        return 0.0;
+    }
+    let ds = 2.0 * scale / l.sel[0];
+    let band = ((h[0].abs().max(h[1].abs()) / ds - l.sel[2]) / (MORPH_END - l.sel[2])).clamp(0.0, 1.0);
+    let gap = (l.cover[0] - h[0]).max(h[0] - l.cover[2]).max((l.cover[1] - h[1]).max(h[1] - l.cover[3]));
+    let guard = ((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0)).clamp(0.0, 1.0);
+    band.min(guard)
+}
+
+/// V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither"): the CPU mirror of `lod.wgsl` `dither_keep` and the four uniform lanes it reads. Where a node hands
+/// over to its parent, the cull draws both over a band in front of the switch distance `ds` ([`super::cull::CullPass::draw_role`]); per fragment the child keeps the
+/// pixels whose threshold is at least `w` = [`dither_band`] (0 at [`super::cull::DITHER_START`] `* ds`, 1 at `ds`), the parent the others. The threshold is an 8 x 8
+/// Bayer matrix over cells of the pixel's view direction (azimuth, elevation in world axes): one value per pixel whatever surface the fragment lies on, so the two
+/// levels split every pixel exactly, and fixed to the world's directions, so a pan carries the pattern with the land.
+///
+/// The pattern's cell in pixels at the centre of the view (`MC_LOD_DITHER=<px>` changes it, `0` switches the dither off).
+pub const DITHER_CELL_PX: f32 = 1.0;
+
+/// The four lanes of the pass' uniform block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DitherLanes {
+    /// x: quality / focal (the cull's `sel.x`), y: the band's start ([`super::cull::DITHER_START`]; 0 = off), z: the angle of a pattern cell (radians), w: 0.
+    pub sel: [f32; 4],
+    /// The view ray through framebuffer point (0, 0) (camera-relative world axes, the length of the centre's ray 1), and its change per pixel along x and y.
+    pub ray0: [f32; 4],
+    pub rayx: [f32; 4],
+    pub rayy: [f32; 4],
+}
+
+impl DitherLanes {
+    /// No dither: a child keeps every fragment, a fade copy none (the hard switch).
+    pub const OFF: DitherLanes = DitherLanes { sel: [0.0; 4], ray0: [0.0; 4], rayx: [0.0; 4], rayy: [0.0; 4] };
+}
+
+/// `MC_LOD_DITHER`'s value as the pattern's cell (pixels), `None` = off: unset or not a number = [`DITHER_CELL_PX`], `0` (or below) = off.
+pub fn dither_cell_of(v: Option<&str>) -> Option<f32> {
+    match v.map(|s| s.trim().parse::<f32>()) {
+        Some(Ok(px)) if px.is_finite() => (px > 0.0).then_some(px),
+        _ => Some(DITHER_CELL_PX),
+    }
+}
+
+/// `m = a * b` for column-major 4 x 4 matrices, in f64.
+fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f64; 16] {
+    let mut m = [0f64; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            m[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] as f64 * b[c * 4 + k] as f64).sum();
+        }
+    }
+    m
+}
+
+/// The inverse of a column-major 4 x 4 matrix (Gauss-Jordan with partial pivoting), `None` when it is singular.
+fn mat_inverse(m: &[f64; 16]) -> Option<[f64; 16]> {
+    // (rows of [A | I], A[r][c] = m[c * 4 + r])
+    let mut a = [[0f64; 8]; 4];
+    for (r, row) in a.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().take(4).enumerate() {
+            *v = m[c * 4 + r];
+        }
+        row[4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let piv = (col..4).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[piv][col].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(col, piv);
+        let d = a[col][col];
+        for v in a[col].iter_mut() {
+            *v /= d;
+        }
+        let pivot_row = a[col];
+        for (r, row) in a.iter_mut().enumerate() {
+            let f = row[col];
+            if r != col && f != 0.0 {
+                for (v, p) in row.iter_mut().zip(pivot_row.iter()) {
+                    *v -= f * p;
+                }
+            }
+        }
+    }
+    let mut out = [0f64; 16];
+    for (r, row) in a.iter().enumerate() {
+        for (c, v) in row[4..].iter().enumerate() {
+            out[c * 4 + r] = *v;
+        }
+    }
+    Some(out)
+}
+
+/// `m * v` for a column-major 4 x 4 matrix.
+fn mat_apply(m: &[f64; 16], v: [f64; 4]) -> [f64; 4] {
+    std::array::from_fn(|r| (0..4).map(|c| m[c * 4 + r] * v[c]).sum())
+}
+
+/// The lanes of a frame: the selection of the plan (the cull's `quality / focal`), and the view-ray basis of the draw's framebuffer from the GL matrices (`proj`,
+/// `mv`: column major, camera-relative, as the pass draws with) and the pass' viewport (`lod/mod.rs`: y = height, height negative, so framebuffer row 0 is the top).
+/// The ray through framebuffer point `(x, y)` is `ray0 + x * rayx + y * rayy`: points unprojected at a fixed NDC depth are affine in the NDC for a perspective
+/// projection, so the basis is exact. The cell is `cell_px` pixels at the centre of the view (`2 / (proj[5] * height)` radians a pixel there). Off when the
+/// selection or the matrices give nothing.
+pub fn dither_lanes(quality_px: f32, focal_px: f32, proj: &[f32; 16], mv: &[f32; 16], extent: [u32; 2], cell_px: f32) -> DitherLanes {
+    let sel = quality_px / focal_px.max(1.0);
+    if sel.is_nan() || sel <= 0.0 || cell_px.is_nan() || cell_px <= 0.0 || extent[0] == 0 || extent[1] == 0 || proj[5].is_nan() || proj[5] <= 0.0 {
+        return DitherLanes::OFF;
+    }
+    let Some(inv) = mat_inverse(&mat_mul(proj, mv)) else { return DitherLanes::OFF };
+    let (w, h) = (extent[0] as f64, extent[1] as f64);
+    let ray = |px: f64, py: f64| -> Option<[f64; 3]> {
+        let (nx, ny) = (2.0 * px / w - 1.0, 1.0 - 2.0 * py / h);
+        let at = |nz: f64| {
+            let v = mat_apply(&inv, [nx, ny, nz, 1.0]);
+            (v[3].abs() > 1e-300).then(|| [v[0] / v[3], v[1] / v[3], v[2] / v[3]])
+        };
+        let (a, b) = (at(-1.0)?, at(0.0)?);
+        Some([b[0] - a[0], b[1] - a[1], b[2] - a[2]])
+    };
+    let (Some(o), Some(x), Some(y), Some(c)) = (ray(0.0, 0.0), ray(1.0, 0.0), ray(0.0, 1.0), ray(w / 2.0, h / 2.0)) else { return DitherLanes::OFF };
+    let k = 1.0 / (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    if !k.is_finite() {
+        return DitherLanes::OFF;
+    }
+    let lane = |v: [f64; 3]| [(v[0] * k) as f32, (v[1] * k) as f32, (v[2] * k) as f32, 0.0];
+    let cell = cell_px as f64 * 2.0 / (proj[5] as f64 * h);
+    DitherLanes {
+        sel: [sel, super::cull::DITHER_START, cell as f32, 0.0],
+        ray0: lane(o),
+        rayx: lane([x[0] - o[0], x[1] - o[1], x[2] - o[2]]),
+        rayy: lane([y[0] - o[0], y[1] - o[1], y[2] - o[2]]),
+    }
+}
+
+/// The parent level's share of the band at `d` blocks (horizontal, Euclidean) from the camera, the switch distance `ds`: 0 up to `start * ds`, 1 from `ds`, linear
+/// between (the shader's `band`, without the guard).
+pub fn dither_band(d: f32, ds: f32, start: f32) -> f32 {
+    ((d / ds - start) / (1.0 - start)).clamp(0.0, 1.0)
+}
+
+/// The shader's `dither_weight`: `h` the camera-relative horizontal position (blocks), `scale` the blocks a voxel of the **child** level spans, `cover` the real
+/// chunks' square relative to the camera ([`MorphLanes::cover`]; the guard of the morph: 0 within [`MORPH_GUARD0`] blocks).
+pub fn dither_weight(h: [f32; 2], scale: f32, l: &DitherLanes, cover: &[f32; 4]) -> f32 {
+    if l.sel[1] <= 0.0 {
+        return 0.0;
+    }
+    let ds = 2.0 * scale / l.sel[0];
+    let band = dither_band((h[0] * h[0] + h[1] * h[1]).sqrt(), ds, l.sel[1]);
+    let gap = (cover[0] - h[0]).max(h[0] - cover[2]).max((cover[1] - h[1]).max(h[1] - cover[3]));
+    let guard = ((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0)).clamp(0.0, 1.0);
+    band.min(guard)
+}
+
+/// The 8 x 8 ordered-dither threshold, in (0, 1) (the shader's `dither_bayer8`, terrain.wgsl `bayer8`): the 64 values `(i + 0.5) / 64` once each over 8 x 8.
+pub fn bayer8(x: u32, y: u32) -> f32 {
+    let mut v = 0u32;
+    for i in 0..3 {
+        let (xb, yb) = ((x >> i) & 1, (y >> i) & 1);
+        v = (v << 2) | (((xb ^ yb) << 1) | yb);
+    }
+    (v as f32 + 0.5) * (1.0 / 64.0)
+}
+
+/// The direction cell of a view ray: `floor(azimuth / cell)`, `floor(elevation / cell)`, azimuth = `atan2(x, z)`, elevation = `atan2(y, |xz|)` (world axes).
+pub fn direction_cell(d: [f32; 3], cell: f32) -> [i32; 2] {
+    let az = d[0].atan2(d[2]);
+    let el = d[1].atan2((d[0] * d[0] + d[2] * d[2]).sqrt());
+    [(az / cell).floor() as i32, (el / cell).floor() as i32]
+}
+
+/// The shader's `dither_threshold`: the Bayer value of the direction cell of framebuffer position `pix`'s view ray.
+pub fn dither_threshold(pix: [f32; 2], l: &DitherLanes) -> f32 {
+    let d: [f32; 3] = std::array::from_fn(|i| l.ray0[i] + pix[0] * l.rayx[i] + pix[1] * l.rayy[i]);
+    let c = direction_cell(d, l.sel[2]);
+    bayer8(c[0] as u32 & 7, c[1] as u32 & 7)
+}
+
+/// The shader's `dither_keep`: whether a fragment of a section drawn in `role` ([`super::cull::ROLE_CHILD`] | [`super::cull::ROLE_FADE`]) keeps its pixel; `scale`
+/// the blocks a voxel of the section's **own** level spans (a fade copy weighs with its children's band: half its voxel).
+pub fn dither_keep(role: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &DitherLanes, cover: &[f32; 4]) -> bool {
+    use super::cull::{ROLE_CHILD, ROLE_FADE};
+    if role == 0 {
+        return true;
+    }
+    if l.sel[1] <= 0.0 {
+        return role & ROLE_FADE == 0;
+    }
+    let t = dither_threshold(pix, l);
+    let mut keep = true;
+    if role & ROLE_CHILD != 0 {
+        keep = t >= dither_weight(h, scale, l, cover);
+    }
+    if role & ROLE_FADE != 0 {
+        keep = keep && t < dither_weight(h, 0.5 * scale, l, cover);
+    }
+    keep
 }
 
 #[cfg(test)]
@@ -415,5 +676,364 @@ mod tests {
         // the +X face of (0, 0, 0) with a solid voxel in front (+x) and above: axes z, y
         let side = |p: [i32; 3]| p == [1, 1, 0];
         assert!((ao_face(&side, [0, 0, 0], 5, [0.5, 1.0], 1.0) - 0.8).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod morph_tests {
+    use super::*;
+
+    fn shader() -> String {
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/lod.wgsl")).unwrap().replace("\r\n", "\n")
+    }
+
+    fn lanes(quality: f32) -> MorphLanes {
+        morph_lanes(quality, 771.0, 5, None, 0.5, 0.5)
+    }
+
+    #[test]
+    fn the_plants_band_ends_where_the_morph_starts() {
+        // 2 px at focal 771: the level-0 morph starts at 431 blocks
+        let start = morph_start(2.0 / 771.0) * 2.0 * 771.0 / 2.0;
+        // RD 25 (radius 400): the band 464..496 is squeezed to end at the morph's start but keeps the 16 block minimum from the real chunks
+        let b = band(Some([-400, -400, 400, 400]), 0.0, 0.0);
+        let u = band_under_morph(b, 2.0, 771.0);
+        assert!(u.1 >= 416.0 && u.1 <= start.max(416.0) + 1e-3 && u.0 < u.1 && u.0 >= 400.0, "{u:?} {start}");
+        // a short render distance is untouched
+        let b = band(Some([-160, -160, 160, 160]), 0.0, 0.0);
+        assert_eq!(band_under_morph(b, 2.0, 771.0), b);
+        // quality 4 at RD 9 (radius 144): ends at the morph's start (215)
+        let b = band(Some([-144, -144, 144, 144]), 0.0, 0.0);
+        let u = band_under_morph(b, 4.0, 771.0);
+        assert!(u.1 < b.1 && u.1 > 144.0 + 15.0 && u.0 < u.1 && u.0 > 144.0, "{u:?}");
+        // no plan: unchanged
+        assert_eq!(band_under_morph((64.0, 96.0), 0.0, 771.0), (64.0, 96.0));
+    }
+
+    #[test]
+    fn the_morph_constants_and_formula_are_the_shaders() {
+        let s = shader();
+        assert!(s.contains(&format!("const MORPH_END: f32 = {MORPH_END:?};")));
+        assert!(s.contains(&format!("const MORPH_GUARD0: f32 = {MORPH_GUARD0:?};")));
+        assert!(s.contains(&format!("const MORPH_GUARD1: f32 = {MORPH_GUARD1:?};")));
+        assert!(s.contains("let ds = 2.0 * scale / frame.morph.x;"));
+        assert!(s.contains("return min(band, guard);"));
+        // the bytes are mc-lod's
+        assert_eq!((mc_lod::morph::MORPH_TOP, mc_lod::morph::MORPH_WALL, mc_lod::mesh::SKIRT_BIOME), (0xF0, 0xE0, 0xFE));
+        assert!(s.contains("(mb & 0xFCu) == 0xF0u") && s.contains("(mb & 0xF0u) == 0xE0u") && s.contains("mb != 0xFEu"));
+    }
+
+    #[test]
+    fn the_lanes_carry_the_culls_selection() {
+        let l = morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 10.25, -3.5);
+        assert_eq!(l.sel[0], 2.0f32 / 771.0f32.max(1.0), "the cull's expression, bit for bit");
+        assert_eq!(l.sel[1], 32.0);
+        assert_eq!(l.sel[3], 1.0);
+        assert_eq!(l.cover, [-522.25, -508.5, 501.75, 515.5]);
+        assert_eq!(morph_lanes(0.0, 771.0, 5, None, 0.0, 0.0), MorphLanes::OFF);
+        assert_eq!(morph_weight([5000.0, 0.0], 1.0, &MorphLanes::OFF), 0.0);
+    }
+
+    #[test]
+    fn a_top_has_arrived_wherever_the_parent_level_can_be_drawn() {
+        for quality in [1.0f32, 2.0, 4.0] {
+            let l = lanes(quality);
+            for level in 0..4u32 {
+                let scale = (1u32 << level) as f32;
+                let ds = 2.0 * scale / l.sel[0];
+                for k in 0..=90 {
+                    let a = (k as f32).to_radians();
+                    for r in [1.0f32, 1.01, 1.3, 2.5] {
+                        let h = [a.cos() * ds * r, a.sin() * ds * r];
+                        assert_eq!(morph_weight(h, scale, &l), 1.0, "quality {quality} level {level} angle {k} r {r}");
+                        assert_eq!(morph_weight([-h[0], h[1]], scale, &l), 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_top_has_not_moved_wherever_finer_land_can_border_it() {
+        for quality in [1.0f32, 2.0, 4.0] {
+            let l = lanes(quality);
+            assert!(l.sel[2] < MORPH_START_MAX, "the start is not capped at these qualities");
+            for level in 1..4u32 {
+                let scale = (1u32 << level) as f32;
+                let ds = 2.0 * scale / l.sel[0];
+                // (a split node of this level is nearer than ds / 2; its far corner is one diagonal further)
+                let far = (ds / 2.0 + 32.0 * std::f32::consts::SQRT_2 * scale) * 0.999;
+                for k in 0..=90 {
+                    let a = (k as f32).to_radians();
+                    assert_eq!(morph_weight([a.cos() * far, a.sin() * far], scale, &l), 0.0, "quality {quality} level {level} angle {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_weight_is_affine_along_an_axis_aligned_edge_inside_the_ramp() {
+        let l = lanes(2.0);
+        let ds = 2.0 / l.sel[0];
+        // an edge along x at a fixed z, inside the ramp and on one side of the diagonal: the midpoint is the mean of the ends
+        let (x0, x1, z) = (0.58 * ds, 0.58 * ds + 32.0, 100.0);
+        let (w0, w1, wm) = (morph_weight([x0, z], 1.0, &l), morph_weight([x1, z], 1.0, &l), morph_weight([(x0 + x1) / 2.0, z], 1.0, &l));
+        assert!(w0 > 0.0 && w1 < 1.0 && w1 > w0);
+        assert!((wm - (w0 + w1) / 2.0).abs() < 1e-5);
+        // and constant along an edge that runs across the distance's axis
+        assert_eq!(morph_weight([x0, -50.0], 1.0, &l), morph_weight([x0, 80.0], 1.0, &l));
+    }
+
+    #[test]
+    fn the_guard_keeps_level_0_unmoved_beside_the_real_chunks_and_the_top_level_never_moves() {
+        // render distance 32: the real chunks reach 512 blocks; level 0 switches at 771
+        let l = morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
+        assert_eq!(morph_weight([520.0, 0.0], 1.0, &l), 0.0, "8 blocks beyond the real edge");
+        assert_eq!(morph_weight([528.0, 300.0], 1.0, &l), 0.0, "16 blocks beyond");
+        let half = morph_weight([536.0, 0.0], 1.0, &l);
+        assert!((half - 0.5).abs() < 1e-4, "the guard's half way: {half}");
+        assert_eq!(morph_weight([545.0, 545.0], 1.0, &l), 1.0, "the diagonal, where the switch circle (771) comes nearest to the square");
+        assert_eq!(morph_weight([771.0, 0.0], 1.0, &l), 1.0);
+        // inside the square (the cover mask cuts those columns anyway)
+        assert_eq!(morph_weight([100.0, 100.0], 1.0, &l), 0.0);
+        // the top level has no parent
+        assert_eq!(morph_weight([1.0e6, 0.0], 32.0, &l), 0.0);
+        assert!(morph_weight([1.0e6, 0.0], 16.0, &l) == 1.0);
+    }
+}
+
+#[cfg(test)]
+mod dither_tests {
+    use super::super::cull::{first_vertex, DITHER_START, ROLE_CHILD, ROLE_FADE, SLOT_VERTICES};
+    use super::*;
+
+    fn text(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/shaders/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\r\n", "\n")
+    }
+
+    const W: u32 = 320;
+    const H: u32 = 180;
+
+    /// A GL perspective, column major.
+    fn perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+        let f = 1.0 / (fovy_deg.to_radians() / 2.0).tan();
+        let mut m = [0.0f32; 16];
+        m[0] = f / aspect;
+        m[5] = f;
+        m[10] = (far + near) / (near - far);
+        m[11] = -1.0;
+        m[14] = 2.0 * far * near / (near - far);
+        m
+    }
+
+    /// A camera-relative model-view: roll * pitch * yaw (degrees), column major.
+    fn view(yaw: f32, pitch: f32, roll: f32) -> [f32; 16] {
+        let (sy, cy) = yaw.to_radians().sin_cos();
+        let (sp, cp) = pitch.to_radians().sin_cos();
+        let (sr, cr) = roll.to_radians().sin_cos();
+        let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+        let rx = [[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]];
+        let rz = [[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]];
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] { std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum())) };
+        let r = mul(rz, mul(rx, ry));
+        let mut m = [0.0f32; 16];
+        for (row, rr) in r.iter().enumerate() {
+            for (col, v) in rr.iter().enumerate() {
+                m[col * 4 + row] = *v;
+            }
+        }
+        m[15] = 1.0;
+        m
+    }
+
+    /// The framebuffer position a camera-relative point lands on (the viewport of the pass: row 0 at the top), `None` behind the eye.
+    fn to_pixel(proj: &[f32; 16], mv: &[f32; 16], v: [f32; 3]) -> Option<[f32; 2]> {
+        let m = mat_mul(proj, mv);
+        let c = mat_apply(&m, [v[0] as f64, v[1] as f64, v[2] as f64, 1.0]);
+        (c[3] > 1e-9).then(|| [((c[0] / c[3] + 1.0) * W as f64 / 2.0) as f32, ((1.0 - c[1] / c[3]) * H as f64 / 2.0) as f32])
+    }
+
+    fn ray(l: &DitherLanes, pix: [f32; 2]) -> [f32; 3] {
+        std::array::from_fn(|i| l.ray0[i] + pix[0] * l.rayx[i] + pix[1] * l.rayy[i])
+    }
+
+    fn lanes(yaw: f32, pitch: f32, roll: f32) -> (DitherLanes, [f32; 16], [f32; 16]) {
+        let (p, mv) = (perspective(70.0, W as f32 / H as f32, 0.05, 2000.0), view(yaw, pitch, roll));
+        (dither_lanes(2.0, 771.0, &p, &mv, [W, H], DITHER_CELL_PX), p, mv)
+    }
+
+    #[test]
+    fn the_shaders_carry_the_mirrors_constants_and_formulas() {
+        let s = text("lod.wgsl");
+        assert!(s.contains(&format!("const ROLE_CHILD: u32 = {ROLE_CHILD}u;")) && s.contains(&format!("const ROLE_FADE: u32 = {ROLE_FADE}u;")));
+        assert!(s.contains("let ds = 2.0 * scale / frame.dither.x;"));
+        assert!(s.contains("let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);"));
+        assert!(s.contains("keep = t >= dither_weight(h, scale);") && s.contains("keep = keep && t < dither_weight(h, 0.5 * scale);"));
+        assert!(s.contains("let a = vec2<f32>(atan2(d.x, d.z), atan2(d.y, length(d.xz)));"));
+        assert!(s.contains("return (f32(v) + 0.5) * (1.0 / 64.0);"));
+        assert!(s.contains("let slot = vi >> 5u;") && s.contains("place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 3u)"));
+        let c = text("lod_cull.wgsl");
+        assert!(c.contains(&format!("const ROLE_CHILD: u32 = {ROLE_CHILD}u;")) && c.contains(&format!("const ROLE_FADE: u32 = {ROLE_FADE}u;")));
+        assert!(c.contains(&format!("const SLOT_VERTICES: u32 = {SLOT_VERTICES}u;")));
+        assert!(c.contains("binof[i] = key | (mask << 16u) | (role << 27u);") && c.contains("cmds[w + 2u] = i * SLOT_VERTICES + role * 8u;"));
+        assert!(c.contains("return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));"));
+        // the vertex index of a command: corner in bits 0..2, role in 3..4, slot above
+        for (slot, role, corner) in [(0u32, 0u32, 0u32), (1000, 3, 5), (32767, ROLE_FADE, 2), (7, ROLE_CHILD, 4)] {
+            let v = first_vertex(slot, role) + corner;
+            assert_eq!((v >> 5, (v >> 3) & 3, v & 7), (slot, role, corner));
+        }
+    }
+
+    #[test]
+    fn the_bayer_matrix_has_each_of_its_64_levels_once() {
+        let mut v: Vec<f32> = (0..64).map(|i| bayer8(i % 8, i / 8)).collect();
+        v.sort_by(f32::total_cmp);
+        assert_eq!(v, (0..64).map(|i| (i as f32 + 0.5) / 64.0).collect::<Vec<_>>());
+        // so a weight w gives the parent round(w * 64) of every 8 x 8 cells
+        for k in 0..=64u32 {
+            let w = k as f32 / 64.0;
+            assert_eq!((0..64u32).filter(|i| bayer8(i % 8, i / 8) < w).count() as u32, k);
+        }
+        // and the pattern repeats every 8 cells, also below zero (the shader's bitcast & 7)
+        assert_eq!(bayer8((-3i32) as u32 & 7, 2), bayer8(5, 2));
+    }
+
+    #[test]
+    fn the_ray_basis_inverts_the_pass_projection() {
+        let (l, p, mv) = lanes(30.0, -10.0, 3.0);
+        assert_eq!(l.sel[1], DITHER_START);
+        assert!((l.sel[2] - 2.0 / (p[5] * H as f32)).abs() < 1e-7, "a cell is one pixel at the centre");
+        let c = ray(&l, [W as f32 / 2.0, H as f32 / 2.0]);
+        assert!(((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() - 1.0).abs() < 1e-4);
+        for pix in [[0.5f32, 0.5], [160.5, 90.5], [319.5, 10.5], [17.25, 170.75], [250.0, 3.0]] {
+            let d = ray(&l, pix);
+            let back = to_pixel(&p, &mv, [d[0] * 50.0, d[1] * 50.0, d[2] * 50.0]).expect("in front");
+            assert!((back[0] - pix[0]).abs() < 1e-2 && (back[1] - pix[1]).abs() < 1e-2, "{pix:?} -> {back:?}");
+        }
+        // nothing to draw with: off
+        assert_eq!(dither_lanes(2.0, 771.0, &[0.0; 16], &mv, [W, H], 1.0), DitherLanes::OFF);
+        assert_eq!(dither_lanes(0.0, 771.0, &p, &mv, [W, H], 1.0), DitherLanes::OFF);
+        assert_eq!(dither_lanes(2.0, 771.0, &p, &mv, [0, H], 1.0), DitherLanes::OFF);
+    }
+
+    /// The choice that keeps the pattern from crawling: a world direction keeps its threshold whatever way the camera turns, while its pixel moves.
+    #[test]
+    fn the_pattern_is_fixed_to_world_directions_not_to_the_screen() {
+        let (a, pa, ma) = lanes(90.0, 0.0, 0.0);
+        let (b, pb, mb) = lanes(97.3, 4.1, 1.5);
+        assert_eq!(a.sel[2], b.sel[2]);
+        let cell = a.sel[2];
+        let c0 = direction_cell(ray(&a, [W as f32 / 2.0, H as f32 / 2.0]), cell);
+        assert!(((c0[0] as f32 + 0.5) * cell - std::f32::consts::FRAC_PI_2).abs() < 0.01, "view a looks along +x, far from the azimuth's wrap");
+        let (mut checked, mut moved) = (0, 0);
+        for k in -40..40 {
+            for j in -25..25 {
+                let (az, el) = ((c0[0] + k) as f32 * cell + 0.5 * cell, (c0[1] + j) as f32 * cell + 0.5 * cell);
+                let v = [el.cos() * az.sin() * 100.0, el.sin() * 100.0, el.cos() * az.cos() * 100.0];
+                let (Some(qa), Some(qb)) = (to_pixel(&pa, &ma, v), to_pixel(&pb, &mb, v)) else { continue };
+                let inside = |q: [f32; 2]| q[0] >= 0.0 && q[1] >= 0.0 && q[0] < W as f32 && q[1] < H as f32;
+                if !inside(qa) || !inside(qb) {
+                    continue;
+                }
+                let want = bayer8((c0[0] + k) as u32 & 7, (c0[1] + j) as u32 & 7);
+                assert_eq!(dither_threshold(qa, &a), want, "cell ({k}, {j}) in view a");
+                assert_eq!(dither_threshold(qb, &b), want, "cell ({k}, {j}) in view b");
+                checked += 1;
+                moved += usize::from((qa[0] - qb[0]).abs() + (qa[1] - qb[1]).abs() > 5.0);
+            }
+        }
+        assert!(checked > 500 && moved == checked, "{checked} directions seen by both views, {moved} of them on another pixel");
+    }
+
+    #[test]
+    fn the_two_levels_split_every_pixel_of_the_band() {
+        let (l, ..) = lanes(30.0, -5.0, 0.0);
+        let cover = [0.0f32; 4];
+        let sel = l.sel[0];
+        let mut fractional = 0;
+        for i in 0..4000u32 {
+            let pix = [(i * 37 % W) as f32 + 0.5, (i * 11 % H) as f32 + 0.5];
+            let s = (1u32 << (i % 4)) as f32;
+            let ds = 2.0 * s / sel;
+            let r = ds * (0.8 + 0.25 * (i as f32 / 4000.0));
+            let a = i as f32 * 0.37;
+            let h = [a.cos() * r, a.sin() * r];
+            // a child and its fade parent (a voxel twice as big): exactly one keeps the pixel
+            let (child, parent) = (dither_keep(ROLE_CHILD, h, s, pix, &l, &cover), dither_keep(ROLE_FADE, h, 2.0 * s, pix, &l, &cover));
+            assert!(child != parent, "pixel {pix:?} at {r} blocks, voxel {s}: child {child}, parent {parent}");
+            // three levels in a row: the middle one is both
+            let n = [
+                dither_keep(ROLE_CHILD, h, s, pix, &l, &cover),
+                dither_keep(ROLE_CHILD | ROLE_FADE, h, 2.0 * s, pix, &l, &cover),
+                dither_keep(ROLE_FADE, h, 4.0 * s, pix, &l, &cover),
+            ];
+            assert_eq!(n.iter().filter(|&&k| k).count(), 1, "{n:?}");
+            let w = dither_weight(h, s, &l, &cover);
+            fractional += usize::from(w > 0.0 && w < 1.0);
+        }
+        assert!(fractional > 1000, "the samples cross the band: {fractional}");
+    }
+
+    #[test]
+    fn the_weight_is_0_before_the_band_and_1_wherever_the_parent_is_drawn() {
+        let cover = [0.0f32; 4];
+        for quality in [1.0f32, 2.0, 4.0] {
+            let l = DitherLanes { sel: [quality / 771.0, DITHER_START, 0.001, 0.0], ..lanes(0.0, 0.0, 0.0).0 };
+            for level in 0..5u32 {
+                let scale = (1u32 << level) as f32;
+                let ds = 2.0 * scale / l.sel[0];
+                // (the cull accepts the parent where its nearest point is 2^(level + 1) / sel away: the same distance)
+                assert!((ds - (1u32 << (level + 1)) as f32 / l.sel[0]).abs() <= ds * 1e-6);
+                for k in 0..=90 {
+                    let a = (k as f32).to_radians();
+                    for r in [1.0001f32, 1.01, 1.5, 3.0] {
+                        assert_eq!(dither_weight([a.cos() * ds * r, a.sin() * ds * r], scale, &l, &cover), 1.0, "quality {quality} level {level} r {r}");
+                    }
+                    for r in [0.0f32, 0.5, DITHER_START * 0.999] {
+                        assert_eq!(dither_weight([a.cos() * ds * r, -a.sin() * ds * r], scale, &l, &cover), 0.0, "quality {quality} level {level} r {r}");
+                    }
+                    let mid = dither_weight([a.cos() * ds * (1.0 + DITHER_START) / 2.0, a.sin() * ds * (1.0 + DITHER_START) / 2.0], scale, &l, &cover);
+                    assert!((mid - 0.5).abs() < 1e-3, "{mid}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_guard_keeps_the_seam_with_the_real_chunks_unchanged() {
+        // a quality that puts the level-0 band right at the real chunks: switch at 540 blocks, band from 470
+        let mut l = lanes(0.0, 0.0, 0.0).0;
+        l.sel[0] = 2.0 / 540.0;
+        let cover = [-512.0f32, -512.0, 512.0, 512.0];
+        for i in 0..2000u32 {
+            let pix = [(i * 13 % W) as f32 + 0.5, (i * 7 % H) as f32 + 0.5];
+            // within 16 blocks of the square: the child keeps every pixel, the fade copy none
+            let t = i as f32 / 2000.0;
+            let h = [512.0 + 16.0 * t, -300.0 + 600.0 * t];
+            assert!(dither_keep(ROLE_CHILD, h, 1.0, pix, &l, &cover) && !dither_keep(ROLE_FADE, h, 2.0, pix, &l, &cover), "{h:?}");
+        }
+        let w = dither_weight([532.0, 0.0], 1.0, &l, &cover);
+        assert!(w > 0.0 && w < 0.5, "the guard ramps from 16 to 32 blocks: {w}");
+    }
+
+    #[test]
+    fn without_lanes_the_switch_stays_hard() {
+        let o = DitherLanes::OFF;
+        let (h, pix, c) = ([600.0f32, 0.0], [10.5f32, 3.5], [0.0f32; 4]);
+        assert!(dither_keep(0, h, 1.0, pix, &o, &c));
+        assert!(dither_keep(ROLE_CHILD, h, 1.0, pix, &o, &c));
+        assert!(!dither_keep(ROLE_FADE, h, 2.0, pix, &o, &c));
+        assert!(!dither_keep(ROLE_CHILD | ROLE_FADE, h, 2.0, pix, &o, &c));
+        assert_eq!(dither_weight(h, 1.0, &o, &c), 0.0);
+    }
+
+    #[test]
+    fn the_variable_sets_the_cell_or_switches_the_dither_off() {
+        assert_eq!(dither_cell_of(None), Some(DITHER_CELL_PX));
+        assert_eq!(dither_cell_of(Some("0")), None);
+        assert_eq!(dither_cell_of(Some("-1")), None);
+        assert_eq!(dither_cell_of(Some("2")), Some(2.0));
+        assert_eq!(dither_cell_of(Some(" 1.5 ")), Some(1.5));
+        assert_eq!(dither_cell_of(Some("on")), Some(DITHER_CELL_PX));
     }
 }
