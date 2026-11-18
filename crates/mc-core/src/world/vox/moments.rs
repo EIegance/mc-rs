@@ -201,7 +201,8 @@ impl World {
             }
             _ => {}
         }
-    
+    }
+
     /// Hook 8 (`mobs.rs` `living_die`): the player `player` killed the mob `mob` at `at`. A threat mob of a village makes the player a defender there: a short
     /// discount that grows with the help (a kill, a villager within reach of the mob: saved) and is capped (`moments::note_help`).
     pub(in crate::world) fn vox_moments_defender(&mut self, mob: u64, player: u64, at: (f64, f64, f64)) {
