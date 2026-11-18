@@ -1084,7 +1084,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Statistics"),
     tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
         .integrated("entity-net-smooth")
-        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions. Your worlds only; a server decides for itself.")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions in your worlds; a server decides for itself.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
