@@ -63,7 +63,12 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    report only
   6 screens        (--full) screens.py all with MCR_CLIENT_FEATURES=perf-layer (plain first with --full-both; MC_NO_FOCUS=1), only when
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
-                   tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky")
+                   tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky").
+                   The client is cross_build.py's build of the merged HEAD from the VM (its default VM; no cargo on this PC):
+                   run once per land, fetched to target/cross/dist, checked against HEAD (CROSS_BUILD.txt commit, not dirty),
+                   and passed as MC_SCREENS_EXE. A failed cross build fails the screens step. MC_SCREENS_EXE already set: that
+                   client is used, no cross build. --local: the old cargo build on this PC. (The cross build has the perf-layer
+                   feature, so the plain pass of --full-both renders the same client.)
   5c auto-bisect   (--full, verify or screens failed) the failing tests / scenes are re-run alone on the commits since the last
                    green full gate (reports/last-green-full.txt, written by every green --full land): binary search over
                    `git rev-list --first-parent`; the first bad commit is named in the LAND FAILED line
@@ -95,6 +100,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_pending  # noqa: E402
+import cross_build  # noqa: E402
 import golden_paths  # noqa: E402
 import preland  # noqa: E402
 import remote  # noqa: E402
@@ -185,6 +191,7 @@ class Ctx:
         self.culprits = []  # [(branch, why)] the bisect of a failed check left out
         self.failed_tests = []  # [(profile, testpar name)] of a failed --full verify (auto-bisect reruns them)
         self.failed_scenes = []  # the screenshot scenes of a failed --full screens pass
+        self.cross_exe = None  # --full screens: the cross build of HEAD (cross_screens_exe), built once per land
         self._log =open(self.log_path, "w", encoding="utf-8", errors="replace")
 
     def say(self, text=""):
@@ -812,10 +819,39 @@ def parse_screens(line):
     return False, 0, []
 
 
+def cross_problem(info, head):
+    """Why the fetched cross build is not the build of `head` (None when it is): no CROSS_BUILD.txt, another commit, dirty."""
+    if not info:
+        return "no CROSS_BUILD.txt in target/cross/dist"
+    if info.get("commit") != head:
+        return f"built {str(info.get('commit'))[:8]}, not HEAD {head[:8]}"
+    if info.get("dirty"):
+        return "built from a dirty tree"
+    return None
+
+
+def cross_screens_exe(c):
+    """The client for the screenshot pass: the VM's cross build of the merged HEAD (cross_build.py, its default VM), fetched and
+    checked against HEAD. Built once per land (both passes of --full-both share it)."""
+    if c.cross_exe is None:
+        head = c.git_out("rev-parse", "HEAD")[1].strip()
+        rc, out = watched(c, "screens", [sys.executable, "-I", SCRIPTS / "cross_build.py"])
+        if rc != 0:
+            raise Fail("screens", f"cross build of HEAD {head[:8]} failed: {last_line(out)}")
+        problem = cross_problem(cross_build.read_info("dist"), head)
+        if problem:
+            raise Fail("screens", f"cross build of HEAD {head[:8]}: {problem}")
+        c.cross_exe = cross_build.out_dir("dist") / "mc-client.exe"
+        c.say(f"[land] screens client: {c.cross_exe}")
+    return c.cross_exe
+
+
 def screens_pass(c, label, features):
     env = {"MC_NO_FOCUS": "1"}
     if features:
         env["MCR_CLIENT_FEATURES"] = features
+    if not c.args.local and not os.environ.get("MC_SCREENS_EXE"):
+        env["MC_SCREENS_EXE"] = str(cross_screens_exe(c))
     screens = SCRIPTS / "screens.py"
     rc, out = watched(c, "screens", [sys.executable, "-I", screens, "all"], env=env)
     ok, total, bad = parse_screens(screens_line(out))
@@ -1074,7 +1110,7 @@ def parse_args(argv):
     ap.add_argument("--allow-ahead", action="store_true", help="land on top of unpushed merges already on main (normally refused)")
     ap.add_argument("--full", action="store_true", help="the full gate: verify (release + perf-layer + export) + one screenshot pass")
     ap.add_argument("--full-both", action="store_true", help="--full with both profiles, both clippy passes and both screenshot passes")
-    ap.add_argument("--local", action="store_true", help="run the check / the --full verify on this PC even when a VM answers")
+    ap.add_argument("--local", action="store_true", help="run the check / the --full verify on this PC even when a VM answers; the screenshot pass builds its client here too")
     ap.add_argument("--remote", action="store_true", help="run the check (fast land) and the --full verify on the VM even when MCR_LOCAL=1 or none answers (then it fails)")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-screens", action="store_true")
