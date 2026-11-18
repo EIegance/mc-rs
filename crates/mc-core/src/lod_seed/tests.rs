@@ -762,3 +762,52 @@ fn level_one_has_no_snow_cube_on_leaves() {
     let total: usize = under.values().sum();
     assert!(total > 100 && on_leaves * 50 < total, "snow on leaves {on_leaves} of {total}; what the level-1 snow voxels stand on: {under:?}");
 }
+
+// TEMP scan (removed before the final commit)
+#[test]
+fn zz_scan_hills() {
+    big(|| {
+        let mut hi: Vec<(f64, i64, i32, i32, i32, i32)> = Vec::new();
+        for seed in 1..=64i64 {
+            let mut s = Sampler::new(&vanilla(seed)).unwrap();
+            let n = 1500i32;
+            let ids = s.gen.biome_source.get_noise_biomes(-n / 2, -n / 2, n, n);
+            let at = |x: f64, z: f64| -> i32 {
+                let (cx, cz) = ((x / 4.0).floor() as i32 + n / 2, (z / 4.0).floor() as i32 + n / 2);
+                if cx < 0 || cz < 0 || cx >= n || cz >= n { -1 } else { ids[(cz * n + cx) as usize] }
+            };
+            for cx in (-1200..=1200).step_by(100) {
+                for cz in (-1200..=1200).step_by(100) {
+                    let here = at(cx as f64, cz as f64);
+                    if matches!(here, 0 | 24 | 10 | 11 | 7) || here < 0 { continue; }
+                    for yaw in (0..360).step_by(45) {
+                        let (mut tot, mut hit) = (0.0, 0.0);
+                        let mut r = 1000;
+                        while r < 2600 {
+                            let mut da = -15;
+                            while da <= 15 {
+                                let a = f64::from(yaw + da).to_radians();
+                                let (x, z) = (f64::from(cx) + (-a.sin()) * f64::from(r), f64::from(cz) + a.cos() * f64::from(r));
+                                let b = at(x, z);
+                                if b >= 0 {
+                                    tot += 1.0;
+                                    if matches!(b, 3 | 20 | 34) { hit += 1.0; }
+                                }
+                                da += 5;
+                            }
+                            r += 100;
+                        }
+                        if tot > 90.0 { hi.push((hit / tot, seed, cx, cz, yaw, here)); }
+                    }
+                }
+            }
+        }
+        hi.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        let mut out = String::from("
+HILLS
+");
+        for r in hi.iter().take(12) { out += &format!("{:?}
+", r); }
+        panic!("{out}");
+    });
+}
