@@ -2356,6 +2356,12 @@ impl Game {
         let Some(w) = self.world.as_mut() else { return };
         let dirty = std::mem::take(&mut w.dirty);
         let light = std::mem::take(&mut w.light_dirty);
+        if std::env::var_os("MC_LOD_SRC_LOG").is_some() {
+            for &(x, y, z) in &dirty {
+                let id = w.get_block(x, y, z);
+                eprintln!("[lod-cell] t{} {} {} {} id{}", crate::bench::tick_index(), x, y, z, id);
+            }
+        }
         let chunks = w.chunk_map();
         let (smin, scount) = self.mesh.span();
         let lod_now = std::time::Instant::now();
