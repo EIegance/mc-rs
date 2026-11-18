@@ -750,7 +750,7 @@ mod salt_tests {
         let mut old = json!({"custom_features": [{"name": "a"}, {"name": "b"}, {"name": "c"}]});
         assert_eq!(next_salt(&old), 3);
         apply(&mut old, |c| remove_feature_op(c, 0));
-        let names: Vec<&str> = list(&old).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<String> = list(&old).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["b", "c"]);
         assert_eq!(salts(&old), [Some(1), Some(2)], "b and c keep the points they had at positions 1 and 2");
         // a feature added after that does not take a salt in use
