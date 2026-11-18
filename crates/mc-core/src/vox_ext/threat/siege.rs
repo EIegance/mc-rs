@@ -121,7 +121,7 @@ pub fn plan(seed: i64, village: i32, day: i64, side: u8, a: &Assault, d: &Defenc
     let open = a.entry == Entry::Open;
     let main = (side % 8) * 2;
     // a flank is 3..=5 sixteenths round (68..112 degrees), left or right
-    let turn = (3 + (h >> 8) % 3) as i32 * if (h >> 16) % 2 == 0 { 1 } else { -1 };
+    let turn = (3 + (h >> 8) % 3) as i32 * if (h >> 16).is_multiple_of(2) { 1 } else { -1 };
     let r = h % 100;
     let shape = if count < 8 || a.entry == Entry::Hold {
         Shape::Column
@@ -479,7 +479,7 @@ impl Works {
             return Works::default();
         }
         let n = a[0].clamp(0, MAX_WORKS as i32) as usize;
-        let cells: Vec<[i32; 3]> = a[4..].chunks_exact(3).take(n).map(|c| [c[0], c[1], c[2]]).collect();
+        let cells: Vec<[i32; 3]> = a[4..].as_chunks::<3>().0.iter().take(n).map(|c| [c[0], c[1], c[2]]).collect();
         if cells.is_empty() {
             return Works::default();
         }

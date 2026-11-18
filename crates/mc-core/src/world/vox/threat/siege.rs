@@ -459,8 +459,7 @@ impl World {
             }
         }
         for vi in due {
-            loop {
-                let Some((pos, last)) = self.vox.as_ref().and_then(|v| v.villages.get(vi)).and_then(|r| r.threat.works.next_crumble().map(|p| (p, r.threat.works.crumbled_at))) else { break };
+            while let Some((pos, last)) = self.vox.as_ref().and_then(|v| v.villages.get(vi)).and_then(|r| r.threat.works.next_crumble().map(|p| (p, r.threat.works.crumbled_at))) {
                 let id = self.vox_block(pos[0], pos[1], pos[2]);
                 if id < 0 {
                     break;

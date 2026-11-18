@@ -1803,7 +1803,7 @@ impl World {
             let vid = vox.villages.get(ri)?.id;
             let r2 = f64::from(aware::CIVILIAN_RANGE).powi(2);
             let d = |p: &[f64; 3]| (p[0] - e.x).powi(2) + (p[1] - e.y).powi(2) + (p[2] - e.z).powi(2);
-            let near = rt.live.get(&vid).filter(|l| l.struck).and_then(|l| l.positions.iter().filter(|p| d(*p) <= r2).min_by(|a, b| d(*a).total_cmp(&d(*b))).copied());
+            let near = rt.live.get(&vid).filter(|l| l.struck).and_then(|l| l.positions.iter().filter(|p| d(p) <= r2).min_by(|a, b| d(a).total_cmp(&d(b))).copied());
             (vid, near, rt.look_until.get(&vid).is_some_and(|&t| t > now), matches!(rt.aware.get(&vid), Some(aware::Aware::Spotted { .. })), rt.consul_hide.contains(&vid))
         };
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);

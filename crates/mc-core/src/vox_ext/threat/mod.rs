@@ -570,7 +570,7 @@ pub fn plan_siege(size: i32, d: &Defences, sc: &Scale, village_tier: u8, seed: i
     } else if d.weak_wall && 2 * d.wall_thick.max(1) <= sc.beaten_blocks {
         // (a weak wall thicker than this horde may beat through is treated as a strong one)
         Entry::WeakWall
-    } else if strong_low && !(thick && h % 2 == 0) {
+    } else if strong_low && !(thick && h.is_multiple_of(2)) {
         Entry::Ramp
     } else {
         Entry::Breach
@@ -588,7 +588,7 @@ pub fn plan_siege(size: i32, d: &Defences, sc: &Scale, village_tier: u8, seed: i
     } else if new_moon {
         1 + (village_tier >= tier::CITY) as i32
     } else {
-        ((h >> 16) % 3 == 0) as i32
+        (h >> 16).is_multiple_of(3) as i32
     };
     witches = witches.min(left / 4 / COST_WITCH).max(0);
     left -= witches * COST_WITCH;
@@ -652,8 +652,8 @@ pub mod sapper {
     pub fn count(entry: Entry, village_tier: u8, max: i32, points: i32, h: u64) -> i32 {
         let n = match entry {
             Entry::Open | Entry::Gap | Entry::WeakWall | Entry::Ramp | Entry::Hold => 0,
-            Entry::Gate | Entry::Door => (village_tier >= tier::TOWN && h % 4 == 0) as i32,
-            Entry::Breach if village_tier == tier::HAMLET => (h % 3 == 0) as i32,
+            Entry::Gate | Entry::Door => (village_tier >= tier::TOWN && h.is_multiple_of(4)) as i32,
+            Entry::Breach if village_tier == tier::HAMLET => h.is_multiple_of(3) as i32,
             Entry::Breach => max,
         };
         n.min(max).min(points / 2 / super::COST_CREEPER).max(0)

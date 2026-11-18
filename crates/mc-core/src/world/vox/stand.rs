@@ -58,13 +58,16 @@ pub struct Aside {
     pub returning: bool,
 }
 
+/// A block cell (x, y, z).
+pub type Cell = (i32, i32, i32);
+
 /// The claims and the giving way (runtime only).
 #[derive(Clone, Debug, Default)]
 pub struct StandRt {
     /// cell -> (villager entity id, world time of the last refresh).
-    pub cells: HashMap<(i32, i32, i32), (u64, i64)>,
+    pub cells: HashMap<Cell, (u64, i64)>,
     /// villager -> (the target its claim is for, the claimed cell).
-    pub of: HashMap<u64, ((i32, i32, i32), (i32, i32, i32))>,
+    pub of: HashMap<u64, (Cell, Cell)>,
     /// stander -> (world time of the nudge, where the walker stood (x, z)).
     pub nudge: HashMap<u64, (i64, (f64, f64))>,
     /// The standers stepping aside.

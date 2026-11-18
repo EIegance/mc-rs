@@ -48,6 +48,9 @@ fn squad_fit(cfg: &VoxConfig, v: Option<&VoxVillager>, age: i32, health: f32, ho
     v.prof == Prof::Guard && !v.bandit && age >= 0 && health > 0.0 && home == Some(key.0) && v.guard.as_ref().is_some_and(|g| g.patrol == key.1 && eligible(cfg, g))
 }
 
+/// A candidate of an election: (entity id, (rank, merit, UUID), position, yaw).
+type Candidate = (u64, (u8, u16, (i64, i64)), Pos3, f32);
+
 /// A position (x, y, z) and an elected leader: (entity id, UUID, position, yaw).
 type Pos3 = (f64, f64, f64);
 type Elected = (u64, (i64, i64), Pos3, f32);
@@ -403,7 +406,7 @@ impl World {
     /// (entity id, UUID, position, yaw); the yaw is the first heading of a new record (until the leader's first step).
     fn vox_squad_elect(&self, cfg: &VoxConfig, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx, key: (i32, u8)) -> Option<Elected> {
         // (id, (rank, merit, uuid), position, yaw)
-        let mut c: Vec<(u64, (u8, u16, (i64, i64)), Pos3, f32)> = Vec::new();
+        let mut c: Vec<Candidate> = Vec::new();
         if squad_fit(cfg, ax.vil.vox.as_deref(), ax.age, l.health, Some(key.0), key) {
             let g = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref())?;
             c.push((e.id, (g.rank, g.merit, e.uuid), (e.x, e.y, e.z), e.yaw));

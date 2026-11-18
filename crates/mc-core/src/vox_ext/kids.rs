@@ -258,7 +258,7 @@ pub fn game_of(rh: u64, snowy: bool) -> KidGame {
 
 /// Whether the child with uuid hash `uh` is the chaser of a tag hop or the seeker of a hide-and-seek round (`h`: the hop's or the round's hash): 1 in 4.
 pub fn is_it(uh: u64, h: u64) -> bool {
-    super::beats::mix(uh, h) % 4 == 0
+    super::beats::mix(uh, h).is_multiple_of(4)
 }
 
 /// The child's own delay on the pack's hop clock (0..=10 ticks): a pack's children do not all search a path on the same tick.

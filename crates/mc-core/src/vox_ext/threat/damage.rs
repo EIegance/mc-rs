@@ -260,7 +260,7 @@ impl Ledger {
     pub fn decode(a: &[i32]) -> Ledger {
         let n = a.first().copied().unwrap_or(0).clamp(0, MAX_ENTRIES as i32) as usize;
         let mut entries = Vec::with_capacity(n);
-        for c in a.get(2..).unwrap_or(&[]).chunks_exact(INTS).take(n) {
+        for c in a.get(2..).unwrap_or(&[]).as_chunks::<INTS>().0.iter().take(n) {
             let cause = match (c[3] >> 16) & 3 {
                 1 => Cause::Blast,
                 2 => Cause::Ramp,
@@ -431,6 +431,6 @@ mod tests {
     #[test]
     fn one_mason_closes_a_sapper_breach_in_a_day() {
         assert!(PER_MASON_PER_DAY as usize >= crate::vox_ext::threat::sapper::MAX_BLOCKS);
-        assert!(PER_MASON_PER_DAY * PLACE_TICKS <= 6000, "the day's repairs fit into a work day");
+        const { assert!(PER_MASON_PER_DAY * PLACE_TICKS <= 6000, "the day's repairs fit into a work day") };
     }
 }
