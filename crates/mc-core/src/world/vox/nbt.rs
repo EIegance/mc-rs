@@ -378,6 +378,20 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &s
         if v.threat != crate::vox_ext::threat::ThreatState::default() {
             c.put("Threat", Nbt::IntArray(v.threat.encode()));
         }
+        if let Some(a) = v.life.encode() {
+            c.put("Life", Nbt::IntArray(a));
+        }
+        if !v.defenders.is_empty() {
+            let mut dl = NbtList::new();
+            for d in &v.defenders {
+                let mut dc = NbtCompound::new();
+                put_str(&mut dc, "Name", &d.name);
+                dc.put("Until", Nbt::Long(d.until_day));
+                dc.put("Pct", Nbt::Byte(d.pct.clamp(0, 100) as i8));
+                dl.add(Nbt::Compound(dc));
+            }
+            c.put("Defend", Nbt::List(dl));
+        }
         c.put("Hostile", Nbt::Byte(v.hostile as i8));
         c.put("BanditGuards", Nbt::Int(v.bandit_guards));
         if let Some(l) = &v.vault {
@@ -502,6 +516,19 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             }
             if let Some(Nbt::IntArray(a)) = c.get("Threat") {
                 v.threat = crate::vox_ext::threat::ThreatState::decode(a);
+            }
+            if let Some(Nbt::IntArray(a)) = c.get("Life") {
+                v.life = crate::vox_ext::moments::VillageLife::decode(a);
+            }
+            if let Some(dl) = c.get_list("Defend") {
+                for e in dl.elements.iter().take(16) {
+                    let Nbt::Compound(dc) = e else { continue };
+                    let name = gs(dc, "Name").unwrap_or_default();
+                    let pct = gi(dc, "Pct").unwrap_or(0).clamp(0, crate::vox_ext::moments::DEFENDER_MAX_PCT);
+                    if !name.is_empty() && pct > 0 {
+                        v.defenders.push(crate::vox_ext::moments::Defender { name, until_day: gl(dc, "Until").unwrap_or(0), pct });
+                    }
+                }
             }
             v.hostile = gi(c, "Hostile").unwrap_or(0) != 0;
             v.bandit_guards = gi(c, "BanditGuards").unwrap_or(0);
@@ -744,6 +771,25 @@ mod tests {
         newer.put("V", Nbt::Byte(VERSION as i8 + 1));
         assert!(is_newer_version(&newer) && vox_from_nbt(&newer).is_none());
         assert!(!is_newer_version(&vox_to_nbt(&v)));
+    }
+
+    #[test]
+    fn the_moments_life_and_the_defenders_round_trip_and_a_v4_file_has_none() {
+        use crate::vox_ext::moments::{kind, Defender, Due, VillageLife};
+        let none = std::collections::HashMap::new();
+        let mut v = VoxVillage { id: 3, ..Default::default() };
+        v.life = VillageLife { due: Some(Due { kind: kind::MASTER, until_day: 12, star: (-7, 99) }), seen_threat: Some(10), harvest: Some(40) };
+        v.defenders = vec![Defender { name: "Alex".into(), until_day: 11, pct: 8 }];
+        let root = villages_to_nbt(std::slice::from_ref(&v), &[], &none);
+        let (back, _) = villages_from_nbt(&root).expect("loads");
+        assert_eq!((back[0].life, back[0].defenders.clone()), (v.life, v.defenders.clone()));
+        // a village with nothing waiting writes no key, and a V4 file (no key) loads with none
+        let plain = villages_to_nbt(&[VoxVillage { id: 4, ..Default::default() }], &[], &none);
+        let list = plain.get_list("Villages").expect("villages");
+        let Nbt::Compound(c) = &list.elements[0] else { panic!() };
+        assert!(c.get("Life").is_none() && c.get("Defend").is_none());
+        let (old, _) = villages_from_nbt(&plain).expect("loads");
+        assert_eq!((old[0].life, old[0].defenders.len()), (VillageLife::default(), 0));
     }
 
     #[test]

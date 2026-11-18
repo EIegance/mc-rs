@@ -783,6 +783,12 @@ impl World {
                 }
             }
         }
+        // VOX-MOMENTS hook 8: a player who kills a threat mob of a village is a defender there (a short discount)
+        if self.vox.is_some() {
+            if let Some(a) = attacker.filter(|a| a.player) {
+                self.vox_moments_defender(e.id, a.id, (e.x, e.y, e.z));
+            }
+        }
         l.dead = true;
         // `bp_wither_rose`: a mob the wither killed leaves a wither rose
         if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {

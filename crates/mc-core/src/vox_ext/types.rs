@@ -562,6 +562,10 @@ pub struct VoxVillage {
     pub wedding_due: bool,
     /// Threats (`vox_ext/threat`, THREATS.md): the running threat, the director's clock and the damage ledger the masons repair from (saved).
     pub threat: super::threat::ThreatState,
+    /// Moments (`vox_ext/moments.rs`): the due moment, the answered threat and the harvest mark (saved, key `Life`), and the players whose help in a threat
+    /// earns a short discount at this village's traders (saved, key `Defend`; pruned at the dawn).
+    pub life: super::moments::VillageLife,
+    pub defenders: Vec<super::moments::Defender>,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.

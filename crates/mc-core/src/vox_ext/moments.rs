@@ -14,7 +14,8 @@ use std::collections::HashMap;
 
 /// The show kinds of the moments (`VoxRuntime::show`; 1..=7 are `events::show_kind`).
 pub mod kind {
-    /// A threat was beaten off with nobody lost: the evening feast of thanks at the bell (food in the hands, two rockets, up to [`super::GIFTS`] gifts).
+    /// A threat was beaten off with nobody lost: the evening feast of thanks at the bell (the celebrate pose, the food of the trade in the hand, one rocket;
+    /// no gifts, user 2026-11-17).
     pub const THANKS: u8 = 8;
     /// A threat cost lives: the vigil at dusk (mourning pose, a torch in the hand, three low tolls).
     pub const VIGIL: u8 = 9;
@@ -26,8 +27,14 @@ pub mod kind {
     pub const MASTER: u8 = 12;
 }
 
-/// The gifts of one feast of thanks, at most (one per villager).
-pub const GIFTS: usize = 3;
+/// The help a player gave in a threat buys better prices at that village for a short while (user 2026-11-17): every threat mob the player kills is worth
+/// [`KILL_PCT`] percent off, and a kill that saved a villager (one stood within [`SAVE_RANGE`] blocks of the mob) [`SAVE_PCT`] more, together at most
+/// [`DEFENDER_MAX_PCT`]. The discount lasts through the day after the last kill ([`DEFENDER_DAYS`]: one to two days).
+pub const KILL_PCT: i32 = 2;
+pub const SAVE_PCT: i32 = 4;
+pub const DEFENDER_MAX_PCT: i32 = 20;
+pub const DEFENDER_DAYS: i64 = 1;
+pub const SAVE_RANGE: f64 = 8.0;
 /// The ticks the children play after the rain.
 pub const PUDDLES_TICKS: i64 = 900;
 /// The top level (`world/vox/rules.rs`).
@@ -76,7 +83,7 @@ pub fn joins(k: u8, age: i32, prof: Prof) -> bool {
     }
 }
 
-/// What a threat cost a village (the live losses plus the off-screen ones that still wait for the chunks).
+/// What a threat cost a village.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Toll {
     pub villagers: i32,
@@ -161,80 +168,131 @@ pub fn held(activity: u8, carry: bool, p: Prof) -> Option<i32> {
     }
 }
 
-/// The gift a villager of a profession hands a player at the feast of thanks (item id, count): something of its trade, small.
-pub fn gift(p: Prof) -> (i32, i32) {
-    match p {
-        Prof::Farmer => (297, 3),
-        Prof::Butcher => (320, 2),
-        Prof::Fisherman => (350, 2),
-        Prof::Fletcher => (262, 8),
-        Prof::Librarian => (340, 1),
-        Prof::Cartographer => (339, 3),
-        Prof::Shepherd => (35, 2),
-        Prof::Leatherworker => (334, 2),
-        Prof::Mason => (336, 4),
-        Prof::Consul => (388, 1),
-        _ => (260, 1),
-    }
-}
-
 /// A moment that waits for its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Due {
     pub kind: u8,
     /// The last day it may still start.
     pub until_day: i64,
-    /// The villager (entity id) the moment is about (the new master), 0 for none.
-    pub star: u64,
+    /// The villager (UUID) the moment is about (the new master), (0, 0) for none. A UUID, not an entity id: the due moment is saved with the village.
+    pub star: (i64, i64),
 }
 
-/// The runtime state of the moments (`VoxRuntime::life`; never saved: a reload forgets a due moment, the harvest mark and the rain mark).
-#[derive(Clone, Debug, Default)]
-pub struct LifeRt {
-    /// The due moment of each village (by village id): one at a time, the higher [`priority`] stays.
-    pub due: HashMap<i32, Due>,
-    /// The running moment's star (village id -> entity id).
-    pub star: HashMap<i32, u64>,
-    /// The `ThreatState::day` of the threat whose end was already answered.
-    pub seen_threat: HashMap<i32, i64>,
-    /// The food points of the bell chests at the last rest day.
-    pub harvest: HashMap<i32, i32>,
-    /// Raining at the last look (`None`: never looked; the first look only remembers).
-    pub rain: Option<bool>,
-    /// The stepped actions of the running moment (village id -> (done, the time of the last)).
-    pub steps: HashMap<i32, (i32, i64)>,
-    /// The villagers (entity ids) that gave their gift at the running feast.
-    pub gifted: HashMap<i32, Vec<u64>>,
+/// A player who helped in a threat at a village: the discount of their prices there (saved with the village, key `Defend`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Defender {
+    /// The player's name (compared without case, like the Ledger's lists).
+    pub name: String,
+    /// The last day the discount counts.
+    pub until_day: i64,
+    /// The discount in percent (1..=[`DEFENDER_MAX_PCT`]).
+    pub pct: i32,
 }
 
-impl LifeRt {
+/// The price multiplier of `name` at a village with these defenders on `day` (1.0: no discount).
+pub fn defender_mult(list: &[Defender], name: &str, day: i64) -> f64 {
+    list.iter().find(|d| d.until_day >= day && d.name.eq_ignore_ascii_case(name)).map_or(1.0, |d| 1.0 - f64::from(d.pct.clamp(0, DEFENDER_MAX_PCT)) / 100.0)
+}
+
+/// A player's help on `day`: a kill (`saved`: a villager stood near the mob). The discount builds up while the last one still counts, else it starts over.
+pub fn note_help(list: &mut Vec<Defender>, name: &str, day: i64, saved: bool) {
+    let add = KILL_PCT + if saved { SAVE_PCT } else { 0 };
+    let until_day = day + DEFENDER_DAYS;
+    match list.iter_mut().find(|d| d.name.eq_ignore_ascii_case(name)) {
+        Some(d) => {
+            d.pct = if d.until_day >= day { (d.pct + add).min(DEFENDER_MAX_PCT) } else { add };
+            d.until_day = until_day;
+        }
+        None => list.push(Defender { name: name.to_string(), until_day, pct: add }),
+    }
+}
+
+/// The dawn of `day`: a discount that ran out is forgotten.
+pub fn prune_defenders(list: &mut Vec<Defender>, day: i64) {
+    list.retain(|d| d.until_day >= day);
+}
+
+/// The waiting moments of a village (`VoxVillage::life`, saved as the int array `Life`, written only when not default): the due moment, the `ThreatState::day`
+/// of the threat whose end was already answered and the food points of the bell chests at the last rest day. A due PUDDLES is never saved (now or never).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VillageLife {
+    /// The due moment: one at a time, the higher [`priority`] stays.
+    pub due: Option<Due>,
+    pub seen_threat: Option<i64>,
+    pub harvest: Option<i32>,
+}
+
+fn wide(lo: i32, hi: i32) -> i64 {
+    (lo as u32 as i64) | (i64::from(hi) << 32)
+}
+
+fn split(v: i64) -> [i32; 2] {
+    [v as i32, (v >> 32) as i32]
+}
+
+const LIFE_VERSION: i32 = 1;
+const LIFE_INTS: usize = 14;
+
+impl VillageLife {
     /// A moment becomes due; a waiting one of a higher priority stays. Returns whether it was taken.
-    pub fn offer(&mut self, vid: i32, d: Due) -> bool {
-        if self.due.get(&vid).is_some_and(|cur| priority(cur.kind) > priority(d.kind)) {
+    pub fn offer(&mut self, d: Due) -> bool {
+        if self.due.is_some_and(|cur| priority(cur.kind) > priority(d.kind)) {
             return false;
         }
-        self.due.insert(vid, d);
+        self.due = Some(d);
         true
     }
 
     /// The dawn of `day`: what waited too long is forgotten.
-    pub fn expire(&mut self, vid: i32, day: i64) {
-        if self.due.get(&vid).is_some_and(|d| d.until_day < day) {
-            self.due.remove(&vid);
+    pub fn expire(&mut self, day: i64) {
+        if self.due.is_some_and(|d| d.until_day < day) {
+            self.due = None;
         }
     }
 
-    /// The due moment of a village starts: its step counter, gift list and star start over.
-    pub fn begin(&mut self, vid: i32) -> Option<Due> {
-        let d = self.due.remove(&vid)?;
+    /// The saved form (`None`: nothing worth saving).
+    pub fn encode(&self) -> Option<Vec<i32>> {
+        let me = VillageLife { due: self.due.filter(|d| d.kind != kind::PUDDLES), ..*self };
+        if me == VillageLife::default() {
+            return None;
+        }
+        let d = me.due.unwrap_or(Due { kind: 0, until_day: 0, star: (0, 0) });
+        let (u, a, b) = (split(d.until_day), split(d.star.0), split(d.star.1));
+        let (sf, s) = (me.seen_threat.is_some() as i32, split(me.seen_threat.unwrap_or(0)));
+        Some(vec![LIFE_VERSION, i32::from(d.kind), u[0], u[1], a[0], a[1], b[0], b[1], sf, s[0], s[1], me.harvest.is_some() as i32, me.harvest.unwrap_or(0), 0])
+    }
+
+    /// Reads [`VillageLife::encode`]'s form; anything unknown or short gives the default.
+    pub fn decode(a: &[i32]) -> VillageLife {
+        if a.len() < LIFE_INTS || a[0] != LIFE_VERSION {
+            return VillageLife::default();
+        }
+        let k = a[1].clamp(0, 255) as u8;
+        let due = (k != 0 && is_moment(k) && k != kind::PUDDLES).then(|| Due { kind: k, until_day: wide(a[2], a[3]), star: (wide(a[4], a[5]), wide(a[6], a[7])) });
+        VillageLife { due, seen_threat: (a[8] != 0).then(|| wide(a[9], a[10])), harvest: (a[11] != 0).then_some(a[12]) }
+    }
+}
+
+/// The runtime state of the moments (`VoxRuntime::life`; never saved: a reload forgets the rain mark and the step counters of a running moment).
+#[derive(Clone, Debug, Default)]
+pub struct LifeRt {
+    /// The running moment's star (village id -> entity id; resolved from the due moment's UUID when it starts).
+    pub star: HashMap<i32, u64>,
+    /// Raining at the last look (`None`: never looked; the first look only remembers).
+    pub rain: Option<bool>,
+    /// The stepped actions of the running moment (village id -> (done, the time of the last)).
+    pub steps: HashMap<i32, (i32, i64)>,
+}
+
+impl LifeRt {
+    /// The due moment of a village starts: its step counter starts over and `star` (the entity id of the villager it is about, 0 for none) is kept.
+    pub fn begin(&mut self, vid: i32, star: u64) {
         self.steps.remove(&vid);
-        self.gifted.remove(&vid);
-        if d.star != 0 {
-            self.star.insert(vid, d.star);
+        if star != 0 {
+            self.star.insert(vid, star);
         } else {
             self.star.remove(&vid);
         }
-        Some(d)
     }
 
     /// A stepped action (a toll, a rocket) that repeats every `per` ticks, `max` times: the index of the step that is due now.
@@ -245,16 +303,6 @@ impl LifeRt {
         }
         *s = (s.0 + 1, now);
         Some(s.0 - 1)
-    }
-
-    /// May `id` give a gift at the feast of village `vid`? Marks it when yes.
-    pub fn take_gift(&mut self, vid: i32, id: u64) -> bool {
-        let g = self.gifted.entry(vid).or_default();
-        if g.len() >= GIFTS || g.contains(&id) {
-            return false;
-        }
-        g.push(id);
-        true
     }
 }
 
@@ -294,45 +342,78 @@ mod tests {
 
     #[test]
     fn the_vigil_outranks_the_feast_and_the_children_wait_for_everything() {
-        let mut rt = LifeRt::default();
-        let due = |kind| Due { kind, until_day: 5, star: 0 };
-        assert!(rt.offer(1, due(kind::PUDDLES)));
-        assert!(rt.offer(1, due(kind::THANKS)));
-        assert!(!rt.offer(1, due(kind::HARVEST)), "the feast of thanks stays");
-        assert!(rt.offer(1, due(kind::VIGIL)));
-        assert!(rt.offer(2, due(kind::PUDDLES)), "another village is its own");
-        assert_eq!(rt.due[&1].kind, kind::VIGIL);
-        rt.expire(1, 5);
-        assert!(rt.due.contains_key(&1), "its last day");
-        rt.expire(1, 6);
-        assert!(!rt.due.contains_key(&1) && rt.due.contains_key(&2));
+        let mut rt = VillageLife::default();
+        let due = |kind| Due { kind, until_day: 5, star: (0, 0) };
+        assert!(rt.offer(due(kind::PUDDLES)));
+        assert!(rt.offer(due(kind::THANKS)));
+        assert!(!rt.offer(due(kind::HARVEST)), "the feast of thanks stays");
+        assert!(rt.offer(due(kind::VIGIL)));
+        let mut other = VillageLife::default();
+        assert!(other.offer(due(kind::PUDDLES)), "another village is its own");
+        assert_eq!(rt.due.map(|d| d.kind), Some(kind::VIGIL));
+        rt.expire(5);
+        assert!(rt.due.is_some(), "its last day");
+        rt.expire(6);
+        assert!(rt.due.is_none() && other.due.is_some());
     }
 
     #[test]
-    fn a_begun_moment_starts_its_steps_and_gifts_over_and_keeps_its_star() {
+    fn a_begun_moment_starts_its_steps_over_and_keeps_its_star() {
         let mut rt = LifeRt::default();
         rt.steps.insert(1, (2, 100));
-        rt.gifted.insert(1, vec![7]);
-        rt.offer(1, Due { kind: kind::MASTER, until_day: 3, star: 42 });
-        assert_eq!(rt.begin(1).map(|d| d.kind), Some(kind::MASTER));
-        assert_eq!((rt.star.get(&1), rt.steps.get(&1), rt.gifted.get(&1)), (Some(&42), None, None));
-        assert_eq!(rt.begin(1), None);
-        rt.offer(1, Due { kind: kind::THANKS, until_day: 3, star: 0 });
-        rt.begin(1);
+        rt.begin(1, 42);
+        assert_eq!((rt.star.get(&1), rt.steps.get(&1)), (Some(&42), None));
+        rt.begin(1, 0);
         assert!(!rt.star.contains_key(&1));
     }
 
     #[test]
-    fn steps_are_spaced_and_capped_and_gifts_are_one_each_up_to_three() {
+    fn steps_are_spaced_and_capped() {
         let mut rt = LifeRt::default();
         assert_eq!(rt.step(1, 1000, 60, 2), Some(0));
         assert_eq!(rt.step(1, 1030, 60, 2), None, "too soon");
         assert_eq!(rt.step(1, 1060, 60, 2), Some(1));
         assert_eq!(rt.step(1, 2000, 60, 2), None, "capped");
-        assert!(rt.take_gift(1, 10) && !rt.take_gift(1, 10));
-        assert!(rt.take_gift(1, 11) && rt.take_gift(1, 12));
-        assert!(!rt.take_gift(1, 13), "three gifts a feast");
-        assert!(rt.take_gift(2, 13));
+        assert_eq!(rt.step(2, 2000, 60, 1), Some(0), "another village is its own");
+    }
+
+    #[test]
+    fn the_waiting_moments_survive_a_save_but_a_puddle_never_does() {
+        let l = VillageLife { due: Some(Due { kind: kind::MASTER, until_day: (1 << 33) + 3, star: (-5, 1 << 40) }), seen_threat: Some(-1), harvest: Some(77) };
+        assert_eq!(VillageLife::decode(&l.encode().expect("saved")), l);
+        let only = VillageLife { harvest: Some(0), ..Default::default() };
+        assert_eq!(VillageLife::decode(&only.encode().expect("saved")), only);
+        assert_eq!(VillageLife::default().encode(), None, "default: no key");
+        let puddles = VillageLife { due: Some(Due { kind: kind::PUDDLES, until_day: 4, star: (0, 0) }), ..Default::default() };
+        assert_eq!(puddles.encode(), None, "now or never");
+        assert_eq!(VillageLife::decode(&[]), VillageLife::default());
+        assert_eq!(VillageLife::decode(&[9; 14]), VillageLife::default(), "an unknown version");
+        let mut bad = l.encode().expect("saved");
+        bad[1] = 200;
+        assert_eq!(VillageLife::decode(&bad).due, None, "an unknown kind");
+    }
+
+    #[test]
+    fn help_in_a_threat_builds_a_short_discount_that_is_capped_and_runs_out() {
+        let mut list = Vec::new();
+        assert_eq!(defender_mult(&list, "Alex", 5), 1.0);
+        note_help(&mut list, "Alex", 5, false);
+        assert!((defender_mult(&list, "alex", 5) - 0.98).abs() < 1e-9, "a plain kill: 2 %");
+        note_help(&mut list, "Alex", 5, true);
+        assert!((defender_mult(&list, "Alex", 5) - 0.92).abs() < 1e-9, "a kill that saved a villager: 6 % more");
+        for _ in 0..10 {
+            note_help(&mut list, "Alex", 5, true);
+        }
+        assert!((defender_mult(&list, "Alex", 6) - 0.80).abs() < 1e-9, "at most 20 %, through the day after");
+        assert_eq!(defender_mult(&list, "Alex", 7), 1.0, "two days at most");
+        assert_eq!(defender_mult(&list, "Steve", 5), 1.0);
+        // a later threat starts over
+        note_help(&mut list, "Alex", 9, false);
+        assert_eq!((list.len(), list[0].pct, list[0].until_day), (1, KILL_PCT, 9 + DEFENDER_DAYS));
+        prune_defenders(&mut list, 10);
+        assert_eq!(list.len(), 1);
+        prune_defenders(&mut list, 11);
+        assert!(list.is_empty());
     }
 
     #[test]
@@ -360,8 +441,6 @@ mod tests {
         assert_eq!(held(act::MOURN, false, Prof::Farmer), None, "a funeral is as it was");
         assert_eq!(held(act::GATHER, true, Prof::Farmer), None);
         for p in Prof::ALL.iter() {
-            let (id, n) = gift(*p);
-            assert!(id > 0 && (1..=8).contains(&n));
             assert!(is_moment_item(feast_item(*p)));
         }
     }
