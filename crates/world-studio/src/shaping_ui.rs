@@ -732,7 +732,7 @@ mod tests {
         let broken_doc = crate::model::gen_value(&broken.gen);
         let docs = [(plain, Vec::new(), false), (filled.clone(), Vec::new(), false), (broken_doc, issues, false), (filled, Vec::new(), true)];
         for (n, (doc, issues, read_only)) in docs.iter().enumerate() {
-            let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only: *read_only, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only: *read_only, focus_ore: None, reg_names: &[] };
             for _ in 0..2 {
                 let mut ops = Vec::new();
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {

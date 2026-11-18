@@ -213,6 +213,46 @@ impl EntityContent {
         Ok(format!("Loaded {v} variant{}, {t} texture{} and {r} spawn rule{} from the world's packs.", plural(v), plural(t), plural(r)))
     }
 
+    /// Parts import (`.mcpart`): add variants, textures and spawn rules that were checked and renamed by the import plan. The problems of the ones
+    /// that could not be added.
+    pub fn add_imported(&mut self, variants: Vec<(String, EntityDef)>, textures: Vec<(String, Vec<u8>)>, rules: Vec<SpawnRule>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (stem, png) in textures {
+            match normalize_png(&png) {
+                Ok(s) => self.textures.push(TextureItem::from_sheet(&stem, s)),
+                Err(e) => problems.push(format!("the texture {stem} could not be added: {e}")),
+            }
+        }
+        for (name, def) in variants {
+            self.items.push(VariantItem { name, def });
+        }
+        self.rules.extend(rules);
+        if self.sel.is_none() && !self.items.is_empty() {
+            self.sel = Some(0);
+        }
+        problems
+    }
+
+    /// The PNG a texture of the page is stored as (what an import's undo compares with).
+    pub fn texture_png(&self, stem: &str) -> Option<Vec<u8>> {
+        self.textures.iter().find(|t| t.stem == stem).map(|t| t.png.clone())
+    }
+
+    /// Takes back what [`Self::add_imported`] added: the variants and textures that are still as imported and one spawn rule equal to each added.
+    pub fn remove_imported(&mut self, variants: &[(String, EntityDef)], textures: &[(String, Vec<u8>)], rules: &[SpawnRule]) {
+        // (only what still equals what the import added: a variant the person edited or made again under the name stays)
+        self.items.retain(|i| !variants.iter().any(|(n, d)| *n == i.name && *d == i.def));
+        self.textures.retain(|t| !textures.iter().any(|(s, p)| *s == t.stem && *p == t.png));
+        for r in rules {
+            if let Some(at) = self.rules.iter().rposition(|x| x == r) {
+                self.rules.remove(at);
+            }
+        }
+        self.sel = self.sel.filter(|i| *i < self.items.len()).or(if self.items.is_empty() { None } else { Some(0) });
+        self.sel_tex = self.sel_tex.filter(|i| *i < self.textures.len());
+        self.biome_edit = None;
+    }
+
     fn import_texture(&mut self, path: &Path, stem_hint: Option<&str>) -> Result<usize, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let sheet = normalize_png(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -762,6 +802,7 @@ fn edit_variant(ui: &mut egui::Ui, it: &mut VariantItem, textures: &mut Vec<Text
             if ui.button("Add a spawn rule for it").on_hover_text("Add a row for this variant on the Spawns page").clicked() {
                 *to_spawns = true;
             }
+            crate::parts_ui::export_button(ui, crate::parts::Kind::Entity, &it.name);
             if ui.button("Remove the variant").on_hover_text("Take it out of the pack being made. Mobs of it in a world become the plain base mob").clicked() {
                 *remove = true;
             }

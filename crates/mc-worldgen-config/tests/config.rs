@@ -275,8 +275,8 @@ fn bad_files_give_readable_errors() {
 
 #[test]
 fn newer_and_too_old_formats_are_refused() {
-    let e = WorldgenConfig::load(r#"{"format":3}"#).unwrap_err().to_string();
-    assert!(e.contains("newer version") && e.contains("up to format 2"), "{e}");
+    let e = WorldgenConfig::load(r#"{"format":4}"#).unwrap_err().to_string();
+    assert!(e.contains("newer version") && e.contains("up to format 3"), "{e}");
     let e = WorldgenConfig::load(r#"{"format":0}"#).unwrap_err().to_string();
     assert!(e.contains("too old"), "{e}");
 }
@@ -284,7 +284,7 @@ fn newer_and_too_old_formats_are_refused() {
 #[test]
 fn the_real_migration_table_ends_at_the_current_format() {
     assert_eq!(FIRST_FORMAT as usize + MIGRATIONS.len(), FORMAT_VERSION as usize);
-    assert_eq!((FORMAT_VERSION, BASE_FORMAT), (2, 1));
+    assert_eq!((FORMAT_VERSION, BASE_FORMAT), (3, 1));
     assert_eq!(WorldgenConfig::vanilla().to_value()["format"], json!(1));
 }
 
@@ -556,4 +556,104 @@ fn a_config_with_lakes_switched_off_is_written_in_format_2_and_everything_else_s
     assert_eq!(WorldgenConfig::from_value_with_migrations(v.to_value(), 1, &[]).unwrap(), v);
     // this build still loads a format-1 file written before the switches existed
     assert_eq!(WorldgenConfig::load(r#"{"format":1}"#).unwrap().gen.features.water_lake_chance, 4.0);
+}
+
+// ---- per-biome caves, ravines and surface ruins (Studio audit C): format 3 ---------------------------------------------------
+
+#[test]
+fn carve_amounts_accept_zero_to_four_and_refuse_the_rest() {
+    let bad = |edit: &dyn Fn(&mut GenConfig)| {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        c.validate().iter().map(|i| i.path.clone()).collect::<Vec<_>>()
+    };
+    for v in [0.0, 0.05, 1.0, 2.5, MAX_CARVE_AMOUNT] {
+        assert!(bad(&|g| g.decorators[4].cave_amount = Some(v)).is_empty(), "{v}");
+        assert!(bad(&|g| g.decorators[4].ravine_amount = Some(v)).is_empty(), "{v}");
+    }
+    assert_eq!(bad(&|g| g.decorators[4].cave_amount = Some(-0.5)), ["decorators[4].cave_amount"]);
+    assert_eq!(bad(&|g| g.decorators[2].ravine_amount = Some(MAX_CARVE_AMOUNT + 0.5)), ["decorators[2].ravine_amount"]);
+    assert_eq!(bad(&|g| g.decorators[1].cave_amount = Some(f64::NAN)), ["decorators[1].cave_amount"]);
+    assert!(bad(&|g| g.decorators[1].surface_ruins = Some(false)).is_empty());
+    // a custom biome's own decorator is checked under its path
+    let mut c = WorldgenConfig::vanilla();
+    let mut b = BandBiome::deep_caverns();
+    b.decorator.cave_amount = Some(9.0);
+    c.gen.band_biomes.push(b);
+    assert!(c.validate().iter().any(|i| i.path == "band_biomes[0].decorator.cave_amount"), "{:?}", c.validate());
+}
+
+#[test]
+fn per_biome_carve_and_ruins_keys_are_absent_when_unset_and_round_trip_when_set() {
+    // the vanilla config has none of them, and writes none (the pinned hash is unchanged)
+    let v = WorldgenConfig::vanilla();
+    assert!(v.gen.decorators.iter().all(|d| d.cave_amount.is_none() && d.ravine_amount.is_none() && d.surface_ruins.is_none()));
+    let rows = serde_json::to_string(&v.to_value()["decorators"]).unwrap();
+    for key in ["cave_amount", "ravine_amount", "surface_ruins"] {
+        assert!(!rows.contains(key), "{key}");
+    }
+    assert_eq!(v.content_hash(), VANILLA_HASH);
+    let mut c = WorldgenConfig::vanilla();
+    c.gen.decorators[4].cave_amount = Some(0.0);
+    c.gen.decorators[4].ravine_amount = Some(2.5);
+    c.gen.decorators[2].surface_ruins = Some(true);
+    c.gen.decorators[1].surface_ruins = Some(false);
+    assert_ne!(c.content_hash(), v.content_hash());
+    let back = roundtrip(&c);
+    assert_eq!(back, c);
+    assert_eq!((back.gen.decorators[4].cave_amount, back.gen.decorators[4].ravine_amount), (Some(0.0), Some(2.5)));
+    assert_eq!((back.gen.decorators[2].surface_ruins, back.gen.decorators[1].surface_ruins, back.gen.decorators[3].surface_ruins), (Some(true), Some(false), None));
+    assert_eq!(WorldgenConfig::load(&c.pretty_json()).unwrap(), c);
+    // a whole number is written as an integer
+    assert!(c.canonical_json().contains("\"cave_amount\":0"));
+    // a null is the same as absent (the Studio's "world value"); an unknown key next to them is still refused
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["cave_amount"] = Value::Null;
+    doc["decorators"][3]["surface_ruins"] = Value::Null;
+    let loaded = WorldgenConfig::load(&doc.to_string()).unwrap();
+    assert_eq!((loaded.gen.decorators[3].cave_amount, loaded.gen.decorators[3].surface_ruins), (None, None));
+    let mut doc: Value = serde_json::from_str(&v.canonical_json()).unwrap();
+    doc["decorators"][3]["cave_amounts"] = json!(2);
+    assert!(WorldgenConfig::load(&doc.to_string()).is_err(), "unknown keys are refused");
+}
+
+#[test]
+fn a_config_with_per_biome_caves_or_ruins_is_format_3_and_old_configs_still_load() {
+    let v = WorldgenConfig::vanilla();
+    for (what, edit) in [
+        ("a cave amount", (&|g: &mut GenConfig| g.decorators[4].cave_amount = Some(1.0)) as &dyn Fn(&mut GenConfig)),
+        ("a ravine amount", &|g| g.decorators[4].ravine_amount = Some(0.0)),
+        ("a ruins switch", &|g| g.decorators[4].surface_ruins = Some(false)),
+        ("a custom biome's amount", &|g| {
+            let mut b = BandBiome::deep_caverns();
+            b.decorator.cave_amount = Some(2.0);
+            g.band_biomes.push(b);
+        }),
+        ("with a lake switch too", &|g| {
+            g.features.water_lake_chance = 0.0;
+            g.decorators[4].cave_amount = Some(0.5);
+        }),
+    ] {
+        let mut c = WorldgenConfig::vanilla();
+        edit(&mut c.gen);
+        assert_eq!(c.format(), 3, "{what}");
+        assert_eq!(c.to_value()["format"], json!(3), "{what}");
+        assert!(c.canonical_json().contains("\"format\":3"), "{what}");
+        assert_eq!(roundtrip(&c), c, "{what}");
+        // a format-2 build (the table up to the lake switches) refuses the file as newer instead of tripping over an unknown key
+        let e = WorldgenConfig::from_value_with_migrations(c.to_value(), FIRST_FORMAT, &MIGRATIONS[..1]).unwrap_err();
+        assert!(matches!(e, ConfigError::Format(_)) && e.to_string().contains("newer version of the game"), "{what}: {e}");
+    }
+    // the lake switches alone stay format 2, everything older format 1
+    let mut lakes = WorldgenConfig::vanilla();
+    lakes.gen.decorators[4].water_lake_chance = Some(0.0);
+    assert_eq!(lakes.format(), 2);
+    assert_eq!(v.format(), 1);
+    // old configs load with every new key unset: a format-1 and a format-2 file written before audit C
+    assert_eq!(WorldgenConfig::load(r#"{"format":1}"#).unwrap().gen, GenConfig::default());
+    assert_eq!(WorldgenConfig::load(&lakes.pretty_json()).unwrap(), lakes);
+    let old2 = WorldgenConfig::load(r#"{"format":2,"features":{"water_lake_chance":0}}"#).unwrap();
+    assert!(old2.gen.decorators.iter().all(|d| d.cave_amount.is_none() && d.ravine_amount.is_none() && d.surface_ruins.is_none()));
+    // and a format-2 build reads them as before (they use nothing of format 3)
+    assert_eq!(WorldgenConfig::from_value_with_migrations(lakes.to_value(), FIRST_FORMAT, &MIGRATIONS[..1]).unwrap(), lakes);
 }

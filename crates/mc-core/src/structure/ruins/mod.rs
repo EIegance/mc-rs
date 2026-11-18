@@ -157,6 +157,25 @@ pub fn deep_set() -> &'static [Arc<PreparedStructure>] {
     SET.get_or_init(|| build(DEEP))
 }
 
+/// Whether `key` is one of the built-in surface ruins.
+pub fn is_surface_key(key: &str) -> bool {
+    surface_set().iter().any(|p| p.key == key)
+}
+
+/// Studio audit C: the biomes whose decorator row sets `surface_ruins` (id, may start), a vanilla row before a custom biome's own (as
+/// `GenConfig::decorator` looks them up). Empty = the ruins' own biome lists everywhere.
+pub fn surface_ruin_biomes(cfg: &crate::gen_config::GenConfig) -> Vec<(i32, bool)> {
+    let mut out: Vec<(i32, bool)> = cfg.decorators.iter().filter_map(|d| Some((d.biome, d.surface_ruins?))).collect();
+    for b in &cfg.band_biomes {
+        if let Some(may) = b.decorator.surface_ruins {
+            if !cfg.decorators.iter().any(|d| d.biome == b.id) {
+                out.push((b.id, may));
+            }
+        }
+    }
+    out
+}
+
 /// The world's custom structures with the surface ruins added when `on` (`None` stays `None` when off: vanilla).
 pub fn with_surface_ruins(cs: Option<Arc<CustomStructures>>, on: bool) -> Option<Arc<CustomStructures>> {
     if !on {

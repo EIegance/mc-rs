@@ -230,6 +230,45 @@ mod tests {
         assert_eq!(change(&|g| g.band_biomes[1].temperature = 0.5), Change3d::Everything);
         assert_eq!(change(&|g| g.bands[1].above = Some(150)), Change3d::Everything);
         assert_eq!(change(&|g| g.bands.swap(0, 1)), Change3d::Everything);
+        // (Studio audit C) a biome's cave or ravine amount recarves; its surface ruins switch is population; the side view follows the amounts
+        assert_eq!(change(&|g| g.band_biomes[1].decorator.cave_amount = Some(0.0)), Change3d::Carvers);
+        assert_eq!(change(&|g| g.decorators[4].ravine_amount = Some(2.0)), Change3d::Carvers);
+        assert_eq!(change(&|g| g.decorators[4].surface_ruins = Some(false)), Change3d::Population);
+        let mut g = base.clone();
+        g.decorators[4].cave_amount = Some(0.5);
+        assert_ne!(crate::side::shape_key(7, &g), crate::side::shape_key(7, &base));
+    }
+
+    /// Studio audit: the layers, sculpted stamps and rock strata of a biome and the top-level rock formations shape the ground, so an edit of one
+    /// remakes the 3D view, the map's heights and the side view (they used to keep the old terrain until another edit happened).
+    #[test]
+    fn terrain_shaping_edits_of_a_biome_and_the_formations_reach_every_preview() {
+        use mc_worldgen_config::{Formation, FormationKind, LayerKind, NoiseShape, StampRef, StampScatter, Strata, StrataBand, TerrainLayer};
+        let mut base = GenConfig { band_biomes: vec![mc_worldgen_config::BandBiome::frozen_peaks()], bands: vec![mc_worldgen_config::BandRule::frozen_peaks()], ..GenConfig::default() };
+        base.band_biomes[0].base_height = Some(0.1);
+        let k0 = Keys::of(7, &base);
+        let mut engine = MapEngine::new(1);
+        assert_eq!(engine.set_inputs(7, &base), Change::All);
+        type Edit = (&'static str, Box<dyn Fn(&mut GenConfig)>);
+        let edits: Vec<Edit> = vec![
+            ("layers", Box::new(|g| g.band_biomes[0].layers.push(TerrainLayer::new(LayerKind::Noise { shape: NoiseShape::Plain, scale: 64.0, octaves: 2, amplitude: 3.0, warp: 0.0 })))),
+            ("stamps", Box::new(|g| g.band_biomes[0].stamps.push(StampScatter::new(StampRef { name: "crater".into(), sha: "0".repeat(64) })))),
+            ("strata", Box::new(|g| g.band_biomes[0].strata.push(Strata::new(vec![StrataBand::new(1, 0, 2)])))),
+            ("formations", Box::new(|g| g.formations.push(Formation::new(FormationKind::Pillar)))),
+        ];
+        for (what, edit) in &edits {
+            let mut g = base.clone();
+            edit(&mut g);
+            assert_eq!(Keys::of(7, &g).change_from(&k0), Change3d::Everything, "{what}: the 3D view");
+            assert_ne!(crate::side::shape_key(7, &g), crate::side::shape_key(7, &base), "{what}: the side view");
+            assert_eq!(engine.set_inputs(7, &g), Change::Heights, "{what}: the map");
+            assert_eq!(engine.set_inputs(7, &base), Change::Heights, "{what}: back");
+        }
+        // an edit that shapes nothing still remakes nothing
+        let mut g = base.clone();
+        g.band_biomes[0].colors.sky = 0x123456;
+        assert_eq!(Keys::of(7, &g).change_from(&k0), Change3d::None);
+        assert_eq!(crate::side::shape_key(7, &g), crate::side::shape_key(7, &base));
     }
 
     /// The population pages rerun stage 2 only: a request after such an edit keeps the cached raw chunks (and for caves the

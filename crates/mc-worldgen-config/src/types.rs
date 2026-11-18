@@ -107,6 +107,10 @@ pub struct GenConfig {
     /// left out of the document and the config hash while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formations: Vec<crate::formations::Formation>,
+    /// Custom features (the Studio's feature builder): boulders, rock piles, fallen logs, arches... built from shape primitives and scattered by
+    /// placement rules (`custom_features.rs`). Empty (the default, and vanilla) = none; left out of the document and the config hash while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_features: Vec<crate::custom_features::CustomFeature>,
     /// The Beta 1.7.3 terrain mode (WG-BETA-1, `mc-core/src/beta/`): the whole world is made by the b1.7.3 generator (its terrain, caves and population,
     /// with the 11 `beta_*` biomes of [`BandBiome::beta_set`]). `None` (the default, and vanilla) = the 1.6.4 generator; left out of the document and
     /// the config hash while `None`.
@@ -139,6 +143,7 @@ impl GenConfig {
             bands: Vec::new(),
             band_biomes: Vec::new(),
             formations: Vec::new(),
+            custom_features: Vec::new(),
             beta: None,
         }
     }
@@ -169,6 +174,15 @@ impl GenConfig {
     /// The band biome with this name (WG-E1).
     pub fn band_biome_named(&self, name: &str) -> Option<&BandBiome> {
         self.band_biomes.iter().find(|b| b.name == name)
+    }
+
+    /// A custom biome has two class keys: its own `kind` (what the editor's Class row writes) and its decorator's (what generation reads for the
+    /// tree and plant choice and the class extras). This copies the first into the second, so the Class the editor shows is the one that generates.
+    /// Vanilla biomes have no entry and are untouched.
+    pub fn sync_biome_classes(&mut self) {
+        for b in &mut self.band_biomes {
+            b.decorator.kind = b.kind;
+        }
     }
 
     /// The decorator of a biome id.
@@ -691,6 +705,29 @@ pub struct BiomeDecorator {
     /// A lava lake in a chunk whose biome this is: 1 chunk in this many; 0 = none. Absent = `features.lava_lake_chance`.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
     pub lava_lake_chance: Option<f64>,
+    /// Studio audit C: the vanilla caves (`carvers.caves`) in the columns of this biome, as a multiple of the world's: 0 = none, 0.5 = half
+    /// of the cave systems, 2 = twice as many (0 to [`MAX_CARVE_AMOUNT`]). Absent = 1, the world's caves exactly (vanilla). A cave system
+    /// that crosses into a biome with a smaller amount stops at the border. Read in the overworld's surface columns only (not the deep).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub cave_amount: Option<f64>,
+    /// Studio audit C: the vanilla ravines (`carvers.ravines`) in the columns of this biome, as [`cave_amount`](Self::cave_amount). Absent = 1.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub ravine_amount: Option<f64>,
+    /// Studio audit C: whether the built-in surface ruins (`structures.surface_ruins`) may start in this biome. Absent = their own biome
+    /// lists (grassy vanilla land; none in a custom biome); `true` = they may start here too; `false` = never here. The world switch
+    /// `structures.surface_ruins` still has to be on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_ruins: Option<bool>,
+}
+
+/// The largest per-biome cave or ravine amount (`BiomeDecorator::cave_amount`): four times the world's caves.
+pub const MAX_CARVE_AMOUNT: f64 = 4.0;
+
+impl BiomeDecorator {
+    /// Whether this row sets any of the per-biome switches of format 3 (cave / ravine amount, surface ruins).
+    pub fn uses_format_3(&self) -> bool {
+        self.cave_amount.is_some() || self.ravine_amount.is_some() || self.surface_ruins.is_some()
+    }
 }
 
 /// A height range `[min, max)` drawn as `nextInt(max - min) + min`.
@@ -1349,6 +1386,9 @@ impl BandBiome {
             place_lakes: false,
             water_lake_chance: None,
             lava_lake_chance: None,
+            cave_amount: None,
+            ravine_amount: None,
+            surface_ruins: None,
         }
     }
 

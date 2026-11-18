@@ -874,6 +874,8 @@ pub struct StructureFeature {
     /// STRUCTURES-1: standalone structures (by key) that make no NEW starts (the active config has the built-in ruins off); the starts already
     /// saved keep placing their pieces.
     no_start_keys: Vec<String>,
+    /// Studio audit C: the biomes (id, may start) whose own surface ruins switch replaces the built-in surface ruins' biome lists.
+    ruin_biomes: Vec<(i32, bool)>,
 }
 
 /// The constructor options of the structure features (`VillageStructure(Map)`, `MineshaftStructure(Map)`,
@@ -977,12 +979,18 @@ impl StructureFeature {
             custom_structs: None,
             pending_custom: None,
             no_start_keys: Vec::new(),
+            ruin_biomes: Vec::new(),
         }
     }
 
     /// STRUCTURES-1: the standalone structures that make no new starts (see `no_start_keys`).
     pub fn set_no_start_keys(&mut self, keys: Vec<String>) {
         self.no_start_keys = keys;
+    }
+
+    /// Studio audit C: the per-biome surface ruins switches of the active config (`crate::structure::ruins::surface_ruin_biomes`).
+    pub fn set_ruin_biomes(&mut self, rules: Vec<(i32, bool)>) {
+        self.ruin_biomes = rules;
     }
 
     /// ST-4: the world's custom structures (`None` = vanilla). The pieces of the starts already made are bound to them again.
@@ -1331,7 +1339,14 @@ impl StructureFeature {
             let (key, at) = bed.standalone_at.as_ref()?;
             return if (sx, sz) == *at { cs.get(key).cloned() } else { None };
         }
-        cs.items.iter().find(|p| !p.is_village() && !self.no_start_keys.contains(&p.key) && custom::is_start_chunk(p, sx, sz, ctx)).cloned()
+        cs.items
+            .iter()
+            .find(|p| {
+                // (the per-biome switches apply to the built-in surface ruins only; a pack's structure keeps its own list)
+                let rules: &[(i32, bool)] = if !self.ruin_biomes.is_empty() && ruins::is_surface_key(&p.key) { &self.ruin_biomes } else { &[] };
+                !p.is_village() && !self.no_start_keys.contains(&p.key) && custom::is_start_chunk_with(p, sx, sz, ctx, rules)
+            })
+            .cloned()
     }
 
     fn create_start(&mut self, sx: i32, sz: i32, ctx: &mut StartContext) -> StructureStart {

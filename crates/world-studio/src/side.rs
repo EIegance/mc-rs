@@ -148,13 +148,16 @@ pub struct SideEngine {
 pub fn shape_key(seed: i64, gen: &GenConfig) -> String {
     let j = |v: Result<String, serde_json::Error>| v.unwrap_or_default();
     format!(
-        "{seed}|{}|{}|{}|{}|{}|{}",
+        "{seed}|{}|{}|{}|{}|{}|{}|{}|{}",
         j(serde_json::to_string(&gen.terrain)),
         j(serde_json::to_string(&gen.surface)),
         j(serde_json::to_string(&gen.layers)),
         j(serde_json::to_string(&gen.carvers)),
+        // (Studio audit C: the per-biome cave and ravine amounts)
+        mc_core::overworld::carve_amounts_key(gen),
         j(serde_json::to_string(&gen.deep)),
-        band_surface_key(gen)
+        band_surface_key(gen),
+        j(serde_json::to_string(&gen.formations))
     )
 }
 

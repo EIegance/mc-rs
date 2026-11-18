@@ -53,6 +53,9 @@ pub fn decorators() -> Vec<BiomeDecorator> {
             place_lakes,
             water_lake_chance: None,
             lava_lake_chance: None,
+            cave_amount: None,
+            ravine_amount: None,
+            surface_ruins: None,
         })
         .collect()
 }

@@ -328,3 +328,40 @@ fn deep_ruins_follow_the_deep_section_of_the_config() {
     assert!(plain.ruin_tiles(cx, cz).is_empty());
     assert!(!on.ruin_tiles(cx, cz).is_empty());
 }
+
+// ------------------------------------------------------------------------------------------------------------------------------ per-biome switch
+
+/// A ruins config with every column forced to `biome`, and that biome's own `surface_ruins` switch.
+fn ruins_config_in(biome: i32, switch: Option<bool>) -> Arc<crate::gen_config::GenConfig> {
+    let mut cfg = crate::gen_config::GenConfig::vanilla(WorldGeneratorType::Default);
+    cfg.structures.surface_ruins = true;
+    cfg.layers.test_bed = Some(mc_worldgen_config::ForceBiome { biome, cx: 0, cz: 0, radius: 1 << 24 });
+    cfg.decorators.iter_mut().find(|d| d.biome == biome).expect("a vanilla row").surface_ruins = switch;
+    Arc::new(cfg)
+}
+
+fn starts_in(biome: i32, switch: Option<bool>) -> usize {
+    let seed = DOC_SEED;
+    let mut src = ChunkSource::with_config(seed, WorldGeneratorType::Default, true, ruins_config_in(biome, switch));
+    src.set_custom_structures(None);
+    scan_from(&mut src, seed, 0, 0);
+    ruin_starts(&src)
+}
+
+/// Studio audit C: a biome's own switch replaces the ruins' biome lists for that biome; unset keeps them.
+#[test]
+fn a_biomes_surface_ruins_switch_allows_or_forbids_them() {
+    // plains are on every surface ruin's list: unset = ruins, off = none
+    let plains = starts_in(1, None);
+    assert!(plains > 0);
+    assert_eq!(starts_in(1, Some(true)), plains, "on where the lists already allow them: the same starts");
+    assert_eq!(starts_in(1, Some(false)), 0, "off: no surface ruin starts in plains");
+    // a desert is on no list: unset = none, on = ruins (the same grid as the plains: the lists only filter)
+    assert_eq!(starts_in(2, None), 0);
+    assert_eq!(starts_in(2, Some(true)), plains, "on: every surface ruin may start in the desert");
+    // the rules of a config
+    let cfg = ruins_config_in(2, Some(true));
+    assert_eq!(surface_ruin_biomes(&cfg), vec![(2, true)]);
+    assert!(surface_ruin_biomes(&crate::gen_config::GenConfig::default()).is_empty(), "unset everywhere: no rules (the old code path)");
+    assert!(is_surface_key("builtin:watchtower") && !is_surface_key("builtin:deep_crypt"));
+}

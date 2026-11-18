@@ -80,6 +80,15 @@ pub fn placing_reads_neighbours(id: i32) -> bool {
         145 | 122 | 8 | 9 | 10 | 11 | 54 | 146 | 119 | 50 | 75 | 76 | 66 | 27 | 28 | 157 | 55 | 132 | 29 | 33 | 93 | 94 | 149 | 150 | 23 | 158 | 61 | 62 | 46 | 51 | 123 | 124 | 154
     )
 }
+/// A block a tree's foot (`decor.base_block`) may not be: a fluid (it flows on its first update), a falling block (sand, gravel, the anvil and
+/// the dragon egg fall), fire or a portal, a block that keeps a tile entity (a chest or a spawner placed by a tree has none), or one whose
+/// placing reads its neighbours.
+pub fn is_unsafe_ground_block(id: i32) -> bool {
+    matches!(
+        id,
+        8..=11 | 12 | 13 | 122 | 145 | 51 | 90 | 119 | 23 | 25 | 52 | 54 | 61 | 62 | 63 | 68 | 84 | 116 | 117 | 130 | 137 | 138 | 140 | 144 | 146 | 149 | 150 | 151 | 154 | 158
+    ) || placing_reads_neighbours(id)
+}
 const DISC_WHY: &str = "the patch radius is nextInt(size - 2) + 2, which needs a size of at least 3";
 /// The top of the tallest world (`WorldBounds`); the carvers and the terrain may reach it.
 const MAX_TALL_Y: i32 = 512;
@@ -126,6 +135,15 @@ impl Validator<'_> {
     fn chance_or_off(&mut self, path: &str, v: f64) {
         if v != 0.0 {
             self.chance_to(path, v, 1_000_000.0);
+        }
+    }
+
+    /// Studio audit C: a biome's cave and ravine amounts (0 = none, up to `MAX_CARVE_AMOUNT` times the world's).
+    fn carve_amounts(&mut self, p: &str, d: &crate::types::BiomeDecorator) {
+        for (n, v) in [("cave_amount", d.cave_amount), ("ravine_amount", d.ravine_amount)] {
+            if let Some(v) = v {
+                self.float(&format!("{p}.{n}"), v, 0.0, crate::types::MAX_CARVE_AMOUNT);
+            }
         }
     }
 
@@ -234,6 +252,7 @@ impl Validator<'_> {
         self.deep(c);
         self.bands(c);
         self.formations(c);
+        self.custom_features(c);
     }
 
     fn terrain(&mut self, c: &GenConfig) {
@@ -408,6 +427,17 @@ impl Validator<'_> {
     fn cave_kinds(&mut self, q: &str, e: &crate::caves::ExtraCarver, rows: i32) {
         use crate::caves::ExtraKind;
         self.float(&format!("{q}.pillars"), e.pillars, 0.0, 1.0);
+        if e.carves.len() > crate::caves::MAX_CARVES {
+            self.err(&format!("{q}.carves"), format!("at most {} blocks (got {})", crate::caves::MAX_CARVES, e.carves.len()));
+        }
+        for (j, &b) in e.carves.iter().enumerate() {
+            // (bedrock and the fluids are never cut)
+            if matches!(b, 7..=11) {
+                self.err(&format!("{q}.carves[{j}]"), format!("block {b} is never carved (bedrock, water and lava stay)"));
+            } else {
+                self.block(&format!("{q}.carves[{j}]"), b);
+            }
+        }
         if e.scale != 0.0 {
             self.float(&format!("{q}.scale"), e.scale, 8.0, 512.0);
         }
@@ -540,6 +570,7 @@ impl Validator<'_> {
             if let Some(v) = d.lava_lake_chance {
                 self.chance_or_off(&format!("{p}.lava_lake_chance"), v);
             }
+            self.carve_amounts(&p, d);
         }
         // The generator looks every biome up; vanilla ids must all have an entry, and so must the table's biomes.
         for id in 0..=biome::LAST_VANILLA {
@@ -740,6 +771,13 @@ impl Validator<'_> {
             }
             for (j, b) in t.soil.iter().enumerate() {
                 self.block(&format!("{q}.soil[{j}]"), *b);
+            }
+            if let Some(b) = t.decor.as_ref().and_then(|d| d.base_block) {
+                let f = format!("{q}.decor.base_block.block.id");
+                self.block(&f, b.block.id);
+                if is_unsafe_ground_block(b.block.id) {
+                    self.err(&f, format!("block {} cannot lie in the ground: it flows, falls, burns or needs a tile entity (use a solid block)", b.block.id));
+                }
             }
         }
         if !d.custom_trees.is_empty() {
@@ -1218,6 +1256,7 @@ impl Validator<'_> {
             if let Some(v) = b.decorator.lava_lake_chance {
                 self.chance_or_off(&format!("{p}.decorator.lava_lake_chance"), v);
             }
+            self.carve_amounts(&format!("{p}.decorator"), &b.decorator);
             for (list_name, list) in [("monsters", &b.spawns.monsters), ("creatures", &b.spawns.creatures), ("ambient", &b.spawns.ambient), ("water", &b.spawns.water)] {
                 for (j, e) in list.iter().enumerate() {
                     let q = format!("{p}.spawns.{list_name}[{j}]");
@@ -1370,6 +1409,18 @@ impl Validator<'_> {
         let known = |id: i32| ctx.knows(id) || ids.contains(&id);
         let region_known = |n: &str| c.layers.regions.iter().any(|r| r.name == n);
         for (path, message) in crate::formations::problems(&c.formations, &known, &region_known) {
+            self.err(&path, message);
+        }
+    }
+
+    /// Custom features (the feature builder): ranges, blocks, the biome ids the placement names.
+    fn custom_features(&mut self, c: &GenConfig) {
+        if c.custom_features.is_empty() {
+            return;
+        }
+        let (ctx, ids) = (self.ctx, self.defined.clone());
+        let known = |id: i32| ctx.knows(id) || ids.contains(&id);
+        for (path, message) in crate::custom_features::problems(&c.custom_features, &known) {
             self.err(&path, message);
         }
     }

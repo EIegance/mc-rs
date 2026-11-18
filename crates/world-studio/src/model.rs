@@ -110,7 +110,9 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(cfg: WorldgenConfig) -> Self {
+    pub fn new(mut cfg: WorldgenConfig) -> Self {
+        // (a pack made before the Class row wrote both keys: the class shown is the class that generates)
+        cfg.gen.sync_biome_classes();
         let mut e = Self { saved: cfg.clone(), cfg, undo: Vec::new(), redo: Vec::new(), undo_steps: Vec::new(), redo_steps: Vec::new(), last: None, doc: Value::Null, issues: Vec::new(), hash: String::new() };
         e.refresh();
         e
@@ -191,7 +193,8 @@ impl Editor {
         true
     }
 
-    fn commit(&mut self, next: WorldgenConfig, key: &str, change: Option<(Value, Value)>, now: f64) {
+    fn commit(&mut self, mut next: WorldgenConfig, key: &str, change: Option<(Value, Value)>, now: f64) {
+        next.gen.sync_biome_classes();
         let merge = matches!(&self.last, Some((k, t)) if k == key && (now - t).abs() < COALESCE_SECS) && !self.undo.is_empty();
         if merge {
             // (a run of edits of one value is one step: it keeps the first old value and shows the last new one)

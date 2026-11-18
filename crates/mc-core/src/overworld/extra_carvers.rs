@@ -103,7 +103,12 @@ struct Sink<'a> {
     masks: Vec<Option<placement::ColMask>>,
     /// The regions near the chunk, for the volcano hollows (WG-VOLC; empty without a hollow).
     anchors: &'a [crate::overworld::RegionAnchor],
+    /// The cells a carver emptied under sand or gravel ([`Sink::hold_up`]).
+    hold: Vec<usize>,
 }
+
+/// Gravel (the biome module names no constant for it).
+const GRAVEL: u8 = 13;
 
 /// A cell must hold at least this many blocks of a carver to take its band biome.
 const TAG_MIN: u8 = 4;
@@ -190,6 +195,8 @@ struct Rule<'a> {
     record: bool,
     /// The new kinds change only these rows.
     clip: Option<(i32, i32)>,
+    /// Blocks the carver cuts besides stone, dirt and grass (`ExtraCarver::carves`; empty = the three, as ever).
+    also: &'a [i32],
 }
 
 impl<'a> Rule<'a> {
@@ -211,6 +218,7 @@ impl<'a> Rule<'a> {
                 (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))),
                 (a, b) => a.or(b),
             },
+            also: &e.carves,
         }
     }
 }
@@ -232,7 +240,7 @@ impl Sink<'_> {
         }
         let idx = ((x * 16 + z) * self.col_h + row) as usize;
         let b = self.blocks[idx];
-        if b != block::STONE && b != block::DIRT && b != block::GRASS {
+        if b != block::STONE && b != block::DIRT && b != block::GRASS && !(b > block::LAVA && rule.also.contains(&(b as i32))) {
             return;
         }
         let new = if row < rule.fill_level { rule.fill } else { rule.new };
@@ -242,6 +250,9 @@ impl Sink<'_> {
         }
         self.blocks[idx] = new;
         self.note(rule, x, z, row, idx);
+        if matches!(above, block::SAND | GRAVEL) {
+            self.hold.push(idx);
+        }
         if new == block::AIR {
             if above == block::SNOW_LAYER {
                 self.blocks[idx + 1] = block::AIR;
@@ -310,6 +321,26 @@ impl Sink<'_> {
         }
         self.blocks[idx] = if row < rule.fill_level { rule.fill } else { rule.new };
         self.note(rule, x, z, row, idx);
+        if matches!(self.blocks[idx + 1], block::SAND | GRAVEL) {
+            self.hold.push(idx);
+        }
+    }
+
+    /// Sand or gravel left over a cell a carver emptied would fall at its first update: once every carver ran, such a block becomes sandstone
+    /// or stone (as later versions do). A sand block a later carver removed, or a cell a later carver did not leave empty, is left alone, so
+    /// the order the carvers ran in does not matter. Only the extra carvers do this; the vanilla carvers' sand floats as it does in 1.6.4.
+    fn hold_up(&mut self) {
+        let hold = std::mem::take(&mut self.hold);
+        for idx in hold {
+            if !matches!(self.blocks[idx], block::AIR | block::FLOWING_WATER | block::WATER | block::FLOWING_LAVA | block::LAVA) {
+                continue;
+            }
+            match self.blocks[idx + 1] {
+                block::SAND => self.blocks[idx + 1] = block::SANDSTONE,
+                GRAVEL => self.blocks[idx + 1] = block::STONE,
+                _ => {}
+            }
+        }
     }
 
     /// A fluid zone: an air cell below the fill level becomes the fill.
@@ -393,6 +424,7 @@ pub(super) fn carve_extras_owned<'k>(
         foreign: false,
         masks: Vec::new(),
         anchors,
+        hold: Vec::new(),
     };
     let seed = seed as u64;
     sink.masks = placement::build_masks(seed, &k.extra, sink.base_x, sink.base_z);
@@ -453,6 +485,7 @@ pub(super) fn carve_extras_owned<'k>(
             fields::flood_zone(seed, idx, e, &mut sink);
         }
     }
+    sink.hold_up();
     for (idx, e) in k.extra.iter().enumerate() {
         if rules && e.enabled && !e.rules.is_empty() {
             rules::apply(seed, idx, e, &mut sink);
@@ -724,6 +757,53 @@ mod tests {
 
     fn cfg(e: ExtraCarver) -> CarverConfig {
         CarverConfig { extra: vec![e], ..CarverConfig::default() }
+    }
+
+    /// Audit 2026-11-17 #15: sand and gravel over a cell an extra carver emptied become sandstone and stone once the carvers ran; sand the
+    /// carver removed itself, or sand over a cell that is solid again, stays as it is.
+    #[test]
+    fn sand_and_gravel_over_a_carved_cell_are_held_up() {
+        let h = 64usize;
+        let mut blocks = stone_chunk(h);
+        let at = |x: i32, z: i32, row: i32| ((x * 16 + z) * h as i32 + row) as usize;
+        // column (1, 1): sand over row 20; column (2, 2): gravel over row 20; column (3, 3): two sand blocks over row 20, the lower one carved too
+        blocks[at(1, 1, 21)] = block::SAND;
+        blocks[at(2, 2, 21)] = GRAVEL;
+        blocks[at(3, 3, 21)] = block::SAND;
+        blocks[at(3, 3, 22)] = block::SAND;
+        // column (4, 4): sand over a cell that a later step fills again
+        blocks[at(4, 4, 21)] = block::SAND;
+        let mut e = ExtraCarver::new(ExtraKind::NoiseCaves, false);
+        e.carves = vec![12];
+        {
+            let mut sink = Sink {
+                blocks: &mut blocks,
+                col_h: h as i32,
+                base_x: 0,
+                base_z: 0,
+                biomes: None,
+                surface_at: &|_, _| block::GRASS,
+                carved: Vec::new(),
+                tags: None,
+                foreign: false,
+                masks: Vec::new(),
+                anchors: &[],
+                hold: Vec::new(),
+            };
+            let rule = Rule::of(&e, 0);
+            for (x, z) in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+                sink.carve(&rule, x, z, 20);
+            }
+            sink.carve(&rule, 3, 3, 21);
+            sink.blocks[at(4, 4, 20)] = block::STONE;
+            sink.hold_up();
+        }
+        assert_eq!(blocks[at(1, 1, 20)], block::AIR);
+        assert_eq!(blocks[at(1, 1, 21)], block::SANDSTONE, "sand over the hole");
+        assert_eq!(blocks[at(2, 2, 21)], block::STONE, "gravel over the hole");
+        assert_eq!(blocks[at(3, 3, 21)], block::AIR, "the carver took the lower sand");
+        assert_eq!(blocks[at(3, 3, 22)], block::SANDSTONE, "the upper sand is held");
+        assert_eq!(blocks[at(4, 4, 21)], block::SAND, "a filled cell holds its sand");
     }
 
     #[test]
@@ -1121,5 +1201,59 @@ mod tests {
         e.band_biome = None;
         let mut b = stone_chunk(128);
         assert!(carve_extras(12345, &cfg(e), (0, 0), &mut b, None, &|_, _| block::GRASS).is_none());
+    }
+}
+
+/// `ExtraCarver::carves` (WG-PRESETS-E): the extra blocks a carver may cut.
+#[cfg(test)]
+mod carves_tests {
+    use super::*;
+
+    const SAND: u8 = 12;
+
+    fn run(e: ExtraCarver, filled: u8) -> Vec<Vec<u8>> {
+        let k = CarverConfig { extra: vec![e], ..CarverConfig::default() };
+        [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .iter()
+            .map(|&chunk| {
+                let mut b = vec![filled; 256 * 128];
+                carve_extras(12345, &k, chunk, &mut b, None, &|_, _| block::GRASS);
+                b
+            })
+            .collect()
+    }
+
+    fn cheese(carves: Vec<i32>) -> ExtraCarver {
+        let mut e = ExtraCarver::new(ExtraKind::Cheese, false);
+        e.frequency = 0.5;
+        e.carves = carves;
+        e
+    }
+
+    #[test]
+    fn a_carver_cuts_only_stone_dirt_and_grass_unless_it_lists_more() {
+        // sand stays whole for a carver without the list (as ever)
+        assert!(run(cheese(Vec::new()), SAND).iter().all(|b| b.iter().all(|&c| c == SAND)));
+        // with sand in the list the same carver hollows it, and makes nothing but air
+        let cut = run(cheese(vec![SAND as i32]), SAND);
+        let air: usize = cut.iter().map(|b| b.iter().filter(|&&c| c == block::AIR).count()).sum();
+        assert!(air > 200, "{air} cells cut");
+        // (sand left over a cut cell is held up as sandstone, see `hold_up`)
+        assert!(cut.iter().all(|b| b.iter().all(|&c| c == SAND || c == block::AIR || c == block::SANDSTONE)));
+        // the cells are the ones the carver cuts in stone
+        let stone = run(cheese(Vec::new()), block::STONE);
+        for (a, b) in cut.iter().zip(&stone) {
+            assert!(a.iter().zip(b).all(|(x, y)| (*x == block::AIR) == (*y == block::AIR)));
+        }
+        // deterministic
+        assert_eq!(cut, run(cheese(vec![SAND as i32]), SAND));
+    }
+
+    #[test]
+    fn bedrock_and_fluids_are_never_cut_even_when_listed() {
+        for id in [block::BEDROCK, block::WATER, block::FLOWING_WATER, block::LAVA, block::FLOWING_LAVA] {
+            let out = run(cheese(vec![id as i32]), id);
+            assert!(out.iter().all(|b| b.iter().all(|&c| c == id)), "block {id}");
+        }
     }
 }

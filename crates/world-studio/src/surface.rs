@@ -40,6 +40,7 @@ pub(crate) fn all_biomes(cur: &Value) -> Vec<(i64, String)> {
 }
 
 /// How many placement entries (rows, variants, sub-biome rules) name the custom biome `id`.
+#[cfg(test)]
 pub fn entries_using(cur: &Value, id: i64) -> usize {
     let n = |list: &str, key: &str| arr(cur, list).iter().filter(|e| e.get(key).and_then(Value::as_i64) == Some(id)).count();
     n("layers.placements", "biome") + n("layers.rare_variants", "biome") + n("layers.sub_biomes", "biome")
@@ -61,14 +62,22 @@ fn with_item(cur: &Value, path: &str, item: Value) -> Value {
 
 /// A new surface biome: a plains-like biome with its terrain numbers set (height 0.1, variation 0.3) and the next free id, plus one weighted row
 /// (temperate regions, weight 1) that places it. One undo step.
-pub fn add_surface_biome(cur: &Value, reg: &[i32]) -> Option<(Op, String)> {
-    let name = unique_name(cur, "surface_biome");
+pub fn add_surface_biome(cur: &Value, reg: &[(String, i32)]) -> Option<(Op, String)> {
+    let name = unique_name(cur, "surface_biome", reg);
     let id = next_band_id(cur, reg)?;
     let mut biome = new_band_biome(id, &name);
     biome["base_height"] = json!(0.1);
     biome["height_variation"] = json!(0.3);
+    // (a surface biome is a column biome: it starts with the plains' decoration, not the band's bare one)
+    biome["decorator"] = crate::vertical::plains_decorator(id);
     let row = json!({"biome": id, "climate": "temperate", "weight": 1});
     Some((Op::Many(vec![("band_biomes".into(), with_item(cur, "band_biomes", biome)), ("layers.placements".into(), with_item(cur, "layers.placements", row))], format!("surface-new:{id}")), name))
+}
+
+/// The biome a new placement entry is made for: the one open in the biome editor (`selected`); without one, the first biome that `placed` (the ids
+/// the list already has) does not hold yet, else the first biome.
+pub fn biome_for_new_entry(custom: &[(i64, String)], selected: Option<i64>, placed: &[i64]) -> Option<i64> {
+    selected.filter(|s| custom.iter().any(|(i, _)| i == s)).or_else(|| custom.iter().map(|(i, _)| *i).find(|i| !placed.contains(i))).or_else(|| custom.first().map(|c| c.0))
 }
 
 /// A weighted row for the custom biome `id`.
@@ -117,6 +126,9 @@ pub fn set_shore(cur: &Value, i: usize, shore: Option<i64>) -> Option<Op> {
     Some(Op::Set(format!("layers.rare_variants[{i}]"), e))
 }
 
+/// The keys of a band biome that shape the land (a surface biome's; a band biome has none).
+pub const SHAPE_KEYS: [&str; 8] = ["base_height", "height_variation", "shaping", "surface_rules", "layers", "graph", "stamps", "strata"];
+
 /// Switches the terrain shape of band biome `idx` on (the plains' numbers) or off (the keys leave the biome: it is flat plains-like again).
 pub fn set_shape(cur: &Value, idx: usize, on: bool) -> Option<Op> {
     let mut b = arr(cur, "band_biomes").get(idx)?.clone();
@@ -125,8 +137,9 @@ pub fn set_shape(cur: &Value, idx: usize, on: bool) -> Option<Op> {
         o.entry("base_height").or_insert(json!(0.1));
         o.entry("height_variation").or_insert(json!(0.3));
     } else {
-        // (the shaping toolkit and the surface rules only work on a surface biome: they leave with its shape)
-        for k in ["base_height", "height_variation", "shaping", "surface_rules"] {
+        // (everything that shapes the land only works on a surface biome: the toolkit, the surface rules, the layers, the graph, the stamps and the
+        // strata leave with the shape, so the sections that hide with it cannot go on shaping the land; Undo brings them back)
+        for k in SHAPE_KEYS {
             o.remove(k);
         }
     }
@@ -166,24 +179,6 @@ pub fn size_control(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
 /// The range of a size factor (`mc_worldgen_config::BIOME_SIZE_MIN` .. `BIOME_SIZE_MAX`).
 const SIZE: Kind = Kind::Dec { lo: 0.25, hi: 4.0, step: 0.05 };
 const SIZE_TIP: &str = "How big this biome's patches are compared with the default, whatever the global biome size: 2 = twice as wide, 0.5 = half as wide. Above 1 the biome keeps its share of the land; below 1 its patches are cut into small pieces and it covers less (raise its weight to make up for it). 1 = default.";
-
-/// Removes custom biome `id` from the three placement lists (used when the biome is removed).
-pub fn without_biome(cur: &Value, id: i64) -> Vec<(String, Value)> {
-    let mut out = Vec::new();
-    for (list, key) in [("layers.placements", "biome"), ("layers.rare_variants", "biome"), ("layers.sub_biomes", "biome"), ("layers.biome_sizes", "biome")] {
-        let items = arr(cur, list);
-        let named = |e: &Value, k: &str| e.get(k).and_then(Value::as_i64) == Some(id);
-        let keep: Vec<Value> = items
-            .iter()
-            .filter(|e| !named(e, key) && !(list == "layers.sub_biomes" && named(e, "parent")) && !(list == "layers.rare_variants" && e.get("parents").and_then(Value::as_array).is_some_and(|p| p.iter().any(|x| x.as_i64() == Some(id)) && p.len() == 1)))
-            .cloned()
-            .collect();
-        if keep.len() != items.len() {
-            out.push((list.to_string(), Value::Array(keep)));
-        }
-    }
-    out
-}
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // drawing
@@ -253,6 +248,8 @@ fn num(ui: &mut Ui, cx: &Cx, path: &str, kind: Kind, tip: &str, ops: &mut Vec<Op
 /// The three placement lists.
 pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     let custom = custom_biomes(cx.cur);
+    // (the biome the editor has open is the one a new row, variant or rule is made for)
+    let selected = crate::vertical::selected_biome_id(ui.ctx(), cx.cur);
     collapsing_open(ui, "Weighted pick (next to the vanilla biomes)", "sec-surface-weights", |ui| {
         ui.weak("One more row of the biome pick, with a weight against the vanilla rows (each has weight 1). Temperate regions are all land the island layers make; snowy regions keep a taiga pick and the biomes placed there, everything else becomes ice plains.");
         let list = arr(cx.cur, "layers.placements");
@@ -282,8 +279,9 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             }
         });
         if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a row")).on_hover_text("Needs a custom biome").clicked() {
-            if let Some((id, _)) = custom.iter().find(|(id, _)| !list.iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(*id))).or(custom.first()) {
-                ops.push(add_placement(cx.cur, *id));
+            let placed: Vec<i64> = list.iter().filter_map(|e| e.get("biome").and_then(Value::as_i64)).collect();
+            if let Some(id) = biome_for_new_entry(&custom, selected, &placed) {
+                ops.push(add_placement(cx.cur, id));
             }
         }
     });
@@ -332,8 +330,8 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             });
         }
         if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a rare variant")).on_hover_text("Needs a custom biome").clicked() {
-            if let Some((id, _)) = custom.first() {
-                ops.push(add_variant(cx.cur, *id));
+            if let Some(id) = biome_for_new_entry(&custom, selected, &[]) {
+                ops.push(add_variant(cx.cur, id));
             }
         }
     });
@@ -365,8 +363,8 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             }
         });
         if ui.add_enabled(!cx.read_only && !custom.is_empty(), egui::Button::new("Add a sub-biome rule")).on_hover_text("Needs a custom biome").clicked() {
-            if let Some((id, _)) = custom.first() {
-                ops.push(add_sub(cx.cur, *id));
+            if let Some(id) = biome_for_new_entry(&custom, selected, &[]) {
+                ops.push(add_sub(cx.cur, id));
             }
         }
     });
@@ -380,7 +378,7 @@ pub fn new_biome_button(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             .on_hover_text("A plains-like biome with the next free id from 40 up, its own terrain shape, and one weighted row that places it in the temperate regions")
             .clicked()
         {
-            if let Some((op, name)) = add_surface_biome(cx.cur, cx.reg_ids) {
+            if let Some((op, name)) = add_surface_biome(cx.cur, cx.reg_names) {
                 ops.push(op);
                 // the editor just below selects it (now, and again when the edit has landed), opens, scrolls to it and focuses its name
                 ui.data_mut(|d| d.insert_temp(egui::Id::new("band-biome-sel"), arr(cx.cur, "band_biomes").len()));
@@ -426,7 +424,7 @@ mod tests {
         assert_eq!(c.layers.placements[0].biome, 40);
         assert_eq!(c.layers.placements[0].weight, 1.0);
         // the next one takes the next id (and the world's registry is respected)
-        let (op, name) = add_surface_biome(e.doc(), &[41]).unwrap();
+        let (op, name) = add_surface_biome(e.doc(), &[("other".to_string(), 41)]).unwrap();
         assert_eq!(name, "surface_biome_2");
         apply(&mut e, |_| op, 5.0);
         assert_eq!(e.cfg().gen.band_biomes[1].id, 42);
@@ -524,7 +522,7 @@ mod tests {
         let broken_doc = crate::model::gen_value(&broken.gen);
         let docs = [(vanilla.clone(), Vec::new(), false), (filled, Vec::new(), false), (broken_doc, broken_issues, false), (vanilla.clone(), Vec::new(), true)];
         for (n, (doc, issues, read_only)) in docs.iter().enumerate() {
-            let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only: *read_only, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only: *read_only, focus_ore: None, reg_names: &[] };
             for _ in 0..2 {
                 let mut ops = Vec::new();
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -536,7 +534,7 @@ mod tests {
         }
         // the page badge and the go-to of its problems
         let issues = mc_worldgen_config::validate(&mc_worldgen_config::GenConfig::default());
-        let cx = Cx { cur: &vanilla, vanilla: &vanilla, issues: &issues, read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: &vanilla, vanilla: &vanilla, issues: &issues, read_only: false, focus_ore: None, reg_names: &[] };
         assert_eq!(crate::ui_pages::page_stats(crate::schema::Page::Surface, &cx), (0, 0));
         assert_eq!(crate::ui_pages::page_of_issue("layers.rare_variants[0].odds"), Some(crate::schema::Page::Surface));
         assert_eq!(crate::ui_pages::page_of_issue("layers.sub_biomes"), Some(crate::schema::Page::Surface));
@@ -553,13 +551,44 @@ mod tests {
         let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
         apply(&mut e, |_| op, 30.0);
         // 41 is a sub-biome parent of nothing; 40's three entries go with it
-        let mut edits = without_biome(e.doc(), 40);
-        edits.push(("band_biomes".into(), json!([e.doc()["band_biomes"][1].clone()])));
-        e.set_many(&edits, "remove", 40.0).unwrap();
+        apply(&mut e, |d| crate::vertical::remove_biome(d, 0).unwrap(), 40.0);
         let c = &e.cfg().gen;
         assert_eq!(c.band_biomes.len(), 1);
         assert_eq!(c.layers.placements.iter().map(|p| p.biome).collect::<Vec<_>>(), [41]);
         assert!(c.layers.rare_variants.is_empty() && c.layers.sub_biomes.is_empty());
         assert!(e.issues().is_empty(), "{:?}", e.issues());
+    }
+
+    #[test]
+    fn switching_the_shape_off_removes_everything_that_shapes_the_land() {
+        let doc = json!({"band_biomes": [{
+            "name": "x", "id": 40, "title": "X", "base_height": 0.5, "height_variation": 0.9,
+            "shaping": {}, "surface_rules": [], "layers": [{"kind": "noise"}], "graph": {}, "stamps": [{}], "strata": [{}], "decoration": {"trees": []}
+        }]});
+        let Some(Op::Set(path, off)) = set_shape(&doc, 0, false) else { panic!("an Op::Set") };
+        assert_eq!(path, "band_biomes[0]");
+        for k in SHAPE_KEYS {
+            assert!(off.get(k).is_none(), "{k} stays");
+        }
+        // what is not shape stays
+        assert!(off.get("decoration").is_some() && off.get("title").is_some());
+        // on again gives the plains numbers back, and nothing else
+        let doc2 = json!({"band_biomes": [off]});
+        let Some(Op::Set(_, on)) = set_shape(&doc2, 0, true) else { panic!("an Op::Set") };
+        assert_eq!((on["base_height"].as_f64(), on["height_variation"].as_f64()), (Some(0.1), Some(0.3)));
+        assert!(on.get("layers").is_none() && on.get("stamps").is_none());
+    }
+
+    #[test]
+    fn a_new_entry_is_made_for_the_biome_open_in_the_editor() {
+        let custom = vec![(40, "a".to_string()), (41, "b".to_string()), (42, "c".to_string())];
+        // the open biome, whatever is placed already
+        assert_eq!(biome_for_new_entry(&custom, Some(42), &[40, 41, 42]), Some(42));
+        assert_eq!(biome_for_new_entry(&custom, Some(41), &[]), Some(41));
+        // no open biome (or one that is gone): the first one the list does not hold, else the first
+        assert_eq!(biome_for_new_entry(&custom, None, &[40]), Some(41));
+        assert_eq!(biome_for_new_entry(&custom, Some(99), &[40, 41]), Some(42));
+        assert_eq!(biome_for_new_entry(&custom, None, &[40, 41, 42]), Some(40));
+        assert_eq!(biome_for_new_entry(&[], Some(40), &[]), None);
     }
 }

@@ -36,6 +36,31 @@ const OPPOSITE: [usize; 4] = [2, 3, 0, 1];
 pub(crate) fn set(world: &mut World, x: i32, y: i32, z: i32, id: i32, meta: i32) {
     let flags = if world.feature_notify { 3 } else { 2 };
     world.set_block_with_metadata(x, y, z, id, meta, flags);
+    WRITES.with(|w| {
+        if let Some(v) = w.borrow_mut().as_mut() {
+            v.push((x, y, z));
+        }
+    });
+}
+
+thread_local! {
+    /// The cells [`set`] wrote while [`record_writes`] runs (TREES-T1 decorations: a custom tree is decorated on the blocks it wrote itself).
+    static WRITES: std::cell::RefCell<Option<Vec<(i32, i32, i32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` and returns its result and every cell the tree generators wrote meanwhile (in write order, a cell may repeat). Draws nothing and
+/// changes no block, so a recorded tree is the tree it was.
+pub(crate) fn record_writes<R>(f: impl FnOnce() -> R) -> (R, Vec<(i32, i32, i32)>) {
+    let outer = WRITES.with(|w| w.replace(Some(Vec::new())));
+    let r = f();
+    let mine = WRITES.with(|w| w.replace(None)).unwrap_or_default();
+    WRITES.with(|w| {
+        *w.borrow_mut() = outer.map(|mut o| {
+            o.extend_from_slice(&mine);
+            o
+        });
+    });
+    (r, mine)
 }
 
 /// The y limit of a tree's space (WG-D7): `vanilla` (256, or the 128 some trees carry in 1.6.4) in a world with the vanilla bounds, the top
@@ -578,6 +603,10 @@ pub struct LargeOakTreeFeature {
     log_meta: i32,
     leaf_id: i32,
     leaf_meta: i32,
+    /// (TREES-T1) The radius of the middle layers of a foliage cluster (vanilla 3; the end layers are one less).
+    cluster_mid: f32,
+    /// (TREES-T1) The share of leaves that grow and the random that decides (None = all, vanilla).
+    leaf_keep: Option<(f64, JavaRandom)>,
 }
 
 impl Default for LargeOakTreeFeature {
@@ -610,6 +639,8 @@ impl LargeOakTreeFeature {
             log_meta: 0,
             leaf_id: LEAVES,
             leaf_meta: 0,
+            cluster_mid: 3.0,
+            leaf_keep: None,
         }
     }
 
@@ -627,6 +658,14 @@ impl LargeOakTreeFeature {
         f.leaf_id = leaves[0];
         f.leaf_meta = leaves[1];
         f
+    }
+
+    /// (TREES-T1) The foliage clusters are `mid` blocks wide in their middle layers (vanilla 3.0) and one less at the ends, and `keep` of the
+    /// leaves grow (decided by `rnd`, a random of its own).
+    pub fn with_foliage(mut self, mid: f32, keep: Option<(f64, JavaRandom)>) -> Self {
+        self.cluster_mid = mid;
+        self.leaf_keep = keep;
+        self
     }
 
     /// `prepare(d0, d1, d2)`. Note `foliageClusterHeight` is never set back to 4.
@@ -719,7 +758,9 @@ impl LargeOakTreeFeature {
                     if b != 0 && b != LEAVES {
                         j += 1;
                     } else {
-                        set(world, pos[0], pos[1], pos[2], cluster_block, self.leaf_meta);
+                        if self.leaf_keep.as_ref().is_none_or(|(k, rnd)| rnd.next_double() < *k) {
+                            set(world, pos[0], pos[1], pos[2], cluster_block, self.leaf_meta);
+                        }
                         j += 1;
                     }
                 }
@@ -749,9 +790,9 @@ impl LargeOakTreeFeature {
         if layer < 0 || layer >= self.foliage_cluster_height {
             -1.0
         } else if layer != 0 && layer != self.foliage_cluster_height - 1 {
-            3.0
+            self.cluster_mid
         } else {
-            2.0
+            self.cluster_mid - 1.0
         }
     }
 

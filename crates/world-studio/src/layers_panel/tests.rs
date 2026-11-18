@@ -396,7 +396,7 @@ fn solo_hides_every_other_layer_in_the_preview_config_only() {
 
 fn draw_terrain(doc: &Value, issues: &[mc_worldgen_config::Issue], read_only: bool, ctx: &egui::Context) -> Vec<Op> {
     let vanilla = crate::model::gen_value(&GenConfig::default());
-    let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only, focus_ore: None, reg_ids: &[] };
+    let cx = Cx { cur: doc, vanilla: &vanilla, issues, read_only, focus_ore: None, reg_names: &[] };
     let mut ops = Vec::new();
     crate::ui_pages::test_frame(ctx, |ui| terrain_section(ui, &cx, &mut ops, 0));
     ops
@@ -443,7 +443,7 @@ fn the_cave_section_draws_layers_a_graph_and_a_plain_recipe() {
     let op = add_cave_mask_edit(e.doc(), &Stack::carver("carvers.extra", 0), 0, "height", (8, 60));
     apply(&mut e, op, 2.0);
     for (root, i, handled) in [("carvers.extra", 0usize, true), ("deep.carvers.extra", 0, true)] {
-        let cx = Cx { cur: e.doc(), vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+        let cx = Cx { cur: e.doc(), vanilla: &vanilla, issues: e.issues(), read_only: false, focus_ore: None, reg_names: &[] };
         let mut ops = Vec::new();
         let mut got = None;
         crate::ui_pages::test_frame(&ctx, |ui| got = Some(cave_section(ui, &cx, &mut ops, root, i)));
@@ -452,7 +452,7 @@ fn the_cave_section_draws_layers_a_graph_and_a_plain_recipe() {
     }
     // a plain recipe gets the "Edit as layers" button and the caller draws its own editor
     let plain = recipe_carver_doc();
-    let cx = Cx { cur: plain.doc(), vanilla: &vanilla, issues: plain.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+    let cx = Cx { cur: plain.doc(), vanilla: &vanilla, issues: plain.issues(), read_only: false, focus_ore: None, reg_names: &[] };
     let mut ops = Vec::new();
     let mut got = None;
     crate::ui_pages::test_frame(&ctx, |ui| got = Some(cave_section(ui, &cx, &mut ops, "carvers.extra", 0)));

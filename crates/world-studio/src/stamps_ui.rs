@@ -175,6 +175,23 @@ fn save(name: &str, stamp: &Stamp) -> Result<String, String> {
     Ok(sha)
 }
 
+/// Parts import (`.mcpart`): keeps the stamp in the Studio's folder under a free name (`wanted`, else `wanted-2` ...) and registers it. A stamp
+/// of the same content that is already saved is not saved again. Returns the name it is known by.
+pub fn import_bytes(wanted: &str, bytes: &[u8]) -> Result<String, String> {
+    ensure_loaded();
+    let stamp = Stamp::decode(bytes)?;
+    let sha = stamps::register(bytes)?;
+    if let Some(k) = known().into_iter().find(|k| k.sha == sha && k.saved) {
+        return Ok(k.name);
+    }
+    let name = unique_name(wanted);
+    write_files(&stamp_dir(), &name, &sha, bytes)?;
+    let mut k = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    k.retain(|x| x.sha != sha);
+    k.push(Known { name: name.clone(), sha, kind: stamp.kind(), saved: true });
+    Ok(name)
+}
+
 /// `<name>.stamp` (the newest under that name) and `versions/<sha>.stamp` (kept for good: configs name stamps by content).
 fn write_files(dir: &std::path::Path, name: &str, sha: &str, bytes: &[u8]) -> Result<(), String> {
     let vdir = dir.join(VERSIONS);
@@ -559,6 +576,7 @@ impl StampsPage {
                     }
                 }
             }
+            crate::parts_ui::export_button(ui, crate::parts::Kind::Stamp, &sel.name);
             let can_delete = used.is_empty();
             if ui.add_enabled(edit && can_delete, egui::Button::new("Delete")).on_hover_text(if can_delete { "Removes the stamp from your library." } else { "In use: remove its entries first." }).clicked() {
                 self.confirm_delete = true;
