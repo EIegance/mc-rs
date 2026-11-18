@@ -1,0 +1,24 @@
+# HIRES-SHOT (tools/scripts/hires_shot_check.py): a Rust-only scene of the flat `ents` world with the HUD, a hotbar, three mobs and a block outline,
+# drawn at 1x and at 2x / 4x by the High-Res Screenshot frame; the downscaled big picture must match the normal one.
+world=ents
+rustonly=1
+seed=1
+x=16.5
+y=5.62
+z=8.0
+yaw=0
+pitch=8
+time=6000
+weather=clear
+wait=100
+width=1920
+height=1080
+opt.clouds=false
+opt.viewDistance=0
+opt.fancyGraphics=false
+hotbar=1:1:0:5,5:32:0:4,276:1:0:3,4:64:0:2,260:9:0:1,50:2:0:0,257:1:100:5,20:1:0:3,280:5:0:4
+hotbarsel=2
+outline=16:3:11
+e1=pig 15.5 4 12.5 yaw=160
+e2=cow 18.5 4 14.0 yaw=200
+e3=sheep 13.5 4 15.0 yaw=170

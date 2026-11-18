@@ -506,7 +506,7 @@ fn a_file_written_before_the_advanced_page_keeps_its_values() {
 }
 
 /// The removed Table Culling key (`vk_table_cull`) is no longer a setting: a file that still names it loads without a warning, the other keys
-/// read as before, and the key is kept verbatim (an unknown key is written back at the end of the file, as any unknown key is).
+/// read as before; saving drops the key (`REMOVED_KEYS`).
 #[test]
 fn a_file_with_the_removed_table_culling_key_still_loads() {
     let old = "# Rust client extensions (format 2)\n# [Vulkan]\nvk_table_cull=on\nbe_cheap_culling=off\n";
@@ -515,7 +515,25 @@ fn a_file_with_the_removed_table_culling_key_still_loads() {
     assert!(warnings.is_empty());
     assert_eq!(map.get("be_cheap_culling").map(String::as_str), Some("off"));
     let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
-    assert!(text.contains("be_cheap_culling=off") && text.contains("vk_table_cull=on"));
+    assert!(text.contains("be_cheap_culling=off") && !text.contains("vk_table_cull"), "a removed key is dropped from the saved file");
+}
+
+/// Every removed key (`REMOVED_KEYS`) is no setting, and a file with it loads without a warning, the other keys read as before, and saving drops it.
+#[test]
+fn every_removed_key_loads_and_is_dropped_when_saved() {
+    for (key, why) in file::REMOVED_KEYS {
+        assert!(!why.is_empty() && setting(key).is_none(), "{key}: removed, but still a setting or no reason");
+        let old = format!("# Rust client extensions (format 2)
+{key}=on
+be_cheap_culling=off
+");
+        let mut warnings = Vec::new();
+        let map = file::parse_file(&old, &mut warnings);
+        assert!(warnings.is_empty(), "{key}: {warnings:?}");
+        assert_eq!(map.get("be_cheap_culling").map(String::as_str), Some("off"), "{key}");
+        let text = file::text_of(&map, true, &|s, v, vk| file::is_default(s, v, vk, true));
+        assert!(!text.contains(key) && text.contains("be_cheap_culling=off"), "{key}: {text}");
+    }
 }
 
 /// The ruins moved from settings to the world gen config (World Studio, 2026-11-15): the keys are no setting, a file that still has them loads

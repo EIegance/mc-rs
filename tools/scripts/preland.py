@@ -68,6 +68,7 @@ sys.path.insert(0, str(SCRIPTS))
 import testpar  # noqa: E402
 import verify  # noqa: E402
 import worktree  # noqa: E402
+import vm_disk  # noqa: E402  (the lease: docs/ref/VM-DISK.md)
 import flake_gate as fg  # noqa: E402
 
 ROOT = worktree.ROOT
@@ -633,6 +634,8 @@ def main(argv):
     ap.add_argument("--deps", action="store_true", help="PC mode: lint and test the dependents of the touched crates too")
     a = ap.parse_args(argv)
     t0 = time.time()
+    if not (a.local or a.dry_run or a.no_remote):  # the whole run, the gaps between its VM jobs included: the GC keeps this checkout's dirs
+        vm_disk.hold(vm_disk.snapname(ROOT.name), "preland")
     ws = load_workspace(ROOT)
     for c in a.crate:
         if c not in ws:

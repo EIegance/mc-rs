@@ -617,7 +617,7 @@ impl Inner {
         let mvp = self.st.projection.top().mul(self.st.modelview.top());
         // (Render Scale: in the world target the viewport and the width are the share of the frame's, so a line keeps its width on the frame)
         let [_, _, vw, vh] = if percent < 100 { super::world_target::scale_viewport([0, 0, vw, vh], percent) } else { [0, 0, vw, vh] };
-        let params = LineParams { mvp, viewport: (vw as f32, vh as f32), width: super::world_target::line_width(self.st.line_width, percent), flat: self.st.shade_flat };
+        let params = LineParams { mvp, viewport: (vw as f32, vh as f32), width: super::world_target::line_width(self.st.line_width * super::pixel_scale(), percent), flat: self.st.shade_flat };
         let (quads, n) = lines::expand(a.mode, a.vertices, a.count, &params);
         if n == 0 {
             return;

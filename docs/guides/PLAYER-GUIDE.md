@@ -454,7 +454,6 @@ For people who host a server (the Server Manager has a page for each group). Pla
 
 | Option | Default | What it does |
 |---|---|---|
-| Extended View Distance | off | Lets view-distance go to 32 (vanilla stops at 15). Costs memory, generation and bandwidth. |
 | Max LOD Distance | 0 (off) | Past view-distance, up to this many chunks (0 to 80), clients are sent saved chunks that are never ticked. |
 | LOD Server Cache | off | With Max LOD Distance above 0, the server keeps a distant-terrain store for clients that ask. |
 | Share Skins | on | Players of this game see each other's skins. |

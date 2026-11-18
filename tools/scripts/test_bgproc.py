@@ -13,6 +13,18 @@ ROOT = Path(__file__).resolve().parents[2]
 JAVA = ROOT / "tools" / "jdk" / "zulu8" / "bin" / ("java.exe" if os.name == "nt" else "java")
 
 
+_TMP = tempfile.TemporaryDirectory()
+
+
+def setUpModule():
+    os.environ["MCR_PC_LOCK_DIR"] = _TMP.name  # the PC game gate (pc_gate.py) of these launches stays out of the real lock dir
+
+
+def tearDownModule():
+    os.environ.pop("MCR_PC_LOCK_DIR", None)
+    _TMP.cleanup()
+
+
 class Env(unittest.TestCase):
     def test_no_focus_is_added_to_the_environment(self):
         self.assertEqual(bgproc.background_env({"A": "1"}), {"A": "1", "MC_NO_FOCUS": "1"})

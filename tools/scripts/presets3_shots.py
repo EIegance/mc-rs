@@ -38,7 +38,7 @@ def free_port():
 
 def survey(a, preset, seed):
     exe = Path(a.bin) / "mc-world-studio.exe"
-    out = subprocess.run([str(exe), "--survey", preset, str(seed)], capture_output=True, text=True, timeout=600)
+    out = bgproc.run_game([str(exe), "--survey", preset, str(seed)], capture_output=True, text=True, timeout=600)
     print(out.stdout, out.stderr, flush=True)
     return out.stdout
 
@@ -47,7 +47,7 @@ def properties(port, seed, preset, tall, vd):
     return (
         "online-mode=false\nserver-ip=127.0.0.1\nserver-port={port}\nlevel-name=world\nlevel-seed={seed}\nlevel-type=DEFAULT\n"
         "generate-structures=true\ngamemode=1\nforce-gamemode=true\nspawn-monsters=false\nspawn-animals=false\nspawn-protection=0\nallow-flight=true\n"
-        "max-players=2\nenable-query=false\nenable-rcon=false\nview-distance={vd}\nextended-view-distance=true\nworldgen=true\n"
+        "max-players=2\nenable-query=false\nenable-rcon=false\nview-distance={vd}\nworldgen=true\n"
         "worldgen-preset={preset}\nworldgen-height={height}\n"
     ).format(port=port, seed=seed, preset=preset, height="tall" if tall else "vanilla", vd=vd)
 

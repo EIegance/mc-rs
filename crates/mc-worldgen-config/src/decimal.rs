@@ -183,6 +183,22 @@ pub mod num {
     }
 }
 
+/// `#[serde(with = "decimal::opt_num")]` on an `Option<f64>` (with `default` and `skip_serializing_if`): [`num`] for a value.
+pub mod opt_num {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => super::num::serialize(v, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+        Option::<f64>::deserialize(d)
+    }
+}
+
 /// `#[serde(with = "decimal::pairs")]` on a `Vec<(i32, f64)>` (the biome table): the weights follow [`num`].
 pub mod pairs {
     use serde::ser::SerializeSeq;

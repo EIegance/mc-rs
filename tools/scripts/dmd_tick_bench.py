@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bgproc  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import perfbench  # noqa: E402
 
 ENTITIES_RE = re.compile(r"entities at the end (\d+)")
@@ -32,7 +35,7 @@ def run(probe, out, arm, level, busy, mobs, seed):
     # both arms: the player is vulnerable and the mobs chase it (the control has the same chase work as the extension's arm)
     cmd = [str(probe), "--out", str(out), "--seed", str(seed), "--busy", str(busy), "--mobs", str(mobs), "--vulnerable",
            *(["--dmd", str(level)] if arm in ("on", "nopk") else []), *(["--no-parkour"] if arm == "nopk" else []), "busy"]
-    p = subprocess.run(cmd, capture_output=True, text=True)
+    p = bgproc.run_game(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         raise SystemExit(f"[dmd_tick_bench] the probe failed ({p.returncode}) for {arm}:\n{p.stderr[-2000:]}")
     if "stopped at busy tick" in p.stdout:

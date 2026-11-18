@@ -69,7 +69,7 @@ def run_server(args):
     if args.nogui:
         cmd.append("nogui")
     print("$", " ".join(cmd), f"(cwd {game_dir})", flush=True)
-    return subprocess.call(cmd, cwd=game_dir)
+    return bgproc.call_game(cmd, cwd=game_dir)
 
 
 def run_client(args):

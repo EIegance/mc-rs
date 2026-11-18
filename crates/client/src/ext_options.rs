@@ -44,7 +44,7 @@ pub const FLIGHT_SECONDS_RANGE: (u32, u32) = (5, 120);
 pub const FLIGHT_KEYS_TAKEN: &str = "STFAHBPCD";
 
 /// The keys of the file, in the order it lists them (the launcher's order).
-pub const KEYS: [&str; 96] = [
+pub const KEYS: [&str; 95] = [
     "ctrl_sprint",
     "instant_travel",
     "portal_death_screen",
@@ -127,7 +127,6 @@ pub const KEYS: [&str; 96] = [
     "mob_cap_deep_ambient",
     "mob_cap_deep_water",
     "server_relight",
-    "extended_view_distance",
     "sort_assist",
     "flight_recorder",
     "flight_seconds",
@@ -337,8 +336,6 @@ pub struct ExtOptions {
     pub mob_cap_deep_water: u32,
     /// The single-player server's: The server repairs the stale light vanilla leaves and resends it (`server-relight`, P7-14; default on since the 0.7.13 playtest, off is vanilla).
     pub server_relight: bool,
-    /// The single-player server's: Server View may go above vanilla's 15, up to 32 (`extended-view-distance`; default off, off is vanilla).
-    pub extended_view_distance: bool,
     /// The single-player server's: a Rust client that lists `MCRS|Sort` can sort a window in one message (`sort-assist`, EXT-SORT-8; default on).
     pub sort_assist: bool,
     /// The enchanting rework's extra texts (costs and lapis in the table's tooltips, the anvil's quotes, refusals and result lines, repair debt on
@@ -457,7 +454,6 @@ impl Default for ExtOptions {
             mob_cap_deep_ambient: 15,
             mob_cap_deep_water: 5,
             server_relight: true,
-            extended_view_distance: false,
             sort_assist: true,
             enchanting_hints: false,
             flight_recorder: true,
@@ -577,7 +573,6 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => self.mob_cap_deep_ambient.to_string(),
             "mob_cap_deep_water" => self.mob_cap_deep_water.to_string(),
             "server_relight" => on_off(self.server_relight),
-            "extended_view_distance" => on_off(self.extended_view_distance),
             "sort_assist" => on_off(self.sort_assist),
             "enchanting_hints" => on_off(self.enchanting_hints),
             "flight_recorder" => on_off(self.flight_recorder),
@@ -691,7 +686,6 @@ impl ExtOptions {
             "mob_cap_deep_ambient" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_ambient = v).is_some(),
             "mob_cap_deep_water" => parse_number(value, MOB_CAP_RANGE).map(|v| self.mob_cap_deep_water = v).is_some(),
             "server_relight" => parse_bool(value).map(|v| self.server_relight = v).is_some(),
-            "extended_view_distance" => parse_bool(value).map(|v| self.extended_view_distance = v).is_some(),
             "sort_assist" => parse_bool(value).map(|v| self.sort_assist = v).is_some(),
             "enchanting_hints" => parse_bool(value).map(|v| self.enchanting_hints = v).is_some(),
             "skin_transparency" => parse_bool(value).map(|v| self.skin_transparency = v).is_some(),
@@ -924,12 +918,6 @@ pub fn init(game_dir: &Path, args: &[String]) -> ExtOptions {
     let start = resolve_store(&store, args, &env_lookup);
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { start, cur: start });
     start
-}
-
-/// Whether Extended View Distance is on now (the render distance slider goes up to 80, the single-player server sends that far): read by the
-/// render distance's range on every call, so no copy of the options.
-pub fn extended_view_distance() -> bool {
-    with_state(|s| s.cur.extended_view_distance)
 }
 
 /// The options now.
@@ -1258,7 +1246,6 @@ mod tests {
             mob_cap_deep_ambient: 18,
             mob_cap_deep_water: 7,
             server_relight: true,
-            extended_view_distance: true,
             sort_assist: false,
             enchanting_hints: true,
             flight_recorder: false,
@@ -1455,7 +1442,7 @@ taau_sharpness=30");
             assert_eq!(o.get(k).as_deref(), Some(want), "{k}={v}");
         }
         let before = o;
-        for (k, v) in [("ctrl_sprint", "maybe"), ("entity_distance", "lots"), ("fill_order", "sideways"), ("flight_key", "7"), ("flight_key", "RR"), ("flight_key", ""), ("future_key", "1")] {
+        for (k, v) in [("ctrl_sprint", "maybe"), ("entity_distance", "lots"), ("fill_order", "sideways"), ("flight_key", "7"), ("flight_key", "RR"), ("flight_key", ""), ("future_key", "1"), ("extended_view_distance", "on")] {
             assert!(!o.set(k, v), "{k}={v}");
         }
         assert_eq!(o, before);
@@ -1604,7 +1591,6 @@ taau_sharpness=30");
             want.mob_cap_deep_ambient = d.mob_cap_deep_ambient;
             want.mob_cap_deep_water = d.mob_cap_deep_water;
             want.server_relight = d.server_relight;
-            want.extended_view_distance = d.extended_view_distance;
             want.sort_assist = d.sort_assist;
             // (nor `sonar_block`: no launcher flag, the game default, off until the Sonar view is built)
             want.sonar = d.sonar;

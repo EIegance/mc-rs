@@ -23,7 +23,7 @@ use std::path::Path;
 use mc_worldgen_config::canonical::{self, sha256_hex};
 use mc_worldgen_config::pack as wg;
 use mc_worldgen_config::pack::PackBiome;
-use mc_worldgen_config::{WorldgenConfig, ENGINE_VERSION, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
+use mc_worldgen_config::{WorldgenConfig, ENGINE_VERSION, FIRST_FORMAT, MIGRATIONS};
 use serde_json::{json, Value};
 
 /// The pack layout version this code writes and reads (1 is the `.mcwg`).
@@ -438,7 +438,7 @@ impl ContentPack {
             }
             entries.insert(WORLDGEN_CONFIG.into(), cfg.pretty_json().into_bytes());
             entries.insert(WORLDGEN_BIOMES.into(), biome_json(cfg).into_bytes());
-            wg_meta = Some(json!({"config_format": FORMAT_VERSION, "config_hash": cfg.content_hash_full()}));
+            wg_meta = Some(json!({"config_format": cfg.format(), "config_hash": cfg.content_hash_full()}));
         }
         let mut manifest = json!({
             "pack_format": PACK_FORMAT,

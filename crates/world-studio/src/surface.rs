@@ -380,11 +380,14 @@ pub fn new_biome_button(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             .on_hover_text("A plains-like biome with the next free id from 40 up, its own terrain shape, and one weighted row that places it in the temperate regions")
             .clicked()
         {
-            if let Some((op, _)) = add_surface_biome(cx.cur, cx.reg_ids) {
+            if let Some((op, name)) = add_surface_biome(cx.cur, cx.reg_ids) {
                 ops.push(op);
+                // the editor just below selects it (now, and again when the edit has landed), opens, scrolls to it and focuses its name
+                ui.data_mut(|d| d.insert_temp(egui::Id::new("band-biome-sel"), arr(cx.cur, "band_biomes").len()));
+                crate::vertical::focus_new_biome(ui.ctx(), &name);
             }
         }
-        ui.weak("Edit it below; the placement rows are further down.");
+        ui.weak("A new biome opens in the Biome editor below, on its name; the placement rows are under it.");
     });
 }
 

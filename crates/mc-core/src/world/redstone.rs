@@ -1124,12 +1124,12 @@ impl World {
                 let items = self.chest_inventory(id, x, y, z);
                 Self::inventory_analog_signal(items.as_deref())
             }
-            // BarrelBlock (a 27-slot chest block entity): its own slots only, never joined with a neighbour (`chests.rs`)
+            // BarrelBlock (a 27-slot chest block entity): its own slots only, never joined with a neighbour (`chests.rs`).
+            // A block entity of another kind (a damaged or foreign world) reads as an empty barrel: signal 0, no panic.
             207 => {
                 let items: Option<Vec<Option<ItemStack>>> = match self.get_block_entity(x, y, z) {
                     Some(BlockEntity::Chest(c)) => Some(c.inventory.clone()),
-                    None => None,
-                    other => panic!("ClassCastException: not a barrel ({other:?})"),
+                    _ => None,
                 };
                 Self::inventory_analog_signal(items.as_deref())
             }

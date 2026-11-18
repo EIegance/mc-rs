@@ -67,8 +67,12 @@ Work fast and stay in scope.
 ## Rules
 - Game windows only through `tools/scripts/bgproc.py` or the test harness (no focus, no cursor grab on the user's PC);
   never pass `--user`. Kill every process you start.
+  Game runs on the PC (clients, local servers, bots, benches) go through bgproc (`popen_background` / `popen_game`; no bare launches): one
+  agent game session at a time machine-wide, below-normal, half the cores (`docs/ref/WORKFLOW.md`, operational notes).
 - `rm -rf` only on explicit paths containing your own agent id; never on `U:/mcwt/*`, `~/mcwt/*`, `run/` or the repo
-  root. Never delete a worktree or a target dir you did not create. Delete your VM target dirs when done
+  root. NEVER delete or `git worktree remove` ANY worktree, not even one you created: every worktree holds junctions into the
+  main checkout and a delete wipes the user's jars, goldens, reference and JDK (2026-10-14, 2026-11-16). Leave it for the
+  coordinator's `clean_worktrees.py`. Never delete a target dir you did not create. Delete your VM target dirs when done
   (`preland.py` does it unless `--keep`; PC mode has none; never delete `target/preland`).
 - Before your final report, stop every wait loop, `tail -f` and poll you started (they outlive you: 2026-11-08 loops from finished
   agents were still polling a week later).
@@ -102,7 +106,7 @@ Work fast and stay in scope.
 - Stay within the brief's scope. A stronger scenario or a neighbouring feature goes into your report, not into the code, unless the
   brief says "scope: extend freely".
 - Before your report run `python -I tools/scripts/remote.py clean-agent` (preland deletes its target dirs unless `--keep`). Never
-  delete a `target*` dir, worktree or directory with junctions that you did not create.
+  delete a `target*` dir you did not create, and never delete any worktree or directory with junctions (even your own).
 - Check for stray helper processes with `Get-CimInstance Win32_Process` / `ps`. Several agents share the PC GPU: keep your
   processes / ports / dirs separate and kill only your own.
 

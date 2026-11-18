@@ -429,7 +429,7 @@ fn rules(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
                             Some(FeatureKind::GravelPatch) => 6,
                             _ => 7,
                         };
-                        opt_number(ui, cx, &rp, sel, i, rule, "size", "Size", "Vein or patch size; off = the vanilla size", default, Kind::Int { lo: 1, hi: 64 }, ops);
+                        opt_number(ui, cx, &rp, sel, i, rule, set_rule_key, "size", "Size", "Vein or patch size; off = the vanilla size", default, Kind::Int { lo: 1, hi: 64 }, ops);
                     }
                 });
                 show_issues(ui, &issues_under(cx, &rp));
@@ -482,14 +482,22 @@ fn y_row(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, kin
     ui.end_row();
 }
 
+/// A setter of one key of the rule (`set_rule_key`) or of the custom tree (`set_custom_key`) number `i` of biome `sel`.
+type SetKey = fn(&Value, usize, usize, &str, Option<Value>) -> Option<Op>;
+
+/// The checkbox of an optional number: on writes `default` at `key`, off removes the key.
+fn toggle_key(set: SetKey, cur: &Value, sel: usize, i: usize, key: &str, on: bool, default: i64) -> Option<Op> {
+    set(cur, sel, i, key, on.then(|| json!(default)))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, key: &str, label: &str, tip: &str, default: i64, kind: Kind, ops: &mut Vec<Op>) {
+fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, set: SetKey, key: &str, label: &str, tip: &str, default: i64, kind: Kind, ops: &mut Vec<Op>) {
     ui.label(label).on_hover_text(tip);
     ui.horizontal(|ui| {
         ui.add_enabled_ui(!cx.read_only, |ui| {
             let mut on = rule.get(key).is_some();
             if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
-                ops.extend(set_rule_key(cx.cur, sel, i, key, on.then(|| json!(default))));
+                ops.extend(toggle_key(set, cx.cur, sel, i, key, on, default));
             }
             if on {
                 number(ui, cx, &format!("{rp}.{key}"), kind, ops);
@@ -647,10 +655,10 @@ fn rule_conditions(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &
         }
     }
     let y = Kind::Int { lo: -128, hi: 512 };
-    opt_number(ui, cx, rp, sel, i, rule, "min_y", "Lowest y", "Nothing is placed below this height (the ground a tree grows on, or the height of the attempt). The random numbers stay the same; attempts are only dropped", 0, y, ops);
-    opt_number(ui, cx, rp, sel, i, rule, "max_y", "Highest y", "Nothing is placed above this height: a tree line on mountains. With a blend below it thins out toward the limit", 128, y, ops);
+    opt_number(ui, cx, rp, sel, i, rule, set_rule_key, "min_y", "Lowest y", "Nothing is placed below this height (the ground a tree grows on, or the height of the attempt). The random numbers stay the same; attempts are only dropped", 0, y, ops);
+    opt_number(ui, cx, rp, sel, i, rule, set_rule_key, "max_y", "Highest y", "Nothing is placed above this height: a tree line on mountains. With a blend below it thins out toward the limit", 128, y, ops);
     if rule.get("min_y").is_some() || rule.get("max_y").is_some() {
-        opt_number(ui, cx, rp, sel, i, rule, "y_blend", "Limit blend", "Blocks inside each limit over which the chance of a placement falls from 100 % to 0, so it thins out instead of ending in a wall", 16, Kind::Dec { lo: 0.0, hi: 64.0, step: 1.0 }, ops);
+        opt_number(ui, cx, rp, sel, i, rule, set_rule_key, "y_blend", "Limit blend", "Blocks inside each limit over which the chance of a placement falls from 100 % to 0, so it thins out instead of ending in a wall", 16, Kind::Dec { lo: 0.0, hi: 64.0, step: 1.0 }, ops);
         opt_group(
             ui,
             cx,
@@ -680,11 +688,11 @@ fn rule_conditions(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &
         |v| set_rule_key(cx.cur, sel, i, "density", v),
         ops,
     );
-    opt_number(ui, cx, rp, sel, i, rule, "slope_max", "Steepest ground", "Only where the ground two blocks away on each side differs by at most this many blocks", 3, Kind::Int { lo: 0, hi: 64 }, ops);
+    opt_number(ui, cx, rp, sel, i, rule, set_rule_key, "slope_max", "Steepest ground", "Only where the ground two blocks away on each side differs by at most this many blocks", 3, Kind::Int { lo: 0, hi: 64 }, ops);
     id_list(ui, cx, &format!("{rp}.biomes"), "Only in biomes", "Biome ids (comma separated) the attempt's column must be in; empty = any", |v| set_rule_key(cx.cur, sel, i, "biomes", v), ops);
     id_list(ui, cx, &format!("{rp}.on"), "Only on blocks", "Block ids (comma separated) the placement must stand on; empty = any", |v| set_rule_key(cx.cur, sel, i, "on", v), ops);
     if rule.get("place").and_then(Value::as_str) == Some("cave_floor") {
-        opt_number(ui, cx, rp, sel, i, rule, "lava_gap", "Lava gap", "No lava within this many blocks below the cave floor", 3, Kind::Int { lo: 0, hi: 16 }, ops);
+        opt_number(ui, cx, rp, sel, i, rule, set_rule_key, "lava_gap", "Lava gap", "No lava within this many blocks below the cave floor", 3, Kind::Int { lo: 0, hi: 16 }, ops);
     }
 }
 
@@ -799,7 +807,7 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
     }
     if base.takes(P::LeafRadius) {
         let hi = if base == TreeBase::JungleBush { 3 } else { 4 };
-        opt_number(ui, cx, tp, sel, i, t, "leaf_radius", "Leaf radius", "How far the widest layer of leaves reaches from the trunk", i64::from(base.default_leaf_radius()), Kind::Int { lo: 1, hi }, ops);
+        opt_number(ui, cx, tp, sel, i, t, set_custom_key, "leaf_radius", "Leaf radius", "How far the widest layer of leaves reaches from the trunk", i64::from(base.default_leaf_radius()), Kind::Int { lo: 1, hi }, ops);
     }
     if base.takes(P::Vines) {
         ui.label("Vines").on_hover_text("Vines on the trunk and hanging from the leaves (on the jungle tree also cocoa pods)");
@@ -830,7 +838,7 @@ fn custom_params(ui: &mut Ui, cx: &Cx, tp: &str, sel: usize, i: usize, t: &Value
         }
     }
     if base.takes(P::LeafDensity) {
-        opt_number(ui, cx, tp, sel, i, t, "leaf_density", "Foliage density", "How thick the leaf clusters are (vanilla 1)", 1, Kind::Float { lo: 0.3, hi: 1.6, open_lo: false }, ops);
+        opt_number(ui, cx, tp, sel, i, t, set_custom_key, "leaf_density", "Foliage density", "How thick the leaf clusters are (vanilla 1)", 1, Kind::Float { lo: 0.3, hi: 1.6, open_lo: false }, ops);
     }
     if base.takes(P::BranchSlope) {
         ui.label("Branch slope").on_hover_text("How steeply the branches rise (vanilla 0.381)");
@@ -987,6 +995,32 @@ mod tests {
         valid(&e);
         // an index past the list edits nothing
         assert!(remove_rule(e.doc(), 0, 5).is_none() && move_rule(e.doc(), 0, 0, -1).is_none() && add_tree(e.doc(), 9).is_none());
+    }
+
+    #[test]
+    fn a_custom_trees_optional_numbers_are_written_to_the_tree_not_to_the_rule_of_the_same_index() {
+        let mut e = editor();
+        apply(&mut e, |d| add_custom_tree(d, 0, "oak"), 1.0);
+        // no rule at all: the checkbox still switches the tree's leaf radius on
+        apply(&mut e, |d| toggle_key(set_custom_key, d, 0, 0, "leaf_radius", true, 2), 2.0);
+        assert_eq!(e.doc()["band_biomes"][0]["decoration"]["custom_trees"][0]["leaf_radius"], json!(2));
+        e.set("band_biomes[0].decoration.custom_trees[0].leaf_radius", json!(4), 3.0).unwrap();
+        valid(&e);
+        assert_eq!(e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees[0].leaf_radius(), 4);
+        // a rule of the same index keeps its own keys
+        apply(&mut e, |d| add_rule(d, 0, "tree"), 4.0);
+        apply(&mut e, |d| toggle_key(set_custom_key, d, 0, 0, "leaf_radius", false, 2), 5.0);
+        apply(&mut e, |d| toggle_key(set_custom_key, d, 0, 0, "leaf_radius", true, 2), 6.0);
+        valid(&e);
+        assert!(e.doc()["band_biomes"][0]["decoration"]["features"][0].get("leaf_radius").is_none());
+        assert_eq!(e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees[0].leaf_radius, Some(2));
+        apply(&mut e, |d| toggle_key(set_custom_key, d, 0, 0, "leaf_radius", false, 2), 7.0);
+        assert!(e.doc()["band_biomes"][0]["decoration"]["custom_trees"][0].get("leaf_radius").is_none());
+        // a big oak's foliage density goes the same way
+        apply(&mut e, |d| add_custom_tree(d, 0, "big_oak"), 8.0);
+        apply(&mut e, |d| toggle_key(set_custom_key, d, 0, 1, "leaf_density", true, 1), 9.0);
+        valid(&e);
+        assert_eq!(e.cfg().gen.band_biomes[0].decoration.as_ref().unwrap().custom_trees[1].leaf_density, Some(1.0));
     }
 
     #[test]

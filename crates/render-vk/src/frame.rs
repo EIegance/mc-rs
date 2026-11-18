@@ -280,6 +280,9 @@ pub struct Renderer {
     idle_pending: Option<(u64, usize)>,
     /// `MC_VK_FAKE_SURFACE_LOST=N`: the present of frame N reports a lost surface (a test of the recovery on a real window).
     fake_surface_lost_at: Option<u64>,
+    /// HIRES-SHOT: the size of the one-off offscreen frame in progress ([`Renderer::begin_hires`]): the frame draws into `offscreen` instead of the
+    /// swapchain and is not presented.
+    hires: Option<(u32, u32)>,
 }
 
 impl Renderer {
@@ -364,11 +367,89 @@ impl Renderer {
             lost: false,
             idle_pending: None,
             fake_surface_lost_at: std::env::var("MC_VK_FAKE_SURFACE_LOST").ok().and_then(|v| v.parse().ok()),
+            hires: None,
         }
     }
 
     fn windowed(&self) -> bool {
         self.surface_fn.is_some()
+    }
+
+    /// Frames go to the window's swapchain (a windowed renderer, outside a high-res frame).
+    fn presenting(&self) -> bool {
+        self.windowed() && self.hires.is_none()
+    }
+
+    /// HIRES-SHOT: the largest image the device makes, per side.
+    pub fn max_image_dimension(&self) -> u32 {
+        self.device.instance().caps().limits.max_image_dimension_2d
+    }
+
+    /// HIRES-SHOT: the size of the largest device-local memory heap, bytes (what a high-res frame's targets must fit in).
+    pub fn device_local_bytes(&self) -> u64 {
+        self.device.instance().caps().memory.heaps.iter().filter(|h| h.device_local).map(|h| h.size_bytes).max().unwrap_or(0)
+    }
+
+    /// HIRES-SHOT: whether a high-res frame is set up ([`Renderer::begin_hires`]).
+    pub fn hires_active(&self) -> bool {
+        self.hires.is_some()
+    }
+
+    /// HIRES-SHOT: the next frame is drawn offscreen at `width x height` (colour in the swapchain's format, depth per frame slot at that size) and
+    /// not presented; [`Renderer::read_frame`] reads it back, [`Renderer::end_hires`] frees the targets. The caller has no frame in progress and the
+    /// client's worker is idle. `Err` leaves the renderer as it was (the size is beyond the device's limit, or the targets did not fit).
+    pub fn begin_hires(&mut self, width: u32, height: u32) -> Result<(), VkError> {
+        if self.hires.is_some() || self.state != State::Idle {
+            return Err(VkError::Missing("an idle renderer without a high-res frame"));
+        }
+        if self.lost {
+            return Err(VkError::Vk("the graphics device was lost earlier", vk::Result::ERROR_DEVICE_LOST));
+        }
+        let limit = self.max_image_dimension();
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err(VkError::Unsupported(format!("a {width}x{height} image (the device's limit is {limit})")));
+        }
+        let d = self.device.clone();
+        unsafe { d.raw().device_wait_idle() }.ctx("vkDeviceWaitIdle")?;
+        let extent = vk::Extent2D { width, height };
+        let target = d.create_target(
+            extent,
+            self.format,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+            "hires color",
+        )?;
+        // (a renderer without a window keeps its own offscreen target in the same field: the next frame makes it again, `dirty`)
+        let mut old = std::mem::replace(&mut self.offscreen, target);
+        d.destroy_target(&mut old);
+        self.hires = Some((width, height));
+        self.extent = extent;
+        self.dirty = true;
+        if let Err(e) = self.rebuild_depth() {
+            self.end_hires();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// HIRES-SHOT: frees the high-res frame's targets and the readback buffer; the next frame is the window's again (the swapchain or the
+    /// offscreen target is made again at its size). A no-op without a high-res frame.
+    pub fn end_hires(&mut self) {
+        if self.hires.take().is_none() {
+            return;
+        }
+        let d = self.device.clone();
+        unsafe {
+            let _ = d.raw().device_wait_idle();
+        }
+        // (a frame that was begun is dropped)
+        self.state = State::Idle;
+        d.destroy_target(&mut self.offscreen);
+        self.destroy_readback();
+        for slot in &mut self.slots {
+            d.destroy_target(&mut slot.depth);
+        }
+        self.dirty = true;
     }
 
     fn init(&mut self, options: &RendererOptions) -> Result<(), VkError> {
@@ -858,8 +939,8 @@ impl Renderer {
         if let Some(p) = &self.world_pass {
             p.begin_frame(self.stats.frames, self.slots.len());
         }
-        if !self.windowed() {
-            if self.dirty {
+        if !self.presenting() {
+            if self.dirty && self.hires.is_none() {
                 self.rebuild()?;
             }
             self.state = State::Acquired { image: 0, waited: true };
@@ -946,7 +1027,7 @@ impl Renderer {
         self.state = State::Idle;
         self.cur = (self.cur + 1) % self.slots.len();
         self.stats.frames += 1;
-        if self.windowed() {
+        if self.presenting() {
             let t_present = std::time::Instant::now();
             let r = self.present(image);
             crate::frame_times::add(crate::frame_times::Kind::Present, t_present);
@@ -1006,8 +1087,8 @@ impl Renderer {
 
     fn color(&self, image: usize) -> (vk::Image, vk::ImageView) {
         match &self.swapchain {
-            Some(sc) => (sc.images[image], sc.views[image]),
-            None => (self.offscreen.image, self.offscreen.view),
+            Some(sc) if self.hires.is_none() => (sc.images[image], sc.views[image]),
+            _ => (self.offscreen.image, self.offscreen.view),
         }
     }
 
@@ -1021,7 +1102,7 @@ impl Renderer {
             (s.cmd, s.depth.image, s.depth.view)
         };
         let (color_image, color_view) = self.color(image);
-        let windowed = self.windowed();
+        let windowed = self.presenting();
         let extent = self.extent;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
@@ -1319,7 +1400,7 @@ impl Renderer {
             (s.cmd, s.upload_cmd)
         };
         let (color_image, _) = self.color(image);
-        let windowed = self.windowed();
+        let windowed = self.presenting();
         let extent = self.extent;
         let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
         let color_range =
@@ -1471,7 +1552,7 @@ impl Renderer {
     /// (no `TRANSFER_SRC` usage) is `Err(Missing)`.
     pub fn read_frame(&mut self) -> Result<Frame, VkError> {
         let State::Acquired { image, .. } = self.state else { return Err(VkError::Missing("a frame in progress to read")) };
-        if self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
+        if self.hires.is_none() && self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
             return Err(VkError::Missing("copies from the window's swapchain images"));
         }
         if self.client.is_some() {

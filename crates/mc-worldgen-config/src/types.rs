@@ -684,6 +684,13 @@ pub struct BiomeDecorator {
     #[serde(with = "crate::decimal::num")]
     pub huge_mushroom_attempts: f64,
     pub place_lakes: bool,
+    /// A water lake in a chunk whose biome this is: 1 chunk in this many; 0 = none. Absent = `features.water_lake_chance`
+    /// (and vanilla's no-lakes-in-deserts rule); a number here replaces both, desert included.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub water_lake_chance: Option<f64>,
+    /// A lava lake in a chunk whose biome this is: 1 chunk in this many; 0 = none. Absent = `features.lava_lake_chance`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::decimal::opt_num")]
+    pub lava_lake_chance: Option<f64>,
 }
 
 /// A height range `[min, max)` drawn as `nextInt(max - min) + min`.
@@ -853,11 +860,12 @@ impl Default for BiomeExtras {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureConfig {
-    /// A water lake with chance 1 in this (4), not in deserts, at `nextInt(lake_y)`.
+    /// A water lake with chance 1 in this (4), not in deserts, at `nextInt(lake_y)`; 0 = no water lakes. A biome's own
+    /// `water_lake_chance` replaces it.
     #[serde(with = "crate::decimal::num")]
     pub water_lake_chance: f64,
     pub water_lake_y: i32,
-    /// A lava lake with chance 1 in this (8), at `nextInt(nextInt(lava_lake_span) + lava_lake_off)`; above
+    /// A lava lake with chance 1 in this (8; 0 = no lava lakes; a biome's own `lava_lake_chance` replaces it), at `nextInt(nextInt(lava_lake_span) + lava_lake_off)`; above
     /// `lava_lake_surface` only with chance 1 in `lava_lake_surface_chance` (63, 10).
     #[serde(with = "crate::decimal::num")]
     pub lava_lake_chance: f64,
@@ -1339,6 +1347,8 @@ impl BandBiome {
             clay_patch_attempts: 0.0,
             huge_mushroom_attempts: 0.0,
             place_lakes: false,
+            water_lake_chance: None,
+            lava_lake_chance: None,
         }
     }
 

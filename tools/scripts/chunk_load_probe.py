@@ -83,7 +83,7 @@ def run(a):
     with open(WORK / f"{a.tag}.out", "w", encoding="utf-8") as lf, open(WORK / f"{a.tag}.server.out", "w", encoding="utf-8") as sf:
         try:
             if a.server:
-                ded = subprocess.Popen([a.server, "--world", str(files / "world"), "--files", str(files), "--host", "127.0.0.1", "--port", str(a.port), "--view", str(a.view),
+                ded = bgproc.popen_game([a.server, "--world", str(files / "world"), "--files", str(files), "--host", "127.0.0.1", "--port", str(a.port), "--view", str(a.view),
                                         "--op", "Bench", "--jar", str(GAME / "client.jar")], cwd=files, stdout=sf, stderr=subprocess.STDOUT, stdin=subprocess.PIPE)
                 time.sleep(a.server_wait)
             proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)

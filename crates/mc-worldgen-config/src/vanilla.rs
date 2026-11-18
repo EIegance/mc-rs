@@ -51,6 +51,8 @@ pub fn decorators() -> Vec<BiomeDecorator> {
             clay_patch_attempts: a[10] as f64,
             huge_mushroom_attempts: a[11] as f64,
             place_lakes,
+            water_lake_chance: None,
+            lava_lake_chance: None,
         })
         .collect()
 }

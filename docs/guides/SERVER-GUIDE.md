@@ -185,7 +185,6 @@ world as it loads, so restart rather than reload.
 
 | Key | Default | What it does | Cost |
 |---|---|---|---|
-| `extended-view-distance` | false | Lets `view-distance` go up to 32 instead of 15. | More memory, more chunk generation, more bandwidth per player. Raise in small steps. |
 | `max-lod-render-distance` | 0 (off) | The far ring: up to this many chunks past the view distance, our game's clients are sent chunks your save already holds. Nothing is loaded, generated or ticked there, so no mobs or block updates. 0 to 80. | Disk reads on other threads; a little bandwidth. Other clients get nothing extra. |
 | `lod-server-cache` | false | Needs `max-lod-render-distance` above 0. The server also builds and keeps a distant-terrain store and sends it to clients that ask. **Only turn it on if your players have weak graphics cards or weak PCs**; see section 9. | Disk space of about 1.3 times your region files (budget 4 GB), reader threads, a larger amount sent (a 40-chunk window is about 30 MB). |
 | `simulation-distance` | 7 | Radius in chunks around a player where crops, fire, ice and leaves tick and mobs spawn. 1 to 15; 7 is the vanilla value. Lower is faster. | Higher = more work for the server. |
@@ -449,8 +448,8 @@ causes a problem is kicked ("Internal server error") and the server goes on.
    "Can't keep up!".
 
 ### Raising the distance
-- `extended-view-distance=true` lets `view-distance` go to 32. It costs memory, chunk generation and bandwidth for every player. 12 to 16
-  is plenty for most groups; 32 is for a strong machine and few players.
+- `view-distance` goes up to 80 (no separate switch; an old `extended-view-distance` line is ignored). It costs memory, chunk generation and
+  bandwidth for every player. 12 to 16 is plenty for most groups; 32 and more are for a strong machine and few players.
 - `max-lod-render-distance` (the far ring) shows the terrain you have already visited beyond the view distance. It reads saved chunks, so
   it never generates new land. It pulls back by itself when the server is behind on its ticks.
 - `chunk-send-rate` 0 (Auto) is the best choice for most servers. Raise it only if players complain that chunks arrive slowly and your upload is

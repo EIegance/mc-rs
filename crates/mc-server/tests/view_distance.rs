@@ -1,4 +1,4 @@
-//! The extension `extended-view-distance` (SRV-RD) through the server's own entry points: `server.properties` -> `HostConfig` ->
+//! `view-distance` up to 80 (SRV-RD; no separate switch since 2026-11-16, the old `extended-view-distance` key is ignored) through the server's own entry points: `server.properties` -> `HostConfig` ->
 //! `Host::open` -> all three dimensions' chunk maps, and what a client then receives (vanilla packets, a window of the configured
 //! radius and no chunk beyond it). The property parsing and the clamp are unit-tested in `settings.rs`.
 
@@ -36,15 +36,15 @@ fn config(dir: &Path, view: i32) -> HostConfig {
 }
 
 #[test]
-fn view_distance_24_is_limited_without_the_extension_and_honoured_with_it() {
+fn view_distance_up_to_80_is_honoured_and_the_old_extended_key_ignored() {
     let tmp = Temp::new("props");
     for (props, want) in [
-        (&b"view-distance=24\n"[..], 15),
-        (b"view-distance=24\nextended-view-distance=false\n", 15),
+        (&b"view-distance=24\n"[..], 24),
+        (b"view-distance=24\nextended-view-distance=false\n", 24),
         (b"view-distance=24\nextended-view-distance=true\n", 24),
-        (b"view-distance=40\nextended-view-distance=true\n", 40),
-        (b"view-distance=99\nextended-view-distance=true\n", 80),
-        (b"view-distance=10\nextended-view-distance=true\n", 10),
+        (b"view-distance=40\n", 40),
+        (b"view-distance=99\n", 80),
+        (b"view-distance=10\n", 10),
     ] {
         let view = from_properties(props);
         assert_eq!(view, want, "{}", String::from_utf8_lossy(props));

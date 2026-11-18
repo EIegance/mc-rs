@@ -166,7 +166,7 @@ impl VideoOptionsScreen {
         if !crate::settings_store::option_hints() {
             None
         } else if id == Opt::RenderDistance.id() {
-            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 80 with the Vulkan renderer (32 until Extended View Distance is on, World > Simulation; a server sends at most its own view distance). The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
+            Some("Chunks drawn: any number from 2 to 16 with OpenGL (16 is Far), 2 to 80 with the Vulkan renderer (a server sends at most its own view distance). The nearest of Far / Normal / Short / Tiny goes to options.txt, the exact number to rust-extensions.txt. In single player the integrated server sends as many chunks; on a server the game draws what the server sends and never asks for more.".to_string())
         } else if id == Self::RUST_GRAPHICS {
             Some("Settings of the Rust client: renderer, performance, details, lighting and fog. Not part of vanilla Minecraft.".to_string())
         } else {
@@ -297,8 +297,8 @@ mod video_tests {
     #[test]
     fn render_distance_presets_release_their_key() {
         // the render distance: a preset distance removes the key (the override is released), an exact one is written
-        assert_eq!(crate::gfx_options::render_distance_edit(8, false, false).2, None);
-        assert_eq!(crate::gfx_options::render_distance_edit(5, false, false).2.as_deref(), Some("5"));
+        assert_eq!(crate::gfx_options::render_distance_edit(8, false).2, None);
+        assert_eq!(crate::gfx_options::render_distance_edit(5, false).2.as_deref(), Some("5"));
     }
 
     #[test]
@@ -332,8 +332,9 @@ fn listed_keys(total: usize, vanilla_menus: bool, on: ExtKeys) -> Vec<usize> {
                 true
             } else if i == crate::orbit_cam::KEY_INDEX {
                 on.orbit
-            } else if i == crate::ragdoll::KEY_INDEX {
-                // (the ragdoll key, RAGDOLL: no setting turns it off, so it is always listed outside the parity menus)
+            } else if i == crate::ragdoll::KEY_INDEX || i == crate::hires_shot::KEY_INDEX {
+                // (the ragdoll key, RAGDOLL, and the High-Res Screenshot key, HIRES-SHOT: no setting turns them off, so they are always listed outside the
+                // parity menus)
                 true
             } else if (crate::voice::KEY_INDEX..=crate::voice::SCREEN_KEY_INDEX).contains(&i) {
                 on.voice
@@ -352,7 +353,7 @@ mod controls_rows_tests {
 
     #[test]
     fn every_page_and_done_fit_a_240_pixel_screen() {
-        let total = crate::ragdoll::KEY_INDEX + 1;
+        let total = crate::hires_shot::KEY_INDEX + 1;
         let all = listed_keys(total, false, ExtKeys { zoom: true, orbit: true, voice: true, sort: true });
         assert_eq!(ControlsScreen::pages(all.len()), 2);
         assert_eq!(ControlsScreen::pages(14), 1);
@@ -367,12 +368,14 @@ mod controls_rows_tests {
 
     #[test]
     fn a_key_of_an_extension_that_is_off_is_not_listed() {
-        let total = crate::ragdoll::KEY_INDEX + 1;
-        // everything off: vanilla's fourteen, the light overlay key (it turns the overlay on, so it is always of use) and the ragdoll key
+        let total = crate::hires_shot::KEY_INDEX + 1;
+        // everything off: vanilla's fourteen, the light overlay key (it turns the overlay on, so it is always of use), the ragdoll key and the
+        // High-Res Screenshot key
         let rows = listed_keys(total, false, OFF);
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 17);
         assert_eq!(rows[14], crate::light_overlay::KEY_INDEX);
         assert_eq!(rows[15], crate::ragdoll::KEY_INDEX);
+        assert_eq!(rows[16], crate::hires_shot::KEY_INDEX);
         // each extension brings back its own keys
         assert!(listed_keys(total, false, ExtKeys { zoom: true, ..OFF }).contains(&crate::zoom::KEY_INDEX));
         assert!(listed_keys(total, false, ExtKeys { orbit: true, ..OFF }).contains(&crate::orbit_cam::KEY_INDEX));
@@ -452,6 +455,7 @@ impl ControlsScreen {
     fn label(ctx: &Ctx, i: usize) -> String {
         match ctx.options.keys[i].name {
             crate::ragdoll::KEY_NAME => "Ragdoll".to_string(),
+            crate::hires_shot::KEY_NAME => "High-Res Screenshot".to_string(),
             "key.zoom" => "Zoom".to_string(),
             crate::light_overlay::KEY_NAME => "Light Overlay".to_string(),
             crate::inv_sort::KEY_NAME => "Sort".to_string(),
@@ -466,6 +470,9 @@ impl ControlsScreen {
 
     fn bound_name(ctx: &Ctx, i: usize) -> String {
         let code = ctx.options.keys[i].code;
+        if ctx.options.keys[i].name == crate::hires_shot::KEY_NAME {
+            return crate::hires_shot::key_text(code, &|c| GameOptions::key_name(c, &ctx.lang));
+        }
         crate::voice::key_text(code, GameOptions::key_name(code, &ctx.lang))
     }
 
@@ -550,7 +557,10 @@ impl Screen for ControlsScreen {
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
         if self.selected >= 0 {
-            self.bind(ctx, -100 + button);
+            // (the High-Res Screenshot key is a keyboard key, with Shift or without: a mouse button leaves the row waiting)
+            if ctx.options.keys[self.selected as usize].name != crate::hires_shot::KEY_NAME {
+                self.bind(ctx, -100 + button);
+            }
             return Action::None;
         }
         for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
@@ -576,7 +586,15 @@ impl Screen for ControlsScreen {
         if self.selected >= 0 {
             // (Escape takes the binding off a voice key that has no default; on any other key it binds Escape, as in vanilla)
             let name = ctx.options.keys[self.selected as usize].name;
-            let unbind = key == crate::keys::ESCAPE && (crate::voice::unbindable(name) || crate::ragdoll::unbindable(name));
+            let unbind = key == crate::keys::ESCAPE && (crate::voice::unbindable(name) || crate::ragdoll::unbindable(name) || crate::hires_shot::unbindable(name));
+            if name == crate::hires_shot::KEY_NAME && !unbind {
+                // (High-Res Screenshot: a combination, so Shift or Control on their own only start it; the key after them is bound with Shift if it is held)
+                let shift = ctx.shift || ctx.keys_down.contains(&42) || ctx.keys_down.contains(&54);
+                if let Some(code) = crate::hires_shot::binding_of_press(key, shift) {
+                    self.bind(ctx, code);
+                }
+                return Action::None;
+            }
             self.bind(ctx, if unbind { crate::voice::NO_KEY } else { key });
             Action::None
         } else if key == crate::keys::ESCAPE {

@@ -249,7 +249,7 @@ fn a_pair_of_renderer_keys_is_one_button_that_edits_the_running_renderers_key() 
     assert_eq!(graphics.iter().filter(|k| k.starts_with("render_distance")).count(), 1, "one Render Dist. button");
     assert_eq!(graphics.iter().filter(|k| k.starts_with("section_graph")).count(), 0);
     assert_eq!(ui_rows(UiPage::PerfAdvanced, OPENGL_RUNS).iter().filter(|s| s.key.starts_with("section_graph")).count(), 1);
-    // the range is the running renderer's: 2 to 80 with Vulkan (32 drawn until Extended View Distance is on), 2 to 16 with OpenGL; the left notch removes the key
+    // the range is the running renderer's: 2 to 80 with Vulkan (a server may send fewer), 2 to 16 with OpenGL; the left notch removes the key
     let v = Values::defaults(VULKAN_RUNS);
     assert_eq!(text(rd, VULKAN_RUNS, &v), "Render Dist.: Game Setting");
     assert_eq!(slider_edit(rd, VULKAN_RUNS, 1.0).map(|(t, e)| (t.key, e)), Some(("render_distance", Edit::Set("80".into()))));
@@ -292,9 +292,7 @@ fn every_notch_of_every_slider_reads_back_as_itself() {
                 }
             }
             seen.dedup();
-            // (past 32 the render distance reads as the 32 that is drawn, until Extended View Distance is on: `rd_state::cap_label`)
-            let capped = if s.key == "render_distance" { (0..n.total()).filter(|&k| matches!(n.edit_of(k), Edit::Set(w) if w.parse::<i32>().is_ok_and(|c| c > 32))).count() as i32 } else { 0 };
-            assert_eq!(seen.len() as i32, n.total() - (capped - 1).max(0), "{}: every notch reads differently", s.key);
+            assert_eq!(seen.len() as i32, n.total(), "{}: every notch reads differently", s.key);
         }
     }
 }

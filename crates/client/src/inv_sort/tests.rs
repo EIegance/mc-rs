@@ -805,7 +805,7 @@ fn the_deposit_key_is_the_twentieth_binding_and_g_by_default() {
     std::fs::create_dir_all(&dir).unwrap();
     let o = crate::options::GameOptions::new(&dir);
     assert_eq!(super::DEPOSIT_KEY_INDEX, super::KEY_INDEX + 1);
-    assert_eq!(o.keys.len(), crate::ragdoll::KEY_INDEX + 1);
+    assert_eq!(o.keys.len(), crate::hires_shot::KEY_INDEX + 1);
     assert_eq!((o.keys[super::DEPOSIT_KEY_INDEX].name, o.keys[super::DEPOSIT_KEY_INDEX].code), ("key.sortdeposit", 34));
     // free: no other binding has G
     assert_eq!(o.keys.iter().filter(|k| k.code == 34).map(|k| k.name).collect::<Vec<_>>(), [super::DEPOSIT_KEY_NAME]);
