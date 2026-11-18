@@ -240,6 +240,20 @@ impl Ledger {
         self.entries.iter().filter(|e| !claimed(e.pos)).min_by_key(|e| order_key(e, bell)).copied()
     }
 
+    /// The cell a mason works on for the picked cell `pos`: while the cell below is an entry of this ledger whose block is still junk
+    /// (`pending`), that one comes first (doors, fences and sand need their footing; the upper one would only `Wait` and be picked again).
+    pub fn footing_first(&self, mut pos: [i32; 3], pending: &dyn Fn([i32; 3]) -> bool) -> [i32; 3] {
+        for _ in 0..MAX_ENTRIES {
+            let below = [pos[0], pos[1] - 1, pos[2]];
+            if self.has(below) && pending(below) {
+                pos = below;
+            } else {
+                break;
+            }
+        }
+        pos
+    }
+
     /// The dawn's expiry: entries older than [`EXPIRE_DAYS`] are forgotten. Returns how many.
     pub fn expire(&mut self, now: i64) -> usize {
         let n = self.entries.len();
@@ -426,6 +440,24 @@ mod tests {
         assert_eq!(l.expire(1000 + EXPIRE_DAYS * 24000 - 1), 0);
         assert_eq!(l.expire(1000 + EXPIRE_DAYS * 24000), 40);
         assert!(l.entries.is_empty());
+    }
+
+    #[test]
+    fn a_wall_block_over_a_chest_waits_for_the_chest() {
+        let mut l = Ledger::default();
+        assert!(l.record(Entry::broken([3, 64, 3], 54, 3, Cause::Blast), 5, 1000));
+        assert!(l.record(Entry::broken([3, 65, 3], 4, 0, Cause::Blast), 5, 1000));
+        assert!(l.record(Entry::broken([3, 66, 3], 4, 0, Cause::Blast), 5, 1000));
+        // the wall class comes first: the cobble above the chest
+        let first = l.next(BELL, &|_| false).unwrap().pos;
+        assert_eq!(first, [3, 64 + 1, 3]);
+        // the chest cell is still junk: it is done first (and the one above that follows later)
+        assert_eq!(l.footing_first([3, 66, 3], &|_| true), [3, 64, 3]);
+        assert_eq!(l.footing_first(first, &|_| true), [3, 64, 3]);
+        // not pending (the player's block stands there): no change
+        assert_eq!(l.footing_first(first, &|_| false), first);
+        // a cell with nothing recorded below
+        assert_eq!(l.footing_first([3, 64, 3], &|_| true), [3, 64, 3]);
     }
 
     #[test]

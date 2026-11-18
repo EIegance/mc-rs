@@ -111,14 +111,20 @@ pub fn planned(a: &th::Assault) -> [i32; 7] {
 
 /// The next mob to spawn: the role with the most still to come (ties: the lower role), sappers only once the strike runs (they lead it).
 pub fn next_role(a: &th::Assault, spawned: &[i32; 7], strike: bool) -> Option<Role> {
+    next_role_within(a, spawned, strike, i32::MAX)
+}
+
+/// [`next_role`] among the roles the `left` points still pay for (after a reload mid-strike `spawned` is 0 again, and the sapper that comes
+/// first would cost more than is left: nothing would spawn for the rest of the night).
+pub fn next_role_within(a: &th::Assault, spawned: &[i32; 7], strike: bool, left: i32) -> Option<Role> {
     let plan = planned(a);
-    if strike && spawned[Role::Sapper as usize] < plan[Role::Sapper as usize] {
+    if strike && spawned[Role::Sapper as usize] < plan[Role::Sapper as usize] && Role::Sapper.cost() <= left {
         return Some(Role::Sapper);
     }
     Role::ALL
         .iter()
         .copied()
-        .filter(|r| *r != Role::Sapper && spawned[*r as usize] < plan[*r as usize])
+        .filter(|r| *r != Role::Sapper && spawned[*r as usize] < plan[*r as usize] && r.cost() <= left)
         .max_by_key(|r| (plan[*r as usize] - spawned[*r as usize], -(*r as i32)))
 }
 
@@ -308,7 +314,7 @@ impl World {
         let idle = self.vox.as_ref().is_some_and(|v| v.villages[vi].threat.act == Act::Idle && v.villages[vi].threat.last_end_day != 0);
         if idle {
             // (the walls are measured only when today's roll hits: the roll is pure and cheap, so it is asked first, and again below)
-            let (id, last) = self.vox.as_ref().map(|v| (v.villages[vi].id, v.villages[vi].threat.last_end_day)).unwrap_or_default();
+            let (id, last) = self.vox.as_ref().map(|v| (v.villages[vi].id, v.villages[vi].threat.last_end_day.min(day))).unwrap_or_default();
             if th::roll(seed, id, day, last, &input) != Kind::None {
                 let side = th::side(seed, id, day);
                 measured = self.vox_threat_measure(vi, side).map(|m| m.0);
@@ -325,6 +331,14 @@ impl World {
             if t.born_day > 0 {
                 t.born_day += gap;
             }
+        }
+        // a jump BACK (`/time set`): the clock of the director must not lie in the future (`since` would clamp to 1 and the chance to 0 for as
+        // many days as the world was old, and a young record would stay young forever)
+        if t.last_end_day > day {
+            t.last_end_day = day.max(1);
+        }
+        if t.born_day > day {
+            t.born_day = day.max(1);
         }
         t.dawn_day = day + 1;
         let dirty = t.ledger.expire(now) > 0;
@@ -346,7 +360,8 @@ impl World {
                 }
             }
             // a threat that outlived its day (a time jump, a sleep through the strike): it is over; the repairs go on
-            Act::Tell | Act::Strike if day > t.day => {
+            // (any other day: a jump back in time strands it in its act for good)
+            Act::Tell | Act::Strike if day != t.day => {
                 t.act = Act::Aftermath;
             }
             // the aftermath ends at the next dawn. The repairs do NOT hold it open: the ledger lives on beside the next threat
@@ -811,19 +826,18 @@ impl World {
             return;
         }
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
-        let (a, mut left) = (rec.threat.assault, rec.threat.points_left);
+        let (a, mut left, c) = (rec.threat.assault, rec.threat.points_left, rec.center);
         let Some(mut live) = self.vox.as_ref().and_then(|v| v.rt.threat.live.get(&vid)).cloned() else { return };
         if live.retreat {
             return;
         }
         let (mut n, mut k) = (alive, 0);
         while left > 0 && n < a.live.max(1) && k < SPAWN_PER_STEP {
-            let Some(role) = next_role(&a, &live.spawned, strike) else { break };
-            if role.cost() > left {
-                break;
-            }
+            let Some(role) = next_role_within(&a, &live.spawned, strike, left) else { break };
+            // never in a player's view (the siege's rule: a pack does not pop into sight)
+            let Some(cell) = self.vox_siege_spawn_cell(c, live.anchor, strike) else { break };
             let idx: i32 = live.spawned.iter().sum();
-            if self.vox_threat_spawn(vid, role, live.anchor, live.objective, idx).is_none() {
+            if self.vox_threat_spawn(vid, role, cell, live.objective, idx).is_none() {
                 break;
             }
             live.spawned[role as usize] += 1;
@@ -1323,6 +1337,13 @@ impl World {
         let Some(anchor) = self.vox.as_ref().and_then(|v| v.rt.threat.live.get(&vid)).map(|l| l.anchor) else { return };
         for (id, _, p) in alive {
             if d2p(p, anchor) <= 9.0 {
+                // a sapper is never released as an ordinary creeper (its blast would be one nobody records)
+                if self.vox_siege_straggler(id) {
+                    if let Some(v) = self.vox.as_mut() {
+                        v.rt.threat.mobs.remove(&id);
+                    }
+                    continue;
+                }
                 // home: an ordinary monster again (a zombie burns at dawn)
                 self.vox_threat_release(id, None);
                 if let Some(v) = self.vox.as_mut() {
@@ -1579,18 +1600,25 @@ impl World {
     pub(in crate::world) fn vox_threat_repair_pick(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(u8, (i32, i32, i32))> {
         let now = self.time;
         let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
+        // the recorded cells whose block is still junk: a cell above one of them waits for it (see `Ledger::footing_first`)
+        let cells: Vec<[i32; 3]> = self.vox.as_ref()?.villages.get(ri)?.threat.ledger.entries.iter().map(|en| en.pos).collect();
+        let pending: HashSet<[i32; 3]> = cells.into_iter().filter(|p| damage::junk(self.vox_block(p[0], p[1], p[2]))).collect();
         let vox = self.vox.as_deref_mut()?;
         let (villages, rt) = (&mut vox.villages, &mut vox.rt.threat);
         let rec = villages.get_mut(ri)?;
         let mine = rt.claims.iter().filter(|(p, (m, until))| *m == e.id && *until > now && rec.threat.ledger.has(**p)).map(|(p, _)| *p).min();
-        let pos = match mine {
+        let bell = [rec.center.0, rec.center.1, rec.center.2];
+        let claims = &rt.claims;
+        let other = |p: [i32; 3]| claims.get(&p).is_some_and(|(m, until)| *m != e.id && *until > now);
+        let first = match mine {
             Some(p) => p,
-            None => {
-                let bell = [rec.center.0, rec.center.1, rec.center.2];
-                let claims = &rt.claims;
-                rec.threat.ledger.next(bell, &|p| claims.get(&p).is_some_and(|(m, until)| *m != e.id && *until > now))?.pos
-            }
+            None => rec.threat.ledger.next(bell, &other)?.pos,
         };
+        // an entry whose footing is an open entry of its own waits for that one (else `Wait` re-picks it for ever)
+        let pos = rec.threat.ledger.footing_first(first, &|p| pending.contains(&p));
+        if pos != first && other(pos) {
+            return None;
+        }
         rt.claims.retain(|p, (m, _)| *m != e.id || *p == pos);
         rt.claims.insert(pos, (e.id, now + damage::CLAIM_TICKS));
         rec.threat.ledger.set_state(pos, damage::State::InRepair);
@@ -1701,6 +1729,11 @@ impl World {
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
             }
             damage::Action::Place => {
+                // someone stands in the cell (a villager or the player walking through the breach): not now, never a block into a body
+                let cell = Aabb::new(f64::from(x), f64::from(y), f64::from(z), f64::from(x + 1), f64::from(y + 1 + i32::from(matches!(e.id, 64 | 71))), f64::from(z + 1));
+                if !self.entities_in_box_of(None, &cell, crate::world::entities::section_class::PLAYER | crate::world::entities::section_class::MOB).is_empty() {
+                    return false;
+                }
                 if matches!(e.id, 64 | 71) {
                     if damage::junk(self.vox_block(x, y + 1, z)) {
                         self.set_block_with_metadata(x, y, z, e.id, e.meta, 2);
@@ -1725,8 +1758,16 @@ impl World {
 
     /// The awareness runs out (`aware::step`): a rung alarm after its time, a Consul who hid after an alarm's length.
     fn vox_threat_aware_tick(&mut self, now: i64) {
+        let day = self.day_time / 24000;
         let Some(vox) = self.vox.as_mut() else { return };
         let t = &mut vox.rt.threat;
+        // the look-around windows and the false rings of past days are forgotten (`vox_threat_pick` stops early only with an empty map)
+        if !t.look_until.is_empty() {
+            t.look_until.retain(|_, until| *until > now);
+        }
+        if !t.false_rings.is_empty() {
+            t.false_rings.retain(|_, r| r.0 == day);
+        }
         if t.aware.is_empty() {
             return;
         }
@@ -2372,5 +2413,81 @@ mod tests {
         }
         assert_eq!(s, planned(&a));
         assert_eq!(n, a.count());
+    }
+
+    #[test]
+    fn a_time_set_back_ends_a_running_threat_and_does_not_freeze_the_director() {
+        let mut w = world();
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_threat_dawn(&cfg, 0, 20);
+        {
+            let t = &mut w.vox.as_mut().unwrap().villages[0].threat;
+            let a = th::Assault { zombies: 6, entry: Entry::Open, live: 8, ..Default::default() };
+            *t = t.next(Kind::Siege, 20, 0, a);
+            t.act = Act::Strike;
+            t.dawn_day = 21;
+        }
+        // `/time set day` (an absolute day 2): the strike is over for good, the clock is not in the future
+        w.day_time = 2 * 24_000 + 100;
+        w.vox_threat_dawn(&cfg, 0, 2);
+        let t = &rec(&w).threat;
+        assert_eq!(t.act, Act::Aftermath, "stranded in its act otherwise (and the masons blocked)");
+        assert!(t.last_end_day <= 2 && t.born_day <= 2, "{} {}", t.last_end_day, t.born_day);
+        w.day_time = 3 * 24_000 + 100;
+        w.vox_threat_dawn(&cfg, 0, 3);
+        let t = &rec(&w).threat;
+        assert_eq!((t.act, t.last_end_day), (Act::Idle, 3));
+        // and the rolls run again: a threat within the moon month from day 3
+        let mut struck = false;
+        for day in 4..=14 {
+            w.day_time = day * 24_000 + 100;
+            w.vox_threat_dawn(&cfg, 0, day);
+            struck |= rec(&w).threat.act == Act::Tell;
+        }
+        assert!(struck, "the director is not frozen for the days the world was old");
+    }
+
+    #[test]
+    fn a_mason_does_not_fill_a_cell_somebody_stands_in() {
+        let mut w = world();
+        w.entities_ticked = true;
+        for (x, z) in [(3, 3), (6, 6)] {
+            put(&mut w, x, 64, z, 98, 0);
+            assert!(w.vox_threat_break(0, x, 64, z, damage::Cause::Blast));
+        }
+        let pig = w.new_animal(MobKind::Pig, 3.5, 64.0, 3.5);
+        w.add_entity_id(Entity::PathMob(pig)).unwrap();
+        let find = |w: &World, p: [i32; 3]| rec(w).threat.ledger.entries.iter().find(|e| e.pos == p).copied().unwrap();
+        let (a, b) = (find(&w, [3, 64, 3]), find(&w, [6, 64, 6]));
+        assert!(!w.vox_threat_repair_do(0, a), "waits");
+        assert_eq!(w.get_block(3, 64, 3), 0, "no block into a body");
+        assert!(rec(&w).threat.ledger.has([3, 64, 3]));
+        assert!(w.vox_threat_repair_do(0, b), "an empty cell is filled");
+        assert_eq!(w.get_block(6, 64, 6), 98);
+    }
+
+    #[test]
+    fn the_saved_chunk_leaves_out_the_threat_mobs() {
+        let mut w = world();
+        let pig = w.new_animal(MobKind::Pig, 3.5, 64.0, 3.5);
+        let keep = w.add_entity_id(Entity::PathMob(pig)).unwrap();
+        let z = w.new_animal(MobKind::Zombie, 5.5, 64.0, 5.5);
+        let horde = w.add_entity_id(Entity::PathMob(z)).unwrap();
+        let count = |w: &World| w.saved_chunk_root(0, 0).get_compound("Level").unwrap().get_list("Entities").map_or(0, |l| l.elements.len());
+        assert_eq!(count(&w), 2);
+        w.vox.as_mut().unwrap().rt.threat.mobs.insert(horde, MobRt { vid: 1, role: Role::Zombie, released: false });
+        assert_eq!(count(&w), 1, "the siege mob is not saved");
+        assert!(w.entity_map.contains_key(&keep));
+    }
+
+    #[test]
+    fn a_reloaded_strike_spawns_what_the_points_pay_for() {
+        let a = th::Assault { zombies: 6, rampers: 2, skeletons: 2, creepers: 2, ..Default::default() };
+        let s = [0; 7];
+        // 3 points left cannot pay a sapper (cost 4): the next mob is one that fits, not nothing
+        let r = next_role_within(&a, &s, true, 3).expect("something is affordable");
+        assert!(r.cost() <= 3 && r != Role::Sapper);
+        assert_eq!(next_role_within(&a, &s, true, 0), None);
+        assert_eq!(next_role_within(&a, &s, true, 99), next_role(&a, &s, true));
     }
 }
