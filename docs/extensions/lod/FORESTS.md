@@ -47,3 +47,17 @@ level borders visible), **ZF** (FS at zoom 4), **S/E/N/W** with the ring line in
 - Each level border (1 -> 2, 3 -> 4): no step in canopy height or density; count green pixels in a 64 px band each side, ratio 0.8-1.25.
 - Far band (block < 3 px): std of the grass / leaf pixels against the near band's (grain: ratio ~1, was lower with the 4 x 4 mip), pan shimmer.
 - A cold taiga and a jungle scene; a server world with real data to 128 blocks only (every hill is seed data).
+
+## Tuning pass (branch `lod-forest2`, 2026-11-18)
+Measured against vanilla's own population (`crates/mc-core/tests/forest_truth.rs`, `FOREST_TRUTH=1`; seed 4242, 5 x 5 chunk areas of one biome):
+| biome | cover real / list | mean height real / list | tall (>= 14) real / list | logs a chunk real / list |
+|---|---|---|---|---|
+| jungle | 0.891 / 0.899 | 8.4 / 11.7 | 0.21 / 0.27 | 86 / 112 |
+| forest | 0.499 / 0.537 | 6.2 / 5.8 | 0.003 / 0.001 | 34 / 34 |
+| taiga | 0.381 / 0.349 | 6.4 / 7.3 | 0.002 / 0.001 | 32 / 35 |
+| swamp | 0.139 / 0.161 | 6.3 / 6.2 | 0 / 0 | 5 / 6 |
+(before: jungle cover 0.69 / mean height 9.1; the margin at the chunk edge left the edge columns bare.)
+What changed: trees reach over chunk edges (`trees_near`); the huge jungle tree (2 x 2 trunk, parasol, branch discs) and the big oak (ball); jungle heights
+4 + rand(7) + rand(3); clear-space rules as statistics (vines, conifer trunks, slopes); levels 4+: cover and canopy-top quantiles of the list, whole leaf voxels
+(`SAMPLER_VERSION` 4); snow: tops of far leaf voxels in cold biomes are whitened in the shader (frost near, white far) and the mips drop a snow layer that
+stands on leaves (no snow cube on canopies). Known: ground snow is still a full cube from level 1; vines are not drawn; jungle mean height is 3 over truth.
