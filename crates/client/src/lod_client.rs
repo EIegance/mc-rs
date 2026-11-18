@@ -669,7 +669,6 @@ impl LodClient {
 
     /// The light of a block's neighbourhood changed (with the ring on, the chunk's distant terrain follows; without it light changes are not noted).
     pub fn light_changed(&mut self, x: i32, z: i32, now: Instant) {
-        dbg_src("light", x >> 4, z >> 4);
         if self.ring.is_some() {
             self.chunk_changed(x >> 4, z >> 4, now);
         }
@@ -677,7 +676,6 @@ impl LodClient {
 
     /// A chunk packet put chunk (cx, cz) in the world.
     pub fn chunk_loaded(&mut self, cx: i32, cz: i32, now: Instant) {
-        dbg_src("loaded", cx, cz);
         if !self.live {
             return;
         }
@@ -690,7 +688,6 @@ impl LodClient {
 
     /// Part of a loaded chunk changed (a partial chunk packet, a band, a block).
     pub fn chunk_changed(&mut self, cx: i32, cz: i32, now: Instant) {
-        dbg_src("changed", cx, cz);
         if !self.live {
             return;
         }
@@ -701,12 +698,10 @@ impl LodClient {
 
     /// A block change at block column (x, z).
     pub fn block_changed(&mut self, x: i32, z: i32, now: Instant) {
-        dbg_src("block", x >> 4, z >> 4);
         self.chunk_changed(x >> 4, z >> 4, now);
     }
 
     pub fn chunk_unloaded(&mut self, cx: i32, cz: i32) {
-        dbg_src("unloaded", cx, cz);
         if let Some(i) = &self.ingest {
             i.unmark_live(cx, cz);
         }
@@ -740,7 +735,6 @@ impl LodClient {
         #[cfg(feature = "vulkan")]
         {
             let notes = ingest.take_changed_reach();
-            if std::env::var_os("MC_LOD_SRC_LOG").is_some() { for (k, f) in &notes { eprintln!("[lod-note] t{} L{} {:?} f{:#x}", crate::bench::tick_index(), k.level(), k.origin(), f); } }
             if self.draw.is_some() {
                 self.changed.extend(notes.iter().map(|n| n.0));
                 self.reach.extend(notes);
@@ -752,7 +746,6 @@ impl LodClient {
             crate::net_client::chunks::tap_unwatch(chunk_key.0, chunk_key.1);
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
-            dbg_src("SUBMIT", chunk_key.0, chunk_key.1);
             let prio = dist2(chunk_key, center) as u64;
             ingest.submit_chunks(self.dim as i8, self.has_sky, prio, vec![snap]);
             self.submitted += 1;
@@ -810,7 +803,6 @@ impl LodClient {
     #[cfg(feature = "vulkan")]
     pub fn ttd_line(&self, age: u64) -> Option<String> {
         let v = self.draw.as_ref()?.stats();
-        if std::env::var_os("MC_LOD_SRC_LOG").is_some() { eprintln!("[lod-mesh] t{} jobs {} ns {} uploads {}", crate::bench::tick_index(), v.mesh_jobs, v.mesh_ns, v.uploads); }
         Some(ttd_format(
             age,
             crate::bench::tick_index(),
@@ -854,13 +846,6 @@ impl Drop for LodClient {
                 }
             });
         }
-    }
-}
-
-fn dbg_src(src: &str, cx: i32, cz: i32) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("MC_LOD_SRC_LOG").is_some()) {
-        eprintln!("[lod-src] t{} {} {} {}", crate::bench::tick_index(), src, cx, cz);
     }
 }
 
