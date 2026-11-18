@@ -18,7 +18,8 @@ pub const VERSION: i32 = 6;
 
 /// The version of `mcrs_villages.dat` alone (3: alpha 4 added the chronicle and the wedding flag; a V2 file loads with them empty). The villagers' `Vox` stays at [`VERSION`].
 /// 4: alpha 5 (A5-0) added the top-level `Stores` (the workstations' villager-only stores); a V3 file loads with none.
-pub const VILLAGES_VERSION: i32 = 4;
+/// 5: threats' village key `Threat`, the moments' `Life` and `Defend`; a V4 file loads with none.
+pub const VILLAGES_VERSION: i32 = 5;
 
 fn gi(n: &NbtCompound, k: &str) -> Option<i32> {
     match n.get(k)? {
