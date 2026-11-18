@@ -241,9 +241,7 @@ mod tests {
     fn the_rise_follows_the_mips_rule_not_any_opaque() {
         // (mip rule 8: a group with leaves is leaves unless four of its children are opaque) one log among leaves does not make a solid parent
         let s = section(|x, y, z| {
-            if y <= 11 {
-                v(STONE)
-            } else if (x, y, z) == (4, 12, 4) {
+            if y <= 11 || (x, y, z) == (4, 12, 4) {
                 v(STONE)
             } else if (4..6).contains(&x) && (12..14).contains(&y) && (4..6).contains(&z) {
                 v(LEAVES)
