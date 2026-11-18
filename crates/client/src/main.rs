@@ -4396,6 +4396,23 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             counts: || (0, 0),
             exact: true,
         }),
+        // RD80-CPU-3: `MC_GFX_DIFF=rd80_cpu3:600:1` draws random cameras with the slice's CPU savings off (the translucent sections' sort scan, the colour pass' sort,
+        // the sprite catch-up's memo, the opaque cut-out pass' own culling list) and on. The counts are (0, savings made)
+        "rd80_cpu3" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "skips",
+            verb: "skipped",
+            set: |on| {
+                cp3_switch::set_slice3_off(!on);
+                vk_backend::set_share_op_list_now(on);
+            },
+            counts: || {
+                let (lists, _) = vk_backend::share_op_list_counts();
+                (0, cp3_switch::SLICE3_HITS.load(Ordering::Relaxed) + lists)
+            },
+            exact: true,
+        }),
         // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
         // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
         "entity_indirect" => Some(GfxToggle {

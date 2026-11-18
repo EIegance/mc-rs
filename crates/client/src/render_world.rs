@@ -111,6 +111,9 @@ struct TranslucentSort {
     last: Option<std::time::Instant>,
     /// Slice M0 (`MC_MEMSTAT`): jobs sent so far, for a section within 20 chunks of the eye, for a farther one, and of both the first sort of a layer (never sorted: NaN).
     jobs: [u64; 3],
+    /// RD80-CPU-3: the eye of the last scan that found nothing to sort and the distance it may move before an entry can need one (the scan is skipped
+    /// within it); None after anything that changes an entry (a new source, a finished sort).
+    quiet: Option<([f64; 3], f64)>,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -495,6 +498,9 @@ fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionD
     draws.extend(keyed.iter().map(|&(_, d)| d));
 }
 
+/// What the visible bitmap was made for: (cull epoch, origins' epoch, lowest section row, rows, window width, window depth).
+type VisStamp = (u64, u64, i32, i32, i32, i32);
+
 /// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
 /// (`bring_sprites_up_to_date`) goes over these instead of every slot of the window with a read each. Every slot with both is in `list`
 /// once (`member`) while `valid`: `refresh_slot` adds a slot that has them, the catch-up drops (lazily) the ones that lost either. `valid`
@@ -504,6 +510,13 @@ struct AnimSlots {
     valid: bool,
     list: Vec<u32>,
     member: Vec<bool>,
+    /// RD80-CPU-3: bumped whenever a slot gains or loses its lists-and-sprites state or its sprites change, or the window is made again (what the
+    /// catch-up's scan reads besides the visibility).
+    gen: u64,
+    /// The last full scan of the catch-up: (the sprites the texture was behind with, `gen`, the visible bitmap's stamp) -> the sprite bits the visible
+    /// sections sample. The same three again give the same answer (a sprite nobody shows stays behind for good, and the scan then went over every
+    /// water and lava section of the window every frame).
+    seen: Option<(u64, u64, VisStamp, u64)>,
 }
 
 /// Resident pass lists (`TerrainSink::wants_slot_table`): what the opaque pass needs about the slots, kept in step by `refresh_slot_to`, so that the pass
@@ -567,7 +580,7 @@ impl Slot {
 #[derive(Default)]
 struct VisBits {
     bits: Vec<u64>,
-    stamp: Option<(u64, u64, i32, i32, i32, i32)>,
+    stamp: Option<VisStamp>,
     /// `prepare_visibility` ran for the next `render_pass` call (which uses the bits and clears this).
     ready: bool,
     /// Tests: how often the whole bitmap was made (the others were brought up to date from the change log).
@@ -1115,6 +1128,7 @@ impl WorldRenderer {
         self.slots.clear();
         self.listed.valid = false;
         self.anim_slots.valid = false;
+        self.anim_slots.gen += 1;
         self.slot_log.resize(n);
         for i in 0..n as i32 {
             let x = i % self.count_x;
@@ -1198,6 +1212,7 @@ impl WorldRenderer {
     /// [`Renderer::refresh_slot`] with the section's lists given (`key`: where the animation and graph copies come from; `None`: the section has
     /// no mesh at all, so the slot gets none of them and no map is asked).
     fn refresh_slot_to(&mut self, i: usize, new: [u32; 2], key: Option<(i32, i32, i32)>) {
+        let (was_anim, old_anim) = (self.slots[i].has_list_and_anim(), self.slots[i].anim);
         let old = self.slots[i].lists;
         self.slots[i].lists = new;
         self.slot_log.set_lists(i, old, new);
@@ -1250,6 +1265,9 @@ impl WorldRenderer {
             }
         }
         SlotLog::put(&mut self.slot_log.spill, i, self.slots[i].graph.spill != 0);
+        if was_anim != self.slots[i].has_list_and_anim() || old_anim != self.slots[i].anim {
+            self.anim_slots.gen += 1;
+        }
         self.walk.mirror.mark(i);
         if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
             self.anim_slots.list.push(i as u32);
@@ -1261,7 +1279,7 @@ impl WorldRenderer {
         if self.anim_slots.valid {
             return;
         }
-        let AnimSlots { list, member, valid } = &mut self.anim_slots;
+        let AnimSlots { list, member, valid, .. } = &mut self.anim_slots;
         list.clear();
         member.clear();
         member.extend(self.slots.iter().map(Slot::has_list_and_anim));
@@ -1290,6 +1308,7 @@ impl WorldRenderer {
         self.section_anim.clear();
         self.tint_glass.clear();
         self.tsort.entries.clear();
+        self.tsort.quiet = None;
         self.reload(self.view_distance);
     }
 
@@ -1373,6 +1392,7 @@ impl WorldRenderer {
                 self.tsort.entries.clear();
                 self.tsort.worker = None;
             }
+            self.tsort.quiet = None;
         }
     }
 
@@ -1392,6 +1412,7 @@ impl WorldRenderer {
             self.tsort.in_flight = self.tsort.in_flight.saturating_sub(1);
             let current = self.tsort.entries.get_mut(&done.key).filter(|e| e.gen == done.gen);
             if let Some(e) = current {
+                self.tsort.quiet = None;
                 e.busy = false;
                 e.eye = done.eye;
                 if let Some(&h) = self.sections.get(&done.key) {
@@ -1418,15 +1439,32 @@ impl WorldRenderer {
             }
             crate::buf_pool::give(done.buf.data);
         }
-        // (the sections to sort again, nearest first)
-        let mut want = std::mem::take(&mut self.tsort.scratch);
-        want.clear();
-        for (&key, e) in &self.tsort.entries {
-            if !e.busy && crate::translucent_sort::moved_enough(eye, e.eye, key) {
-                let c = [f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.1) * 16.0 + 8.0 - eye[1], f64::from(key.2) * 16.0 + 8.0 - eye[2]];
-                want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
+        // (the sections to sort again, nearest first; RD80-CPU-3: nothing to do while the eye stays within the slack of the last scan that found none)
+        if let Some((at, slack)) = self.tsort.quiet {
+            let d2: f64 = (0..3).map(|i| (eye[i] - at[i]) * (eye[i] - at[i])).sum();
+            if d2 <= slack * slack && !crate::cp3_switch::off("tsortquiet") {
+                crate::frame_log::count("#tsort_jobs", 0);
+                crate::cp3_switch::hit();
+                return;
             }
         }
+        let mut want = std::mem::take(&mut self.tsort.scratch);
+        want.clear();
+        let mut slack = f64::INFINITY;
+        for (&key, e) in &self.tsort.entries {
+            if e.busy {
+                continue;
+            }
+            match crate::translucent_sort::quiet_slack(eye, e.eye, key) {
+                Some(s) => slack = slack.min(s),
+                None => {
+                    let c = [f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.1) * 16.0 + 8.0 - eye[1], f64::from(key.2) * 16.0 + 8.0 - eye[2]];
+                    want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
+                }
+            }
+        }
+        // (a busy entry's sort finishing, or an entry coming, ends the quiet: both reset `quiet`)
+        self.tsort.quiet = want.is_empty().then_some((eye, slack));
         if want.len() > max_jobs {
             want.select_nth_unstable_by(max_jobs, |a, b| a.0.total_cmp(&b.0));
             want.truncate(max_jobs);
@@ -1717,6 +1755,7 @@ impl WorldRenderer {
                 self.tsort.next_gen += 1;
                 let e = SortEntry { src: made.src.clone(), eye: made.eye, gen: self.tsort.next_gen, busy: false };
                 self.tsort.entries.insert(key, e);
+                self.tsort.quiet = None;
             }
             None => {
                 self.tsort.entries.remove(&key);
@@ -2103,7 +2142,7 @@ impl WorldRenderer {
         }
         // SOD-8: the first pass of the frame (the opaque layer) makes the sprites current for all of the frame's terrain passes
         if pass == 0 && crate::anim_lazy::active() {
-            self.bring_sprites_up_to_date(visible);
+            crate::frame_log::span("anim_catchup", || self.bring_sprites_up_to_date(visible));
         }
         // SOD-6: the first pass of the frame walks the section graph from the eye; the frame's passes leave out what it did not touch
         if pass == 0 {
@@ -2221,9 +2260,14 @@ impl WorldRenderer {
             // twin, which follows in the same frame with the same list and camera, takes the order the colour pass made instead of sorting again)
             crate::frame_log::span("t_wsort", || {
                 let cache = &mut self.wsort_cache;
-                if self.depth_only && cache.cam == cam && cache.pre == draws {
+                // (RD80-CPU-3: the colour pass reuses it too when its list and camera are those of the last sort, as a camera at rest has every frame;
+                // `MC_CP3_OFF=wsortreuse` keeps the depth-only twin the only one)
+                if (self.depth_only || !crate::cp3_switch::off("wsortreuse")) && cache.cam == cam && cache.pre == draws {
                     draws.clear();
                     draws.extend_from_slice(&cache.post);
+                    if !self.depth_only {
+                        crate::cp3_switch::hit();
+                    }
                 } else {
                     if !self.depth_only {
                         cache.cam = cam;
@@ -2782,6 +2826,19 @@ impl WorldRenderer {
             // behind with. A sprite no section shows keeps `behind` set for good: the scan then went over every slot of the window, with a flag
             // lookup for each that has a list, every frame)
             self.ensure_anim_slots();
+            // (RD80-CPU-3: the visible bitmap is the flags' answer for the window as it is now; with it, the same sprites behind and the same slots, the
+            // scan of the last frame gives the same sprites again)
+            let stamp = self.vis.stamp.filter(|s| self.vis.ready && s.1 == self.walk.epoch && !crate::cp3_switch::off("animseen"));
+            if let (Some(st), Some((b, g, vs, found))) = (stamp, self.anim_slots.seen) {
+                if b == behind && g == self.anim_slots.gen && vs == st {
+                    mask |= found;
+                    crate::frame_log::count("#anim_seen", 1);
+                    crate::cp3_switch::hit();
+                    return self.take_sprites(native, mask);
+                }
+            }
+            let mut found = 0u64;
+            let mut complete = true;
             let AnimSlots { list, member, .. } = &mut self.anim_slots;
             let slots = &self.slots;
             let mut i = 0;
@@ -2803,11 +2860,20 @@ impl WorldRenderer {
                     continue;
                 }
                 mask |= bits;
+                found |= bits;
                 if mask & behind == behind {
+                    complete = false;
                     break;
                 }
             }
+            // (a scan that stopped early saw only part of the sections: not kept)
+            self.anim_slots.seen = stamp.filter(|_| complete).map(|st| (behind, self.anim_slots.gen, st, found));
         }
+        self.take_sprites(native, mask);
+    }
+
+    /// The end of [`Self::bring_sprites_up_to_date`]: the sprites of `mask` are made current.
+    fn take_sprites(&mut self, native: bool, mask: u64) {
         if native {
             let pending = crate::anim_lazy::take_terrain(mask);
             if let (false, Some(atlas)) = (pending.is_empty(), crate::anim_lazy::atlas()) {
@@ -3518,6 +3584,77 @@ mod tests {
         let mut again: Vec<_> = r.anim_slots.list.iter().map(|&s| r.slots[s as usize].origin).collect();
         again.sort_unstable();
         assert_eq!(again, vec![(0, 64, 0), (16, 64, 0), (48, 64, 0)]);
+        crate::anim_lazy::disable();
+    }
+
+    /// RD80-CPU-3: a sprite no visible section samples stays behind; with the visible bitmap of the same epoch, the same sprites behind and no slot changed,
+    /// the catch-up does not ask the visibility of the sections again, and every change that could alter its answer (a new epoch, a section's sprites, a
+    /// slot's lists) is seen.
+    #[test]
+    fn the_catch_up_remembers_that_no_visible_section_shows_a_sprite() {
+        use crate::atlas::{Sprite, SpriteAnim};
+        let animated = |name: &str, x: i32, y: i32| {
+            let mut s = Sprite::test_sprite(name, x, y, 16);
+            s.frames = vec![vec![0; 256]; 2];
+            s.anim = Some(SpriteAnim { index: vec![0, 1], time: vec![-1, -1], default_time: 1, explicit: false });
+            s
+        };
+        let atlas = std::sync::Arc::new(Atlas::test_atlas(64, 64, vec![animated("water", 16, 0), animated("lava", 32, 16), animated("fire", 0, 32), Sprite::test_sprite("missingno", 48, 48, 16)]));
+        crate::anim_lazy::enable(atlas, Texture(0), &[(0, 0), (1, 0), (2, 0)], true);
+        let rec = Native::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        let (a, c) = ((0, 4, 0), (3, 4, 0));
+        for (key, lists, anim) in [(a, [7, 0], [0b001, 0]), (c, [8, 0], [0b100, 0])] {
+            r.sections.insert(key, SectionHandle(lists));
+            r.section_anim.insert(key, anim);
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let asked = std::cell::Cell::new(0);
+        // (a frame: the bitmap for the epoch, the first pass; returns how often the pass asked the visibility of a section)
+        let frame = |r: &mut WorldRenderer, epoch: u64, see_c: bool| {
+            asked.set(0);
+            r.prepare_visibility(epoch, 0, None, &|k| k != c || see_c, &|_, _, _, _| None);
+            r.render_pass(
+                (8.0, 70.0, 8.0),
+                (8.0, 70.0, 8.0),
+                0,
+                0,
+                &|k| {
+                    asked.set(asked.get() + 1);
+                    k != c || see_c
+                },
+            );
+            asked.get()
+        };
+        frame(&mut r, 1, false);
+        assert!(rec.0.borrow().is_empty());
+        // everything goes to frame 1; c is out of view and has the fire: only the water is written
+        crate::anim_lazy::note_shown(&[(0, 1), (1, 1), (2, 1)]);
+        frame(&mut r, 2, false);
+        assert_eq!(rec.0.borrow().as_slice(), &[(16, 0)], "water is written, fire waits");
+        rec.0.borrow_mut().clear();
+        // the first frame of the epoch scans (and asks about c), the next ones of it do not
+        let first = frame(&mut r, 3, false);
+        assert_eq!(frame(&mut r, 3, false) + 1, first, "the scan asked about the one section with the sprite behind");
+        assert_eq!(frame(&mut r, 3, false) + 1, first);
+        // a new epoch with c in view: the fire is written
+        frame(&mut r, 4, true);
+        assert_eq!(rec.0.borrow().as_slice(), &[(0, 32)]);
+        rec.0.borrow_mut().clear();
+        // lava is behind and no section has it: scanned once more (the sprites behind changed), then remembered
+        frame(&mut r, 4, true);
+        assert_eq!(r.anim_slots.seen.map(|k| (k.0, k.3)), Some((0b010, 0)), "behind with lava only, no section shows it");
+        let gen = r.anim_slots.gen;
+        // c gets the lava sprite: the slot changed, the answer is made again
+        let c_slot = r.slot_of(c).unwrap();
+        r.section_anim.insert(c, [0b110, 0]);
+        r.refresh_slot(c_slot);
+        frame(&mut r, 4, true);
+        assert!(r.anim_slots.gen > gen);
+        assert_eq!(rec.0.borrow().as_slice(), &[(32, 16)], "lava, from the changed slot");
         crate::anim_lazy::disable();
     }
 

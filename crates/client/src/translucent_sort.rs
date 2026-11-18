@@ -148,6 +148,7 @@ pub fn relative(eye: [f64; 3], key: SectionKey) -> [f32; 3] {
 
 /// Whether the eye moved far enough from `sorted_at` (where the section's layer was last sorted for) to sort it again: a block near the section,
 /// a sixteenth of the distance farther away (the angle the section is seen under changes by about as much). Never sorted (NaN): yes.
+#[cfg_attr(not(test), allow(dead_code))] // (the frame uses `quiet_slack`, which says the same and more)
 pub fn moved_enough(eye: [f64; 3], sorted_at: [f64; 3], key: SectionKey) -> bool {
     if sorted_at.iter().any(|c| c.is_nan()) {
         return true;
@@ -157,6 +158,28 @@ pub fn moved_enough(eye: [f64; 3], sorted_at: [f64; 3], key: SectionKey) -> bool
     let far = d2(eye, centre).sqrt();
     let limit = (far / 16.0).max(1.0);
     d2(eye, sorted_at) > limit * limit
+}
+
+/// [`moved_enough`] and, when it is false, a distance the eye may move from `eye` before it can turn true (RD80-CPU-3: the frame's scan of every
+/// entry is skipped while the eye stays within the smallest of these and nothing else changed). `None`: the section is to be sorted again.
+/// With the eye moved by `d`, the section's limit is at least `max(1, (far - d) / 16)` and its distance from `sorted_at` at most `dist + d`; the two
+/// bounds below are each enough, the larger is taken and a hair is left off for the rounding.
+pub fn quiet_slack(eye: [f64; 3], sorted_at: [f64; 3], key: SectionKey) -> Option<f64> {
+    if sorted_at.iter().any(|c| c.is_nan()) {
+        return None;
+    }
+    let centre = [f64::from(key.0) * 16.0 + 8.0, f64::from(key.1) * 16.0 + 8.0, f64::from(key.2) * 16.0 + 8.0];
+    let d2 = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum::<f64>();
+    let far = d2(eye, centre).sqrt();
+    let limit = (far / 16.0).max(1.0);
+    let since2 = d2(eye, sorted_at);
+    if since2 > limit * limit {
+        return None;
+    }
+    let since = since2.sqrt();
+    let by_floor = 1.0 - since;
+    let by_far = (far / 16.0 - since) * (16.0 / 17.0);
+    Some((by_floor.max(by_far).max(0.0) * 0.99 - 1e-6).max(0.0))
 }
 
 /// The eye the meshing workers sort a new translucent layer for (the game sets it every frame while the option is on; None: not sorted at the mesh).
@@ -443,6 +466,39 @@ mod tests {
         let far = [168.0, 72.0, 8.0];
         assert!(!moved_enough(far, [168.0, 72.0, 17.0], key));
         assert!(moved_enough(far, [168.0, 72.0, 19.0], key));
+    }
+
+    /// RD80-CPU-3: a section the eye may move `slack` from here without `moved_enough` turning true: the claim held for random sections, sort eyes and
+    /// moves of exactly the slack (and `None` is `moved_enough`).
+    #[test]
+    fn the_quiet_slack_never_hides_a_section_that_needs_a_sort() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut positive = 0;
+        for _ in 0..20_000 {
+            let key = ((rnd() * 400.0 - 200.0) as i32, (rnd() * 16.0) as i32, (rnd() * 400.0 - 200.0) as i32);
+            let scale = if rnd() < 0.5 { 4.0 } else { 600.0 };
+            let eye = [key.0 as f64 * 16.0 + (rnd() - 0.5) * scale, key.1 as f64 * 16.0 + (rnd() - 0.5) * scale, key.2 as f64 * 16.0 + (rnd() - 0.5) * scale];
+            let at = [eye[0] + (rnd() - 0.5) * 6.0, eye[1] + (rnd() - 0.5) * 6.0, eye[2] + (rnd() - 0.5) * 6.0];
+            let slack = quiet_slack(eye, at, key);
+            assert_eq!(slack.is_none(), moved_enough(eye, at, key));
+            let Some(slack) = slack else { continue };
+            positive += usize::from(slack > 0.0);
+            for _ in 0..4 {
+                let (a, b) = (rnd() * std::f64::consts::TAU, rnd() * 2.0 - 1.0);
+                let r = (1.0 - b * b).sqrt();
+                let dir = [r * a.cos(), b, r * a.sin()];
+                let len = if rnd() < 0.5 { slack } else { slack * rnd() };
+                let moved = [eye[0] + dir[0] * len, eye[1] + dir[1] * len, eye[2] + dir[2] * len];
+                assert!(!moved_enough(moved, at, key), "key {key:?} eye {eye:?} sorted at {at:?} slack {slack}");
+            }
+        }
+        assert!(positive > 1000, "the slack is mostly positive: {positive}");
     }
 
     #[test]

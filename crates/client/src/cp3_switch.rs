@@ -6,11 +6,28 @@
 
 use std::sync::OnceLock;
 
+/// RD80-CPU-3's switches (`tsortquiet`, `wsortreuse`, `animseen`) put back at run time (`MC_GFX_DIFF=rd80_cpu3`, the A/B of `rd80_cpu3_ab.py`).
+static SLICE3_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How often one of them skipped work (the frame's scan of the translucent sections, a sort of the colour pass, the sprites' scan).
+pub static SLICE3_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_slice3_off(off: bool) {
+    SLICE3_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether the optimisation `name` is switched off.
 pub fn off(name: &str) -> bool {
     static LIST: OnceLock<String> = OnceLock::new();
+    if matches!(name, "tsortquiet" | "wsortreuse" | "animseen") && SLICE3_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
     let list = LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default());
     !list.is_empty() && list.split(',').any(|t| t.trim() == name)
+}
+
+/// Counts a skip of RD80-CPU-3.
+pub fn hit() {
+    SLICE3_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]

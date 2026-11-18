@@ -14,6 +14,25 @@
 //! The client's `VkTerrainSink` (the `TerrainSink` of VK8) feeds it; where VK6's emulator draws the other passes of the frame, it calls the same
 //! two `record_*` hooks at the position of the terrain pass.
 
+/// RD80-CPU-3: whether the opaque layer's cut-out pass takes the GPU culling's list the solid pass made (on; off, or `MC_CP3_OFF=oplist`: made again for each
+/// pass, as before). The picture is the same either way; `MC_GFX_DIFF=rd80_cpu3` and the A/B runs switch it.
+static SHARE_OPAQUE_LIST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static SHARED_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_share_opaque_list(on: bool) {
+    SHARE_OPAQUE_LIST.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn share_opaque_list() -> bool {
+    static ENV_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    SHARE_OPAQUE_LIST.load(std::sync::atomic::Ordering::Relaxed) && !*ENV_OFF.get_or_init(|| std::env::var("MC_CP3_OFF").is_ok_and(|v| v.split(',').any(|t| t.trim() == "oplist")))
+}
+
+/// How many opaque passes took the solid pass' list instead of making it.
+pub fn shared_list_count() -> u64 {
+    SHARED_LISTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub mod alloc;
 pub mod audit;
 pub mod book;
