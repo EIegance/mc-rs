@@ -262,12 +262,6 @@ struct Group {
     cmds: Vec<DrawCmd>,
 }
 
-/// RD80-CPU-3 A/B switch (`MC_CP3_OFF` holds `oplist`): the GPU culling's list is made for each opaque pass, as before.
-fn off_oplist() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("MC_CP3_OFF").is_ok_and(|v| v.split(',').any(|t| t.trim() == "oplist")))
-}
-
 /// Reused allocations of the draw list.
 #[derive(Default)]
 struct Scratch {
@@ -2772,7 +2766,7 @@ impl Inner {
         let layer = self.passes[i].params.layer;
         // (RD80-CPU-3: the cut-out pass of the opaque layer has the solid pass' draws, layer and waiting uploads, so the list the solid pass made is still in
         // `scratch.list`; `MC_CP3_OFF=oplist` makes it again)
-        let shared = i > 0 && self.passes[i].shares_list && self.scratch.list_for == Some(i - 1) && self.passes[i - 1].params.layer == layer && !off_oplist();
+        let shared = i > 0 && self.passes[i].shares_list && self.scratch.list_for == Some(i - 1) && self.passes[i - 1].params.layer == layer && super::share_opaque_list();
         if !shared {
             // the game's list, to the table slots of the sections that have the layer and whose vertices are in the arena
             let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
@@ -2790,6 +2784,9 @@ impl Inner {
                 }
                 list.push(s);
             }
+        }
+        if shared {
+            super::SHARED_LISTS.fetch_add(1, Ordering::Relaxed);
         }
         self.scratch.list_for = Some(i);
         let list = &mut self.scratch.list;

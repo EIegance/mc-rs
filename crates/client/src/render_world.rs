@@ -1441,6 +1441,7 @@ impl WorldRenderer {
             let d2: f64 = (0..3).map(|i| (eye[i] - at[i]) * (eye[i] - at[i])).sum();
             if d2 <= slack * slack && !crate::cp3_switch::off("tsortquiet") {
                 crate::frame_log::count("#tsort_jobs", 0);
+                crate::cp3_switch::hit();
                 return;
             }
         }
@@ -2261,6 +2262,9 @@ impl WorldRenderer {
                 if (self.depth_only || !crate::cp3_switch::off("wsortreuse")) && cache.cam == cam && cache.pre == draws {
                     draws.clear();
                     draws.extend_from_slice(&cache.post);
+                    if !self.depth_only {
+                        crate::cp3_switch::hit();
+                    }
                 } else {
                     if !self.depth_only {
                         cache.cam = cam;
@@ -2826,6 +2830,7 @@ impl WorldRenderer {
                 if b == behind && g == self.anim_slots.gen && vs == st {
                     mask |= found;
                     crate::frame_log::count("#anim_seen", 1);
+                    crate::cp3_switch::hit();
                     return self.take_sprites(native, mask);
                 }
             }
