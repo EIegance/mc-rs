@@ -101,6 +101,8 @@ pub fn window(kind: u8, cfg: &VoxConfig) -> (i32, i32) {
         show_kind::FEAST => (cfg.schedule_meal_start, 13_500),
         show_kind::FESTIVAL => (5_500, 11_500),
         show_kind::CALL => (0, 13_000),
+        // VOX-MOMENTS hook 4
+        k if super::moments::is_moment(k) => super::moments::window(k, cfg),
         _ => (0, 0),
     }
 }

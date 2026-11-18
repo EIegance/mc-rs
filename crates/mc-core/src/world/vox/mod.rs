@@ -33,6 +33,7 @@ pub mod kids;
 /// K3 (children): the play.
 pub mod kids_play;
 pub mod larder;
+pub mod moments;
 pub mod moving;
 pub mod nbt;
 pub mod patrols;
