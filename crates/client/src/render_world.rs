@@ -109,6 +109,8 @@ struct TranslucentSort {
     scratch: Vec<(f64, (i32, i32, i32))>,
     /// When the last frame's sort ran (the frame length for [`sort_jobs_for`]).
     last: Option<std::time::Instant>,
+    /// Slice M0 (`MC_MEMSTAT`): jobs sent so far, for a section within 20 chunks of the eye, for a farther one, and of both the first sort of a layer (never sorted: NaN).
+    jobs: [u64; 3],
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -784,6 +786,12 @@ pub struct GraphView {
     pub frustum: crate::frustum::Frustum,
 }
 
+/// RD80-MEM-1: `MC_FAR_KEEP_CULL=1` keeps the occlusion faces and the graph's components of far sections too (the A side of the memory A/B).
+fn far_keeps_cull() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MC_FAR_KEEP_CULL").is_some_and(|v| v != "0"))
+}
+
 /// Whether the sections' drawn faces are collected (`occlusion::FaceMasks`): for C1's occlusion culling or SOD-6's section graph.
 fn wants_faces() -> bool {
     crate::occlusion::enabled() || crate::section_graph::wanted()
@@ -830,6 +838,10 @@ pub struct WorldRenderer {
     sy_count: i32,
     /// `chunks`, indexed `(z * sy_count + y) * count_x + x` (y counted from `sy_min`).
     slots: Vec<Slot>,
+    /// RD80-1: per window column (`z * count_x + x`) how many of its slots hold a drawable mesh (`Slot::lists` not `[0; 2]`), kept by `refresh_slot_to`: `column_meshed` reads one number
+    /// instead of 16 slots, and `meshed_gen` moves whenever a column starts or stops having a mesh (the distant terrain's cover mask is made again only then).
+    col_listed: Vec<u16>,
+    meshed_gen: u64,
     /// `sortedChunks`: slot indices, kept between sorts (a stable sort starts from the last order).
     sorted: Vec<usize>,
     /// PERF-STREAM: the sort's scratch (each slot's distance, the merge buffer), kept between sorts.
@@ -939,6 +951,8 @@ impl WorldRenderer {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            col_listed: Vec::new(),
+            meshed_gen: next_mask_epoch(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -1019,6 +1033,9 @@ impl WorldRenderer {
             let z = i / (self.count_x * self.sy_count);
             self.slots.push(Slot { origin: (x * 16, y * 16, z * 16), lists: [0; 2], anim: [0; 2], graph: Default::default() });
         }
+        self.col_listed.clear();
+        self.col_listed.resize((self.count_x * self.count_z).max(0) as usize, 0);
+        self.meshed_gen = next_mask_epoch();
         for i in 0..self.slots.len() {
             self.refresh_slot(i);
         }
@@ -1092,6 +1109,19 @@ impl WorldRenderer {
         let old = self.slots[i].lists;
         self.slots[i].lists = new;
         self.slot_log.set_lists(i, old, new);
+        if (old != [0; 2]) != (new != [0; 2]) {
+            // (the slot index is `(z * sy_count + y) * count_x + x`)
+            let (cx, per) = (self.count_x as usize, (self.sy_count * self.count_x) as usize);
+            let col = i / per * cx + i % cx;
+            if let Some(n) = self.col_listed.get_mut(col) {
+                let gained = new != [0; 2];
+                *n = if gained { *n + 1 } else { *n - 1 };
+                // (the column's first mesh, or its last one gone)
+                if (gained && *n == 1) || (!gained && *n == 0) {
+                    self.meshed_gen = next_mask_epoch();
+                }
+            }
+        }
         if self.async_sort.in_flight && ((old[0] != 0) != (new[0] != 0) || (old[1] != 0) != (new[1] != 0)) {
             self.async_sort.changed.push(i);
         }
@@ -1315,6 +1345,9 @@ impl WorldRenderer {
             if self.tsort.worker.as_ref().is_some_and(|w| w.send(job)) {
                 e.busy = true;
                 self.tsort.in_flight += 1;
+                let (dx, dz) = (f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.2) * 16.0 + 8.0 - eye[2]);
+                self.tsort.jobs[usize::from(dx * dx + dz * dz > 320.0 * 320.0)] += 1;
+                self.tsort.jobs[2] += u64::from(e.eye.iter().any(|c| c.is_nan()));
             }
         }
         self.tsort.scratch = want;
@@ -1382,6 +1415,11 @@ impl WorldRenderer {
         Some((x0, x1, z0, z1))
     }
 
+    /// RD80-1: changes whenever the window moves, is made again or the world is replaced (`bump_window`).
+    pub fn window_epoch(&self) -> u64 {
+        self.win_epoch
+    }
+
     /// Whether the column `(cx, cz)` is one the window's slots hold now (`WorldRenderer.chunks`, as the last `sortChunks` placed
     /// them: the window is a torus, a slot holds the column whose origin is its own). The y of a slot is its index, so only the
     /// column matters.
@@ -1433,7 +1471,7 @@ impl WorldRenderer {
     /// render chunk for a position outside the window: `sortChunks` gives its `WorldRenderer` another one). Returns how many
     /// sections were dropped. Only for a known window (`window_known`).
     pub fn drop_outside_window(&mut self, loaded: impl Fn(i32, i32) -> bool) -> usize {
-        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| !loaded(k.0, k.2) && !self.in_window(k.0, k.2)).collect();
+        let keys: Vec<(i32, i32, i32)> = self.sections.keys().copied().filter(|k| !self.in_window(k.0, k.2) && !loaded(k.0, k.2)).collect();
         for &k in &keys {
             self.replace(k, None);
         }
@@ -1455,8 +1493,82 @@ impl WorldRenderer {
         [self.sections.len(), self.sections.values().map(|l| l.0.iter().filter(|&&n| n != 0).count()).sum()]
     }
 
+    /// Slice M0 (`MC_MEMSTAT`): the bytes (KB) of what the renderer keeps per section, `far` columns apart from the real ones, and the translucent sort's job counts
+    /// (columns more than 20 chunks from the eye are "far" there: a re-sort of one).
+    pub fn mem_bytes(&self, far: &dyn Fn(i32, i32) -> bool) -> Vec<(&'static str, usize)> {
+        // (a table's buckets: the capacity times the entry and a control byte)
+        macro_rules! map_kb {
+            ($m:expr, $entry:ty) => {
+                ($m.capacity() * (std::mem::size_of::<$entry>() + 1)) >> 10
+            };
+        }
+        // [far, real]: occ n / bytes, vis n / bytes / comps bytes (stripped: n), sort sources n / bytes
+        let (mut occ, mut vis, mut comps, mut stripped, mut tsn, mut tsb) = ([0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2], [0usize; 2]);
+        let mut occ_b = [0usize; 2];
+        let mut vis_b = [0usize; 2];
+        for (k, m) in &self.occ {
+            let i = usize::from(!far(k.0, k.2));
+            occ[i] += 1;
+            occ_b[i] += m.heap_bytes();
+        }
+        for (k, e) in &self.graph {
+            let i = usize::from(!far(k.0, k.2));
+            if let Some(v) = e.vis.as_deref() {
+                let (all, c) = v.heap_bytes();
+                vis[i] += 1;
+                vis_b[i] += all;
+                comps[i] += c;
+                stripped[i] += usize::from(v.is_stripped());
+            }
+        }
+        for (k, e) in &self.tsort.entries {
+            let i = usize::from(!far(k.0, k.2));
+            tsn[i] += 1;
+            tsb[i] += e.src.buf.data.capacity() * 4 + e.src.centres.capacity() * 12 + std::mem::size_of::<crate::translucent_sort::SortSource>();
+        }
+        type K = (i32, i32, i32);
+        let maps = map_kb!(self.occ, (K, std::sync::Arc<crate::occlusion::FaceMasks>))
+            + map_kb!(self.graph, (K, crate::section_graph::Entry))
+            + map_kb!(self.sections, (K, SectionHandle))
+            + map_kb!(self.sec_ver, (K, u64))
+            + map_kb!(self.section_anim, (K, [u64; 2]))
+            + map_kb!(self.tsort.entries, (K, SortEntry))
+            + map_kb!(self.tint_glass, K);
+        vec![
+            ("occ_far_n", occ[0]),
+            ("occ_far_KB", occ_b[0] >> 10),
+            ("occ_real_n", occ[1]),
+            ("occ_real_KB", occ_b[1] >> 10),
+            ("vis_far_n", vis[0]),
+            ("vis_far_KB", vis_b[0] >> 10),
+            ("vis_real_n", vis[1]),
+            ("vis_real_KB", vis_b[1] >> 10),
+            ("comps_far_KB", comps[0] >> 10),
+            ("comps_real_KB", comps[1] >> 10),
+            ("stripped_far_n", stripped[0]),
+            ("stripped_real_n", stripped[1]),
+            ("tsort_far_n", tsn[0]),
+            ("tsort_far_KB", tsb[0] >> 10),
+            ("tsort_real_n", tsn[1]),
+            ("tsort_real_KB", tsb[1] >> 10),
+            ("tsort_jobs_near", self.tsort.jobs[0] as usize),
+            ("tsort_jobs_far", self.tsort.jobs[1] as usize),
+            ("tsort_first_jobs", self.tsort.jobs[2] as usize),
+            ("rw_maps_KB", maps),
+            ("rw_slots_KB", (self.slots.capacity() * std::mem::size_of::<Slot>()) >> 10),
+        ]
+    }
+
     /// Replaces (or removes) the compiled lists of one section.
     pub fn replace(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>) {
+        self.replace_far(key, mesh, false);
+    }
+
+    /// [`replace`](Self::replace) for a section of a far column (`far`, RD80-MEM-1): drawn only, no entity and no block entity of it is ever asked an occlusion proof, so
+    /// the section keeps no `FaceMasks` (`masks` answers None, "no face": the conservative case) and its `SectionVis` keeps no `comps` (the walk reads every cell of its
+    /// components as reached). Its graph data, which the walk reads, is made from the faces as always. `MC_FAR_KEEP_CULL=1`: kept, as for a real section.
+    pub fn replace_far(&mut self, key: (i32, i32, i32), mesh: Option<&CompiledChunk>, far: bool) {
+        let far = far && mesh.is_some() && !far_keeps_cull();
         // (the faces the new list draws replace those of the old one in the same step)
         self.mask_epoch = next_mask_epoch();
         let old_masks = self.occ.remove(&key);
@@ -1465,23 +1577,29 @@ impl WorldRenderer {
         self.graph.remove(&key);
         // (PERF-STREAM: what the meshing worker made of the layers, when it was made with this renderer's map)
         let pre = mesh.and_then(|m| m.pre.as_deref()).filter(|p| self.opaque.as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(o, &p.opaque)));
+        let mut fresh: Option<std::sync::Arc<crate::occlusion::FaceMasks>> = None;
         if let (Some(opaque), Some(buf)) = (self.opaque.as_ref(), mesh.and_then(|m| m.layers[0].as_ref())) {
             let masks = match pre {
                 Some(p) => p.masks.clone(),
                 None => crate::frame_log::span("rp_faces", || crate::occlusion::FaceMasks::scan(buf, opaque).map(std::sync::Arc::from)),
             };
             if let Some(masks) = masks {
-                self.occ.insert(key, masks);
+                if !far {
+                    self.occ.insert(key, masks.clone());
+                }
+                fresh = Some(masks);
             }
         }
         let pre_graph = pre.and_then(|p| p.graph.as_ref()).filter(|g| g.1 == crate::section_graph::seams_open());
+        // (a far section's data without `comps`)
+        let lean = |v: Option<std::sync::Arc<crate::section_graph::SectionVis>>| if far { v.map(|v| std::sync::Arc::new(v.without_comps())) } else { v };
         if let (true, Some(g)) = (crate::section_graph::wanted() && mesh.is_some(), pre_graph) {
-            self.graph.insert(key, crate::section_graph::Entry { vis: g.0.vis.clone(), spill: g.0.spill });
+            self.graph.insert(key, crate::section_graph::Entry { vis: lean(g.0.vis.clone()), spill: g.0.spill });
         } else if let (true, Some(m)) = (crate::section_graph::wanted(), mesh) {
             // SOD-6: the components of the quads the layer-0 list draws (none: it blocks nothing), and where the geometry leaves the box
             let (vis, spill) = crate::frame_log::span("graph_build", || {
-                let vis = m.layers[0].as_ref().and_then(|_| self.occ.get(&key)).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
-                (vis, crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
+                let vis = m.layers[0].as_ref().and(fresh.as_ref()).map(|f| std::sync::Arc::new(crate::section_graph::SectionVis::build(Some(&**f))));
+                (lean(vis), crate::section_graph::spill(&[m.layers[0].as_ref(), m.layers[1].as_ref()]))
             });
             self.graph.insert(key, crate::section_graph::Entry { vis, spill });
         }
@@ -2298,7 +2416,7 @@ impl WorldRenderer {
             }
             let o = slot.origin;
             let key = (o.0 >> 4, o.1 >> 4, o.2 >> 4);
-            if !visible(key) || self.graph_drawn(s) {
+            if !visible(key) || self.graph_drawn(s) || slot.graph.vis.as_deref().is_some_and(|v| v.is_stripped()) {
                 continue;
             }
             ghosts += 1;
@@ -2316,6 +2434,10 @@ impl WorldRenderer {
             let slot = &self.slots[i];
             if slot.lists[0] == 0 || slot.graph.vis.is_none() {
                 return false;
+            }
+            // (a far section keeps no faces: it counts as blocking, so the audit never blames the graph for it)
+            if slot.graph.vis.as_deref().is_some_and(|v| v.is_stripped()) {
+                return true;
             }
             let l = [x & 15, y & 15, z & 15];
             let axis = dir >> 1;
@@ -2601,7 +2723,12 @@ impl WorldRenderer {
             return false;
         }
         let (x, z) = (cx.rem_euclid(self.count_x), cz.rem_euclid(self.count_z));
-        (0..self.sy_count).any(|y| self.slots[((z * self.sy_count + y) * self.count_x + x) as usize].lists != [0; 2])
+        self.col_listed[(z * self.count_x + x) as usize] > 0
+    }
+
+    /// RD80-1: a number nobody else has had, made again whenever a window column gains its first or loses its last drawable mesh (`column_meshed` flips), or the window is made again.
+    pub fn meshed_generation(&self) -> u64 {
+        self.meshed_gen
     }
 }
 
@@ -3091,6 +3218,8 @@ mod tests {
             sy_min: 0,
             sy_count: 16,
             slots: Vec::new(),
+            col_listed: Vec::new(),
+            meshed_gen: next_mask_epoch(),
             sorted: Vec::new(),
             sort_dist: Vec::new(),
             sort_tmp: Vec::new(),
@@ -4165,6 +4294,54 @@ mod tests {
         assert_eq!(r.slots.len(), 26 * 26 * 16);
     }
 
+    /// RD80-1: the per-column counters behind `column_meshed` equal a scan of the column's slots through random mesh changes, window moves (a teleport recycles slots) and a reload;
+    /// `meshed_generation` moves whenever some column's answer flips.
+    #[test]
+    fn the_column_mesh_counters_equal_a_scan_of_the_slots() {
+        let mut r = headless(0);
+        r.sort_chunks(8, 70, 8);
+        let scan = |r: &WorldRenderer, cx: i32, cz: i32| {
+            r.in_window(cx, cz) && {
+                let (x, z) = (cx.rem_euclid(r.count_x), cz.rem_euclid(r.count_z));
+                (0..r.sy_count).any(|y| r.slots[((z * r.sy_count + y) * r.count_x + x) as usize].lists != [0; 2])
+            }
+        };
+        let mut seed = 0x9E37u64;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as u32 % n) as i32
+        };
+        let (mut flips, mut gen_moves) = (0, 0);
+        for step in 0..600 {
+            let before: Vec<bool> = (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).map(|(x, z)| r.column_meshed(x, z)).collect();
+            let gen = r.meshed_generation();
+            match next(8) {
+                0..=3 => {
+                    let key = (next(14) - 7, next(16), next(14) - 7);
+                    r.sections.insert(key, SectionHandle([1 + next(5) as u32, 0]));
+                    r.replace_slot_of(key);
+                }
+                4 | 5 => {
+                    let key = (next(14) - 7, next(16), next(14) - 7);
+                    r.sections.remove(&key);
+                    r.replace_slot_of(key);
+                }
+                6 => r.sort_chunks(next(6) * 16 * 4 + 8, 70, next(6) * 16 * 4 + 8),
+                _ => r.reload(0),
+            }
+            let after: Vec<bool> = (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).map(|(x, z)| r.column_meshed(x, z)).collect();
+            for (i, (x, z)) in (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))).enumerate() {
+                assert_eq!(after[i], scan(&r, x, z), "column ({x}, {z}) at step {step}");
+            }
+            if before != after {
+                flips += 1;
+                gen_moves += usize::from(r.meshed_generation() != gen);
+                assert_ne!(r.meshed_generation(), gen, "a column flipped at step {step}");
+            }
+        }
+        assert!(flips > 20 && gen_moves == flips, "flips {flips}, generation moves {gen_moves}");
+    }
+
     #[test]
     fn a_recycled_slot_is_blank_in_a_live_world() {
         // the window follows a teleport 3200 blocks east: the slot of column (200, 0) held column (-8, 0), it holds (200, 0) now
@@ -4468,6 +4645,49 @@ mod tests {
             assert_eq!(g(&plain), g(&pre), "{key:?}: the section graph entry");
         }
         assert!(with_masks > 10, "{with_masks} sections with faces");
+    }
+
+    /// A sink that gives every upload a handle and draws nothing.
+    struct Uploads;
+
+    impl TerrainSink for Uploads {
+        fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+            SectionHandle([1, 0])
+        }
+        fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+        fn draw_pass(&mut self, _: &PassDraw) {}
+    }
+
+    /// RD80-MEM-1: a section of a far column keeps no occlusion faces (a real one does), a far one replaced by a real mesh gets them (promotion), and the memstat
+    /// byte counts split them by `far`.
+    #[test]
+    fn a_far_section_keeps_no_occlusion_faces() {
+        // the top face of the cell (3, 4, 5), as the occlusion scan test writes it
+        let top = [[4.0f32, 5.0, 6.0, 0.1, 0.1], [4.0, 5.0, 5.0, 0.1, 0.2], [3.0, 5.0, 5.0, 0.2, 0.2], [3.0, 5.0, 6.0, 0.2, 0.1]];
+        let mut data = Vec::new();
+        for v in &top {
+            data.extend_from_slice(&[v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), v[3].to_bits(), v[4].to_bits(), 0, 0, 0]);
+        }
+        let buf = TessBuffer { data, vertex_count: 4, mode: 7, textured: true, colored: false, has_brightness: false, has_normals: false };
+        let mesh = |key| CompiledChunk { key, layers: [Some(buf.clone()), None], prepared: [None, None], anim: None, pre: None, tint_glass: false, sort: None };
+        let mut r = headless_with(0, Box::new(Uploads));
+        r.opaque = Some(std::sync::Arc::new(crate::occlusion::OpaqueMap::all_opaque()));
+        let (near, far) = ((1, 4, 1), (9, 4, 9));
+        r.replace_far(near, Some(&mesh(near)), false);
+        r.replace_far(far, Some(&mesh(far)), true);
+        assert!(r.occ.contains_key(&near), "a real section keeps its faces");
+        assert!(!r.occ.contains_key(&far), "a far one keeps none");
+        assert!(r.sections.contains_key(&far), "but it is drawn");
+        let is_far = |x: i32, _z: i32| x >= 8;
+        let bytes = r.mem_bytes(&is_far);
+        let get = |k: &str| bytes.iter().find(|b| b.0 == k).unwrap().1;
+        assert_eq!((get("occ_far_n"), get("occ_real_n")), (0, 1));
+        // a far section's promotion: the real mesh brings the faces
+        r.replace_far(far, Some(&mesh(far)), false);
+        assert!(r.occ.contains_key(&far));
+        // a far removal is a plain removal
+        r.replace_far(far, None, true);
+        assert!(!r.occ.contains_key(&far) && !r.sections.contains_key(&far));
     }
 
     fn layer_lists_match_the_scan(min_sy: i32, rows: i32, on_worker: bool) {

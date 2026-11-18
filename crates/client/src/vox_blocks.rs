@@ -326,7 +326,8 @@ mod tests {
     #[test]
     fn the_sprite_list_holds_the_manifests_vox_files_in_order() {
         let files: Vec<String> = mc_backports::assets::entries_for("bp_vox_blocks").filter(|e| e.dest.starts_with("textures/blocks/")).map(|e| e.dest.clone()).collect();
-        assert_eq!(files.len(), SPRITES.len() - SPRITE_FIRST, "one manifest row per VOX sprite");
+        // (the last two sprites are packed ice and coarse dirt, BP-15: not VOX files)
+        assert_eq!(files.len(), SPRITES.len() - SPRITE_FIRST - 2, "one manifest row per VOX sprite");
         for (n, f) in files.iter().enumerate() {
             assert_eq!(*f, format!("textures/blocks/{}.png", SPRITES[SPRITE_FIRST + n]), "sprite {n}");
         }

@@ -696,6 +696,7 @@ impl Host {
         server.set_breakable_bedrock(cfg.breakable_bedrock.clone(), Some(dir.as_path()));
         server.set_villager_overhaul(cfg.villagers.clone());
         load_vox_villages(&mut server.world, &dir);
+        load_played(&mut server.world, &dir);
         server.with_nether(|w| load_vox_villages_file(w, &dir.join("DIM-1").join("mcrs_villages.dat")));
         server.with_end(|w| load_vox_villages_file(w, &dir.join("DIM1").join("mcrs_villages.dat")));
         // (audit 1115 #1: the spawn area was loaded or generated before the overhaul was installed: its villagers get their records now)
@@ -958,6 +959,7 @@ fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wai
     }
     save_villages(server, dir);
     save_vox_villages(server, dir);
+    save_played(&server.world, dir);
     save_scoreboard(server, dir);
     save_maps(server, dir);
     save_structures(server, dir);
@@ -1081,6 +1083,37 @@ fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
     if let Err(e) = result {
         crate::slog!("Saving mcrs_villages.dat failed: {e}");
     }
+}
+
+/// The F3 day counter's file (versioned NBT `{version, PlayedTicks}`); level.dat stays the vanilla file.
+fn played_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("data").join("mcrs_played.dat")
+}
+
+/// Saves the overworld's played time (`World::played_ticks`).
+fn save_played(world: &World, dir: &std::path::Path) {
+    use mc_core::nbt::{Nbt, NbtCompound};
+    let mut root = NbtCompound::new();
+    root.put("version", Nbt::Int(1));
+    root.put("PlayedTicks", Nbt::Long(world.played_ticks));
+    let Ok(raw) = mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) else { return };
+    let path = played_path(dir);
+    let gz = mc_core::compression::gzip_compress(&raw);
+    let result = std::fs::create_dir_all(dir.join("data"))
+        .and_then(|_| mc_core::session_lock::guard_file(&path))
+        .and_then(|_| mc_core::atomic_io::write_atomic(&path, &gz));
+    if let Err(e) = result {
+        crate::slog!("Saving mcrs_played.dat failed: {e}");
+    }
+}
+
+/// Loads the played time: the file's, or the world's age for a world that has no file (an older world keeps its count; a new one starts at 0).
+fn load_played(world: &mut World, dir: &std::path::Path) {
+    let from_file = std::fs::read(played_path(dir))
+        .ok()
+        .and_then(|b| mc_core::nbt::read_compressed(&b).ok())
+        .and_then(|r| r.compound.get_long("PlayedTicks"));
+    world.played_ticks = from_file.unwrap_or(world.time);
 }
 
 /// VOX: loads `data/mcrs_villages.dat` (nothing when the extension is off or the file is missing).
@@ -1379,6 +1412,29 @@ mod tests {
             LevelLoad::Loaded { data, .. } => data.time,
             _ => panic!("level.dat does not load"),
         }
+    }
+
+    #[test]
+    fn the_played_time_is_saved_and_an_old_world_starts_from_its_age() {
+        let tmp = Temp::new("played");
+        let dir = tmp.0.join("world");
+        let mut host = open(&tmp.0);
+        // a world without the file (an older one): the counter starts at the world's age
+        std::fs::remove_file(played_path(&dir)).ok();
+        host.server.world.time = 5 * 24000 + 99;
+        load_played(&mut host.server.world, &dir);
+        assert_eq!(host.server.world.played_ticks, 5 * 24000 + 99);
+        // a saved counter is the file's, not the age
+        host.server.world.played_ticks = 3 * 24000;
+        save_played(&host.server.world, &dir);
+        host.server.world.time = 9 * 24000;
+        load_played(&mut host.server.world, &dir);
+        assert_eq!(host.server.world.played_ticks, 3 * 24000);
+        // an unreadable file counts as missing
+        std::fs::write(played_path(&dir), b"not gzip").unwrap();
+        load_played(&mut host.server.world, &dir);
+        assert_eq!(host.server.world.played_ticks, 9 * 24000);
+        host.shutdown();
     }
 
     #[test]

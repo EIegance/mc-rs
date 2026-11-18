@@ -1054,6 +1054,8 @@ struct App {
     scene: Option<worlds::SceneSpec>,
     /// `--connect HOST[:PORT]`: connect to a server at once (scripted runs).
     connect: Option<String>,
+    /// `--update-failed REASON`: the updater could not install an update and started this client again; the title screen says why.
+    update_failed: Option<String>,
     /// `--say TEXT`: the chat line a scripted run sends once it stands in the server's world.
     say: Option<String>,
     /// `--walk N`: a scripted run walks forward for N ticks once it stands in the server's world.
@@ -2304,6 +2306,12 @@ impl App {
             }
             g.downloading_screen = self.stack.last().is_some_and(|s| s.is_downloading_terrain());
             g.tick(ctx, playing, paused);
+            if playing {
+                // (SRV-UPDATE: "This server runs ... update from the launcher", and the background download's progress lines)
+                for line in server_update::take_notes() {
+                    ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &line);
+                }
+            }
             g.refresh_sign_sessions();
             // `minecraft.player` of the inventory screens' model: the live body after this tick
             if let Some(s) = self.stack.last_mut().filter(|s| s.wants_preview()) {
@@ -3550,6 +3558,10 @@ impl App {
         self.paused = self.game_paused();
         if let Some(i) = self.integrated.as_ref() {
             i.set_paused(self.paused);
+            // (Render Distance and Server View are live: the single-player server's view follows them)
+            if let Some(ctx) = self.ctx.as_ref() {
+                i.set_view_distance(integrated_start::wanted_view_now(&ctx.options));
+            }
         }
     }
 
@@ -3835,6 +3847,15 @@ impl App {
         if let Some(dir) = self.integrated_open.take() {
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.start_integrated(dir, name, event_loop);
+            return;
+        }
+        if let Some(why) = self.update_failed.take() {
+            // (an in-game update failed: the game is back as it was; the reason is on a screen over the title)
+            let ctx = self.ctx.as_ref().unwrap();
+            let mut lines = vec!["The game was not changed.".to_string()];
+            lines.extend(ctx.font.split(&why, 300));
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            self.handle(Action::Open(Box::new(screen::MessageScreen::new("The update failed", &refs))), event_loop);
             return;
         }
         let Some(open) = self.open.clone() else { return };
@@ -5726,6 +5747,7 @@ fn main() {
         held_button: -1,
         scene: arg("--scene").map(|f| read_scene(&f, &game_dir_for_scene)),
         connect: arg("--connect"),
+        update_failed: arg(mc_update::swap::UPDATE_FAILED_ARG),
         say: arg("--say"),
         // (`--do @FILE`: the steps are in a file, separated by `|` or lines: a long script does not fit the command line)
         script: arg("--do")

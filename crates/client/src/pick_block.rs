@@ -103,6 +103,7 @@ fn drop_item_metadata(id: i32, meta: i32) -> i32 {
         201 | 202 => meta & 15,                           // `bp_stained_glass` and its pane: the colour is the item's damage
         6 | 17 | 18 | 170 => meta & 3,                    // saplings, logs, leaves, hay
         21 => 4,                                          // OreBlock: lapis ore gives lapis damage (the other ores 0)
+        3 if meta == 1 && mc_core::bp_ext::render::is(mc_backports::Feature::CoarseDirt) => 1, // `bp_coarse_dirt`: coarse dirt is picked as itself
         43 | 44 | 125 | 126 => meta & 7,                  // slabs
         145 => meta >> 2,                                 // anvil
         155 => if meta != 3 && meta != 4 { meta } else { 2 }, // quartz block

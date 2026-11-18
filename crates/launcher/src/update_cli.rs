@@ -67,8 +67,14 @@ pub fn startup() -> Option<i32> {
         Cli::SelfUpdate { install: target, rel, sha256, deelevate } => Some(crate::self_update::helper_main(&target, &rel, &sha256, deelevate)),
         Cli::ElevatedUpdate { install: target, base, approved } => Some(crate::elevated_update::elevated_main(&target, &base, &approved)),
         Cli::Normal => {
-            swap::cleanup_old(&install);
+            // (the running launcher's own `.old` is the rollback of a self-update until the new window shows: `self_update::mark_started`)
+            let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            swap::cleanup_old_keeping(&install, own.as_deref());
             crate::self_update::cleanup(&install);
+            // (a new launcher that stayed staged because the helper failed: applied again; this launcher closes)
+            if crate::self_update::retry_at_start(&install, key.as_ref()) {
+                return Some(0);
+            }
             let staging = swap::pending_at(&install)?;
             // (an update the client could not start the updater for: installed now; the new launcher is started and this one ends)
             if swap::updater_main(&install, &staging, None, key.as_ref(), false) == 0 {

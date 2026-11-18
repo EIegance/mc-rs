@@ -33,7 +33,7 @@ the reserved ranges. That is a one-line rule to add to M5's brief.
 | Enchantments | 61, 62 (1.7's own ids) | Luck of the Sea, Lure (only if question 5 says yes) |
 | Window type (packet 100) | 12 | stonecutter menu |
 | Statistic ids (packet 200) | `0x0B00_0000 + n` blocks of 4096 | picked up, dropped, killed, killed by, custom counters (BP-4) |
-| Sub-ids of existing blocks | - | sponge 19:1 = wet sponge; huge mushroom items 99:14 / 100:14 (cap), 99:15 (stem) |
+| Sub-ids of existing blocks | - | sponge 19:1 = wet sponge; huge mushroom items 99:14 / 100:14 (cap), 99:15 (stem); dirt 3:1 = coarse dirt (BP-15, `bp_coarse_dirt`; packed ice is block 219, `bp_packed_ice`) |
 
 - **Block properties**: `mc-core::block::by_id` and the static arrays (`OPACITY_BYTES`, `LIGHT_BYTES`, the bit sets, `block.rs:150-194`)
   answer from a second table `bp_ext::blocks::BLOCKS` for ids 200..=231. The vanilla table (`block_table.rs`, generated) is untouched.

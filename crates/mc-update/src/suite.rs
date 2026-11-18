@@ -10,7 +10,7 @@ use crate::sha::unhex32;
 use crate::{ed25519, UpdateError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FORMAT: u32 = 1;
 pub const NAME: &str = "Minecraft 1.6.4 RS";
@@ -197,9 +197,25 @@ pub fn read_installed(install: &Path, pubkey: Option<&[u8; 32]>) -> Option<Suite
 }
 
 /// Writes the record (the first install, and every update, after the files are in place).
+/// Both files are written aside first and then renamed over the old ones (update audit 2026-11-16, finding 10): a full disk or a crash while writing
+/// leaves the previous record whole instead of a half-written one that fails verification.
 pub fn write_installed(install: &Path, v: &SuiteVerified) -> Result<(), UpdateError> {
-    std::fs::write(install.join(INSTALLED_MANIFEST), &v.manifest_bytes)?;
-    std::fs::write(install.join(INSTALLED_SIGNATURE), v.signature)?;
+    let (m, s) = (install.join(INSTALLED_MANIFEST), install.join(INSTALLED_SIGNATURE));
+    let tmp = |p: &Path| {
+        let mut n = p.as_os_str().to_owned();
+        n.push(".tmp");
+        PathBuf::from(n)
+    };
+    let (mt, st) = (tmp(&m), tmp(&s));
+    let written = std::fs::write(&mt, &v.manifest_bytes).and_then(|()| std::fs::write(&st, v.signature));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&mt);
+        let _ = std::fs::remove_file(&st);
+        return Err(e.into());
+    }
+    // (signature first: a crash between the two renames leaves a pair that does not verify, which reads as "no record" like before the first install)
+    std::fs::rename(&st, &s)?;
+    std::fs::rename(&mt, &m)?;
     Ok(())
 }
 
@@ -396,5 +412,23 @@ mod tests {
         let mut j = serde_json::to_value(sample()).unwrap();
         j.as_object_mut().unwrap().remove("setup_sha256");
         assert_eq!(serde_json::from_value::<SuiteManifest>(j).unwrap().setup_sha256, "");
+    }
+
+    #[test]
+    fn the_record_is_replaced_whole_or_not_at_all() {
+        let d = tempfile::tempdir().unwrap();
+        let old = signed(&SEED, &manifest_for("0.7.0", &[("a", b"1")]));
+        let new = signed(&SEED, &manifest_for("0.7.1", &[("a", b"2")]));
+        let key = ed25519::public_key(&SEED);
+        write_installed(d.path(), &old).unwrap();
+        // (the second file cannot be written aside: a folder sits at its temp name)
+        std::fs::create_dir(d.path().join(format!("{INSTALLED_SIGNATURE}.tmp"))).unwrap();
+        assert!(write_installed(d.path(), &new).is_err());
+        assert_eq!(read_installed(d.path(), Some(&key)).unwrap().manifest.version, "0.7.0", "the previous record is whole");
+        assert!(!d.path().join(format!("{INSTALLED_MANIFEST}.tmp")).exists(), "no half-written file is left");
+        std::fs::remove_dir(d.path().join(format!("{INSTALLED_SIGNATURE}.tmp"))).unwrap();
+        write_installed(d.path(), &new).unwrap();
+        assert_eq!(read_installed(d.path(), Some(&key)).unwrap().manifest.version, "0.7.1");
+        assert!(!d.path().join(format!("{INSTALLED_SIGNATURE}.tmp")).exists());
     }
 }

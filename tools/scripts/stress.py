@@ -106,6 +106,25 @@ CLIENT = {
     # native render distance 80 (user 2026-11-13): skipped for a client whose render-distance slider stops below 80 (rd_max)
     "native80": {"title": "flyover, native RD 80 (bench world, ring beyond it generated on the fly)", "world": "bench", "cam": cam_bench, "view": 80, "gfx": {}, "min_rd": 80,
                  "path": {"warm": 1200, "spin": 0, "fly": 400, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1}},
+    # RD 80 + LOD (client CPU audit U:/mcwt/reports/client-rd80-cpu-audit.md), the world80 `rd_extreme_bench.py gen --view 80` made (MC_RDX_DIR/world80), Extended View Distance on, the
+    # distant terrain on (default distance), the LOD ring off. These three are SINGLE PLAYER: the integrated server's view follows the render distance, so there is no far ring (see far80d).
+    "far80": {"title": "RD 80 single player (server view = RD, no far ring: all columns real) + LOD, camera still", "world": "world80", "cam": cam_bench, "view": 80, "server_view": 20, "min_rd": 80,
+              "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+              "path": {"warm": 2400, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": -90, "back": 0, "daytime": 6000, "clear": 1}},
+    "farfly80": {"title": "RD 80 single player (no far ring) + LOD, flight at 0.3 blocks a tick (out and back)", "world": "world80", "cam": cam_bench, "view": 80, "server_view": 20, "min_rd": 80,
+                 "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+                 "path": {"warm": 2400, "spin": 0, "fly": 600, "tail": 0, "speed": 0.3, "flyyaw": -90, "back": 1, "daytime": 6000, "clear": 1}},
+    "farfast80": {"title": "RD 80 single player (no far ring) + LOD, flight at 1 block a tick (out and back)", "world": "world80", "cam": cam_bench, "view": 80, "server_view": 20, "min_rd": 80,
+                  "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+                  "path": {"warm": 2400, "spin": 0, "fly": 600, "tail": 0, "speed": 1.0, "flyyaw": -90, "back": 1, "daytime": 6000, "clear": 1}},
+    # the same two scenarios against a local DEDICATED server (127.0.0.1, view-distance 20, max-lod-render-distance 80): a real far ring. In single player the server view follows
+    # the render distance (integrated_start::sp_view_distance), so far80 / farfast80 above hold all ~26 000 columns as real chunks and have no far ring at all.
+    "far80d": {"title": "RD 80 against a dedicated server (view 20, far ring to 80) + LOD, camera still", "world": "world80", "cam": cam_bench, "view": 80, "dedicated": True, "min_rd": 80,
+               "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+               "path": {"warm": 2400, "spin": 0, "fly": 0, "tail": 600, "speed": 0, "flyyaw": -90, "back": 0, "daytime": 6000, "clear": 1}},
+    "farfast80d": {"title": "RD 80 against a dedicated server (view 20, far ring to 80) + LOD, flight at 1 block a tick", "world": "world80", "cam": cam_bench, "view": 80, "dedicated": True,
+                   "min_rd": 80, "ext": {"extended_view_distance": "on"}, "gfx": {"lod": "on"},
+                   "path": {"warm": 2400, "spin": 0, "fly": 600, "tail": 0, "speed": 1.0, "flyyaw": -90, "back": 1, "daytime": 6000, "clear": 1}},
     "lod256": {"title": "distant terrain at its maximum distance (256), RD 16, look-around", "world": "bench", "cam": cam_bench, "view": 16,
                "gfx": {"lod": "on", "lod_distance": "256"},
                "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
@@ -181,6 +200,11 @@ def low1_fps(walls):
     return 1000.0 / statistics.mean(worst)
 
 
+# the main-thread spans the RD 80 work reads (frame-log columns, ms of CPU per frame): their mean and worst frame go into the metrics as `sp_<name>` / `spmax_<name>`
+SPANS = ("release_held", "cull", "cull_sig", "entities", "ticks", "be_tick", "be_sig", "prune", "lod_cover", "graph", "terrain", "t_vis", "tsort", "t_wsort", "net_tick",
+         "updatechunks", "world", "gui", "t_blockents", "mesh_upload", "integrate")
+
+
 def frame_stats(rows, w0, w1):
     """rows: [(wall_ms, {column: value})] of a frame log; the frames of the bench ticks w0..w1 -> the scenario's metrics, or None for fewer than 30 frames.
 
@@ -192,6 +216,7 @@ def frame_stats(rows, w0, w1):
     win = [(w, c) for w, c in rows if w0 <= c.get("#bt", 0) <= w1]
     if len(win) < 30:
         return None
+    pre = [c.get("cpu_total", 0.0) for _, c in rows if 0 < c.get("#bt", 0) < w0]  # (the fill before the window: the hitches of a table that grows, the first prune)
     walls = [w for w, _ in win]
     col = lambda k, k_div=1.0: [c.get(k, 0.0) / k_div for _, c in win]  # noqa: E731
     gpu = col("#gpu_us", 1000.0)
@@ -204,7 +229,10 @@ def frame_stats(rows, w0, w1):
             "rt_work": statistics.mean(work), "work_p99": quantile(work, 0.99), "rt_fence": statistics.mean(col("#rt_fence_us", 1000.0)),
             "rt_swap": statistics.mean([(c.get("#rt_acquire_us", 0.0) + c.get("#rt_present_us", 0.0)) / 1000.0 for _, c in win]),
             "rt_frame": statistics.mean(col("#rt_frame_us", 1000.0)), "gpu_ms": statistics.mean(gpu), "gpu_p99": quantile(gpu, 0.99),
-            "lod_gpu": statistics.mean(col("#gp_lod", 1000.0)), "lod_cpu": statistics.mean(col("#rt_lod_us", 1000.0))}
+            "lod_gpu": statistics.mean(col("#gp_lod", 1000.0)), "lod_cpu": statistics.mean(col("#rt_lod_us", 1000.0)),
+            "main_max": max(col("cpu_total")), "over8": sum(1 for v in col("cpu_total") if v > 8.0), "wall_max": max(walls),
+            "fill_max": max(pre, default=0.0), "fill_over20": sum(1 for v in pre if v > 20.0), "fill_p999": quantile(pre, 0.999),
+            **{f"sp_{n}": statistics.mean(col(n)) for n in SPANS}, **{f"spmax_{n}": max(col(n)) for n in SPANS}}
 
 
 def median_runs(runs):
@@ -408,6 +436,12 @@ def ensure_world(name):
             raise SystemExit(f"stress: no bench world at {cb.WORLD}: pass --bench-world-from DIR (a finished chunk_insert_bench world dir) or run `chunk_insert_bench.py gen --exe EXE` with MC_CI_DIR={cb.WORK}")
         x, z = cb.spawn()
         return cb.WORLD, {"spawn": [x, 100, z]}
+    if name == "world80":  # `rd_extreme_bench.py gen --view 80` (MC_RDX_DIR=<this dir>): the 161 x 161 window round the bench world's spawn, saved
+        w80 = Path(os.environ.get("MC_RDX_DIR", SCRATCH / "rdx")) / "world80"
+        if not (w80 / "level.dat").exists():
+            raise SystemExit(f"stress: no world80 at {w80}: run `MC_RDX_DIR=<dir> python -I tools/scripts/rd_extreme_bench.py gen --exe EXE --view 80` first")
+        x, z = cb.spawn()
+        return w80, {"spawn": [x, 100, z]}
     wdir = SCRATCH / "worlds" / name
     meta_p = SCRATCH / "worlds" / f"{name}.json"
     phases, pargs = WORLDS[name]
@@ -441,6 +475,29 @@ def ensure_world(name):
     return wdir, meta
 
 
+def run_client_mem(cmd, env, log, cwd, timeout):
+    """chunk_insert_bench.run_client, plus the client's working set (MB) sampled every 10 s; returns the samples."""
+    import chunk_insert_bench as cb
+    ram, proc = [], None
+    try:
+        with open(log, "w", encoding="utf-8") as lf:
+            proc = cb.bgproc.popen_background(cmd, cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)
+            t0 = time.time()
+            while proc.poll() is None and time.time() - t0 < timeout:
+                out = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {proc.pid} -ErrorAction SilentlyContinue).WorkingSet64"], capture_output=True, text=True).stdout.strip()
+                if out.isdigit():
+                    ram.append(int(out) // (1 << 20))
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return ram
+
+
 def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=None):
     """One game run of a scenario; the metrics of its window (or None)."""
     import chunk_insert_bench as cb
@@ -451,9 +508,18 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=
     pb.write_options(g, {"viewDistance": "0", **sc.get("options", {})})  # (options.txt of the bench is Peaceful: the mob scenario needs its hostile mobs)
     for f in ("rust-extensions.txt", "rust-extensions.txt.old", "rust-graphics.txt.old"):
         (g / f).unlink(missing_ok=True)
+    if sc.get("ext"):
+        (g / "rust-extensions.txt").write_text("# written by the launcher\n" + "".join(f"{k}={v}\n" for k, v in sc["ext"].items()), encoding="utf-8")
     save = g / "saves" / "bench"
     shutil.rmtree(save, ignore_errors=True)
-    shutil.copytree(world, save)
+    files = g.parent / f"files-{label}-{name}"
+    shutil.rmtree(files, ignore_errors=True)
+    if sc.get("dedicated"):
+        files.mkdir(parents=True)
+        shutil.copytree(world, files / "world")
+        (files / "server.properties").write_text(cb.SERVER_PROPS.format(port=cb.PORT, view=20) + "extended-view-distance=true\nmax-lod-render-distance=80\n", encoding="utf-8")
+    else:
+        shutil.copytree(world, save)
     gfx = {"renderer": "vulkan", "render_distance": str(sc["view"]), "lod_distance": str(min(256, sc["view"] + 24)), "client_relight": "off", "terrain_path": "native"}
     gfx.update(sc["gfx"])
     (g / "rust-graphics.txt").write_text("".join(f"{k}={v}\n" for k, v in gfx.items()), encoding="utf-8")
@@ -462,15 +528,29 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=
     frames = SCRATCH / "results" / f"{label}-{name}-{rnd}.frames"
     frames.parent.mkdir(parents=True, exist_ok=True)
     frames.unlink(missing_ok=True)
-    env = cb.env_for(spec, frames, sc["view"], [f"MC_INTEGRATED_VIEW={sc['view']}", "MC_GPU_TIMER=1"])
+    env = cb.env_for(spec, frames, sc["view"], [f"MC_INTEGRATED_VIEW={sc.get('server_view', sc['view'])}", "MC_GPU_TIMER=1"])
     if shots:  # a picture in the middle of the window (MC_SHOT_AGES counts from the world's first tick: SETTLE + path tick)
         w0, w1 = window(sc["path"])
         Path(shots).mkdir(parents=True, exist_ok=True)
         env["MC_SHOT_AGES"] = f"{SETTLE + (w0 + w1) // 2}:{Path(shots) / f'{label}-{name}.png'}"
-    cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--integrated", str(save), "--graphics", str(g / "rust-graphics.txt"),
+    world_arg = ["--connect", f"127.0.0.1:{cb.PORT}"] if sc.get("dedicated") else ["--integrated", str(save)]
+    cmd = [str(exe), "--jar", cb.client_jar(), "--gameDir", str(g), *world_arg, "--graphics", str(g / "rust-graphics.txt"),
            "--username", "Bench", "--no-tips", "--width", str(size[0]), "--height", str(size[1])]
     timeout = 300 + total_ticks(sc["path"]) // 8
-    cb.run_client(cmd, env, frames.with_suffix(".log"), g, timeout)
+    server = None
+    if sc.get("dedicated"):
+        serve = os.environ.get("MC_SERVE_EXE") or str(SCRATCH / "exe" / "mc_serve.exe")
+        slog = open(SCRATCH / "results" / f"{label}-{name}-{rnd}.server.log", "w", encoding="utf-8")
+        server = cb.bgproc.popen_background([serve, "--host", "127.0.0.1", "--port", str(cb.PORT), "--world", str(files / "world"), "--files", str(files), "--jar", cb.client_jar()],
+                                            cwd=files, stdout=slog, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        time.sleep(8)
+    try:
+        ram = run_client_mem(cmd, env, frames.with_suffix(".log"), g, timeout)
+    finally:
+        if server is not None and server.poll() is None:
+            server.kill()
+            server.wait()
+        shutil.rmtree(files, ignore_errors=True)
     if not frames.exists():
         print(f"  {label} {name}: no frame log (see {frames.with_suffix('.log')})", flush=True)
         return None
@@ -480,6 +560,9 @@ def run_scenario(exe, label, name, rnd, world, meta, size, other_clients, shots=
         print(f"  {label} {name}: fewer than 30 frames in the window (see {frames.with_suffix('.log')})", flush=True)
         return None
     st["other_clients"] = other_clients
+    st["ram_peak_mb"], st["ram_end_mb"] = float(max(ram, default=0)), float(ram[-1] if ram else 0)  # (the client's working set, sampled every 10 s)
+    with open(SCRATCH / "results" / "raw.jsonl", "a", encoding="utf-8") as f:  # (every round's full metrics, for the A/B reports: stress only prints the medians)
+        f.write(json.dumps({"label": label, "scenario": name, "round": rnd, "time": time.time(), **st}) + "\n")
     frames.unlink(missing_ok=True)  # (the log of a good run is only needed for its numbers)
     return st
 

@@ -57,7 +57,7 @@ class Scenarios(unittest.TestCase):
         for name, sc in stress.CLIENT.items():
             w0, w1 = stress.window(sc["path"])
             self.assertGreater(w1, w0, name)
-            self.assertIn(sc["world"], ("bench", *stress.WORLDS), name)
+            self.assertIn(sc["world"], ("bench", "world80", *stress.WORLDS), name)
             cam = sc["cam"](meta)
             self.assertEqual(set(cam), {"x", "y", "z", "yaw", "pitch"}, name)
             text = stress.spec_text(cam, sc["path"])

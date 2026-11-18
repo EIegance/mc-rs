@@ -157,6 +157,7 @@ fn backport_item(n: &str) -> Option<(i32, i32)> {
     use mc_core::custom_art as art;
     match n {
         "wet_sponge" => Some((mc_backports::ids::SPONGE as i32, mc_backports::ids::WET_SPONGE_DAMAGE as i32)),
+        "coarse_dirt" => Some((mc_backports::ids::DIRT as i32, mc_backports::ids::COARSE_DIRT_DAMAGE as i32)),
         "easel" => Some((art::EASEL, 0)),
         "disc_lathe" => Some((art::DISC_LATHE, 0)),
         "custom_painting" => Some((art::CUSTOM_PAINTING, 0)),
@@ -170,7 +171,7 @@ fn backport_item(n: &str) -> Option<(i32, i32)> {
 pub fn item_names() -> Vec<String> {
     let mut v: Vec<String> = mc_content::item_names::ITEM_NAMES.iter().map(|e| e.0.to_string()).collect();
     v.extend(mc_backports::ids::BLOCKS.iter().map(|b| b.key.to_string()));
-    v.extend(["wet_sponge", "easel", "disc_lathe", "custom_painting", "blank_disc", "custom_disc"].map(String::from));
+    v.extend(["wet_sponge", "coarse_dirt", "easel", "disc_lathe", "custom_painting", "blank_disc", "custom_disc"].map(String::from));
     v.extend(ITEM_ALIASES.iter().map(|(a, _)| a.to_string()));
     v.sort();
     v.dedup();
@@ -338,6 +339,7 @@ mod tests {
         assert_eq!(item("observer"), Some((203, 0)));
         assert_eq!(item("wither_rose"), Some((204, 0)));
         assert_eq!(item("wet_sponge"), Some((19, 1)));
+        assert_eq!((item("packed_ice"), item("coarse_dirt")), (Some((219, 0)), Some((3, 1))));
         assert_eq!(item("easel"), Some((232, 0)));
         assert_eq!(item("blank_disc"), Some((2401, 0)));
     }

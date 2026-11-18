@@ -124,6 +124,19 @@ Saves and options go to the "game" folder next to play.bat.
 """
 
 
+def asset_problems(legacy, bp_out=None):
+    """What is missing of the files the suite must carry: (problems, backport files). The suite's update DELETES whatever the new manifest lacks from
+    every install that has it (update audit 2026-11-16, finding 2), so a package built on a PC without the backport files or the legacy sound folder
+    must not be published: each problem is a reason to refuse."""
+    problems = []
+    n_legacy = sum(1 for f in Path(legacy).rglob("*") if f.is_file()) if Path(legacy).is_dir() else 0
+    if n_legacy == 0:
+        problems.append(f"no sound files under {legacy} (the update would delete them from every install)")
+    bp_files, bp_warnings = backport_assets.packaged_files() if bp_out is None else backport_assets.packaged_files(bp_out)
+    problems += [f"backport assets: {w}" for w in bp_warnings]
+    return problems, bp_files
+
+
 def build_cmd(cargo, profile):
     """The cargo command of the player build: every program the zip ships, with the shipped features, in that profile."""
     # (the packages and features are cross_build's: one list for the VM build and the local one)
@@ -154,12 +167,24 @@ def main(argv):
     ap.add_argument("--local-build", action="store_true",
                     help="cargo on THIS machine (MSVC, target/<profile>) instead of the cross build on the VM: never on the user's PC")
     ap.add_argument("--no-pgo", action="store_true", help="cross build without the PGO profile (also what happens, with a warning, when the profile is missing or the VM's rustc differs from the one that merged it)")
+    ap.add_argument("--allow-missing-assets", action="store_true",
+                    help="package even when the backport files or the legacy sound folder are missing (the update then deletes them from every install: only for a throw-away build)")
     ap.add_argument("--no-smoke", action="store_true", help="skip the smoke test of the programs (package_smoke.py)")
     ap.add_argument("--smoke-validation", action="store_true", help="the smoke test runs the Vulkan validation layer too (needs the Vulkan SDK) and fails on errors")
     ap.add_argument("--vm", default=cross_build.remote.DEFAULT_VM, choices=sorted(cross_build.remote.VMS), help="the VM of the cross build")
     a = ap.parse_args(argv)
     version = buildver.read_version()
     profile = profile_for(a.fast)
+    # (before the expensive build: a package that lacks files must not be published; the suite's update removes what the new manifest lacks)
+    problems, bp_files = asset_problems(GAME / "assets" / "virtual" / "legacy")
+    if problems and not a.allow_missing_assets:
+        print("[personal] REFUSED: files the suite carries are missing; publishing would delete them from every install:", file=sys.stderr)
+        for pr in problems:
+            print(f"[personal]   {pr}", file=sys.stderr)
+        print("[personal] fix them (tools/scripts/backport_assets.py) or pass --allow-missing-assets for a throw-away build", file=sys.stderr)
+        return 2
+    for pr in problems:
+        print(f"[personal] WARNING (--allow-missing-assets): {pr}")
     # STUDIO-ICON: the World Studio's icon from the user's own crafting-table textures when .gib/icons has none; before the cross build
     # copies the icons to the VM. Without the textures it is a warning (make_studio_icon.ensure), never a failed package.
     make_studio_icon.ensure()
@@ -225,9 +250,6 @@ def main(argv):
         # the modern Mojang files of the backports (BP-0): exactly the files vendor-private/backports/extracted.json lists, each checked against its
         # recorded sha1 (tools/scripts/backport_assets.py fetches them); nothing else in that folder is packed. Without them the backports use their
         # vanilla fallbacks (tinted glass, the old chest sounds, silent witches).
-        bp_files, bp_warnings = backport_assets.packaged_files()
-        for w in bp_warnings:
-            print(f"[personal] backport assets: {w}")
         for f, arc in bp_files:
             z.write(f, "MC-RS/" + arc)
         print(f"[personal] backport assets: {max(len(bp_files) - 1, 0)} files")

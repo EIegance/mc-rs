@@ -112,3 +112,11 @@ again every 30 s, no restart. The Server Manager copies nothing by hand.
   them from Mojang in the launcher (the port of `tools/scripts/backport_assets.py`: version manifest, jar URL and sha1, extract the listed
   files, progress line) is the next step; until then a block whose assets are missing falls back to the vanilla look, as it already does.
 - No delta updates (the whole bundle is sent); no "update to the server's exact version" for an older server than the client.
+
+## Join by default (user 2026-11-16, settings-c)
+
+The prompt and the download screen are gone. Joining a server that announces a newer build opens the connection at once; in the world a chat line says
+"This server runs 0.7.x - update from the launcher." The server list no longer says "Update required". With "Always update automatically"
+(`update_auto`) the signed bundle downloads in the background (checked and staged as before; a folder the player cannot write gets no download) and the
+launcher installs it at its next start; a failed download is one more chat line. A failed in-game update (the launcher's `--apply-update`) starts the
+old client again with `--update-failed "<reason>"`, shown on a screen over the title. `cleanup_old` renames a lone `X.exe.old` back to `X.exe`.

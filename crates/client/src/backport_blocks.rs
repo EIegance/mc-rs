@@ -21,8 +21,8 @@ pub const SPRITE_BASE: u16 = 0x8000;
 /// The backport sprites a block draws with: the atlas name, which is also the manifest file `textures/blocks/<name>.png`. Index 0 is the inverted
 /// detector's top, 1..=16 the stained glass colours and 17..=32 the pane tops, each in metadata order (`GLASS_FIRST`, `PANE_TOP_FIRST`; light grey is `silver`),
 /// 33 the wither rose, 34..=38 the observer (`OBSERVER_FIRST`: front, back, back lit, side, top), 39..=42 the stonecutter (`STONECUTTER_FIRST`: top, side,
-/// other side, bottom), 43.. the VOX workstations' (`vox_blocks::SPRITE_FIRST`: the user's textures, in the manifest's order).
-pub static SPRITES: [&str; 81] = [
+/// other side, bottom), 43.. the VOX workstations' (`vox_blocks::SPRITE_FIRST`: the user's textures, in the manifest's order), then packed ice and coarse dirt.
+pub static SPRITES: [&str; 83] = [
     "bp_daylight_detector_inverted_top",
     "bp_glass_white", "bp_glass_orange", "bp_glass_magenta", "bp_glass_light_blue", "bp_glass_yellow", "bp_glass_lime", "bp_glass_pink", "bp_glass_gray", "bp_glass_silver", "bp_glass_cyan", "bp_glass_purple", "bp_glass_blue", "bp_glass_brown", "bp_glass_green", "bp_glass_red", "bp_glass_black",
     "bp_glass_pane_top_white", "bp_glass_pane_top_orange", "bp_glass_pane_top_magenta", "bp_glass_pane_top_light_blue", "bp_glass_pane_top_yellow", "bp_glass_pane_top_lime", "bp_glass_pane_top_pink", "bp_glass_pane_top_gray", "bp_glass_pane_top_silver", "bp_glass_pane_top_cyan", "bp_glass_pane_top_purple", "bp_glass_pane_top_blue", "bp_glass_pane_top_brown", "bp_glass_pane_top_green", "bp_glass_pane_top_red", "bp_glass_pane_top_black",
@@ -40,6 +40,7 @@ pub static SPRITES: [&str; 81] = [
     "vox_barrel_front", "vox_barrel_front_open", "vox_barrel_back", "vox_barrel_side",
     "vox_kiln_top",
     "vox_bell_top", "vox_bell_side", "vox_bell_bottom",
+    "bp_ice_packed", "bp_coarse_dirt",
 ];
 
 const STONECUTTER_FIRST: usize = 39;
@@ -166,10 +167,12 @@ struct Spec {
     faces: &'static [(usize, &'static str)],
 }
 
-static SPECS: [Spec; 2] = [
+static SPECS: [Spec; 3] = [
     Spec { id: 205, like: 151, faces: &[(1, "bp_daylight_detector_inverted_top")] },
     // the wither rose: the rose's cross-model row with its own sprite on every face
     Spec { id: 204, like: 38, faces: &[(0, "bp_wither_rose"), (1, "bp_wither_rose"), (2, "bp_wither_rose"), (3, "bp_wither_rose"), (4, "bp_wither_rose"), (5, "bp_wither_rose")] },
+    // packed ice (`bp_packed_ice`): a stone cube with the packed ice sprite on every face
+    Spec { id: 219, like: 1, faces: &[(0, "bp_ice_packed"), (1, "bp_ice_packed"), (2, "bp_ice_packed"), (3, "bp_ice_packed"), (4, "bp_ice_packed"), (5, "bp_ice_packed")] },
 ];
 
 /// The row of stained glass (201: glass's, in the translucent pass, one sprite per colour on every face) or of its pane (202: the pane's).
@@ -227,9 +230,24 @@ fn rows() -> &'static [(i32, BlockRender)] {
     })
 }
 
+/// Dirt's row (3) with coarse dirt (metadata 1, `bp_coarse_dirt`) on its own sprite on every face. With the switch off (or without the file) the sprite's name is an alias
+/// of `dirt` ([`aliases`]), so dirt 3:1 draws as 1.6.4's dirt; the mesher and the LOD tables both read this row.
+fn dirt_row() -> &'static BlockRender {
+    static R: OnceLock<BlockRender> = OnceLock::new();
+    R.get_or_init(|| {
+        let base = table::by_id(3).expect("dirt's row");
+        let mut sprites = base.sprites;
+        sprites[mc_core::bp_ext::coarse_dirt::COARSE as usize] = [sprite_index("bp_coarse_dirt"); 6];
+        BlockRender { render_type: base.render_type, render_layer: base.render_layer, is_cube: base.is_cube, solid_render: base.solid_render, shape: base.shape, sprites }
+    })
+}
+
 /// The render row of a block id: the original's table, else a backport block's. (Every caller that used `block_render_table::by_id` asks this.)
 #[inline]
 pub fn render(id: i32) -> Option<&'static BlockRender> {
+    if id == 3 {
+        return Some(dirt_row());
+    }
     table::by_id(id)
         .or_else(|| if mc_core::bp_ext::blocks::in_range(id) { rows().iter().find(|r| r.0 == id).map(|r| &r.1) } else { None })
         // (CUSTOM-ART's Easel and Disc Lathe)
@@ -376,6 +394,62 @@ pub static STONECUTTER_BLOCK_GUI: BlockGui = BlockGui {
     sprites: [Some("bp_stonecutter_bottom"), Some("bp_stonecutter_top"), Some("bp_stonecutter_side"), Some("bp_stonecutter_side"), Some("bp_stonecutter_other_side"), Some("bp_stonecutter_other_side")],
 };
 
+/// Packed ice as an item (a cube, like the other blocks' flat view).
+pub static PACKED_ICE_GUI: ItemGui = ItemGui {
+    id: 219,
+    meta: 0,
+    ench: None,
+    rarity: 15,
+    glint: false,
+    atlas: 0,
+    is_3d: true,
+    layered: false,
+    sprite: [Some("bp_ice_packed"), None],
+    tint: TINT,
+    max_size: 64,
+    max_damage: 0,
+    tooltip: &["\u{e000}tile.bp.packedIce.name\u{e001}\u{e004}"],
+};
+
+/// ... and as a 3D block.
+pub static PACKED_ICE_BLOCK_GUI: BlockGui = BlockGui {
+    id: 219,
+    meta: 0,
+    render_type: 0,
+    color: 0xffffffu32 as i32,
+    bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    sprites_meta: [Some("bp_ice_packed"); 6],
+    sprites: [Some("bp_ice_packed"); 6],
+};
+
+/// Coarse dirt (dirt 3:1) as an item, a cube (`backport::extra_gui`, only while its switch is on).
+pub static COARSE_DIRT_GUI: ItemGui = ItemGui {
+    id: 3,
+    meta: 1,
+    ench: None,
+    rarity: 15,
+    glint: false,
+    atlas: 0,
+    is_3d: true,
+    layered: false,
+    sprite: [Some("bp_coarse_dirt"), None],
+    tint: TINT,
+    max_size: 64,
+    max_damage: 0,
+    tooltip: &["\u{e000}tile.bp.coarseDirt.name\u{e001}\u{e004}"],
+};
+
+/// ... and as a 3D block.
+pub static COARSE_DIRT_BLOCK_GUI: BlockGui = BlockGui {
+    id: 3,
+    meta: 1,
+    render_type: 0,
+    color: 0xffffffu32 as i32,
+    bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+    sprites_meta: [Some("bp_coarse_dirt"); 6],
+    sprites: [Some("bp_coarse_dirt"); 6],
+};
+
 /// The stained glass and pane entries, one per colour: `(items of 201, items of 202, blocks of 201)`. Built once; the strings are leaked (32 short ones).
 type StainedTables = (Vec<ItemGui>, Vec<ItemGui>, Vec<BlockGui>);
 
@@ -429,6 +503,7 @@ pub fn item_gui(id: i32, meta: i32) -> Option<&'static ItemGui> {
         200 => Some(&STONECUTTER_GUI),
         203 => Some(&OBSERVER_GUI),
         204 => Some(&WITHER_ROSE_GUI),
+        219 => Some(&PACKED_ICE_GUI),
         201 => stained().0.get((meta & 15) as usize),
         202 => stained().1.get((meta & 15) as usize),
         _ => crate::vox_blocks::item_gui(id),
@@ -441,6 +516,7 @@ pub fn block_gui(id: i32, meta: i32) -> Option<&'static BlockGui> {
         205 => Some(&INVERTED_DETECTOR_BLOCK_GUI),
         200 => Some(&STONECUTTER_BLOCK_GUI),
         203 => Some(&OBSERVER_BLOCK_GUI),
+        219 => Some(&PACKED_ICE_BLOCK_GUI),
         201 => stained().2.get((meta & 15) as usize),
         _ => crate::vox_blocks::block_gui(id),
     }
@@ -453,6 +529,8 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
         "tile.bp.observer.name" => Some("Observer"),
         "tile.bp.stonecutter.name" => Some("Stonecutter"),
         "tile.bp.witherRose.name" => Some("Wither Rose"),
+        "tile.bp.packedIce.name" => Some("Packed Ice"),
+        "tile.bp.coarseDirt.name" => Some("Coarse Dirt"),
         // (`tile.bp.stainedGlass.<colour>.name`, the colour being the metadata)
         _ => {
             let rest = key.strip_prefix("tile.bp.")?.strip_suffix(".name")?;
@@ -472,7 +550,7 @@ pub fn lang_default(key: &str) -> Option<&'static str> {
 /// Where the creative inventory lists a backport block: `(tab, after this entry, block id, how many metadata values)`. Tab 0 is Building Blocks, 1
 /// Decorations, 2 Redstone and 5 the search (`item_gui_table::TABS`); a block follows its vanilla sibling, its metadata values in order (the 16 colours).
 /// The search tab holds both glass and pane, so the panes follow the glass pane there.
-const CREATIVE: [(i32, Entry, i32, i32); 10] = [
+const CREATIVE: [(i32, Entry, i32, i32); 12] = [
     // the stonecutter follows the furnace, beside the crafting table (Decorations has no Functional tab; the search tab too)
     (1, (61, 0, None), 200, 1),
     (5, (61, 0, None), 200, 1),
@@ -486,6 +564,9 @@ const CREATIVE: [(i32, Entry, i32, i32); 10] = [
     // the wither rose follows the rose (Decorations; the search tab too)
     (1, (38, 0, None), 204, 1),
     (5, (38, 0, None), 204, 1),
+    // packed ice follows the ice (Building Blocks; the search tab too)
+    (0, (79, 0, None), 219, 1),
+    (5, (79, 0, None), 219, 1),
 ];
 
 /// The creative list of `tab` with the backport blocks whose switch is on, each after its vanilla sibling (appended when the sibling is not in the list).
@@ -498,6 +579,11 @@ pub fn creative_after(b: Backports, tab: i32, list: &mut Vec<Entry>) {
         for meta in 0..n {
             list.insert(at + meta as usize, (id, meta, None));
         }
+    }
+    // coarse dirt (dirt 3:1, `bp_coarse_dirt`) follows the dirt (Building Blocks; the search tab too)
+    if matches!(tab, 0 | 5) && b.is(mc_backports::Feature::CoarseDirt) {
+        let at = list.iter().position(|e| *e == (3, 0, None)).map_or(list.len(), |i| i + 1);
+        list.insert(at, (3, 1, None));
     }
     // (the VOX workstations follow the stonecutter, which is in the list by now)
     crate::vox_blocks::creative_after(b, tab, list);
@@ -998,5 +1084,69 @@ mod tests {
         assert!(crate::item_render::gui(&stack).is_some());
         assert_eq!(crate::item_render::hover_name(&stack, &lang), "Stonecutter");
         assert_eq!(crate::pick_block::pick_item(200, 0), 200);
+    }
+
+    #[test]
+    fn packed_ice_and_coarse_dirt_have_rows_sprites_manifest_fallbacks_items_and_creative_places() {
+        use mc_core::bp_ext::render;
+        // packed ice: a full opaque cube of its sprite on every face and every metadata
+        let ice = render(219).expect("a row for packed ice");
+        assert!(table::by_id(219).is_none(), "the generated table is the original's");
+        assert_eq!((ice.render_type, ice.render_layer, ice.is_cube, ice.solid_render), (0, 0, true, true));
+        for meta in 0..16 {
+            for face in 0..6 {
+                assert_eq!(ice.sprite(face, meta), Some("bp_ice_packed"));
+            }
+        }
+        // coarse dirt: dirt's row with metadata 1 on its own sprite, everything else dirt's
+        let (dirt, vanilla) = (render(3).expect("dirt's row"), table::by_id(3).expect("the original's dirt"));
+        for face in 0..6 {
+            assert_eq!(dirt.sprite(face, 0), vanilla.sprite(face, 0));
+            assert_eq!(dirt.sprite(face, 0), Some("dirt"));
+            assert_eq!(dirt.sprite(face, 1), Some("bp_coarse_dirt"));
+            for meta in 2..16 {
+                assert_eq!(dirt.sprite(face, meta), vanilla.sprite(face, meta), "dirt of another metadata is dirt");
+            }
+        }
+        assert_eq!((dirt.is_cube, dirt.solid_render, dirt.shape), (vanilla.is_cube, vanilla.solid_render, vanilla.shape));
+        // the manifest: the 1.12.2 files, and without them an alias of ice / dirt (the atlas stays the vanilla one)
+        for (setting, dest, version) in [("bp_packed_ice", "textures/blocks/bp_ice_packed.png", "1.12.2"), ("bp_coarse_dirt", "textures/blocks/bp_coarse_dirt.png", "1.12.2")] {
+            let e = mc_backports::assets::entries_for(setting).next().expect("a manifest row");
+            assert_eq!((e.dest.as_str(), e.version.as_str(), e.sha1.is_some()), (dest, version, true), "{setting}");
+        }
+        let al = aliases();
+        assert!(al.contains(&("bp_ice_packed", "ice".to_string())) && al.contains(&("bp_coarse_dirt", "dirt".to_string())), "{al:?}");
+        // items: packed ice always (an item outlives its switch), coarse dirt only with its switch
+        assert_eq!((item_gui(219, 0).map(|g| (g.id, g.is_3d)), block_gui(219, 0).map(|b| b.sprites[1])), (Some((219, true)), Some(Some("bp_ice_packed"))));
+        render::scoped(Backports::none(), || assert!(crate::backport::extra_gui(3, 1, None).is_none() && crate::backport::extra_block_gui(3, 1).is_none()));
+        render::scoped(Backports::none().with(Feature::CoarseDirt, true), || {
+            assert_eq!(crate::backport::extra_gui(3, 1, None).map(|g| (g.id, g.meta)), Some((3, 1)));
+            assert_eq!(crate::backport::extra_block_gui(3, 1).map(|b| b.sprites[1]), Some(Some("bp_coarse_dirt")));
+            assert!(crate::backport::extra_gui(3, 0, None).is_none(), "plain dirt is the vanilla entry");
+            let lang = crate::lang::Lang::load(b"");
+            let coarse = crate::item_render::stack_of(&(3, 1, None));
+            assert_eq!(crate::item_render::hover_name(&coarse, &lang), "Coarse Dirt");
+            assert_eq!(crate::pick_block::pick_item(3, 1), 3);
+        });
+        let lang = crate::lang::Lang::load(b"");
+        assert_eq!(crate::item_render::hover_name(&crate::item_render::stack_of(&(219, 0, None)), &lang), "Packed Ice");
+        // creative: packed ice after the ice, coarse dirt after the dirt, each with its own switch, in Building Blocks and the search
+        let (ice_on, dirt_on) = (Backports::none().with(Feature::PackedIce, true), Backports::none().with(Feature::CoarseDirt, true));
+        for (tab, base) in [(0, crate::item_gui_table::TABS[0].items), (5, &crate::item_gui_table::SEARCH[..])] {
+            let mut off = base.to_vec();
+            creative_after(Backports::none(), tab, &mut off);
+            assert_eq!(off, base, "off: 1.6.4's list");
+            let mut l = base.to_vec();
+            creative_after(ice_on, tab, &mut l);
+            let at = l.iter().position(|e| *e == (79, 0, None)).expect("the ice");
+            assert_eq!((l[at + 1], l.len()), ((219, 0, None), base.len() + 1), "tab {tab}");
+            let mut l = base.to_vec();
+            creative_after(dirt_on, tab, &mut l);
+            let at = l.iter().position(|e| *e == (3, 0, None)).expect("the dirt");
+            assert_eq!((l[at + 1], l.len()), ((3, 1, None), base.len() + 1), "tab {tab}");
+        }
+        let mut other = crate::item_gui_table::TABS[1].items.to_vec();
+        creative_after(Backports::all(), 1, &mut other);
+        assert!(!other.iter().any(|e| e.0 == 219 || *e == (3, 1, None)), "not in Decorations");
     }
 }

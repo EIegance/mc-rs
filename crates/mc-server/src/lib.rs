@@ -86,6 +86,8 @@ pub mod shared_chunks;
 #[cfg(test)]
 mod shared_chunks_tests;
 #[cfg(test)]
+mod far_ring_bench;
+#[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
 mod fix_traveller_tests;
@@ -102,6 +104,8 @@ pub mod proto2_net;
 pub mod tickstat;
 pub mod win_timer;
 pub mod worldgen_admin;
+#[cfg(test)]
+mod played_tests;
 
 /// A packet a connection was sent: when, what, and a hash of its bytes (the bytes themselves when short).
 #[derive(Clone, Debug)]
@@ -134,6 +138,10 @@ pub fn chunk_send_rate_for(setting: i32) -> usize {
     }
     let _ = setting;
     VANILLA_CHUNK_SEND_RATE
+}
+/// `far-upload-limit` (Mbit/s, all players together; 0 = none) as bytes a tick.
+pub fn far_upload_bytes_per_tick(mbit: i32) -> usize {
+    mbit.max(0) as usize * 6_250
 }
 /// The fixed rate of a client that cannot ack when `chunk-send-rate` is Auto (the rate before Auto existed).
 pub const FALLBACK_CHUNK_SEND_RATE: usize = 12;
@@ -219,6 +227,9 @@ pub struct ServerPlayer {
     /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
     /// closes the connection at its next write (`disconnect.overflow`).
     pub send_overflow: bool,
+    /// The bytes handed to the socket and not yet written at the end of the last flush (set by the transport; the far ring keeps it small so a real
+    /// chunk is not queued behind far data).
+    pub write_backlog: usize,
     /// A memory connection's 255 was read (`handleDisconnect` closed the connection): once the tick's packets are handled
     /// `onDisconnect` runs (the socket layer never sets this: it ends a connection by itself).
     pub close_requested: bool,
@@ -374,6 +385,7 @@ impl ServerPlayer {
             disconnected: false,
             closed_at: None,
             send_overflow: false,
+            write_backlog: 0,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
             message_cooldown: 0,
@@ -463,6 +475,8 @@ pub struct Net {
     pub others: Vec<Box<OtherDimension>>,
     /// The overworld's time as it was when it last left the slot (the other dimensions read it: `DerivedWorldData`).
     pub overworld_time: (i64, i64),
+    /// The overworld's played time (the F3 day counter) as of the last tick: what the other dimensions' and the logins' `MCRS|Day` carry.
+    pub played_cache: i64,
     /// A player changing dimension keeps its synced data and attribute changes across the tracker's removal and the new
     /// one's addition: set before the removal, taken by the addition.
     pub(crate) carry_tracking: bool,
@@ -573,11 +587,22 @@ pub struct Net {
     pub chunk_bytes_cap: usize,
     /// `max-lod-render-distance` (SRV-RD, extension, 0 = off = vanilla): the farthest chunk, past `view-distance`, a client is sent from the save (`far_ring`).
     pub far_max: i32,
+    /// `far-upload-limit` (SRV-RD slice C): the most far-ring bytes a tick all players together are sent (0: no limit; a bare `Net` and the integrated server have none).
+    pub far_upload_bytes_per_tick: usize,
+    /// The server-wide far byte bucket, the tick it was last refilled, and each active player's share of it this tick (`far_ring`).
+    pub(crate) far_credit: i64,
+    pub(crate) far_credit_tick: i32,
+    pub(crate) far_share: i64,
+    /// The view distance the server should have now: a live change ([`Server::set_view_distance`]) is made by every dimension's chunk map at its next
+    /// tick (`chunk_map_resize_view`); equal to the chunk map's own while nothing changes.
+    pub wanted_view: i32,
     /// Reader threads of the far ring.
     pub far_threads: usize,
     /// The far ring's brake: it follows the server's tick times.
     pub far_brake: mc_net::far_ring::Brake,
     pub(crate) far_pool: Option<std::sync::Arc<far_ring::FarPool>>,
+    /// The last ring ticket handed out (`far_ring`: reader results are routed by it; unique over every player and dimension).
+    pub(crate) far_ticket: u64,
     pub far_stats: far_ring::FarStats,
     /// Set around the one send of a packet that needs no `fallback_sub` rewrite (a far chunk of vanilla ids only).
     pub(crate) fb_skip: bool,
@@ -743,6 +768,7 @@ impl Net {
             entity_map: tracker::EntityMap::new(view_distance * 16 - 16),
             others: Vec::new(),
             overworld_time: (0, 0),
+            played_cache: 0,
             carry_tracking: false,
             carried_tracking: None,
             attr_hashes: std::collections::HashMap::new(),
@@ -796,9 +822,15 @@ impl Net {
             memory_raw_chunks: false,
             chunk_bytes_cap: 0,
             far_max: 0,
+            far_upload_bytes_per_tick: 0,
+            far_credit: 0,
+            far_credit_tick: i32::MIN,
+            far_share: i64::MAX,
+            wanted_view: view_distance,
             far_threads: 2,
             far_brake: Default::default(),
             far_pool: None,
+            far_ticket: 0,
             far_stats: Default::default(),
             fb_skip: false,
             lod_cache: false,
@@ -1144,9 +1176,16 @@ impl Net {
         WorldTime { time: world.time, timeOfDay: time_of_day }
     }
 
+    /// `MCRS|Day`: the world's played time (the F3 day counter) to a client that listed the channel (the gate drops it for any other).
+    pub(crate) fn send_played(&mut self, idx: usize, tick: i32) {
+        let data = mc_net::day_channel::encode(self.played_cache);
+        self.send(idx, tick, &CustomPayload { channel: JString::from(mc_net::day_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+    }
+
     /// `PlayerManager.sendWorldInfo`: the time, and rain.
     fn send_world_info(&mut self, world: &World, idx: usize, tick: i32) {
         self.send(idx, tick, &Self::world_time_packet(world));
+        self.send_played(idx, tick);
         if world.is_raining() {
             self.send(idx, tick, &GameEvent { event: 1, data: 0 });
         }
@@ -1237,6 +1276,7 @@ impl Net {
         }
         self.send(idx, tick, &Self::teleport_packet(x, y, z, yaw, pitch));
         self.send(idx, tick, &Self::world_time_packet(world));
+        self.send_played(idx, tick);
         if !self.texture_pack.is_empty() {
             // ServerPlayerEntity.sendResourcePack(url, 16): `MC|TPack`, the url, a NUL, the resolution (`String.getBytes()`: UTF-8 here)
             let data = format!("{}\u{0}{}", self.texture_pack, 16).into_bytes();
@@ -1327,6 +1367,7 @@ impl Net {
         // go to its closed handler (S2: an item falling 20 ticks after the player was kicked for "flying" while dead still sends its
         // velocity and teleport packets there, and the departed connection's list shows them). `tracker_send` and the other users of
         // a viewer's connection look the player up and fall back to the departed list.
+        self.far_release(idx);
         let mut gone = self.players.remove(idx);
         gone.disconnected = true;
         if self.net_mode {
@@ -1489,7 +1530,7 @@ impl Net {
             }
         }
         real_busy |= !self.players[idx].pending_chunks.is_empty();
-        self.far_tick(world, idx, p.base.x, p.base.z, real_busy);
+        self.far_tick(world, idx, real_busy);
         self.lod_tick(world, idx, p.base.x, p.base.z);
         // WG-D5: a world with bands: the bounds are announced, and the band sections in the player's vertical window are sent
         self.proto2_tick(world, idx, (p.base.x, p.base.y, p.base.z));
@@ -1641,6 +1682,7 @@ impl Net {
         self.handle_incoming(world, idx, bytes);
         if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
             assert_eq!(self.players[i].eid, eid, "a respawn of a removed player is not ported");
+            self.far_release(i);
             let sp = self.players.remove(i);
             self.departed.push(sp);
         }
@@ -1943,6 +1985,12 @@ impl Server {
             o.world.modern_trapdoors = on;
         }
         self.net().modern_trapdoors = on;
+    }
+
+    /// A live change of the view distance (single player: Render Distance and Server View change while the world runs; like 1.8's
+    /// `PlayerManager.setPlayerViewRadius`). Limited to 3..=80; every dimension's chunk map adds or removes the ring of chunks at its next tick.
+    pub fn set_view_distance(&mut self, view: i32) {
+        self.net().wanted_view = view.clamp(3, settings::MAX_VIEW_DISTANCE);
     }
 
     /// The extension `craft-shift-into-grid`: sets [`World::craft_shift_grid`] on the overworld, the Nether and the End, and whether clients are told.
@@ -2341,6 +2389,9 @@ impl Server {
         let started = std::time::Instant::now();
         self.with_net(|net, world| {
             net.ticks += 1;
+            // (the F3 day counter runs while a player is online, in any dimension)
+            world.played_active = !net.players.is_empty();
+            net.played_cache = world.played_ticks;
             // (`MinecraftServer.tick`: the profiler starts at the first tick after `/debug start`)
             if net.profile_requested {
                 net.profile_requested = false;
@@ -2357,6 +2408,9 @@ impl Server {
                 let pkt = Net::world_time_packet(world);
                 let t = net.ticks;
                 net.broadcast_dim(0, t, &pkt);
+                for i in 0..net.players.len() {
+                    net.send_played(i, t);
+                }
             }
         });
         // (`save-off` sets `ServerWorld.savingDisabled` on every world: `ServerChunkCache.tick` unloads nothing)

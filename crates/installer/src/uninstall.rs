@@ -161,7 +161,7 @@ mod tests {
         let (v, p, exe) = offline(t, &suite_files());
         let dir = t.join(name);
         let k = key();
-        install(os, &Options { dir: dir.clone(), desktop_shortcut: true }, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        install(os, &Options { dir: dir.clone(), desktop_shortcut: true, allow_older: false }, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
         dir
     }
 

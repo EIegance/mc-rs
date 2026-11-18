@@ -49,10 +49,21 @@ pub fn client_settings(ctx: &Ctx) -> Settings {
     }
 }
 
-/// What the connect thread found: the socket, or (SRV-UPDATE) a server whose announced update this build needs.
-enum Opened {
-    Conn(Box<Result<Connection, OpenError>>),
-    Update(mc_update::announce::Announce),
+/// What the connect thread found: the socket, and (SRV-UPDATE) the update a newer server announced. The announcement never stops the join: the
+/// game says "update from the launcher" in the chat once the player is in (user 2026-11-16).
+struct Opened {
+    conn: Box<Result<Connection, OpenError>>,
+    update: Option<mc_update::announce::Announce>,
+}
+
+/// The connect thread's work: the update probe (when `probe_address` is given), then the socket, always.
+fn open_for_join(host: &str, port: i32, probe_address: Option<&str>) -> Opened {
+    let update = probe_address.and_then(crate::server_update::probe);
+    let conn = Box::new(match u16::try_from(port) {
+        Ok(port) => Remote::open(host, port),
+        Err(_) => Err(OpenError::Other(format!("java.lang.IllegalArgumentException: port out of range:{port}"))),
+    });
+    Opened { conn, update }
 }
 
 enum State {
@@ -72,6 +83,8 @@ pub struct ConnectScreen {
     username: String,
     settings: Settings,
     state: State,
+    /// The update the server announced: said in the chat after the login.
+    update: Option<mc_update::announce::Announce>,
 }
 
 impl ConnectScreen {
@@ -90,17 +103,10 @@ impl ConnectScreen {
         std::thread::Builder::new()
             .name("connect".into())
             .spawn(move || {
-                if let Some(a) = probe.and_then(|addr| crate::server_update::probe(&addr)) {
-                    let _ = tx.send(Opened::Update(a));
-                    return;
-                }
-                let _ = tx.send(Opened::Conn(Box::new(match u16::try_from(p) {
-                    Ok(port) => Remote::open(&h, port),
-                    Err(_) => Err(OpenError::Other(format!("java.lang.IllegalArgumentException: port out of range:{p}"))),
-                })));
+                let _ = tx.send(open_for_join(&h, p, probe.as_deref()));
             })
             .expect("thread");
-        Self { base: Base::default(), host, port, username: ctx.local.name.clone(), settings: client_settings(ctx), state: State::Connecting(rx) }
+        Self { base: Base::default(), host, port, username: ctx.local.name.clone(), settings: client_settings(ctx), state: State::Connecting(rx), update: None }
     }
 
     fn failed(&self, ctx: &mut Ctx, reason: String) {
@@ -118,8 +124,9 @@ impl Screen for ConnectScreen {
     fn tick(&mut self, ctx: &mut Ctx) {
         match std::mem::replace(&mut self.state, State::Finished) {
             State::Connecting(rx) => match rx.try_recv() {
-                Ok(Opened::Conn(opened)) => match *opened {
+                Ok(Opened { conn: opened, update }) => match *opened {
                     Ok(conn) => {
+                        self.update = update;
                         let remote = Remote::new(conn, &self.host, self.port, &self.username, self.settings.clone());
                         self.state = State::LoggingIn(Box::new(remote));
                     }
@@ -129,16 +136,17 @@ impl Screen for ConnectScreen {
                         self.failed(ctx, reason);
                     }
                 },
-                Ok(Opened::Update(a)) => {
-                    let address = crate::server_update::join_address(&self.host, self.port);
-                    // (the prompt, or with "Always update automatically" the download itself)
-                    ctx.pending = Some(Action::Replace(crate::server_update::screen_for_update(ctx, address, a)));
-                }
                 Err(mpsc::TryRecvError::Empty) => self.state = State::Connecting(rx),
                 Err(mpsc::TryRecvError::Disconnected) => self.failed(ctx, "java.lang.Exception: the connection thread failed".into()),
             },
             State::LoggingIn(mut remote) => match remote.pump_login() {
-                Ok(Some(info)) => ctx.pending = Some(Action::JoinRemote(remote, info)),
+                Ok(Some(info)) => {
+                    if let Some(a) = self.update.take() {
+                        // (the chat line, and with "Always update automatically" the background download; the world's chat shows it)
+                        crate::server_update::on_joined(&ctx.game_dir, &crate::server_update::join_address(&self.host, self.port), &a);
+                    }
+                    ctx.pending = Some(Action::JoinRemote(remote, info));
+                }
                 Ok(None) => self.state = State::LoggingIn(remote),
                 Err(f) => {
                     let (title, reason, args) = f.screen();
@@ -277,4 +285,63 @@ impl Screen for DownloadingTerrainScreen {
 pub fn disconnected_screen(f: &Failure) -> DisconnectedScreen {
     let (title, reason, args) = f.screen();
     DisconnectedScreen::new(title, reason, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A server of a newer build: its list ping announces an update, and the game connection afterwards is accepted like any.
+    fn newer_server() -> (String, std::thread::JoinHandle<usize>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let a = mc_update::announce::Announce { compat: mc_update::COMPAT + 1, version: "0.9.0".into(), size: 5 << 20, sha256: [3; 32] };
+        let text = format!("\u{a7}1\u{0}78\u{0}1.6.4\u{0}motd\u{0}2\u{0}20{}", a.ping_suffix());
+        let h = std::thread::spawn(move || {
+            let mut accepted = 0;
+            // the ping, then the connection of the join
+            for i in 0..2 {
+                let (mut st, _) = l.accept().unwrap();
+                accepted += 1;
+                if i == 0 {
+                    let mut b = [0u8; 64];
+                    let _ = st.read(&mut b);
+                    let units: Vec<u16> = text.encode_utf16().collect();
+                    let mut out = vec![255u8];
+                    out.extend((units.len() as i16).to_be_bytes());
+                    for u in units {
+                        out.extend(u.to_be_bytes());
+                    }
+                    let _ = st.write_all(&out);
+                    // (the rest of the ping request is read before the socket closes: no reset cuts the answer short)
+                    let _ = st.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                    while st.read(&mut b).is_ok_and(|n| n > 0) {}
+                }
+            }
+            accepted
+        });
+        (addr, h)
+    }
+
+    #[test]
+    fn joining_a_newer_server_opens_the_connection_and_carries_the_announcement() {
+        let (addr, server) = newer_server();
+        let (host, port) = parse_address(&addr);
+        let o = open_for_join(&host, port, Some(&addr));
+        assert!(o.conn.is_ok(), "no Update / Cancel gate: the socket is opened");
+        let u = o.update.expect("the announcement came with it");
+        assert_eq!((u.version.as_str(), u.compat), ("0.9.0", mc_update::COMPAT + 1));
+        assert_eq!(server.join().unwrap(), 2, "one ping, one join");
+    }
+
+    #[test]
+    fn without_the_probe_the_join_is_vanillas() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = i32::from(l.local_addr().unwrap().port());
+        let o = open_for_join("127.0.0.1", port, None);
+        assert!(o.conn.is_ok() && o.update.is_none());
+        assert!(open_for_join("127.0.0.1", 70000, None).conn.is_err(), "a port out of range fails as before");
+    }
 }

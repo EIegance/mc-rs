@@ -22,6 +22,7 @@ pub const LAUNCHER_DIFFERENCES: &[(&str, &str, &str)] = &[
 /// tests see no change. `(setting key, the server's default, why)`. Like `enderman-griefing` and `snow-golem-damage`, the key is never written
 /// to a file that lacks it.
 pub const SERVER_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("server_view_distance", "10", "a dedicated server keeps vanilla's view-distance 10; the single-player default of 20 is the cap of the built-in server"),
 ];
 
 const fn page(id: PageId, title: &'static str, parent: Option<PageId>, nav: &'static str) -> Page {
@@ -985,9 +986,9 @@ pub static SETTINGS: &[Setting] = &[
     tog("bp_modern_f3", Hud, "Modern Debug Screen", "on", Live)
         .hint("The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text.")
         .at(U::Interface, "Screens"),
-    // F3 day counter (client only): the modern debug screen's "Day N" counts the world's own age (ticks run) instead of the time of day
+    // F3 day counter (client only): the modern debug screen's "Day N" counts the days played (time with a player online, skipped nights included) instead of the time of day
     tog("f3_day_counter", Hud, "F3 Day Counter", "on", Live)
-        .hint("The F3 screen counts the days the world has run, not changed by /time; off counts the time of day.")
+        .hint("The F3 screen counts the days played (time with a player online, slept nights count); off counts the time of day.")
         .at(U::Interface, "Screens"),
     // HIRES-SHOT: the High-Res Screenshot key (Shift + F2, set in Controls) draws one frame at this many times the window's size. The slider has
     // the notches 1, 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 (the game's row snaps to them; the launcher's generic slider moves in quarters and the game
@@ -1051,9 +1052,8 @@ pub static SETTINGS: &[Setting] = &[
     choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
-    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", NextWorld)
-        .integrated("craft-shift-into-grid")
-        .hint("Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it.")
+    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+        .hint("Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click.")
         .at(U::Gameplay, "Controls"),
     tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
         .needs("craft_shift_into_grid")
@@ -1069,10 +1069,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_SIMULATION_DISTANCE"])
         .hint("Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7.")
         .at(U::World, "Simulation"),
-    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "10", NextWorld)
+    slider("server_view_distance", Gameplay, "Server View", 3, 80, 1, "", "20", Live)
         .integrated("view-distance")
         .env(&["MC_INTEGRATED_VIEW"])
-        .hint("Single-player: chunks around you the server sends, up to 80; vanilla is 10.")
+        .hint("Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks.")
         .at(U::World, "Simulation"),
     tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
         .integrated("tick-limit-to-view")
@@ -1084,7 +1084,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Statistics"),
     tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
         .integrated("entity-net-smooth")
-        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks.")
+        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .integrated("stats-survival-only")
@@ -1439,6 +1439,12 @@ pub static SETTINGS: &[Setting] = &[
     bp("bp_vox_blocks", NewBlocks, "Villager Workstations", "Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe.")
         .integrated("bp-vox-blocks")
         .at(U::Backports, "New Blocks"),
+    bp("bp_packed_ice", NewBlocks, "Packed Ice", "Packed ice: a solid, very slippery ice block that never melts and drops only with Silk Touch.")
+        .integrated("bp-packed-ice")
+        .at(U::Backports, "New Blocks"),
+    bp("bp_coarse_dirt", NewBlocks, "Coarse Dirt", "Coarse dirt: grass never spreads onto it and a hoe turns it into dirt; 2 dirt and 2 gravel make 4.")
+        .integrated("bp-coarse-dirt")
+        .at(U::Backports, "New Blocks"),
     // ---- Advanced ----
     choice("terrain_path", Advanced, "Terrain", PATHS, "native", Live)
         .vk()
@@ -1472,12 +1478,12 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
-        .hint("A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks.")
+        .hint("A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing.")
         .at(U::Gameplay, "Multiplayer"),
     // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
     tog("update_auto", Gameplay, "Update Automatically", "off", Live)
         .shown(Shown::FileOnly)
-        .hint("A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel.")
+        .hint("After you join a server on a newer version, the update downloads in the background and installs at the next start.")
         .at(U::Gameplay, "Multiplayer"),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
@@ -1503,6 +1509,10 @@ pub static SETTINGS: &[Setting] = &[
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")
+        .at(U::Server, "Server"),
+    slider("far-upload-limit", Server, "Far Upload Limit", 0, 1000, 1, " Mbit/s", "8", Restart)
+        .dedicated()
+        .hint("The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit.")
         .at(U::Server, "Server"),
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()

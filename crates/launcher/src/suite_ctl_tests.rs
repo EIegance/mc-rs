@@ -129,7 +129,7 @@ fn a_source_checkout_is_not_a_suite_install() {
 fn the_install_waits_while_another_app_of_the_suite_runs() {
     let d = tempfile::tempdir().unwrap();
     let inst = d.path();
-    for (_, stem) in APPS {
+    for (_, stem) in mc_update::suite_update::APPS {
         put(inst, &exe_file(stem), b"exe");
     }
     let none = |_: &Path| false;
@@ -194,7 +194,7 @@ fn the_same_suite_is_up_to_date_cheaply_and_fully() {
     let m1 = manifest("0.6.1", &V1, "");
     let host = host_with(&d.path().join("host"), &m1, &V1);
     let base = base_url(&host.base).unwrap();
-    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::UpToDate { version } if version == "0.6.1"));
+    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::UpToDate { version, .. } if version == "0.6.1"));
     assert!(matches!(check(&inst, &base, Some(&key()), true).unwrap(), Check::UpToDate { .. }));
     // a damaged file: the cheap check trusts the record, "Check now" (full) finds it
     put(&inst, "mc-client.exe", b"client v1 broken");
@@ -255,9 +255,10 @@ fn the_update_installs_writes_the_record_and_stages_the_launcher() {
     let started = std::cell::RefCell::new(Vec::new());
     let mut restart = |p: &Path| {
         started.borrow_mut().push(std::fs::read(p).unwrap());
+        put(&inst, ".staging/launcher-started.ok", b"ok");
         Ok(())
     };
-    let mut env = crate::self_update::Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    let mut env = crate::self_update::Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     crate::self_update::apply(&inst, "mc-launcher.exe", &sha_new, &mut env).unwrap();
     assert_eq!(started.borrow().as_slice(), [b"launcher v2".to_vec()]);
     // and the next check finds nothing to do
@@ -341,8 +342,11 @@ fn the_elevated_step_installs_like_the_normal_path_and_starts_the_helper_for_a_n
     assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.2", "the record is written by the elevated step");
     // the helper (here: the test) swaps the staged launcher in; then nothing is left to do and no helper starts
     let sha_new = sha::hex(&sha::sha256(b"launcher v2"));
-    let mut restart = |_: &Path| Ok(());
-    let mut env = crate::self_update::Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    let mut restart = |_: &Path| {
+        put(&inst, ".staging/launcher-started.ok", b"ok");
+        Ok(())
+    };
+    let mut env = crate::self_update::Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     crate::self_update::apply(&inst, "mc-launcher.exe", &sha_new, &mut env).unwrap();
     let again = crate::elevated_update::elevated_inner(&inst, &base, Some(&key()), Some("mc-launcher.exe"), &mut |_, _| panic!("no helper for an up-to-date install"));
     assert_eq!(again, Ok(false));
@@ -500,4 +504,75 @@ fn only_a_sharing_violation_means_the_program_runs() {
     assert!(!exe_in_use(&d.path().join("missing.exe")));
     std::fs::write(d.path().join("idle.exe"), b"x").unwrap();
     assert!(!exe_in_use(&d.path().join("idle.exe")), "a file nobody runs is writable");
+}
+
+#[test]
+fn an_app_started_during_the_download_blocks_the_swap_of_the_launchers_update() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m2 = manifest("0.6.2", &V2, "");
+    let host = host_with(&d.path().join("host"), &m2, &V2);
+    let base = base_url(&host.base).unwrap();
+    let Check::Available(a) = check(&inst, &base, Some(&key()), false).unwrap() else { panic!() };
+    put(&inst, &exe_file("mc-world-studio"), b"studio");
+    // (nothing runs at the start-of-update check, which looks at every app once; World Studio is started after it)
+    let looks = std::cell::Cell::new(0);
+    let studio_later = |p: &Path| {
+        looks.set(looks.get() + 1);
+        looks.get() > mc_update::suite_update::APPS.len() && p.ends_with(exe_file("mc-world-studio"))
+    };
+    let e = run_update(&inst, &studio_later, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+    assert!(e.contains("World Studio") && e.starts_with("Close "), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1", "nothing was swapped");
+    assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "0.6.1");
+}
+
+#[test]
+fn a_second_launcher_cannot_update_while_the_first_holds_the_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m2 = manifest("0.6.2", &V2, "");
+    let host = host_with(&d.path().join("host"), &m2, &V2);
+    let base = base_url(&host.base).unwrap();
+    let Check::Available(a) = check(&inst, &base, Some(&key()), false).unwrap() else { panic!() };
+    let first = suite_update::UpdateLock::acquire(&inst).unwrap();
+    let e = run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+    assert!(e.contains("already running"), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1");
+    drop(first);
+    run_update(&inst, &|_| false, &base, &a, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+}
+
+#[test]
+fn files_a_server_update_replaced_can_be_restored_from_the_suite() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m1 = manifest("0.6.1", &V1, "");
+    let host = host_with(&d.path().join("host"), &m1, &V1);
+    let base = base_url(&host.base).unwrap();
+    // a server-offered bundle put a newer client in
+    put(&inst, "mc-client.exe", b"client from a server bundle");
+    put(&inst, "bundle-applied.txt", format!("mc-client.exe {}
+", sha::hex(&sha::sha256(b"client from a server bundle"))).as_bytes());
+    // (cheap check: trusts the record; the full check hides the file as "not damaged" but offers to restore it)
+    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::UpToDate { restore: None, .. }));
+    let Check::UpToDate { restore: Some(r), .. } = check(&inst, &base, Some(&key()), true).unwrap() else { panic!("no restore offered") };
+    assert_eq!((r.changed, r.removed, r.downgrade), (1, 0, false));
+    assert_eq!(r.download_bytes, b"client v1".len() as u64);
+    run_update(&inst, &|_| false, &base, &r, Some(&key()), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"client v1", "the suite's own file is back");
+    // a clean install offers nothing
+    assert!(matches!(check(&inst, &base, Some(&key()), true).unwrap(), Check::UpToDate { restore: None, .. }));
+}
+
+#[test]
+fn a_launcher_that_is_not_the_manifests_is_not_up_to_date_even_with_a_matching_record() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m1 = manifest("0.6.1", &V1, "");
+    assert!(launcher_file_current(&inst, &m1.clone(), Some("mc-launcher.exe")), "the file is the manifest's");
+    put(&inst, "mc-launcher.exe", b"launcher from before the failed self-update");
+    assert!(!launcher_file_current(&inst, &m1, Some("mc-launcher.exe")), "the record says new, the file is old: not current");
+    assert!(launcher_file_current(&inst, &m1, None), "a launcher outside the install folder is not judged");
+    assert!(launcher_file_current(&inst, &m1, Some("not-in-the-manifest.exe")));
 }

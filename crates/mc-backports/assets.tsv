@@ -152,3 +152,6 @@ textures/gui/bp_villager_xp_background.png	jar	1.21.7	assets/minecraft/textures/
 textures/gui/bp_villager_xp_current.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_current.png	9c1acc384ba3ab9915cbb4ac6cd88fa1df04fba6	none	bp_vox_blocks
 textures/gui/bp_villager_xp_result.png	jar	1.21.7	assets/minecraft/textures/gui/sprites/container/villager/experience_bar_result.png	d796f2f83de48268c20fd0e68186760fa0b521c1	none	bp_vox_blocks
 sound/bp/bell/ring.ogg	index	1.21.7	minecraft/sounds/block/bell/bell_use01.ogg	af7fdeee060b5618460246826695c45b17fdbe3f	sound:note.pling	bp_vox_blocks
+# packed ice and coarse dirt (BP-15): 1.12.2's textures; without the files packed ice draws as ice (a vanilla sprite) and coarse dirt as dirt
+textures/blocks/bp_ice_packed.png	jar	1.12.2	assets/minecraft/textures/blocks/ice_packed.png	1506ad4aa7a53031522052e9978198ab668d594f	tint:light_blue:ice	bp_packed_ice
+textures/blocks/bp_coarse_dirt.png	jar	1.12.2	assets/minecraft/textures/blocks/coarse_dirt.png	d87d307d5f9deb581f75b956c5b759eaa967943d	sprite:dirt	bp_coarse_dirt

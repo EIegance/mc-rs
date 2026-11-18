@@ -23,10 +23,16 @@ static MUSHROOM_SUBTYPE_ITEMS: [ItemProps; 2] = [
 /// The sponge item while `bp_sponge` is on: damage 1 is the wet sponge, which stays apart from the dry ones in a stack.
 static SPONGE_SUBTYPE_ITEM: ItemProps = ItemProps { id: 19, max_stack_size: 64, max_damage: 0, has_custom_data: true };
 
+/// The dirt item while `bp_coarse_dirt` is on: damage 1 is coarse dirt, which stays apart from the dirt in a stack.
+static DIRT_SUBTYPE_ITEM: ItemProps = ItemProps { id: 3, max_stack_size: 64, max_damage: 0, has_custom_data: true };
+
 /// `Item.BY_ID[id]` of an item this build registers (None for every other id: null in the original).
 pub fn registered(id: i32) -> Option<&'static ItemProps> {
     if (id == 99 || id == 100) && crate::bp_ext::mushroom::subtypes() {
         return Some(&MUSHROOM_SUBTYPE_ITEMS[(id - 99) as usize]);
+    }
+    if id == 3 && crate::bp_ext::coarse_dirt::active() {
+        return Some(&DIRT_SUBTYPE_ITEM);
     }
     if id == 19 && crate::bp_ext::sponge::active() {
         return Some(&SPONGE_SUBTYPE_ITEM);

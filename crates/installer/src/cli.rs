@@ -2,7 +2,7 @@
 //!
 //! - none: the setup wizard
 //! - `--addr host:port`: the update host a web setup starts with
-//! - `--auto --dir <folder> [--desktop 0|1]`: the elevated second start after the UAC prompt: installs right away into `<folder>`
+//! - `--auto --dir <folder> [--desktop 0|1] [--older-ok]`: the elevated second start after the UAC prompt: installs right away into `<folder>`
 //! - `--uninstall`: from the installed `uninstall.exe`; copies itself to the temp folder and runs the copy (a program cannot delete itself)
 //! - `--uninstall-run <folder>`: the uninstall window for the install in `<folder>`
 //! - `--import`: from the installed `uninstall.exe`: the import window for the install it sits in
@@ -25,6 +25,8 @@ pub struct SetupArgs {
     /// `--auto`: the folder to install into at once.
     pub auto_dir: Option<PathBuf>,
     pub desktop: Option<bool>,
+    /// `--older-ok`: the user already agreed to an older version over a newer install (the elevated second start must not ask again).
+    pub older_ok: bool,
 }
 
 pub fn parse(args: &[String]) -> Mode {
@@ -47,6 +49,7 @@ pub fn parse(args: &[String]) -> Mode {
             "--addr" => s.addr = value(&mut i).filter(|a| !a.trim().is_empty()),
             "--auto" => auto = true,
             "--dir" => s.auto_dir = value(&mut i).map(PathBuf::from),
+            "--older-ok" => s.older_ok = true,
             "--desktop" => s.desktop = value(&mut i).map(|v| v == "1"),
             _ => {}
         }
@@ -74,7 +77,7 @@ mod tests {
         assert_eq!(p(&["--uninstall-run", r"D:\Minecraft 1.6.4 RS"]), Mode::UninstallRun(r"D:\Minecraft 1.6.4 RS".into()));
         assert_eq!(
             p(&["--auto", "--dir", r"C:\Program Files\X", "--desktop", "0", "--addr", "host:1"]),
-            Mode::Setup(SetupArgs { addr: Some("host:1".into()), auto_dir: Some(r"C:\Program Files\X".into()), desktop: Some(false) })
+            Mode::Setup(SetupArgs { addr: Some("host:1".into()), auto_dir: Some(r"C:\Program Files\X".into()), desktop: Some(false), older_ok: false })
         );
         // a folder without --auto is not an order to install
         assert_eq!(p(&["--dir", "D:\\x"]), Mode::Setup(SetupArgs::default()));
