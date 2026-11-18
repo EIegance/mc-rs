@@ -178,10 +178,7 @@ impl World {
         let now = self.time;
         let (mut n, mut k) = (alive, 0);
         while left > 0 && n < a.live.max(1) && k < SPAWN_PER_STEP && points - left < allowed {
-            let Some(role) = next_role(&a, &spawned, strike) else { break };
-            if role.cost() > left {
-                break;
-            }
+            let Some(role) = next_role_within(&a, &spawned, strike, left) else { break };
             let class = class_of(role);
             let g = plan.group_for(class, plan.wave_of(points, points - left), &rt.assigned);
             let muster = rt.musters[g].unwrap_or(anchor);
