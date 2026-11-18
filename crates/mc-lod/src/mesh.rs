@@ -235,6 +235,56 @@ pub fn surface_of(s: &Section, n: &Neighbors<'_>) -> Option<Box<Surface>> {
     any.then_some(out)
 }
 
+/// How many voxel layers of a section, counted from a face, the same-level neighbour across that face reads when it meshes: its faces look at the layer next to
+/// them, the occupancy apron and the skirts at one, a cut wall at the voxels above that layer, a leaf face's depth at most [`LEAF_DEPTH_MAX`] layers in. One more
+/// than that is kept as a margin (`neighbor_reach_stays_inside_the_reach` checks the mesher against it).
+pub const NEIGHBOR_REACH: usize = LEAF_DEPTH_MAX as usize + 1;
+
+/// Every neighbour of a section (bit `face` for the neighbour on that face, [`FACE_DOWN`] .. [`FACE_EAST`]): what a new or unknown change reaches.
+pub const ALL_FACES: u8 = 0x3F;
+
+/// The neighbours whose mesh can differ because the section's voxels went from `old` to `new` (bit `face`, as [`ALL_FACES`]): those across a face that a changed voxel
+/// lies within [`NEIGHBOR_REACH`] layers of. A change deeper inside reaches no neighbour, only the section's own mesh. Both slices are dense, `voxel::index` order.
+pub fn neighbor_reach(old: &[Voxel], new: &[Voxel]) -> u8 {
+    debug_assert!(old.len() == crate::SECTION_VOLUME && new.len() == crate::SECTION_VOLUME);
+    const LAST: usize = SECTION_DIM - NEIGHBOR_REACH;
+    let mut mask = 0u8;
+    for y in 0..SECTION_DIM {
+        for z in 0..SECTION_DIM {
+            let row = voxel::index(0, y, z)..voxel::index(0, y, z) + SECTION_DIM;
+            let (a, b) = (&old[row.clone()], &new[row]);
+            if a == b {
+                continue;
+            }
+            // (the first and the last x that differ)
+            let lo = a.iter().zip(b).position(|(p, q)| p != q).unwrap_or(0);
+            let hi = a.iter().zip(b).rposition(|(p, q)| p != q).unwrap_or(0);
+            if y < NEIGHBOR_REACH {
+                mask |= 1 << FACE_DOWN;
+            }
+            if y >= LAST {
+                mask |= 1 << FACE_UP;
+            }
+            if z < NEIGHBOR_REACH {
+                mask |= 1 << FACE_NORTH;
+            }
+            if z >= LAST {
+                mask |= 1 << FACE_SOUTH;
+            }
+            if lo < NEIGHBOR_REACH {
+                mask |= 1 << FACE_WEST;
+            }
+            if hi >= LAST {
+                mask |= 1 << FACE_EAST;
+            }
+            if mask == ALL_FACES {
+                return mask;
+            }
+        }
+    }
+    mask
+}
+
 impl SectionMesh {
     pub fn is_empty(&self) -> bool {
         self.solid.is_empty() && self.water.is_empty()
@@ -1416,5 +1466,126 @@ mod tests {
         assert!(c.iter().all(|p| p[1] == 2.0));
         let c = quad_corners(1, 1, 1, 1, 1, FACE_DOWN);
         assert!(c.iter().all(|p| p[1] == 1.0));
+    }
+
+    /// A small deterministic generator for the property tests below.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn random_voxel(r: &mut Rng) -> Voxel {
+        let id = match r.below(20) {
+            0..=8 => STONE,
+            9..=11 => LEAVES,
+            12..=13 => WATER,
+            14 => GLASS,
+            15 => TALLGRASS,
+            _ => 0,
+        };
+        voxel::pack(if id == 0 { 0 } else { id << 4 }, 1, r.below(256) as u8)
+    }
+
+    /// Noise (`terrain` false) or a rough ground with foliage and water above it.
+    fn random_section(r: &mut Rng, terrain: bool) -> Section {
+        let heights: Vec<usize> = (0..1024).map(|_| 6 + r.below(22) as usize).collect();
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    vox[voxel::index(x, y, z)] = if !terrain {
+                        random_voxel(r)
+                    } else if y < heights[z * 32 + x] {
+                        voxel::pack(STONE << 4, 1, 0xF0)
+                    } else if y < heights[z * 32 + x] + 5 && r.below(3) == 0 {
+                        voxel::pack(if r.below(2) == 0 { LEAVES << 4 } else { WATER << 4 }, 1, r.below(256) as u8)
+                    } else {
+                        voxel::pack(0, 1, r.below(256) as u8)
+                    };
+                }
+            }
+        }
+        Section::from_voxels(key(), Source::Real, 1, vox, &table())
+    }
+
+    /// Everything the client's mesh job makes of `n` whose neighbour on side `face` is `s` (the other sides absent).
+    fn mesh_with(n: &Section, face: usize, s: &Section) -> (SectionMesh, Option<Box<[u32; OCC_WORDS]>>) {
+        let mut sides = [None; 6];
+        sides[face] = Some(s);
+        let nb = Neighbors { sides };
+        let t = table();
+        let mut m = mesh_section_cut(n, &nb, &t, &|_, _| false);
+        let o = occupancy(n, &nb, &t);
+        m.occupancy = o.clone();
+        (m, o)
+    }
+
+    #[test]
+    fn neighbor_reach_names_the_faces_a_change_is_near() {
+        let a = vec![0u32; crate::SECTION_VOLUME];
+        assert_eq!(neighbor_reach(&a, &a), 0);
+        let at = |x: usize, y: usize, z: usize| {
+            let mut b = a.clone();
+            b[voxel::index(x, y, z)] = 1;
+            neighbor_reach(&a, &b)
+        };
+        let n = NEIGHBOR_REACH;
+        assert_eq!(at(16, 16, 16), 0, "deep inside: no neighbour");
+        assert_eq!(at(16, n, 16), 0);
+        assert_eq!(at(16, n - 1, 16), 1 << FACE_DOWN);
+        assert_eq!(at(16, 31 - n, 16), 0);
+        assert_eq!(at(16, 32 - n, 16), 1 << FACE_UP);
+        assert_eq!(at(16, 16, 0), 1 << FACE_NORTH);
+        assert_eq!(at(16, 16, 31), 1 << FACE_SOUTH);
+        assert_eq!(at(0, 16, 16), 1 << FACE_WEST);
+        assert_eq!(at(31, 16, 16), 1 << FACE_EAST);
+        assert_eq!(at(0, 0, 31), (1 << FACE_WEST) | (1 << FACE_DOWN) | (1 << FACE_SOUTH));
+        // two changes far apart in one row reach both ends
+        let mut b = a.clone();
+        b[voxel::index(0, 16, 16)] = 1;
+        b[voxel::index(31, 16, 16)] = 1;
+        assert_eq!(neighbor_reach(&a, &b), (1 << FACE_WEST) | (1 << FACE_EAST));
+    }
+
+    #[test]
+    fn a_neighbour_mesh_stays_the_same_when_the_change_is_outside_the_reach() {
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut checked, mut skipped) = (0, 0);
+        for round in 0..40 {
+            let terrain = round % 2 == 1;
+            let s0 = random_section(&mut r, terrain);
+            let nbs: Vec<Section> = (0..6).map(|_| random_section(&mut r, terrain)).collect();
+            let before: Vec<_> = (0..6).map(|f| mesh_with(&nbs[f], f ^ 1, &s0)).collect();
+            for _ in 0..6 {
+                // a few changes, near the borders more often than not
+                let mut vox = s0.to_dense();
+                for _ in 0..1 + r.below(3) {
+                    let pick = |r: &mut Rng| if r.below(2) == 0 { r.below(32) as usize } else { [0, 1, 2, 3, 4, 27, 28, 29, 30, 31][r.below(10) as usize] };
+                    let (x, y, z) = (pick(&mut r), pick(&mut r), pick(&mut r));
+                    vox[voxel::index(x, y, z)] = random_voxel(&mut r);
+                }
+                let mask = neighbor_reach(&s0.to_dense(), &vox);
+                let s1 = Section::from_voxels(key(), Source::Real, 1, vox, &table());
+                for f in 0..6usize {
+                    if mask >> f & 1 == 1 {
+                        continue;
+                    }
+                    skipped += 1;
+                    // (the neighbour on side f has `s` on its opposite side)
+                    let after = mesh_with(&nbs[f], f ^ 1, &s1);
+                    assert!(after == before[f], "the mesh of the neighbour on face {f} changed, mask {mask:#08b}, round {round}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(skipped > 200 && checked == skipped, "the test checks something: {checked}");
     }
 }

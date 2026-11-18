@@ -247,6 +247,8 @@ pub struct LodView {
     /// Resident sections whose data changed after their mesh was made.
     stale: FxSet<SectionKey>,
     versions: FxMap<SectionKey, u32>,
+    /// The neighbours (bit per face) each changed key of the coming [`LodView::update`] can reach ([`LodView::note_reach`]); a key without an entry reaches all.
+    reach: FxMap<SectionKey, u8>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
     wanted_set: FxSet<Node>,
     /// The leaves of the plan (the nodes the selection draws when everything is there).
@@ -303,6 +305,7 @@ impl LodView {
             sections: Arc::new(SectionCache::default()),
             stale: FxSet::default(),
             versions: FxMap::default(),
+            reach: FxMap::default(),
             wanted: Vec::new(),
             wanted_set: FxSet::default(),
             leaves: FxSet::default(),
@@ -555,6 +558,14 @@ impl LodView {
         self.meshes.submit(prio, move || mesh_job(&store, &cache, key));
     }
 
+    /// The neighbours each key of the next [`LodView::update`]'s `changed` can reach (`LodIngest::take_changed_reach`): a change deep inside a section leaves its
+    /// neighbours' meshes as they are, so they are not meshed again. Keys without a note (and the tests' plain lists) reach every neighbour.
+    pub fn note_reach(&mut self, notes: &[(SectionKey, u8)]) {
+        for &(k, faces) in notes {
+            *self.reach.entry(k).or_insert(0) |= faces;
+        }
+    }
+
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
     pub fn update(&mut self, now: Instant, cam: (f64, f64), p: &ViewParams, changed: &[SectionKey], target: &mut dyn LodTarget) {
         self.max_distance = p.max_distance;
@@ -564,14 +575,16 @@ impl LodView {
                 continue;
             }
             self.dirty = true;
+            let faces = self.reach.get(&k).copied().unwrap_or(mc_lod::mesh::ALL_FACES);
             if self.layers.contains(k) {
                 self.stale.insert(k);
-                self.request_with_neighbors(k, cam, true);
+                self.request_with_neighbors(k, cam, true, faces);
             } else {
                 // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present)
-                self.request_with_neighbors(k, cam, false);
+                self.request_with_neighbors(k, cam, false, faces);
             }
         }
+        self.reach.clear();
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
         let key = (p.plan_key(), self.zoom);
         let due = match &self.last_plan {
@@ -666,11 +679,15 @@ impl LodView {
         }
     }
 
-    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool) {
+    /// `faces`: the neighbours (bit per face, the order of `NEIGHBORS`) the change can reach; the others keep their meshes.
+    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool, faces: u8) {
         if itself {
             self.request(k, cam);
         }
-        for d in NEIGHBORS {
+        for (i, d) in NEIGHBORS.into_iter().enumerate() {
+            if faces >> i & 1 == 0 {
+                continue;
+            }
             let (x, y, z) = (k.x() + d.0, k.y() + d.1, k.z() + d.2);
             if !(-256..256).contains(&y) {
                 continue;
@@ -1300,6 +1317,44 @@ mod tests {
         ing.store().put(&ground(k, 12)).unwrap();
         let target = before + 1;
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| r.uploads.iter().filter(|u| **u == k).count() >= target);
+    }
+
+    #[test]
+    fn a_change_deep_inside_a_section_meshes_it_alone_and_a_note_without_reach_meshes_its_neighbours_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        let ready = |v: &LodView, _: &Rec| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        };
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], ready);
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let east = SectionKey::new(0, 0, 1, 0, 0);
+        let count = |rec: &Rec, key: SectionKey| rec.uploads.iter().filter(|u| **u == key).count();
+        assert!(count(&rec, k) >= 1 && count(&rec, east) >= 1);
+        let hole = |y: usize| {
+            let mut dense = ground(k, 8).to_dense();
+            dense[voxel::index(16, y, 16)] = voxel::pack(0, 1, 0xF0);
+            Section::from_voxels(k, Source::Real, 2, dense, mc_core::lod_vox::class_table())
+        };
+        // a hole in the middle of the stone, the note says no neighbour is reached: the section is sent again, the one beside it is not
+        let (k0, e0) = (count(&rec, k), count(&rec, east));
+        ing.store().put(&hole(3)).unwrap();
+        view.note_reach(&[(k, 0)]);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| count(r, k) > k0);
+        std::thread::sleep(Duration::from_millis(150));
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], ready);
+        assert_eq!(count(&rec, east), e0, "the neighbour's mesh cannot have changed");
+        // the same without a note about reach: every resident neighbour is meshed again with it (its version holds the section's)
+        let (k1, e1) = (count(&rec, k), count(&rec, east));
+        let mut dense = hole(3).to_dense();
+        dense[voxel::index(16, 4, 16)] = voxel::pack(0, 1, 0xF0);
+        ing.store().put(&Section::from_voxels(k, Source::Real, 3, dense, mc_core::lod_vox::class_table())).unwrap();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| count(r, k) > k1 && count(r, east) > e1);
     }
 
     #[test]
