@@ -22,6 +22,8 @@ impl World {
 
     #[inline(never)]
     fn vox_poi_hook_slow(&mut self, x: i32, y: i32, z: i32) {
+        // VOX-THREATS hook 10: a block written into a cell of a damage ledger (the player's own repair or build wins; a lookup, none while the ledgers are empty)
+        self.vox_threat_block_changed(x, y, z);
         // (alpha 5: a store whose workstation is gone is lost; a lookup, none while there are no stores)
         self.vox_stores_block_changed(x, y, z);
         let key = (x >> 4, z >> 4);

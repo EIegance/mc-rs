@@ -560,6 +560,8 @@ pub struct VoxVillage {
     /// Alpha 4 (A4-2): the chronicle (the last 64 events, oldest first; saved) and a wedding waiting for the next gather (saved).
     pub chronicle: Vec<super::chronicle::Row>,
     pub wedding_due: bool,
+    /// Threats (`vox_ext/threat`, THREATS.md): the running threat, the director's clock and the damage ledger the masons repair from (saved).
+    pub threat: super::threat::ThreatState,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.

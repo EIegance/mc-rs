@@ -21,6 +21,7 @@ pub mod levels;
 pub mod needs;
 pub mod prof;
 pub mod ranks;
+pub mod threat;
 pub mod trades;
 pub mod types;
 pub mod view;
@@ -176,6 +177,8 @@ pub struct VoxRuntime {
     pub kids: kids::KidsRt,
     /// VOX-TACTICS hook: the guards' fight stances (`world/vox/tactics.rs`), runtime only.
     pub tactics: crate::world::vox::tactics::TacticsRt,
+    /// VOX-THREATS: the live threats, their mobs, the awareness, the masons' claims (`world/vox/threat.rs`; never saved).
+    pub threat: crate::world::vox::threat::ThreatRt,
 }
 
 impl VoxRuntime {

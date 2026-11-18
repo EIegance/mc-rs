@@ -46,6 +46,7 @@ pub mod show;
 pub mod sleep;
 pub mod stores;
 pub mod tactics; // VOX-TACTICS hook
+pub mod threat;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;

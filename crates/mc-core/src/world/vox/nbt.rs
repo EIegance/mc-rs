@@ -374,6 +374,9 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &s
         if !v.chronicle.is_empty() {
             c.put("Chron", Nbt::IntArray(crate::vox_ext::chronicle::pack(&v.chronicle)));
         }
+        if v.threat != crate::vox_ext::threat::ThreatState::default() {
+            c.put("Threat", Nbt::IntArray(v.threat.encode()));
+        }
         c.put("Hostile", Nbt::Byte(v.hostile as i8));
         c.put("BanditGuards", Nbt::Int(v.bandit_guards));
         if let Some(l) = &v.vault {
@@ -495,6 +498,9 @@ pub fn villages_from_nbt(root: &NbtCompound) -> Option<(Vec<VoxVillage>, Vec<Kin
             v.wedding_due = gi(c, "WeddingDue").unwrap_or(0) != 0;
             if let Some(Nbt::IntArray(a)) = c.get("Chron") {
                 v.chronicle = crate::vox_ext::chronicle::unpack(a);
+            }
+            if let Some(Nbt::IntArray(a)) = c.get("Threat") {
+                v.threat = crate::vox_ext::threat::ThreatState::decode(a);
             }
             v.hostile = gi(c, "Hostile").unwrap_or(0) != 0;
             v.bandit_guards = gi(c, "BanditGuards").unwrap_or(0);
