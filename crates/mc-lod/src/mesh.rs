@@ -1397,7 +1397,7 @@ mod tests {
             let terrain = round % 2 == 1;
             let s0 = random_section(&mut r, terrain);
             let nbs: Vec<Section> = (0..6).map(|_| random_section(&mut r, terrain)).collect();
-            let before: Vec<_> = (0..6).map(|f| mesh_with(&nbs[f], (f ^ 1) as usize, &s0)).collect();
+            let before: Vec<_> = (0..6).map(|f| mesh_with(&nbs[f], f ^ 1, &s0)).collect();
             for _ in 0..6 {
                 // a few changes, near the borders more often than not
                 let mut vox = s0.to_dense();
