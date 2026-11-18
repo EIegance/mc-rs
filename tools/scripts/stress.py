@@ -128,6 +128,10 @@ CLIENT = {
     "lod256": {"title": "distant terrain at its maximum distance (256), RD 16, look-around", "world": "bench", "cam": cam_bench, "view": 16,
                "gfx": {"lod": "on", "lod_distance": "256"},
                "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
+    # (LK-6: the same view with the plant cards on: an A/B of the card cost on one build)
+    "lod256plants": {"title": "lod256 with the distant plant cards on (LK-6)", "world": "bench", "cam": cam_bench, "view": 16,
+                     "gfx": {"lod": "on", "lod_distance": "256", "lod_plants": "on"},
+                     "path": {"warm": 1200, "spin": 400, "fly": 0, "tail": 0, "speed": 0, "flyyaw": -90, "back": 0}},
     # (the clipmap churn of LK-4: a window of level 0 moves every 16 blocks, the sections of the new ring stream in while it flies)
     "lodfly256": {"title": "distant terrain at 256, RD 16, flight at 1 block a tick (streaming sections, the tint clipmap's windows moving)", "world": "bench", "cam": cam_bench,
                   "view": 16, "gfx": {"lod": "on", "lod_distance": "256"},

@@ -39,6 +39,8 @@ struct State<R> {
     seq: u64,
     shutdown: bool,
     running: usize,
+    /// Workers `0..limit` take jobs; the others wait (V2-2: fewer workers while the player is underground).
+    limit: usize,
 }
 
 struct Shared<R> {
@@ -55,12 +57,13 @@ pub struct JobPool<R: Send + 'static> {
 impl<R: Send + 'static> JobPool<R> {
     /// `threads` workers (at least 1), named `<name>-<n>`.
     pub fn new(name: &str, threads: usize) -> Self {
-        let shared = Arc::new(Shared { state: Mutex::new(State { heap: BinaryHeap::new(), seq: 0, shutdown: false, running: 0 }), cv: Condvar::new() });
+        let n = threads.max(1);
+        let shared = Arc::new(Shared { state: Mutex::new(State { heap: BinaryHeap::new(), seq: 0, shutdown: false, running: 0, limit: n }), cv: Condvar::new() });
         let (tx, rx) = channel::<R>();
-        let threads = (0..threads.max(1))
+        let threads = (0..n)
             .map(|i| {
                 let (sh, tx) = (shared.clone(), tx.clone());
-                std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || worker(sh, tx)).expect("spawn lod worker")
+                std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || worker(sh, tx, i)).expect("spawn lod worker")
             })
             .collect();
         JobPool { shared, rx: Mutex::new(rx), threads }
@@ -74,6 +77,17 @@ impl<R: Send + 'static> JobPool<R> {
         st.heap.push(Job { prio, seq, work: Box::new(work) });
         drop(st);
         self.shared.cv.notify_one();
+    }
+
+    /// Lets only the first `n` workers (at least 1) take jobs from now on; a running job finishes. `set_limit(usize::MAX)` gives all workers back.
+    pub fn set_limit(&self, n: usize) {
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).limit = n.max(1);
+        self.shared.cv.notify_all();
+    }
+
+    /// The number of worker threads.
+    pub fn threads(&self) -> usize {
+        self.threads.len()
     }
 
     /// Drops every job that has not started; returns how many. Running jobs finish.
@@ -102,7 +116,7 @@ impl<R: Send + 'static> JobPool<R> {
     }
 }
 
-fn worker<R: Send + 'static>(sh: Arc<Shared<R>>, tx: Sender<R>) {
+fn worker<R: Send + 'static>(sh: Arc<Shared<R>>, tx: Sender<R>, idx: usize) {
     loop {
         let job = {
             let mut st = sh.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,9 +124,11 @@ fn worker<R: Send + 'static>(sh: Arc<Shared<R>>, tx: Sender<R>) {
                 if st.shutdown {
                     return;
                 }
-                if let Some(j) = st.heap.pop() {
-                    st.running += 1;
-                    break j;
+                if idx < st.limit {
+                    if let Some(j) = st.heap.pop() {
+                        st.running += 1;
+                        break j;
+                    }
                 }
                 st = sh.cv.wait(st).unwrap_or_else(|e| e.into_inner());
             }
@@ -167,6 +183,31 @@ mod tests {
             }
         }
         got
+    }
+
+    #[test]
+    fn a_limit_keeps_the_other_workers_idle_and_lifting_it_gives_them_back() {
+        let p: JobPool<String> = JobPool::new("lod-limit", 3);
+        assert_eq!(p.threads(), 3);
+        p.set_limit(1);
+        for i in 0..6 {
+            p.submit(i, || std::thread::current().name().unwrap_or("?").to_string());
+        }
+        let got = wait_for(&p, 6);
+        assert!(got.iter().all(|n| n == "lod-limit-0"), "{got:?}");
+        p.set_limit(usize::MAX);
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        for i in 0..3 {
+            let b = barrier.clone();
+            p.submit(i, move || {
+                b.wait();
+                std::thread::current().name().unwrap_or("?").to_string()
+            });
+        }
+        // (the three jobs wait for each other: they only finish when three workers run them at once)
+        let mut got = wait_for(&p, 3);
+        got.sort();
+        assert_eq!(got, ["lod-limit-0", "lod-limit-1", "lod-limit-2"]);
     }
 
     #[test]

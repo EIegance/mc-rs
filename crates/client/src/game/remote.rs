@@ -1562,6 +1562,7 @@ impl Game {
                     now,
                     dim: dimension as i8,
                     pos: self.pos,
+                    yaw: self.yaw,
                     distance_chunks: p.distance_for(l.server_cap()),
                     quality_px: p.quality.pixels() as f64,
                     served_radius: self.served_radius,
@@ -1569,11 +1570,13 @@ impl Game {
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
                     meshed_gen: renderer.meshed_generation(),
+                    mesh_epoch: renderer.mesh_epoch(),
                     chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(|c| c.biomes.clone()),
                     atlas: &self.atlas,
                     colors: &self.colors,
                     fancy: self.fancy,
                     smooth_lighting: self.ao != 0,
+                    plants: p.plants,
                 });
             }
             for msg in l.remote_tick(now) {

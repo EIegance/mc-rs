@@ -2,8 +2,8 @@
 //!
 //! **The rule** (PLAN section 3, Voxy's idea of a representative block instead of an average): a 2x2x2 group of voxels becomes one voxel.
 //! 1. Plants count as air (dropped from level 1 up).
-//! 2. *Water keeps its surface:* if a water voxel is in the group's top layer and no opaque voxel is, the group is water (a sea does not
-//!    sink into its floor at distance).
+//! 2. *Water keeps its surface:* if at least half of the group's top layer is water and it outnumbers the opaque ones, the group is water (a sea does not
+//!    sink into its floor at distance, and one shore column no longer turns a whole group into land: the shore and the floor depth stay unbiased).
 //! 3. Otherwise the highest [`Class`] present wins: opaque, then translucent.
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
@@ -14,6 +14,11 @@
 //! 7. (LK-3) A leaves group stores how full of leaves it is in meta bits 2..3 (see [`leaf_fill_code`]): the sum of the leaf children's fill over eight, in
 //!    quartiles (`00` full, `01` 3/4, `10` 1/2, `11` 1/4 and less). A level-0 child counts 1 (its meta bits are the decay flags, ignored). The shader thins
 //!    the foliage with it; "one leaf beats air" still decides the shape.
+//!
+//! 8. (seam fix) A group with leaves is leaves unless four or more of its children are opaque (one log child does not turn a canopy into a trunk blob).
+//! 9. (seam fix) Water takes the sky light of its bottom layer (the light that reaches the floor under it), not the brightest child's.
+//! 10. (seam fix, section level, [`seal_caves`]) From level 2 up an air voxel with no sky and no block light (a cave or the inside of an overhang) takes the state of the
+//!     rock beside it: far away it is rock, not a black hole.
 //!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
@@ -88,8 +93,12 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     let best = *cls.iter().max().unwrap();
     let mut st = 0u16;
     if best != Class::Air {
-        let use_water = (4..8).any(|i| water[i]) && !(4..8).any(|i| cls[i] == Class::Opaque);
-        let eligible = |i: usize| if use_water { water[i] } else { cls[i] == best };
+        let wet_top = (4..8).filter(|&i| water[i]).count();
+        let dry_top = (4..8).filter(|&i| cls[i] == Class::Opaque).count();
+        let use_water = wet_top >= 2 && wet_top > dry_top;
+        // (seam fix) leaves over trunk: a group with leaves is leaves unless four of its children are opaque
+        let leaf_mode = !use_water && cls.iter().filter(|&&c| c == Class::Opaque).count() < 4 && (0..8).any(|i| cls[i] == Class::Translucent && table.is_leaves(g[i]));
+        let eligible = |i: usize| if use_water { water[i] } else if leaf_mode { cls[i] == Class::Translucent && table.is_leaves(g[i]) } else { cls[i] == best };
         let mut best_count = 0;
         let mut winner = 0;
         for &i in &ORDER {
@@ -111,7 +120,7 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
                 winner = i;
             }
         }
-        if !use_water && best == Class::Translucent && table.is_leaves(g[winner]) {
+        if !use_water && (best == Class::Translucent || leaf_mode) && table.is_leaves(g[winner]) {
             let sum: f32 = (0..8).filter(|&i| cls[i] == Class::Translucent && table.is_leaves(g[i])).map(|i| leaf_fill(g[i], child_level)).sum();
             st = (st & !0xC) | (leaf_fill_code(sum / 8.0) as u16) << 2;
         }
@@ -124,6 +133,10 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
             }
             let fill = ((top / 2.0 * 16.0).round() as i32).clamp(1, 16) as u8;
             st = (st & !15) | crate::mesh::water_fill_meta(fill) as u16;
+            // seam fix: the light of a water voxel is the light that reaches its bottom (a sea floor's top face takes the voxel's light: the brightest child, the one
+            // under the surface, made the floor under shallow water too bright and the LOD water pale); no water in the bottom layer: all the water children
+            let bottom = (0..4).filter(|&i| water[i]).map(|i| voxel::sky_light(g[i])).max();
+            sky = bottom.unwrap_or_else(|| (0..8).filter(|&i| water[i]).map(|i| voxel::sky_light(g[i])).max().unwrap_or(sky));
         }
     }
     let mut bio = 0u8;
@@ -182,6 +195,9 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
             }
         }
     }
+    if parent.level() >= SEAL_FROM_LEVEL {
+        seal_caves(&mut out, table);
+    }
     let mut source = source;
     if let Some(b) = base {
         let mut took = false;
@@ -199,6 +215,57 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
         }
     }
     Section::from_voxels(parent, source, stamp, out, table)
+}
+
+/// The first level whose air voxels are sealed ([`seal_caves`]).
+pub const SEAL_FROM_LEVEL: u8 = 2;
+
+/// Seam fix, rule 10: an air voxel with no sky light and no block light (the inside of a cave or of an overhang; "no data" air is lit) next to rock takes the
+/// state of that rock (the most frequent opaque state of its six neighbours in the section, ties to the first of -x +x -y +y -z +z). Seen from far away a cave mouth is
+/// then rock lit from outside, not a black hole. Only the voxels that touch rock are sealed (one step, read from the voxels as they were), so a wide cave keeps its
+/// inside, which no ray reaches. Voxels on a section's border look at their neighbours inside the section only.
+pub fn seal_caves(vox: &mut [Voxel], table: &ClassTable) {
+    let before = vox.to_vec();
+    let at = |x: usize, y: usize, z: usize| before[voxel::index(x, y, z)];
+    for y in 0..32usize {
+        for z in 0..32usize {
+            for x in 0..32usize {
+                let v = at(x, y, z);
+                if !voxel::is_air(v) || voxel::sky_light(v) != 0 || voxel::block_light(v) != 0 {
+                    continue;
+                }
+                let mut seen: [(u16, u8); 6] = [(0, 0); 6];
+                let mut n = 0;
+                for (dx, dy, dz) in [(-1i32, 0i32, 0i32), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)] {
+                    let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+                    if !(0..32).contains(&nx) || !(0..32).contains(&ny) || !(0..32).contains(&nz) {
+                        continue;
+                    }
+                    let w = at(nx as usize, ny as usize, nz as usize);
+                    if table.class(w) != Class::Opaque {
+                        continue;
+                    }
+                    let st = voxel::state(w);
+                    match seen[..n].iter_mut().find(|e| e.0 == st) {
+                        Some(e) => e.1 += 1,
+                        None => {
+                            seen[n] = (st, 1);
+                            n += 1;
+                        }
+                    }
+                }
+                let mut best: Option<(u16, u8)> = None;
+                for &e in &seen[..n] {
+                    if best.is_none_or(|b| e.1 > b.1) {
+                        best = Some(e);
+                    }
+                }
+                if let Some((st, _)) = best {
+                    vox[voxel::index(x, y, z)] = voxel::pack(st, voxel::biome(v), voxel::light(v));
+                }
+            }
+        }
+    }
 }
 
 /// Rebuilds the mips above `changed` sections (already in `store`) up to `top_level`, level by level: a parent is recomputed from its
@@ -389,6 +456,115 @@ mod tests {
         // a deep interior is stable (the same value every time)
         let g = grp([v(WATER); 4], [v(WATER); 4]);
         assert_eq!(reduce_group_level(&g, &t, 0), reduce_group_level(&g, &t, 0));
+    }
+
+    #[test]
+    fn a_water_voxel_takes_the_sky_light_of_its_bottom_layer() {
+        let t = table();
+        // the floor under shallow water: the surface child is bright (12), the child above the floor dark (6): the voxel's light is what reaches the bottom
+        let dim = pack(WATER << 4, 0, 0x60);
+        let bright = pack(WATER << 4, 0, 0xC0);
+        let g = grp([dim; 4], [bright; 4]);
+        assert_eq!(voxel::sky_light(reduce_group_level(&g, &t, 0)), 6);
+        // no water in the bottom layer: the brightest water child
+        let g = grp([AIR; 4], [dim, bright, dim, dim]);
+        assert_eq!(voxel::sky_light(reduce_group_level(&g, &t, 0)), 12);
+        // block light is still the group's maximum
+        let lit = pack(WATER << 4, 0, 0x65);
+        let g = grp([lit, dim, dim, dim], [bright; 4]);
+        let r = reduce_group_level(&g, &t, 0);
+        assert_eq!((voxel::sky_light(r), voxel::block_light(r)), (6, 5));
+    }
+
+    #[test]
+    fn a_wet_group_is_water_by_majority_of_its_top_layer_and_dry_land_keeps_opaque_wins() {
+        let t = table();
+        // one shore column no longer turns a group of open water into land
+        let g = grp([v(WATER); 4], [v(WATER), v(WATER), v(WATER), v(STONE)]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), WATER, "3 water over 1 stone");
+        // two water over one sand column: water; one water column (a beach), a tie and a majority of land stay land; a group without water is untouched
+        let g = grp([v(STONE); 4], [v(WATER), v(WATER), v(STONE), AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), WATER);
+        let g = grp([v(STONE); 4], [v(WATER), AIR, AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), STONE);
+        let g = grp([v(WATER); 4], [v(WATER), v(STONE), AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), STONE);
+        let g = grp([v(STONE); 4], [v(WATER), v(STONE), v(STONE), v(STONE)]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), STONE);
+        let g = grp([v(STONE); 4], [v(STONE), v(STONE), AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), STONE);
+        // no group that was all opaque becomes water, whatever its children are
+        for k in 0..16u32 {
+            let pick = |i: u32| if (k >> i) & 1 == 1 { v(STONE) } else { v(GRASS) };
+            let g = grp([pick(0), pick(1), pick(2), pick(3)], [pick(0), pick(1), pick(2), pick(3)]);
+            assert_ne!(voxel::block_id(reduce_group_level(&g, &t, 1)), WATER);
+        }
+    }
+
+    #[test]
+    fn one_log_child_does_not_turn_a_canopy_into_a_trunk() {
+        const LOG: u16 = 17;
+        let mut t = table();
+        t.set(LOG, Class::Opaque, false);
+        let leaf = v(LEAVES);
+        // a trunk child among leaves: leaves
+        let g = grp([v(LOG), leaf, leaf, AIR], [leaf, leaf, AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), LEAVES);
+        // three opaque children still leave leaves, four make it wood
+        let g = grp([v(LOG), v(LOG), v(LOG), leaf], [AIR; 4]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), LEAVES);
+        let g = grp([v(LOG), v(LOG), v(LOG), v(LOG)], [leaf, leaf, AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), LOG);
+        // a bare trunk column stays log
+        let g = grp([v(LOG), AIR, AIR, AIR], [v(LOG), AIR, AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), LOG);
+        // stone under a leaf stays stone when it fills the bottom layer
+        let g = grp([v(STONE); 4], [leaf, AIR, AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), STONE);
+    }
+
+    #[test]
+    fn unlit_cave_air_next_to_rock_is_sealed_from_level_two() {
+        let t = table();
+        let rock = pack(STONE << 4, 4, 0x00);
+        let dark = pack(0, 4, 0x00);
+        let lit = pack(0, 4, 0xF0);
+        let torch = pack(0, 4, 0x05);
+        // a section of rock with a dark pocket 3 x 3 x 3, one lit air voxel and one torch-lit one
+        let mut vox = vec![rock; SECTION_VOLUME];
+        for y in 10..13 {
+            for z in 10..13 {
+                for x in 10..13 {
+                    vox[voxel::index(x, y, z)] = dark;
+                }
+            }
+        }
+        vox[voxel::index(20, 20, 20)] = lit;
+        vox[voxel::index(5, 5, 5)] = torch;
+        vox[voxel::index(0, 0, 0)] = dark;
+        let mut sealed = vox.clone();
+        seal_caves(&mut sealed, &t);
+        let idx = voxel::index;
+        // the shell of the pocket is rock now, its middle voxel (no rock beside it) is still dark air
+        assert_eq!(voxel::state(sealed[idx(10, 10, 10)]), STONE << 4);
+        assert_eq!(voxel::state(sealed[idx(11, 10, 11)]), STONE << 4);
+        assert!(voxel::is_air(sealed[idx(11, 11, 11)]), "the inside stays");
+        assert_eq!(voxel::state(sealed[idx(0, 0, 0)]), STONE << 4);
+        // lit air and torch-lit air are never sealed; the rock is untouched and the sealed voxel keeps its biome
+        assert_eq!(sealed[idx(20, 20, 20)], lit);
+        assert_eq!(sealed[idx(5, 5, 5)], torch);
+        assert_eq!(sealed[idx(0, 5, 0)], rock);
+        assert_eq!(voxel::biome(sealed[idx(10, 10, 10)]), 4);
+        // "no data" air has sky light: never sealed
+        let mut open = vec![voxel::OPEN_AIR; SECTION_VOLUME];
+        open[0] = rock;
+        let want = open.clone();
+        seal_caves(&mut open, &t);
+        assert_eq!(open, want);
+        // dark air with no rock to take a state from is untouched
+        let mut none = vec![dark; SECTION_VOLUME];
+        seal_caves(&mut none, &t);
+        assert!(none.iter().all(|&x| x == dark));
     }
 
     #[test]

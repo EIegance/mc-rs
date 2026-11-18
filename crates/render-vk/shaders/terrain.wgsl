@@ -48,6 +48,9 @@ struct Pass {
     dyn_lights: array<vec4<f32>, 32>,
     // LIGHT-HELMET: per light its cone, the unit axis in xyz and the reach in w (w = 0: a point light, the loop below is then what it was)
     dyn_cones: array<vec4<f32>, 32>,
+    // LOD seam (`parts/seam.wgsl`): the outer edge of the real terrain in blocks, (min x, min z, max x, max z); max <= min (all zero) = no distant terrain beyond,
+    // the shader's output is then exactly what it was without it
+    seam: vec4<f32>,
 }
 
 // LIGHT-HELMET (render-vk/src/terrain/dynlight.rs `cone_level` is this): the cone's peak level, the tangent of its half angle (32 degrees), the margin in blocks
@@ -57,6 +60,8 @@ const CONE_TAN: f32 = 0.62486935;
 const CONE_SOFT: f32 = 3.0;
 const CONE_RAMP: f32 = 1.5;
 const CONE_CORE: f32 = 0.25;
+
+//#include "parts/seam.wgsl"
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;
@@ -99,6 +104,9 @@ struct VertexOut {
     // the uv at the pixel centre (not the centroid): the screen-space gradients of the atlas lookups come from it. In a multisampled target the centroid
     // uv of a pixel that is only partly covered jumps to the covered samples, and its derivatives with it (a different level and footprint along the edges of a face).
     @location(5) @interpolate(perspective) uv_px: vec2<f32>,
+    // LOD seam: the weight of the light ramp (0 = the vertex light as it is; always 0 with no seam) and the flat light it ramps to (the provoking vertex's)
+    @location(6) @interpolate(perspective, centroid) ramp: f32,
+    @location(7) @interpolate(flat) light_flat: vec2<f32>,
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -231,6 +239,13 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
     out.light = vec2<f32>(light);
     if pass_u.dyn_count.x != 0u {
         out.light.x = dyn_block_light(section, origin, local, out.light.x);
+    }
+    out.light_flat = out.light;
+    out.ramp = 0.0;
+    if pass_u.seam.z > pass_u.seam.x {
+        let wp = vec2<f32>(f32(origin.x) + local_in.x, f32(origin.z) + local_in.z);
+        let d = min(min(wp.x - pass_u.seam.x, pass_u.seam.z - wp.x), min(wp.y - pass_u.seam.y, pass_u.seam.w - wp.y));
+        out.ramp = seam_weight(d);
     }
     return out;
 }
@@ -502,15 +517,23 @@ fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f3
     return vec4<f32>(mix(lm.rgb, vec3<f32>(1.0), m), lm.a);
 }
 
+// the light the lightmap is read at: the vertex light, ramped to the flat one in the last chunk of real terrain (`ramp` is 0 everywhere with no seam)
+fn seam_light(f: VertexOut) -> vec2<f32> {
+    if f.ramp > 0.0 {
+        return mix(f.light, f.light_flat, f.ramp);
+    }
+    return f.light;
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, f.uv_px, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
-    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
-    let c = t * f.color * lm;
+    let c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
     if (c.a <= pass_u.misc.x) {
         discard;
     }
@@ -557,11 +580,11 @@ fn fs_ms(f: VertexOut) -> MsOut {
     let gx = dpdx(f.uv_px);
     let gy = dpdy(f.uv_px);
     let t = atlas_color_g(f.uv, gx, gy, true);
-    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, gx, gy);
     }
-    let c = t * f.color * lm;
+    let c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
     let flat_alpha = abs(dpdx(c.a)) + abs(dpdy(c.a));
     let ref_a = pass_u.misc.x;
     let n = u32(pass_u.aa.x + 0.5);
@@ -572,7 +595,7 @@ fn fs_ms(f: VertexOut) -> MsOut {
         var passed = c.a > ref_a;
         for (var i = 0u; i < n; i = i + 1u) {
             let o = sample_offset(n, i);
-            let ti = atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy, true) * f.color * lm;
+            let ti = water_rgba(atlas_color_g(f.uv + gx * o.x + gy * o.y, gx, gy, true), f.color.rgb, 1.0, lm, f.color.a);
             if ti.a > ref_a {
                 mask = mask | (1u << i);
                 if !passed {
@@ -608,7 +631,7 @@ fn fs_ms(f: VertexOut) -> MsOut {
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, f.uv_px, false);
-    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
@@ -620,7 +643,7 @@ fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
     let t = atlas_color(f.uv, f.uv_px, false);
-    var lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }

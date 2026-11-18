@@ -8,8 +8,8 @@
 use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
-pub const KEYS: [&str; 11] =
-    ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads"];
+pub const KEYS: [&str; 12] =
+    ["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,8 @@ pub struct Params {
     /// SEEDGEN-LOD: the client makes the terrain it has no data for from the seed (needs `enabled`), and the worker threads it may use (0 = Auto).
     pub seed: bool,
     pub seed_threads: u32,
+    /// LOD-LOOK LK-6: the plants of the finest level are drawn as crossed cards (needs `enabled`).
+    pub plants: bool,
 }
 
 impl Params {
@@ -85,6 +87,7 @@ impl Params {
             ring_chunks: word("lod_ring_chunks").parse().unwrap_or(8),
             seed: on("lod") && on("lod_seed"),
             seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
+            plants: on("lod") && on("lod_plants"),
         }
     }
 
@@ -137,6 +140,9 @@ mod tests {
         // GP-1 R1 (user 2026-11-06): the ring is off until the seam pictures are accepted
         assert!(!p.ring);
         assert_eq!(p.ring_chunks, 8);
+        // slice 5 (user 2026-11-15): Distant Plants default on
+        assert!(p.plants || !p.enabled);
+        assert_eq!(mc_settings::setting("lod_plants").unwrap().default_value(true, false), Some("on"));
         assert_eq!(p.quality.pixels(), 2.0);
         assert_eq!(p.cache_bytes(), 2048 * 1024 * 1024);
     }

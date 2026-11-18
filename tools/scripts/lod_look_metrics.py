@@ -336,11 +336,17 @@ def ttd_from_log(text, settle=3, hz=20.0):
             continue
         if all(k in kv for k in ("age", "wanted", "waiting", "queued", "uploads")):
             rows.append(kv)
-    out = {"sharp_s": None, "samples": len(rows), "last_age_s": rows[-1]["age"] / hz if rows else None, "last_waiting": rows[-1]["waiting"] if rows else None}
+    out = {"sharp_s": None, "sharp_view_s": None, "samples": len(rows), "last_age_s": rows[-1]["age"] / hz if rows else None, "last_waiting": rows[-1]["waiting"] if rows else None}
     for i in range(len(rows) - settle + 1):
         win = rows[i:i + settle]
         if all(r["wanted"] > 0 and r["waiting"] == 0 and r["queued"] == 0 for r in win) and len({r["uploads"] for r in win}) == 1:
             out["sharp_s"] = rows[i]["age"] / hz
+            break
+    # V2-2: the time until what the horizon field says is in view (or about to be) is sharp: the nodes it calls hidden may still wait (lines without the field: absent)
+    for i in range(len(rows) - settle + 1):
+        win = rows[i:i + settle]
+        if all("view_waiting" in r and r["wanted"] > 0 and r["view_waiting"] == 0 for r in win) and len({r["uploads"] for r in win}) == 1:
+            out["sharp_view_s"] = rows[i]["age"] / hz
             break
     return out
 
@@ -562,6 +568,10 @@ def selftest():
     t = ttd_from_log(log)
     assert t["samples"] == 21 and t["sharp_s"] == 18.0, t  # waiting 0 from age 360 (a / 40 = 9), queued 0 from 300; three equal rows 360, 380, 400
     assert ttd_from_log("[lod-ttd] age 20 bt 0 wanted 50 waiting 4 queued 0 resident 1 uploads 3\n" * 5)["sharp_s"] is None, "never settled"
+    # V2-2: what the horizon calls hidden may still wait: the view clock stops earlier than the full one
+    log = "".join(f"[lod-ttd] age {a} bt 0 wanted 50 waiting {max(0, 9 - a // 40)} queued 3 resident 40 uploads {min(a, 120) // 5} view_waiting {max(0, 3 - a // 40)} hidden 6\n" for a in range(0, 401, 20))
+    t = ttd_from_log(log)
+    assert t["sharp_view_s"] == 6.0 and t["sharp_s"] is None, t
     assert ttd_from_log("nothing")["sharp_s"] is None and ttd_from_log("")["samples"] == 0
     # canopy sky: foliage pixels that are sky coloured
     foliage = _mask(w, h, 4)

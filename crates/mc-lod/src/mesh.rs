@@ -5,7 +5,7 @@
 //! tiles it once per block over the merged rectangle.
 //!
 //! ```text
-//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], 29 reserved) | leaf depth - 1 30..32 (LK-3)
+//! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], bit 29: [`FLAG_CUT`]) | leaf depth - 1 30..32 (LK-3)
 //! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0)
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
@@ -28,6 +28,10 @@ pub const FACE_NORTH: u8 = 2;
 pub const FACE_SOUTH: u8 = 3;
 pub const FACE_WEST: u8 = 4;
 pub const FACE_EAST: u8 = 5;
+/// LK-6: the two crossed cards of a plant (level 0): the diagonal from (0.05, 0.05) to (0.95, 0.95) in x / z, and the one from (0.05, 0.95) to (0.95, 0.05). A card is
+/// a 1 x 1 quad of its voxel; they come after the six faces in `SectionMesh::solid` (all of [`FACE_CARD_A`], then all of [`FACE_CARD_B`]).
+pub const FACE_CARD_A: u8 = 6;
+pub const FACE_CARD_B: u8 = 7;
 
 /// A packed quad (see the module docs).
 pub type Quad = [u32; 2];
@@ -36,12 +40,35 @@ pub type Quad = [u32; 2];
 /// by [`WATER_DROP`] of a block, where vanilla's fluid renderer puts the surface (`1 - 1/9`: `BlockFluid.getFluidHeightPercent(0)`); at level >= 1 to the
 /// voxel's fill height ([`water_fill`], in 16ths of the voxel, kept in the water's meta nibble by the mip), so a sea is at 62.89 at every level.
 pub const FLAG_WATER_TOP: u32 = 1 << 28;
+/// Seam fix (flag, word 0 bit 29): a **cut wall**. The shader draws the LOD per chunk column (the cover mask hides the columns the exact renderer draws), and the
+/// cut runs through the middle of a section, along the chunk planes. Where the LOD ground at the plane is higher than the real ground (a mip rounds it up), the cut is
+/// an open volume of back faces: the sea floor without its water, a cave floor, the clear colour. So the mesher keeps the walls the voxels hide against each other on
+/// every chunk plane ([`cut_walls`]) and flags them; the shader draws such a fragment only where the column in front of it is covered by real terrain.
+pub const FLAG_CUT: u32 = 1 << 29;
+/// The coarsest level whose voxels are aligned with the chunk planes (a voxel of 2^level blocks divides 16) and that can border real terrain.
+pub const CUT_MAX_LEVEL: u8 = 4;
+/// V2-1: a level skirt (see [`skirts`]): a wall face the mesher hid against the same-level neighbour, kept for the seam where the neighbour is not drawn at this
+/// level. Marked by the biome byte of word 1 ([`SKIRT_BIOME`]; word 0 has no free bit left: bit 29 is the cut wall). The shader draws it without ambient occlusion
+/// (its front is the neighbour's solid voxel) and without the cut wall's test.
+pub const SKIRT_BIOME: u8 = 0xFE;
+/// V2-1: the most skirt quads one side of a section keeps (8 bits in the renderer's table; the rest are dropped).
+pub const SKIRT_MAX: usize = 255;
+/// True for a skirt quad (see [`SKIRT_BIOME`]).
+pub fn is_skirt(q: &Quad) -> bool {
+    q[1] >> 24 == SKIRT_BIOME as u32
+}
 /// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
 pub const LEAF_DEPTH_SHIFT: u32 = 30;
 pub const LEAF_DEPTH_MAX: u32 = 4;
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
+
+/// Seam fix: the world height of a coarse (level >= 2) water surface after the vertex shader's snap to the nearest `block + 8/9`, where real water lies (the mip's 16ths
+/// of a voxel of 2^L blocks round the sea up to 63.0). Mirrored by `lod.wgsl` `place`.
+pub fn snap_water_top(world_y: f32) -> f32 {
+    (world_y - 8.0 / 9.0).round() + 8.0 / 9.0
+}
 
 /// LK-1: the fill height of a water voxel of level >= 1, in 16ths of the voxel (1..=16), from its meta nibble (0 = full, 1..=15 = n/16).
 #[inline]
@@ -81,8 +108,11 @@ pub struct Neighbors<'a> {
 /// The mesh of one section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SectionMesh {
-    /// Solid and cut-out faces (the opaque pass).
+    /// Solid and cut-out faces (the opaque pass): the faces sorted by direction, then (V2-1) the level skirts, [`SectionMesh::skirts`] counts of them per side
+    /// (-Z, +Z, -X, +X, in that order) at the end, every one marked [`SKIRT_BIOME`].
     pub solid: Vec<Quad>,
+    /// V2-1: how many of the last quads of `solid` are skirts of the sides -Z, +Z, -X, +X.
+    pub skirts: [u16; 4],
     /// Water faces (the blended pass).
     pub water: Vec<Quad>,
     /// LK-4: the biome of the columns whose surface is in this section (see [`Surface`]); None when no column of it has its top here.
@@ -217,7 +247,7 @@ impl SectionMesh {
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn pack_quad(x: u32, y: u32, z: u32, w: u32, h: u32, face: u8, state: u16, light: u8, biome: u8) -> Quad {
-    debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 6);
+    debug_assert!(x < 32 && y < 32 && z < 32 && (1..=32).contains(&w) && (1..=32).contains(&h) && face < 8);
     [x | y << 5 | z << 10 | (w - 1) << 15 | (h - 1) << 20 | (face as u32) << 25, state as u32 | (light as u32) << 16 | (biome as u32) << 24]
 }
 
@@ -299,16 +329,64 @@ fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &C
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true)
+    mesh_impl(s, n, table, tinted, true, false)
 }
 
-/// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count).
-fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool) -> SectionMesh {
+/// [`mesh_section`] plus the cut walls of the LOD / real seam ([`FLAG_CUT`]): what the renderer draws.
+pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    mesh_impl(s, n, table, tinted, true, true)
+}
+
+/// The light of the cut wall of voxel `p` on side `face` (horizontal), or `None` when the wall is not kept: the wall is hidden against an opaque neighbour, lies on a
+/// chunk plane ([`CUT_MAX_LEVEL`]) and is one of the top two of its column on either side of the plane (the exposed steps).
+fn cut_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8, b: Voxel) -> Option<u8> {
+    const LAST: usize = SECTION_DIM - 1;
+    let level = s.key.level();
+    let (.., an) = face_axes(face);
+    if level > CUT_MAX_LEVEL || face < FACE_NORTH || table.class(b) != Class::Opaque {
+        return None;
+    }
+    let plane = p[an] + face_positive(face) as usize;
+    if !plane.is_multiple_of(16usize >> level) {
+        return None;
+    }
+    // (the voxels above the owner and above the neighbour; beyond the section's top: the owner's section above, the neighbour's are unknown)
+    let own_up = |k: usize| -> Option<Voxel> {
+        if p[1] + k < SECTION_DIM {
+            Some(s.get(p[0], p[1] + k, p[2]))
+        } else {
+            n.sides[FACE_UP as usize].map(|o| o.get(p[0], p[1] + k - SECTION_DIM, p[2]))
+        }
+    };
+    let nb_up = |k: usize| -> Option<Voxel> {
+        if p[1] + k >= SECTION_DIM {
+            return None;
+        }
+        let mut q = p;
+        let inside = if face_positive(face) { p[an] < LAST } else { p[an] > 0 };
+        if inside {
+            q[an] = if face_positive(face) { p[an] + 1 } else { p[an] - 1 };
+            Some(s.get(q[0], p[1] + k, q[2]))
+        } else {
+            q[an] = if face_positive(face) { 0 } else { LAST };
+            n.sides[face as usize].map(|o| o.get(q[0], p[1] + k, q[2]))
+        }
+    };
+    let open_own = |x: Option<Voxel>| x.is_none_or(|x| table.class(x) != Class::Opaque);
+    let open_nb = |x: Option<Voxel>| x.is_some_and(|x| table.class(x) != Class::Opaque);
+    if !(open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2))) {
+        return None;
+    }
+    Some([nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light))
+}
+
+/// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count); `cut` adds the cut walls.
+fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool) -> SectionMesh {
     let mut out = SectionMesh::default();
     if s.is_all_air() {
         return out;
     }
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1)
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -333,6 +411,14 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         None => (0, OPEN_LIGHT),
                     };
                     if !visible(a, b, table) {
+                        if cut {
+                            if let Some(cl) = cut_wall(s, n, table, p, face, b) {
+                                let st = voxel::state(a);
+                                let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
+                                *cell = 1 << 32 | 1 << 37 | (biome as u64) << 24 | (cl as u64) << 16 | st as u64;
+                                any = true;
+                            }
+                        }
                         continue;
                     }
                     let st = voxel::state(a);
@@ -350,8 +436,120 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
             }
         }
     }
+    cards(s, table, &mut out);
     out.surface = surface_of(s, n);
+    skirts(s, n, table, &mut out);
     out
+}
+
+/// V2-1: the level skirts. A solid voxel on a horizontal border of the section whose neighbour across the border is solid too has no face (the wall is
+/// inside the ground). When the neighbour is drawn at another level (a finer one whose ground lies below the coarse voxel's rounded-up top, or a coarser one
+/// whose ground is higher) that wall is what closes the slit between the two grounds. So the mesher keeps, per side, the hidden wall of every voxel that is
+/// one of the top two of its column on either side of the border (the exposed steps), light = the open voxel above the border; the renderer draws a side only
+/// where the neighbouring node is not drawn at this level. A side whose neighbour section is absent has its walls already (open sky).
+fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionMesh) {
+    const LAST: usize = SECTION_DIM - 1;
+    let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
+    for (side, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
+        let Some(nb) = n.sides[face as usize] else { continue };
+        let (au, av, an) = face_axes(face);
+        let slice = if face_positive(face) { LAST } else { 0 };
+        let across = if face_positive(face) { 0 } else { LAST };
+        let mut any = false;
+        cells.fill(0);
+        for v in 0..SECTION_DIM {
+            for u in 0..SECTION_DIM {
+                let mut p = [0usize; 3];
+                p[au] = u;
+                p[av] = v;
+                p[an] = slice;
+                let a = s.get(p[0], p[1], p[2]);
+                if table.class(a) != Class::Opaque {
+                    continue;
+                }
+                let mut q = p;
+                q[an] = across;
+                if table.class(nb.get(q[0], q[1], q[2])) != Class::Opaque {
+                    continue;
+                }
+                // (the two voxels above the owner and above the neighbour's; beyond the section's top: the owner's section above, the neighbour's are unknown)
+                let own_up = |k: usize| -> Option<Voxel> {
+                    if p[1] + k < SECTION_DIM {
+                        Some(s.get(p[0], p[1] + k, p[2]))
+                    } else {
+                        n.sides[FACE_UP as usize].map(|o| o.get(p[0], p[1] + k - SECTION_DIM, p[2]))
+                    }
+                };
+                let nb_up = |k: usize| -> Option<Voxel> { (q[1] + k < SECTION_DIM).then(|| nb.get(q[0], q[1] + k, q[2])) };
+                // (what lies beyond the section is unknown for the neighbour: closed; the owner's section above that is not there is open sky)
+                let open_own = |x: Option<Voxel>| x.is_none_or(|x| table.class(x) != Class::Opaque);
+                let open_nb = |x: Option<Voxel>| x.is_some_and(|x| table.class(x) != Class::Opaque);
+                if !(open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2))) {
+                    continue;
+                }
+                let light = [nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light);
+                let st = voxel::state(a);
+                cells[v * SECTION_DIM + u] = 1 << 32 | (SKIRT_BIOME as u64) << 24 | (light as u64) << 16 | st as u64;
+                any = true;
+            }
+        }
+        if any {
+            let mut part = SectionMesh::default();
+            merge_slice(&mut cells, face, slice, &mut part);
+            part.solid.truncate(SKIRT_MAX);
+            out.skirts[side] = part.solid.len() as u16;
+            out.solid.append(&mut part.solid);
+        }
+    }
+}
+
+/// LK-6: the cards of the crossed-squares plants of a section (level 0 is the only level that holds plants): one 1 x 1 quad for each diagonal, with the plant's own
+/// state and light, appended after the faces (face 6 first, then face 7, so the quads stay sorted by face).
+fn cards(s: &Section, table: &ClassTable, out: &mut SectionMesh) {
+    let mut found: Vec<(u32, u32, u32, Voxel)> = Vec::new();
+    for y in 0..SECTION_DIM {
+        for z in 0..SECTION_DIM {
+            for x in 0..SECTION_DIM {
+                let a = s.get(x, y, z);
+                if table.is_card(a) {
+                    found.push((x as u32, y as u32, z as u32, a));
+                }
+            }
+        }
+    }
+    let o = s.key.origin();
+    for face in [FACE_CARD_A, FACE_CARD_B] {
+        for &(x, y, z, a) in &found {
+            let st = voxel::state(a);
+            let mut q = pack_quad(x, y, z, 1, 1, face, st, voxel::light(a), 0);
+            if st >> 4 == TALL_GRASS {
+                // the jitter of vanilla's tall grass (`tesselate_cross_world`): three nibbles of the position hash, in the unused w / h fields (x, z) and the biome field (y)
+                let [jx, jy, jz] = tall_grass_jitter((o[0] + x as i64) as i32, (o[1] + y as i64) as i32, (o[2] + z as i64) as i32);
+                q[0] |= jx << 15 | jz << 20;
+                q[1] |= jy << 24;
+            }
+            out.solid.push(q);
+        }
+    }
+}
+
+/// The block id of tall grass / ferns (the one plant vanilla jitters).
+pub const TALL_GRASS: u16 = 31;
+
+/// The nibbles `(x, y, z)` of vanilla's tall grass position hash (`BlockRenderer::tesselate_cross_world`): the card is shifted by `((n / 15) - 0.5) * 0.5` blocks in x and z and
+/// `((n / 15) - 1.0) * 0.2` in y. The shader does the shift ([`CARD_JITTER_XZ`], [`CARD_JITTER_Y`] mirror it).
+pub fn tall_grass_jitter(x: i32, y: i32, z: i32) -> [u32; 3] {
+    let mut l: i64 = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
+    l = l.wrapping_mul(l).wrapping_mul(42317861).wrapping_add(l.wrapping_mul(11));
+    [(l >> 16 & 15) as u32, (l >> 20 & 15) as u32, (l >> 24 & 15) as u32]
+}
+
+/// The shift of a jittered card for its nibble `n` (0..=15), in blocks: x / z, and y.
+pub fn card_jitter_xz(n: u32) -> f32 {
+    ((n as f32 / 15.0) - 0.5) * 0.5
+}
+pub fn card_jitter_y(n: u32) -> f32 {
+    ((n as f32 / 15.0) - 1.0) * 0.2
 }
 
 fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: usize, out: &mut SectionMesh) {
@@ -389,6 +587,9 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
             let mut q = pack_quad(p[0], p[1], p[2], w as u32, h as u32, face, c as u16, (c >> 16) as u8, (c >> 24) as u8);
             if c >> 34 & 1 == 1 {
                 q[0] |= FLAG_WATER_TOP;
+            }
+            if c >> 37 & 1 == 1 {
+                q[0] |= FLAG_CUT;
             }
             q[0] |= ((c >> 35) as u32 & 3) << LEAF_DEPTH_SHIFT;
             if c >> 33 & 1 == 1 {
@@ -432,7 +633,7 @@ mod tests {
     use super::*;
     use crate::key::SectionKey;
     use crate::section::Source;
-    use crate::testutil::{table, v, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
 
     fn key() -> SectionKey {
         SectionKey::new(0, 0, 0, 0, 0)
@@ -462,6 +663,75 @@ mod tests {
 
     fn occ(s: &Section, n: &Neighbors<'_>) -> Option<Box<[u32; OCC_WORDS]>> {
         occupancy(s, n, &table())
+    }
+
+    fn section_at(level: u8, f: impl Fn(usize, usize, usize) -> Voxel) -> Section {
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    vox[voxel::index(x, y, z)] = f(x, y, z);
+                }
+            }
+        }
+        Section::from_voxels(SectionKey::new(0, level, 0, 0, 0), Source::Real, 1, vox, &table())
+    }
+
+    fn cut_quads(m: &SectionMesh) -> Vec<(u32, u32, u32, u32, u32, u8)> {
+        let cuts: Vec<Quad> = m.solid.iter().copied().filter(|q| q[0] & FLAG_CUT != 0).collect();
+        decoded(&cuts)
+    }
+
+    #[test]
+    fn a_ground_section_keeps_its_hidden_walls_on_every_chunk_plane_flagged() {
+        // level 1: a voxel is 2 blocks, a chunk plane every 8 voxels; ground = voxels y 0..=1 (blocks up to 4)
+        let s = section_at(1, |_, y, _| if y < 2 { v(STONE) } else { 0 });
+        let plain = mesh_section(&s, &Neighbors::default(), &table(), &|_, _| false);
+        let cut = mesh_section_cut(&s, &Neighbors::default(), &table(), &|_, _| false);
+        assert!(plain.solid.iter().all(|q| q[0] & FLAG_CUT == 0), "the plain mesh has none");
+        let walls = cut_quads(&cut);
+        // inner planes at voxel 8, 16, 24: the east / south face of the voxel before and the west / north face of the one after (the section borders have no neighbour:
+        // ordinary faces). An east / west wall runs along z (its owner is the voxel at the plane), a north / south wall along x.
+        let mut want = Vec::new();
+        for a in [7, 15, 23] {
+            want.push((a, 0, 0, 32, 2, FACE_EAST));
+            want.push((0, 0, a, 32, 2, FACE_SOUTH));
+        }
+        for a in [8, 16, 24] {
+            want.push((a, 0, 0, 32, 2, FACE_WEST));
+            want.push((0, 0, a, 32, 2, FACE_NORTH));
+        }
+        want.sort();
+        assert_eq!(walls, want);
+        // everything else is the plain mesh
+        let rest: Vec<Quad> = cut.solid.iter().copied().filter(|q| q[0] & FLAG_CUT == 0).collect();
+        assert_eq!(rest, plain.solid);
+    }
+
+    #[test]
+    fn cut_walls_are_left_out_where_they_cannot_show() {
+        let ground = |_x: usize, y: usize, _z: usize| if y < 2 { v(STONE) } else { 0 };
+        // level 5 is not aligned with the chunk planes (and never borders real terrain)
+        let m = mesh_section_cut(&section_at(5, ground), &Neighbors::default(), &table(), &|_, _| false);
+        assert!(cut_quads(&m).is_empty());
+        // a solid column deeper than two voxels below the open air: its wall is not exposed at the plane
+        let m = mesh_section_cut(&section_at(0, |_, y, _| if y < 20 { v(STONE) } else { 0 }), &Neighbors::default(), &table(), &|_, _| false);
+        let walls = cut_quads(&m);
+        assert!(!walls.is_empty() && walls.iter().all(|w| w.1 >= 18), "only the top two voxels: {walls:?}");
+        // water has no cut walls, an empty or a solid-only section none either
+        let m = mesh_section_cut(&section_at(1, |_, y, _| if y < 4 { v(WATER) } else { 0 }), &Neighbors::default(), &table(), &|_, _| false);
+        assert!(cut_quads(&m).is_empty());
+        assert!(mesh_section_cut(&section_at(1, |_, _, _| 0), &Neighbors::default(), &table(), &|_, _| false).is_empty());
+    }
+
+    #[test]
+    fn a_coarse_water_surface_snaps_to_the_real_height_at_every_level() {
+        // the mip's surface of the sea at L1..L4 (stored in 16ths of a voxel): 62.875, 63.0, 63.0, 63.0 and the 62.889 of level 0
+        for stored in [62.875f32, 63.0, 62.889, 62.8, 63.2] {
+            let snapped = snap_water_top(stored);
+            assert!((snapped - 62.889).abs() < 0.001, "{stored} -> {snapped}");
+        }
+        assert!((snap_water_top(70.1) - 69.889).abs() < 0.001);
     }
 
     #[test]
@@ -593,8 +863,9 @@ mod tests {
         let mut sides = [None; 6];
         sides[FACE_EAST as usize] = Some(&b);
         let closed = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
-        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).count();
+        let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST && !is_skirt(&q)).count();
         assert_eq!((east(&open), east(&closed)), (1, 0), "an absent neighbour is open air, a stone one hides the face");
+        assert_eq!(closed.skirts[3], 1, "(its wall is kept as a skirt, one quad: the whole column is exposed)");
     }
 
     #[test]
@@ -730,7 +1001,7 @@ mod tests {
             })
         };
         let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
-        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false));
+        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
     }
@@ -752,12 +1023,149 @@ mod tests {
     }
 
     #[test]
+    fn a_card_plant_gets_two_unmerged_cards_after_the_faces_and_other_plants_none() {
+        // stone floor with three flowers (two neighbours), one tall grass (no cards: not a crossed-squares plant in this table)
+        let s = section(|x, y, z| match (x, y, z) {
+            (_, 0, _) => v(STONE),
+            (3, 1, 3) | (4, 1, 3) => voxel::pack(FLOWER << 4 | 2, 7, 0xA5),
+            (9, 1, 9) => voxel::pack(FLOWER << 4, 7, 0x3C),
+            (6, 1, 6) => v(TALLGRASS),
+            _ => 0,
+        });
+        let m = mesh(&s);
+        let faces: Vec<u8> = m.solid.iter().map(|&q| unpack_quad(q).5).collect();
+        assert!(faces.windows(2).all(|w| w[0] <= w[1]), "sorted by face: {faces:?}");
+        assert_eq!(faces.iter().filter(|&&f| f == FACE_CARD_A).count(), 3);
+        assert_eq!(faces.iter().filter(|&&f| f == FACE_CARD_B).count(), 3);
+        // (the flowers add no faces of their own; the floor's top splits where the light above it differs, so only the cards and the sort are exact)
+        assert!(faces.iter().filter(|&&f| f < 6).count() >= 6);
+        let cards: Vec<_> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 >= 6).collect();
+        for c in &cards {
+            assert_eq!((c.3, c.4), (1, 1), "cards are 1 x 1");
+        }
+        let a: Vec<_> = cards.iter().filter(|c| c.5 == FACE_CARD_A).map(|c| (c.0, c.1, c.2, c.6, c.7, c.8)).collect();
+        assert!(a.contains(&(3, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(4, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(9, 1, 9, FLOWER << 4, 0x3C, 0)), "{a:?}");
+    }
+
+    #[test]
+    fn tall_grass_cards_carry_vanillas_position_jitter_and_other_plants_none() {
+        // tall grass (31) is a card plant here, in a section at (1, 0, 2): world blocks x 32.., z 64..
+        let mut t = table();
+        t.set(31, Class::Plant, false);
+        t.set_card(31, true);
+        let k = SectionKey::new(0, 0, 1, 0, 2);
+        let mut vox = vec![0u32; crate::SECTION_VOLUME];
+        vox[voxel::index(3, 1, 5)] = voxel::pack(31 << 4 | 1, 7, 0xF0);
+        vox[voxel::index(8, 2, 9)] = voxel::pack(FLOWER << 4, 7, 0xF0);
+        let s = Section::from_voxels(k, Source::Real, 1, vox, &t);
+        let mut t2 = t.clone();
+        t2.set_card(FLOWER, true);
+        let m = mesh_section(&s, &Neighbors::default(), &t2, &|_, _| false);
+        assert_eq!(m.solid.len(), 4, "two cards each");
+        let [jx, jy, jz] = tall_grass_jitter(32 + 3, 1, 64 + 5);
+        for q in &m.solid {
+            let (x, y, z, w, h, face, st, _, biome) = unpack_quad(q.to_owned());
+            assert!(face == FACE_CARD_A || face == FACE_CARD_B);
+            if (x, y, z) == (3, 1, 5) {
+                assert_eq!(st >> 4, 31);
+                // (the nibbles ride in the w, h and biome fields)
+                assert_eq!(((w - 1) & 15, (h - 1) & 15, biome as u32 & 15), (jx, jz, jy));
+                assert_eq!(q[0] >> 15 & 15, jx);
+                assert_eq!(q[0] >> 20 & 15, jz);
+                assert_eq!(q[1] >> 24, jy);
+            } else {
+                assert_eq!((w, h, biome), (1, 1, 0), "a flower is not jittered");
+            }
+        }
+        // the hash is vanilla's: three nibbles of l = x * 3129871 ^ z * 116129781 ^ y, l = l * l * 42317861 + l * 11
+        let l0 = (35i32.wrapping_mul(3129871) as i64) ^ 69i64.wrapping_mul(116129781) ^ 1;
+        let l = l0.wrapping_mul(l0).wrapping_mul(42317861).wrapping_add(l0.wrapping_mul(11));
+        assert_eq!([jx, jy, jz], [(l >> 16 & 15) as u32, (l >> 20 & 15) as u32, (l >> 24 & 15) as u32]);
+        // negative coordinates hash too (no panic, nibbles stay 0..=15)
+        for (x, y, z) in [(-1, 0, -1), (i32::MIN / 2, 255, i32::MAX / 2), (0, 0, 0)] {
+            assert!(tall_grass_jitter(x, y, z).iter().all(|&n| n < 16));
+        }
+        // the shift in blocks: x / z within +-0.25, y within -0.2..0
+        for n in 0..16 {
+            assert!(card_jitter_xz(n).abs() <= 0.25 + 1e-6 && card_jitter_y(n) <= 1e-6 && card_jitter_y(n) >= -0.2 - 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_section_without_card_plants_meshes_as_before() {
+        let s = section(|x, y, z| if y < 9 { v(STONE) } else if (x, y, z) == (6, 9, 6) { v(TALLGRASS) } else { 0 });
+        assert_eq!(mesh(&s).solid.len(), 6);
+        let s = section(|x, y, z| if (x, y, z) == (1, 1, 1) { v(FLOWER) } else { 0 });
+        let m = mesh(&s);
+        assert_eq!(m.solid.len(), 2, "a lone flower: two cards, nothing else");
+        assert!(m.water.is_empty());
+    }
+
+    #[test]
     fn a_full_ground_layer_is_six_quads() {
         let s = section(|_, y, _| if y < 9 { v(STONE) } else { 0 });
         let m = mesh(&s);
         assert_eq!(m.solid.len(), 6);
         assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_UP), Some((0, 8, 0, 32, 32, FACE_UP)));
         assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_EAST), Some((31, 0, 0, 32, 9, FACE_EAST)), "h runs along y for a side face");
+    }
+
+    fn ground(top: usize) -> Section {
+        section(move |_, y, _| if y <= top { v(STONE) } else { 0 })
+    }
+
+    #[test]
+    fn a_skirt_keeps_the_hidden_wall_of_the_exposed_top_two_voxels_per_side() {
+        let (a, b, c, d) = (ground(8), ground(8), ground(8), ground(8));
+        // (north, south, west, east neighbours: faces 2, 3, 4, 5; none above or below)
+        let nb = Neighbors { sides: [None, None, Some(&a), Some(&b), Some(&c), Some(&d)] };
+        let m = mesh_section(&ground(8), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts, [1, 1, 1, 1], "a flat ground: one merged wall a side");
+        let n = m.solid.len();
+        let tail: Vec<_> = m.solid[n - 4..].iter().map(|&q| unpack_quad(q)).collect();
+        for (i, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
+            let q = tail[i];
+            assert_eq!((q.1, q.3, q.4, q.5), (7, 32, 2, face), "side {i}: voxel rows 7 and 8, the whole border");
+            assert!(is_skirt(&m.solid[n - 4 + i]));
+            assert_eq!(q.7, 0, "the light of the open voxel above the border (the test's air is dark; see the light test)");
+        }
+        assert!(m.solid[..n - 4].iter().all(|q| !is_skirt(q)), "the faces before the skirts are the ordinary ones");
+        // the ordinary quads are those of the same section without neighbours, less the walls the neighbours now hide
+        let alone = mesh_section(&ground(8), &Neighbors::default(), &table(), &|_, _| false);
+        assert_eq!(alone.skirts, [0; 4]);
+        assert!(alone.solid.iter().all(|q| !is_skirt(q)));
+    }
+
+    #[test]
+    fn a_side_without_a_neighbour_section_has_no_skirt_and_a_step_has_its_wall_skirted_at_the_neighbours_top() {
+        let low = ground(4);
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&low)] };
+        let m = mesh_section(&ground(8), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts, [0, 0, 0, 1], "only the east side has a neighbour; the step's wall is an ordinary face");
+        let sk = unpack_quad(*m.solid.last().unwrap());
+        assert_eq!((sk.1, sk.4), (3, 2), "the hidden wall of voxels 3 and 4: the neighbour's top (4) and the one below it");
+        let wall = decoded(&m.solid).into_iter().filter(|q| q.5 == FACE_EAST && q.1 >= 5).count();
+        assert_eq!(wall, 1, "the visible step wall (voxels 5..8) is there as before");
+    }
+
+    #[test]
+    fn the_skirt_light_is_the_open_voxel_above_the_neighbour() {
+        let lit = |sky: u8, blk: u8| move |_: usize, y: usize, _: usize| if y <= 8 { v(STONE) } else { voxel::with_light(0, sky, blk) };
+        let nbr = section(lit(3, 5));
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&nbr)] };
+        let m = mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false);
+        assert_eq!(m.skirts[3], 1);
+        assert_eq!(unpack_quad(*m.solid.last().unwrap()).7, 0x35);
+    }
+
+    #[test]
+    fn a_skirt_side_keeps_at_most_255_quads() {
+        // a comb: columns alternate between two states, so no merge along the border and 16 + 16 = 32 quads would be per row; the cap is what counts
+        let comb = |x: usize, y: usize, z: usize| if y <= 8 { v(if (x + z + y).is_multiple_of(2) { STONE } else { GRASS }) } else { 0 };
+        let a = section(comb);
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&a)] };
+        let m = mesh_section(&section(comb), &nb, &table(), &|_, _| false);
+        assert!(m.skirts[3] as usize <= SKIRT_MAX && m.skirts[3] > 0);
     }
 
     #[test]

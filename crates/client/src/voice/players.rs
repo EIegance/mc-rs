@@ -110,6 +110,19 @@ impl Prefs {
         out
     }
 
+    /// COMPAT audit 1116 (9): whether a file's text is one this build must not overwrite: a newer `format`, or text that is no JSON object at all
+    /// (an empty file is fine). `from_json` reads such a file as empty, and the next mute would have replaced it.
+    pub fn is_foreign(text: &str) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(root)) => root.get("format").and_then(|f| f.as_u64()).is_none_or(|f| f as u32 > FORMAT),
+            _ => true,
+        }
+    }
+
+    #[cfg(test)]
     pub fn load(path: &Path) -> Prefs {
         std::fs::read_to_string(path).map(|t| Prefs::from_json(&t)).unwrap_or_default()
     }
@@ -130,9 +143,11 @@ struct Global {
     /// The server of the game connection now (its address; empty: none).
     server: String,
     loaded: bool,
+    /// The file on disk is of a newer format (or unreadable): the choices of this run stay in memory and the file is never written.
+    keep_file: bool,
 }
 
-static GLOBAL: Mutex<Global> = Mutex::new(Global { prefs: Prefs { servers: BTreeMap::new() }, path: None, server: String::new(), loaded: false });
+static GLOBAL: Mutex<Global> = Mutex::new(Global { prefs: Prefs { servers: BTreeMap::new() }, path: None, server: String::new(), loaded: false, keep_file: false });
 /// Counts every change of the table or of the server, so the engine knows to take a new copy.
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -145,11 +160,19 @@ pub fn init(game_dir: &Path) {
     let mut g = GLOBAL.lock().unwrap();
     if !g.loaded {
         g.loaded = true;
-        let path = game_dir.join(FILE_NAME);
-        g.prefs = Prefs::load(&path);
-        g.path = Some(path);
+        install(&mut g, game_dir.join(FILE_NAME));
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+fn install(g: &mut Global, path: PathBuf) {
+    let text = std::fs::read_to_string(&path).ok();
+    g.keep_file = text.as_deref().is_some_and(Prefs::is_foreign);
+    if g.keep_file {
+        eprintln!("[voice] {} is of a newer format or unreadable: it is left as it is", path.display());
+    }
+    g.prefs = text.map(|t| Prefs::from_json(&t)).unwrap_or_default();
+    g.path = Some(path);
 }
 
 /// The server the choices apply to now (`""`: none).
@@ -169,11 +192,17 @@ pub fn get(name: &str) -> Pref {
 
 /// Changes the choice for a player on the current server and writes the file (a failure to write is printed and the choice still counts for this run).
 pub fn update(name: &str, f: impl FnOnce(Pref) -> Pref) {
-    let mut g = GLOBAL.lock().unwrap();
+    update_in(&mut GLOBAL.lock().unwrap(), name, f);
+}
+
+fn update_in(g: &mut Global, name: &str, f: impl FnOnce(Pref) -> Pref) {
     let server = g.server.clone();
     let now = f(g.prefs.get(&server, name));
     g.prefs.set(&server, name, now);
     GENERATION.fetch_add(1, Ordering::Relaxed);
+    if g.keep_file {
+        return;
+    }
     if let Some(path) = g.path.clone() {
         if let Err(e) = g.prefs.save(&path) {
             eprintln!("[voice] cannot write {}: {e}", path.display());
@@ -190,7 +219,7 @@ pub fn current_table() -> HashMap<String, Pref> {
 #[cfg(test)]
 pub fn reset_for_test(path: Option<PathBuf>) {
     let mut g = GLOBAL.lock().unwrap();
-    *g = Global { prefs: Prefs::default(), path, server: String::new(), loaded: true };
+    *g = Global { prefs: Prefs::default(), path, server: String::new(), loaded: true, keep_file: false };
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -273,7 +302,7 @@ mod tests {
         // a restart: the table is read from the file again
         assert!(file.exists() && !dir.join("voice-players.json.tmp").exists());
         reset_for_test(Some(file.clone()));
-        *GLOBAL.lock().unwrap() = Global { prefs: Prefs::load(&file), path: Some(file.clone()), server: "10.0.0.5".into(), loaded: true };
+        *GLOBAL.lock().unwrap() = Global { prefs: Prefs::load(&file), path: Some(file.clone()), server: "10.0.0.5".into(), loaded: true, keep_file: false };
         assert!(get("Steve").muted);
         assert_eq!(get("Alex"), Pref { volume: 50, muted: false });
         // un-muting removes the entry from the file
@@ -282,6 +311,37 @@ mod tests {
         assert_eq!(Prefs::load(&file), Prefs::default());
         let _ = std::fs::remove_dir_all(&dir);
         reset_for_test(None);
+    }
+
+    #[test]
+    fn a_file_of_a_newer_format_or_junk_is_foreign_and_an_empty_one_is_not() {
+        assert!(Prefs::is_foreign("{\"format\":2,\"servers\":{}}"));
+        assert!(Prefs::is_foreign("not json"));
+        assert!(Prefs::is_foreign("[]"));
+        assert!(Prefs::is_foreign("{}"));
+        assert!(!Prefs::is_foreign(""));
+        assert!(!Prefs::is_foreign(&Prefs::default().to_json()));
+    }
+
+    #[test]
+    fn compat_a_a_newer_voice_file_is_not_overwritten_by_a_mute() {
+        let dir = std::env::temp_dir().join(format!("mcr-voice-players-newer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE_NAME);
+        let newer = "{\"format\":2,\"servers\":{\"a\":{\"steve\":{\"muted\":true,\"pan\":3}}}}";
+        std::fs::write(&file, newer).unwrap();
+        let mut g = Global { prefs: Prefs::default(), path: None, server: "a".into(), loaded: true, keep_file: false };
+        install(&mut g, file.clone());
+        assert!(g.keep_file);
+        // the choice counts in memory, the file is untouched
+        update_in(&mut g, "Alex", |p| Pref { volume: 50, ..p });
+        assert_eq!(g.prefs.get("a", "Alex").volume, 50);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+        // a file of this format is written as before
+        std::fs::write(&file, Prefs::default().to_json()).unwrap();
+        install(&mut g, file.clone());
+        assert!(!g.keep_file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

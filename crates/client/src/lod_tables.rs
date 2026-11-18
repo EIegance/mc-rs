@@ -154,6 +154,8 @@ pub fn tint_kind(id: u16, meta: u8, face: u8) -> u32 {
         },
         // water, still and flowing
         8 | 9 => TINT_WATER,
+        // LK-6: tall grass and ferns (not the dead bush, meta 0) take the biome's grass colour, as `color_tint` has it (the plant cards)
+        31 if meta != 0 => TINT_GRASS,
         _ => TINT_NONE,
     }
 }
@@ -169,6 +171,14 @@ pub fn tinted(_state: u16, _face: u8) -> bool {
 #[cfg(test)]
 pub fn clip_tinted(state: u16, face: u8) -> bool {
     matches!(tint_kind(state >> 4, (state & 15) as u8, face), TINT_GRASS | TINT_FOLIAGE | TINT_WATER)
+}
+
+/// Slice 5: the share of a biome's grass ground the tall grass covers, 0..=255, from the vanilla decorator's tall grass attempts per chunk (`DECORATORS.grass_attempts`; each
+/// attempt scatters up to 128 plants over about 15 x 15 blocks): 10 attempts (plains) cover about 30 %, a forest's 2 about 6 %, capped at 45 % (jungle). A biome that is not a
+/// vanilla one (a custom band) gets the plains' share.
+pub fn plant_cover(biome: i32) -> u32 {
+    let attempts = mc_core::decorator_table::DECORATORS.iter().find(|d| d.biome == biome).map_or(10, |d| d.grass_attempts.max(0));
+    ((attempts as f32 * 0.03).min(0.45) * 255.0).round() as u32
 }
 
 /// The tint colour of a kind in a biome (`0x00RRGGBB`).
@@ -307,6 +317,7 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
         for kind in 1..6u32 {
             tints[biome as usize * 8 + kind as usize] = tint_color(colors, biome, kind);
         }
+        tints[biome as usize * 8 + crate::lod_tint::COVER_SLOT] = plant_cover(biome);
     }
     // the layers: the largest sprite edge among the tiles (a power of two, at most MAX_LAYER_EDGE), every tile's chain at that edge
     let widest = tiles.iter().skip(1).map(|t| t[1] as usize).max().unwrap_or(16).max(1);
@@ -367,10 +378,33 @@ mod tests {
         assert_eq!(tint_kind(18, 2 | 4, 3), TINT_BIRCH, "the decay bit does not matter");
         assert_eq!(tint_kind(9, 0, 1), TINT_WATER);
         assert_eq!(tint_kind(1, 0, 1), TINT_NONE);
+        // LK-6: tall grass and ferns take the grass colour on every face (the cards), the dead bush does not
+        assert_eq!((tint_kind(31, 1, 2), tint_kind(31, 2, 3), tint_kind(31, 0, 2)), (TINT_GRASS, TINT_GRASS, TINT_NONE));
         assert!(clip_tinted(2 << 4, 1) && clip_tinted(18 << 4, 0) && clip_tinted(8 << 4, 4));
         assert!(!clip_tinted(2 << 4, 4), "the side of grass is not tinted");
         assert!(!clip_tinted(18 << 4 | 1, 0), "spruce leaves have a fixed colour");
         assert!(!tinted(2 << 4, 1) && !tinted(18 << 4, 0) && !tinted(8 << 4, 4), "LK-4: the biome is out of the merge key");
+    }
+
+    #[test]
+    fn the_plant_cover_follows_the_decorators_tall_grass_attempts() {
+        // slice 5: plains (biome 1: 10 attempts) about 30 %, forest (4: 2) about 6 %, desert (2: 1), jungle capped at 45 %
+        let pct = |b: i32| plant_cover(b) as f32 / 255.0;
+        assert!((pct(1) - 0.30).abs() < 0.01, "{}", pct(1));
+        assert!((pct(4) - 0.06).abs() < 0.01);
+        assert!(pct(2) < 0.05);
+        for b in 0..23 {
+            assert!(pct(b) <= 0.451, "biome {b}");
+        }
+        // a custom biome (an id past the vanilla ones) gets plains' share, never panics
+        assert_eq!(plant_cover(200), plant_cover(1));
+        assert_eq!(plant_cover(-5), plant_cover(1));
+        // the table row: slot 6 holds it for every biome
+        let mut sprites = vec![Sprite::test_sprite("stone", 32, 16, 16)];
+        sprites.push(Sprite::test_sprite("missingno", 0, 0, 16));
+        let t = build(&Atlas::test_atlas(64, 64, sprites), &colors(), 8, true);
+        assert_eq!(t.tints[8 + crate::lod_tint::COVER_SLOT], plant_cover(1));
+        assert_eq!(t.tints[7], 0xFF_FFFF, "the spare slot 7 is untouched");
     }
 
     #[test]

@@ -57,6 +57,83 @@ fn row(c: &ChunkColumn, sy: i32) -> Option<&[Voxel]> {
     c.slabs.get(usize::try_from(i).ok()?)?.as_deref()
 }
 
+/// The slab of row `sy` as the sampler lights it: the air above row 0 is at least `SEED_SHADE_SKY`.
+fn shaded(sy: i32, slab: &[Voxel]) -> Vec<Voxel> {
+    slab.iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let y = sy * 32 + (i >> 8) as i32;
+            if y > 0 && voxel::block_id(v) == 0 && voxel::sky_light(v) < SEED_SHADE_SKY {
+                voxel::with_light(v, SEED_SHADE_SKY, voxel::block_light(v))
+            } else {
+                v
+            }
+        })
+        .collect()
+}
+
+fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
+    let min_sy = c.min_sy;
+    for (i, slab) in c.slabs.iter_mut().enumerate() {
+        if let Some(v) = slab {
+            *v = shaded(min_sy + i as i32, v).into_boxed_slice();
+        }
+    }
+    c
+}
+
+/// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
+#[test]
+fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
+    assert_eq!(SAMPLER_VERSION, 3, "the forests changed the cached seed sections");
+    let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
+    for seed in 1..=3i64 {
+        let i = tall(seed * 104729);
+        let mut s = Sampler::new(&i).unwrap();
+        // (hills of 4x the height have overhangs; chunks are scanned until a few are found)
+        for (cx, cz) in (-8..8).flat_map(|x| (-8..8).map(move |z| (x, z))) {
+            if covered >= 50 && seed > 1 {
+                break;
+            }
+            let c = s.column_with(cx, cz, false);
+            for col in 0..256usize {
+                let (x, z) = (col & 15, col >> 4);
+                // the column top-down: has an opaque block (stone) been passed yet
+                let mut under = false;
+                for sy in (c.min_sy..=(i.bounds.max_y - 1).div_euclid(32)).rev() {
+                    let Some(slab) = row(&c, sy) else { continue };
+                    for vy in (0..32usize).rev() {
+                        let y = sy * 32 + vy as i32;
+                        let v = slab[vy << 8 | z << 4 | x];
+                        let id = voxel::block_id(v);
+                        if id == 0 {
+                            if y == 0 {
+                                continue;
+                            }
+                            assert!(voxel::sky_light(v) >= SEED_SHADE_SKY, "air at ({x},{y},{z}) of chunk ({cx},{cz}) is lit {}", voxel::sky_light(v));
+                            if under {
+                                covered += 1;
+                            } else {
+                                assert_eq!(voxel::sky_light(v), 15, "open air stays full");
+                                open_air += 1;
+                            }
+                        } else if id == 9 {
+                            if voxel::sky_light(v) < SEED_SHADE_SKY {
+                                water_dim += 1;
+                            }
+                        } else {
+                            under = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(covered > 0, "the tall hills have overhangs: {covered}");
+    assert!(open_air > 0);
+    let _ = water_dim; // (deep water stays under the floor: the falloff is the old one, level_zero_equals... compares it)
+}
+
 #[test]
 fn level_zero_equals_the_voxelized_generated_chunk() {
     let mut rows_checked = 0;
@@ -76,6 +153,8 @@ fn level_zero_equals_the_voxelized_generated_chunk() {
                     let (a, b) = (row(&mine, sy), row(&want, sy));
                     assert_eq!(a.is_some(), b.is_some(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: present");
                     if let (Some(a), Some(b)) = (a, b) {
+                        // (the sampler's one difference: its air keeps the shade floor, the voxelizer's under an overhang is 0)
+                        let b = &shaded(sy, b);
                         let bad = a.iter().zip(b).position(|(x, y)| x != y);
                         assert!(bad.is_none(), "{name} seed {seed} chunk ({cx},{cz}) row {sy}: voxel {:?} is {:x?}, the chunk's is {:x?}", bad, bad.map(|i| a[i]), bad.map(|i| b[i]));
                         rows_checked += 1;
@@ -117,7 +196,8 @@ fn level_one_equals_the_mips_of_the_real_chain() {
         let dir = tempfile::tempdir().unwrap();
         let store = LodStore::open(dir.path(), 0).unwrap();
         let (x1, z1) = (-1, 2);
-        let cols: Vec<ChunkColumn> = (0..16).map(|k| reference(&i, x1 * 4 + (k & 3), z1 * 4 + (k >> 2))).collect();
+        // (the real chain here is the voxelizer's chunks with the sampler's shade floor on their air: the one difference of the two)
+        let cols: Vec<ChunkColumn> = (0..16).map(|k| shade_column(reference(&i, x1 * 4 + (k & 3), z1 * 4 + (k >> 2)))).collect();
         commit_columns(&store, &cols, 1).unwrap();
         let mut s = Sampler::new(&i).unwrap();
         s.freeze = false;
@@ -268,6 +348,29 @@ fn the_stamp_follows_the_config_the_bounds_and_the_seed() {
     assert_ne!(a.stamp(), b.stamp());
 }
 
+/// COMPAT audit 1116 (2): the stamp hashes the default-stripped config text, so it does not move when a config field that holds its default is added
+/// (a stripped document, which an older build wrote, reads back with the default filled in and stamps the same), and it is not the Debug text's hash.
+#[test]
+fn the_stamp_ignores_default_fields_and_is_not_the_debug_hash() {
+    let a = vanilla(1);
+    let doc = WorldgenConfig::new("x", BaseKind::VanillaDefault, (*a.config).clone());
+    let stripped: serde_json::Value = serde_json::from_str(&doc.version_file_json()).unwrap();
+    let back = WorldgenConfig::from_value(stripped).expect("a stripped version file reads");
+    let b = SeedInfo::new(1, Arc::new(back.gen), a.bounds);
+    assert_eq!(a.stamp(), b.stamp());
+    let fnv = |text: &str| {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        (h ^ (h >> 32)) as u32
+    };
+    let debug = format!("{:?}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", a.config, a.bounds.min_y, a.bounds.max_y, a.seed);
+    assert_ne!(a.stamp(), fnv(&debug));
+    let hashed = format!("{}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", doc.hash_input(), a.bounds.min_y, a.bounds.max_y, a.seed);
+    assert_eq!(a.stamp(), fnv(&hashed));
+}
+
 /// The highest non-air voxel of the column `(vx, vz)` of a node, `(row, y)` as a voxel row index.
 fn top_voxel(node: &BTreeMap<i32, Section>, vx: usize, vz: usize) -> Option<Voxel> {
     node.iter().rev().find_map(|(_, sec)| (0..32usize).rev().map(|vy| sec.get(vx, vy, vz)).find(|&v| !voxel::is_air(v)))
@@ -412,6 +515,158 @@ fn nodes_far_from_the_origin_and_at_every_level_work() {
         let n = s.node(level, -3, 100 >> level);
         assert!(n.keys().all(|&sy| sy >= 0));
         assert!(n.contains_key(&0), "level {level}: the lowest row (bedrock) is there");
+    }
+}
+
+// ---- LOD v2 forests (`forest.rs`, docs/extensions/lod/FORESTS.md). The sampler of this crate's unit tests has them off (`Sampler::new`): these switch them on.
+
+fn forested(i: &SeedInfo) -> Sampler {
+    let mut s = Sampler::new(i).unwrap();
+    s.forests = true;
+    s
+}
+
+fn is_block(v: Voxel, id: u8) -> bool {
+    !voxel::is_air(v) && voxel::block_id(v) as u32 == id as u32
+}
+
+fn count_block(node: &BTreeMap<i32, Section>, id: u8) -> usize {
+    node.values().map(|sec| (0..mc_lod::SECTION_VOLUME).filter(|&i| is_block(sec.get_index(i), id)).count()).sum()
+}
+
+/// Every voxel whose block differs between `on` and `off` is a leaf or a log in what was air (the light under a canopy differs too: not compared).
+fn only_trees_differ(on: &BTreeMap<i32, Section>, off: &BTreeMap<i32, Section>) {
+    for (sy, a) in on {
+        for i in 0..mc_lod::SECTION_VOLUME {
+            let (va, vb) = (a.get_index(i), off.get(sy).map_or(voxel::OPEN_AIR, |b| b.get_index(i)));
+            if voxel::state(va) != voxel::state(vb) {
+                let tree = is_block(va, forest::LEAVES) || is_block(va, forest::LOG);
+                assert!(tree, "row {sy} voxel {i}: {va:x?} over {vb:x?} is not a tree");
+                assert!(voxel::is_air(vb), "row {sy} voxel {i}: a tree replaced {vb:x?}");
+            }
+        }
+    }
+    for sy in off.keys() {
+        assert!(on.contains_key(sy), "row {sy} vanished with the forests on");
+    }
+}
+
+/// The first node of `level` around the origin whose forested version holds leaves (the vanilla seed's forests are never far).
+fn a_forest_node(i: &SeedInfo, level: u8) -> (i32, i32) {
+    let mut s = forested(i);
+    // (nodes 256 blocks apart at the fine levels: a forest is a few hundred blocks wide)
+    let stride = match level {
+        0 => 8,
+        1..=3 => 2,
+        _ => 1,
+    };
+    for r in 0..12i32 {
+        for x in -r..=r {
+            for z in -r..=r {
+                if x.abs().max(z.abs()) == r && count_block(&s.node(level, x * stride, z * stride), forest::LEAVES) > 40 {
+                    return (x * stride, z * stride);
+                }
+            }
+        }
+    }
+    panic!("no forest in 24 x 24 nodes of level {level}");
+}
+
+#[test]
+fn forests_off_is_the_bare_land_and_on_adds_only_trees() {
+    let i = vanilla(4242);
+    for level in [0u8, 2, 3, 4, 5] {
+        let (x, z) = a_forest_node(&i, level);
+        // (without the freeze: at level 0 the snow of a cold forest lies on the canopies instead of the ground)
+        let (mut a, mut b) = (forested(&i), Sampler::new(&i).unwrap());
+        (a.freeze, b.freeze) = (false, false);
+        let (on, off) = (a.node(level, x, z), b.node(level, x, z));
+        assert_eq!(count_block(&off, forest::LEAVES) + count_block(&off, forest::LOG), 0, "level {level}: the bare land has no trees");
+        only_trees_differ(&on, &off);
+        if level == 0 {
+            assert!(count_block(&on, forest::LOG) > 0, "level 0 has trunks");
+        } else {
+            assert_eq!(count_block(&on, forest::LOG), 0, "level {level}: canopies only");
+        }
+        // the same node again, from a fresh sampler and after other nodes: the same sections
+        let mut again = forested(&i);
+        again.freeze = false;
+        let _ = again.node(level, x + 1, z);
+        let b = again.node(level, x, z);
+        assert_eq!(on.len(), b.len());
+        for (sy, s) in &on {
+            assert!((0..mc_lod::SECTION_VOLUME).all(|k| s.get_index(k) == b[sy].get_index(k)), "level {level} row {sy} is not deterministic");
+        }
+    }
+}
+
+#[test]
+fn a_level_zero_tree_stands_on_soil_and_carries_its_wood() {
+    let i = vanilla(4242);
+    let (x, z) = a_forest_node(&i, 0);
+    let mut s = forested(&i);
+    s.freeze = false;
+    let mut trunks = 0;
+    for (qx, qz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let (cx, cz) = (x * 2 + qx, z * 2 + qz);
+        let _ = s.column(cx, cz);
+        // (the raw chunk the column was made of is still in the sampler's buffer)
+        let h = s.height;
+        for c in 0..256usize {
+            for y in 1..h {
+                if s.buf[c * h + y] == forest::LOG && s.buf[c * h + y - 1] != forest::LOG {
+                    trunks += 1;
+                    assert!(matches!(s.buf[c * h + y - 1], 2 | 3), "chunk ({cx},{cz}) column {c}: a trunk on block {}", s.buf[c * h + y - 1]);
+                }
+            }
+        }
+    }
+    assert!(trunks > 0);
+}
+
+/// "Statistical forests far integrate to the near look": the share of block columns under leaves at level 0 against the share of voxel columns whose top is
+/// leaves at level 2 over the same 128 x 128 blocks (one leaf beats air, so the coarse share is the larger; it must not be smaller or empty).
+#[test]
+fn the_level_two_canopy_covers_what_the_level_zero_trees_cover() {
+    let i = vanilla(4242);
+    let (x, z) = a_forest_node(&i, 2);
+    let mut s = forested(&i);
+    s.freeze = false;
+    let far = s.node(2, x, z);
+    let far_cover = (0..1024).filter(|&c| top_voxel(&far, c % 32, c / 32).is_some_and(|v| is_block(v, forest::LEAVES))).count() as f32 / 1024.0;
+    let (mut under, mut cols) = (0usize, 0usize);
+    for nz in 0..4 {
+        for nx in 0..4 {
+            let near = s.node(0, x * 4 + nx, z * 4 + nz);
+            for c in 0..1024 {
+                cols += 1;
+                under += usize::from(top_voxel(&near, c % 32, c / 32).is_some_and(|v| is_block(v, forest::LEAVES)));
+            }
+        }
+    }
+    let near_cover = under as f32 / cols as f32;
+    assert!(near_cover > 0.02, "the near forest covers {near_cover}");
+    assert!((near_cover - 0.05..=(near_cover * 4.0).min(1.0)).contains(&far_cover), "level 2 covers {far_cover}, level 0 {near_cover}");
+}
+
+#[test]
+fn far_leaf_voxels_keep_a_fill_quartile_and_a_type() {
+    let i = vanilla(4242);
+    for level in [2u8, 4] {
+        let (x, z) = a_forest_node(&i, level);
+        let node = forested(&i).node(level, x, z);
+        let mut thin = 0;
+        for sec in node.values() {
+            for k in 0..mc_lod::SECTION_VOLUME {
+                let v = sec.get_index(k);
+                if is_block(v, forest::LEAVES) {
+                    let fill = mc_lod::mip::leaf_fill(v, level);
+                    assert!(fill > 0.0 && fill <= 1.0);
+                    thin += usize::from(fill < 1.0);
+                }
+            }
+        }
+        assert!(thin > 0, "level {level}: a canopy that does not fill its voxels says so (LK-3 quartile)");
     }
 }
 

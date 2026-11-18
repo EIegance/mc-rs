@@ -1,11 +1,14 @@
 //! LOD slice L4: the data of the GPU-driven pass (`shaders/lod_cull.wgsl`) and its reference in Rust.
 //!
 //! **Section table.** One 16-word entry per resident section (the GPU copy is kept by CPU-staged copies in the frame's upload command buffer, never
-//! written under a frame in flight): `[x, y, z, meta, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]` with the origin in
+//! written under a frame in flight): `[x, y, z, meta, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, 0]` with the origin in
 //! blocks (`i32`) and `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | birth stamp (12..32). The quads of a layer live in the arenas
 //! of that layer; `first` is the index of the section's first quad in its arena. **LOD-G6:** the solid quads of a section are stored sorted by face (the mesher
 //! emits them that way; `upload` checks and sorts otherwise) and `f1..f5` are the offsets (from `solid_first`) where the faces 1..5 (+Y, -Z, +Z, -X, +X) start
-//! (face 0, -Y, starts at 0; face 5 ends at `solid_count`). The water layer is drawn two-sided and stays one range.
+//! (face 0, -Y, starts at 0). **LK-6:** the plant cards (faces 6 and 7 of `mc_lod::mesh`, level 0) follow the six faces: `cards` (word 14) is where they
+//! start (= where the faces end when there are none), face 5 ends there, and the cards are one more run, drawn when the section is within the cards' range ([`CullPass::card_range`]).
+//! **V2-1:** the skirts (word 15, counts) are the last quads, after the cards. Run mask bits: 0..5 faces, 6 cards, 7..10 the skirt sides.
+//! The water layer is drawn two-sided and stays one range.
 //!
 //! **A pass** (one per layer a frame, compute, outside the rendering scope): `cs_cull` tests every table slot against the frustum and the range and
 //! counts the survivors per key (`arena * BINS + distance bin`, the bin reversed for the water so it is drawn far to near); `cs_scan` turns the counts
@@ -55,14 +58,20 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
-/// Commands a section can need: runs of contiguous visible faces among six faces are at most three.
-pub const CMDS_PER_SECTION: usize = 3;
+/// Commands a section can need: runs of contiguous visible parts among eleven (six faces, the plant cards LK-6, four skirt sides V2-1) are at most six.
+pub const CMDS_PER_SECTION: usize = 6;
 /// Commands the command buffer holds.
 pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
 /// The first table word of the face offsets (faces 1..5).
 pub const FACE_WORD: usize = 8;
 /// LK-5: the table word of the section's side-data offset (words into the side buffer, binding 9 of `lod.wgsl`), [`NO_SIDE`] when it has none.
 pub const SIDE_WORD: usize = 13;
+/// V2-1: the table word of the skirt counts: the quads of the solid part that are skirts, 8 bits per side (-Z, +Z, -X, +X), stored after the faces and the cards (LK-7 (c)).
+pub const SKIRT_WORD: usize = 15;
+/// LK-6: the table word where the plant cards start inside the solid part (= where the faces end when there are none); they end where the skirts begin.
+pub const CARD_WORD: usize = 14;
+/// LK-6: bit of the run mask of [`face_runs`] that asks for the plant cards.
+pub const CARD_MASK: u32 = 64;
 /// LK-5: "no side data" in [`SIDE_WORD`].
 pub const NO_SIDE: u32 = u32::MAX;
 /// The bytes of the pass' uniform block (`CullU` of the shader) and the distance between two blocks.
@@ -94,15 +103,32 @@ pub struct Part {
     pub count: u32,
 }
 
-/// The entry of a section; `faces` are the offsets of the faces 1..5 inside the solid part ([`face_layout`]).
-pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u32, faces: [u32; 5]) -> [u32; ENTRY_WORDS] {
+/// The entry of a section; `faces` are the offsets of the faces 1..5 inside the solid part and, last, where the plant cards start ([`face_layout`]).
+pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u32, faces: [u32; 6]) -> [u32; ENTRY_WORDS] {
     debug_assert!(level < 16 && solid.arena < 16 && water.arena < 16);
     let meta = level as u32 | (solid.arena & 15) << 4 | (water.arena & 15) << 8 | (born & ((1 << BORN_BITS) - 1)) << 12;
     let mut e = [0u32; ENTRY_WORDS];
     e[..8].copy_from_slice(&[origin[0] as i32 as u32, origin[1] as i32 as u32, origin[2] as i32 as u32, meta, solid.first, solid.count, water.first, water.count]);
-    e[FACE_WORD..FACE_WORD + 5].copy_from_slice(&faces);
+    e[FACE_WORD..FACE_WORD + 5].copy_from_slice(&faces[..5]);
     e[SIDE_WORD] = NO_SIDE;
+    e[CARD_WORD] = faces[5];
     e
+}
+
+/// V2-1: `e` with the skirt counts of the solid part's tail (per side -Z, +Z, -X, +X, at most 255 each) in [`SKIRT_WORD`].
+pub fn with_skirts(mut e: [u32; ENTRY_WORDS], skirts: [u32; 4]) -> [u32; ENTRY_WORDS] {
+    e[SKIRT_WORD] = skirts.iter().enumerate().fold(0, |w, (i, &c)| w | c.min(255) << (8 * i));
+    e
+}
+
+/// The skirt counts of an entry (see [`with_skirts`]).
+pub fn skirts_of(e: &[u32; ENTRY_WORDS]) -> [u32; 4] {
+    std::array::from_fn(|i| (e[SKIRT_WORD] >> (8 * i)) & 255)
+}
+
+/// V2-1: a quad is a skirt (`mc_lod::mesh::is_skirt`: the biome byte of word 1).
+pub fn quad_is_skirt(q: [u32; 2]) -> bool {
+    mc_lod::mesh::is_skirt(&q)
 }
 
 /// The face of a packed quad (`mc_lod::mesh`: bits 25..28 of word 0).
@@ -110,22 +136,44 @@ pub fn quad_face(q: [u32; 2]) -> usize {
     ((q[0] >> 25) & 7) as usize
 }
 
-/// Faces of a section's solid quads sorted (a stable sort when they are not already) and the offsets where the faces 1..5 start.
-pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 5]) {
-    let sorted = quads.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1]));
-    let quads: std::borrow::Cow<'_, [[u32; 2]]> = if sorted {
+/// Faces of a section's solid quads sorted (a stable sort when they are not already), the offsets where the faces 1..5 start, then where the plant cards (the faces 6
+/// and 7) start, and (V2-1) the counts of the skirts (the quads marked `FLAG_SKIRT`, sorted by side -Z, +Z, -X, +X after the faces and cards; at most 255 a side, the
+/// rest are dropped).
+pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 6], [u32; 4]) {
+    let n_skirt = quads.iter().filter(|&&q| quad_is_skirt(q)).count();
+    let (main, tail) = quads.split_at(quads.len() - n_skirt);
+    let sorted = |v: &[[u32; 2]]| v.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1]));
+    let mut counts = [0u32; 4];
+    for q in tail.iter().filter(|&&q| matches!(quad_face(q), 2..=5)) {
+        counts[quad_face(*q) - 2] += 1;
+    }
+    let ordered = !main.iter().any(|&q| quad_is_skirt(q)) && sorted(main) && sorted(tail) && tail.iter().all(|&q| matches!(quad_face(q), 2..=5)) && counts.iter().all(|&c| c <= 255);
+    let quads: std::borrow::Cow<'_, [[u32; 2]]> = if ordered {
         std::borrow::Cow::Borrowed(quads)
     } else {
-        let mut v = quads.to_vec();
-        v.sort_by_key(|&q| quad_face(q));
-        std::borrow::Cow::Owned(v)
+        let mut main: Vec<[u32; 2]> = quads.iter().copied().filter(|&q| !quad_is_skirt(q)).collect();
+        main.sort_by_key(|&q| quad_face(q));
+        let mut tail: Vec<[u32; 2]> = quads.iter().copied().filter(|&q| quad_is_skirt(q) && matches!(quad_face(q), 2..=5)).collect();
+        tail.sort_by_key(|&q| quad_face(q));
+        counts = [0; 4];
+        let mut kept = Vec::with_capacity(tail.len());
+        for q in tail {
+            let side = quad_face(q) - 2;
+            if counts[side] < 255 {
+                counts[side] += 1;
+                kept.push(q);
+            }
+        }
+        main.extend(kept);
+        std::borrow::Cow::Owned(main)
     };
-    let mut starts = [0u32; 5];
+    let main_len = quads.len() - counts.iter().sum::<u32>() as usize;
+    let mut starts = [0u32; 6];
     // (face f + 1 starts after the quads of the faces up to f)
     for (f, st) in starts.iter_mut().enumerate() {
-        *st = quads.partition_point(|&q| quad_face(q) <= f) as u32;
+        *st = quads[..main_len].partition_point(|&q| quad_face(q) <= f) as u32;
     }
-    (quads, starts)
+    (quads, starts, counts)
 }
 
 /// Bit `f` is set when the faces of direction `f` (0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X) of a section can face the camera. `min` / `max` are the section's corners
@@ -135,14 +183,23 @@ pub fn face_mask(min: [f32; 3], max: [f32; 3]) -> u32 {
     u32::from(max[1] > 0.0) | u32::from(min[1] < 0.0) << 1 | u32::from(max[2] > 0.0) << 2 | u32::from(min[2] < 0.0) << 3 | u32::from(max[0] > 0.0) << 4 | u32::from(min[0] < 0.0) << 5
 }
 
-/// The `(start, length)` ranges of quads (inside the section's solid part) to draw for the faces of `mask`: empty faces are skipped and faces whose ranges touch
-/// are one range. At most three (no more than three runs of faces fit among six); also the number of ranges.
-pub fn face_runs(starts: &[u32; 5], count: u32, mask: u32) -> ([[u32; 2]; CMDS_PER_SECTION], usize) {
+/// The `(start, length)` ranges of quads (inside the section's solid part) to draw for the parts of `mask`: bits 0..5 the faces (as [`face_mask`]), bit 6 ([`CARD_MASK`])
+/// the plant cards (the quads from `starts[5]` to the skirts), bits 7..10 (V2-1) the skirt sides -Z, +Z, -X, +X ([`skirt_mask`]). `count` is the part's quads, the last
+/// `skirts.sum()` of them skirts. Empty parts are skipped and parts whose ranges touch are one range. At most [`CMDS_PER_SECTION`] (no more than six runs fit among
+/// eleven parts); also the number of ranges.
+pub fn face_runs(starts: &[u32; 6], count: u32, skirts: [u32; 4], mask: u32) -> ([[u32; 2]; CMDS_PER_SECTION], usize) {
+    let main = count - skirts.iter().sum::<u32>().min(count);
     let mut out = [[0u32; 2]; CMDS_PER_SECTION];
     let mut n = 0;
-    for f in 0..6usize {
-        let a = if f == 0 { 0 } else { starts[f - 1] };
-        let b = if f == 5 { count } else { starts[f] };
+    for f in 0..11usize {
+        let (a, b) = if f < 6 {
+            (if f == 0 { 0 } else { starts[f - 1].min(main) }, if f == 5 { starts[5].min(main) } else { starts[f].min(main) })
+        } else if f == 6 {
+            (starts[5].min(main), main)
+        } else {
+            let a = main + skirts[..f - 7].iter().sum::<u32>();
+            (a, a + skirts[f - 7])
+        };
         if (mask >> f) & 1 == 0 || b <= a {
             continue;
         }
@@ -154,6 +211,12 @@ pub fn face_runs(starts: &[u32; 5], count: u32, mask: u32) -> ([[u32; 2]; CMDS_P
         }
     }
     (out, n)
+}
+
+/// V2-1: the skirt sides (bits 7..10 of the run mask) a section draws: a side with skirts whose face can face the camera (`faces`, [`face_mask`]) and whose
+/// neighbouring node is not drawn at this level (`open`, [`CullPass::skirt_sides`]).
+pub fn skirt_mask(skirts: [u32; 4], faces: u32, open: u32) -> u32 {
+    (0..4).filter(|&s| skirts[s] > 0 && (faces >> (2 + s)) & 1 == 1 && (open >> s) & 1 == 1).fold(0, |m, s| m | 1 << (7 + s))
 }
 
 /// The side of a section of `level` in blocks.
@@ -182,6 +245,8 @@ pub struct CullPass {
     pub face_cull: bool,
     /// The occlusion test of the opaque layer (LOD-G1); `phase` 0 is off.
     pub hiz: HizPass,
+    /// Slice 5: the plant cards of a section are drawn when its Chebyshev distance (the nearest point of its box, x and z) is within this many blocks; 0 = no cards.
+    pub card_range: f32,
 }
 
 /// LOD-G1: what `cs_cull` and the box raster need for the two-phase occlusion test. Phase 1 draws the sections seen last time (and those whose box the raster
@@ -264,7 +329,7 @@ impl CullPass {
             put(v);
         }
         let r = self.max_distance.max(1.0);
-        for v in [r * r, r, 0.0, 0.0] {
+        for v in [r * r, r, self.card_range, 0.0] {
             put(v.to_bits());
         }
         let sel = &self.select;
@@ -463,9 +528,27 @@ pub fn node_dist(level: u32, nx: i32, nz: i32, cam_floor: [i32; 3], cam_frac: [f
     (dx * dx + dz * dz).sqrt()
 }
 
+/// Seam fix (mc-lod `select::SEAM_L0`): a node nearer than this (Chebyshev, blocks) to the plan's cover is level 0, the limit doubling with each level.
+pub const SEAM_L0: f32 = 32.0;
+
 impl CullPass {
-    fn accepted(&self, level: u32, d: f32) -> bool {
-        level == 0 || (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d
+    /// The Chebyshev distance from the column node's square to the plan's cover (huge without one).
+    fn cover_gap(&self, level: u32, nx: i32, nz: i32) -> f32 {
+        let Some(c) = self.select.cover else { return f32::MAX };
+        let size = 32i64 << level;
+        let (x0, z0) = ((nx as i64) << (5 + level), (nz as i64) << (5 + level));
+        let dx = (c[0] as i64 - (x0 + size)).max(x0 - c[2] as i64).max(0);
+        let dz = (c[1] as i64 - (z0 + size)).max(z0 - c[3] as i64).max(0);
+        dx.max(dz) as f32
+    }
+
+    /// Whether the node's level is fine for its distance (the quality rule) and for its distance to the cover (the seam rule).
+    pub fn accepted(&self, level: u32, nx: i32, nz: i32) -> bool {
+        if level == 0 {
+            return true;
+        }
+        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac);
+        (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
     /// A node needs no drawing: wholly under the real chunks, or out of the range (the view never loads it).
@@ -482,7 +565,7 @@ impl CullPass {
 
     /// The node splits into its children: a voxel is bigger than the quality allows at its nearest point, and every child is ready or not needed.
     pub fn refines(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
-        if level == 0 || self.accepted(level, node_dist(level, nx, nz, self.cam_floor, self.cam_frac)) {
+        if level == 0 || self.accepted(level, nx, nz) {
             return false;
         }
         (0..4).all(|c| {
@@ -506,6 +589,27 @@ impl CullPass {
             }
         }
         true
+    }
+}
+
+impl CullPass {
+    /// V2-1: bit `s` (sides -Z, +Z, -X, +X) is set when the node's neighbour on that side is **not** drawn at this level: it is not ready, or its parent is fine
+    /// enough to be drawn instead (it is coarser), or it refines (finer children are drawn). The skirts of that side then close the slit between the two grounds.
+    /// With the selection off (the CPU decides the levels) every side is open: a skirt is hidden inside the ground where it is not needed.
+    pub fn skirt_sides(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> u32 {
+        if !self.select.enabled {
+            return 15;
+        }
+        let mut m = 0;
+        for (s, (dx, dz)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
+            let (bx, bz) = (nx + dx, nz + dz);
+            let coarser = level < self.select.top_level && self.accepted(level + 1, bx >> 1, bz >> 1);
+            let finer = !self.accepted(level, bx, bz);
+            if !nodes.contains(level, bx, bz) || coarser || finer {
+                m |= 1 << s;
+            }
+        }
+        m
     }
 }
 
@@ -548,7 +652,11 @@ pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> 
     }
     // (the water is drawn two-sided and stays one range)
     let runs: Vec<[u32; 2]> = if p.layer == 0 {
-        let (r, n) = face_runs(&[e[8], e[9], e[10], e[11], e[12]], count, if p.face_cull { face_mask(min, max) } else { 63 });
+        let faces = if p.face_cull { face_mask(min, max) } else { 63 };
+        let sk = skirts_of(e);
+        let cards = if p.card_range > 0.0 && dx.max(dz) <= p.card_range { CARD_MASK } else { 0 };
+        let mask = faces | cards | if sk == [0; 4] { 0 } else { skirt_mask(sk, faces, p.skirt_sides(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level))) };
+        let (r, n) = face_runs(&[e[8], e[9], e[10], e[11], e[12], e[CARD_WORD]], count, sk, mask);
         r[..n].to_vec()
     } else {
         vec![[0, count]]
@@ -633,18 +741,18 @@ mod tests {
     fn pass(layer: u32) -> CullPass {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let planes = [[s, 0.0, s, 0.0], [-s, 0.0, s, 0.0], [0.0, s, s, 0.0], [0.0, -s, s, 0.0], [0.0, 0.0, 1.0, -0.05], [0.0, 0.0, -1.0, 4000.0]];
-        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: HizPass::default() }
+        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: HizPass::default(), card_range: 0.0 }
     }
 
     fn entry(x: i64, y: i64, z: i64, level: u8, solid: Part, water: Part) -> [u32; ENTRY_WORDS] {
-        pack_entry([x, y, z], level, solid, water, 0, [0, 0, solid.count, solid.count, solid.count])
+        pack_entry([x, y, z], level, solid, water, 0, [0, 0, solid.count, solid.count, solid.count, solid.count])
     }
 
     const P: fn(u32, u32, u32) -> Part = |arena, first, count| Part { arena, first, count };
 
     #[test]
     fn an_entry_packs_level_arenas_and_birth() {
-        let e = pack_entry([-64, 5, 96], 3, P(2, 10, 7), P(1, 20, 4), 123, [1, 2, 3, 4, 5]);
+        let e = pack_entry([-64, 5, 96], 3, P(2, 10, 7), P(1, 20, 4), 123, [1, 2, 3, 4, 5, 6]);
         assert_eq!(e[0] as i32, -64);
         assert_eq!(e[3] & 15, 3);
         assert_eq!((e[3] >> 4) & 15, 2);
@@ -652,9 +760,10 @@ mod tests {
         assert_eq!(e[3] >> 12, 123);
         assert_eq!(&e[4..8], &[10, 7, 20, 4]);
         assert_eq!(&e[8..13], &[1, 2, 3, 4, 5], "the face offsets");
+        assert_eq!(e[CARD_WORD], 6, "where the plant cards start");
         assert_eq!(e[SIDE_WORD], NO_SIDE, "no side data until the section has some");
         // the stamp is cut to its bits
-        assert_eq!(pack_entry([0; 3], 0, P(0, 0, 0), P(0, 0, 0), u32::MAX, [0; 5])[3] >> 12, (1 << BORN_BITS) - 1);
+        assert_eq!(pack_entry([0; 3], 0, P(0, 0, 0), P(0, 0, 0), u32::MAX, [0; 6])[3] >> 12, (1 << BORN_BITS) - 1);
     }
 
     #[test]
@@ -861,6 +970,7 @@ mod tests {
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: true,
             hiz: HizPass::default(),
+            card_range: 0.0,
         }
     }
 
@@ -908,8 +1018,7 @@ mod tests {
         }
         // a node is only kept where its level fits: never finer or coarser than the rule says
         for &(l, nx, nz) in &k {
-            let d = node_dist(l, nx, nz, p.cam_floor, p.cam_frac);
-            assert!(l == 0 || p.accepted(l, d), "{l} {nx} {nz} at {d}");
+            assert!(l == 0 || p.accepted(l, nx, nz), "{l} {nx} {nz}");
         }
         // camera at the middle of the world far away: only the top level is kept
         let far_cam = walk_pass([1_000_000.0, 1_000_000.0], 2.0, 4000.0, None);
@@ -947,6 +1056,22 @@ mod tests {
         }
         // nothing ready: nothing drawn
         assert!(kept(&p, &NodeSet::default(), &nodes).is_empty());
+    }
+
+    #[test]
+    fn the_seam_rule_keeps_level_zero_beside_the_cover_and_the_staircase_up_to_the_distance_rule() {
+        // a camera far away, so the distance rule accepts every level: only the cover rule is left
+        let p = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
+        assert!(p.accepted(0, 8, 0));
+        assert!(!p.accepted(1, 8, 0), "L1 touching the cover");
+        assert!(p.accepted(1, 9, 0), "L1 64 blocks from the cover (limit 32)");
+        assert!(!p.accepted(2, 4, 0), "L2 touching the cover");
+        assert!(p.accepted(2, 5, 0), "L2 128 blocks away (limit 64)");
+        assert!(!p.accepted(3, 2, 0) && p.accepted(3, 3, 0), "L3: touching no, 256 away (limit 128) yes");
+        // without a cover the rule is off
+        let mut q = p.clone();
+        q.select.cover = None;
+        assert!(q.accepted(1, 8, 0) && q.accepted(3, 2, 0));
     }
 
     #[test]
@@ -991,10 +1116,11 @@ mod tests {
     #[test]
     fn segments_follow_the_live_counts() {
         let s = segments(&[3, 0, 5]);
-        // (room for three commands a section)
-        assert_eq!(s[0], [0, 9]);
-        assert_eq!(s[1], [9, 0]);
-        assert_eq!(s[2], [9, 15]);
+        // (room for CMDS_PER_SECTION commands a section)
+        let c = CMDS_PER_SECTION as u32;
+        assert_eq!(s[0], [0, 3 * c]);
+        assert_eq!(s[1], [3 * c, 0]);
+        assert_eq!(s[2], [3 * c, 5 * c]);
         assert_eq!(s[3], [0, 0]);
     }
 
@@ -1018,21 +1144,141 @@ mod tests {
     fn the_quads_are_split_into_face_ranges_and_sorted_when_they_are_not() {
         // already sorted: borrowed as they are, offsets of the faces 1..5 (face 0: 2 quads, face 1: none, face 2: 1, face 3: 3, face 4: none, face 5: 1)
         let q: Vec<[u32; 2]> = [0, 0, 2, 3, 3, 3, 5].iter().enumerate().map(|(i, &f)| quad(f, i as u32)).collect();
-        let (out, starts) = face_layout(&q);
+        let (out, starts, sk) = face_layout(&q);
+        assert_eq!(sk, [0; 4]);
         assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(starts, [2, 2, 3, 6, 6]);
+        assert_eq!(starts, [2, 2, 3, 6, 6, 7], "the cards start after the last quad when there are none");
         // shuffled: stable by face
         let mut mixed = q.clone();
         mixed.reverse();
-        let (out, s2) = face_layout(&mixed);
+        let (out, s2, _) = face_layout(&mixed);
         assert_eq!(s2, starts);
         assert!(out.windows(2).all(|w| quad_face(w[0]) <= quad_face(w[1])));
         let tags_of = |f: usize| out.iter().filter(|&&x| quad_face(x) == f).map(|x| x[1]).collect::<Vec<_>>();
         assert_eq!(tags_of(3), vec![5, 4, 3], "the stable sort keeps the order inside a face");
         // nothing, and a single face
-        assert_eq!(face_layout(&[]).1, [0; 5]);
-        assert_eq!(face_layout(&[quad(5, 0), quad(5, 1)]).1, [0, 0, 0, 0, 0]);
-        assert_eq!(face_layout(&[quad(0, 0), quad(0, 1)]).1, [2, 2, 2, 2, 2]);
+        assert_eq!(face_layout(&[]).1, [0; 6]);
+        assert_eq!(face_layout(&[quad(5, 0), quad(5, 1)]).1, [0, 0, 0, 0, 0, 2]);
+        assert_eq!(face_layout(&[quad(0, 0), quad(0, 1)]).1, [2, 2, 2, 2, 2, 2]);
+        // LK-6: the cards (faces 6, 7) come last and start where the +X quads end; mixed order sorts them after the faces
+        let with_cards: Vec<[u32; 2]> = [7, 0, 6, 2, 6, 7].iter().enumerate().map(|(i, &f)| quad(f, i as u32)).collect();
+        let (out, st, _) = face_layout(&with_cards);
+        assert_eq!(st, [1, 1, 2, 2, 2, 2]);
+        assert_eq!(out.iter().map(|&x| quad_face(x)).collect::<Vec<_>>(), vec![0, 2, 6, 6, 7, 7]);
+    }
+
+    /// A skirt quad of side face `f` (2..=5).
+    fn skirt(f: u32, tag: u32) -> [u32; 2] {
+        let mut q = quad(f, tag);
+        q[1] |= (mc_lod::mesh::SKIRT_BIOME as u32) << 24;
+        q
+    }
+
+    #[test]
+    fn the_skirts_are_the_tail_of_the_solid_part_counted_per_side_and_capped() {
+        // faces: 0, 2, 5; skirts: -Z (face 2) twice, +X (face 5) once, after the faces: the mesher's order, borrowed as it is
+        let q = [quad(0, 0), quad(2, 1), quad(5, 2), skirt(2, 3), skirt(2, 4), skirt(5, 5)];
+        let (out, starts, sk) = face_layout(&q);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(sk, [2, 0, 0, 1]);
+        assert_eq!(starts, [1, 1, 2, 2, 2, 3], "the offsets of the faces count the faces only (the cards start where they end)");
+        // shuffled: the faces first (sorted), then the skirts by side, stable
+        let mut mixed = q.to_vec();
+        mixed.reverse();
+        let (out, s2, sk2) = face_layout(&mixed);
+        assert_eq!((s2, sk2), (starts, sk));
+        assert!(out[..3].iter().all(|&x| !quad_is_skirt(x)) && out[3..].iter().all(|&x| quad_is_skirt(x)));
+        assert_eq!(out[3..].iter().map(|x| x[1] & 0xFF_FFFF).collect::<Vec<_>>(), vec![4, 3, 5]);
+        // more than 255 on a side: the rest are dropped
+        let many: Vec<[u32; 2]> = (0..300).map(|i| skirt(3, i)).collect();
+        let (out, _, sk3) = face_layout(&many);
+        assert_eq!((sk3, out.len()), ([0, 255, 0, 0], 255));
+        // the entry holds the counts in 8 bits a side
+        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 6]), [2, 0, 7, 255]);
+        assert_eq!(skirts_of(&e), [2, 0, 7, 255]);
+        assert_eq!(skirts_of(&with_skirts(e, [300, 0, 0, 0])), [255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_skirt_side_is_one_more_run_and_joins_the_part_before_it() {
+        // faces: -Y 4, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (14 quads), then the skirts -Z 2, +Z 0, -X 1, +X 3 (6): 20 quads
+        let starts = [4, 4, 6, 9, 9, 14];
+        let sk = [2, 0, 1, 3];
+        let r = |mask: u32| {
+            let (v, n) = face_runs(&starts, 20, sk, mask);
+            v[..n].to_vec()
+        };
+        assert_eq!(r(63), vec![[0, 14]], "no skirt side asked: the faces only");
+        assert_eq!(r(1 << 7), vec![[14, 2]], "the -Z skirts alone");
+        assert_eq!(r(32 | 1 << 7), vec![[9, 7]], "the +X face runs into the first skirts");
+        assert_eq!(r(1 << 7 | 1 << 9 | 1 << 10), vec![[14, 6]], "-Z, then -X (the empty +Z is skipped), then +X: one run");
+        // the most separated sets: never more than the room
+        for mask in 0..2048u32 {
+            let (v, n) = face_runs(&[1, 2, 3, 4, 5, 6], 10, [1, 1, 1, 1], mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:011b}: {n} runs");
+            let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
+            assert_eq!(drawn, (mask & !CARD_MASK).count_ones(), "one quad per part (the cards are empty), mask {mask:011b}");
+        }
+    }
+
+    #[test]
+    fn the_plant_cards_sit_between_the_faces_and_the_skirts() {
+        // faces: -Y 1, +Y 0, -Z 1, +Z 1, -X 0, +X 1 (4 quads), then 2 plant cards, then the skirts -Z 1 and +X 1: 8 quads
+        let starts = [1, 1, 2, 3, 3, 4];
+        let sk = [1, 0, 0, 1];
+        let r = |mask: u32| {
+            let (v, n) = face_runs(&starts, 8, sk, mask);
+            v[..n].to_vec()
+        };
+        assert_eq!(r(CARD_MASK), vec![[4, 2]], "the cards alone");
+        assert_eq!(r(1 << 7), vec![[6, 1]], "the -Z skirt alone");
+        assert_eq!(r(32), vec![[3, 1]], "the +X face alone");
+        assert_eq!(r(32 | CARD_MASK | 1 << 7 | 1 << 10), vec![[3, 5]], "the +X face, the cards and both skirts run on");
+        assert_eq!(r(63 | CARD_MASK | 0b111_1000_0000), vec![[0, 8]], "everything is one range");
+        // the most separated sets still fit the room
+        for mask in 0..2048u32 {
+            let (v, n) = face_runs(&[1, 2, 3, 4, 5, 6], 12, [1, 1, 1, 1], mask);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:011b}: {n} runs");
+            assert_eq!(v[..n].iter().map(|x| x[1]).sum::<u32>(), (mask & !CARD_MASK).count_ones() + if mask & CARD_MASK != 0 { 2 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_skirt_side_is_drawn_when_its_face_can_be_seen_and_its_neighbour_is_not_drawn_at_this_level() {
+        // the -Z and +X sides have skirts; the camera sees the -Z face only; the neighbours of both are open
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b000100, 0b1111), 1 << 7);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b1111), 1 << 7 | 1 << 10);
+        assert_eq!(skirt_mask([3, 0, 0, 2], 0b100100, 0b0001), 1 << 7, "the +X neighbour is drawn at this level: no skirt");
+        assert_eq!(skirt_mask([0; 4], 63, 15), 0);
+    }
+
+    #[test]
+    fn the_neighbour_rule_opens_a_side_for_a_missing_coarser_or_finer_neighbour_only() {
+        // a camera at the origin, quality 2 px at focal 771: accepted(l, d) = 2^l <= d / 385.5 (level 1 from 771 blocks, level 2 from 1542)
+        let mut p = pass(0);
+        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0 };
+        let mut nodes = NodeSet::default();
+        for x in 12..=16 {
+            for z in -1..=1 {
+                nodes.insert(1, x, z);
+            }
+        }
+        // the node (14, 0) at 896 blocks: its four neighbours are ready, accepted at level 1 (>= 771), and their parents are not (< 1542): all drawn at level 1
+        assert_eq!(p.skirt_sides(&nodes, 1, 14, 0), 0, "same-level neighbours on every side: no skirt");
+        // the neighbour (12, 0) lies at 768 blocks: a level 1 voxel is too big there, it refines (finer children are drawn): the -X side opens
+        assert_eq!(p.skirt_sides(&nodes, 1, 13, 0), 0b0100);
+        // a neighbour that is not ready opens its side
+        nodes.remove(1, 15, 0);
+        assert_eq!(p.skirt_sides(&nodes, 1, 14, 0), 0b1000);
+        // far away the parent of a neighbour is fine enough (2560 blocks: level 2 accepted): the coarser level is drawn there, every side opens
+        for x in 39..=41 {
+            for z in -1..=1 {
+                nodes.insert(1, x, z);
+            }
+        }
+        assert_eq!(p.skirt_sides(&nodes, 1, 40, 0), 0b1111);
+        // the selection off (the CPU picks the levels): every side
+        assert_eq!(pass(0).skirt_sides(&nodes, 1, 14, 0), 0b1111);
     }
 
     #[test]
@@ -1068,11 +1314,11 @@ mod tests {
 
     #[test]
     fn contiguous_visible_faces_are_one_range_empty_faces_are_skipped_and_there_are_at_most_three() {
-        // faces: -Y 4 quads, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (offsets of the faces 1..5: 4, 4, 6, 9, 9)
-        let starts = [4, 4, 6, 9, 9];
+        // faces: -Y 4 quads, +Y 0, -Z 2, +Z 3, -X 0, +X 5 (offsets of the faces 1..5: 4, 4, 6, 9, 9; no cards: they start at 14)
+        let starts = [4, 4, 6, 9, 9, 14];
         let count = 14;
         let r = |mask: u32| {
-            let (v, n) = face_runs(&starts, count, mask);
+            let (v, n) = face_runs(&starts, count, [0; 4], mask);
             v[..n].to_vec()
         };
         assert_eq!(r(0), Vec::<[u32; 2]>::new());
@@ -1085,20 +1331,38 @@ mod tests {
         assert_eq!(r(8 | 16 | 32), vec![[6, 8]]);
         assert_eq!(r(1 | 4 | 32), vec![[0, 6], [9, 5]], "-Y/-Z touch, +X apart");
         // the most separated sets
-        let dense = [1, 2, 3, 4, 5];
+        let dense = [1, 2, 3, 4, 5, 6];
         for mask in 0..64u32 {
-            let (v, n) = face_runs(&dense, 6, mask);
+            let (v, n) = face_runs(&dense, 6, [0; 4], mask);
             assert!(n <= CMDS_PER_SECTION, "mask {mask:06b}: {n} runs");
             let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
             assert_eq!(drawn, mask.count_ones(), "one quad per face, mask {mask:06b}");
+            // the cards' bit with no card quads changes nothing
+            assert_eq!(face_runs(&dense, 6, [0; 4], mask | CARD_MASK), face_runs(&dense, 6, [0; 4], mask));
         }
+        // LK-6: two card quads after the six faces: a fourth run, or part of the +X run when that face is drawn too
+        let with_cards = [1, 2, 3, 4, 5, 6];
+        for mask in 0..64u32 {
+            let (v, n) = face_runs(&with_cards, 8, [0; 4], mask | CARD_MASK);
+            assert!(n <= CMDS_PER_SECTION, "mask {mask:06b}: {n} runs");
+            let drawn: u32 = v[..n].iter().map(|x| x[1]).sum();
+            assert_eq!(drawn, mask.count_ones() + 2, "faces and both cards, mask {mask:06b}");
+            let (w, m) = face_runs(&with_cards, 8, [0; 4], mask);
+            assert_eq!(w[..m].iter().map(|x| x[1]).sum::<u32>(), mask.count_ones(), "no cards without the bit");
+        }
+        // -Y, -Z, -X and the cards: four runs
+        let (v, n) = face_runs(&with_cards, 8, [0; 4], 1 | 4 | 16 | CARD_MASK);
+        assert_eq!((n, v[..n].to_vec()), (4, vec![[0, 1], [2, 1], [4, 1], [6, 2]]));
+        // +X and the cards are one run
+        let (v, n) = face_runs(&with_cards, 8, [0; 4], 32 | CARD_MASK);
+        assert_eq!((n, v[0]), (1, [5, 3]));
     }
 
     #[test]
     fn the_reference_draws_only_the_faces_that_face_the_camera_and_drops_a_section_with_none() {
         // 6 faces of 10 quads each; the camera at the origin looks along +z at a box 100 ahead
         let quads = 60;
-        let e = pack_entry([-16, -16, 100], 0, P(0, 40, quads), P(0, 0, 0), 0, [10, 20, 30, 40, 50]);
+        let e = pack_entry([-16, -16, 100], 0, P(0, 40, quads), P(0, 0, 0), 0, [10, 20, 30, 40, 50, 60]);
         let mut p = pass(0);
         p.slots = 1;
         // (the camera is inside the box's x and y slabs: -Y/+Y/-X/+X all show; z: before the box -> -Z only, +Z is hidden)
@@ -1112,10 +1376,10 @@ mod tests {
         let cmds = reference_commands(&r, 0);
         assert_eq!(cmds, vec![[6, 30, 0, 40], [6, 20, 0, 80]], "(firstInstance = the part's first quad + the range's start)");
         // a section with only +Z quads seen from the front: nothing visible, not kept
-        let back = pack_entry([-16, 0, 100], 0, P(0, 0, 6), P(0, 0, 0), 0, [0, 0, 0, 6, 6]);
+        let back = pack_entry([-16, 0, 100], 0, P(0, 0, 6), P(0, 0, 0), 0, [0, 0, 0, 6, 6, 6]);
         assert!(reference_slot(&back, &p, &NodeSet::default()).is_none(), "its only face looks away");
         // the water is one range whatever the camera sees
-        let water = pack_entry([-16, 0, 100], 0, P(0, 0, 0), P(0, 5, 9), 0, [0; 5]);
+        let water = pack_entry([-16, 0, 100], 0, P(0, 0, 0), P(0, 5, 9), 0, [0; 6]);
         let mut w = pass(1);
         w.slots = 1;
         assert_eq!(reference_slot(&water, &w, &NodeSet::default()).unwrap().runs, vec![[0, 9]]);

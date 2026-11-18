@@ -77,6 +77,8 @@ struct Shared {
     level_nodes: [AtomicU64; 8],
     level_ns: [AtomicU64; 8],
     threads: usize,
+    /// Workers `0..limit` make nodes; the others wait (V2-2: fewer while the player is underground, the game comes first).
+    limit: AtomicUsize,
 }
 
 pub struct SeedSource {
@@ -110,11 +112,12 @@ impl SeedSource {
             level_nodes: Default::default(),
             level_ns: Default::default(),
             threads,
+            limit: AtomicUsize::new(threads),
         });
         let workers = (0..threads)
             .map(|i| {
                 let sh = shared.clone();
-                std::thread::Builder::new().name(format!("lod-seed-{i}")).spawn(move || worker(sh, i == 0)).expect("spawn lod-seed worker")
+                std::thread::Builder::new().name(format!("lod-seed-{i}")).spawn(move || worker(sh, i)).expect("spawn lod-seed worker")
             })
             .collect();
         Some(SeedSource { shared, workers })
@@ -154,6 +157,17 @@ impl SeedSource {
         if !paused {
             self.shared.cv.notify_all();
         }
+    }
+
+    /// Only the first `n` workers (1 to the thread count) make nodes from now on; a node being made finishes.
+    pub fn set_limit(&self, n: usize) {
+        self.shared.limit.store(n.clamp(1, self.shared.threads), Ordering::Relaxed);
+        self.shared.cv.notify_all();
+    }
+
+    /// The current worker limit.
+    pub fn limit(&self) -> usize {
+        self.shared.limit.load(Ordering::Relaxed)
     }
 
     /// Nothing is made for this long from now.
@@ -217,7 +231,8 @@ fn lower_priority() {
     }
 }
 
-fn worker(sh: Arc<Shared>, purge: bool) {
+fn worker(sh: Arc<Shared>, idx: usize) {
+    let purge = idx == 0;
     lower_priority();
     // (the sampler holds a generator that is not `Send`: it is made here, on the worker)
     let Some(mut sampler) = Sampler::new(&sh.info) else { return };
@@ -232,7 +247,7 @@ fn worker(sh: Arc<Shared>, purge: bool) {
                     return;
                 }
                 let pause_left = lock(&sh.pause_until).and_then(|t| t.checked_duration_since(Instant::now()));
-                if !sh.paused.load(Ordering::Relaxed) && pause_left.is_none() {
+                if !sh.paused.load(Ordering::Relaxed) && pause_left.is_none() && idx < sh.limit.load(Ordering::Relaxed) {
                     if let Some(n) = q.list.pop_front() {
                         q.in_flight.insert(n);
                         break n;

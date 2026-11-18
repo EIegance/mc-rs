@@ -410,6 +410,8 @@ struct Inner {
     translucent_no_depth: bool,
     /// The translucent colour passes queued from now on cull the back faces (`Terrain::set_translucent_cull`: the translucent sort).
     translucent_cull: bool,
+    /// LOD seam (slice 4): the outer edge of the real terrain in blocks while the distant terrain is drawn (`Terrain::set_seam_rect`); None = no light ramp.
+    seam_rect: Option<[f32; 4]>,
     /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
     pal: Buf,
     pal_capacity: u32,
@@ -818,6 +820,12 @@ impl Terrain {
     /// the translucent sort's colour pass, whose quads come back to front).
     pub fn set_translucent_cull(&self, on: bool) {
         self.lock().translucent_cull = on;
+    }
+
+    /// LOD seam (slice 4, `parts/seam.wgsl`): the outer edge of the chunk columns the exact renderer draws, `[min x, min z, max x, max z]` in blocks, for the passes
+    /// that follow (the last chunk's light ramps toward the distant terrain's flat light). `None` (no distant terrain): the passes draw as before.
+    pub fn set_seam_rect(&self, rect: Option<[f32; 4]>) {
+        self.lock().seam_rect = rect;
     }
 
     /// The translucent sort: layer 1 of the section uploaded under client id `id` as `key` is now `layer`, the same quads in another order. The
@@ -1259,6 +1267,7 @@ impl Inner {
             dyn_lights: None,
             translucent_no_depth: false,
             translucent_cull: false,
+            seam_rect: None,
             pal: Buf::new(
                 &dev,
                 "terrain palettes",
@@ -3029,6 +3038,7 @@ impl Inner {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
+                pass::set_seam_lane(&mut block, self.seam_rect);
                 pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);

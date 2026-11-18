@@ -31,6 +31,8 @@ pub const STEP: i32 = 16;
 pub const KINDS: usize = 3;
 /// Words of one layer.
 pub const LAYER_WORDS: usize = (EDGE * EDGE) as usize;
+/// The slot of a biome's row in the colour table that holds its plant cover.
+pub const COVER_SLOT: usize = 6;
 /// The plains' id (the biome of a column nothing knows).
 const PLAINS: u8 = 1;
 const UNKNOWN: u16 = 0xFFFF;
@@ -117,11 +119,25 @@ impl TintClip {
         self.table.get(biome as usize * 8 + kind + 1).copied().unwrap_or(0xFF_FFFF) & 0xFF_FFFF
     }
 
+    /// Slice 5: the plant cover (0..=255) of a biome, word 6 of its table row (`lod_tables::plant_cover`); 0 when the table has none.
+    fn table_cover(&self, biome: u8) -> u32 {
+        self.table.get(biome as usize * 8 + COVER_SLOT).copied().unwrap_or(0) & 0xFF
+    }
+
+    /// The top byte of a texel of `kind`: the plant cover of the grass layer (the shader mixes the far grass top toward the tall grass by it), 0xFF for the others.
+    fn alpha(&self, biome: u8, kind: usize) -> u32 {
+        if kind == 0 {
+            self.table_cover(biome) << 24
+        } else {
+            0xFF00_0000
+        }
+    }
+
     /// Every texel the colour of plains until it is computed (the first frames show that, not black).
     fn fill_colours(&mut self) {
         self.colours = vec![0; LEVELS * KINDS * LAYER_WORDS];
         for l in 0..LEVELS * KINDS {
-            let c = 0xFF00_0000 | self.table_colour(PLAINS, l % KINDS);
+            let c = self.alpha(PLAINS, l % KINDS) | self.table_colour(PLAINS, l % KINDS);
             self.colours[l * LAYER_WORDS..(l + 1) * LAYER_WORDS].fill(c);
         }
     }
@@ -339,6 +355,13 @@ impl TintClip {
         [0, 1, 2].map(|k| biome_blend::join(sums[k][0], sums[k][1], sums[k][2], n))
     }
 
+    /// The plant cover of the (2r+1) x (2r+1) columns round a column (the mean of the biomes' covers: the blend of the grass tint's colour, so the two change together).
+    fn level0_cover(&self, row: &[Vec<u8>], i: usize, n: i32) -> u32 {
+        let side = row.len();
+        let sum: i32 = row.iter().map(|line| line[i..i + side].iter().map(|&b| self.table_cover(b) as i32).sum::<i32>()).sum();
+        (sum / n.max(1)) as u32
+    }
+
     /// Computes row `z` of level `k` into `out` (`KINDS` rows of 256 words, the slot order of x).
     fn compute_row(&self, k: usize, z: i32, out: &mut [Vec<u32>; KINDS]) {
         let (ox, _) = self.org[k].unwrap();
@@ -350,9 +373,10 @@ impl TintClip {
             let rows: Vec<Vec<u8>> = (-r..=r).map(|dz| (ox - r..ox + EDGE + r).map(|x| self.effective(0, x, z + dz)).collect()).collect();
             for t in 0..EDGE as usize {
                 let c = self.level0_colours(&rows, t, n);
+                let cover = self.level0_cover(&rows, t, n);
                 let s = ((ox + t as i32) & 255) as usize;
                 for kind in 0..KINDS {
-                    out[kind][s] = 0xFF00_0000 | c[kind] as u32;
+                    out[kind][s] = if kind == 0 { cover << 24 } else { 0xFF00_0000 } | c[kind] as u32 & 0xFF_FFFF;
                 }
             }
             return;
@@ -367,12 +391,13 @@ impl TintClip {
                     let at = |dx: i32, dz: i32| self.colours[layer * LAYER_WORDS + slot(x * 2 + dx, z * 2 + dz)] as i32;
                     let c4 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                     let sum = |sh: i32| c4.iter().map(|c| (c >> sh) & 255).sum::<i32>();
-                    o[s] = 0xFF00_0000 | biome_blend::join(sum(16), sum(8), sum(0), 4) as u32;
+                    let a = if kind == 0 { ((c4.iter().map(|c| (c >> 24) & 255).sum::<i32>() / 4) as u32) << 24 } else { 0xFF00_0000 };
+                    o[s] = a | biome_blend::join(sum(16), sum(8), sum(0), 4) as u32 & 0xFF_FFFF;
                 }
             } else {
                 let b = self.effective(k, x, z);
                 for (kind, o) in out.iter_mut().enumerate() {
-                    o[s] = 0xFF00_0000 | self.table_colour(b, kind);
+                    o[s] = self.alpha(b, kind) | self.table_colour(b, kind);
                 }
             }
         }
@@ -701,6 +726,43 @@ mod tests {
         assert_ne!(c.colour(0, 0, 2, 5), t[SWAMP as usize * 8 + 1]);
         assert_eq!(c.colour(0, 0, -10, 5), t[SWAMP as usize * 8 + 1]);
         assert_eq!(c.colour(0, 0, 10, 5), t[FOREST as usize * 8 + 1]);
+    }
+
+    /// The raw word of a texel (the top byte is the plant cover in the grass layer).
+    fn raw(c: &TintClip, k: usize, kind: usize, x: i32, z: i32) -> u32 {
+        c.colours[(k * KINDS + kind) * LAYER_WORDS + slot(x, z)]
+    }
+
+    #[test]
+    fn the_grass_layers_top_byte_is_the_plant_cover_blended_like_the_colour_and_the_other_layers_stay_opaque() {
+        // slice 5: the swamp covers 30, the forest 200; the other biomes' words are the table's default (0xFFFFFF: cover 255)
+        let mut t = table();
+        t[SWAMP as usize * 8 + COVER_SLOT] = 30;
+        t[FOREST as usize * 8 + COVER_SLOT] = 200;
+        let mut c = TintClip::new();
+        c.set_table(t);
+        c.move_to(0, 0);
+        feed(&mut c, -8..=7, -8..=7, edge);
+        drain(&mut c);
+        // far from the edge: the biome's own cover; beside it the mean of the 3 x 3 (x = 2: columns 1, 2 swamp, 3 forest, three rows each)
+        assert_eq!(raw(&c, 0, 0, -10, 5) >> 24, 30);
+        assert_eq!(raw(&c, 0, 0, 10, 5) >> 24, 200);
+        assert_eq!(raw(&c, 0, 0, 2, 5) >> 24, (30 * 6 + 200 * 3) / 9);
+        for kind in 1..KINDS {
+            assert_eq!(raw(&c, 0, kind, -10, 5) >> 24, 0xFF, "foliage and water carry no cover");
+        }
+        // the colour is untouched by the byte
+        assert_eq!(c.colour(0, 0, 10, 5), table()[FOREST as usize * 8 + 1]);
+        // a level-1 texel: the mean of its four texels' covers
+        let kids: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dz)| raw(&c, 0, 0, 2 + dx, 4 + dz) >> 24).sum();
+        assert_eq!(raw(&c, 1, 0, 1, 2) >> 24, kids / 4);
+        // before anything is computed the texels hold plains' cover
+        let fresh = TintClip::new();
+        let mut f = fresh;
+        let mut t2 = table();
+        t2[PLAINS as usize * 8 + COVER_SLOT] = 77;
+        f.set_table(t2);
+        assert_eq!(raw(&f, 0, 0, 0, 0) >> 24, 77);
     }
 
     #[test]

@@ -9,11 +9,13 @@
 //! - [`store`]: one append-log file per 32x32-chunk region with an in-memory index, an LRU byte budget, compaction.
 //! - [`mesh`] (L3): a section and its neighbours to packed 8-byte quads (greedy, per face direction).
 //! - [`select`] (L3): which column nodes are drawn at which level (distance and `lod_quality`), and the resident-set bookkeeping.
+//! - [`horizon`] (V2-2, T7): a conservative terrain-horizon visibility field that only orders LOD work (never culls).
 //! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
 
 pub mod codec;
 pub mod column;
 pub mod hash;
+pub mod horizon;
 pub mod key;
 pub mod mesh;
 pub mod mip;
@@ -51,6 +53,8 @@ pub(crate) mod testutil {
     pub const LEAVES: u16 = 18;
     pub const GLASS: u16 = 20;
     pub const TALLGRASS: u16 = 31;
+    /// LK-6: a plant drawn as crossed squares (the table marks it as a card plant).
+    pub const FLOWER: u16 = 37;
     /// A small hand-made classification: stone / grass opaque, water / leaves / glass translucent, tall grass a plant.
     pub fn table() -> ClassTable {
         let mut t = ClassTable::new();
@@ -62,6 +66,8 @@ pub(crate) mod testutil {
         t.set_leaves(LEAVES, true);
         t.set(GLASS, Class::Translucent, false);
         t.set(TALLGRASS, Class::Plant, false);
+        t.set(FLOWER, Class::Plant, false);
+        t.set_card(FLOWER, true);
         t
     }
     pub fn v(id: u16) -> u32 {
