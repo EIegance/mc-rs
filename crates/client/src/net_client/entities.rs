@@ -722,9 +722,14 @@ impl Entities {
                         (o.grass_anim, o.last_grass_anim, o.eating_anim, o.last_eating_anim, o.anim_driven);
                 }
                 (new.vil.golem_attack_ticks, new.vil.golem_looking_ticks) = (old.vil.golem_attack_ticks, old.vil.golem_looking_ticks);
-                // (VOX fisher: the tick the bobber last changed, which times the flight of the cast and the reel: kept while the hook int is the same)
+                // (VOX fisher: the tick the bobber last changed, which times the flight of the cast and the reel and the bite's dip: kept while the
+                // hook's state is the same; a fisherman pushed off his place re-sends only the offset, which must not restart the dip)
                 if let (Some(nv), Some(ov)) = (new.vil.vox.as_mut(), old.vil.vox.as_deref()) {
-                    let tick = if nv.hook == ov.hook { ov.hook_tick } else { old.base.ticks };
+                    let same = |a: i32, b: i32| {
+                        let (a, b) = (mc_core::vox_ext::fishing::unpack(a), mc_core::vox_ext::fishing::unpack(b));
+                        (a.state, a.fishing) == (b.state, b.fishing)
+                    };
+                    let tick = if nv.hook == ov.hook || same(nv.hook, ov.hook) { ov.hook_tick } else { old.base.ticks };
                     if nv.hook_tick != tick {
                         std::sync::Arc::make_mut(nv).hook_tick = tick;
                     }
