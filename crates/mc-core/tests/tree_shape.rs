@@ -341,3 +341,20 @@ fn a_shape_tree_without_its_shape_grows_from_the_frozen_v1_table() {
     assert!(!a.is_empty());
     assert_eq!(a, b);
 }
+
+#[test]
+fn oak_leaves_with_a_foreign_log_never_decay() {
+    // the decay rule only counts LOG 17: without the no-decay bit the whole canopy would fall at the first leaf update
+    for base in [TreeBase::Shape, TreeBase::Oak] {
+        let mut t = CustomTree::new("s", base);
+        t.log = Some(mc_worldgen_config::BlockState { id: 162, meta: 0 });
+        let grew = each(&t, 6, |_, c| {
+            assert!(count(c, 18) > 4, "{base:?}: leaves grew");
+            assert!(c.iter().filter(|b| b.3 == 18).all(|b| b.4 & 4 != 0), "{base:?}: every leaf is persistent");
+        });
+        assert!(grew > 0, "{base:?}: nothing grew");
+    }
+    // the plain oak (LOG + LEAVES) keeps vanilla's leaves: some are ordinary
+    let t = CustomTree::new("s", TreeBase::Oak);
+    each(&t, 4, |_, c| assert!(c.iter().filter(|b| b.3 == 18).any(|b| b.4 & 4 == 0)));
+}

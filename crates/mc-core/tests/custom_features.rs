@@ -609,3 +609,31 @@ fn the_library_generates_the_same_in_any_order_and_writes_only_its_blocks() {
     }
     assert!(changed > 500, "only {changed} blocks written");
 }
+
+/// Removing a feature must not move the points of the ones after it: a feature with a salt keeps its pattern wherever it stands in the list.
+#[test]
+fn a_salt_keeps_a_features_points_when_another_feature_is_removed() {
+    let mut a = marker(Where::Surface);
+    a.name = "a".into();
+    a.placement.spacing = 24;
+    let b = marker(Where::Surface);
+    let from = |c: &GenConfig, feature: usize| {
+        let mut v: Vec<(i32, i32, i32, usize)> = sites_of(SEED, c, 160).iter().filter(|s| s.feature == feature).map(|s| (s.x, s.z, s.y, s.variant)).collect();
+        v.sort_unstable();
+        v
+    };
+    let before = from(&cfg(vec![a, b.clone()]), 1);
+    assert!(!before.is_empty(), "the marker stands somewhere");
+    let mut pinned = b.clone();
+    pinned.salt = Some(1);
+    assert_eq!(from(&cfg(vec![pinned]), 0), before, "a salt of 1 keeps the points of the feature that was second");
+    // without the salt the feature moves to position 0 and its points change
+    assert_ne!(from(&cfg(vec![b]), 0), before);
+    // a salt survives the document, and a document without one has no key
+    let mut doc = WorldgenConfig::vanilla();
+    doc.gen.custom_features = vec![marker(Where::Surface)];
+    doc.gen.custom_features[0].salt = Some(7);
+    let back = WorldgenConfig::load(&doc.pretty_json()).expect("loads");
+    assert_eq!(back.gen.custom_features[0].salt, Some(7));
+    assert!(!WorldgenConfig::vanilla().pretty_json().contains("salt"));
+}

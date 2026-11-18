@@ -11,7 +11,7 @@ use egui::{self, Ui};
 use mc_worldgen_config::custom_features::{
     library, presets, Axis, CustomFeature, FeatureVariant, MixEntry, PrimKind, PrimMode, Primitive, Replace, Spread, Water, Where, MAX_CUSTOM_FEATURES, MAX_FEATURE_MIX, MAX_FEATURE_PRIMITIVES, MAX_FEATURE_VARIANTS,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::model::get;
 use crate::ui_pages::{Cx, Op};
@@ -97,10 +97,47 @@ pub fn edit(cur: &Value, i: usize, change: impl FnOnce(&mut CustomFeature)) -> O
     Some(Op::Set(path, serde_json::to_value(&f).ok()?))
 }
 
-/// `feature` appended to the list.
+/// The salt of the feature entry `v` at list position `i` (what seeds its points): its own, else its position.
+fn salt_of(v: &Value, i: usize) -> u64 {
+    v.get("salt").and_then(Value::as_u64).unwrap_or(i as u64)
+}
+
+/// A salt no feature of the list has (one past the highest), for a feature that is added or copied: removing another feature never moves its
+/// points, and two features never share a pattern.
+pub fn next_salt(cur: &Value) -> u64 {
+    arr_of(cur).iter().enumerate().map(|(i, v)| salt_of(v, i) + 1).max().unwrap_or(0)
+}
+
+fn arr_of(cur: &Value) -> &[Value] {
+    get(cur, "custom_features").and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// The list without feature `i`. Every feature keeps its points: the ones after it get their position as an explicit salt first.
+pub fn remove_feature_op(cur: &Value, i: usize) -> Op {
+    let mut v = arr_of(cur).to_vec();
+    if i < v.len() {
+        v.remove(i);
+        for (j, e) in v.iter_mut().enumerate().skip(i) {
+            if let Some(o) = e.as_object_mut() {
+                o.entry("salt").or_insert_with(|| json!(j as u64 + 1));
+            }
+        }
+    }
+    Op::Set("custom_features".into(), Value::Array(v))
+}
+
+/// The name of a copy of `name` ("... copy", kept within the 40 characters a feature name may have).
+pub fn copy_name(name: &str) -> String {
+    let stem: String = name.chars().take(40 - " copy".len()).collect();
+    format!("{stem} copy")
+}
+
+/// `feature` appended to the list (with a salt of its own).
 pub fn push_feature_op(cur: &Value, feature: &CustomFeature) -> Op {
     let mut v = get(cur, "custom_features").and_then(Value::as_array).cloned().unwrap_or_default();
-    v.push(serde_json::to_value(feature).unwrap_or(Value::Null));
+    let mut feature = feature.clone();
+    feature.salt = Some(next_salt(cur));
+    v.push(serde_json::to_value(&feature).unwrap_or(Value::Null));
     Op::Set("custom_features".into(), Value::Array(v))
 }
 
@@ -505,12 +542,26 @@ const WIDE: f32 = 720.0;
 
 /// The "Custom features" block of the placement page.
 pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
-    let list: Vec<CustomFeature> = get(cx.cur, "custom_features").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect()).unwrap_or_default();
-    let biomes = crate::surface::all_biomes(cx.cur);
+    // (an entry that does not parse keeps its place, so every row edits the feature it shows)
+    let list: Vec<Option<CustomFeature>> = get(cx.cur, "custom_features").and_then(Value::as_array).map(|a| a.iter().map(|v| serde_json::from_value(v.clone()).ok()).collect()).unwrap_or_default();
+    let column = crate::surface::column_biomes(cx.cur);
+    let all = crate::surface::all_biomes(cx.cur);
     crate::vertical::collapsing_open(ui, "Custom features (feature builder: boulders, rock piles, fallen logs, arches...)", "sec-custom-features", |ui| {
         ui.weak("Build a feature from shapes (spheres, boxes, cylinders, cones, lines, blobs), give the sizes as ranges so every copy differs, and scatter it with placement rules. Copies are pure functions of the seed, so one across a chunk border is whole.");
         for (i, f) in list.iter().enumerate() {
+            let Some(f) = f else {
+                ui.group(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("Custom feature {}: this entry could not be read (a newer or hand-edited file?). It is kept as it is.", i + 1));
+                    if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this feature").small()).clicked() {
+                        ops.push(remove_feature_op(cx.cur, i));
+                    }
+                });
+                continue;
+            };
             let mut e = f.clone();
+            // (a biome the feature already names stays in its list, so it can be taken out)
+            let mut biomes = column.clone();
+            biomes.extend(all.iter().filter(|(id, _)| e.placement.biomes.contains(&(*id as i32)) && !column.iter().any(|(c, _)| c == id)).map(|(id, n)| (*id, format!("{n} (never a column biome)"))));
             ui.group(|ui| {
                 let preview_id = egui::Id::new(("feature-preview", i));
                 if ui.available_width() >= WIDE {
@@ -534,12 +585,12 @@ pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this feature").small()).clicked() {
-                        ops.push(crate::surface::remove_entry(cx.cur, "custom_features", i));
+                        ops.push(remove_feature_op(cx.cur, i));
                     }
                     crate::parts_ui::export_button(ui, crate::parts::Kind::Feature, &crate::parts::named(crate::parts::Kind::Feature, &f.name, i));
                     if ui.add_enabled(!cx.read_only && list.len() < MAX_CUSTOM_FEATURES, egui::Button::new("Duplicate").small()).clicked() {
                         let mut copy = f.clone();
-                        copy.name = format!("{} copy", copy.name);
+                        copy.name = copy_name(&copy.name);
                         ops.push(push_feature_op(cx.cur, &copy));
                     }
                 });
@@ -671,5 +722,53 @@ mod tests {
         let p = state.lock().unwrap();
         assert_eq!(p.view.grown, 1, "grown once, the second frame shows the same feature");
         assert!(p.view.scene.grew >= 1);
+    }
+}
+
+#[cfg(test)]
+mod salt_tests {
+    use super::*;
+
+    fn list(v: &Value) -> Vec<Value> {
+        get(v, "custom_features").and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    fn apply(cur: &mut Value, op: impl FnOnce(&Value) -> Op) {
+        let Op::Set(p, v) = op(cur) else { panic!("a Set") };
+        crate::model::set(cur, &p, v).unwrap();
+    }
+
+    #[test]
+    fn a_new_feature_gets_a_free_salt_and_removing_one_pins_the_later_ones() {
+        let mut cur = json!({});
+        for _ in 0..3 {
+            apply(&mut cur, add_feature_op);
+        }
+        let salts = |c: &Value| list(c).iter().map(|v| v.get("salt").and_then(Value::as_u64)).collect::<Vec<_>>();
+        assert_eq!(salts(&cur), [Some(0), Some(1), Some(2)]);
+        // a pack made before the salt: no keys, the position seeds the points
+        let mut old = json!({"custom_features": [{"name": "a"}, {"name": "b"}, {"name": "c"}]});
+        assert_eq!(next_salt(&old), 3);
+        apply(&mut old, |c| remove_feature_op(c, 0));
+        let names: Vec<&str> = list(&old).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["b", "c"]);
+        assert_eq!(salts(&old), [Some(1), Some(2)], "b and c keep the points they had at positions 1 and 2");
+        // a feature added after that does not take a salt in use
+        apply(&mut old, add_feature_op);
+        assert_eq!(salts(&old), [Some(1), Some(2), Some(3)]);
+        // removing the last one or one out of range changes nothing else
+        let before = list(&old);
+        apply(&mut old, |c| remove_feature_op(c, 9));
+        assert_eq!(list(&old), before);
+        apply(&mut cur, |c| remove_feature_op(c, 2));
+        assert_eq!(salts(&cur), [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn a_copy_name_stays_within_the_name_limit() {
+        assert_eq!(copy_name("rock"), "rock copy");
+        let long = "x".repeat(40);
+        let c = copy_name(&long);
+        assert!(c.chars().count() <= 40 && c.ends_with(" copy"), "{c}");
     }
 }

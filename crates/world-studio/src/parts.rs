@@ -793,6 +793,18 @@ pub fn closure(cat: &[Entry], picked: &[ItemRef]) -> Vec<ItemRef> {
     cat.iter().map(|e| e.item.item_ref()).filter(|r| set.contains(r)).collect()
 }
 
+/// The features and formations whose biome list names a picked biome: they stand in that biome (a boulder, an arch), so an export of the
+/// biome offers them too. They are not `needs` of the biome (a feature needs its biomes: the cycle would pull everything in).
+pub fn used_in_biomes(cat: &[Entry], picked: &[ItemRef]) -> Vec<ItemRef> {
+    let biomes: Vec<&ItemRef> = picked.iter().filter(|r| r.kind == Kind::Biome).collect();
+    cat.iter()
+        .filter(|e| matches!(e.item.kind, Kind::Feature | Kind::Formation))
+        .filter(|e| e.item.needs.iter().any(|n| biomes.iter().any(|b| **b == *n)))
+        .map(|e| e.item.item_ref())
+        .filter(|r| !picked.contains(r))
+        .collect()
+}
+
 /// The things `picked` pulls in that were not picked themselves.
 pub fn dependencies(cat: &[Entry], picked: &[ItemRef]) -> Vec<ItemRef> {
     closure(cat, picked).into_iter().filter(|r| !picked.contains(r)).collect()
@@ -1088,6 +1100,8 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
     // ---- biomes and the rows that place them
     for (b, id, name, k, title) in &new_biomes {
         if dangling(&mut plan, &idmap, &format!("the biome \"{}\"", b.name), &b.data) {
+            // (nothing else may point at it: its rows, features and formations name an id no biome gets)
+            idmap.remove(&b.data.get("id").and_then(Value::as_i64).unwrap_or(-1));
             continue;
         }
         let mut v = b.data.clone();
@@ -1187,12 +1201,17 @@ pub fn plan_import(part: &Part, picked: &[ItemRef], t: &Target) -> Plan {
         remap_ids(&mut v, &idmap);
         let old = str_of(&f.data, "name").to_string();
         if !old.is_empty() {
-            let (n, k) = unique(&|n| taken_features.contains(n), &old, 64);
+            // (a feature name is at most 40 characters)
+            let (n, k) = unique(&|n| taken_features.contains(n), &old, 40);
             taken_features.insert(n.clone());
             if k > 0 {
                 plan.lines.push(format!("custom feature {old} -> {n} (the name was taken)"));
             }
             v["name"] = json!(n);
+        }
+        // its points get a salt of their own: the pack's other features keep theirs, and the imported one never copies another's pattern
+        if let Some(o) = v.as_object_mut() {
+            o.insert("salt".into(), json!(crate::features_ui::next_salt(&work)));
         }
         add_piece(&mut work, "custom_features", v, f, &mut plan, &mut touched);
     }
@@ -1517,6 +1536,29 @@ mod tests {
 
     fn meta() -> ExportMeta {
         ExportMeta { name: "Test".into(), studio: "World Studio test".into(), rows: true, ..ExportMeta::default() }
+    }
+
+    #[test]
+    fn a_biome_export_offers_the_features_that_stand_in_it() {
+        let mut e = editor_with_biomes(1);
+        let id = e.cfg().gen.band_biomes[0].id;
+        for (n, biomes) in [vec![id], vec![1], vec![]].into_iter().enumerate() {
+            let op = crate::features_ui::add_feature_op(e.doc());
+            match op {
+                crate::ui_pages::Op::Set(p, v) => e.set(&p, v, 1.0 + n as f64).unwrap(),
+                _ => panic!("a Set"),
+            };
+            e.set(&format!("custom_features[{n}].biomes"), json!(biomes), 9.0 + n as f64).unwrap();
+        }
+        let vanilla = vanilla_doc();
+        let content = empty_content();
+        let cat = catalogue(&source(&e, &vanilla, &content, &[]));
+        let biome = cat.iter().find(|x| x.item.kind == Kind::Biome).unwrap().item.item_ref();
+        let used = used_in_biomes(&cat, &[biome.clone()]);
+        assert_eq!(used, vec![ItemRef::new(Kind::Feature, "Feature 1")]);
+        // not a need: exporting the feature alone pulls the biome in, the biome alone does not pull the feature in
+        assert_eq!(closure(&cat, &[biome.clone()]), vec![biome]);
+        assert!(used_in_biomes(&cat, &[]).is_empty());
     }
 
     #[test]
@@ -1848,6 +1890,56 @@ mod tests {
         let plan = plan_import(&full, &only, &target(target_ed.doc(), &[], Names::default()));
         assert!(plan.problems.is_empty(), "{:?}", plan.problems);
         assert_eq!(plan.content.spawns[0].biomes, vec![41]);
+    }
+
+    #[test]
+    fn a_biome_left_out_as_dangling_takes_the_pieces_that_name_it_with_it() {
+        let mut e = editor_with_biomes(1);
+        e.set("formations", json!([{"name": "stack1", "kind": "pillar", "filter": {"biomes": [40]}}]), 5.0).unwrap();
+        let vanilla = vanilla_doc();
+        let content = empty_content();
+        let mut cat = catalogue(&source(&e, &vanilla, &content, &[]));
+        // the biome names another custom biome (id 77) that the file does not hold
+        for x in &mut cat {
+            x.item.needs.clear();
+            if x.item.kind == Kind::Biome {
+                x.item.data["shore"] = json!(77);
+            }
+        }
+        let picked = [ItemRef::new(Kind::Biome, "surface_biome"), ItemRef::new(Kind::Formation, "stack1")];
+        let part = roundtrip(&build_part(&cat, &picked, &meta()).unwrap());
+        let target_ed = Editor::new(WorldgenConfig::vanilla());
+        let plan = plan_import(&part, &picked, &target(target_ed.doc(), &[], Names::default()));
+        assert!(plan.biomes.is_empty(), "{:?}", plan.biomes);
+        assert!(plan.problems.iter().any(|p| p.contains("the biome")), "{:?}", plan.problems);
+        assert!(plan.problems.iter().any(|p| p.contains("the formation")), "the formation must not name an id no biome has: {:?}", plan.problems);
+        assert_eq!(plan.added, 0);
+    }
+
+    #[test]
+    fn an_imported_feature_name_stays_within_the_name_limit() {
+        let mut e = editor_with_biomes(0);
+        let op = crate::features_ui::add_feature_op(e.doc());
+        let crate::ui_pages::Op::Set(p, v) = op else { panic!("a Set") };
+        e.set(&p, v, 1.0).unwrap();
+        let long = "n".repeat(40);
+        e.set("custom_features[0].name", json!(long), 2.0).unwrap();
+        let vanilla = vanilla_doc();
+        let content = empty_content();
+        let cat = catalogue(&source(&e, &vanilla, &content, &[]));
+        let r = [ItemRef::new(Kind::Feature, long.as_str())];
+        let part = roundtrip(&build_part(&cat, &r, &meta()).unwrap());
+        // into the same pack: the name is taken, so it gets a suffix and stays valid; the salt is a free one
+        let plan = plan_import(&part, &r, &target(e.doc(), &[], Names::default()));
+        assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+        let mut e2 = e;
+        apply_plan(&mut e2, &plan, 3.0);
+        assert!(e2.issues().is_empty(), "{:?}", e2.issues());
+        let f = &e2.cfg().gen.custom_features;
+        assert_eq!(f.len(), 2);
+        assert!(f[1].name.chars().count() <= 40 && f[1].name != f[0].name, "{}", f[1].name);
+        assert_ne!(f[1].salt, f[0].salt);
+        assert!(f[1].salt.is_some());
     }
 
     #[test]

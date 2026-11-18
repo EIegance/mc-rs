@@ -153,6 +153,10 @@ impl PartsUi {
             _ => name.to_string(),
         };
         let meta = ExportMeta { name, author: author.to_string(), description: String::new(), studio: format!("World Studio {}", crate::VERSION), rows: true };
+        // a biome comes with the features and formations that stand in it (ticked; the person can untick them)
+        let mut picked = picked;
+        let own: Vec<ItemRef> = picked.iter().cloned().collect();
+        picked.extend(parts::used_in_biomes(&cat, &own));
         self.state = State::Export(Box::new(ExportView { cat, picked, excluded: BTreeSet::new(), meta, error: None }));
     }
 
