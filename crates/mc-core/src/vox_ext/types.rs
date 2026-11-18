@@ -404,6 +404,14 @@ pub struct VoxVillager {
     /// the next check; a grown villager that still holds a rate grew up in this session and picks its trade) and the village's share of it (`kids::village_points`).
     pub kid_grow: u8,
     pub kid_vill: u8,
+    /// VOX fisher (`Vox` V6, `Fish` / `FishDay`): the fish caught with the rod on the day `fish_day` (`world/vox/fisher.rs`); the station's production makes up
+    /// only the rest of the day's catch. Saved, so a reload in the middle of the fishing gives no second catch.
+    pub fish: u8,
+    pub fish_day: i64,
+    /// VOX fisher: the bobber the villager shows ([`super::fishing::pack`], metadata index 21); runtime, never saved (a loaded fisherman casts again).
+    pub hook: i32,
+    /// The client's tick (`Entity.ticks`) at which `hook` last changed, for the flight of the cast and the reel. Client only: the server never reads it.
+    pub hook_tick: i32,
 }
 
 impl VoxVillager {
@@ -453,6 +461,10 @@ impl VoxVillager {
             walks: 0,
             kid_grow: crate::vox_ext::kids::GROW_UNKNOWN,
             kid_vill: 0,
+            fish: 0,
+            fish_day: -1,
+            hook: 0,
+            hook_tick: 0,
         }
     }
 }

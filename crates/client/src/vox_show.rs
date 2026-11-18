@@ -32,6 +32,9 @@ pub struct VoxLook {
     pub gear: GuardGear,
     /// The villager's level 1..=5 (`vox_looks`: picks its badge).
     pub level: u8,
+    /// VOX fisher: the bobber (metadata index 21) and the ticks since it last changed (the flight of the cast and the reel, the strike's tug).
+    pub hook: mc_core::vox_ext::fishing::Hook,
+    pub hook_age: f32,
 }
 
 impl VoxLook {
@@ -49,6 +52,8 @@ impl VoxLook {
             guard: is_guard(v),
             gear: GuardGear::default(),
             level: v.level.clamp(1, 5) as u8,
+            hook: mc_core::vox_ext::fishing::unpack(v.hook),
+            hook_age: ticks.wrapping_sub(v.hook_tick) as f32 + partial,
         }
     }
 }
@@ -156,6 +161,11 @@ pub fn apply_meta(v: &mut VoxVillager, meta: &mc_core::vox_ext::view::Meta, acti
     }
 }
 
+/// Whether a look's fisherman shows a bobber now (the renderer draws it and its line, `entity_render::render_vox_bobber`).
+pub fn shows_bobber(look: &VoxLook) -> bool {
+    look.activity == act::WORK && look.hook.fishing && look.hook.bobber_out()
+}
+
 /// AI-4: fills the intent of a client-side [`VoxVillager`] from metadata index 20 (bit 7: the arrival nod). A server without the byte sends nothing: both stay 0.
 pub fn apply_intent(v: &mut VoxVillager, byte: u8) {
     v.intent = (byte & !intent::NOD).min(intent::MAX);
@@ -229,9 +239,11 @@ pub fn is_stirring(prof: Prof) -> bool {
     matches!(prof, Prof::Farmer | Prof::Fisherman | Prof::Librarian | Prof::Cartographer | Prof::Cleric | Prof::Consul)
 }
 
-/// The pose a renderer draws for a look: the burst pose at work, else [`pose`].
+/// The pose a renderer draws for a look: the burst pose at work (the fishing stance for a fisherman at its spot), else [`pose`].
 pub fn pose_of(look: &VoxLook) -> VoxPose {
-    let mut p = if look.activity == act::WORK {
+    let mut p = if look.activity == act::WORK && look.hook.fishing {
+        fish_pose(look.hook.state, look.hook_age, look.time)
+    } else if look.activity == act::WORK {
         work_pose(look.time, look.salt, look.stir)
     } else if look.activity == act::IDLE {
         intent_pose(look.intent, look.time, look.salt)
@@ -242,6 +254,29 @@ pub fn pose_of(look: &VoxLook) -> VoxPose {
         p.head_x += NOD_DEPTH * (look.time * 0.5).sin().abs();
     }
     p
+}
+
+/// VOX fisher: the stance of a fisherman at its spot (`state` the bobber's, `age` the ticks since it changed): the arms forward holding the rod and the head
+/// bent to the water while it floats; a swing up and out on the cast, quick tugs while a fish bites, the arms coming up on the reel, the catch held up.
+pub fn fish_pose(state: u8, age: f32, time: f32) -> VoxPose {
+    use mc_core::vox_ext::fishing::{self as fx, state as st};
+    const HOLD: f32 = -1.1;
+    let pi = std::f32::consts::PI;
+    match state {
+        st::CAST => {
+            let t = (age / fx::CAST_TICKS as f32).clamp(0.0, 1.0);
+            // back over the shoulder in the first 40 %, then out over the water
+            let a = if t < 0.4 { HOLD - 1.3 * (t / 0.4) } else { HOLD - 1.3 + 1.3 * ((t - 0.4) / 0.6) };
+            VoxPose { arms_x: Some(a), head_x: 0.1, ..VoxPose::default() }
+        }
+        st::BITE => VoxPose { arms_x: Some(HOLD - 0.25 * (time * 1.3).sin().abs()), head_x: 0.3, ..VoxPose::default() },
+        st::REEL => {
+            let t = (age / fx::REEL_TICKS as f32).clamp(0.0, 1.0);
+            VoxPose { arms_x: Some(HOLD - 0.9 * (t * pi).sin()), head_x: 0.15, ..VoxPose::default() }
+        }
+        st::LANDED => VoxPose { arms_x: Some(-1.5), head_x: 0.05, ..VoxPose::default() },
+        _ => VoxPose { arms_x: Some(HOLD + 0.03 * (time * 0.2).sin()), head_x: 0.25, ..VoxPose::default() },
+    }
 }
 
 /// Whether a look needs the posed model (an activity, the alarm run, the walk to bed, the arrival nod).
@@ -722,5 +757,29 @@ mod tests {
         let nodding = VoxLook { time: 3.0, ..look(0, true, act::WORK) };
         assert!(pose_of(&nodding).head_x > 0.0, "the nod dips the head at work too");
         assert_eq!(pose_of(&look(intent::ALARM, false, act::SLEEP)), pose(act::SLEEP, 0.0), "an activity keeps its own pose");
+    }
+
+    #[test]
+    fn a_fisherman_at_its_spot_takes_the_fishing_stance_and_shows_its_bobber() {
+        use mc_core::vox_ext::fishing::{pack, state};
+        let mut v = VoxVillager::fresh(0);
+        v.prof = Prof::Fisherman;
+        v.activity = act::WORK;
+        v.hook = pack(state::FLOAT, true, (3.0, -0.5, 0.0));
+        v.hook_tick = 90;
+        let look = VoxLook::of(&v, 100, 0.5, 4);
+        assert_eq!((look.hook.state, look.hook.fishing, look.hook_age), (state::FLOAT, true, 10.5));
+        assert!(shows_bobber(&look) && has_pose(&look));
+        assert_eq!(pose_of(&look), fish_pose(state::FLOAT, 10.5, 100.5), "the stance, not the work strokes");
+        // the cast swings the arms up and out; a bite tugs; the catch is held up without a bobber
+        assert!(fish_pose(state::CAST, 4.0, 0.0).arms_x.unwrap() < fish_pose(state::FLOAT, 4.0, 0.0).arms_x.unwrap());
+        assert!(fish_pose(state::BITE, 0.0, 1.0).head_x > 0.0);
+        v.hook = pack(state::LANDED, true, (0.0, 0.0, 0.0));
+        assert!(!shows_bobber(&VoxLook::of(&v, 100, 0.0, 4)));
+        // a fisherman at work without the stance bit (an older server, or at its station) works as before
+        v.hook = 0;
+        let plain = VoxLook::of(&v, 100, 0.0, 4);
+        assert!(!shows_bobber(&plain));
+        assert_eq!(pose_of(&plain), work_pose(100.0, 4, true));
     }
 }

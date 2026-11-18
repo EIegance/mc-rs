@@ -9,6 +9,7 @@ pub mod cleric;
 pub mod config;
 pub mod events;
 pub mod explain;
+pub mod fishing;
 pub mod forge;
 pub mod frame;
 pub mod happiness;
@@ -162,6 +163,8 @@ pub struct VoxRuntime {
     pub field_claims: std::collections::HashMap<[i32; 3], (u64, i64)>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
+    /// VOX fisher: each fisherman's (entity id) fishing spots and the stage of its throw (`world/vox/fisher.rs`); runtime, never saved.
+    pub fishing: std::collections::HashMap<u64, crate::world::vox::fisher::Fishing>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
     /// K2/K3 (children): the chase targets, the play cap, the bed jumps and the held tokens (`kids::KidsRt`; caches, never saved).

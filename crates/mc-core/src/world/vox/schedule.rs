@@ -40,6 +40,8 @@ pub const PHASE_PLAZA: u8 = 15;
 pub const PHASE_FARM: u8 = 16;
 /// Alpha 5 (A5-1): a guard's gear visit at its post (`duty.rs`): the walk to the post, then `duty.gear-ticks` ticks of putting the gear on or off.
 pub const PHASE_GEAR: u8 = 17;
+/// VOX fisher: a fisherman at (or on its way to) its fishing spot on the shore (`fisher.rs` `vox_fish_goal_tick`); the target is the cell it stands on.
+pub const PHASE_FISH: u8 = 18;
 
 pub(in crate::world) fn dist2(e: &EntityBase, x: f64, y: f64, z: f64) -> f64 {
     let (dx, dy, dz) = (e.x - x, e.y - y, e.z - z);
@@ -156,6 +158,11 @@ impl World {
                 (Prof::Unemployed, Some(j)) => reach(unreach::JOB, (PHASE_CLAIM, pos(j))),
                 // alpha 5 (A5-5): a farmer tends its fields (`farm.rs`) while its list has work, else it works at the composter
                 (Prof::Farmer, Some(j)) if cfg.parts.work && self.vox_farm_wanted(e.id) => reach(unreach::JOB, (PHASE_FARM, pos(j))),
+                // (VOX fisher: a fisherman fishes from its spot on the shore until the day's catch is in; without a spot it works at its station as before)
+                (Prof::Fisherman, Some(j)) if cfg.parts.work => match self.vox_fish_pick(cfg, e, v, j) {
+                    Some(spot) => (PHASE_FISH, spot),
+                    None => reach(unreach::JOB, (PHASE_WORK, pos(j))),
+                },
                 (_, Some(j)) => reach(unreach::JOB, (PHASE_WORK, pos(j))),
             },
         }
@@ -214,7 +221,7 @@ impl World {
 
     /// The cell a phase walks to for its target: the target itself for the phases that stand at it, else a standable cell beside it.
     fn vox_goto(&mut self, p: u8, t: (i32, i32, i32)) -> (i32, i32, i32) {
-        if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_PLAZA | PHASE_FARM) {
+        if matches!(p, PHASE_GATHER | PHASE_MEAL | PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_PLAZA | PHASE_FARM | PHASE_FISH) {
             t
         } else {
             self.vox_approach(t)
@@ -286,6 +293,8 @@ impl World {
         }
         // (A5-5: a keeper's hand goes empty with its walk to the pen)
         ax.vil.vox_feed = false;
+        // (VOX fisher: the line comes in with the goal; the spot is kept, the next visit walks there again)
+        self.vox_fish_stop(id, ax);
         // (A4-4: the goods of a work visit are put away)
         if ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY != 0) {
             vox_mut(ax).flags &= !flag::CARRY;
@@ -346,6 +355,10 @@ impl World {
             }
             PHASE_FARM => {
                 self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                return;
+            }
+            PHASE_FISH => {
+                self.vox_fish_goal_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz));
                 return;
             }
             _ => {}

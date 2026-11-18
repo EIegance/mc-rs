@@ -14,6 +14,9 @@ pub const META_LOOK: u8 = 19;
 /// AI-4: metadata index 20 (a byte): the villager's intent ([`super::types::intent`], bit 7 the arrival nod). Only a VOX villager has it; a client that does not
 /// know the index ignores it.
 pub const META_INTENT: u8 = 20;
+/// VOX fisher: metadata index 21 (an int): the bobber of a fishing villager ([`super::fishing::pack`]: the stage, the stance, the hook's place). Only a VOX villager
+/// has it; a client that does not know the index stores it and draws no bobber.
+pub const META_HOOK: u8 = 21;
 const SLEEPING: i32 = 1 << 12;
 const ANGRY: i32 = 1 << 13;
 const RANK_SHIFT: i32 = 14;
@@ -53,6 +56,11 @@ pub fn villager_activity(v: &VoxVillager) -> i8 {
 /// The value of metadata index 20: the intent with the nod bit while the nod runs.
 pub fn villager_intent(v: &VoxVillager) -> i8 {
     (v.intent.min(super::types::intent::MAX) | if v.nod > 0 { super::types::intent::NOD } else { 0 }) as i8
+}
+
+/// The value of metadata index 21.
+pub fn villager_hook(v: &VoxVillager) -> i32 {
+    v.hook
 }
 
 /// What metadata index 17 says, all of it.
