@@ -7,39 +7,25 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
-## TOP OF QUEUE (2026-11-16; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
-State: main 61f3aa1e0 (batches 10-13 landed, COMPAT 38). Build 0.7.14 (1c0b5fa6) on the user's PC; build 0.7.15 (batch 13: UUID lead-reload crash fix) gate running. Batch 14 next. Ledger: `U:/mcwt/reports/coord-night-notes-1111.md`.
+## TOP OF QUEUE (2026-11-18; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
+State: main d27d452c5 (COMPAT 41 on main; 42 on integ-b19). Build 0.7.16 (438e2225, full gate verify OK + screens 422/422) is on the user's PC; VERSION 0.7.17. Ledger: `U:/mcwt/reports/coord-night-notes-1111.md`.
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| BUILD-0715 | 0.7.15 from 61f3aa1e0 (batch 13: entity UUID fix, villager spike fix, A5-0/1/7, netio trace test): `land.py --full --no-bisect` + `package_personal.py`, then BUILDS.md, VERSION, PLAYTEST-0.7.15.md | M | coordinator | running (coord-build-0715.txt) |
-| BATCH-14 | INTEG: vox-a5-2 4f86cb27d, vox-a5-3 5f727cfca, vox-a5-4 698bc81d9, vox-a5-5 610136707 (add the `vox_prod_loss` line in `vox_farm_act` Work::Harvest), vox-a5-6 when ready, lod-seam after PC shots, lod-v2-2 after its fix | L | builder (INTEG) | next (after the 0.7.15 build) |
-| UUID-LEAD-WARN | Until the user runs 0.7.15: don't save/quit while holding a leashed mob on a 0.7.14 server (all entities had UUID 0,0; fixed fae517b61 in batch 13) | S | user | open (until 0.7.15) |
+| INTEG-B19 | INTEG on main d27d452c5: vox-fix3 (T7/T9/T10, F1, M2, review fixes) + town-bench + lod-reingest + lod-fix3 (H1 taiga snow, H2 morph); merge main, re-preland, land alone via stamp; COMPAT 42 | M | builder (INTEG) | prelanding (integ-b19 56679e49d on old base 44b6b512f) |
+| RD80-CPU-3 | Audit slice 3: translucent sort + render thread; picture gate + PC A/B | M | Sonnet | running (rd80-cpu-3) |
+| LOD-L8-L9 | LOD lows left from lod-b18-audit.md (L8, L9) after lod-fix3 | S | builder | todo (low) |
+| GSNOW | Ground snow on far plains (lod-forest2-gsnow 5d5d11b6: unit test passes, shots barely changed) | S | builder | todo (shelved: no visible gain, not in 0.7.16; revisit at a snowy-plains spot) |
+| USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD resolution-aware detail; Alpine Tarns turquoise water (not applied); villager textures: 0 files in vendor-private at 0.7.16 packaging | S | user | open |
 | WORLDGEN-0005-RENAME | When the user installs 0.7.12+ and stops the server: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json back to 0005-206971192855eddd.json before its first start (user asked) | S | coordinator | open (user install; check if done) |
 | IBM-VM-DELETE | Delete the IBM VM `ibm` ~2026-11-20 ($200 credit); never STOP it (NVMe wiped); move running agents' work off first | S | coordinator | todo (11-20) |
 | ORACLE-DISK | Oracle VM (193 GB) can't hold a full preland (~96 GB a target) - prelands there die ENOSPC; grow it or use it only for oracle captures (user call) | S | user | open |
 | LEFTOVERS-1101 | From the 11-01/02 notes: INST-2 build_host resume test flaky under load (make deterministic); foliage/decor min/max Y limits (trees done 29349d618); ENCH Unbreaking-all key defaults off (user said on) | S | Haiku | todo (low) |
-
-## VILLAGER ALPHA 5 (VOX-A5; plan + user answers docs/extensions/villagers/ALPHA5.md; landed batch 13: A5-0 contract, A5-1 guards fight + duty, A5-7 1.14-style UI)
-| ID | Task | Size | Agent | Status |
-|---|---|---|---|---|
-| A5-2 | Guard look: villager model + arms, poses, swing, armour layers, badge (shot: `screens.py rust vox_guards`) | M | builder | ready vox-a5-2 4f86cb27d (batch 14) |
-| A5-3 | Stores + deliveries: armourer delivers gear to the post, essentials weighted, armour wear + repair at the smith | L | builder | ready vox-a5-3 5f727cfca (batch 14) |
-| A5-4 | Meeting area: small groups on open ground near the heart block, spots move every 30 s, food tossed by farmer/butcher/fisherman | M | builder | ready vox-a5-4 698bc81d9 (batch 14) |
-| A5-5 | Farmers 1.14 (harvest, replant, bone meal at L3) + butchers breed and cull (named animals never) | M | builder | ready vox-a5-5 610136707 (batch 14) |
-| A5-6 | Trade XP levels + shared village day frame + duty of the day + moon week (rest day / double watch) + Masters as elders (was A5-4b) | M | builder | running vox-a5-6 (ibm) |
-| A5-1-WEAR | A5-1 left hit wear unapplied; check after A5-3 (armour wear) lands, bench guards by instructions (oracle disk was full) | S | builder | todo (after batch 14) |
-| A5-8 | Looks: hat per profession + level badge, face templates (`vox_templates.py`; the user draws them); after A5-2 | M | builder | todo |
-| A5-9 | Fletchers make bows for guards | S | builder | later (after the alpha 5 playtest) |
-| A5-BUILD | Alpha 5 build + user checklist (ALPHA5.md section 5) once A5-2..A5-6 land | S | coordinator | todo |
 
 ## LOD V2 (docs/extensions/lod/V2-PLAN.md + answers rounds 1-3; tech: BEST-LOD-TECH.md, LOD-TECH-2-HORIZON.md, LOD-TECH-HARDENED.md; discrete GPUs only)
 Build order (HARDENED): rig -> seams + skirts -> fast refine + T7 -> format 4 bump -> T1 morph -> T4 -> T3 -> T2 GPU mesher -> zoom / population / T5 / gate. V2-0 rig landed (batch 12).
 Shelved (not landed): lod-v2-1 e660e7b4a (no seam win, +0.06 ms), LK-7 worktree-agent-a3c4d90a (no seam win, +3-7 % GPU), LK-6 plant cards (dE worse; retune in V2-8), GEN-POOL-WIDE a659b58a (no gain).
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| LOD-SEAM | Seam root cause (`U:/mcwt/reports/lod-seam-diagnosis.md`): water top 8/9, boundary walls closing the real-chunk cut, water mip light + format bump, rig cameras + settle + high ocean camera | M | builder | running lod-seam (gcp); PC shots before landing |
-| LOD-SEAMLESS | Fable study: visually seamless LODs (user 11-16) -> `lod-seamless.md` | S | reviewer (Fable) | running |
-| V2-2 | Fast refine + T7 horizon field: sharp time 60.9 -> 16.75 s, but frame thread 79 -> 774 us/tick; move work off the frame thread (<= ~120 us), measure T7 on mountains, else flag it off | M | builder | running lod-v2-2 7e6ab7b3a (rework) |
 | V2-3..V2-11 | Zoom + LRU (L5), fill plane + format (L11), shading bricks, level crossfade (L6), populated seed (L3), plants far (L9), grain tier (L10), GPU mesher, tuning | L | builder | todo (one `lod.wgsl` builder at a time) |
 | LOD-IGPU-SERVER | Weak iGPUs: small server-hosted LOD (6-16 chunks) instead of the standard LOD (user 11-15) | M | builder | later (low) |
 
@@ -48,7 +34,6 @@ Landed in 0.7.14: M1-M8 (RD 80 slider, locate teleport, Manager groups, doWeathe
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
 | PT1115-LOD | L2 seams -> LOD-SEAM; L7 refine -> V2-2; L3 population, L5 zoom, L6/L11 gradual tiers, L9 grass, L10 grain -> V2-3..V2-11 | L | builder | todo (LOD V2 rows) |
-| PT1115-VOX | V2 meeting area -> A5-4; V7/V12 butchers + farmers -> A5-5; V9 looks -> A5-8; V10 look -> A5-2; V11 bows -> A5-9; V13 stores -> A5-3; V14 trade XP -> A5-6 | L | builder | todo (VOX-A5 rows) |
 
 ## OLDER OPEN ITEMS
 | ID | Task | Size | Agent | Status |
@@ -96,10 +81,8 @@ Rule: compare each against the original client/server with an oracle probe or sc
 | B4 | partly (beb6b57f: 26 of 28 scenarios; 2 left). Was: **NEXT (user 2026-10-17): extreme portal / dimension soak + mutation**: portal blocks 90 (nether portal) and 119 (end portal) placed where vanilla never puts them (nether portal in the End, end portal in the Nether / overworld without a frame, portals at chunk borders, at y 0 / 255, stacked, broken mid-crossing), players and many entity kinds (items, mobs, riders + vehicles, minecarts with chests, falling blocks, arrows, xp orbs, pearls, leashed mobs, dying mobs) crossing in every direction, logging out / dying / respawning in transit; every tick vs the original server, then mutation runs on the transfer code. Try to break it: record how the original behaves (incl. its own crashes) and match it | L | Sonnet | next window (19:10 UTC) |
 | B2 | **User 2026-10-17: a future window should try hard to BREAK things.** Edge-case soaks on the VMs (long randomized worldsoak / edgesoak variants: redstone + pistons + hoppers + carts at chunk borders, many players joining / leaving / changing dimension, mob farms, TNT chains, saves + reloads mid-action, integrated server pause / LAN open, kicked mid-queue) compared tick for tick with the original server; and broad mutation runs (`mutgen.py` over whole modules landed since D240, `remote.py mutate` on both VMs) - every survivor killed by a stronger test or explained | L | Sonnet x2 + Opus review | docs/MUTANTS_VM.md, oracle/suites |
 | K1 | (low priority, user 2026-10-17) Launcher-profile skins are only seen by yourself: other connected players see the default skin. Vanilla 1.6.4 clients fetch skins by name from Mojang's skin URL, so offline / launcher skins cannot reach them; an extension could share them between Rust clients (custom payload channel relayed by mc_serve / the integrated server, cached per player; vanilla clients keep the default). Check first what the Rust client fetches for remote players today | M | Sonnet | later |
-| 1.7 | Delete the sandbox | M | Sonnet/Haiku | spec 3.7 |
 | 2 | PARKED (user 2026-10-18: stats / achievements and client perf first); spec docs/decisions/pending/item2-renderer-seam.md (slices S0-S6, V0-V4). Was: Renderer seam (backend trait) before Vulkan | L | Opus design, Sonnet | REVIEW item 9 |
 | 3 | Mod / extension system: DESIGN LANDED c2d72b73, all user questions answered (docs/decisions/pending/item3-mod-system.md "User answers"); next: slice M1 (brief in the doc), then M2 ...; add a slice for prebuilt mod packages + launcher import, and the in-game mod settings manager; was: mod-loader seams: named ids, height constant, entity extension point | L | Opus | after the Vulkan track (user 2026-10-18) |
-| 5 | Item sprites from the atlas for GUI items, particles, vehicles, potions, fireballs | S | Sonnet | decisions pending/scene-pixels.md |
 | 6 | Client sounds for ticked projectiles / bobbers; bobber hooking a client boat | S | Sonnet | pending/fishing-client.md |
 | 7 | `ents_end` scene flaky under GPU load; `leaves_far` (view distance 0) rim 0.012 % | S | Sonnet | pending/leaf-filtering.md |
 | 8 | Client mob ticks: enderman teleport, snow golem trail, horse animations, spider climbing, cart blocks, minecart sounds | M | Sonnet | D237 |
