@@ -1096,7 +1096,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Gameplay, "Enchanting"),
     tog("illumination_enchant", Gameplay, "Illumination Enchant", "on", NextWorld)
         .integrated("illumination-enchant")
-        .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan). Your worlds only; a server decides for itself.")
+        .hint("Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer).")
         .at(U::Gameplay, "Enchanting"),
     tog("mob_difficulty", Gameplay, "Dynamic Mob Difficulty", "off", NextWorld)
         .integrated("mob-difficulty")
@@ -1478,12 +1478,12 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
     tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
-        .hint("A server that runs a newer version of the game says so in the chat when you join; the launcher offers the update. Off says nothing.")
+        .hint("A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing.")
         .at(U::Gameplay, "Multiplayer"),
     // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
     tog("update_auto", Gameplay, "Update Automatically", "off", Live)
         .shown(Shown::FileOnly)
-        .hint("After you join a server that runs a newer version, the update downloads in the background and installs at the next start; it is checked first.")
+        .hint("After you join a server on a newer version, the update downloads in the background and installs at the next start.")
         .at(U::Gameplay, "Multiplayer"),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
         .shown(Shown::FileOnly)
@@ -1512,7 +1512,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "Server"),
     slider("far-upload-limit", Server, "Far Upload Limit", 0, 1000, 1, " Mbit/s", "8", Restart)
         .dedicated()
-        .hint("The most all players together are sent of distant saved chunks (Max LOD Distance) each second; 0 is no limit. Real chunks are never held back by it.")
+        .hint("The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit.")
         .at(U::Server, "Server"),
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()

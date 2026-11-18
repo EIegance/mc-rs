@@ -212,7 +212,7 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `portal_death_screen` | Respawn In Portals | `on` | on / off | - | Live | - | Dying in a nether portal keeps the death screen, so Respawn works; off is vanilla, where its button never comes on. |
 | **Enchanting** | | | | | | | |
 | `enchanting_rework` | Enchanting Rework | `off` | on / off | - | Next world | - | Reworks the enchanting table, the anvil and repair costs, with its numbers set in a config file. |
-| `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan). Your worlds only; a server decides for itself. |
+| `illumination_enchant` | Illumination Enchant | `on` | on / off | - | Next world | - | Helmets can get Illumination (I to III) at the enchanting table: a light cone where you look (Vulkan renderer). |
 | `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
 | **Mobs** | | | | | | | |
 | `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase. |
@@ -240,8 +240,8 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
 | `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only. |
-| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that runs a newer version of the game says so in the chat when you join; the launcher offers the update. Off says nothing. |
-| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server that runs a newer version, the update downloads in the background and installs at the next start; it is checked first. |
+| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing. |
+| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server on a newer version, the update downloads in the background and installs at the next start. |
 | **Voice Chat** | | | | | | | |
 | `voice_enabled` | Voice Chat | `on` | on / off | - | Live | - | Proximity voice chat; off never opens the microphone and sends or plays nothing. |
 | `voice_mode` | Talk Mode | `ptt` | `ptt` / `activation` | - | Live | - | Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak. |
@@ -413,7 +413,7 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
-| `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most all players together are sent of distant saved chunks (Max LOD Distance) each second; 0 is no limit. Real chunks are never held back by it. |
+| `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `lod-share-worldgen` | Share World Generation | `true` | on / off | - | Restart | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
