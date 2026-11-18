@@ -85,6 +85,11 @@ impl Tree {
         }
     }
 
+    /// The jungle trees hang vines (on the trunk and the canopy's edge) that the clear-space check of a later tree near them refuses.
+    pub fn has_vines(&self) -> bool {
+        self.wood == JUNGLE && !matches!(self.shape, Shape::Shrub)
+    }
+
     /// The trunk's cells from its place: one, or the 2 x 2 of the huge tree.
     pub fn trunk(&self) -> &'static [(i32, i32)] {
         match self.shape {
@@ -280,8 +285,21 @@ pub fn trees_of_chunk(seed: i64, cx: i32, cz: i32, biome: u8) -> Vec<Tree> {
         // (anywhere in the chunk: a canopy reaches over the chunk's edge, and the chunks it reaches into take it in: [`trees_near`])
         t.x = ((hash & 0xFF) % 16) as u8;
         t.z = (((hash >> 8) & 0xFF) % 16) as u8;
-        let covered = out.iter().any(|o| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs()) <= o.radius());
-        if !covered {
+        let dist = |o: &Tree| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs());
+        // (a try under an earlier canopy grows nothing; and the generators' clear-space checks: the spruce and the pine take only air and leaves in their crown's
+        // radius, so no trunk stands within 3; the jungle trees and the huge tree refuse the vines the earlier jungle trees hang: within 3, the huge one 4)
+        let blocked = out.iter().any(|o| {
+            let d = dist(o);
+            d <= o.radius()
+                || (matches!(t.shape, Shape::Cone { .. }) && d <= 3)
+                || (o.has_vines() && match t.shape {
+                    Shape::Huge => d <= 4,
+                    Shape::Round { .. } => t.wood == JUNGLE && d <= 3,
+                    Shape::Ball { .. } => d <= 3,
+                    _ => false,
+                })
+        });
+        if !blocked {
             out.push(t);
         }
     }
