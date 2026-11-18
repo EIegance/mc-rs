@@ -586,7 +586,8 @@ fn the_default_renderer_is_vulkan_and_an_explicit_gl_is_written_and_kept() {
 #[test]
 fn the_villager_overhaul_is_one_switch_with_nine_sub_options() {
     let top: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Villagers && s.parent.is_none()).map(|s| s.key).collect();
-    assert_eq!(top, ["villager_overhaul", "villager_editor"]);
+    // (Villager Looks is the client's own switch for the textures, not a part of the overhaul)
+    assert_eq!(top, ["vox_looks", "villager_overhaul", "villager_editor"]);
     let subs: Vec<&str> = sub_options("villager_overhaul").map(|s| s.key).collect();
     assert_eq!(subs, ["vox_levels", "vox_economy", "vox_happiness", "vox_guards", "vox_patrols", "vox_cleric_magic", "vox_village_life", "vox_hostile", "vox_village_work"]);
     for k in &subs {

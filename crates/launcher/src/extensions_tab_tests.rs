@@ -167,7 +167,8 @@ fn every_page_draws() {
 fn the_villagers_page_lists_one_switch_and_the_parts_fold_out_under_it() {
     let rows = page_rows(PageId::Villagers, &vulkan_build());
     let listed: Vec<&str> = rows.iter().filter(|s| listed_on_page(s)).map(|s| s.key).collect();
-    assert_eq!(listed, ["villager_overhaul"]);
+    // (Villager Looks is the client's own switch, not a part of the overhaul)
+    assert_eq!(listed, ["vox_looks", "villager_overhaul"]);
     assert_eq!(rows.iter().filter(|s| s.parent == Some("villager_overhaul")).count(), 9);
     // no other page loses a row
     for (id, _) in page_list(&vulkan_build()).into_iter().filter(|(id, _)| *id != PageId::Villagers) {
