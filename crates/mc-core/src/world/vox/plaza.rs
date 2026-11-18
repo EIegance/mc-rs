@@ -221,7 +221,11 @@ impl World {
         let (nspots, cur, groups) = {
             let p = self.vox.as_ref()?.rt.plazas.get(&key).filter(|p| p.heart == bell && !p.spots.is_empty())?;
             if is_food_role(v.prof) {
-                return Some((PHASE_PLAZA, tup(p.stalls[(uh % p.stalls.len() as u64) as usize])));
+                // (AI-5: the stall the uuid says, the other one when another food role stands at it)
+                let n = p.stalls.len();
+                let stalls: Vec<[i32; 3]> = (0..n).map(|i| p.stalls[((uh % n as u64) as usize + i) % n]).collect();
+                let pick = stalls.iter().copied().find(|c| self.vox_stand_free(e.id, tup(*c))).unwrap_or(stalls[0]);
+                return Some((PHASE_PLAZA, tup(pick)));
             }
             (p.spots.len(), p.slots.get(&e.id).copied(), p.members.len())
         };
@@ -258,13 +262,22 @@ impl World {
         }
         // the group's spot this epoch, and the villager's cell on the circle around it (radius 1, 2 for the fifth member on)
         let spot = self.vox.as_ref()?.rt.plazas.get(&key)?.spots[(group as usize + epoch.max(0) as usize) % nspots];
-        let (ox, oz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][idx as usize % 4];
-        let r = 1 + i32::from(idx) / 4;
+        // (AI-5, `stand.rs`: a cell another villager holds - two groups on one spot, a stall's role - is passed over for the next one round the circle, then
+        // the circle one block further out)
+        let r0 = 1 + i32::from(idx) / 4;
         let mut cell = spot;
-        for dy in [0, -1, 1] {
-            if self.plaza_cell_ok(spot[0] + ox * r, spot[1] + dy, spot[2] + oz * r) && d2xz([spot[0] + ox * r, 0, spot[2] + oz * r], bell) >= 4 {
-                cell = [spot[0] + ox * r, spot[1] + dy, spot[2] + oz * r];
-                break;
+        'pick: for k in 0..12usize {
+            let (ox, oz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(idx as usize + k) % 4];
+            let r = r0 + (k / 4) as i32;
+            for dy in [0, -1, 1] {
+                let c = [spot[0] + ox * r, spot[1] + dy, spot[2] + oz * r];
+                if self.plaza_cell_ok(c[0], c[1], c[2]) && d2xz([c[0], 0, c[2]], bell) >= 4 {
+                    if self.vox_stand_free(e.id, tup(c)) {
+                        cell = c;
+                        break 'pick;
+                    }
+                    break;
+                }
             }
         }
         if let Some(p) = self.vox.as_mut()?.rt.plazas.get_mut(&key) {

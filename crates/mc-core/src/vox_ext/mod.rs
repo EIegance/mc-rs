@@ -102,6 +102,9 @@ pub struct VoxWalk {
     pub sidestepped: bool,
     pub failed: [(i32, i32, i32); 4],
     pub failed_n: u8,
+    /// AI-5 (M6): the walker gives way (steps aside, waits) until this world time (0: it does not); the villager it nudged at its last stuck check.
+    pub yield_until: i64,
+    pub nudged: u64,
 }
 
 /// H4 (F8): what a patrol remembers of itself (runtime; `VoxRuntime::squads`, by (the vanilla village arena index of its guards, patrol id)): its leader
@@ -201,6 +204,8 @@ pub struct VoxRuntime {
     pub threat: crate::world::vox::threat::ThreatRt,
     /// VOX-MOMENTS: the due village-life moments, the rain and harvest marks (`world/vox/moments.rs`; never saved).
     pub life: moments::LifeRt,
+    /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
+    pub stand: crate::world::vox::stand::StandRt,
 }
 
 impl VoxRuntime {

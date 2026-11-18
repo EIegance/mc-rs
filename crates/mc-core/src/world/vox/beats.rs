@@ -529,7 +529,9 @@ impl World {
         let (tx, ty, tz) = target;
         let near = match kind {
             K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
-            K_PLAY | K_SIT | K_GATE | K_DOOR | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
+            // (AI-5 / audit M10: at the own door the villager stands on its cell inside, not in the doorway 2 blocks short of it)
+            K_DOOR => dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
+            K_PLAY | K_SIT | K_GATE | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
         if !near {
