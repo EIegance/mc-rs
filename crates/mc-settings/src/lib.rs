@@ -357,6 +357,23 @@ pub enum Shown {
     With(&'static str),
 }
 
+/// Which part of the client holds a row's value (the file `rust-extensions.txt` has them all; this says which typed view reads and writes the
+/// word in the running game). The game's screens route an edit by it, and the tests keep it equal to the code's own key lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// `gfx_options` (the graphics options; the default of a client row: a new key that is in no other view fails the registry test).
+    Gfx,
+    /// `ext_options` (the extension options; the keys of `ext_options::KEYS`, which the integrated server and the live hooks read).
+    Ext,
+    /// `settings_store` only: no typed view, the feature reads the word from the store (a module's own words, option hints, the Backports
+    /// switches, the update switches).
+    Store,
+    /// A key of the dedicated server's `server.properties`: no client view.
+    Server,
+    /// No value: the row opens a screen (`Control::Editor`).
+    None,
+}
+
 /// One key.
 #[derive(Clone, Copy, Debug)]
 pub struct Setting {
@@ -378,6 +395,8 @@ pub struct Setting {
     /// Old environment variable names still honoured (`MC_GFX_<KEY>`, `MC_CTRL_SPRINT`, ...).
     pub env_aliases: &'static [&'static str],
     pub shown: Shown,
+    /// Which part of the client stores the word ([`View`]).
+    pub view: View,
     /// The big page of the game's screen this row is on (SET-UI).
     pub ui: UiPage,
     /// The header within that page; one of `ui.categories()`. Empty means not placed yet (a test refuses it).
@@ -455,7 +474,7 @@ impl Setting {
     }
 
     const fn new(key: &'static str, page: PageId, label: &'static str, control: Control, default: DefaultValue, apply: Apply) -> Setting {
-        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere, ui: UiPage::Interface, category: "", cost: None }
+        Setting { key, page, label, control, default, apply, renderer: Renderer::Both, side: Side::Client, needs: None, hint: "", env_aliases: &[], shown: Shown::Everywhere, view: if matches!(control, Control::Editor(_)) { View::None } else { View::Gfx }, ui: UiPage::Interface, category: "", cost: None }
     }
 
     /// Places the row on a big page under a category header (SET-UI).
@@ -500,7 +519,17 @@ impl Setting {
     }
 
     const fn dedicated(self) -> Setting {
-        Setting { side: Side::Dedicated, ..self }
+        Setting { side: Side::Dedicated, view: View::Server, ..self }
+    }
+
+    /// The row's word is an extension option ([`View::Ext`]).
+    const fn ext(self) -> Setting {
+        Setting { view: View::Ext, ..self }
+    }
+
+    /// The row's word has no typed view, the store holds it ([`View::Store`]).
+    const fn store(self) -> Setting {
+        Setting { view: View::Store, ..self }
     }
 
     const fn shown(self, shown: Shown) -> Setting {

@@ -98,7 +98,7 @@ impl Category {
 }
 
 /// The options file's keys, in the order of [`ALL`].
-pub const KEYS: [&str; 10] = [
+pub const KEYS: &[&str] = [
     "sound_master",
     "sound_music",
     "sound_jukebox",

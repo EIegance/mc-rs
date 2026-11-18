@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The keys in the order of the file (the tests pin the file order with it).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: [&str; 4] = ["shine_emissive", "shine_glow", "shine_tint", "shine_bloom"];
+pub const KEYS: &[&str] = ["shine_emissive", "shine_glow", "shine_tint", "shine_bloom"];
 
 /// `shine_glow` in per cent: the default.
 pub const DEFAULT_GLOW: u8 = 100;

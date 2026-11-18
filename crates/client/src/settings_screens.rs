@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mc_settings::{Apply, Control, Cost, Setting, Shown, UiPage, SEARCH_PAGES, UI_PAGES};
+use mc_settings::{Apply, Control, Cost, Setting, UiPage, View, SEARCH_PAGES, UI_PAGES};
 use render_gl::gl;
 
 use crate::gui::{self, Button};
@@ -53,7 +53,25 @@ pub fn snapshot() -> Values {
     snapshot_of(&gfx_options::current(), &ext_options::current(), settings_store::option_hints())
 }
 
-/// The words of the graphics options, the extension options and Option Hints.
+/// Whether the registry's default of a toggle is on (the word of a row whose file has no line for it).
+pub fn registry_default_on(key: &str) -> bool {
+    mc_settings::setting(key).and_then(|s| s.default_value(gfx_options::vulkan_running(), cfg!(feature = "perf-layer"))) == Some("on")
+}
+
+/// The word of a [`View::Store`] row in a store's map: the file's (or `MC_OPT_<KEY>`'s) word when the row accepts it, else the registry's default.
+fn store_word(s: &Setting, file: Option<&str>, env: Env) -> Option<String> {
+    let default = s.default_value(env.vulkan_running, env.perf_layer_build);
+    match file {
+        Some(w) if matches!(s.control, Control::Toggle) => match settings_store::parse_bool(w) {
+            Some(b) => Some(if b { "on" } else { "off" }.to_string()),
+            None => default.map(str::to_string),
+        },
+        Some(w) if s.accepts(w) => Some(w.to_string()),
+        _ => default.map(str::to_string),
+    }
+}
+
+/// The words of the graphics options, the extension options and Option Hints; the rows of [`View::Store`] are read from the store.
 pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions, option_hints: bool) -> Values {
     let mut m: HashMap<String, String> = gfx_options::entries(gfx).into_iter().collect();
     for k in ext_options::KEYS {
@@ -61,31 +79,47 @@ pub fn snapshot_of(gfx: &gfx_options::GfxOptions, ext: &ext_options::ExtOptions,
             m.insert((*k).to_string(), v);
         }
     }
+    // (the rows no typed view holds: the store's word, or the registry's default when the file says nothing)
+    let env = env();
+    for s in mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store) {
+        let file = settings_store::with(|st| st.effective(s.key, &|name| std::env::var(name).ok()));
+        if let Some(w) = store_word(s, file.as_deref(), env) {
+            m.insert(s.key.to_string(), w);
+        }
+    }
     m.insert("option_hints".to_string(), if option_hints { "on" } else { "off" }.to_string());
+    // (the modules whose words are cleaned up by their own parsers)
     m.extend(crate::inv_sort::words());
     m.extend(crate::mouse_tweaks::words());
     m.extend(crate::orbit_cam::words());
     m.extend(crate::voice::words());
     m.extend(crate::lod_cfg::words());
     m.extend(crate::backport::words());
-    // (the Backports switches, which the launcher also writes: no typed view, the store holds them; absent means on)
-    for s in mc_settings::SETTINGS.iter().filter(|s| s.shown == Shown::Launcher) {
-        m.insert(s.key.to_string(), if settings_store::bool_value(s.key).unwrap_or(true) { "on" } else { "off" }.to_string());
-    }
     m.insert(crate::hires_shot::SETTING.to_string(), crate::hires_shot::word());
-    m.insert("f3_day_counter".to_string(), if crate::settings_store::f3_day_counter() { "on" } else { "off" }.to_string());
-    m.insert("tab_ping_number".to_string(), if crate::settings_store::tab_ping_number() { "on" } else { "off" }.to_string());
-    m.insert("update_from_servers".to_string(), if crate::settings_store::update_from_servers() { "on" } else { "off" }.to_string());
-    m.insert("update_auto".to_string(), if crate::settings_store::update_auto() { "on" } else { "off" }.to_string());
     Values(m)
 }
 
-/// The keys changed in this run that only a restart applies, and the ones only the next world applies.
+/// The words of the [`View::Store`] rows in a store's file (the start of the run: what the rows said when the game opened).
+fn store_words(map: &HashMap<String, String>, env: Env) -> HashMap<&'static str, Option<String>> {
+    mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store).map(|s| (s.key, store_word(s, map.get(s.key).map(String::as_str), env))).collect()
+}
+
+/// The keys changed in this run that only a restart applies, and the ones only the next world applies. Every row counts, whichever part of the
+/// client holds its word: the extension options against their start, the other store rows against the file as it was when the game opened.
 fn pending() -> (Vec<&'static str>, Vec<&'static str>) {
     let mut restart = gfx_options::pending_restart();
     restart.extend(ext_options::pending_restart());
     let (start, now) = (ext_options::start(), ext_options::current());
-    let world = settings_store::keys_applying(Apply::NextWorld).into_iter().filter(|k| ext_options::KEYS.contains(k) && start.get(k) != now.get(k)).collect();
+    let mut world: Vec<&'static str> = settings_store::keys_applying(Apply::NextWorld).into_iter().filter(|k| ext_options::KEYS.contains(k) && start.get(k) != now.get(k)).collect();
+    let env = env();
+    let (was, is) = settings_store::with(|st| (store_words(st.start_map(), env), store_words(st.map(), env)));
+    for s in mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store && was.get(s.key) != is.get(s.key)) {
+        match s.apply {
+            Apply::Restart => restart.push(s.key),
+            Apply::NextWorld => world.push(s.key),
+            Apply::Live => {}
+        }
+    }
     (restart, world)
 }
 
@@ -93,6 +127,12 @@ fn pending() -> (Vec<&'static str>, Vec<&'static str>) {
 /// the options are saved). The render distance also moves `viewDistance` of options.txt to the nearest preset, as the slider of Video Settings does
 /// (the caller saves the options).
 pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
+    apply_edits(&mut |chunks| ctx.options.view_distance = gfx_options::nearest_preset(chunks), edits, env);
+}
+
+/// [`apply`] with the options' view distance behind `set_view_distance` (the part a test has no `Ctx` for). Each row goes where its
+/// [`Setting::view`] says.
+fn apply_edits(set_view_distance: &mut dyn FnMut(i32), edits: &[(&'static Setting, Edit)], env: Env) {
     let mut gfx: Vec<(&str, Option<String>)> = Vec::new();
     for (s, edit) in edits {
         let word = match edit {
@@ -100,20 +140,27 @@ pub fn apply(ctx: &mut Ctx, edits: &[(&'static Setting, Edit)], env: Env) {
             Edit::Remove => None,
             Edit::Default => s.default_value(env.vulkan_running, env.perf_layer_build).map(str::to_string),
         };
-        if s.key == "option_hints" || s.key == crate::hires_shot::SETTING || crate::inv_sort::KEYS.contains(&s.key) || crate::mouse_tweaks::KEYS.contains(&s.key) || crate::orbit_cam::KEYS.contains(&s.key) || crate::voice::KEYS.contains(&s.key) || crate::lod_cfg::KEYS.contains(&s.key) || crate::backport::KEYS.contains(&s.key) || s.shown == Shown::Launcher {
-            settings_store::with(|st| st.set(s.key, word.as_deref()));
-            settings_store::save_if_dirty();
-        } else if ext_options::KEYS.contains(&s.key) {
-            if let Some(w) = &word {
-                ext_options::edit(s.key, w);
+        match s.view {
+            View::Store => {
+                settings_store::with(|st| st.set(s.key, word.as_deref()));
+                settings_store::save_if_dirty();
             }
-        } else if let (true, Some(n)) = (s.key.starts_with("render_distance"), word.as_deref().and_then(|w| w.parse::<i32>().ok())) {
-            eprintln!("[client] graphics option {} = {n}", s.key);
-            let chunks = gfx_options::set_render_distance(n);
-            ctx.options.view_distance = gfx_options::nearest_preset(chunks);
-        } else {
-            eprintln!("[client] graphics option {} = {}", s.key, word.as_deref().unwrap_or("(removed)"));
-            gfx.push((s.key, word));
+            View::Ext => {
+                if let Some(w) = &word {
+                    ext_options::edit(s.key, w);
+                }
+            }
+            View::Gfx => {
+                if let (true, Some(n)) = (s.key.starts_with("render_distance"), word.as_deref().and_then(|w| w.parse::<i32>().ok())) {
+                    eprintln!("[client] graphics option {} = {n}", s.key);
+                    set_view_distance(gfx_options::set_render_distance(n));
+                } else {
+                    eprintln!("[client] graphics option {} = {}", s.key, word.as_deref().unwrap_or("(removed)"));
+                    gfx.push((s.key, word));
+                }
+            }
+            // (a dedicated server's key, a row that opens a screen: nothing in the client to edit)
+            View::Server | View::None => {}
         }
     }
     if !gfx.is_empty() {

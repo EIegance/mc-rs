@@ -31,7 +31,7 @@ use crate::gfx_options::parse_bool;
 
 /// The keys in the order of the file.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: [&str; 2] = ["biome_atmosphere", "atmos_particles"];
+pub const KEYS: &[&str] = ["biome_atmosphere", "atmos_particles"];
 
 /// `atmos_particles`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
