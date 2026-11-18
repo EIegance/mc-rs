@@ -25,7 +25,7 @@ pub fn duty_applies(cfg: &VoxConfig, v: &VoxVillager) -> bool {
 
 impl World {
     /// Whether the alarm of the guard's village rings now.
-    fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
+    pub(in crate::world) fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
         let Some(vox) = self.vox.as_ref().filter(|v| !v.rt.alarm.is_empty()) else { return false };
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
         crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&vox.villages[ri].id).copied(), self.time)

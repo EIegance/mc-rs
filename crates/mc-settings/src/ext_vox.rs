@@ -192,7 +192,7 @@ add("Schedule", "life.dusk-watch", ExtKind::Bool, "true", &["Children stay up to
     add("Guards", "guard.path-max", int(8, 256), "48", &["Longest path to a hunting spot.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "guard.hunt-spot-radius", int(1, 64), "12", &["Blocks around the spot in which a guard hunts.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "guard.go-home-distance", int(1, 256), "32", &["Blocks beyond the village radius at which a guard goes home.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
-    add("Guards", "guard.go-home-health", float(0.0, 1.0), "0.4", &["Health fraction below which a guard goes home.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
+    add("Guards", "guard.go-home-health", float(0.0, 1.0), "0.25", &["Health fraction below which a guard goes home.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "morale.start", int(0, 100), "50", &["Morale of a new guard.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "morale.kill", int(0, 100), "10", &["Morale gained per hostile kill.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
     add("Guards", "morale.dawn-loss", int(0, 100), "15", &["Morale lost at each dawn.", "Part of the villager overhaul; see docs/extensions/villagers/PLAN.md."]);
@@ -229,7 +229,7 @@ add("Schedule", "life.dusk-watch", ExtKind::Bool, "true", &["Children stay up to
     add("Patrols and ranks", "rank.centurion-damage", float(0.0, 10.0), "1.0", &["Extra melee damage of a Centurion.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "rank.aura-radius", int(1, 64), "12", &["Blocks around its Centurion in which members get the aura.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "rank.aura-damage", float(1.0, 10.0), "1.1", &["Damage factor of a member inside its Centurion's aura.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
-    add("Patrols and ranks", "rank.aura-retreat", float(0.0, 1.0), "0.25", &["Health fraction below which an aura member retreats (otherwise guard.go-home-health).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Patrols and ranks", "rank.aura-retreat", float(0.0, 1.0), "0.15", &["Health fraction below which an aura member retreats (otherwise guard.go-home-health).", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "rank.overtake-margin", int(1, 100), "2", &["Form (kills of the last 3 nights) a lower rank needs over the holder to swap places.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "merit.kill", int(0, 100), "1", &["Merit per hostile kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Patrols and ranks", "merit.witch-kill", int(0, 100), "2", &["Merit per witch kill.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
@@ -358,7 +358,7 @@ add("Performance", "dawn.read-budget", int(64, 1000000), "4096", &["Block reads 
     add("Village work", "smith.pieces-mid", int(0, 9), "2", &["Gear pieces a smith makes per work day at levels 3 and 4.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "smith.pieces-high", int(0, 9), "3", &["Gear pieces a smith makes per work day at level 5.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "fletcher.bows", int(0, 9), "1", &["Bows a fletcher makes per work day, while its store holds fewer than two.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
-    add("Village work", "fletcher.arrows", int(0, 64), "16", &["Arrows a fletcher makes per work day, while its store holds fewer than 64.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
+    add("Village work", "fletcher.arrows", int(0, 64), "32", &["Arrows a fletcher makes per work day, while its store holds fewer than 128.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "deliver.give-up", int(200, 24000), "2400", &["Ticks a carrier may be on its way before it puts the item back in its store.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "porter.max-per-village", int(0, 64), "4", &["Unemployed villagers (never nitwits) a village uses as porters; 0: none.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);
     add("Village work", "elder.work-end", int(0, 24000), "7000", &["Time of day at which a Master (an elder) stops working.", "Part of the villager overhaul alpha 5; see docs/extensions/villagers/ALPHA5.md."]);

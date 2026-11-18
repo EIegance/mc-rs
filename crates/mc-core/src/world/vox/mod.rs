@@ -14,6 +14,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod day;
+pub mod archers;
 pub mod deliver;
 pub mod duty;
 pub mod errand;
@@ -44,6 +45,7 @@ pub mod schedule;
 pub mod show;
 pub mod sleep;
 pub mod stores;
+pub mod tactics; // VOX-TACTICS hook
 pub mod tiers;
 pub mod village_data;
 pub mod walk;

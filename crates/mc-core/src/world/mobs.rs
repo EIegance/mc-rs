@@ -3473,6 +3473,8 @@ impl World {
             self.vox_ensure_goal(g);
             self.vox_ensure_guard(g, ts, ax);
             self.vox_archer_tick(e, l, g, ax);
+            // VOX-TACTICS hook 1: the guard's stance for this fight (`vox/tactics.rs`)
+            self.vox_tactics_tick(e, l, ax);
             if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
                 self.vox_ensure_bandit(g, ts, ax);
             }
@@ -3623,7 +3625,9 @@ impl World {
                     let (pause, s) = (*pause_when_idle, *speed);
                     let hunt_gate = if ax.hunter { self.hunt_gate(e, l, &ax.hunt_cd, t) } else { super::deep_hunt::HuntGate::Vanilla };
                     let dmd_ai = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) };
-                    if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
+                    if ax.kind == MobKind::Villager && self.vox_tactics_move(e, l, nav, ax) {
+                        // VOX-TACTICS hook 3: a guard holding a place does not chase (it still strikes within reach, below)
+                    } else if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
                         // DEEP-HUNT: the target is far or out of sight: re-plan on the cadence, no Random draw
                         if hunt_gate == super::deep_hunt::HuntGate::Replan {
                             self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
@@ -3698,7 +3702,11 @@ impl World {
                     if let Some(st) = ax.dmd.as_mut().filter(|st| st.aim) {
                         st.aim_observe(tx, tz, self.time);
                     }
-                    if !(d > range_sq) && *seen_target_ticks >= 20 {
+                    if ax.kind == MobKind::Villager && self.vox_tactics_move(e, l, nav, ax) {
+                        // VOX-TACTICS hook 2: a guard holding a place does not walk at its target
+                    } else if !(d > range_sq) && (*seen_target_ticks >= 20 || (ax.kind == MobKind::Villager && sees)) {
+                        // (VOX H3: a guard that has its target in range and in sight stands and shoots at once: the skeleton's 20 ticks of advance would walk it into sword range
+                        // before the first arrow)
                         nav.path = None;
                     } else if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
                         // DMD-AI: on the cadence, to the approach point (or where the target was last seen), not a search every tick

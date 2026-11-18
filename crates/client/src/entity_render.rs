@@ -2026,7 +2026,8 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
                 if let Some(m) = armor_model(r, k, layer, eq) {
                     unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
                     let mut aa = a.clone();
-                    aa.aiming_bow = false;
+                    // (H3: a guard's armour arms follow its aiming arms; the skeleton's and the player's armour keep the 1.6.4 behaviour)
+                    aa.aiming_bow = a.aiming_bow && matches!(k, Kind::Villager { .. });
                     m.render(&aa, SCALE);
                 }
             }
@@ -2441,6 +2442,8 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     if let Kind::Villager { vox, .. } = k {
         // A5-2: the armour layers of a guard run the same biped animation as its arms (`Villager::render_guard`)
         a.item_right = i32::from(vox.gear.arms == crate::vox_show::ArmsMode::Weapon);
+        // H3: a guard with the bow in hand aims (the skeleton's pose, `entity_model::aimed_bow_arms`)
+        a.aiming_bow = vox.guard && vox.gear.aim;
     }
     if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3

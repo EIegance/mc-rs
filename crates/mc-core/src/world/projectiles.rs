@@ -598,6 +598,10 @@ impl World {
                     if !e.has_collision() || (Some(id) == a.shooter && a.in_air_ticks < 5) {
                         continue;
                     }
+                    // VOX H3 (F4): a guard's arrow passes through the villagers and golems of its side and the players of its Ledger (nothing without the overhaul)
+                    if self.vox.is_some() && self.vox_arrow_passes(a.shooter, id) {
+                        continue;
+                    }
                     e.base().shape
                 }
             };
@@ -1146,6 +1150,17 @@ impl World {
     /// the target (`setPositionAndAngles` with the angles to it), aimed at a third of the target's height above its box
     /// bottom plus 0.2 per block of distance; `dispense` draws the spread from the arrow's own Random. Less than 1e-7
     /// away horizontally it is left where it is.
+    /// VOX H3 (F1): the arrow of a guard: aimed like the skeleton's (launch speed 1.6) with its own spread and a fixed damage; the bow's sound; not picked up.
+    pub(super) fn vox_guard_arrow(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64, damage: f64, spread: f32) {
+        let eye = l.eye_height(e);
+        let mut a = self.new_aimed_arrow(e, eye, target, 1.6f32, spread, None);
+        a.damage = damage;
+        a.pickup = 0;
+        let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
+        self.living_sound(e, "random.bow", 1.0f32, pitch);
+        self.add_entity(Entity::Arrow(a));
+    }
+
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     fn new_aimed_arrow(&mut self, shooter: &EntityBase, eye: f32, target: u64, speed: f32, divergence: f32, dmd_aim: Option<&crate::dmd_ext::aim::DmdAim>) -> crate::entity::ArrowEntity {
         let mut a = crate::entity::ArrowEntity::new_unsized(self.entity_randoms);

@@ -149,6 +149,8 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
+    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. Runtime only.
+    pub aggressors: std::collections::HashSet<(u64, (i32, i32, i32))>,
     /// A4-6: the spawn points of the online players of this world (rebuilt every 100 ticks; a bed slept in is added at once), the spawn points of the saved
     /// players (pushed by the server from `players/*.dat`), and the tick of the last rebuild. A villager never claims a bed that is one of them.
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
@@ -161,6 +163,9 @@ pub struct VoxRuntime {
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
     /// H1: the farmland cell a farmer is on its way to (cell -> (farmer entity id, world time the claim ends)); another farmer skips it.
     pub field_claims: std::collections::HashMap<[i32; 3], (u64, i64)>,
+    /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
+    /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
+    pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
     /// VOX fisher: each fisherman's (entity id) fishing spots and the stage of its throw (`world/vox/fisher.rs`); runtime, never saved.
@@ -169,6 +174,8 @@ pub struct VoxRuntime {
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
     /// K2/K3 (children): the chase targets, the play cap, the bed jumps and the held tokens (`kids::KidsRt`; caches, never saved).
     pub kids: kids::KidsRt,
+    /// VOX-TACTICS hook: the guards' fight stances (`world/vox/tactics.rs`), runtime only.
+    pub tactics: crate::world::vox::tactics::TacticsRt,
 }
 
 impl VoxRuntime {
