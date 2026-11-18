@@ -179,6 +179,8 @@ impl World {
         }
         let (prof, level) = (v.prof.id(), v.level);
         self.vox_chron(vidx, |d| crate::vox_ext::chronicle::level_row(d, true, prof, level));
+        // K2 (audit 2026-11-18): the top level by trade XP is the village's moment too (VOX-MOMENTS hook 6, as at a dawn)
+        self.vox_moments_mastered(vidx, e.uuid, level);
         // the new level's offers now (the dawn would roll them a night later)
         if cfg.parts.economy && crate::vox_ext::prof::trades(v.prof) {
             v.cycle = crate::vox_ext::trades::cycle_of(self.time / 24000, cfg);
@@ -365,12 +367,13 @@ impl World {
     /// The dawn evaluation of one villager (plan 1.3-1.5, 1.7).
     fn vox_dawn_eval(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, day: i64) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
+        let prev_eval = v.eval_day;
         v.eval_day = day;
         v.flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
         if ax.age < 0 {
             // K1 (children, `kids.rs`): the meals it missed and its rate of growth
             if cfg.parts.work {
-                self.vox_kid_dawn(cfg, e, &mut v);
+                self.vox_kid_dawn(cfg, e, &mut v, prev_eval);
             }
             ax.vil.vox = Some(Arc::new(v));
             return;

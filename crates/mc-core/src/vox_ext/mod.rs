@@ -169,8 +169,8 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
-    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. Runtime only.
-    pub aggressors: std::collections::HashSet<(u64, (i32, i32, i32))>,
+    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. The value is the world time of the last hit (the grudge ends `archers::AGGRESSOR_FORGIVE` ticks later). Runtime only.
+    pub aggressors: std::collections::HashMap<(u64, (i32, i32, i32)), i64>,
     /// A4-6: the spawn points of the online players of this world (rebuilt every 100 ticks; a bed slept in is added at once), the spawn points of the saved
     /// players (pushed by the server from `players/*.dat`), and the tick of the last rebuild. A villager never claims a bed that is one of them.
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
@@ -186,6 +186,8 @@ pub struct VoxRuntime {
     /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
     /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
     pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
+    /// G2: the world time a guard last swapped bow and sword (guard entity id -> time): the swap waits `archers::WEAPON_HOLD` ticks.
+    pub weapon_swap: std::collections::HashMap<u64, i64>,
     /// H4: the patrols' leaders, headings and member lists (`world/vox/patrols.rs`), and the villager queries made for those lists (a counter for the
     /// tests and benches, like `path_budget.searches`).
     /// Keyed by (the VOX village id, the patrol id; user 2026-11-17).

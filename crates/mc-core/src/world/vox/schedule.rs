@@ -97,6 +97,13 @@ impl World {
             }
             // alpha 5 (A5-6): the moon week bends the children's day too, and on a shadow day a child follows a worker
             let cst = self.vox_child_st(&cfg, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000));
+            // K1 (audit 2026-11-18): a child joins the village's events (the puddles at the bell, the feast, the vigil) and goes to bed at the siege alarm; a birth pick
+            // (an adult's) is not for a child
+            if let Some(r) = self.vox_events_pick(&cfg, v, ax, tod) {
+                if matches!(r.0, PHASE_EVENT | PHASE_SLEEP) && !(r.0 == PHASE_EVENT && self.vox_unreach_mask(e.id) & unreach::bit(unreach::EVENT) != 0) {
+                    return r;
+                }
+            }
             if cfg.parts.work {
                 if let Some(p) = self.vox_child_shadow(&cfg, e, cst) {
                     return p;
@@ -316,6 +323,10 @@ impl World {
         if let Goal::VoxSchedule { phase, crop, .. } = goal {
             *phase = PHASE_NONE;
             *crop = None;
+        }
+        // G4 (audit 2026-11-18): a farmer interrupted on its way to a field cell lets the claim go (another farmer would skip the cell for 400 ticks)
+        if let Some(w) = self.vox.as_mut().filter(|w| !w.rt.field_claims.is_empty()) {
+            w.rt.field_claims.retain(|_, (owner, _)| *owner != id);
         }
         if !keep {
             nav.path = None;

@@ -282,6 +282,33 @@ fn vox_a59_a_guard_on_duty_with_a_bow_and_arrows_shoots_the_zombie_and_the_bow_w
 }
 
 #[test]
+fn g2_a_guard_keeps_the_bow_for_the_hold_time_before_the_sword_comes_back() {
+    let mut w = flat(VoxConfig::default());
+    village_at_post(&mut w);
+    let g = guard(&mut w, 0.5, 0.5, &[bow(0), ItemStack::new(ARROW, 60, 0)]);
+    let z = zombie_at(&mut w, 12.5, 0.5);
+    set_target(&mut w, g, z);
+    let (mut bow_at, mut sword_at) = (None, None);
+    for t in 0..400i64 {
+        // (far until the bow is out, then the enemy is at the guard's side: the old rule swapped back within 5 ticks)
+        if bow_at.is_none() {
+            pin(&mut w, z, 12.5, 0.5);
+        } else {
+            pin(&mut w, z, 1.5, 0.5);
+        }
+        run(&mut w, 6000 + t, 1);
+        let in_hand = mob(&w, g).living.equipment[0].as_ref().map(|s| s.id);
+        if bow_at.is_none() && in_hand == Some(BOW) {
+            bow_at = Some(t);
+        } else if bow_at.is_some() && sword_at.is_none() && in_hand == Some(SWORD) {
+            sword_at = Some(t);
+        }
+    }
+    let (b, s) = (bow_at.expect("the bow came out"), sword_at.expect("the sword came back"));
+    assert!(s - b >= super::archers::WEAPON_HOLD - 10, "the bow stayed {} ticks", s - b);
+}
+
+#[test]
 fn vox_a59_out_of_arrows_the_guard_takes_the_sword_back_and_fights_in_melee() {
     let mut w = flat(VoxConfig::default());
     village_at_post(&mut w);
@@ -343,7 +370,7 @@ mod h3 {
     use crate::vox_ext::work::Store;
 
     fn sit(dist: f64) -> BowSituation {
-        BowSituation { dist, dy: 0.0, unreachable: false, sees: true, ally_in_line: false, using: false }
+        BowSituation { dist, dy: 0.0, unreachable: false, sees: true, using: false }
     }
 
     fn post(bows: i32, arrows: i32) -> Store {
@@ -371,7 +398,6 @@ mod h3 {
 
     #[test]
     fn vox_h3_no_shot_through_a_villager_or_a_wall_and_the_sword_when_close() {
-        assert!(!use_bow(&BowSituation { ally_in_line: true, ..sit(12.0) }), "a villager in the line");
         assert!(!use_bow(&BowSituation { sees: false, unreachable: true, ..sit(12.0) }), "no line of sight");
         // swaps to the sword when close, whatever else holds
         assert!(!use_bow(&BowSituation { unreachable: true, dy: 5.0, using: true, ..sit(3.4) }));
@@ -691,8 +717,9 @@ mod h3 {
             (out, count(&w, POST, ARROW))
         };
         assert!(bow_in_first_ticks(None).0, "a clear line: the bow comes out");
-        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| villager_at(w, 7.5, 0.5, Prof::Farmer))), (false, 30), "a villager in the line");
-        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| golem_at(w, 7.5, 0.5))), (false, 30), "a golem in the line");
+        // G2 (audit 2026-11-18): the arrows fly through villagers and golems, so they no longer veto the bow (a crowd made the guards flip weapons)
+        assert!(bow_in_first_ticks(Some(|w: &mut World| villager_at(w, 7.5, 0.5, Prof::Farmer))).0, "a villager in the line: the bow still comes out");
+        assert!(bow_in_first_ticks(Some(|w: &mut World| golem_at(w, 7.5, 0.5))).0, "a golem in the line: the bow still comes out");
     }
 
     #[test]
@@ -752,7 +779,7 @@ mod h3 {
         assert!(w.vox_arrow_passes(Some(g), vil) && w.vox_arrow_passes(Some(g), golem) && w.vox_arrow_passes(Some(g), other_guard));
         assert!(!w.vox_arrow_passes(Some(g), z), "a zombie is hit");
         assert!(!w.vox_arrow_passes(Some(g), bandit), "a bandit is hit");
-        assert!(!w.vox_arrow_passes(Some(g), eve), "a stranger is hit (no Ledger: everyone is one)");
+        assert!(!w.vox_arrow_passes(Some(g), eve), "a stranger is hit (no Ledger: everyone is one; user 2026-11-18: that is fine)");
         assert!(!w.vox_arrow_passes(Some(vil), other_guard), "only a guard's arrows pass");
         assert!(!w.vox_arrow_passes(Some(z), vil) && !w.vox_arrow_passes(None, vil));
         // a member of the village's Ledger is passed too
@@ -837,6 +864,36 @@ mod h3 {
         assert!(w.vox.as_ref().unwrap().rt.aggressors.is_empty());
         run(&mut w, 6260, 80);
         assert_eq!(target_of(&w, g), None, "a member is never a target");
+    }
+
+    #[test]
+    fn vox_h3_a_guard_forgives_a_player_300_ticks_after_its_last_hit_and_a_new_hit_renews_the_grudge() {
+        use super::super::archers::AGGRESSOR_FORGIVE;
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[]);
+        let vil = villager_at(&mut w, 6.5, 0.5, Prof::Farmer);
+        let eve = player_at(&mut w, "Eve", 10.5, 0.5);
+        arena_village(&mut w, &[g, vil]);
+        run(&mut w, 6000, 10);
+        let centre = w.vox.as_ref().unwrap().villages[0].center;
+        let near = |w: &World| {
+            let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
+            w.vox_nearest_aggressor(&m.base, &ctx_of(m))
+        };
+        player_hits(&mut w, vil, eve);
+        assert!(w.vox_aggressor_active(eve, centre) && near(&w) == Some(eve));
+        // a second hit 200 ticks later renews it
+        w.time = 6000 + 200;
+        player_hits(&mut w, vil, eve);
+        w.time = 6000 + 200 + AGGRESSOR_FORGIVE - 1;
+        assert!(w.vox_aggressor_active(eve, centre), "still hunted 299 ticks after the last hit");
+        assert_eq!(near(&w), Some(eve));
+        w.time = 6000 + 200 + AGGRESSOR_FORGIVE;
+        assert!(!w.vox_aggressor_active(eve, centre), "forgiven 300 ticks after the last hit");
+        assert_eq!(near(&w), None, "no target any more");
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
+        assert!(!w.vox_guard_defends(&m.living, &ctx_of(m), eve), "the guard does not take the forgiven player");
     }
 
     #[test]

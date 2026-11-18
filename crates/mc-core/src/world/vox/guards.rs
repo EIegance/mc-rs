@@ -121,7 +121,8 @@ impl World {
         }
         // VOX-TACTICS hook: a guard that just held its wall or its ground watches from there a few seconds
         if let Some(c) = self.vox_tactics_watch_cell(e.id) {
-            return Some((super::schedule::PHASE_WORK, c));
+            // (G3, audit 2026-11-18: the watch stands at the cell, it is not work strokes)
+            return Some((super::schedule::PHASE_POST, c));
         }
         let duty = super::duty::duty_applies(cfg, v);
         if duty {

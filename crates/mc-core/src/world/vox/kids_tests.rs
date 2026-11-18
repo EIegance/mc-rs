@@ -477,3 +477,47 @@ fn k3_children_with_the_work_part_off_keep_the_alpha_3_play() {
     run(&mut w, 6000, 200);
     assert!(age_of(&w, id) - a0 >= 190, "no pull-back with the part off");
 }
+
+// ---- K1 (audit 2026-11-18): children join the village events ----
+
+fn phase_of(w: &World, id: u64) -> u8 {
+    match &w.entity_map[&id] {
+        Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// A child of the play village (the record, the arena village and the bell set) and its id.
+fn event_kid(w: &mut World) -> u64 {
+    w.vox.as_mut().unwrap().villages.push(crate::vox_ext::VoxVillage { id: 1, center: (0, 61, 0), radius: 40, ..Default::default() });
+    let mut v = kid_rec(20);
+    (v.bed, v.bell) = (Some([20, 61, 0]), Some([0, 61, 0]));
+    let id = kid(w, 4.5, 3.5, -30000, v);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.vil.village = Some(0);
+    }
+    id
+}
+
+#[test]
+fn k1_a_child_goes_to_the_bell_at_the_puddles_and_to_bed_at_the_alarm() {
+    let cfg = cfg0();
+    let (from, _) = crate::vox_ext::events::window(crate::vox_ext::moments::kind::PUDDLES, &cfg);
+    // the puddles: the show of the village, a player at the bell
+    let mut w = play_world(cfg.clone());
+    let id = event_kid(&mut w);
+    let t = 24_000 + i64::from(from) + 100;
+    // (the village's day pass clears the shows once at the start of the day: it runs first)
+    run(&mut w, t, 10);
+    w.vox.as_mut().unwrap().rt.show.insert(1, (crate::vox_ext::moments::kind::PUDDLES, t + 800));
+    run(&mut w, t + 10, 40);
+    assert_eq!(phase_of(&w, id), super::schedule::PHASE_EVENT, "the child is at the bell");
+    // the alarm at night: in bed early
+    let mut w = play_world(cfg);
+    let id = event_kid(&mut w);
+    let t = 24_000 + 12_100;
+    run(&mut w, t, 10);
+    w.vox.as_mut().unwrap().rt.alarm.insert(1, (t + 600, 0));
+    run(&mut w, t + 10, 40);
+    assert_eq!(phase_of(&w, id), super::schedule::PHASE_SLEEP, "the child goes to bed at the alarm");
+}
