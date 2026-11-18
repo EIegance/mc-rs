@@ -165,3 +165,13 @@ RD-80 slice, `docs/decisions/pending/native-rd-80.md`). One-time set, not a recu
 (scenes S / E / N / W, the cameras of `lod_look_shots.py`: the bench world's spawn, 100 blocks up, 1920x1080, picture at tick 2390 of a standing camera), made by
 `tools/scripts/native80_truth.py` on a copy of the bench world whose 80-chunk window had been generated and saved first (`rd_extreme_bench.py gen`). Same seed
 and spawn as the LK-0..LK-4 truth at 32, so a view is comparable with `truth/<scene>-rd32-*-T.png` and with the L pictures.
+
+## User answers 2026-11-18 (playtest 0.7.16; diagnosis `U:/mcwt/reports/lod-look-cache-diagnosis.md`)
+1. **Far faces (levels >= 1): one stretched texture per voxel face (Voxy-like)**, not flat colour: the block's texture is mapped once over the whole voxel face
+   (UV scaled by 1 / voxel size, not repeated per block) and sampled from the mip level matching its screen size, so it does not shimmer.
+2. **Variation on far faces: subtle DH-style ~5 % colour variation**, fixed (no new setting; env var `MC_LOD_VARIATION` for tuning), fading with distance. User:
+   "the point of it is more for distant terrain and performance": keep it cheap, far levels only. (Built: luminance only, 4 steps per voxel face, fades out as the
+   voxel shrinks under 1..4 px.)
+3. **Level 0 (next to the real chunks, one voxel per block): real block textures (per block, as before), NO noise / grain at all.**
+4. **Coarse leaves: opaque far leaves** instead of the hashed-alpha speckle, if it looks right.
+5. (cache slice) **Client-built LOD on servers without the LOD service: keep on disk per server + seed stamp, regenerate only stale.**

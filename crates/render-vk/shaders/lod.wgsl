@@ -1,11 +1,12 @@
 // LOD slice L3: distant terrain (docs/extensions/lod/PLAN.md section 5). One instance per 8-byte quad (mc-lod mesh.rs), six vertices per instance.
 // The vertex shader builds the rectangle from the packed quad; the fragment shader samples the block's own texture (LK-2: a layer of the tile array,
-// one 2D array image with the mip chain of every tile), tiled once per block over the merged rectangle (world-space tiling), and applies vanilla's face
+// one 2D array image with the mip chain of every tile), tiled once per block over the merged rectangle at level 0 (world-space tiling; far-look slice: from level 1
+// on the tile is stretched ONCE over each voxel face, the UV scaled by 1 / voxel size, and sampled from the mip that matches its screen size), and applies vanilla's face
 // shading, the lightmap, the biome tint and the fog of the pass. Fragments over a column the exact renderer draws are discarded.
 // The look by screen size (docs/extensions/lod/LOOK-IMPL.md section 1): tier A (a texel is at most TIER_A_RATE pixels, the terrain has no mipmaps): the
-// tile's level 0, point sampled, the real chunks' look; tier B: trilinear + anisotropic, one level sharper than the footprint says (BIAS); tier C (a block
-// under NOISE_P0 pixels): the filtered colour fades into the tile's mean plus a world-anchored noise that draws a random texel of the tile's own 4 x 4 mip
-// for every cell of 2^k blocks (the block's palette, not grey; the same block has the same noise in every frame and at every level).
+// tile's level 0, point sampled, the real chunks' look; tier B: trilinear + anisotropic, one level sharper than the footprint says (BIAS). No grain (far-look
+// slice, user 2026-11-18): level 0 is the block texture and nothing else; levels >= 1 (a voxel face = one stretched texture) carry a fixed subtle luminance
+// variation per voxel face (DH style: 4 steps of at most frame.look.y, 5 %), fading out as the voxel shrinks under a few pixels (`far_variation`, mirrored by `look.rs`).
 // LK-3 foliage (the layer count is scaled by frame.camf.w (LEAF_K), the shade of what the holes of a filtered face show is frame.cam.w) (leaves tiles, flag bit 2 of the tile table; the quad's leaf depth - 1 in word 0 bits 30..31 and, at levels >= 1, the fill quartile in the leaves'
 // meta bits 2..3): a leaf face stands for n = min(1 + depth * voxel * fill, 8) layers of leaves. Tier A (the real chunks' look): a hole of the texture shows the
 // mean colour of the leaves behind it with the chance the deeper layers cover it, else the sky; tier B and C: the filtered coverage alpha becomes 1 - (1 - a)^n
@@ -92,9 +93,12 @@ struct Pc {
 // (x + 1) + 34 * ((z + 1) + 34 * (y + 1)) of section-local voxel (x, y, z), -1..32 on each axis
 @group(0) @binding(9) var<storage, read> side: array<u32>;
 
-const NOISE_P0: f32 = 3.0;
-const NOISE_P1: f32 = 1.5;
-const NOISE_CELL_PX: f32 = 2.0;
+// far-look slice: a voxel of more than FAR_SCALE blocks (level >= 1) draws its tile once over the face; its variation fades in between VAR_PX0 and VAR_PX1 pixels a voxel
+const FAR_SCALE: f32 = 1.5;
+const VAR_PX0: f32 = 1.0;
+const VAR_PX1: f32 = 4.0;
+// far leaves: the darkening a fill quartile of a coarse leaf voxel adds (opaque: the sparser the foliage, the darker the shade it shows)
+const FAR_LEAF_FILL_DARK: f32 = 0.08;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
@@ -414,19 +418,11 @@ fn hash4(c: vec3<i32>, s: u32) -> u32 {
     return lowbias32(bitcast<u32>(c.x) ^ lowbias32(bitcast<u32>(c.y) ^ lowbias32(bitcast<u32>(c.z) ^ lowbias32(s))));
 }
 
-// (LOD v2, T4 "histogram-true": the texel is one of the tile's REAL texels (level 0), not of its 4 x 4 mip: the far field has the tile's own palette and
-// variance; a cut-out texel (leaves, alpha under 0.5) is drawn again once, else the mean stands)
-// the noise of a cell of 2^k blocks: a texel of the tile (its palette: the colours of the block, not grey) minus the mean. The cell grows with
-// the distance (no shimmer); the amplitude does not fall with it (the real chunks' aliased texels do not either: the picture keeps the texture's contrast)
-fn noise_delta(blk: vec3<i32>, face: u32, k: u32, layer: i32, lg: u32, mean: vec3<f32>) -> vec3<f32> {
-    let h = hash4(blk >> vec3<u32>(k), face | (k << 3u));
-    let e = (1u << lg) - 1u;
-    let t0 = textureLoad(tile_tex, vec2<i32>(i32(h & e), i32((h >> 8u) & e)), layer, 0);
-    if (t0.a >= 0.5) {
-        return t0.rgb - mean;
-    }
-    let t1 = textureLoad(tile_tex, vec2<i32>(i32((h >> 16u) & e), i32((h >> 24u) & e)), layer, 0);
-    return select(vec3<f32>(0.0), t1.rgb - mean, t1.a >= 0.5);
+// far-look slice: the factor of a voxel face's luminance variation (DH style): one of four steps (-1, -1/3, 1/3, 1) of `amp` drawn per voxel of the level (`vox` the
+// voxel's world coordinates, `lvl` its level), weighted by `w`. The caller passes w = 0 at level 0. Mirrored by `look.rs` `far_variation`.
+fn far_variation(vox: vec3<i32>, face: u32, lvl: u32, amp: f32, w: f32) -> f32 {
+    let h = hash4(vox, face | 0x400u | (lvl << 12u));
+    return 1.0 + amp * w * (f32(h >> 30u) * (2.0 / 3.0) - 1.0);
 }
 
 fn u01(h: u32) -> f32 {
@@ -734,9 +730,12 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     var leaf_a = 1.0;
     if (edge_texels > 0.5) {
         let layer = i32(tile.x);
-        var uvw = in.uvb;
-        var gx = dx;
-        var gy = dy;
+        // far-look slice: from level 1 on the tile is stretched once over each voxel face (UV in voxels), its gradients scale with it (the mip matches the screen size)
+        let far = in.qd.z > FAR_SCALE;
+        let vs = select(1.0, 1.0 / in.qd.z, far);
+        var uvw = in.uvb * vs;
+        var gx = dx * vs;
+        var gy = dy * vs;
         if (in.face >= 2u) {
             // (side faces: the texture's top is up)
             uvw.y = -uvw.y;
@@ -744,13 +743,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             gy.y = -gy.y;
         }
         // blocks a pixel spans along the longer and the shorter axis of its footprint; texels a pixel spans
-        let g = max(length(dx), length(dy));
-        let g_min = min(length(dx), length(dy));
+        let g = max(length(gx), length(gy));
         let rate = g * edge_texels;
         let mips = frame.look.x >= 0.5;
         // slice 5 (texture filter match): with the terrain on vanilla's point sampling, the LOD point-samples too in the stretch beyond it (the seam and the plants' band), else by the rate
-        let near_point = frame.ao.w > 0.0 && max(abs(in.rel.x), abs(in.rel.z)) < frame.ao.w;
-        let tier_a = (rate <= frame.look.z || near_point) && !mips;
+        let near_point = frame.ao.w > 0.0 && max(abs(in.rel.x), abs(in.rel.z)) < frame.ao.w && !far;
+        // (a far leaf face is always filtered: its holes are not cut, the coverage darkens it)
+        let tier_a = (rate <= frame.look.z || near_point) && !mips && !(far && foliage);
         let bias = select(frame.look.w, 1.0, mips);
         if (tier_a) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
@@ -761,25 +760,18 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 alpha_ref = 0.5;
             }
         }
-        // tier C: a block under NOISE_P0 pixels on its shorter side (g_min: the shorter axis keeps the near ground at a grazing angle textured)
-        let wc = 1.0 - smoothstep(NOISE_P1, NOISE_P0, 1.0 / max(g_min, 1e-6));
+        // (no grain at any level: far-look slice)
         let dims = textureDimensions(tile_tex);
         let lg = firstLeadingBit(dims.x);
         var blk = vec3<i32>(0);
-        if (wc > 0.0 || foliage) {
+        if (foliage && !far) {
             blk = world_block(in);
         }
-        if (wc > 0.0 && lg >= 2u) {
-            let mean = textureLoad(tile_tex, vec2<i32>(0, 0), layer, i32(lg)).rgb;
-            // cells of 2^k blocks, at least ~NOISE_CELL_PX pixels on the longer axis (no shimmer)
-            let kf = max(log2(NOISE_CELL_PX * g), 0.0);
-            let k0 = floor(kf);
-            let t = kf - k0;
-            let k = u32(k0);
-            let d = mix(noise_delta(blk, in.face, k, layer, lg, mean), noise_delta(blk, in.face, k + 1u, layer, lg, mean), t) / sqrt(t * t + (1.0 - t) * (1.0 - t));
-            col = vec4<f32>(clamp(mix(col.rgb, mean + frame.look.y * d, wc), vec3<f32>(0.0), vec3<f32>(1.0)), col.a);
-        }
-        if (foliage) {
+        if (foliage && far) {
+            // far leaves (user 2026-11-18): opaque, the filtered colour shaded by what the holes show (frame.cam.w) and by the voxel's fill quartile; no hashed holes
+            let fq = f32((in.word1 >> 2u) & 3u);
+            col = vec4<f32>(col.rgb * mix(frame.cam.w, 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
+        } else if (foliage) {
             // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
             let sc = in.qd.z;
             var fill = 1.0;
@@ -836,6 +828,14 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let water_pass = frame.misc.w >= 0.5;
     if (!water_pass) {
         col = vec4<f32>(col.rgb * tint_rgb, col.a);
+        // far-look slice: the subtle per-voxel luminance variation of the far levels (a voxel under VAR_PX0 pixels shows none: it would only shimmer)
+        if (in.qd.z > FAR_SCALE && frame.look.y > 0.0 && in.card == 0u) {
+            let wv = smoothstep(VAR_PX0, VAR_PX1, in.qd.z / max(max(length(dx), length(dy)), 1e-6));
+            if (wv > 0.0) {
+                let lvl = u32(round(log2(in.qd.z)));
+                col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
+            }
+        }
         // snow on far canopies: the top of a leaf voxel of two blocks or more in a cold biome wears the snow layer the near chunks lay on their leaves (the mips
         // drop it with the plants); the sides stay green, as at level 0. The quads carry no biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the
         // foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind (the spruce and birch leaves have a fixed colour)
