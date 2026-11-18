@@ -26,6 +26,7 @@ pub mod section;
 pub mod select;
 pub mod store;
 pub mod voxel;
+pub mod zoom;
 
 pub use codec::CodecError;
 pub use key::{RegionId, SectionKey};

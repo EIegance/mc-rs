@@ -71,12 +71,14 @@ pub struct SelectParams {
     /// A voxel may be this many pixels (`lod_quality`: 4 / 2 / 1).
     pub quality_px: f64,
     pub top_level: u8,
+    /// L5 (`crate::zoom`): the view cone of a zoomed plan; nodes touching it use `focal_px * factor`. None: the base rule everywhere.
+    pub zoom: Option<crate::zoom::ZoomSel>,
 }
 
 impl SelectParams {
     pub fn new(cx: f64, cz: f64, cover: Option<(i64, i64, i64, i64)>, max_distance: f64, quality_px: f64) -> SelectParams {
         // (a 70 degree field of view on a 1080 pixel high screen)
-        SelectParams { cx, cz, cover, max_distance, focal_px: 540.0 / (35f64.to_radians()).tan(), quality_px, top_level: DEFAULT_TOP_LEVEL }
+        SelectParams { cx, cz, cover, max_distance, focal_px: crate::zoom::ref_focal_px(), quality_px, top_level: DEFAULT_TOP_LEVEL, zoom: None }
     }
 }
 
@@ -142,7 +144,12 @@ fn walk(n: Node, p: &SelectParams, out: &mut Vec<Node>) {
     if p.cover.is_some_and(|c| inside(n.rect(), c)) {
         return;
     }
-    let natural = n.level <= level_for_distance(d, p.focal_px, p.quality_px) && p.cover.is_none_or(|c| seam_allows(n.level, cover_gap(n.rect(), c)));
+    // (L5: inside the zoomed plan's view cone the focal length is the zoomed one)
+    let focal = match p.zoom {
+        Some(z) if z.factor > 1.0 && z.touches(n, p.cx, p.cz) => p.focal_px * z.factor,
+        _ => p.focal_px,
+    };
+    let natural = n.level <= level_for_distance(d, focal, p.quality_px) && p.cover.is_none_or(|c| seam_allows(n.level, cover_gap(n.rect(), c)));
     if n.level == 0 || natural || n.level <= debug_min_level() {
         out.push(n);
         return;

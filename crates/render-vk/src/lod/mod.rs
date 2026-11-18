@@ -907,9 +907,25 @@ impl Inner {
         }
     }
 
-    /// V2 level morph: the lanes of a frame, from the plan's selection (the numbers the GPU walk selects levels with) and the camera; off without a plan.
-    fn morph_lanes(&self, cam: (f64, f64, f64)) -> look::MorphLanes {
-        let s = &self.select;
+    /// L5 (`mc_lod::zoom`, docs/extensions/lod/ZOOM.md): the plan's selection with the focal length of this frame: the plan's (the base rule's) times the
+    /// zoom factor of the frame's projection (`proj[5]` = 1 / tan(fov / 2)). Exactly the plan's at every normal field of view (the factor is 1 up to a
+    /// 1.25x narrowing) and with `MC_LOD_ZOOM=0`. The walk and the level morph read this one, so the switch distances and the morph bands follow a zoom
+    /// glide frame by frame; a finer node is drawn only where the plan made it ready.
+    fn frame_select(&self, proj: &[f32; 16]) -> Selection {
+        let mut s = self.select;
+        if mc_lod::zoom::enabled() {
+            let f = mc_lod::zoom::factor_of_proj(f64::from(proj[5]));
+            if f > 1.0 {
+                s.focal_px = (f64::from(s.focal_px) * f) as f32;
+            }
+        }
+        s
+    }
+
+    /// V2 level morph: the lanes of a frame, from the frame's selection (the numbers the GPU walk selects levels with, [`Inner::frame_select`]) and the camera;
+    /// off without a plan.
+    fn morph_lanes(&self, cam: (f64, f64, f64), sel: &Selection) -> look::MorphLanes {
+        let s = sel;
         if s.enabled && !morph_disabled() {
             look::morph_lanes(s.quality_px, s.focal_px, s.top_level, s.cover, cam.0, cam.2)
         } else {
@@ -1542,7 +1558,7 @@ impl Inner {
             layer: layer as u32,
             arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
             max_distance: p.max_distance as f32,
-            select: self.select,
+            select: self.frame_select(&p.proj),
             segs,
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
@@ -1584,7 +1600,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_morph(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam));
+        let block = uniform_bytes_morph(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam, &self.frame_select(&p.proj)));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1657,7 +1673,7 @@ impl Inner {
             layer: layer as u32,
             arenas: 0,
             max_distance: p.max_distance as f32,
-            select: self.select,
+            select: self.frame_select(&p.proj),
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),
