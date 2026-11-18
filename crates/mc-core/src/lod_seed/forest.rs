@@ -136,7 +136,7 @@ pub struct Forest {
 }
 
 fn oak(h: u64) -> (Shape, i32, u8, u8) {
-    if (h >> 16) % 10 == 0 {
+    if (h >> 16).is_multiple_of(10) {
         // (the big oak, as a wide round canopy)
         (Shape::Round { r: 3 }, 7 + ((h >> 24) % 5) as i32, OAK, OAK)
     } else {
@@ -146,7 +146,7 @@ fn oak(h: u64) -> (Shape, i32, u8, u8) {
 
 fn forest(h: u64) -> (Shape, i32, u8, u8) {
     // BiomeGenForest: one in five a birch, else one in ten a big oak, else an oak
-    if (h >> 32) % 5 == 0 {
+    if (h >> 32).is_multiple_of(5) {
         (Shape::Round { r: 2 }, 5 + ((h >> 24) % 3) as i32, BIRCH, BIRCH)
     } else {
         oak(h)
@@ -155,7 +155,7 @@ fn forest(h: u64) -> (Shape, i32, u8, u8) {
 
 fn taiga(h: u64) -> (Shape, i32, u8, u8) {
     // BiomeGenTaiga: one in three the pine (leaves at the top only), else the spruce
-    if (h >> 16) % 3 == 0 {
+    if (h >> 16).is_multiple_of(3) {
         let height = 7 + ((h >> 24) % 5) as i32;
         (Shape::Cone { bare: height - 4 }, height, SPRUCE, SPRUCE)
     } else {
