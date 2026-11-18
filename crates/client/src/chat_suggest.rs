@@ -70,6 +70,9 @@ pub struct Popup {
     quiet: u32,
     pending: bool,
     tab_pending: bool,
+    /// Up / Down recalled a sent line (modern vanilla's `setAllowSuggestions(false)`): no popup for this line until the player edits it or presses Tab,
+    /// so Up / Down keep walking the history. Survives `reset`.
+    history_hold: bool,
 }
 
 fn chars(s: &str) -> usize {
@@ -86,8 +89,26 @@ impl Popup {
     /// Nothing is active (the line is not a command, the option is off or the screen closes).
     pub fn reset(&mut self) {
         let seq = self.seq;
+        let hold = self.history_hold;
         *self = Popup::default();
         self.seq = seq;
+        self.history_hold = hold;
+    }
+
+    /// Up / Down put a line from the sent history in the field: the popup is hidden for it and Up / Down stay the history's.
+    pub fn history_recalled(&mut self) {
+        self.reset();
+        self.history_hold = true;
+    }
+
+    /// The line was edited or Tab was pressed: the popup applies again.
+    pub fn allow(&mut self) {
+        self.history_hold = false;
+    }
+
+    /// A recalled history line holds the popup back.
+    pub fn held(&self) -> bool {
+        self.history_hold
     }
 
     /// A request is on its way and the plain (203) protocol has no sequence numbers: only one may be.
@@ -97,6 +118,7 @@ impl Popup {
 
     /// Notes the line before the cursor (`None`: no popup for this line).
     fn observe(&mut self, line: Option<&str>) {
+        let line = if self.history_hold { None } else { line };
         let Some(line) = line else {
             self.reset();
             return;
@@ -206,6 +228,7 @@ impl Popup {
     /// Tab with the line before the cursor: the edit that inserts the selected candidate (the next one when the last Tab inserted one). With
     /// no fresh answer yet the request goes out at once and the Tab is applied when the answer comes.
     pub fn tab(&mut self, line: Option<&str>) -> Option<Edit> {
+        self.history_hold = false;
         self.observe(line);
         let line = self.seen.clone()?;
         self.dismissed = false;
