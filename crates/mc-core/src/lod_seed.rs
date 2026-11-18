@@ -154,14 +154,25 @@ impl SeedInfo {
     /// The `stamp` of every section made from this world: a hash of the config, the bounds, the engine and the sampler version (the seed is part of the
     /// config's cache folder, not of the stamp). A different value means the cached seed sections are stale ([`mc_lod::LodStore::purge_stale_seed`]).
     pub fn stamp(&self) -> u32 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
         // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
         let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
         let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
-        for b in text.bytes() {
-            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
-        }
+        let h = fnv64(&text);
+        (h ^ (h >> 32)) as u32
+    }
+
+    /// The world this info describes, without the engine and sampler versions: the same lineage with another [`SeedInfo::stamp`] is the same terrain made by
+    /// another version of the sampler (LOD keep-cache: the cached seed sections are then stale, not wrong, and stay drawn until the sampler replaces them),
+    /// another lineage is another world (its cached seed sections are dropped). 64 bits: the folder name of a client-built cache is made from it.
+    pub fn lineage64(&self) -> u64 {
+        let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
+        fnv64(&format!("{config}|{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
+    }
+
+    /// [`SeedInfo::lineage64`] folded to 32 bits (the marker file of a cache).
+    pub fn lineage(&self) -> u32 {
+        let h = self.lineage64();
         (h ^ (h >> 32)) as u32
     }
 
@@ -169,6 +180,14 @@ impl SeedInfo {
     pub fn supported(&self) -> bool {
         Sampler::new(self).is_some()
     }
+}
+
+fn fnv64(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
 }
 
 /// What a sampler did (the benchmarks and the debug line).

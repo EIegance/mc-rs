@@ -64,6 +64,7 @@ struct Shared {
     sink: SeedSink,
     info: SeedInfo,
     stamp: u32,
+    lineage: u32,
     q: Mutex<Queue>,
     cv: Condvar,
     stop: AtomicBool,
@@ -87,18 +88,20 @@ pub struct SeedSource {
 }
 
 impl SeedSource {
-    /// Starts `threads` workers; `None` when the sampler cannot make this world (see [`SeedInfo::supported`]). Stale seed sections of another stamp are
-    /// purged on a worker first.
+    /// Starts `threads` workers; `None` when the sampler cannot make this world (see [`SeedInfo::supported`]). Seed sections of another world are
+    /// purged on a worker first; those of an older sampler stay (and are drawn) until the workers replace them.
     pub fn start(info: SeedInfo, sink: SeedSink, threads: usize, pause: Duration) -> Option<SeedSource> {
         if !info.supported() {
             return None;
         }
         let stamp = info.stamp();
+        let lineage = info.lineage();
         let threads = threads.clamp(1, MAX_THREADS);
         let shared = Arc::new(Shared {
             sink,
             info,
             stamp,
+            lineage,
             q: Mutex::new(Queue { list: VecDeque::new(), in_flight: HashSet::new() }),
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -237,7 +240,7 @@ fn worker(sh: Arc<Shared>, idx: usize) {
     // (the sampler holds a generator that is not `Send`: it is made here, on the worker)
     let Some(mut sampler) = Sampler::new(&sh.info) else { return };
     if purge {
-        sh.sink.purge_stale(sh.stamp);
+        sh.sink.purge_stale(sh.stamp, sh.lineage);
     }
     loop {
         let node = {

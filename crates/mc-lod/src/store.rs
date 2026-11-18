@@ -8,7 +8,7 @@
 //!
 //! All methods take `&self` (one mutex); encode and decode run outside the lock, so workers can share one store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,8 @@ struct Inner {
     evicted_ids: Vec<RegionId>,
     open_clock: u64,
     max_open: usize,
+    /// Region files the budget deletes last (the ones around the player: their fine levels are what the player sees first; see [`LodStore::protect_around`]).
+    protected: HashSet<RegionId>,
 }
 
 pub struct LodStore {
@@ -272,7 +274,9 @@ impl Inner {
     /// Deletes the least recently used files (never `keep`) until the total is within the budget.
     fn enforce_budget(&mut self, keep: Option<RegionId>) {
         while self.budget > 0 && self.total > self.budget {
-            let victim = self.files.iter().filter(|(id, _)| Some(**id) != keep).min_by_key(|(_, f)| f.used).map(|(id, _)| *id);
+            // (the files around the player go last: only when nothing else is left does the least recently used of them go)
+            let pick = |protected: bool| self.files.iter().filter(|(id, _)| Some(**id) != keep && self.protected.contains(*id) == protected).min_by_key(|(_, f)| f.used).map(|(id, _)| *id);
+            let victim = pick(false).or_else(|| pick(true));
             let Some(id) = victim else { break };
             self.regions.remove(&id);
             let _ = fs::remove_file(self.path(id));
@@ -311,7 +315,7 @@ impl LodStore {
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, evicted_ids: Vec::new(), open_clock: 0, max_open: MAX_OPEN_REGIONS };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, evicted_ids: Vec::new(), open_clock: 0, max_open: MAX_OPEN_REGIONS, protected: HashSet::new() };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
@@ -329,6 +333,20 @@ impl LodStore {
         let mut g = self.lock();
         g.budget = bytes;
         g.enforce_budget(None);
+    }
+
+    /// The budget deletes the region files within `radius` regions of `(dim, rx, rz)` last (a square of `(2 * radius + 1)^2` files, `radius` 0 clears the
+    /// protection): the fine levels around the player stay on disk while far files go first.
+    pub fn protect_around(&self, dim: i8, rx: i32, rz: i32, radius: i32) {
+        let mut g = self.lock();
+        g.protected.clear();
+        if radius > 0 {
+            for x in rx - radius..=rx + radius {
+                for z in rz - radius..=rz + radius {
+                    g.protected.insert(RegionId { dim, x, z });
+                }
+            }
+        }
     }
 
     /// Regions loaded now (a file handle and the section index each).
@@ -749,6 +767,32 @@ mod tests {
         assert_eq!(st.file_count(), 1);
         drop(st);
         assert_eq!(LodStore::open(dir.path(), 0).unwrap().file_count(), 1);
+    }
+
+    /// LOD keep-cache: the files around the player go last, however old they are; with nothing else left the oldest protected one goes.
+    #[test]
+    fn the_budget_deletes_the_files_around_the_player_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let keys: Vec<SectionKey> = (0..4).map(|i| SectionKey::new(0, 4, i, 0, 0)).collect();
+        let secs: Vec<Section> = keys.iter().map(|&k| sect(k, 1, k.x() as usize, &t)).collect();
+        let one = (codec::encode(&secs[0]).len() + 12 + 8) as u64;
+        let st = LodStore::open(dir.path(), one * 3 + one / 2).unwrap();
+        // the player stands in region 0: regions -1..=1 are protected, region 0 is the least recently used file
+        st.protect_around(0, 0, 0, 1);
+        for s in &secs[..3] {
+            st.put(s).unwrap();
+        }
+        st.put(&secs[3]).unwrap();
+        assert_eq!(st.take_evicted(), vec![keys[2].region()], "the oldest file outside the protected square went");
+        assert!(st.contains(keys[0]) && st.contains(keys[1]) && st.contains(keys[3]));
+        // everything left is protected or kept: the oldest protected one goes
+        st.protect_around(0, 0, 0, 5);
+        st.set_budget(one + one / 2);
+        assert_eq!(st.file_count(), 1);
+        assert!(st.contains(keys[3]), "the most recently used file stays");
+        // no protection: plain LRU again
+        st.protect_around(0, 0, 0, 0);
     }
 
     #[test]

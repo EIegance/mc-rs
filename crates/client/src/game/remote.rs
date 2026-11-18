@@ -1511,6 +1511,7 @@ impl Game {
                                     cache_mb: p.cache_mb,
                                     caps: Some(c),
                                     wipe: false,
+                                    seed_wire: None,
                                 }),
                                 None => crate::lod_client::LodClient::open_remote(crate::lod_client::RemoteStart {
                                     game_dir,
@@ -1522,6 +1523,8 @@ impl Game {
                                     cache_mb: p.cache_mb,
                                     caps: None,
                                     wipe,
+                                    // (the world the server told: its client-built cache is kept per world, not wiped per connection)
+                                    seed_wire: self.lod_gen.as_ref().map(|g| g.1.clone()),
                                 }),
                             };
                             // (the client-built cache is started empty once per connection: a dimension round trip or LOD off and on keeps it)

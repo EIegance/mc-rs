@@ -328,10 +328,30 @@ pub enum Coverage {
 pub struct SeedSink(Arc<Core>);
 
 impl SeedSink {
-    /// Removes the seed sections made with another stamp (a changed config or sampler); the keys, so the view can ask for them again.
-    pub fn purge_stale(&self, current: u32) -> Vec<SectionKey> {
+    /// The cache meets the seed source of `current` stamp for a world of `lineage` (`SeedInfo::lineage`: the world without the engine and sampler versions).
+    /// Another world (a changed config or seed, a pack swap) removes every seed section of another stamp and the mixed ones, and returns their keys so the view can ask
+    /// for them again. The same world made by another sampler version (LOD keep-cache, the user's rule "regenerate only what is stale") removes nothing: the older
+    /// seed sections keep their stamp, stay drawn, and the workers replace each one when its node is asked for ([`SeedSink::coverage`] says `Missing` for a stamp
+    /// that is not the current one); the mixed sections keep the seed fill they have (real voxels are never regenerated, and a mixed section no longer knows where
+    /// its open air was). A cache from before the lineage marker is taken as the same world.
+    pub fn purge_stale(&self, current: u32, lineage: u32) -> Vec<SectionKey> {
         let core = &self.0;
         let _g = lock(&core.commit);
+        let stamp_marker = core.root.join("seed-stamp.txt");
+        let lineage_marker = core.root.join("seed-lineage.txt");
+        let (want, want_lineage) = (current.to_string(), lineage.to_string());
+        let have_lineage = std::fs::read_to_string(&lineage_marker).unwrap_or_default();
+        let have_lineage = have_lineage.trim();
+        let other_world = !have_lineage.is_empty() && have_lineage != want_lineage;
+        if !other_world {
+            if std::fs::read_to_string(&stamp_marker).unwrap_or_default().trim() != want {
+                let _ = std::fs::write(&stamp_marker, format!("{want}\n"));
+            }
+            if have_lineage != want_lineage {
+                let _ = std::fs::write(&lineage_marker, format!("{want_lineage}\n"));
+            }
+            return Vec::new();
+        }
         let mut keys = match core.store.purge_stale_seed(current) {
             Ok(keys) => keys,
             Err(e) => {
@@ -340,34 +360,31 @@ impl SeedSink {
             }
         };
         // LOD data audit H2: the sections that mix real voxels with seed terrain carry the stamp of the real data, so the store keeps the stamp its seed terrain is
-        // from; another one (a pack swap) drops them all, the import brings the real part back and the pyramid is rebuilt
-        let marker = core.root.join("seed-stamp.txt");
-        let want = current.to_string();
-        if std::fs::read_to_string(&marker).unwrap_or_default().trim() != want {
-            match core.store.purge_mixed() {
-                Ok(mixed) => {
-                    if !mixed.is_empty() {
-                        {
-                            let _s = lock(&core.state_lock);
-                            if let Ok(rd) = std::fs::read_dir(&core.root) {
-                                for e in rd.flatten() {
-                                    if e.file_name().to_string_lossy().starts_with("import-d") {
-                                        let _ = std::fs::remove_file(e.path());
-                                    }
+        // from; another world (a pack swap) drops them all, the import brings the real part back and the pyramid is rebuilt
+        match core.store.purge_mixed() {
+            Ok(mixed) => {
+                if !mixed.is_empty() {
+                    {
+                        let _s = lock(&core.state_lock);
+                        if let Ok(rd) = std::fs::read_dir(&core.root) {
+                            for e in rd.flatten() {
+                                if e.file_name().to_string_lossy().starts_with("import-d") {
+                                    let _ = std::fs::remove_file(e.path());
                                 }
                             }
                         }
-                        core.purge_gen.fetch_add(1, Ordering::AcqRel);
-                        core.reimport.store(true, Ordering::Release);
-                        lock(&core.ready).clear();
-                        lock(&core.region_seen).clear();
-                        lock(&core.chunk_saved).clear();
-                        keys.extend(mixed);
                     }
-                    let _ = std::fs::write(&marker, format!("{want}\n"));
+                    core.purge_gen.fetch_add(1, Ordering::AcqRel);
+                    core.reimport.store(true, Ordering::Release);
+                    lock(&core.ready).clear();
+                    lock(&core.region_seen).clear();
+                    lock(&core.chunk_saved).clear();
+                    keys.extend(mixed);
                 }
-                Err(e) => core.fail("seed purge", &e),
+                let _ = std::fs::write(&stamp_marker, format!("{want}\n"));
+                let _ = std::fs::write(&lineage_marker, format!("{want_lineage}\n"));
             }
+            Err(e) => core.fail("seed purge", &e),
         }
         core.queue_removed(&keys);
         core.note_all(keys.iter().copied());
@@ -1561,7 +1578,7 @@ mod tests {
         let first = ing.stats().imported_regions;
         assert!(first >= 1);
         let sink = ing.seed_sink();
-        assert!(sink.purge_stale(1).is_empty(), "the first purge only records the stamp");
+        assert!(sink.purge_stale(1, 10).is_empty(), "the first purge only records the stamp");
         assert!(cache.path().join("import-d0.txt").exists());
         // a section of real voxels with the seed terrain of the old pack in it, far from the real chunks
         let mixed = SectionKey::new(0, 0, 40, 2, 40);
@@ -1572,9 +1589,9 @@ mod tests {
         let real = SectionKey::new(0, 0, 0, 0, 0);
         assert!(ing.store().contains(real));
         // the same stamp again: nothing happens
-        assert!(sink.purge_stale(1).is_empty() && ing.store().contains(mixed));
+        assert!(sink.purge_stale(1, 10).is_empty() && ing.store().contains(mixed));
         // the pack changes
-        let gone = sink.purge_stale(2);
+        let gone = sink.purge_stale(2, 11);
         assert!(gone.contains(&mixed) && !ing.store().contains(mixed));
         assert!(ing.store().contains(real), "pure real sections stay");
         assert!(!cache.path().join("import-d0.txt").exists(), "the import state is dropped");
@@ -1583,6 +1600,43 @@ mod tests {
         assert!(ing.stats().imported_regions > first, "the regions are imported again");
         assert!(ing.take_changed().contains(&mixed));
         assert!(ing.store().get(real).unwrap().is_some());
+    }
+
+    /// LOD keep-cache: a new sampler version (same world, another stamp) removes nothing: the old seed sections and the mixed ones stay readable, the
+    /// workers replace them node by node (`coverage` says `Missing` for them until then); another world still drops them.
+    #[test]
+    fn a_sampler_bump_keeps_the_seed_sections_and_replaces_them_lazily() {
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let sink = ing.seed_sink();
+        assert!(sink.purge_stale(1, 10).is_empty());
+        let t = lod_vox::class_table();
+        let seed_key = SectionKey::new(0, 3, 4, 0, 5);
+        let mut seed = Section::empty(seed_key, Source::Seed, 1);
+        seed.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        seed.refresh(t);
+        ing.store().put(&seed).unwrap();
+        let mixed = SectionKey::new(0, 0, 40, 2, 40);
+        let mut m = Section::empty(mixed, Source::Mixed, 5);
+        m.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        m.refresh(t);
+        ing.store().put(&m).unwrap();
+        assert_eq!(sink.coverage(3, 4, 5, 1), Coverage::Full);
+        // the sampler changes (stamp 2, the same world): nothing is removed, the node is stale, and a replacement lands in place
+        assert!(sink.purge_stale(2, 10).is_empty());
+        assert!(ing.store().contains(seed_key) && ing.store().contains(mixed), "the old sections stay readable");
+        assert!(ing.store().get(seed_key).unwrap().is_some());
+        assert_eq!(sink.coverage(3, 4, 5, 2), Coverage::Missing, "the workers make the node again");
+        let mut fresh = Section::empty(seed_key, Source::Seed, 2);
+        fresh.set(2, 2, 2, voxel::pack(17, 1, 0xF0));
+        fresh.refresh(t);
+        sink.put_node(3, 4, 5, 2, std::collections::BTreeMap::from([(0, fresh)]), true);
+        assert_eq!(sink.coverage(3, 4, 5, 2), Coverage::Full);
+        assert_eq!(ing.store().meta(seed_key).unwrap().stamp, 2);
+        // the markers follow: the same stamp again does nothing, a different world drops what is not of its stamp
+        assert!(sink.purge_stale(2, 10).is_empty() && ing.store().contains(mixed));
+        let gone = sink.purge_stale(3, 99);
+        assert!(gone.contains(&mixed) && !ing.store().contains(mixed) && !ing.store().contains(seed_key));
     }
 
     /// LOD data audit M4: a region file the budget deleted is no longer "imported".
