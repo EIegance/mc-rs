@@ -82,6 +82,22 @@ pub fn rows_of(group: &str, query: &str) -> Vec<ExtensionRow> {
     props::extension_rows().into_iter().filter(|r| group_of(r.def.key) == group && matches(r, query)).collect()
 }
 
+/// The rows a group lists on their own, in registry order: the sub-options of a switch are left out (they fold out under it, VOX one switch), and a
+/// switch is kept when it or one of its sub-options matches `query`.
+pub fn top_rows_of(group: &str, query: &str) -> Vec<ExtensionRow> {
+    let all = props::extension_rows();
+    all.iter()
+        .filter(|r| r.parent.is_none() && group_of(r.def.key) == group)
+        .filter(|r| matches(r, query) || all.iter().any(|c| c.parent == Some(r.def.key) && matches(c, query)))
+        .copied()
+        .collect()
+}
+
+/// The sub-options of the switch with the server key `parent`, in registry order.
+pub fn sub_rows_of(parent: &str) -> Vec<ExtensionRow> {
+    props::extension_rows().into_iter().filter(|r| r.parent == Some(parent)).collect()
+}
+
 /// Is the row's value in the file different from its default? (A key that is not in the file is at its default.)
 pub fn changed(def: &KeyDef, file: &PropsFile) -> bool {
     file.get(def.key).is_some_and(|v| !v.trim().eq_ignore_ascii_case(def.default))
@@ -209,6 +225,24 @@ mod tests {
         file.set(b.key, if b.default == "true" { "false" } else { "true" });
         assert_eq!(reset_group("villagers", &mut file), 0);
         assert_eq!(changed_count("backports", &file), 1);
+    }
+
+    #[test]
+    fn the_villagers_group_lists_one_switch_with_nine_sub_options() {
+        let top = top_rows_of("villagers", "");
+        assert_eq!(top.iter().map(|r| r.def.key).collect::<Vec<_>>(), ["villager-overhaul"]);
+        let subs = sub_rows_of("villager-overhaul");
+        assert_eq!(subs.len(), 9);
+        assert!(subs.iter().all(|r| group_of(r.def.key) == "villagers" && r.def.default == "true"));
+        // the group still has all ten rows for Reset and the changed count
+        assert_eq!(rows_of("villagers", "").len(), 10);
+        // a search for a part keeps its switch, and finds nothing in another group
+        assert_eq!(top_rows_of("villagers", "patrol").len(), 1);
+        assert!(top_rows_of("backports", "patrol").is_empty());
+        // every sub-option names a real row as its parent
+        for r in props::extension_rows().iter().filter(|r| r.parent.is_some()) {
+            assert!(props::extension_rows().iter().any(|p| Some(p.def.key) == r.parent), "{}", r.def.key);
+        }
     }
 
     #[test]

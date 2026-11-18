@@ -175,6 +175,7 @@ pub fn editor(name: &str) -> Box<dyn Screen> {
         "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
         "voice" => Box::new(crate::voice::screen::VoiceScreen::new()),
         "gpu_bench" => Box::new(crate::gpu_bench_screen::GpuBenchScreen::new()),
+        "villagers" => Box::new(crate::villager_screen::VillagerScreen::new()),
         other => panic!("the editor {other:?} is not ported"),
     }
 }
@@ -334,7 +335,8 @@ impl SettingsScreen {
             model::search(&self.query, self.env)
         } else {
             // (VOICE: the Voice Chat screen has the voice rows; the page keeps the button that opens it)
-            model::ui_rows(self.page, self.env).into_iter().filter(|s| !crate::voice::KEYS.contains(&s.key)).collect()
+            // (VOX: a sub-option of the villager overhaul is on the Customize Villagers window, not in the list)
+            model::ui_rows(self.page, self.env).into_iter().filter(|s| !crate::voice::KEYS.contains(&s.key) && !s.is_sub_option()).collect()
         }
     }
 
@@ -771,7 +773,10 @@ impl Screen for SettingsScreen {
     /// The answer of the "Reset ...?" screen: Yes sets the rows of this page back to their defaults.
     fn confirm_result(&mut self, ctx: &mut Ctx, result: bool, id: i32) -> Action {
         if result && id == RESET_ID && !self.searching() {
-            let edits = model::reset_edits(&self.rows, self.env);
+            // (Defaults also resets the sub-options the page lists inside their parent)
+            let mut all = self.rows.clone();
+            all.extend(self.rows.iter().flat_map(|p| mc_settings::sub_options(p.key)));
+            let edits = model::reset_edits(&all, self.env);
             eprintln!("[client] settings: {} reset to the defaults ({} keys)", self.page.title(), edits.len());
             apply(ctx, &edits, self.env);
             ctx.options.save();

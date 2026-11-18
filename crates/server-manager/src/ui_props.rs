@@ -350,12 +350,12 @@ fn grouped_rows(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, action
     let query = view.ext_search.trim().to_string();
     let mut any = false;
     for g in ext_groups::GROUPS {
-        let rows: Vec<_> = ext_groups::rows_of(g.id, &query).into_iter().filter(|r| row_shown(view, r.def.key)).collect();
+        let rows: Vec<_> = ext_groups::top_rows_of(g.id, &query).into_iter().filter(|r| row_shown(view, r.def.key)).collect();
         if rows.is_empty() {
             continue;
         }
         any = true;
-        let all = ext_groups::rows_of(g.id, "").len();
+        let all = ext_groups::top_rows_of(g.id, "").len();
         let changed = ext_groups::changed_count(g.id, &view.props);
         let open = !query.is_empty() || ext_groups::is_open(&view.settings.ext_open, g.id);
         ui.add_space(4.0);
@@ -376,6 +376,7 @@ fn grouped_rows(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, action
             ui.indent(("ext-group", g.id), |ui| {
                 for row in &rows {
                     switch_row(ui, view, row, running, actions);
+                    sub_options(ui, view, row, &query, running, actions);
                 }
             });
         }
@@ -384,6 +385,30 @@ fn grouped_rows(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, action
     if !any {
         ui.weak("No extension matches the search.");
     }
+}
+
+/// The sub-options of a switch (VOX one switch: the Villager Overhaul's nine parts) in a fold-out under it, greyed while the switch is off. A search
+/// that hits one of them opens the fold-out.
+fn sub_options(ui: &mut egui::Ui, view: &mut ProfileView, parent: &props::ExtensionRow, query: &str, running: bool, actions: &mut Vec<Action>) {
+    let subs = ext_groups::sub_rows_of(parent.def.key);
+    if subs.is_empty() {
+        return;
+    }
+    let on = view.props.get(parent.def.key).map_or(parent.def.default == "true", |v| v.eq_ignore_ascii_case("true"));
+    let hit = !query.is_empty() && subs.iter().any(|r| ext_groups::matches(r, query));
+    let changed = subs.iter().filter(|r| ext_groups::changed(&r.def, &view.props)).count();
+    let title = if changed > 0 { format!("Customize ({changed} changed)") } else { "Customize".to_string() };
+    let mut header = egui::CollapsingHeader::new(title).id_salt(("ext-sub", parent.def.key));
+    if hit {
+        header = header.open(Some(true));
+    }
+    header.show(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            for row in &subs {
+                switch_row(ui, view, row, running, actions);
+            }
+        });
+    });
 }
 
 /// The world gen preset and height are offered only with the extension on.
