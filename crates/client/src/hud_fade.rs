@@ -17,7 +17,7 @@ use crate::gfx_options::{parse_bool, parse_percent, parse_ranged};
 
 /// The keys in the order of the file (the tests pin the file order with it).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: &[&str] = [
+pub const KEYS: &[&str] = &[
     "hud_opacity_link",
     "hud_opacity_hotbar",
     "hud_opacity_status",
@@ -29,7 +29,7 @@ pub const KEYS: &[&str] = [
 ];
 
 /// The four opacity keys a link moves together.
-pub const OPACITY_KEYS: &[&str] = ["hud_opacity_hotbar", "hud_opacity_status", "hud_opacity_crosshair", "hud_opacity_chat"];
+pub const OPACITY_KEYS: &[&str] = &["hud_opacity_hotbar", "hud_opacity_status", "hud_opacity_crosshair", "hud_opacity_chat"];
 
 /// `hud_fade_delay` in seconds: the range and the default.
 pub const DELAY_RANGE: (u8, u8) = (1, 60);

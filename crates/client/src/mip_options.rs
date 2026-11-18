@@ -13,7 +13,7 @@ pub const ANISOTROPY_VALUES: [u8; 5] = [0, 2, 4, 8, 16];
 
 /// The two keys.
 #[cfg(test)]
-pub const KEYS: &[&str] = ["mipmap_levels", "anisotropic"];
+pub const KEYS: &[&str] = &["mipmap_levels", "anisotropic"];
 
 /// Whether `key` is one of the mipmap keys (so the options file does not warn about it).
 #[cfg(test)]

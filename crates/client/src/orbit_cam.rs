@@ -22,7 +22,7 @@ pub const KEY_NAME: &str = "key.orbitcam";
 pub const DEFAULT_KEY: i32 = 62;
 
 /// The registry keys of the extension: they have no typed view, the store holds their words.
-pub const KEYS: &[&str] = ["orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov"];
+pub const KEYS: &[&str] = &["orbit_cam", "orbit_min_distance", "orbit_max_distance", "orbit_fov"];
 
 /// The view starts along the player's own look (the same yaw and pitch as the F5 back view, no offset): the camera zooms straight out
 /// from where you look. The distance the view settles on when it starts (limited to the settings' range) and the one it glides out from.

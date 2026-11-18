@@ -642,7 +642,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
 
 /// The zoom keys after `zoom_key` (EXT-ZOOM2): `zoom_amount`, `zoom_easing`, `zoom_easing_speed`, `zoom_scroll`, `zoom_hide`.
 #[cfg(test)]
-pub const ZOOM_KEYS: &[&str] = ["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
+pub const ZOOM_KEYS: &[&str] = &["zoom_amount", "zoom_easing", "zoom_easing_speed", "zoom_scroll", "zoom_hide"];
 
 /// A whole number from `lo` to `hi`, with an optional unit after it (`4x`).
 pub(crate) fn parse_ranged(v: &str, lo: u8, hi: u8, unit: char) -> Option<u8> {

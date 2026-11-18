@@ -16,7 +16,7 @@ use crate::gfx_options::{parse_bool, parse_percent, parse_ranged};
 
 /// The keys in the order of the file.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: &[&str] = ["clouds_far", "clouds_far_distance", "clouds_far_fade", "cloud_height"];
+pub const KEYS: &[&str] = &["clouds_far", "clouds_far_distance", "clouds_far_fade", "cloud_height"];
 
 /// `cloud_height` in blocks: the range and the default (vanilla's layer).
 pub const HEIGHT_RANGE: (u16, u16) = (128, 512);
