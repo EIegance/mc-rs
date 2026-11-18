@@ -121,3 +121,22 @@ fn the_capture_key_offers_the_letters_f3_does_not_use() {
         assert!(crate::flight::letter_code(v.chars().next().unwrap()).is_some(), "{v}");
     }
 }
+
+/// SETTINGS-C (user 2026-11-16): who decides what. Shift-Click to Grid is the player's own choice everywhere (a client row, live, no server key: the
+/// single-player server always serves the button and a server's announcement only says it can). Illumination and Smooth Mob Movement are the WORLD's:
+/// the single-player switch rules the player's own worlds, and on a server the server's own key decides (the client always lists `MCRS|Prec` and
+/// takes the helmet cones from the `MCRS|Ext` announcement). Server View is the live cap of the single-player server, not greyed out.
+#[test]
+fn the_client_choice_and_the_worlds_choice_are_routed_apart() {
+    let grid = setting("craft_shift_into_grid").unwrap();
+    assert_eq!((grid.side, grid.apply), (Side::Client, mc_settings::Apply::Live));
+    assert!(!mc_settings::server_keys().contains(&"craft-shift-into-grid"), "no server switch for the player's own click");
+    assert!(crate::ext_options::ExtOptions::default().craft_shift_into_grid, "on by default");
+    for (key, server_key) in [("illumination_enchant", "illumination-enchant"), ("entity_net_smooth", "entity-net-smooth")] {
+        assert_eq!(setting(key).unwrap().side, Side::Integrated { server_key }, "{key}: the single-player switch plus the server's own key");
+    }
+    let view = setting("server_view_distance").unwrap();
+    assert_eq!((view.apply, view.side), (mc_settings::Apply::Live, Side::Integrated { server_key: "view-distance" }));
+    assert_eq!(view.default_value(true, true), Some("20"), "the single-player cap is 20, a server keeps vanilla's 10 (SERVER_DIFFERENCES)");
+    assert!(mc_settings::SERVER_DIFFERENCES.iter().any(|d| d.0 == "server_view_distance" && d.1 == "10"));
+}

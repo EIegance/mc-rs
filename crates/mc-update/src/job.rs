@@ -32,6 +32,10 @@ pub enum Phase {
 
 /// Downloads, checks and stages the update; leaves it waiting for the launcher (`update-pending` in the install folder). Returns the staging folder.
 pub fn run_job(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Phase, u64, u64)) -> Result<PathBuf, UpdateError> {
+    // (an install the player may not write to, such as Program Files, fails at the end of the download otherwise: `update-pending` could not be written)
+    if !install_writable(&job.install_dir) {
+        return Err(UpdateError::Refused(format!("the game folder {} is not writable for this player: update from the launcher", job.install_dir.display())));
+    }
     let dl_dir = job.game_dir.join("update-download");
     std::fs::create_dir_all(&dl_dir)?;
     let part = dl_dir.join(format!("{}.mcu.part", &hex(&job.announce.sha256)[..16]));
@@ -43,6 +47,14 @@ pub fn run_job(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Phase, u
     swap::write_relaunch(&staging, &job.relaunch)?;
     swap::write_pending(&job.install_dir, &staging)?;
     Ok(staging)
+}
+
+/// Whether a file can be created in the install folder (the pointer `update-pending` lives there). Checked before anything is downloaded.
+pub fn install_writable(install: &Path) -> bool {
+    let probe = install.join(format!(".write-test-{}", std::process::id()));
+    let ok = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+    let _ = std::fs::remove_file(probe);
+    ok
 }
 
 /// Starts the launcher as the updater: it swaps the files and starts the new client (joining `connect`, if given).
@@ -90,6 +102,27 @@ pub fn last_server(game_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_folder_that_cannot_be_written_fails_before_any_download() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(install_writable(d.path()));
+        assert!(std::fs::read_dir(d.path()).unwrap().next().is_none(), "the probe file is gone");
+        let missing = d.path().join("no-such-install");
+        assert!(!install_writable(&missing));
+        let job = Job {
+            address: "127.0.0.1:1".into(),
+            announce: Announce { compat: 9, version: "0.9.0".into(), size: 10, sha256: [7; 32] },
+            game_dir: d.path().join("game"),
+            install_dir: missing,
+            pubkey: None,
+            own_compat: 1,
+            relaunch: Relaunch::default(),
+        };
+        let r = run_job(&job, &AtomicBool::new(false), &mut |_, _, _| panic!("no progress: nothing is downloaded"));
+        assert!(matches!(r, Err(UpdateError::Refused(ref m)) if m.contains("launcher")), "{r:?}");
+        assert!(!job.game_dir.exists(), "no download folder was made");
+    }
 
     #[test]
     fn the_last_server_is_remembered_and_read_back() {

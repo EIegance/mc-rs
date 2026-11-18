@@ -39,7 +39,25 @@ fn cycles() -> u64 {
     c
 }
 
-#[cfg(not(windows))]
+/// Linux: the thread's CPU time in nanoseconds (`CLOCK_THREAD_CPUTIME_ID`), so a loaded VM (other jobs on the cores) does not make the spans longer
+/// (the RD 80 timing path runs headless on a shared VM).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn cycles() -> u64 {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
 fn cycles() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64

@@ -44,6 +44,19 @@ impl World {
         ]
     }
 
+    /// Slice M0 (`MC_MEMSTAT`): the loaded chunks' bytes, `far` columns apart from the real ones: `[far chunks, far KB, real chunks, real KB, table KB]`
+    /// (the table: the buckets of the map, each a whole `Chunk` struct; the chunks' own heap in the KB columns).
+    pub fn chunk_bytes(&self, far: &dyn Fn(i32, i32) -> bool) -> [usize; 5] {
+        let mut out = [0usize; 4];
+        for (&(x, z), c) in self.chunks.map().iter() {
+            let i = if far(x, z) { 0 } else { 2 };
+            out[i] += 1;
+            out[i + 1] += c.heap_bytes();
+        }
+        let table = self.chunks.map().capacity() * (std::mem::size_of::<Chunk>() + std::mem::size_of::<(i32, i32)>() + 1);
+        [out[0], out[1] >> 10, out[2], out[3] >> 10, table >> 10]
+    }
+
     /// `ServerChunkCache.chunks`: every loaded chunk in the order it was added (differential tests compare it).
     pub fn chunk_list_order(&self) -> &[(i32, i32)] {
         &self.chunk_list

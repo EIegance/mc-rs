@@ -298,7 +298,7 @@ fn a_full_support_client_is_on_the_fast_path_and_its_bytes_are_the_encoder_s() {
     let mut server = server();
     let vanilla = server.login("a");
     let full = server.login("b");
-    register(&mut server, full, fallback::FLOOR_LEVEL);
+    register(&mut server, full, fallback::sub_ceiling());
     for _ in 0..40 {
         server.tick();
     }

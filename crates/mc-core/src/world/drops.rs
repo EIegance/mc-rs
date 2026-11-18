@@ -212,6 +212,8 @@ pub(super) fn drop_rule(id: i32, meta: i32) -> Drop {
         204 => Drop::Item(204, 0),
         // stained glass and its panes (`bp_ext::blocks`): nothing by themselves (glass and panes; silk touch keeps them)
         201 | 202 => Drop::Nothing,
+        // packed ice (`bp_ext::blocks`): nothing by itself, only silk touch keeps it
+        219 => Drop::Nothing,
         // the end portal frame (`getDropItem` 0: the chance roll, no item)
         120 => Drop::Item(0, 0),
         // the end portal, the command block and the liquids (`getBaseDropCount` 0); the skull (`dropItems` is empty: its
@@ -313,7 +315,14 @@ impl World {
             return;
         }
         // (`bp_sponge`: a wet sponge drops itself as a wet sponge)
-        let rule = if id == 19 && self.backports.is(mc_backports::Feature::Sponge) { Drop::Item(19, meta & 1) } else { drop_rule(id, meta) };
+        let rule = if id == 19 && self.backports.is(mc_backports::Feature::Sponge) {
+            Drop::Item(19, meta & 1)
+        } else if id == 3 && meta == 1 && self.backports.is(mc_backports::Feature::CoarseDirt) {
+            // (`bp_coarse_dirt`: coarse dirt drops itself)
+            Drop::Item(3, 1)
+        } else {
+            drop_rule(id, meta)
+        };
         match rule {
             Drop::Nothing => {}
             Drop::Item(item, damage) => {

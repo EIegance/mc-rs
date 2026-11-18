@@ -10,6 +10,7 @@ pub mod bed;
 pub mod blocks;
 pub mod boats;
 pub mod building;
+pub mod coarse_dirt;
 pub mod explosion;
 pub mod fishing;
 pub mod ghast;
@@ -38,6 +39,7 @@ pub mod witch_spawn;
 pub fn set_process_flags(b: mc_backports::Backports) {
     mushroom::set_subtypes(b.is(mc_backports::Feature::MushroomSilk));
     sponge::set_active(b.is(mc_backports::Feature::Sponge));
+    coarse_dirt::set_active(b.is(mc_backports::Feature::CoarseDirt));
     fishing::set_enchants_active(b.is(mc_backports::Feature::FishingEnchants));
     blocks::set_active(b);
     render::set(b);

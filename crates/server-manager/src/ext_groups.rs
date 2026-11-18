@@ -36,6 +36,7 @@ const OVERRIDES: &[(&str, &str)] = &[
     ("server-relight", "performance"),
     ("network-io-threads", "performance"),
     ("max-lod-render-distance", "performance"),
+    ("far-upload-limit", "performance"),
     ("lod-server-cache", "performance"),
     ("server-hardening", "network"),
     ("share-skins", "network"),

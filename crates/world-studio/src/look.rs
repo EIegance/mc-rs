@@ -182,6 +182,8 @@ pub fn def(id: u8, meta: u8) -> Def {
         0 => Def::NONE,
         1 => Def::solid("stone", 0x7d7d7d),
         2 => Def { overlay: true, tint: Tint::Grass, ..Def::cube("grass_top", "dirt", "grass_side", 0x5d9b3a) },
+        // coarse dirt (`bp_coarse_dirt`, dirt 3:1): the dirt tile (1.6.4's jar has no coarse tile), a greyer flat colour
+        3 if m == 1 => Def::solid("dirt", 0x7a6a58),
         3 => Def::solid("dirt", 0x866043),
         4 => Def::solid("cobblestone", 0x7a7a7a),
         5 => {
@@ -406,6 +408,8 @@ pub fn def(id: u8, meta: u8) -> Def {
         171 => Def::boxes(&[bx(0, 0, 0, 16, 1, 16)], WOOL[(m & 15) as usize].0, WOOL[(m & 15) as usize].0, WOOL[(m & 15) as usize].0, WOOL[(m & 15) as usize].1),
         172 => Def::solid("hardened_clay", 0x965a43),
         173 => Def::solid("coal_block", 0x181818),
+        // packed ice (`bp_packed_ice`, 219): the ice tile as an opaque cube
+        219 => Def::solid("ice", 0xa0b8f0),
         // doors' hardware, signs, levers, buttons, skulls, flower pots, ... are left out
         63 | 68 | 69 | 77 | 90 | 92 | 93 | 94 | 107 | 117 | 118 | 119 | 122 | 127 | 131 | 132 | 140 | 143 | 144 | 145 => Def::NONE,
         _ => Def::solid("?", 0xb040b0),
@@ -585,6 +589,15 @@ mod tests {
             assert_ne!(d.shape, Shape::None, "block {id}");
             assert_ne!(d.side, "?", "block {id} is shown as the unknown block");
         }
+    }
+
+    #[test]
+    fn packed_ice_and_coarse_dirt_have_a_look() {
+        let (ice, coarse, dirt) = (def(219, 0), def(3, 1), def(3, 0));
+        assert_eq!((ice.shape, ice.opaque, ice.side), (Shape::Cube, true, "ice"));
+        assert_eq!((coarse.shape, coarse.side), (Shape::Cube, "dirt"));
+        assert_ne!(coarse.flat, dirt.flat, "the flat colour tells them apart without the jar");
+        assert!(is_opaque(219));
     }
 
     #[test]

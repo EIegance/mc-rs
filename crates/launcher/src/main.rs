@@ -486,6 +486,10 @@ impl eframe::App for App {
         self.pump_prelaunch(ctx);
         // INST-3: the update check on start and every 30 minutes; a finished self-update step closes this launcher for the new one
         self.import_prompt.tick();
+        // (closing the window while an update installs would cut the file swap: refused, the launcher closes when the update is done)
+        if ctx.input(|i| i.viewport().close_requested()) && self.suite.on_close_request() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         if self.suite.tick(ctx, &self.settings.update_source, self.shots.is_none()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

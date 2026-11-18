@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 /// What a read found.
 pub enum FarRead {
-    /// The save has no such chunk (no region file, or no entry in it), or it cannot be read.
+    /// The save has no such chunk (no region file, or no entry in it), it cannot be read, or the entry holds a chunk of another position.
     Absent,
     /// The chunk and the time (seconds) its region file says it was saved.
     Chunk { chunk: Box<Chunk>, saved: i32 },
@@ -76,6 +76,9 @@ impl FarReader {
         drop(r);
         let Some(root) = stream.read_nbt().ok().map(|n| n.compound) else { return FarRead::Absent };
         match Chunk::load_nbt_view_only(&root, cx, cz, has_sky) {
+            // (a chunk stored at another position: a read that raced a save which moved the chunk and reused its sectors; the loader keeps the
+            // vanilla relocation, so the chunk it returns carries the stored position)
+            Ok(Some(chunk)) if chunk.x != cx || chunk.z != cz => FarRead::Absent,
             Ok(Some(chunk)) => FarRead::Chunk { chunk: Box::new(chunk), saved },
             _ => FarRead::Absent,
         }

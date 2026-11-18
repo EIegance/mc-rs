@@ -1568,6 +1568,7 @@ impl Game {
                     window: renderer.window_chunks(),
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
+                    meshed_gen: renderer.meshed_generation(),
                     chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(|c| c.biomes.clone()),
                     atlas: &self.atlas,
                     colors: &self.colors,
@@ -2415,6 +2416,11 @@ impl Game {
                 }
                 if self.player.borrow_mut().net_confirm(window, id, accepted) {
                     r.net.send_confirm(window, id);
+                }
+            }
+            Event::Played(played) => {
+                if let Some(w) = self.world.as_mut() {
+                    w.played_net = Some(played);
                 }
             }
             Event::Time { time, day_time } => {

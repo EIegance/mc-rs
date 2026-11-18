@@ -34,9 +34,11 @@ fn it_waits_for_the_old_launcher_to_exit_then_swaps_and_restarts() {
         // (the new launcher is what starts)
         assert_eq!(std::fs::read(p).unwrap(), b"new launcher");
         started.borrow_mut().push(p.to_path_buf());
+        // (the new launcher says it is up)
+        put(&staging(p.parent().unwrap()).join(STARTED_FILE), b"ok");
         Ok(())
     };
-    let mut env = Env { in_use: &in_use, restart: &mut restart, wait: Duration::from_secs(10), poll: Duration::from_millis(1) };
+    let mut env = Env { in_use: &in_use, restart: &mut restart, wait: Duration::from_secs(10), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap();
     assert!(polls.get() >= 5, "it looked until the process was gone");
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"new launcher");
@@ -55,7 +57,7 @@ fn a_launcher_that_never_exits_leaves_everything_as_it_was() {
         restarts.set(restarts.get() + 1);
         Ok(())
     };
-    let mut env = Env { in_use: &|_| true, restart: &mut restart, wait: Duration::from_millis(30), poll: Duration::from_millis(2) };
+    let mut env = Env { in_use: &|_| true, restart: &mut restart, wait: Duration::from_millis(30), poll: Duration::from_millis(2), started_wait: Duration::from_millis(20) };
     let e = apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap_err();
     assert!(e.contains("did not close"), "{e}");
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher");
@@ -72,7 +74,7 @@ fn a_staged_file_that_is_not_the_signed_one_is_never_installed() {
         started.borrow_mut().push(std::fs::read(p).unwrap());
         Ok(())
     };
-    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     let e = apply(&inst, "mc-launcher.exe", &sha(b"something else"), &mut env).unwrap_err();
     assert!(e.contains("not the signed one"), "{e}");
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher");
@@ -95,7 +97,7 @@ fn a_new_launcher_that_does_not_start_is_rolled_back() {
             Ok(())
         }
     };
-    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     let e = apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap_err();
     assert!(e.contains("old one is back"), "{e}");
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher");
@@ -109,7 +111,7 @@ fn a_missing_staged_file_is_an_error_not_a_panic() {
     let inst = d.path().join("install");
     put(&inst.join("mc-launcher.exe"), b"old launcher");
     let mut restart = |_: &Path| Ok(());
-    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1) };
+    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     assert!(apply(&inst, "mc-launcher.exe", &sha(b"x"), &mut env).is_err());
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher");
 }
@@ -140,4 +142,73 @@ fn an_elevated_helper_starts_the_new_launcher_through_explorer_and_a_normal_one_
     let (prog, args) = restart_invocation(target, true);
     assert_eq!(prog, PathBuf::from("explorer.exe"));
     assert_eq!(args, [target.as_os_str().to_owned()]);
+}
+
+#[test]
+fn a_new_launcher_that_crashes_at_start_is_rolled_back_and_the_old_one_restarted() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = setup(d.path());
+    let started = RefCell::new(Vec::new());
+    // (the new launcher "starts" but never writes the marker and is not running afterwards)
+    let mut restart = |p: &Path| {
+        started.borrow_mut().push(std::fs::read(p).unwrap());
+        Ok(())
+    };
+    let mut env = Env { in_use: &|_| false, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(30) };
+    let e = apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap_err();
+    assert!(e.contains("crashed at start"), "{e}");
+    assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher", "the previous launcher is back");
+    assert!(!inst.join("mc-launcher.exe.old").exists());
+    assert_eq!(started.borrow().as_slice(), [b"new launcher".to_vec(), b"old launcher".to_vec()]);
+}
+
+#[test]
+fn a_slow_new_launcher_that_still_runs_is_kept_with_its_rollback_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = setup(d.path());
+    let polls = Cell::new(0);
+    // (the old one exits after the first look; the new one is then "running")
+    let in_use = |_: &Path| {
+        polls.set(polls.get() + 1);
+        polls.get() > 1
+    };
+    let mut restart = |_: &Path| Ok(());
+    let mut env = Env { in_use: &in_use, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
+    apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap();
+    assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"new launcher");
+    assert!(inst.join("mc-launcher.exe.old").is_file(), "the new launcher deletes it when its window shows");
+}
+
+#[test]
+fn a_staged_launcher_of_the_record_is_applied_again_unless_it_is_already_running() {
+    use mc_update::suite::testing::*;
+    let d = tempfile::tempdir().unwrap();
+    let inst = setup(d.path());
+    let key = mc_update::ed25519::public_key(&[5; 32]);
+    let m = manifest_for("0.7.1", &[("mc-launcher.exe", b"new launcher".as_slice())]);
+    let me = inst.join("mc-launcher.exe");
+    // no record: nothing is applied from a guess
+    assert_eq!(staged_launcher(&inst, "mc-launcher.exe", &me, Some(&key)), None);
+    mc_update::suite::write_installed(&inst, &signed(&[5; 32], &m)).unwrap();
+    assert_eq!(staged_launcher(&inst, "mc-launcher.exe", &me, Some(&key)), Some(sha(b"new launcher")));
+    // the running launcher is already that file: the staged copy is a leftover
+    let same = d.path().join("same.exe");
+    put(&same, b"new launcher");
+    assert_eq!(staged_launcher(&inst, "mc-launcher.exe", &same, Some(&key)), None);
+    // a staged file that is not the record's is not applied
+    put(&staged_path(&inst, "mc-launcher.exe"), b"tampered");
+    assert_eq!(staged_launcher(&inst, "mc-launcher.exe", &me, Some(&key)), None);
+}
+
+#[test]
+fn the_retry_at_start_is_bounded() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = setup(d.path());
+    for _ in 0..MAX_TRIES {
+        assert!(take_try(&inst));
+    }
+    assert!(!take_try(&inst), "a helper that keeps failing does not loop forever");
+    mark_started(&inst);
+    assert!(inst.join(".staging").join(STARTED_FILE).is_file());
+    assert!(take_try(&inst), "a launcher that came up resets the count");
 }

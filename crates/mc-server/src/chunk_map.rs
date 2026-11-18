@@ -529,6 +529,10 @@ impl Net {
     /// `ChunkMap.tick()`.
     pub(crate) fn chunk_map_tick_impl(&mut self, world: &mut World) {
         self.drain_changes(world);
+        if self.wanted_view != self.chunk_map.view_distance {
+            let v = self.wanted_view;
+            self.chunk_map_resize_view(world, v);
+        }
         let t = world.time;
         if t - self.chunk_map.last_update_time > 8000 {
             self.chunk_map.last_update_time = t;
@@ -549,6 +553,50 @@ impl Net {
         // (the overworld has a spawn point: its chunks stay loaded without players; the Nether's all go)
         if self.chunk_map.players.is_empty() && world.dimension != 0 {
             world.unload_all_chunks();
+        }
+    }
+
+    /// A live change of the view distance, as 1.8's `PlayerManager.setPlayerViewRadius`: every player of this chunk map gets the ring between the old and the
+    /// new square added (the client is sent those chunks, nearest first), or the ring removed (the client is told to drop them; a far chunk the far ring
+    /// still wants stays as a far chunk). The tracking range and the random-tick radius follow.
+    pub(crate) fn chunk_map_resize_view(&mut self, world: &mut World, new: i32) {
+        let old = self.chunk_map.view_distance;
+        if new == old {
+            return;
+        }
+        self.drain_changes(world);
+        self.chunk_map.view_distance = new;
+        self.entity_map.set_view_distance(new * 16 - 16);
+        if world.held_view.is_some() {
+            world.held_view = Some(new);
+        }
+        for eid in self.chunk_map.players.clone() {
+            let Some(idx) = self.players.iter().position(|p| p.eid == eid) else { continue };
+            let (tx, tz) = (self.players[idx].tracked_x, self.players[idx].tracked_z);
+            let (cx, cz) = ((tx as i32) >> 4, (tz as i32) >> 4);
+            if new > old {
+                world.prefetch_around(cx, cz, new + 2);
+                for gx in cx - new..=cx + new {
+                    for gz in cz - new..=cz + new {
+                        if !Self::within_view(gx, gz, cx, cz, old) {
+                            self.get_holder(world, gx, gz, true);
+                            self.holder_add_player(world, (gx, gz), eid);
+                        }
+                    }
+                }
+            } else {
+                self.far_begin_move(idx, cx, cz);
+                for gx in cx - old..=cx + old {
+                    for gz in cz - old..=cz + old {
+                        if !Self::within_view(gx, gz, cx, cz, new) && self.get_holder(world, gx, gz, false) {
+                            self.holder_remove_player(world, (gx, gz), eid);
+                        }
+                    }
+                }
+                self.far_end_move(idx);
+            }
+            self.far_view_changed(idx);
+            self.track_new_loaded_chunks(world, eid, tx, tz);
         }
     }
 

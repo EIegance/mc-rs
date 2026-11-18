@@ -10,12 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const SEED: i64 = 7;
-const VIEW: i32 = 3;
+pub(crate) const SEED: i64 = 7;
+pub(crate) const VIEW: i32 = 3;
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
-    fn new(tag: &str) -> Temp {
+    pub(crate) fn new(tag: &str) -> Temp {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let p = std::env::temp_dir().join(format!("mc-farring-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&p).unwrap();
@@ -28,7 +28,7 @@ impl Drop for Temp {
     }
 }
 
-fn new_world(dir: &Path) -> World {
+pub(crate) fn new_world(dir: &Path) -> World {
     let mut world = World::new(true);
     world.generator_flat = true;
     world.source = Some(Box::new(ChunkSource::new_flat(SEED, "", false)));
@@ -39,7 +39,7 @@ fn new_world(dir: &Path) -> World {
 }
 
 /// A saved flat world with the chunks `-radius..=radius` round the spawn chunk on disk (their populate ring too); returns the spawn chunk.
-fn save_world(dir: &Path, radius: i32) -> (i32, i32) {
+pub(crate) fn save_world(dir: &Path, radius: i32) -> (i32, i32) {
     let mut world = new_world(dir);
     let spawn = mc_core::server::init_spawn_point(&mut world, SEED);
     world.spawn_point = spawn;
@@ -53,17 +53,17 @@ fn save_world(dir: &Path, radius: i32) -> (i32, i32) {
     (sx, sz)
 }
 
-struct Stage {
-    server: Server,
-    idx: usize,
-    center: (i32, i32),
+pub(crate) struct Stage {
+    pub(crate) server: Server,
+    pub(crate) idx: usize,
+    pub(crate) center: (i32, i32),
     /// The brake test lets the brake follow the ticks it is given; every other test runs unbraked.
-    keep_brake: bool,
+    pub(crate) keep_brake: bool,
 }
 
 /// One server tick. The brake follows the real time of a tick (mean over 20 above 38 ms pulls the ring in), so on a PC busy with other tests the ring
 /// would shrink and these tests would see a different ring; the brake is reset after each tick unless the test is about it.
-fn tick(s: &mut Stage) {
+pub(crate) fn tick(s: &mut Stage) {
     s.server.tick();
     if !s.keep_brake {
         s.server.net().far_brake = Default::default();
@@ -71,7 +71,7 @@ fn tick(s: &mut Stage) {
 }
 
 /// A server on the saved world in `dir`, view `VIEW`, one player; `max` = `max-lod-render-distance`, `rd` = the client's render distance.
-fn stage(dir: &Path, max: i32, rd: i32, register: bool) -> Stage {
+pub(crate) fn stage(dir: &Path, max: i32, rd: i32, register: bool) -> Stage {
     let mut world = new_world(dir);
     let spawn = mc_core::server::init_spawn_point(&mut world, SEED);
     world.spawn_point = spawn;
@@ -94,14 +94,14 @@ fn stage(dir: &Path, max: i32, rd: i32, register: bool) -> Stage {
 
 /// What the client was sent, in order.
 #[derive(Debug, Clone, PartialEq)]
-enum Got {
+pub(crate) enum Got {
     Mark(fr::Mark, Vec<(i32, i32)>),
     /// A bulk packet: its chunks.
     Bulk(Vec<(i32, i32)>),
     Unload(i32, i32),
 }
 
-fn got(s: &mut Stage, from: usize) -> Vec<Got> {
+pub(crate) fn got(s: &mut Stage, from: usize) -> Vec<Got> {
     let mut out = Vec::new();
     for p in s.server.net().players[s.idx].sent.iter().skip(from) {
         let Some(bytes) = p.bytes.as_deref() else { continue };
@@ -159,12 +159,12 @@ fn assert_ring_loaded_nothing(dir: &Path, s: &mut Stage, rd: i32) {
     assert!(extra.is_empty(), "the ring made the world load {} chunks: {extra:?} (on {}, off {})", extra.len(), on.len(), off_keys.len());
 }
 
-fn sent_len(s: &mut Stage) -> usize {
+pub(crate) fn sent_len(s: &mut Stage) -> usize {
     s.server.net().players[s.idx].sent.len()
 }
 
 /// Ticks until `done` (checked after each tick) or the time is up; the reader threads run between ticks.
-fn tick_until(s: &mut Stage, secs: u64, mut done: impl FnMut(&mut Stage) -> bool) -> bool {
+pub(crate) fn tick_until(s: &mut Stage, secs: u64, mut done: impl FnMut(&mut Stage) -> bool) -> bool {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         tick(s);
@@ -177,7 +177,7 @@ fn tick_until(s: &mut Stage, secs: u64, mut done: impl FnMut(&mut Stage) -> bool
 }
 
 /// The keys of the chunks sent as far chunks: a marker's keys, then the bulk packets that follow it.
-fn far_keys(list: &[Got]) -> HashSet<(i32, i32)> {
+pub(crate) fn far_keys(list: &[Got]) -> HashSet<(i32, i32)> {
     let mut out = HashSet::new();
     let mut expect: HashSet<(i32, i32)> = HashSet::new();
     for g in list {
@@ -196,7 +196,7 @@ fn far_keys(list: &[Got]) -> HashSet<(i32, i32)> {
     out
 }
 
-fn cells(center: (i32, i32), radius: i32) -> HashSet<(i32, i32)> {
+pub(crate) fn cells(center: (i32, i32), radius: i32) -> HashSet<(i32, i32)> {
     fr::ring_cells(center, VIEW, radius).into_iter().collect()
 }
 
@@ -242,7 +242,7 @@ fn a_chunk_the_save_lacks_is_skipped_and_nothing_is_generated() {
     save_world(&tmp.0, 6);
     let before = region_files(&tmp.0);
     let mut s = stage(&tmp.0, 14, 14, true);
-    let have_on_disk: HashSet<(i32, i32)> = cells(s.center, 14).into_iter().filter(|&(x, z)| mc_core::blend::read_chunk_from_disk(&tmp.0, x, z).is_some()).collect();
+    let have_on_disk: HashSet<(i32, i32)> = cells(s.center, 14).into_iter().filter(|&(x, z)| mc_core::blend::read_chunk_from_disk(&tmp.0, x, z).is_some_and(|c| c.terrain_populated)).collect();
     assert!(have_on_disk.len() > 50 && have_on_disk.len() < cells(s.center, 14).len(), "a partly saved ring ({})", have_on_disk.len());
     assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= have_on_disk.len()));
     // let the misses come back too
@@ -460,6 +460,8 @@ fn a_dimension_change_forgets_the_ring_and_drops_late_reads() {
     let mut s = stage(&tmp.0, 10, 10, true);
     assert!(tick_until(&mut s, 60, |s| s.server.net().far_stats.sent > 20));
     let before = s.server.net().far_stats.sent;
+    // (the client's far chunks belonged to another dimension: a respawn in the same one keeps them, see far_ring_fix_tests)
+    s.server.net().players[s.idx].far.dim_seen = 7;
     s.server.net().far_reset(s.idx);
     assert!(s.server.net().far_sent_keys(s.idx).is_empty());
     // reads already in flight for the old world are dropped, not sent
@@ -524,4 +526,36 @@ fn the_pool_reads_a_job_for_a_missing_directory_as_absent() {
     let mut r = mc_core::far_read::FarReader::new(PathBuf::from("no/such/dir"));
     assert!(matches!(r.read(1, 2, true), mc_core::far_read::FarRead::Absent));
     let _: HashMap<i32, i32> = HashMap::new();
+}
+
+/// A live view distance change (single player: Render Distance / Server View) with a far ring: raising it sends the new real chunks and the far ring
+/// is made again for the new inner radius (what the ring held inside the new view is replaced by real chunks, the rest stays); lowering it drops the
+/// real ring chunks to far chunks (no unload packet for a chunk the ring still wants).
+#[test]
+fn a_live_view_change_moves_the_edge_between_the_real_chunks_and_the_far_ring() {
+    let tmp = Temp::new("live-view");
+    save_world(&tmp.0, 12);
+    let mut s = stage(&tmp.0, 10, 10, true);
+    let (cx, cz) = s.center;
+    assert!(tick_until(&mut s, 60, |s| s.server.net().players[s.idx].pending_chunks.is_empty()));
+    assert!(tick_until(&mut s, 120, |s| s.server.net().far_stats.sent as usize >= cells(s.center, 10).len()));
+    assert_eq!(s.server.net().chunk_map.view_distance, VIEW);
+    // raise: view 5
+    let from = sent_len(&mut s);
+    s.server.set_view_distance(5);
+    assert!(tick_until(&mut s, 60, |s| s.server.net().chunk_map.view_distance == 5 && s.server.net().players[s.idx].pending_chunks.is_empty()));
+    let raised = got(&mut s, from);
+    let real: HashSet<(i32, i32)> = raised.iter().filter_map(|g| if let Got::Bulk(k) = g { Some(k.clone()) } else { None }).flatten().collect();
+    assert!(real.contains(&(cx + 5, cz)) && real.contains(&(cx - 4, cz + 5)), "the new real ring was sent");
+    assert!(!raised.iter().any(|g| matches!(g, Got::Unload(..))), "nothing the ring wants was unloaded: {raised:?}");
+    assert_eq!(s.server.net().chunk_map.holders.len(), 121, "11 x 11 chunks are held now");
+    // lower: view 3 again: the chunks that left the real view stay as far chunks
+    let from = sent_len(&mut s);
+    s.server.set_view_distance(VIEW);
+    assert!(tick_until(&mut s, 60, |s| s.server.net().chunk_map.view_distance == VIEW));
+    tick_until(&mut s, 2, |_| false);
+    let lowered = got(&mut s, from);
+    assert!(!lowered.iter().any(|g| matches!(g, Got::Unload(x, z) if fr::distance((cx, cz), *x, *z) <= 10)), "a chunk the ring still wants is kept: {lowered:?}");
+    assert!(lowered.iter().any(|g| matches!(g, Got::Mark(fr::Mark::Demote, _))), "the client is told they are far now");
+    assert_eq!(s.server.net().chunk_map.holders.len(), 49);
 }

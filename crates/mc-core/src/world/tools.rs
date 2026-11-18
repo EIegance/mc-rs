@@ -238,6 +238,8 @@ impl World {
         // canUseItemOn: true for a stack in hand in every game mode (Item.canUseOnBlockInAdventureMode)
         let id = self.get_block(x, y, z);
         let above = self.get_block(x, y + 1, z);
+        // (`bp_coarse_dirt`, `HoeItem`'s tillables: coarse dirt becomes plain dirt, not farmland)
+        let coarse = self.is_coarse_dirt(x, y, z);
         if face != 0 && above == 0 && (id == 2 || id == 3) {
             let b = crate::block::by_id(60).expect("farmland");
             let s = &b.sounds;
@@ -254,7 +256,7 @@ impl World {
             if self.is_multiplayer {
                 return true;
             }
-            self.set_block_with_metadata(x, y, z, 60, 0, 3);
+            self.set_block_with_metadata(x, y, z, if coarse { 3 } else { 60 }, 0, 3);
             self.stack_take_damage_and_break(p, stack, 1);
             true
         } else {

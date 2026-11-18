@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 342 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry: 346 rows on 9 pages, in registry order, one table per page with its category rows.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -205,7 +205,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `ctrl_sprint` | Ctrl to Sprint | `off` | on / off | `MC_CTRL_SPRINT` | Live | - | Holding Left Ctrl while moving forward starts the sprint, besides the double tap. |
 | `survival_pick_block` | Survival Pick Block | `on` | on / off | - | Live | - | The middle click in survival brings the block's item from your inventory into the hotbar; off is vanilla's pick. |
 | `command_suggestions` | Command Suggestions | `on` | on / off | - | Live | - | Typing a command in the chat lists matching commands and arguments, Tab inserts; off is vanilla's plain Tab completion. |
-| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Next world | - | Shift-clicking at a crafting table fills the grid first; off is vanilla, and a server with it off ignores it. |
+| `craft_shift_into_grid` | Shift-Click to Grid | `on` | on / off | - | Live | - | Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click. |
 | `craft_shift_into_inv_grid` | Shift-Click to 2x2 Grid | `off` | on / off | - | Live | - | Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla. |
 | **Travel** | | | | | | | |
 | `instant_travel` | Instant Travel | `on` | on / off | `MC_INSTANT_TRAVEL` | Live | - | No Downloading terrain screen when you change dimension; off is vanilla's screen. |
@@ -222,6 +222,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `deep_hunt` | Deep Hunt | `on` | on / off | - | Next world | - | Hostile mobs in the Deep hunt players there from 32 blocks, through walls and light, and never sleep; off is vanilla. |
 | `deep_no_portals` | No Deep Portals | `on` | on / off | - | Next world | - | No Nether portal can be lit below y 0, and the Nether never leads to one there; portals already down there keep working. |
 | **Villagers** | | | | | | | |
+| `vox_looks` | Villager Looks | `on` | on / off | - | Live | - | Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes. |
 | `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
 | `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
 | `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
@@ -238,9 +239,9 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
-| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, no sliding into blocks. |
-| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server that needs a newer version of the game offers to send it when you join, after asking you; off never asks. |
-| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | A server that needs a newer version sends it as soon as you join, without asking; it is still checked and you can cancel. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only. |
+| `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing. |
+| `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server on a newer version, the update downloads in the background and installs at the next start. |
 | **Voice Chat** | | | | | | | |
 | `voice_enabled` | Voice Chat | `on` | on / off | - | Live | - | Proximity voice chat; off never opens the microphone and sends or plays nothing. |
 | `voice_mode` | Talk Mode | `ptt` | `ptt` / `activation` | - | Live | - | Push to Talk holds the Voice Chat key (V) to talk, Activation opens the microphone when you speak. |
@@ -276,7 +277,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `option_hints` | Option Hints | `off` | on / off | - | Live | - | Shows hover hints on the sorting screens, the container buttons and the vanilla option pages. |
 | `tab_ping_number` | Ping in Tab List | `on` | on / off | - | Live | - | The player list shows each player's ping in ms beside the bars; off shows the bars only. |
 | `bp_modern_f3` | Modern Debug Screen | `on` | on / off | - | Live | - | The F3 screen is laid out as in modern Minecraft; off is 1.6.4's debug text. |
-| `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days the world has run, not changed by /time; off counts the time of day. |
+| `f3_day_counter` | F3 Day Counter | `on` | on / off | - | Live | - | The F3 screen counts the days played (time with a player online, slept nights count); off counts the time of day. |
 | **Camera** | | | | | | | |
 | `zoom_key` | Zoom Key | `on` | on / off | `MC_GFX_ZOOM_KEY` | Live | - | Holding the zoom key (C, set in Controls) zooms in; off disables it. |
 | `zoom_amount` | Zoom Amount | `4` | 2..10x step 1 | `MC_GFX_ZOOM_AMOUNT` | Live | - | How many times the view is magnified while the zoom key is held; 4x is the plain zoom. |
@@ -333,7 +334,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `server_relight` | Server Relight | `on` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
-| `server_view_distance` | Server View | `10` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Next world | - | Single-player: chunks around you the server sends, up to 80; vanilla is 10. |
+| `server_view_distance` | Server View | `20` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Live | - | Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks. |
 | `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
@@ -403,6 +404,8 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 | `bp_observer` | Observers | `on` | on / off | - | Next world | - | Observers send a short redstone pulse when the block they face changes. |
 | `bp_stonecutter` | Stonecutter | `on` | on / off | - | Next world | - | A stonecutter block cuts stone blocks into stairs, slabs and walls with one click. |
 | `bp_vox_blocks` | Villager Workstations | `on` | on / off | - | Next world | - | Craftable villager workstations (kiln, barrel, ledger and more) with your own textures, also on the Easel and Disc Lathe. |
+| `bp_packed_ice` | Packed Ice | `on` | on / off | - | Next world | - | Packed ice: a solid, very slippery ice block that never melts and drops only with Silk Touch. |
+| `bp_coarse_dirt` | Coarse Dirt | `on` | on / off | - | Next world | - | Coarse dirt: grass never spreads onto it and a hoe turns it into dirt; 2 dirt and 2 gravel make 4. |
 
 ## Server
 
@@ -410,6 +413,7 @@ Every key of the settings registry: 342 rows on 9 pages, in registry order, one 
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
+| `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
 | `lod-share-worldgen` | Share World Generation | `true` | on / off | - | Restart | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
 | `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |

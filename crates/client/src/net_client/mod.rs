@@ -201,6 +201,8 @@ pub enum Event {
     CloseWindow(i32),
     Confirm { window: i32, id: i16, accepted: bool },
     Time { time: i64, day_time: i64 },
+    /// `MCRS|Day`: the world's played time, the ticks the F3 day counter reads.
+    Played(i64),
     SpawnPoint(i32, i32, i32),
     SelectSlot(i32),
     GameMode(i32),
@@ -900,6 +902,8 @@ impl Remote {
             channels.push(mc_net::dust_channel::CHANNEL);
             channels.push(mc_net::hook_channel::CHANNEL);
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
+            // (the F3 day counter: the world's played time)
+            channels.push(mc_net::day_channel::CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
             // (A3-4: this client draws Title kind 2, the village entered; a server sends it to no client without this)
@@ -925,11 +929,9 @@ impl Remote {
                 channels.push(mc_net::far_ring::CHANNEL);
                 self.far_registered = true;
             }
-            // (MOB-WALL-SNAP: with Smooth Mob Movement off at login no exact position is asked for or sent, and the bodies are the vanilla ones)
-            self.entities.smooth = crate::ext_options::current().entity_net_smooth;
-            if self.entities.smooth {
-                channels.push(mc_net::prec_channel::CHANNEL);
-            }
+            // (MOB-WALL-SNAP: the client always lists the channel; the SERVER's `entity-net-smooth` decides whether it sends exact positions. Until the
+            // first one arrives the bodies are the vanilla ones, `Entities::smooth` is set by it)
+            channels.push(mc_net::prec_channel::CHANNEL);
             let data = mc_net::ench_channel::register_list(&channels);
             self.conn.send(&CustomPayload { channel: JString::from(mc_net::skin_channel::REGISTER), size: data.len() as i32, data: Some(data) });
             let ids = mc_net::ids_channel::encode(mc_update::COMPAT);
@@ -1905,6 +1907,11 @@ impl Remote {
                 if p.channel.to_string() == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
                 }
+                if p.channel.to_string() == mc_net::day_channel::CHANNEL {
+                    if let Some(played) = p.data.as_deref().and_then(mc_net::day_channel::decode) {
+                        ev.push(Event::Played(played));
+                    }
+                }
                 if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
                 }
@@ -1955,6 +1962,7 @@ impl Remote {
                 if p.channel.to_string() == mc_net::prec_channel::CHANNEL {
                     // the exact positions behind this tick's position packets (MOB-WALL-SNAP; a message that does not decode is ignored)
                     if let Some(es) = p.data.as_deref().and_then(mc_net::prec_channel::decode) {
+                        self.entities.smooth = true;
                         for e in es {
                             self.entities.precise(e.id, e.r);
                         }

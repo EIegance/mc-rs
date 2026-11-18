@@ -21,20 +21,11 @@ pub const DEFAULT_PORT: u16 = 25580;
 /// The automatic check while the launcher is open.
 pub const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
-/// The programs of the suite besides the launcher: (name shown, file stem). A running one blocks an update of this install.
-pub const APPS: [(&str, &str); 4] = [("the game (mc-client)", "mc-client"), ("the Server Manager", "mc-server-manager"), ("World Studio", "mc-world-studio"), ("the dedicated server (mc_serve)", "mc_serve")];
+/// The programs of the suite besides the launcher (the engine re-checks them right before the swap), and the helpers around them.
+pub use mc_update::suite_update::{exe_file, running_apps};
 
 pub const SERVER_MANAGER: &str = "mc-server-manager";
 pub const WORLD_STUDIO: &str = "mc-world-studio";
-
-/// `stem` as the file in the install folder.
-pub fn exe_file(stem: &str) -> String {
-    if cfg!(windows) {
-        format!("{stem}.exe")
-    } else {
-        stem.to_string()
-    }
-}
 
 /// The base URL of the host for the address the user typed (`host`, `host:port`, `http://host:port`, optional trailing `/`). A missing port is
 /// the host's default (25580); https is refused (the host is plain http).
@@ -66,14 +57,9 @@ pub fn exe_in_use(path: &Path) -> bool {
     mc_update::swap::exe_in_use(path)
 }
 
-/// The apps of this install that are running now (the names to show). `in_use` tells whether an executable file is running.
-pub fn running_apps(install: &Path, in_use: &dyn Fn(&Path) -> bool) -> Vec<&'static str> {
-    APPS.iter().filter(|(_, stem)| in_use(&install.join(exe_file(stem)))).map(|(name, _)| *name).collect()
-}
-
 /// The install rule as a sentence for the user, or None when nothing blocks.
 pub fn blocked_by(running: &[&str]) -> Option<String> {
-    (!running.is_empty()).then(|| format!("Close {} to install the update.", running.join(", ")))
+    (!running.is_empty()).then(|| mc_update::suite_update::blocked_text(running))
 }
 
 /// Starts an app of the suite (`mc-server-manager`, `mc-world-studio`) as its own process in the install folder; it is never embedded and the
@@ -104,7 +90,9 @@ pub struct Available {
 
 #[derive(Clone, Debug)]
 pub enum Check {
-    UpToDate { version: String },
+    /// `restore`: files a server-offered update replaced by newer builds exist (the check hides them, they are not damage); installing this puts the
+    /// suite's own versions back (update audit 2026-11-16, finding 12). Only a full check fills it.
+    UpToDate { version: String, restore: Option<Box<Available>> },
     Available(Box<Available>),
     /// The host serves a build older than the installed one (a replayed old signed manifest, or the owner rolled the host back). Not an update:
     /// shown as such, installed only by an explicit request.
@@ -119,18 +107,21 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
     let record = suite::read_installed(install, key);
     if !full {
         if let Some(r) = &record {
-            if r.manifest_bytes == v.manifest_bytes {
-                return Ok(Check::UpToDate { version: v.manifest.version.clone() });
+            // (the record is written before the launcher replaces itself: a failed or rolled-back replacement must not read as "up to date")
+            if r.manifest_bytes == v.manifest_bytes && own_launcher_current(install, &v.manifest) {
+                return Ok(Check::UpToDate { version: v.manifest.version.clone(), restore: None });
             }
         }
     }
     let mut plan = suite_update::plan(install, &v.manifest, key);
     let fresh = record.as_ref().map(|r| suite::freshness(&v.manifest, &r.manifest));
+    let mut bundle_files: Vec<suite::SuiteFile> = Vec::new();
     if fresh == Some(suite::Freshness::Same) {
         // (an executable that a server-offered bundle replaced is newer than the suite's, not damaged: putting the suite's back would be a downgrade)
-        let before = plan.changed.len();
-        plan.changed.retain(|f| !mc_update::swap::applied_bundle_matches(install, &f.path));
-        plan.unchanged += before - plan.changed.len();
+        let (kept, hidden): (Vec<_>, Vec<_>) = plan.changed.drain(..).partition(|f| !mc_update::swap::applied_bundle_matches(install, &f.path));
+        plan.changed = kept;
+        plan.unchanged += hidden.len();
+        bundle_files = hidden;
     }
     // (an old signed manifest, replayed: never an update. Only a build that is newer than the record, or the same one repairing damaged files, is.)
     let older = fresh == Some(suite::Freshness::Older);
@@ -140,7 +131,20 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
             // (the files are exactly the signed ones: remember that, so removed files can be cleaned at the next update)
             let _ = suite::write_installed(install, &v);
         }
-        return Ok(Check::UpToDate { version: v.manifest.version.clone() });
+        let restore = (!bundle_files.is_empty()).then(|| {
+            let blobs: std::collections::BTreeMap<&str, u64> = bundle_files.iter().map(|f| (f.sha256.as_str(), f.size)).collect();
+            Box::new(Available {
+                downgrade: false,
+                version: v.manifest.version.clone(),
+                commit: v.manifest.commit.clone(),
+                notes: v.manifest.notes.clone(),
+                changed: bundle_files.len(),
+                removed: 0,
+                download_bytes: blobs.values().sum(),
+                verified: v.clone(),
+            })
+        });
+        return Ok(Check::UpToDate { version: v.manifest.version.clone(), restore });
     }
     let a = Box::new(Available {
         downgrade: older,
@@ -153,6 +157,17 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         verified: v,
     });
     Ok(if older { Check::Older(a) } else { Check::Available(a) })
+}
+
+/// Whether the running launcher's file is the manifest's (true when it does not run from the install folder or the manifest does not list it).
+fn own_launcher_current(install: &Path, m: &suite::SuiteManifest) -> bool {
+    launcher_file_current(install, m, own_manifest_path(install).as_deref())
+}
+
+/// [`own_launcher_current`] for the launcher file `rel` (None = not in the install folder).
+fn launcher_file_current(install: &Path, m: &suite::SuiteManifest, rel: Option<&str>) -> bool {
+    let Some(rel) = rel else { return true };
+    m.files.iter().find(|f| f.path.eq_ignore_ascii_case(rel)).is_none_or(|f| suite_update::is_current(install, f))
 }
 
 /// What an installed update leaves to do.
@@ -197,7 +212,8 @@ pub fn run_update(
         return Err(why);
     }
     let defer: Vec<String> = own.map(|o| vec![o.to_string()]).unwrap_or_default();
-    let report = suite_update::update(install, base, &a.verified, key, &defer, cancel, progress).map_err(|e| e.to_string())?;
+    // (the engine takes `.staging/update.lock` and checks `in_use` again right before the swap: the download can take minutes)
+    let report = suite_update::update_guarded(install, base, &a.verified, key, &defer, cancel, progress, in_use).map_err(|e| e.to_string())?;
     // (the record is of the suite as installed; a launcher still staged is replaced by the helper next, and a failed replacement shows as a
     // difference in the next check)
     suite::write_installed(install, &a.verified).map_err(|e| format!("installed, but the install record could not be written: {e}"))?;

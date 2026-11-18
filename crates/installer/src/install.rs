@@ -50,6 +50,16 @@ fn path_starts_with_ci(p: &Path, base: &Path) -> bool {
 pub struct Options {
     pub dir: PathBuf,
     pub desktop_shortcut: bool,
+    /// The user said yes to installing a version OLDER than the installed one ([`older_question`]); without it that install is refused.
+    pub allow_older: bool,
+}
+
+/// The question to ask before installing `v` into `dir` when the install there is NEWER than `v` (an old `Setup-0.7.x.exe` run over a newer install,
+/// update audit 2026-11-16, finding 7), else None. The answer defaults to No.
+pub fn older_question(dir: &Path, v: &SuiteVerified, pubkey: Option<&[u8; 32]>) -> Option<String> {
+    let installed = suite::read_installed(dir, pubkey)?;
+    (suite::freshness(&v.manifest, &installed.manifest) == suite::Freshness::Older)
+        .then(|| format!("Version {} is older than the installed version {}. Install it anyway?", v.manifest.version, installed.manifest.version))
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +115,11 @@ pub fn install(
     if scope == Scope::Machine && !os.is_elevated() {
         return Err("Installing into Program Files needs administrator rights.".into());
     }
+    if !opts.allow_older {
+        if let Some(q) = older_question(dir, v, pubkey) {
+            return Err(format!("{q} (setup was not told to; nothing was changed)"));
+        }
+    }
     // (setup over a running install: a held program file makes the swap roll back with a bare "Access denied", and the apps that stay open run old
     // code over new files: ask to close them first, as the launcher does)
     let running = programs_in_use(dir, v, self_exe, &|p| mc_update::swap::exe_in_use(p));
@@ -117,7 +132,7 @@ pub fn install(
             seed_staging(p, dir, v, pubkey, cancel, progress)?;
             suite_update::update(dir, NO_HOST, v, pubkey, &[], cancel, progress).map_err(|e| e.to_string())?
         }
-        Source::Web(addr) => suite_update::update(dir, addr, v, pubkey, &[], cancel, progress).map_err(|e| e.to_string())?,
+        Source::Web(addr) => suite_update::update_guarded(dir, addr, v, pubkey, &[], cancel, progress, &|p| mc_update::swap::exe_in_use(p)).map_err(|e| e.to_string())?,
     };
     suite::write_installed(dir, v).map_err(|e| format!("could not write the install record: {e}"))?;
     let mut warnings = Vec::new();
@@ -294,7 +309,7 @@ mod tests {
 
     fn run(os: &FakeOs, dir: &Path, v: &SuiteVerified, p: &Payload, exe: &Path, desktop: bool) -> Result<Outcome, String> {
         let k = key();
-        install(os, &Options { dir: dir.to_path_buf(), desktop_shortcut: desktop }, v, &Source::Offline(p.clone()), exe, Some(&k), &AtomicBool::new(false), &mut |_| {})
+        install(os, &Options { dir: dir.to_path_buf(), desktop_shortcut: desktop, allow_older: false }, v, &Source::Offline(p.clone()), exe, Some(&k), &AtomicBool::new(false), &mut |_| {})
     }
 
     #[test]
@@ -477,7 +492,7 @@ mod tests {
         let dir = t.path().join("W");
         let k = key();
         let mut last = 0;
-        let out = install(&os, &Options { dir: dir.clone(), desktop_shortcut: true }, &v, &Source::Web(addr), &exe, Some(&k), &AtomicBool::new(false), &mut |p| last = p.bytes_done).unwrap();
+        let out = install(&os, &Options { dir: dir.clone(), desktop_shortcut: true, allow_older: false }, &v, &Source::Web(addr), &exe, Some(&k), &AtomicBool::new(false), &mut |p| last = p.bytes_done).unwrap();
         for (name, data) in &files {
             assert_eq!(&std::fs::read(dir.join(name)).unwrap(), data, "{name}");
         }
@@ -494,7 +509,7 @@ mod tests {
         let dir = t.path().join("W");
         let k = key();
         // (a port nothing listens on)
-        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false }, &v, &Source::Web("127.0.0.1:9".into()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Web("127.0.0.1:9".into()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert!(!err.is_empty());
         assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none() && os.registry.borrow().is_empty());
     }
@@ -507,9 +522,33 @@ mod tests {
         let dir = t.path().join("A");
         let cancel = AtomicBool::new(true);
         let k = key();
-        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false }, &v, &Source::Offline(p), &exe, Some(&k), &cancel, &mut |_| {}).unwrap_err();
+        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Offline(p), &exe, Some(&k), &cancel, &mut |_| {}).unwrap_err();
         assert!(err.contains("cancel"), "{err}");
         assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none());
         assert!(os.registry.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_older_setup_over_a_newer_install_asks_first_and_is_refused_without_the_yes() {
+        use mc_update::suite::testing::{manifest_for, signed};
+        let t = tempfile::tempdir().unwrap();
+        let (v, p, exe) = offline(t.path(), &suite_files());
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("N");
+        let k = key();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(older_question(&dir, &v, Some(&k)), None, "no record: nothing is older");
+        // the install is version 0.7.9, this setup is 0.7.0
+        let refs: Vec<(&str, &[u8])> = vec![("mc-launcher.exe", b"MZ launcher")];
+        suite::write_installed(&dir, &signed(&SEED, &manifest_for("0.7.9", &refs))).unwrap();
+        let q = older_question(&dir, &v, Some(&k)).expect("older");
+        assert!(q.contains("0.7.0") && q.contains("0.7.9") && q.ends_with("Install it anyway?"), "{q}");
+        let err = run(&os, &dir, &v, &p, &exe, false).unwrap_err();
+        assert!(err.contains("older"), "{err}");
+        assert!(!dir.join("mc-client.exe").exists(), "nothing was installed");
+        assert_eq!(suite::read_installed(&dir, Some(&k)).unwrap().manifest.version, "0.7.9");
+        // the yes
+        install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: true }, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(dir.join("mc-client.exe").is_file());
     }
 }

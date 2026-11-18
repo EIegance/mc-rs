@@ -108,7 +108,7 @@ pub fn biome_line(name: &str) -> String {
     format!("Biome: minecraft:{id}")
 }
 
-/// The ticks the F3 day is counted from: the world's age with the day counter on (`f3_day_counter`: it runs only while the world ticks and no `/time`
+/// The ticks the F3 day is counted from: the world's played time (`MCRS|Day`; the age on a server without it) with the day counter on (`f3_day_counter`: it runs only while the world ticks and no `/time`
 /// command changes it), else the time of day's counter (`/time set` moves it, the doDaylightCycle rule stops it).
 pub fn day_ticks(counter: bool, world_age: i64, day_time: i64) -> i64 {
     if counter {
