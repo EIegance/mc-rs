@@ -80,13 +80,13 @@ fn max_damage(id: i32) -> i32 {
 }
 
 /// Whether a stack of gear is used up (its damage at its maximum): it stays in the store until it is repaired.
-fn worn_out(st: &ItemStack) -> bool {
+pub(super) fn worn_out(st: &ItemStack) -> bool {
     let m = max_damage(st.id);
     m > 0 && st.metadata >= m
 }
 
 /// The real item damage of a stack after `points` more wear of `gear.durability` (at least one more damage for any wear).
-fn wear_stack(cfg: &VoxConfig, st: &mut ItemStack, points: i32) {
+pub(super) fn wear_stack(cfg: &VoxConfig, st: &mut ItemStack, points: i32) {
     let m = max_damage(st.id);
     if m <= 0 || points <= 0 {
         return;
@@ -205,7 +205,7 @@ impl World {
     }
 
     /// A5-3: a guard post's store records how many pieces the guard wears now (`Store::fill`), so the smiths do not make a second set for a guard on duty.
-    fn vox_post_worn(&mut self, post: [i32; 3], l: &LivingBase) {
+    pub(super) fn vox_post_worn(&mut self, post: [i32; 3], l: &LivingBase) {
         let worn = l.equipment.iter().flatten().filter(|s| gear_of(s.id).is_some()).count() as u8;
         if let Some(s) = self.vox.as_mut().and_then(|v| v.stores.get_mut(&post)) {
             s.fill = worn;
@@ -228,6 +228,10 @@ impl World {
             for slot in GearSlot::ALL {
                 let idx = equip_index(slot);
                 let Some(st) = l.equipment[idx].take() else { continue };
+                if st.id == super::fletcher::BOW {
+                    // (the archer's bow in hand is a copy: the store holds the bow, and the sword it put away comes back at the next gear-up)
+                    continue;
+                }
                 if gear_of(st.id).is_some() && vox.store_put(post, Prof::Guard.id(), &st) == 0 {
                     continue;
                 }
@@ -239,7 +243,7 @@ impl World {
     }
 
     /// `armour_tier` / `weapon_tier` (the record's, what the Ledger and the damage read) from what the body wears, and the damage that follows.
-    fn vox_gear_tiers(cfg: &VoxConfig, l: &mut LivingBase, v: &mut VoxVillager) {
+    pub(super) fn vox_gear_tiers(cfg: &VoxConfig, l: &mut LivingBase, v: &mut VoxVillager) {
         let tier_at = |l: &LivingBase, i: usize| l.equipment[i].as_ref().and_then(|s| gear_of(s.id)).map(|g| g.1);
         let armour = (1..=4).filter_map(|i| tier_at(l, i)).min().unwrap_or(0);
         let weapon = tier_at(l, 0).unwrap_or(0);

@@ -11,6 +11,9 @@ pub const META_ACTIVITY: u8 = 18;
 /// Alpha 5 (A5-0): metadata index 19 (a byte): the villager's look, a hash of its uuid. The client picks `look % faces` of the face pool (A5-8), so a face is stable
 /// and new face files only widen the pool. Always sent for a VOX villager.
 pub const META_LOOK: u8 = 19;
+/// AI-4: metadata index 20 (a byte): the villager's intent ([`super::types::intent`], bit 7 the arrival nod). Only a VOX villager has it; a client that does not
+/// know the index ignores it.
+pub const META_INTENT: u8 = 20;
 const SLEEPING: i32 = 1 << 12;
 const ANGRY: i32 = 1 << 13;
 const RANK_SHIFT: i32 = 14;
@@ -45,6 +48,11 @@ pub fn villager_look(uuid: (i64, i64)) -> i8 {
 /// The value of metadata index 18.
 pub fn villager_activity(v: &VoxVillager) -> i8 {
     v.activity.min(super::types::act::MAX) as i8
+}
+
+/// The value of metadata index 20: the intent with the nod bit while the nod runs.
+pub fn villager_intent(v: &VoxVillager) -> i8 {
+    (v.intent.min(super::types::intent::MAX) | if v.nod > 0 { super::types::intent::NOD } else { 0 }) as i8
 }
 
 /// What metadata index 17 says, all of it.

@@ -19,6 +19,52 @@ const KEEP: usize = 512;
 const RETRY: i64 = 20;
 /// The penalty (squared blocks) of a step cell that is not standable.
 const NOT_STANDABLE: f32 = 20_000.0;
+/// AI-1: the bonus (squared blocks) of a step cell on a road, the penalty of one off the walker's level (a roof, a pit).
+const ROAD_BONUS: f32 = 36.0;
+const OFF_LEVEL: f32 = 64.0;
+/// AI-1: a cell no step is ever at (the empty slots of the failed ring).
+const NO_CELL: (i32, i32, i32) = (i32::MIN, 0, 0);
+/// AI-1: the reach (blocks) of a sidestep.
+const SIDESTEP: i32 = 6;
+
+/// AI-1: the target kinds a villager can give up, each with its own expiry (one blocked plaza spot no longer cancels the meal).
+pub mod unreach {
+    pub const BED: u8 = 0;
+    pub const JOB: u8 = 1;
+    pub const MEAL: u8 = 2;
+    pub const GATHER: u8 = 3;
+    /// A spot of the meeting area (the gather falls back to the heart block).
+    pub const SPOT: u8 = 4;
+    pub const OTHER: u8 = 5;
+    /// A walk to the show at the bell (the event pick is left alone while it is given up).
+    pub const EVENT: u8 = 6;
+    pub const N: usize = 7;
+    /// Ticks a given-up target of a kind is left alone (the first time; the second give-up of the day waits twice as long, from the third on until the dawn).
+    pub const RETRY: i64 = 2400;
+    /// The wait after the `n`-th earlier give-up of the same kind today.
+    pub const fn retry(n: u8) -> i64 {
+        match n {
+            0 => RETRY,
+            1 => 2 * RETRY,
+            _ => 24_000,
+        }
+    }
+    pub const fn bit(kind: u8) -> u8 {
+        1 << kind
+    }
+}
+
+/// AI-1: the stuck ladder from the ticks without progress (`giveup` = `walk.giveup`): 0 walking, 1 a sidestep to the one side, 2 the other side; the give-up
+/// follows at `giveup` itself.
+pub fn stage_of(idle: i64, giveup: i64) -> u8 {
+    if idle < giveup / 6 {
+        0
+    } else if idle < giveup * 5 / 12 {
+        1
+    } else {
+        2
+    }
+}
 
 /// New path searches a village may start per tick (A4-5).
 const PATH_BUDGET: u8 = 2;
@@ -37,15 +83,24 @@ pub struct VillageBudget {
 #[derive(Clone, Debug, Default)]
 pub struct PathBudgets {
     by_village: std::collections::HashMap<i32, VillageBudget>,
+    /// AI-1: the path searches the VOX walks started (a counter for the benches and tests).
+    pub searches: u64,
 }
 
 impl World {
-    /// Walks a VOX mob towards `to` (feet position); true when a path was started. False also when the walk is given up (see `vox_walk_gave_up`).
+    /// Walks a VOX mob towards `to` (feet position); true when a path was started or is kept running. False also when the walk is given up (see `vox_walk_gave_up`).
+    ///
+    /// AI-1: a path is kept until it ends (a caller's 40-tick timer is a progress check, not a search): a walker that moved at least a block since the last check
+    /// keeps walking its path. A walker that did not move is stuck, and the ladder of `stage_of` steers its next search: a sidestep, the other side, the give-up.
     pub(in crate::world) fn vox_walk_to(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, to: (f64, f64, f64), speed: f64, safe_fall: i32) -> bool {
+        let speed = self.vox_hurry(e.x, e.z, speed);
         let d2 = (to.0 - e.x).powi(2) + (to.1 - e.y).powi(2) + (to.2 - e.z).powi(2);
         if !self.vox_walk_track(e.id, to, d2) {
             nav.path = None;
             return false;
+        }
+        if self.vox_walk_keep(e, nav, speed) {
+            return true;
         }
         if self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).is_some_and(|w| self.time < w.retry) {
             return false;
@@ -54,30 +109,149 @@ impl World {
             return false;
         }
         let ok = self.vox_walk_path(e, l, nav, to, d2, speed, safe_fall);
-        if !ok {
-            let now = self.time;
-            if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+        let now = self.time;
+        if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+            w.has_path = ok;
+            w.at = (e.x, e.z);
+            if !ok {
                 w.retry = now + RETRY;
             }
         }
         ok
     }
 
-    /// The path search of `vox_walk_to`: direct within the follow range, else a step towards the target.
+    /// AI-3: the villager's last walk went to `goto` and was seen a moment ago with a path running (a goal that replaced the walking one keeps it).
+    pub(in crate::world) fn vox_walk_continues(&self, id: u64, goto: (i32, i32, i32)) -> bool {
+        self.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).is_some_and(|w| w.has_path && w.to == goto && self.time - w.seen <= 4)
+    }
+
+    /// AI-1: the walk's path is still running and the walker has moved: nothing to search.
+    fn vox_walk_keep(&mut self, e: &EntityBase, nav: &mut Navigation, speed: f64) -> bool {
+        let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) else { return false };
+        if !w.has_path || nav.is_done() {
+            return false;
+        }
+        if (e.x - w.at.0).powi(2) + (e.z - w.at.1).powi(2) < 1.0 {
+            return false;
+        }
+        w.at = (e.x, e.z);
+        nav.speed = speed;
+        true
+    }
+
+    /// The path search of `vox_walk_to`: direct within the follow range, else a step towards the target. A stuck walker (`stage` 1 and 2) alternates a
+    /// sidestep (6 blocks, to the one side, then the other) with the plain search.
     #[allow(clippy::too_many_arguments)]
     fn vox_walk_path(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, to: (f64, f64, f64), d2: f64, speed: f64, safe_fall: i32) -> bool {
+        let now = self.time;
+        let giveup = self.vox.as_ref().map_or(600, |v| i64::from(v.cfg.walk_giveup));
+        let (stage, sidestepped, failed) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)).map_or((0, false, [NO_CELL; 4]), |w| {
+            let r = (stage_of(now - w.since, giveup), w.sidestepped, w.failed);
+            w.sidestepped = false;
+            r
+        });
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.path_budget.searches += 1;
+        }
+        let so = (to.0 - e.x, to.1 - e.y, to.2 - e.z);
+        if stage > 0 && !sidestepped {
+            // (stage 1: the side the uuid says, stage 2: the other one; the half plane towards the target turned by a quarter)
+            let key = super::rules::vox_key(e);
+            let s = if (key.0 ^ key.1) & 1 == 0 { 1.0 } else { -1.0 } * if stage == 1 { 1.0 } else { -1.0 };
+            let turned = (-s * so.2, so.1, s * so.0);
+            let found = self.target_finder_ext(e, l, None, SIDESTEP, 3, Some(turned), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed));
+            if let Some((x, y, z)) = found {
+                if self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, speed, safe_fall) {
+                    if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+                        w.sidestepped = true;
+                    }
+                    return true;
+                }
+            }
+        }
         let lim = (l.follow_range() - 2.0).max(1.0);
         if d2 <= lim * lim {
             return self.nav_move_to(e, l, nav, to.0, to.1, to.2, speed, safe_fall);
         }
         // a step: the best of the target finder's candidates in the half plane towards the target
-        let so = (to.0 - e.x, to.1 - e.y, to.2 - e.z);
-        let found = self.target_finder_ext(e, l, None, 14, 3, Some(so), |w, x, y, z| {
-            let d = (to.0 - (x as f64 + 0.5)).powi(2) + (to.1 - y as f64).powi(2) + (to.2 - (z as f64 + 0.5)).powi(2);
-            -(d as f32) - if w.vox_step_cell_ok(x, y, z) { 0.0 } else { NOT_STANDABLE }
+        let found = self.target_finder_ext(e, l, None, 14, 3, Some(so), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed));
+        let Some(cell) = found else { return false };
+        let ok = self.nav_move_to(e, l, nav, cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5, speed, safe_fall);
+        // (a path that ends more than 3 blocks short of its cell is a dead end: the same cell is not picked again)
+        let short = !ok || nav.path.as_ref().is_some_and(|p| {
+            p.length > 0 && {
+                let n = p.nodes[p.length as usize - 1];
+                (n.0 - cell.0).abs() + (n.2 - cell.2).abs() > 3
+            }
         });
-        let Some((x, y, z)) = found else { return false };
-        self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, speed, safe_fall)
+        if short {
+            if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+                w.failed[w.failed_n as usize % 4] = cell;
+                w.failed_n = w.failed_n.wrapping_add(1);
+            }
+        }
+        ok
+    }
+
+    /// AI-1: the score of a step cell towards `to` (the best wins): closer to the target, on a road (gravel, cobble, planks, stone brick below), on the walker's
+    /// level, not a cell a path already failed to reach, standable.
+    fn vox_step_score(w: &mut World, to: (f64, f64, f64), feet_y: f64, x: i32, y: i32, z: i32, failed: &[(i32, i32, i32); 4]) -> f32 {
+        let d = (to.0 - (x as f64 + 0.5)).powi(2) + (to.1 - y as f64).powi(2) + (to.2 - (z as f64 + 0.5)).powi(2);
+        let road = matches!(w.vox_block(x, y - 1, z), 13 | 4 | 5 | 98);
+        let level = (y - floor_d(feet_y)).abs() <= 1;
+        -(d as f32) + if road { ROAD_BONUS } else { 0.0 } - if level { 0.0 } else { OFF_LEVEL } - if failed.contains(&(x, y, z)) { NOT_STANDABLE } else { 0.0 }
+            - if w.vox_step_cell_ok(x, y, z) { 0.0 } else { NOT_STANDABLE }
+    }
+
+    /// AI-1: the walk speed with the hurry rules: running on the alarm of the village, a quicker walk in the rain (a pace of 0.7 or more is already hurried).
+    fn vox_hurry(&self, x: f64, z: f64, base: f64) -> f64 {
+        if self.vox.is_none() {
+            return base;
+        }
+        if base >= 0.7 {
+            return base;
+        }
+        super::rules::hurry(base, self.vox_alarm_at(x, z), self.is_raining())
+    }
+
+    /// AI-1 / AI-4 (M5): an alarm rings in the village (radius + 16) the position is in; an alarm elsewhere in the world does not count.
+    pub(in crate::world) fn vox_alarm_at(&self, x: f64, z: f64) -> bool {
+        let Some(vox) = self.vox.as_ref() else { return false };
+        !vox.rt.alarm.is_empty()
+            && vox.villages.iter().any(|r| {
+                let lim = f64::from(r.radius.max(16) + 16);
+                (x - f64::from(r.center.0)).powi(2) + (z - f64::from(r.center.2)).powi(2) <= lim * lim && crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&r.id).copied(), self.time)
+            })
+    }
+
+    /// AI-1: the villager gave up a target of `kind` (`unreach::*`): it is not picked again for `unreach::RETRY` ticks (the dawn evaluation clears it too).
+    pub(in crate::world) fn vox_unreach_set(&mut self, id: u64, kind: u8) {
+        let now = self.time;
+        if let Some(v) = self.vox.as_mut() {
+            // (P2-9: the entries of villagers that are gone, or whose waits ran out a day ago, are dropped; this runs at a give-up only, which is rare)
+            v.rt.unreach.retain(|_, u| u.iter().any(|&t| t + 24_000 > now));
+            let rt = &mut v.rt;
+            rt.unreach_n.retain(|id, _| rt.unreach.contains_key(id));
+            // (P2-6: a sealed bed is not tried every 2 minutes all night: 2400, then 4800, then until the dawn)
+            let n = rt.unreach_n.entry(id).or_default();
+            let until = now + unreach::retry(n[kind as usize]);
+            n[kind as usize] = n[kind as usize].saturating_add(1);
+            rt.unreach.entry(id).or_insert([0; unreach::N])[kind as usize] = until;
+        }
+    }
+
+    /// AI-1: the kinds the villager has given up and not yet retried, as a bit mask (`unreach::bit`).
+    pub(in crate::world) fn vox_unreach_mask(&self, id: u64) -> u8 {
+        let Some(u) = self.vox.as_ref().and_then(|v| v.rt.unreach.get(&id)) else { return 0 };
+        (0..unreach::N).filter(|&k| u[k] > self.time).fold(0, |m, k| m | 1 << k)
+    }
+
+    /// AI-1: forgets what the villager gave up (the dawn).
+    pub(in crate::world) fn vox_unreach_clear(&mut self, id: u64) {
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.unreach.remove(&id);
+            v.rt.unreach_n.remove(&id);
+        }
     }
 
     /// The path budget (A4-5): at most `PATH_BUDGET` new searches per village per tick, in the order the walkers were first refused (a refused walker keeps
@@ -126,7 +300,7 @@ impl World {
         let Some(vox) = self.vox.as_mut() else { return true };
         let giveup = vox.cfg.walk_giveup as i64;
         let cell = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
-        let fresh = VoxWalk { to: cell, best: d2, since: now, seen: now, retry: 0, gave_up: false };
+        let fresh = VoxWalk { to: cell, best: d2, since: now, seen: now, failed: [NO_CELL; 4], ..Default::default() };
         let w = vox.rt.walks.entry(id).or_insert_with(|| fresh.clone());
         if w.to != cell || now - w.seen > STALE || now < w.since {
             *w = fresh;

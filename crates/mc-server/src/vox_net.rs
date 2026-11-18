@@ -436,6 +436,16 @@ pub fn parts_bits(p: mc_core::vox_ext::VoxParts) -> u8 {
 
 impl Net {
     pub(crate) fn vox_send(&mut self, to: usize, m: &Message) {
+        // (sync audit 1116 #7: a client below the ids level of an extension item is sent its stand-in here too, as in the vanilla `MC|TrList`)
+        let owned;
+        let m = if matches!(m, Message::Offers { .. } | Message::Stores { .. }) && self.fallback_sub_for(to) {
+            let mut c = m.clone();
+            stand_ins(&mut c, self.players[to].fb_level);
+            owned = c;
+            &owned
+        } else {
+            m
+        };
         let Ok(data) = ch::encode(m) else { return };
         let tick = self.ticks;
         let size = data.len() as i32;
@@ -682,10 +692,10 @@ impl Net {
             return;
         }
         let now = world.time;
-        if now.saturating_sub(self.players[idx].vox_inspect_at) < 5 {
+        if now.saturating_sub(self.players[idx].vox_ask_at) < 5 {
             return;
         }
-        self.players[idx].vox_inspect_at = now;
+        self.players[idx].vox_ask_at = now;
         let id = self.players[idx].vox_ledger_village;
         let Some(vi) = world.vox.as_ref().and_then(|v| v.villages.iter().position(|r| r.id == id)) else { return };
         if let Some(m) = stores_message(world, vi) {
@@ -745,12 +755,89 @@ impl Net {
         };
         if let Err(e) = result {
             self.vox_chat(idx, e.text());
-            // a refused edit of a stranger or from too far is answered by the line alone
-            if hardening && matches!(e, EditError::TooFar | EditError::NotKing) {
-                return;
+        }
+        // (sync audit 1116 #2: the answer, a refused edit's too, refreshes the sender and everybody else who has this village's Ledger open)
+        self.vox_refresh_village(world, vi, idx);
+    }
+
+    /// The players a change of village `vi` is shown to: `sender` (whatever it has open: its screen drops what it does not show) and every other registered player whose
+    /// Ledger UI is of this village and who is within reach of the Ledger.
+    pub(crate) fn vox_viewers(&self, world: &World, vi: usize, sender: usize) -> Vec<usize> {
+        let Some(rec) = world.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return Vec::new() };
+        (0..self.players.len())
+            .filter(|&i| {
+                if i == sender {
+                    return true;
+                }
+                let p = &self.players[i];
+                p.vox_registered
+                    && p.vox_ledger_village == rec.id
+                    && rec.ledger.is_none_or(|l| {
+                        world.entity_map.get(&p.eid).is_some_and(|e| {
+                            let (dx, dz) = (e.base().x - f64::from(l.x), e.base().z - f64::from(l.z));
+                            dx * dx + dz * dz <= EDIT_REACH * EDIT_REACH
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    /// A VillageRefresh of village `vi` to its viewers (each one's own role in it): an open Ledger of that village updates, none is opened.
+    fn vox_refresh_village(&mut self, world: &World, vi: usize, sender: usize) {
+        for i in self.vox_viewers(world, vi, sender) {
+            if !self.players[i].vox_registered {
+                continue;
+            }
+            let name = self.players[i].name.clone();
+            if let Some(info) = village_info_message(world, vi, &name) {
+                self.vox_send(i, &Message::VillageRefresh(Box::new(info)));
             }
         }
-        self.vox_show_village(world, idx, vi);
+    }
+}
+
+/// Sync audit 1116 #7: the stand-ins of the extension items of an Offers or Stores message for a client of `level` (a hidden item is an empty slot, or leaves the store row).
+fn stand_ins(m: &mut Message, level: u32) {
+    use mc_core::fallback::{item_for, ItemFor};
+    let sub = |id: i32, damage: i32| if crate::fallback_sub::item_may_change(id) { item_for(id, damage, level) } else { ItemFor::Same };
+    let slot = |s: &mut ch::WireSlot| {
+        if s.id < 0 {
+            return;
+        }
+        match sub(i32::from(s.id), i32::from(s.damage)) {
+            ItemFor::Same => {}
+            ItemFor::As { id, damage, keep_tag } => {
+                s.id = id as i16;
+                s.damage = damage as i16;
+                if !keep_tag {
+                    s.tag = None;
+                }
+            }
+            ItemFor::Hidden => *s = ch::WireSlot::empty(),
+        }
+    };
+    match m {
+        Message::Offers { offers, .. } => {
+            for o in offers {
+                slot(&mut o.a);
+                slot(&mut o.b);
+                slot(&mut o.r);
+            }
+        }
+        Message::Stores { stores, .. } => {
+            for st in stores {
+                st.items.retain_mut(|i| match sub(i32::from(i.item), i32::from(i.damage)) {
+                    ItemFor::Same => true,
+                    ItemFor::As { id, damage, .. } => {
+                        i.item = id as i16;
+                        i.damage = damage as i16;
+                        true
+                    }
+                    ItemFor::Hidden => false,
+                });
+            }
+        }
+        _ => {}
     }
 }
 
@@ -781,6 +868,39 @@ mod tests {
         assert_eq!(read_saved_spawns(&dir), vec![(8, 61, 8)]);
         assert!(read_saved_spawns(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sync audit 1116 #7: a client below the level of an extension item is sent its stand-in in the Offers and the Stores; a current one, and vanilla ids, are not touched.
+    #[test]
+    fn extension_items_of_offers_and_stores_come_out_as_stand_ins_for_a_lower_level() {
+        let ledger: i16 = 218;
+        let mut o = TradeOffer::new(ItemStack::new(388, 3, 0), Some(ItemStack::new(i32::from(ledger), 1, 0)), ItemStack::new(i32::from(ledger), 2, 0));
+        o.max_uses = 4;
+        let offers = || offers_message(5, 77, &VoxVillager::fresh(3), std::slice::from_ref(&o));
+        let store = || Message::Stores { village: 1, stores: vec![ch::StoreRow { x: 0, y: 64, z: 0, prof: 1, carrying: false, items: vec![ch::StoreItem { item: ledger, damage: 0, count: 3 }, ch::StoreItem { item: 388, damage: 0, count: 1 }] }] };
+        let ids = |m: &Message| -> Vec<i16> {
+            match m {
+                Message::Offers { offers, .. } => offers.iter().flat_map(|o| [o.a.id, o.b.id, o.r.id]).collect(),
+                Message::Stores { stores, .. } => stores.iter().flat_map(|r| r.items.iter().map(|i| i.item)).collect(),
+                _ => panic!(),
+            }
+        };
+        let (mut a, mut b) = (offers(), store());
+        stand_ins(&mut a, mc_core::fallback::VANILLA_LEVEL);
+        stand_ins(&mut b, mc_core::fallback::VANILLA_LEVEL);
+        let stand_in = i16::try_from(match mc_core::fallback::item_for(i32::from(ledger), 0, mc_core::fallback::VANILLA_LEVEL) {
+            mc_core::fallback::ItemFor::As { id, .. } => id,
+            _ => panic!("the Ledger item has a stand-in"),
+        })
+        .unwrap();
+        assert_ne!(stand_in, ledger);
+        assert_eq!(ids(&a), vec![388, stand_in, stand_in]);
+        assert_eq!(ids(&b), vec![stand_in, 388]);
+        let (mut a, mut b) = (offers(), store());
+        stand_ins(&mut a, mc_core::fallback::sub_ceiling());
+        stand_ins(&mut b, mc_core::fallback::sub_ceiling());
+        assert_eq!(ids(&a), vec![388, ledger, ledger]);
+        assert_eq!(ids(&b), vec![ledger, 388]);
     }
 
     #[test]

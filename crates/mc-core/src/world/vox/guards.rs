@@ -50,7 +50,8 @@ impl World {
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::Revenge { .. })) {
             ts.goals.push((1, TargetGoal::Revenge { call_others: false, last_attacked_time: 0, time_without_visibility: 0 }));
         }
-        if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. })) {
+        // (A5-9: an archer has the ranged goal in its place, fletcher.rs)
+        if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) {
             g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {
@@ -124,7 +125,7 @@ impl World {
             // off duty: a billeted guard sleeps in its barracks bed in the sleep window, otherwise the plain day
             let g = v.guard.as_ref();
             if cfg.parts.patrols_on() && self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
                     return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
                 }
             }
@@ -144,7 +145,7 @@ impl World {
         let patrols = cfg.parts.patrols_on();
         if patrols {
             if self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = g.and_then(|g| g.billet).or(v.bed) {
+                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
                     return (super::schedule::PHASE_SLEEP, pos(b));
                 }
             }
@@ -192,6 +193,17 @@ pub fn guard_damage(cfg: &VoxConfig, v: &VoxVillager, l: &LivingBase) -> f64 {
 /// A new guard's record.
 pub fn new_guard(cfg: &VoxConfig, day: i64) -> VoxGuardState {
     VoxGuardState { morale: cfg.morale_start, hired: day, ..Default::default() }
+}
+
+/// P2-8: the bed a guard sleeps in: its billet, else its own bed; once the walk to it was given up (`unreach::BED`) the other of the two, else none (the guard goes on
+/// with the rest of its day, it does not stand where it gave up).
+pub fn guard_bed(billet: Option<[i32; 3]>, bed: Option<[i32; 3]>, blocked: u8) -> Option<[i32; 3]> {
+    if blocked & super::walk::unreach::bit(super::walk::unreach::BED) == 0 {
+        return billet.or(bed);
+    }
+    let first = billet.or(bed)?;
+    // (the billet was the first choice; the own bed is the way out, and the other way round)
+    [billet, bed].into_iter().flatten().find(|b| *b != first)
 }
 
 #[cfg(test)]

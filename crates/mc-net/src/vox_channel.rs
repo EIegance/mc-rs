@@ -22,6 +22,7 @@
 //! | S2C | 13 Ui | alpha 4 (A4-1): `[flags u8]` (see [`ui`]): which of the alpha 4 explanations the server has on; sent right after Hello |
 //! | S2C | 14 SetupStatus | the setup screen of a Ledger that belongs to no village yet (2026-11-15), only to a client that listed [`SETUP_CHANNEL`]: `[x i32][y i32][z i32][reply u8 (1: the answer to a SetupAsk, which only refreshes an open screen; 0: the Ledger was used, opens the screen)][inside u8][village i32 (-1: no record)][name str][distance i16 (-1: no village)][radius i16][room u8 (see [`setup_room`])][floor i16][consul u8 (see [`setup_consul`])][free i16]`; resent as the answer to every SetupAsk |
 //! | C2S | 15 SetupAsk | `[x i32][y i32][z i32]`: the open setup screen asks for a fresh SetupStatus (about once a second); the server answers only for a Ledger block within reach |
+//! | S2C | 19 VillageRefresh | sync audit 1116: the VillageInfo body under kind 19; the client applies it only while a Ledger of that village is open and never opens one |
 //! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest, 2 enter)][tier u8][name str]`; kind 2 only to a client that listed [`ENTER_CHANNEL`] |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
@@ -63,6 +64,9 @@ pub const KIND_SETUP_ASK: u8 = 15;
 pub const KIND_PROGRESS: u8 = 16;
 pub const KIND_STORES: u8 = 17;
 pub const KIND_ASK: u8 = 18;
+/// Sync audit 1116 (S2C): the body of a VillageInfo, pushed to every player whose Ledger of that village is open after somebody's edit; the client applies it only
+/// to an open Ledger of that village and never opens one. A client from before does not know the kind and ignores it (no COMPAT bump).
+pub const KIND_VILLAGE_REFRESH: u8 = 19;
 /// Most stores of one Stores message, most item stacks of one store, most needs of a Progress message.
 pub const MAX_STORES: usize = 64;
 pub const MAX_STORE_ITEMS: usize = 9;
@@ -532,6 +536,8 @@ pub enum Message {
     Stores { village: i32, stores: Vec<StoreRow> },
     /// Alpha 5: the client asks for a Stores message ([`ask`] codes).
     Ask { what: u8 },
+    /// Sync audit 1116: a [`Message::VillageInfo`] (always that variant inside) that refreshes an open Ledger and never opens one.
+    VillageRefresh(Box<Message>),
 }
 
 /// Why a payload was refused.
@@ -819,6 +825,14 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
             out.push(KIND_ASK);
             out.push(*what);
         }
+        Message::VillageRefresh(info) => {
+            if !matches!(**info, Message::VillageInfo { .. }) {
+                return Err(VoxError::Kind(KIND_VILLAGE_REFRESH));
+            }
+            // the VillageInfo body under kind 19
+            out = encode(info)?;
+            out[1] = KIND_VILLAGE_REFRESH;
+        }
         Message::VillageEdit { village, op, text } => {
             out.push(KIND_VILLAGE_EDIT);
             out.extend_from_slice(&village.to_be_bytes());
@@ -954,7 +968,7 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             Message::Needs { entity, progress, days_next, bad_days, needs, happiness, size_pct, happy_pct, mourn_pct, mourn_days, days_to_reroll, supply_iron, supply_diamond }
         }
         KIND_PICK => Message::Pick { window: r.u8()? as i8, offer: r.u8()? },
-        KIND_VILLAGE_INFO => {
+        KIND_VILLAGE_INFO | KIND_VILLAGE_REFRESH => {
             let village = r.i32()?;
             let role = r.u8()?;
             let name = r.string()?;
@@ -994,7 +1008,12 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
                 let need_bits = u16::from_be_bytes([r.u8()?, r.u8()?]);
                 villagers.push(VillagerRow { entity, prof, level, days_next, bad_days, need_bits });
             }
-            Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers }
+            let info = Message::VillageInfo { village, role, name, kingdom, kings, members, ledger, invite_only, happiness, population, size_pct, mourn_pct, mourn_days, guard_morale, villagers };
+            if kind == KIND_VILLAGE_REFRESH {
+                Message::VillageRefresh(Box::new(info))
+            } else {
+                info
+            }
         }
         KIND_INSPECT => Message::Inspect { entity: r.i32()? },
         KIND_GUARDS => {
@@ -1247,6 +1266,23 @@ mod tests {
             let bytes = encode(&m).unwrap();
             assert_eq!(bytes[0], VERSION);
             assert_eq!(decode(&bytes).unwrap(), m, "{m:?}");
+        }
+    }
+
+    /// Sync audit 1116: kind 19 carries a VillageInfo body, round-trips, refuses any other inner message and an old decoder meets it as an unknown kind.
+    #[test]
+    fn a_village_refresh_is_a_village_info_under_kind_19() {
+        let info = samples().into_iter().find(|m| matches!(m, Message::VillageInfo { .. })).unwrap();
+        let r = Message::VillageRefresh(Box::new(info.clone()));
+        let bytes = encode(&r).unwrap();
+        assert_eq!(bytes[1], KIND_VILLAGE_REFRESH);
+        assert_eq!(KIND_VILLAGE_REFRESH, 19);
+        assert_eq!(&bytes[2..], &encode(&info).unwrap()[2..]);
+        assert_eq!(decode(&bytes).unwrap(), r);
+        assert_eq!(decode(&encode(&info).unwrap()).unwrap(), info);
+        assert!(encode(&Message::VillageRefresh(Box::new(Message::Hello { parts: 1 }))).is_err());
+        for cut in 2..bytes.len() {
+            assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
         }
     }
 

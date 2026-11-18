@@ -139,3 +139,24 @@ fn vox_a5_a_keeper_holds_the_feed_on_the_way_to_its_pair_and_puts_it_away() {
     assert_eq!(best, 2, "both cows were set in love");
     assert_ne!(hand(&w), Some(296), "the wheat is away after the walk");
 }
+
+#[test]
+fn vox_a5_a_cow_named_or_leashed_on_the_butchers_walk_is_not_struck() {
+    for leash in [false, true] {
+        let (mut w, id, cows) = rig(cfg0(), 6);
+        player(&mut w, 4.5, 4.5);
+        run(&mut w, 6000, 5);
+        let victim = w.vox.as_ref().unwrap().rt.cull[&id];
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&victim) {
+            // (a player name-tags or leashes it while the butcher is still walking)
+            if leash {
+                m.living.leashed = true;
+            } else {
+                m.living.custom_name = "Bessie".into();
+            }
+        }
+        run(&mut w, 6005, 1500);
+        assert_eq!(alive(&w, &cows), 6, "the animal lives (leash {leash})");
+        assert!(!w.vox.as_ref().unwrap().rt.cull.contains_key(&id));
+    }
+}

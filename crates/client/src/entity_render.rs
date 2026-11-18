@@ -1760,7 +1760,7 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
             let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0);
             r.villager.render_guard(a, SCALE, &crate::vox_show::pose_of(vox), mode, vox.gear.tunic())
         }
-        Kind::Villager { vox, .. } if vox.activity != 0 => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
+        Kind::Villager { vox, .. } if crate::vox_show::has_pose(vox) => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
         Kind::Villager { .. } => r.villager.render(a, SCALE),
         Kind::IronGolem { .. } => r.iron_golem.render(a, SCALE),
         Kind::SnowGolem => r.snow_golem.render(a, SCALE),
@@ -1780,6 +1780,28 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Bat { .. } => r.bat.render(a, SCALE),
         Kind::Player => r.player.render(a, SCALE),
     }
+}
+
+/// VOX A5-8: the look layers of a villager (`vox_looks`), each a box of its own bound to the user's file and alpha-blended over the villager: the badge
+/// on the robe, the face over the head, the hat around it.
+fn draw_vox_looks(ctx: &mut Ec, r: &mut Renderers, vox: &crate::vox_show::VoxLook, bright: f32) {
+    use mob_models::LookLayer;
+    let layers = crate::vox_looks::layers(vox);
+    if layers.is_empty() {
+        return;
+    }
+    unsafe {
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Color4f(bright, bright, bright, 1.0);
+    }
+    for layer in [LookLayer::Badge, LookLayer::Face, LookLayer::Hat] {
+        if let Some(key) = layers.key(layer) {
+            ctx.bind(key);
+            r.villager.render_look(layer, SCALE);
+        }
+    }
+    unsafe { gl::Disable(gl::BLEND) };
 }
 
 /// `bindTexture(mob, layer, tickDelta)` and the decoration model's render for one layer, in the normal pass.
@@ -2482,6 +2504,10 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     for layer in 0..4 {
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
         draw_layer(ctx, r, &k, layer, &a, ticks, bright, entity_bright, eq);
+    }
+    // VOX A5-8: the user's hat, face and badge layers of a villager (nothing without their files)
+    if let (Kind::Villager { vox, .. }, false) = (k, base.invisible) {
+        draw_vox_looks(ctx, r, &vox, bright);
     }
     // PlayerRenderer.renderSpecials: the cape
     if let (Kind::Player, Some(look)) = (k, ctx.look()) {

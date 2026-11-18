@@ -72,12 +72,12 @@ impl World {
 
     /// The day watch's round: every `duty.round-ticks` ticks a new waypoint among the heart (the bell, else the village centre) and the village doors, chosen by a hash of the
     /// guard, the slot and the day. One cheap pick; the walk goes through the A4-5 path budget like any other.
-    pub(in crate::world) fn vox_round_waypoint(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
+    pub(in crate::world) fn vox_round_waypoint(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, shift: u64) -> Option<(i32, i32, i32)> {
         let a = ax.vil.village?;
         let village = self.villages.arena.get(a)?;
         let heart = v.bell.map_or(village.center, |b| (b[0], b[1], b[2]));
         let n = village.doors.len() + 1;
-        let slot = (self.day_time / i64::from(cfg.duty_round_ticks.max(1))) as u64;
+        let slot = (self.day_time / i64::from(cfg.duty_round_ticks.max(1))) as u64 + shift;
         let h = beats::mix(beats::uuid_hash(e.uuid), slot.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let k = (h % n as u64) as usize;
         if k == 0 {
@@ -143,7 +143,10 @@ impl World {
 
     /// The guard's phase for a watch on duty by day: round to the waypoint of this slot, else stand at the post.
     pub(in crate::world) fn vox_day_rounds(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx) -> (u8, (i32, i32, i32)) {
-        match self.vox_round_waypoint(cfg, e, v, ax) {
+        // (P2-8: a waypoint that was given up (the walk of a round counts as `JOB`, or `OTHER`) hands over to the next slot's one)
+        let blocked = self.vox_unreach_mask(e.id);
+        let shift = u64::from(blocked & (super::walk::unreach::bit(super::walk::unreach::JOB) | super::walk::unreach::bit(super::walk::unreach::OTHER)) != 0);
+        match self.vox_round_waypoint(cfg, e, v, ax, shift) {
             Some(w) => (PHASE_WORK, w),
             None => v.job.map_or((super::schedule::PHASE_NONE, (0, 0, 0)), |j| (PHASE_WORK, (j[0], j[1], j[2]))),
         }

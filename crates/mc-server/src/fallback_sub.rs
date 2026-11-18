@@ -187,7 +187,7 @@ fn blk(id: i32, meta: i32, level: u32) -> Option<(i32, i32)> {
 
 /// Whether an item id may have a row (the vanilla ranges 0..=173 and 256..2300 never do: the cheap test).
 #[inline]
-fn item_may_change(id: i32) -> bool {
+pub(crate) fn item_may_change(id: i32) -> bool {
     id > mc_core::block::MAX_VANILLA_BLOCK_ID && !(256..2300).contains(&id)
 }
 

@@ -560,6 +560,8 @@ pub struct VillagerState {
     pub vox_bred: bool,
     /// A keeper villager walks to its pair holding the animals' feed (alpha 5, A5-5; runtime): the show leaves its hand alone.
     pub vox_feed: bool,
+    /// The VOX schedule goal runs (an errand: the walk to a bed, a patrol, a delivery; runtime): the vanilla night door rule leaves the villager alone (AI-2).
+    pub vox_errand: bool,
 }
 
 impl Default for VillagerState {
@@ -588,6 +590,7 @@ impl Default for VillagerState {
             vox_love: false,
             vox_bred: false,
             vox_feed: false,
+            vox_errand: false,
         }
     }
 }

@@ -218,6 +218,7 @@ impl World {
         match v.prof {
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => self.vox_food_work(cfg, ax, job, day),
             Prof::Armorer | Prof::Weaponsmith => self.vox_smith_work(cfg, ax, job, day),
+            Prof::Fletcher => self.vox_fletcher_work(cfg, ax, job, day),
             _ => {}
         }
     }
@@ -298,9 +299,21 @@ impl World {
             let cap = i32::from(if armour { rec.forge_armour } else { rec.forge_weapon });
             guard_gear_needs(cfg, &self.vox_post_stores(vi), armour, cap)
         };
-        let pending = self.vox.as_ref().and_then(|w| w.stores.get(&job)).map_or(0, |s| s.items.iter().filter(|st| deliverable(cfg, st) && gear_of(st.id).is_some_and(|g| smith_slots(armour).contains(&g.0))).count());
+        // (alpha 5 audit: a piece waiting in the store covers one need of ITS slot, not the first need of the list)
+        let mut waiting: Vec<_> = self
+            .vox
+            .as_ref()
+            .and_then(|w| w.stores.get(&job))
+            .map_or_else(Vec::new, |s| s.items.iter().filter(|st| deliverable(cfg, st)).filter_map(|st| gear_of(st.id).filter(|g| smith_slots(armour).contains(&g.0)).map(|g| (g.0, st.size.max(1)))).collect());
+        let needs = needs.into_iter().filter(|n| match waiting.iter().position(|(slot, k)| *slot == n.slot && *k > 0) {
+            Some(i) => {
+                waiting[i].1 -= 1;
+                false
+            }
+            None => true,
+        });
         let Some(vox) = self.vox.as_mut() else { return };
-        for need in needs.into_iter().skip(pending).take(k as usize) {
+        for need in needs.take(k as usize) {
             if vox.store_put(job, prof.id(), &ItemStack::new(gear_id(need.slot, need.tier), 1, 0)) > 0 {
                 break;
             }

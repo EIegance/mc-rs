@@ -835,7 +835,7 @@ mod tests {
         // ... the goal that ends it clears it
         let mut goal = Goal::VoxSchedule { phase: 1, target: (0, 0, 0), goto: (0, 0, 0), repath: 0, crop: None, task: 0 };
         let mut nav = crate::world::ai::Navigation::default();
-        w.vox_goal_stop(&mut goal, &mut nav, &mut ax);
+        w.vox_goal_stop(1, &mut goal, &mut nav, &mut ax);
         assert_eq!(ax.vil.vox.as_deref().unwrap().activity, act::IDLE);
     }
 
