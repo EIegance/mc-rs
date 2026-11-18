@@ -1554,10 +1554,10 @@ mod tests {
         let content = empty_content();
         let cat = catalogue(&source(&e, &vanilla, &content, &[]));
         let biome = cat.iter().find(|x| x.item.kind == Kind::Biome).unwrap().item.item_ref();
-        let used = used_in_biomes(&cat, &[biome.clone()]);
+        let used = used_in_biomes(&cat, std::slice::from_ref(&biome));
         assert_eq!(used, vec![ItemRef::new(Kind::Feature, "Feature 1")]);
         // not a need: exporting the feature alone pulls the biome in, the biome alone does not pull the feature in
-        assert_eq!(closure(&cat, &[biome.clone()]), vec![biome]);
+        assert_eq!(closure(&cat, std::slice::from_ref(&biome)), vec![biome]);
         assert!(used_in_biomes(&cat, &[]).is_empty());
     }
 
