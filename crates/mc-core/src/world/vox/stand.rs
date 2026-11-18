@@ -303,9 +303,10 @@ impl World {
         let now = self.time;
         let Some(v) = self.vox.as_mut() else { return };
         let s = &mut v.rt.stand;
-        if s.nudge.len() > 64 {
-            s.nudge.retain(|_, n| now - n.0 <= NUDGE_TTL);
-        }
+        // (a stander unloaded or killed while nudged or aside never ends its entry itself: the early-out of `vox_crowd_tick` needs the tables emptied; both
+        // stay small)
+        s.nudge.retain(|_, n| now - n.0 <= NUDGE_TTL);
+        s.aside.retain(|_, a| now < a.end);
         s.nudge.insert(id, (now, from));
     }
 
