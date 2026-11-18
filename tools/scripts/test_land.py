@@ -573,6 +573,28 @@ class StepTests(Repo):
         self.assertIn("cross build", cm.exception.reason)
         self.assertEqual(len(seen), 1)  # no screenshot pass without a client
 
+    def test_auto_bisect_scene_rerun_uses_its_own_commit_cross_build(self):
+        self.touch("crates/client/src/x.rs")
+        old = git(self.root, "rev-parse", "HEAD").strip()
+        self.touch("docs/y.md")  # HEAD moves on: the rerun checks out `old`
+        exe_dir = Path(self.root) / "cross-screens"
+        built = []
+        self.addCleanup(setattr, land.cross_build, "read_info", land.cross_build.read_info)
+        self.addCleanup(setattr, land.cross_build, "out_dir", land.cross_build.out_dir)
+        land.cross_build.read_info = lambda profile: {"commit": built[-1], "dirty": False}
+        land.cross_build.out_dir = lambda profile: exe_dir
+
+        def script(cmd, env, n):
+            if str(cmd[2]).endswith("cross_build.py"):
+                built.append(cmd[cmd.index("--rev") + 1])
+                return 0, "CROSS BUILD OK"
+            return 0, "SCREENS OK 1/1"
+        c = self.ctx("--full")
+        seen = self.fake_run(c, script)
+        self.assertFalse(land.rerun_failing(c, old, [], ["fog_a"]))
+        self.assertEqual(built, [old])  # the bisected commit's own cross build, not HEAD's
+        self.assertEqual(seen[-1][1]["MC_SCREENS_EXE"], str(exe_dir / "mc-client.exe"))
+
     def test_screens_full_both_two_passes_with_env(self):
         self.touch("crates/client/src/x.rs")
         c = self.ctx("--full-both", "--local")

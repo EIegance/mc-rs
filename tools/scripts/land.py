@@ -65,10 +65,11 @@ Steps (stops at the first failure; the full output of every step goes to <worktr
                    the diff to origin/main (to the pre-land HEAD without one) touches crates/client/, crates/mc-core/ or
                    tools/screens/; failed scenes are re-rendered once on their own (those that then pass are "flaky").
                    The client is cross_build.py's build of the merged HEAD from the VM (its default VM; no cargo on this PC):
-                   run once per land, fetched to target/cross/dist, checked against HEAD (CROSS_BUILD.txt commit, not dirty),
-                   and passed as MC_SCREENS_EXE. A failed cross build fails the screens step. MC_SCREENS_EXE already set: that
-                   client is used, no cross build. --local: the old cargo build on this PC. (The cross build has the perf-layer
-                   feature, so the plain pass of --full-both renders the same client.)
+                   run once per land, fetched to target/cross/screens-<sha8>, checked against the commit (CROSS_BUILD.txt commit,
+                   not dirty), and passed as MC_SCREENS_EXE. A failed cross build fails the screens step. MC_SCREENS_EXE already
+                   set: that client is used, no cross build. --local: the old cargo build on this PC. (The cross build has the
+                   perf-layer feature, so the plain pass of --full-both renders the same client.) The auto-bisect scene rerun
+                   (5c) builds the client of each commit it checks out the same way (one build per commit); --local: cargo here.
   5c auto-bisect   (--full, verify or screens failed) the failing tests / scenes are re-run alone on the commits since the last
                    green full gate (reports/last-green-full.txt, written by every green --full land): binary search over
                    `git rev-list --first-parent`; the first bad commit is named in the LAND FAILED line
@@ -191,7 +192,7 @@ class Ctx:
         self.culprits = []  # [(branch, why)] the bisect of a failed check left out
         self.failed_tests = []  # [(profile, testpar name)] of a failed --full verify (auto-bisect reruns them)
         self.failed_scenes = []  # the screenshot scenes of a failed --full screens pass
-        self.cross_exe = None  # --full screens: the cross build of HEAD (cross_screens_exe), built once per land
+        self.cross_exes = {}  # --full screens: commit sha -> the cross build's mc-client.exe (cross_screens_exe)
         self._log =open(self.log_path, "w", encoding="utf-8", errors="replace")
 
     def say(self, text=""):
@@ -830,20 +831,23 @@ def cross_problem(info, head):
     return None
 
 
-def cross_screens_exe(c):
-    """The client for the screenshot pass: the VM's cross build of the merged HEAD (cross_build.py, its default VM), fetched and
-    checked against HEAD. Built once per land (both passes of --full-both share it)."""
-    if c.cross_exe is None:
-        head = c.git_out("rev-parse", "HEAD")[1].strip()
-        rc, out = watched(c, "screens", [sys.executable, "-I", SCRIPTS / "cross_build.py"])
+def cross_screens_exe(c, rev=None):
+    """The client of the screenshot renders of commit `rev` (default: the merged HEAD): cross_build.py's build on the VM
+    (its default VM), fetched to target/cross/screens-<sha8> and checked against that commit. One build per commit and land:
+    the HEAD build serves both passes of --full-both, and an auto-bisect rerun of another commit builds that commit."""
+    sha = c.git_out("rev-parse", rev or "HEAD")[1].strip()
+    if sha not in c.cross_exes:
+        profile = f"screens-{sha[:8]}"
+        rc, out = watched(c, "screens", [sys.executable, "-I", SCRIPTS / "cross_build.py", "--rev", sha,
+                                         "--out", cross_build.out_dir(profile)])
         if rc != 0:
-            raise Fail("screens", f"cross build of HEAD {head[:8]} failed: {last_line(out)}")
-        problem = cross_problem(cross_build.read_info("dist"), head)
+            raise Fail("screens", f"cross build of {sha[:8]} failed: {last_line(out)}")
+        problem = cross_problem(cross_build.read_info(profile), sha)
         if problem:
-            raise Fail("screens", f"cross build of HEAD {head[:8]}: {problem}")
-        c.cross_exe = cross_build.out_dir("dist") / "mc-client.exe"
-        c.say(f"[land] screens client: {c.cross_exe}")
-    return c.cross_exe
+            raise Fail("screens", f"cross build of {sha[:8]}: {problem}")
+        c.cross_exes[sha] = cross_build.out_dir(profile) / "mc-client.exe"
+        c.say(f"[land] screens client of {sha[:8]}: {c.cross_exes[sha]}")
+    return c.cross_exes[sha]
 
 
 def screens_pass(c, label, features):
@@ -852,6 +856,8 @@ def screens_pass(c, label, features):
         env["MCR_CLIENT_FEATURES"] = features
     if not c.args.local and not os.environ.get("MC_SCREENS_EXE"):
         env["MC_SCREENS_EXE"] = str(cross_screens_exe(c))
+    elif c.args.local:
+        c.say(f"[land] {label}: --local, the client is built with cargo on this PC")
     screens = SCRIPTS / "screens.py"
     rc, out = watched(c, "screens", [sys.executable, "-I", screens, "all"], env=env)
     ok, total, bad = parse_screens(screens_line(out))
@@ -1033,6 +1039,10 @@ def rerun_failing(c, sha, tests, scenes):
                 return True
         if scenes:
             env = {"MC_NO_FOCUS": "1", "MCR_CLIENT_FEATURES": "perf-layer"}
+            if c.args.local:
+                c.say("[land] auto-bisect scene rerun: --local, the client is built with cargo on this PC")
+            elif not os.environ.get("MC_SCREENS_EXE"):
+                env["MC_SCREENS_EXE"] = str(cross_screens_exe(c, sha))  # this commit's own cross build
             rc, out = c.run([sys.executable, "-I", SCRIPTS / "screens.py", "all", *scenes], env=env, timeout=step_timeout("screens"))
             if rc != 0 or not parse_screens(screens_line(out))[0]:
                 return True
