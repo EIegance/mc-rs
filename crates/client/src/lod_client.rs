@@ -806,7 +806,7 @@ impl LodClient {
         Some(ttd_format(
             age,
             crate::bench::tick_index(),
-            &TtdFields { wanted: v.wanted_nodes, waiting: v.waiting_nodes, queued: v.queued, resident: v.resident, uploads: v.uploads, view_waiting: v.waiting_view, hidden: v.horizon.hidden },
+            &TtdFields { wanted: v.wanted_nodes, waiting: v.waiting_nodes, queued: v.queued, resident: v.resident, uploads: v.uploads, view_waiting: v.waiting_view, hidden: v.horizon.hidden, ready_flips: v.ready_flips, fallback_leaves: v.fallback_leaves, fallback_view: v.fallback_view, queue_cancelled: v.queue_cancelled, queue_reprio: v.queue_reprio },
         ))
     }
 
@@ -1231,8 +1231,8 @@ mod tests {
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn ttd_format(age: u64, bench_tick: u64, f: &TtdFields) -> String {
     format!(
-        "[lod-ttd] age {age} bt {bench_tick} wanted {} waiting {} queued {} resident {} uploads {} view_waiting {} hidden {}",
-        f.wanted, f.waiting, f.queued, f.resident, f.uploads, f.view_waiting, f.hidden
+        "[lod-ttd] age {age} bt {bench_tick} wanted {} waiting {} queued {} resident {} uploads {} view_waiting {} hidden {} ready_flips {} fallback_leaves {} fallback_view {} queue_cancelled {} queue_reprio {}",
+        f.wanted, f.waiting, f.queued, f.resident, f.uploads, f.view_waiting, f.hidden, f.ready_flips, f.fallback_leaves, f.fallback_view, f.queue_cancelled, f.queue_reprio
     )
 }
 
@@ -1248,12 +1248,18 @@ pub struct TtdFields {
     /// V2-2: the waiting nodes the horizon does not call hidden, and the hidden ones.
     pub view_waiting: usize,
     pub hidden: usize,
+    /// LOD-KEEP-DETAIL: ready -> unready flips, the plan's leaves that draw a coarser ancestor (all / not hidden), jobs thrown away / put in order again.
+    pub ready_flips: u64,
+    pub fallback_leaves: usize,
+    pub fallback_view: usize,
+    pub queue_cancelled: u64,
+    pub queue_reprio: u64,
 }
 
 #[cfg(test)]
 mod ttd_tests {
     #[test]
     fn the_progress_line_has_the_fields_the_rig_parses() {
-        assert_eq!(super::ttd_format(40, 0, &super::TtdFields { wanted: 120, waiting: 3, queued: 7, resident: 500, uploads: 77, view_waiting: 1, hidden: 9 }), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77 view_waiting 1 hidden 9");
+        assert_eq!(super::ttd_format(40, 0, &super::TtdFields { wanted: 120, waiting: 3, queued: 7, resident: 500, uploads: 77, view_waiting: 1, hidden: 9, ready_flips: 4, fallback_leaves: 2, fallback_view: 1, queue_cancelled: 0, queue_reprio: 30 }), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77 view_waiting 1 hidden 9 ready_flips 4 fallback_leaves 2 fallback_view 1 queue_cancelled 0 queue_reprio 30");
     }
 }
