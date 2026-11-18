@@ -206,7 +206,7 @@ def low1_fps(walls):
 
 # the main-thread spans the RD 80 work reads (frame-log columns, ms of CPU per frame): their mean and worst frame go into the metrics as `sp_<name>` / `spmax_<name>`
 SPANS = ("release_held", "cull", "cull_sig", "entities", "ticks", "be_tick", "be_sig", "prune", "lod_cover", "graph", "terrain", "t_vis", "tsort", "t_wsort", "net_tick",
-         "updatechunks", "world", "gui", "t_blockents", "mesh_upload", "integrate")
+         "updatechunks", "world", "gui", "t_blockents", "mesh_upload", "integrate", "graph_job", "sort_snap", "sort_take", "sort_chunks")
 
 
 def frame_stats(rows, w0, w1):
