@@ -90,6 +90,7 @@ mod p2_tests;
 mod h2_tests;
 #[cfg(test)]
 mod kids_tests;
+#[cfg(test)]
 mod stand_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
