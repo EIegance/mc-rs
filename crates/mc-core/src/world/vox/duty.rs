@@ -25,7 +25,7 @@ pub fn duty_applies(cfg: &VoxConfig, v: &VoxVillager) -> bool {
 
 impl World {
     /// Whether the alarm of the guard's village rings now.
-    fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
+    pub(in crate::world) fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
         let Some(vox) = self.vox.as_ref().filter(|v| !v.rt.alarm.is_empty()) else { return false };
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
         crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&vox.villages[ri].id).copied(), self.time)
@@ -119,6 +119,10 @@ impl World {
         };
         let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         let v = vox_mut(ax);
+        // H2 (F7): a guard that gears up in the night, or takes its gear off after the muster began, was on duty this night (the dawn takes the wear)
+        if night || (!up && (self.day_time % 24000) as i32 >= cfg.patrol_muster_start) {
+            v.flags |= crate::vox_ext::types::flag::NIGHT_DUTY;
+        }
         if up {
             self.vox_gear_up(cfg, l, v, post, village, night);
             v.duty = duty::ON;

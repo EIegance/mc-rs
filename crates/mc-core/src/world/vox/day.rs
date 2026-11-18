@@ -76,7 +76,7 @@ impl World {
         if work::duty_of_day(Prof::Unemployed, true, uh, day) != DayDuty::Shadow || (cfg.life_rain && self.is_raining()) {
             return None;
         }
-        self.nearest_player(e.x, e.y, e.z, cfg.beats_player_range as f64)?;
+        self.nearest_audience(e.x, e.y, e.z, cfg.beats_player_range as f64)?;
         let slot = (st / cfg.beats_slot_ticks.max(1)) as u64;
         let key = b::mix(b::mix(uh, day as u64 ^ 0x5AD0_C417), slot + 1);
         if let Some(c) = self.day_cur(e.id, key) {
@@ -123,7 +123,7 @@ impl World {
         if let Some(c) = self.day_cur(e.id, key) {
             return Self::day_pick(c).unwrap_or(picked);
         }
-        if self.nearest_player(e.x, e.y, e.z, cfg.beats_player_range as f64).is_none() {
+        if self.nearest_audience(e.x, e.y, e.z, cfg.beats_player_range as f64).is_none() {
             return picked;
         }
         let (ax, ay, az) = v.job.map_or_else(|| Self::vox_cell_of(e), |j| (j[0], j[1], j[2]));

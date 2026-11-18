@@ -56,12 +56,12 @@ Files: `world/vox/{guards,patrols}.rs`, NEW `vox_ext/ranks.rs` (pure), NEW `mc-s
   patrolled and returned alive. **Morale** (review): +10 own kill, +5 to members within 16 on a group kill, cap +30 per night, -10 per dawn, 0 on a
   slept night with >= 16 reachable dark spots in the ring, frozen at 50 in Peaceful / no mob spawning.
 - **Rank stats** *user*: Optio +2 max HP, +0.5 melee; Centurion +4 HP, +1 melee (attribute modifiers with fixed UUIDs). **Aura:** members within 12
-  blocks of their Centurion deal x1.1 damage and retreat at 25 % health instead of 40 %.
+  blocks of their Centurion deal x1.1 damage and retreat at 15 % health instead of 25 % (user 2026-11-17).
 - **Muster** 12000: members walk to the bell, line up behind the Centurion (activity March). **March-out** 13000. Movement (GUARDS B): only the
   leader paths to the hunting spot (ring sector, light < `monster-spawn-max-light` + 1, path <= 48, 64 with an Optio alive); followers hold slots
   (behind-left, behind-right, behind 2.5 blocks by leader yaw; `Behind` is the cleric's) and repath (<= 16 nodes) only when > 3 off, every 20
   ticks staggered; > 24 off: path to the leader. The leader scans every 20 ticks (16 / 24 hunting) and assigns the nearest free member; 12-block
-  leash. Retreat: a member < 40 % goes home; all go when the leader < 40 % or half retreated; the Optio leads if the Centurion falls.
+  leash. Retreat: a member < 25 % goes home; all go when the leader < 25 % (an aura member 15 %) or half retreated; the Optio leads if the Centurion falls.
 - **Sectors:** 4, or 8 when radius >= 48; largest patrol first takes a free sector, rotation +1 per night, a King's pin wins. `coverage` = covered
   sectors / sectors. Covered sectors flag their inner-band chunks (radius..radius+16) at dusk, cleared at dawn; `spawn_refused` refuses 50 % of
   hostile spawn attempts there by `hash(x, y, z, world time) & 1` (never the world Random).

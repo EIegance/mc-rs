@@ -922,6 +922,17 @@ pub(crate) fn render_entity_ec(ctx: &mut Ec, e: &Entity, v: &View, at: Option<(f
                 let l = &m.living;
                 render_leash(ctx.full(), LeashEnd { width: m.base.width, height: m.base.height, pos: (m.base.x, m.base.y, m.base.z), last: (l.last_x, l.last_y, l.last_z), body_yaw: (l.last_body_yaw, l.body_yaw), foot_dy: 0.0 }, &h, d, v.partial);
             }
+            // VOX fisher: a fisherman at its spot draws its bobber and line after the model (a spawner's display mob never fishes)
+            if m.kind == MobKind::Villager && at.is_none() {
+                if let Some(x) = m.vil.vox.as_deref().filter(|x| x.hook != 0) {
+                    let look = crate::vox_show::VoxLook::of(x, m.base.ticks, v.partial, m.base.id as i32);
+                    if crate::vox_show::shows_bobber(&look) {
+                        let l = &m.living;
+                        let turn = (l.body_yaw - l.last_body_yaw + 180.0).rem_euclid(360.0) - 180.0;
+                        render_vox_bobber(ctx.full(), &look, l.last_body_yaw + turn * v.partial, d, v);
+                    }
+                }
+            }
         }
         Entity::Bat(b) => {
             set_mob_name(&b.living, &b.base, "Bat", v.target);
@@ -2015,7 +2026,8 @@ fn draw_overlay_layers(r: &mut Renderers, k: &Kind, a: &Anim, eq: &Equip, color:
                 if let Some(m) = armor_model(r, k, layer, eq) {
                     unsafe { gl::Color4f(color[0], color[1], color[2], color[3]) };
                     let mut aa = a.clone();
-                    aa.aiming_bow = false;
+                    // (H3: a guard's armour arms follow its aiming arms; the skeleton's and the player's armour keep the 1.6.4 behaviour)
+                    aa.aiming_bow = a.aiming_bow && matches!(k, Kind::Villager { .. });
                     m.render(&aa, SCALE);
                 }
             }
@@ -2430,6 +2442,8 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     if let Kind::Villager { vox, .. } = k {
         // A5-2: the armour layers of a guard run the same biped animation as its arms (`Villager::render_guard`)
         a.item_right = i32::from(vox.gear.arms == crate::vox_show::ArmsMode::Weapon);
+        // H3: a guard with the bow in hand aims (the skeleton's pose, `entity_model::aimed_bow_arms`)
+        a.aiming_bow = vox.guard && vox.gear.aim;
     }
     if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3
@@ -3856,32 +3870,7 @@ fn render_bobber(ctx: &mut Ctx, b: &mc_core::entity::BobberEntity, d: (f64, f64,
         _ => 0.0,
     };
     let d = (d.0, d.1 + lift, d.2);
-    ctx.bind("textures/particle/particles.png");
-    unsafe {
-        gl::PushMatrix();
-        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
-        gl::Enable(RESCALE_NORMAL);
-        gl::Scalef(0.5, 0.5, 0.5);
-    }
-    // (var11 = 1, var12 = 2: `(var11 * 8 + 0) / 128.0F` ...)
-    let (u0, u1) = (8.0f32 / 128.0f32, 16.0f32 / 128.0f32);
-    let (v0, v1) = (16.0f32 / 128.0f32, 24.0f32 / 128.0f32);
-    let (w, hx, hy) = (1.0f32, 0.5f32, 0.5f32);
-    unsafe {
-        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
-        gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
-    }
-    tb_begin();
-    tb_normal(0.0, 1.0, 0.0);
-    tv(0.0 - hx, 0.0 - hy, 0.0, u0, v1);
-    tv(w - hx, 0.0 - hy, 0.0, u1, v1);
-    tv(w - hx, 1.0 - hy, 0.0, u1, v0);
-    tv(0.0 - hx, 1.0 - hy, 0.0, u0, v0);
-    tb_end();
-    unsafe {
-        gl::Disable(RESCALE_NORMAL);
-        gl::PopMatrix();
-    }
+    draw_bobber_sprite(ctx, d, v);
     let Some(t) = (v.thrower)(b.thrower) else { return };
     let td = v.partial;
     let pi = std::f32::consts::PI;
@@ -4032,6 +4021,48 @@ pub fn render_lightning_bolt(bolt: &mc_core::entity::LightningBolt, v: &View) {
         gl::Enable(gl::LIGHTING);
         gl::Enable(gl::TEXTURE_2D);
     }
+}
+
+/// The bobber's sprite (the particle sheet's cell (1, 2)), a billboard half a block wide centred on `d` (relative to the camera).
+fn draw_bobber_sprite(ctx: &mut Ctx, d: (f64, f64, f64), v: &View) {
+    ctx.bind("textures/particle/particles.png");
+    unsafe {
+        gl::PushMatrix();
+        gl::Translatef(d.0 as f32, d.1 as f32, d.2 as f32);
+        gl::Enable(RESCALE_NORMAL);
+        gl::Scalef(0.5, 0.5, 0.5);
+    }
+    // (var11 = 1, var12 = 2: `(var11 * 8 + 0) / 128.0F` ...)
+    let (u0, u1) = (8.0f32 / 128.0f32, 16.0f32 / 128.0f32);
+    let (v0, v1) = (16.0f32 / 128.0f32, 24.0f32 / 128.0f32);
+    let (w, hx, hy) = (1.0f32, 0.5f32, 0.5f32);
+    unsafe {
+        gl::Rotatef(180.0 - v.yaw, 0.0, 1.0, 0.0);
+        gl::Rotatef(-v.pitch, 1.0, 0.0, 0.0);
+    }
+    tb_begin();
+    tb_normal(0.0, 1.0, 0.0);
+    tv(0.0 - hx, 0.0 - hy, 0.0, u0, v1);
+    tv(w - hx, 0.0 - hy, 0.0, u1, v1);
+    tv(w - hx, 1.0 - hy, 0.0, u1, v0);
+    tv(0.0 - hx, 1.0 - hy, 0.0, u0, v0);
+    tb_end();
+    unsafe {
+        gl::Disable(RESCALE_NORMAL);
+        gl::PopMatrix();
+    }
+}
+
+/// VOX fisher: the bobber of a fishing villager (its hook int, `vox_ext::fishing`; no entity), the sprite of a player's bobber, and the line from the rod's tip
+/// (the 16 segments of a player's line). `d` is the villager's place relative to the camera, `body_yaw` its interpolated body yaw.
+fn render_vox_bobber(ctx: &mut Ctx, look: &crate::vox_show::VoxLook, body_yaw: f32, d: (f64, f64, f64), v: &View) {
+    use mc_core::vox_ext::fishing as fx;
+    let tip = fx::rod_tip(body_yaw);
+    let Some(b) = fx::bobber_at(&look.hook, look.hook_age, tip, look.time) else { return };
+    let bd = (d.0 + b.0, d.1 + b.1, d.2 + b.2);
+    draw_bobber_sprite(ctx, bd, v);
+    // (the line's origin relative to the bobber, measured from the sprite's top as `render_bobber` does: the line's last vertex is the tip)
+    draw_bobber_line(bd, (tip.0 - b.0, tip.1 - (b.1 + 0.25), tip.2 - b.2));
 }
 
 /// The 16 segments of a bobber's line: `d` is the bobber's place relative to the camera, `offset` the line's origin relative to the bobber.

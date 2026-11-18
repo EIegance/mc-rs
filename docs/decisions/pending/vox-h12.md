@@ -1,0 +1,11 @@
+# vox-h12: farming (H1) and deliveries / wear (H2) from the vox-hard review (Fable, 2026-11-16)
+
+Base integ-b15c; commits 3d4590936 and ca23a6d7d cherry-picked, then finished and tested. User rule: no new settings, "all part of the same overhaul".
+
+- **No new keys.** `deliver.walks-food` and `gear.wear-strike` (H2) are the consts `WALKS_FOOD` (3, deliver.rs) and `SWORD_WEAR_STRIKE` (1, gear.rs); H1 added none (`farm.keep-seeds` is older). The registry (count stays 378), schema and `VoxConfig` rows were removed. `gear.wear-night` keeps its default 6 and its meaning "wear of the five pieces per night"; the night now wears `NIGHT_PIECES` (2) of them, `wear-night * 5 / 2` each (15), so the total per night is unchanged (Fable had changed the default to 12 for 24 in all).
+- **Seeds:** no free seeds. A crop replants from itself (a root: one of its yield goes back, so 2-4 drops net 1-3); bare farmland is planted only from harvested seeds; the pocket holds at most `farm.keep-seeds`, the surplus goes to the composter's store and from there into the fill; what the pocket cannot hold lies on the ground (item entity), nothing vanishes.
+- **A fresh delivery walk starts at the station** (6 blocks, `STATION_REACH2`): with several walks a day a producer that has just handed over at the larder otherwise took the next load out of its store from where it stood (57 bread moved at once, no walk back). The pick sends it back to work first.
+- NIGHT_DUTY is bit 13 of `flags`: free (the clients get only the two booleans `pack_meta_ex` takes, never raw bits; `ARCHER` is 12). Saved with the flags. The dawn reads it in `vox_gear_dawn` before `vox_dawn_eval` clears the day flags (it is not in that mask), and `walks` is cleared after.
+- Nbt `Vox` VERSION 4 -> 5 (`Walks`); a V4 record loads with 0 walks. `mc_update::COMPAT` not bumped: no block, item or packet change (saved format only, and our own older worlds still load).
+- Fisherman's catch: `vox_work_produce` / `vox_food_work` / `vox_produce` take the entity now; a full pocket drops the fish at its feet.
+- Open: `a_long_walk_arrives_with_few_searches_and_without_wobble` (walk_tests, 9 searches against a limit of 8) fails on integ-b15c itself, not touched here.

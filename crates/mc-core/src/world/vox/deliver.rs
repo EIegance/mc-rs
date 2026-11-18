@@ -4,7 +4,7 @@
 //!
 //! Who walks: a smith with a finished piece takes it to the guard post that lacks it (and brings a worn piece it swaps out back to its station, where the next work day
 //! repairs it); a food role takes the surplus of its store to the larder chest; an unemployed villager the village chose as a porter (never a nitwit) does the same for
-//! the stations whose smith did not, in the second half of the work window. One delivery walk per villager and work day (`flag::DELIVERED`, cleared at the dawn
+//! the stations whose smith did not, in the second half of the work window. H2: `walks_allowed` delivery walks per villager and work day (`VoxVillager::walks`, saved, cleared at the dawn
 //! evaluation), a path through the A4-5 budget (`vox_walk_to`), nothing scanned per tick: the pick looks every 40 ticks (a 10-tick window of every fourth 10) and only when the store holds something.
 
 use super::super::ai::Navigation;
@@ -17,12 +17,42 @@ use crate::vox_ext::types::flag;
 use crate::vox_ext::work::Store;
 
 /// Food items a carrier takes to the larder at once.
-const CARRY_FOOD: i32 = 16;
+const CARRY_FOOD: i32 = 32;
 /// Food points a store must hold before its producer carries some to the larder.
 const FOOD_MIN: i32 = 10;
 
+/// H2: the delivery walks a food role or a porter may start per work day (user 2026-11-16: part of the overhaul, no setting).
+const WALKS_FOOD: i32 = 3;
+
+/// Squared horizontal distance within which a producer takes its goods out of its station's store for a walk.
+const STATION_REACH2: f64 = 6.0 * 6.0;
+
 /// Ticks a producer or porter whose pick found nothing to carry waits before it looks again.
 const IDLE_RECHECK: i64 = 600;
+
+/// H2 (F6): the delivery walks a villager may start per work day: a smith or fletcher one per piece it makes a day (`smith.pieces-*` by level), a food role or
+/// a porter [`WALKS_FOOD`] (a fixed number, no setting).
+pub fn walks_allowed(cfg: &VoxConfig, v: &VoxVillager) -> u8 {
+    let n = match v.prof {
+        Prof::Armorer | Prof::Weaponsmith | Prof::Fletcher => match v.level {
+            ..=2 => cfg.smith_pieces_low,
+            3 | 4 => cfg.smith_pieces_mid,
+            _ => cfg.smith_pieces_high,
+        },
+        _ => WALKS_FOOD,
+    };
+    n.clamp(1, 200) as u8
+}
+
+/// A producer within reach of its station (the goods a fresh walk takes out of the store are there).
+fn at_station(v: &VoxVillager, e: &EntityBase) -> bool {
+    v.job.is_none_or(|j| (e.x - (j[0] as f64 + 0.5)).powi(2) + (e.z - (j[2] as f64 + 0.5)).powi(2) <= STATION_REACH2 && (e.y - j[1] as f64).abs() <= 3.0)
+}
+
+/// Today's walks are used up (or nothing was left to carry: `walks` is `u8::MAX`).
+fn walks_done(cfg: &VoxConfig, v: &VoxVillager) -> bool {
+    v.walks >= walks_allowed(cfg, v)
+}
 
 /// One planned walk: where it goes, and what it takes from which store first (a porter first goes to the station, `stack` none).
 struct Plan {
@@ -77,7 +107,7 @@ impl World {
             Prof::Fletcher => {
                 let vi = self.vox_rec_near(job)?;
                 let own = self.vox.as_ref()?.stores.get(&job)?;
-                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi))?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, own, &self.vox_archer_posts(vi))?;
                 Some(Plan { to: post, from: Some(job), stack: Some(stack) })
             }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
@@ -119,7 +149,7 @@ impl World {
                 }
                 Prof::Fletcher => {
                     let own = self.vox.as_ref()?.stores.get(&pos)?;
-                    if super::fletcher::choose_bow_delivery(cfg, own, &self.vox_post_stores(vi)).is_some() {
+                    if super::fletcher::choose_bow_delivery(cfg, own, &self.vox_archer_posts(vi)).is_some() {
                         return Some(Plan { to: pos, from: None, stack: None });
                     }
                 }
@@ -150,7 +180,7 @@ impl World {
             return matches!(act, Activity::Work | Activity::Gather | Activity::Meal).then_some((PHASE_DELIVER, (to[0], to[1], to[2])));
         }
         // a fresh walk starts only in the villager's own work time
-        if v.flags & flag::DELIVERED != 0 || act != Activity::Work {
+        if walks_done(cfg, v) || act != Activity::Work {
             return None;
         }
         let producer = v.job.is_some() && v.flags & flag::WORKED != 0 && matches!(v.prof, Prof::Armorer | Prof::Weaponsmith | Prof::Fletcher | Prof::Farmer | Prof::Fisherman | Prof::Butcher);
@@ -159,6 +189,10 @@ impl World {
             return None;
         }
         if porter && st < (cfg.schedule_work_start + cfg.schedule_gather_start) / 2 {
+            return None;
+        }
+        // (H2: the next walk of the day starts at the station, where the goods are: a producer that handed over at the larder walks back first)
+        if producer && !at_station(v, e) {
             return None;
         }
         if running != PHASE_DELIVER && (self.time / 10 + e.id as i64) % 4 != 0 {
@@ -204,20 +238,24 @@ impl World {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         // a fresh walk starts here: the stack leaves its store, the carrier remembers where it goes
         if v.to.is_none() {
-            if v.flags & flag::DELIVERED != 0 {
-                // (today's walk is done: the goal ends at its next pick)
+            if walks_done(cfg, v) {
+                // (today's walks are done: the goal ends at its next pick)
                 return;
             }
             let porter = v.prof == Prof::Unemployed;
+            if !porter && !at_station(v, e) {
+                // (H2: not at the station: the goods stay in the store, the pick sends the villager back to work first)
+                return;
+            }
             let Some(plan) = self.vox_deliver_plan(cfg, v, porter) else {
-                vox_mut(ax).flags |= flag::DELIVERED;
+                vox_mut(ax).walks = u8::MAX;
                 return;
             };
             let mut carry = None;
             if let (Some(from), Some(st)) = (plan.from, plan.stack.as_ref()) {
                 let got = self.vox.as_mut().map_or(0, |w| w.store_take(from, st.id, st.metadata, st.size));
                 if got == 0 {
-                    vox_mut(ax).flags |= flag::DELIVERED;
+                    vox_mut(ax).walks = u8::MAX;
                     return;
                 }
                 let mut c = st.copy();
@@ -225,7 +263,7 @@ impl World {
                 carry = Some(c);
             }
             let v = vox_mut(ax);
-            v.flags |= flag::DELIVERED;
+            v.walks = v.walks.saturating_add(1);
             v.carry = carry;
             v.to = Some(plan.to);
             *timer = 0;
@@ -354,7 +392,7 @@ impl World {
             }
             Prof::Fletcher => {
                 let vox = self.vox.as_ref()?;
-                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, vox.stores.get(&at)?, &self.vox_post_stores(vi))?;
+                let (post, stack) = super::fletcher::choose_bow_delivery(cfg, vox.stores.get(&at)?, &self.vox_archer_posts(vi))?;
                 Some((stack, post))
             }
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => {
@@ -400,7 +438,10 @@ impl World {
             if is_gear {
                 self.add_entity(Entity::Item(crate::entity::ItemEntity::new(e.x, e.y + 0.5, e.z, rest)));
             } else {
-                super::schedule::add_item(cfg, &mut vox_mut(ax).inventory, rest);
+                // H2 (#14): what the pocket cannot hold lies on the ground, it does not vanish
+                let (id, meta) = (rest.id, rest.metadata);
+                let over = super::schedule::add_item(cfg, &mut vox_mut(ax).inventory, rest);
+                self.vox_drop_at(e, ItemStack::new(id, over, meta));
             }
         }
     }
@@ -413,6 +454,6 @@ impl World {
         }
         let v = vox_mut(ax);
         (v.carry, v.to) = (None, None);
-        v.flags |= flag::DELIVERED;
+        v.walks = u8::MAX;
     }
 }

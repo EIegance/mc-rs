@@ -886,3 +886,31 @@ fn a_sleeping_villager_makes_no_idle_sound() {
     w.mob_ambient_tick(&mut awake, false);
     assert_eq!(heard(&mut w), 1, "awake: the idle sound");
 }
+
+/// Sync audit 1116 (6): a spectator is no audience for a show (the other players cannot see him); a survival player is, and a lone spectator triggers no beat.
+#[test]
+fn a_spectator_is_no_audience_for_a_beat() {
+    let mut w = flat();
+    vox(&mut w);
+    let vid = spawn_villager(&mut w, -18.5, -18.5);
+    let base = match &w.entity_map[&vid] {
+        Entity::PathMob(m) => m.base.clone(),
+        _ => panic!("a mob"),
+    };
+    let range = w.vox.as_ref().unwrap().cfg.beats_player_range;
+    let pid = add_player_with_spawn(&mut w, "Ghost", None);
+    // a survival player near: an audience
+    assert!(w.vox_beat_player(&base, range));
+    assert_eq!(w.nearest_audience(base.x, base.y, base.z, 32.0), Some(pid));
+    // the same player in spectator mode: nobody (vanilla `nearest_player` still sees him)
+    if let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) {
+        p.game_mode = crate::entity::SPECTATOR;
+        p.apply_game_mode();
+    }
+    assert!(!w.vox_beat_player(&base, range), "no beat for a spectator-only audience");
+    assert_eq!(w.nearest_audience(base.x, base.y, base.z, 32.0), None);
+    assert_eq!(w.nearest_player(base.x, base.y, base.z, 32.0), Some(pid));
+    // a second, survival player is the audience again (the nearer spectator is skipped)
+    let other = add_player_with_spawn(&mut w, "Alex", None);
+    assert_eq!(w.nearest_audience(base.x, base.y, base.z, 32.0), Some(other));
+}

@@ -54,6 +54,10 @@ impl World {
         if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) {
             g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
+        // H3: a player that hit a villager and is no Ledger member is a target until it dies (the village aggressor list; `TrackIronGolem` reads it for a villager)
+        if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::TrackIronGolem { .. })) {
+            ts.goals.push((2, TargetGoal::TrackIronGolem { target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
+        }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {
             ts.goals.push((3, TargetGoal::ActiveMonster { check_visibility: false, check_can_navigate: true, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
         }
@@ -109,6 +113,16 @@ impl World {
     /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
     /// `None`: the guard is off duty (alpha 5) and lives the plain villager day.
     pub(in crate::world) fn vox_guard_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+        // VOX-THREATS hook 7c: the watch's look for a threat, and the one guard that runs to fetch the Consul
+        if cfg.parts.village_life {
+            if let Some(r) = self.vox_threat_guard_pick(e, v, ax, tod) {
+                return Some(r);
+            }
+        }
+        // VOX-TACTICS hook: a guard that just held its wall or its ground watches from there a few seconds
+        if let Some(c) = self.vox_tactics_watch_cell(e.id) {
+            return Some((super::schedule::PHASE_WORK, c));
+        }
         let duty = super::duty::duty_applies(cfg, v);
         if duty {
             if let Some(r) = self.vox_duty_pick(cfg, e, v, ax, tod) {

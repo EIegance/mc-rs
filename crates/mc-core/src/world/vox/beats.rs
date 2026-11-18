@@ -57,16 +57,16 @@ fn pos_hash(p: [i32; 3]) -> u64 {
 
 impl World {
     /// A player within `range` blocks of the villager.
-    fn vox_beat_player(&self, e: &EntityBase, range: i32) -> bool {
-        self.nearest_player(e.x, e.y, e.z, range as f64).is_some()
+    pub(in crate::world) fn vox_beat_player(&self, e: &EntityBase, range: i32) -> bool {
+        self.nearest_audience(e.x, e.y, e.z, range as f64).is_some()
     }
 
     /// The cached beat of a villager when it was made for `key`.
-    fn beat_cur(&self, id: u64, key: u64) -> Option<Cur> {
+    pub(super) fn beat_cur(&self, id: u64, key: u64) -> Option<Cur> {
         self.vox.as_ref()?.rt.beats.cur.get(&id).copied().filter(|c| c.key == key)
     }
 
-    fn beat_set(&mut self, id: u64, c: Cur) {
+    pub(super) fn beat_set(&mut self, id: u64, c: Cur) {
         if let Some(v) = self.vox.as_mut() {
             v.rt.beats.prune();
             v.rt.beats.cur.insert(id, c);
@@ -74,14 +74,14 @@ impl World {
     }
 
     /// The beat is over for this key (unreachable, woken): the villager's own schedule runs till the key changes.
-    fn beat_kill(&mut self, id: u64) {
+    pub(super) fn beat_kill(&mut self, id: u64) {
         if let Some(c) = self.vox.as_mut().and_then(|v| v.rt.beats.cur.get_mut(&id)) {
             c.pt = DEAD;
         }
     }
 
     /// A cached beat as a pick, or `fallback` when it was given up.
-    fn beat_pick(c: Cur, fallback: Pick) -> Pick {
+    pub(super) fn beat_pick(c: Cur, fallback: Pick) -> Pick {
         if c.pt == DEAD {
             fallback
         } else {
@@ -90,7 +90,7 @@ impl World {
     }
 
     /// A standable cell in the ring `rmin..=rmax` (Chebyshev) around `c`, from the hash `h`: the first of 6 candidates that fits.
-    fn beat_ring_spot(&mut self, c: [i32; 3], h: u64, rmin: i32, rmax: i32) -> Option<[i32; 3]> {
+    pub(super) fn beat_ring_spot(&mut self, c: [i32; 3], h: u64, rmin: i32, rmax: i32) -> Option<[i32; 3]> {
         let span = (2 * rmax + 1) as u64;
         for k in 0..6u64 {
             let hh = b::mix(h, k + 1);
@@ -125,7 +125,7 @@ impl World {
     }
 
     /// A child's home of the day: the nearest bell and the bed of the nearest adult (the family), looked up once a day.
-    fn beat_home(&mut self, cfg: &VoxConfig, e: &EntityBase, day: i64) -> Home {
+    pub(super) fn beat_home(&mut self, cfg: &VoxConfig, e: &EntityBase, day: i64) -> Home {
         if let Some(h) = self.vox.as_ref().and_then(|v| v.rt.beats.homes.get(&e.id)).filter(|h| h.day == day) {
             return *h;
         }
@@ -477,7 +477,7 @@ impl World {
     }
 
     /// The play spot of a child for one hop: the pack's spot (the bell's ring or the family's bed, by the pack hash), then the child's own cell near it.
-    fn beat_play_spot(&mut self, home: &Home, day: i64, hop: u64, key: u64) -> [i32; 3] {
+    pub(super) fn beat_play_spot(&mut self, home: &Home, day: i64, hop: u64, key: u64) -> [i32; 3] {
         let centre = match (home.bell, home.bed) {
             (Some(bell), Some(bed)) => {
                 let bell_pack = b::mix(b::mix(pos_hash(bell), day as u64), hop);
@@ -513,6 +513,15 @@ impl World {
         let cur = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).copied();
         let kind = cur.map_or(K_WORK, |c| c.kind);
         let aim = cur.map_or(DEAD, |c| c.aim);
+        // K3 (children, `kids_play.rs`): the play kinds have their own tick
+        if let Some(c) = cur.filter(|c| crate::vox_ext::kids::is_kid_kind(c.kind)) {
+            self.vox_kid_beat_tick(e, l, nav, look, ax, target, goto, repath, task, c);
+            return;
+        }
+        // K2 (children): a child that shadows a worker holds a token of the trade
+        if kind == K_WATCH && ax.age < 0 && task % 10 == 0 && self.vox.as_ref().is_some_and(|w| w.cfg.parts.work) {
+            self.vox_kid_token(e.id, target);
+        }
         // (A4-4) the goods of the trade in the hands for the whole visit (`show::tick_held` draws them; the goal's stop puts them away)
         if kind == K_WORK && self.vox.as_ref().is_some_and(|w| w.cfg.life_carry) && ax.vil.vox.as_deref().is_some_and(|v| v.flags & flag::CARRY == 0) {
             vox_mut(ax).flags |= flag::CARRY;
@@ -520,7 +529,9 @@ impl World {
         let (tx, ty, tz) = target;
         let near = match kind {
             K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
-            K_PLAY | K_SIT | K_GATE | K_DOOR | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
+            // (AI-5 / audit M10: at the own door the villager stands on its cell inside, not in the doorway 2 blocks short of it)
+            K_DOOR => dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
+            K_PLAY | K_SIT | K_GATE | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
         if !near {

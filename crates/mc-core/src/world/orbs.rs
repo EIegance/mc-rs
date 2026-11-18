@@ -208,10 +208,23 @@ impl World {
 
     /// `World.getNearestPlayer(x, y, z, range)`: the first player strictly nearest, within the range (negative: any).
     pub fn nearest_player(&self, x: f64, y: f64, z: f64, range: f64) -> Option<u64> {
+        self.nearest_player_where(x, y, z, range, false)
+    }
+
+    /// [`Self::nearest_player`] for the VOX shows: a spectator is nobody's audience (the other players cannot see him, so a villager that
+    /// starts a beat, a chat or a moment for him acts for empty air). The vanilla callers keep `nearest_player`.
+    pub fn nearest_audience(&self, x: f64, y: f64, z: f64, range: f64) -> Option<u64> {
+        self.nearest_player_where(x, y, z, range, true)
+    }
+
+    fn nearest_player_where(&self, x: f64, y: f64, z: f64, range: f64, skip_spectators: bool) -> Option<u64> {
         let mut best = -1.0f64;
         let mut found = None;
         for &id in &self.player_ids {
             let Some(Entity::Player(p)) = self.entity_map.get(&id) else { continue };
+            if skip_spectators && p.is_spectator() {
+                continue;
+            }
             let (dx, dy, dz) = (p.base.x - x, p.base.y - y, p.base.z - z);
             let d = dx * dx + dy * dy + dz * dz;
             if (range < 0.0 || d < range * range) && (best == -1.0 || d < best) {

@@ -450,7 +450,8 @@ pub struct VoxConfig {
     pub hours_early_start: i32,
     /// Alpha 5: Time of day at which a librarian, cartographer or nitwit starts the day.
     pub hours_late_start: i32,
-    /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000).
+    /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000). K1 (children): at the full pace of a fed child in a good village (54000 = 45 min);
+    /// a hungry child grows at half that pace (90 min), a starving one not at all (`vox_ext::kids::growth_rate`).
     pub growth_baby_ticks: i32,
     /// Alpha 5: Percent of the guards on duty by day (the rest are off duty, arms folded).
     pub duty_day_watch_share: i32,
@@ -698,7 +699,7 @@ impl Default for VoxConfig {
             guard_path_max: 48,
             guard_hunt_spot_radius: 12,
             guard_go_home_distance: 32,
-            guard_go_home_health: 0.4,
+            guard_go_home_health: 0.25,
             morale_start: 50,
             morale_kill: 10,
             morale_dawn_loss: 15,
@@ -735,7 +736,7 @@ impl Default for VoxConfig {
             rank_centurion_damage: 1.0,
             rank_aura_radius: 12,
             rank_aura_damage: 1.1,
-            rank_aura_retreat: 0.25,
+            rank_aura_retreat: 0.15,
             rank_overtake_margin: 2,
             merit_kill: 1,
             merit_witch_kill: 2,
@@ -864,14 +865,14 @@ impl Default for VoxConfig {
             smith_pieces_mid: 2,
             smith_pieces_high: 3,
             fletcher_bows: 1,
-            fletcher_arrows: 16,
+            fletcher_arrows: 32,
             bow_wear_shot: 2,
             deliver_give_up: 2400,
             porter_max_per_village: 4,
             elder_work_end: 7000,
             hours_early_start: 500,
             hours_late_start: 3000,
-            growth_baby_ticks: 48000,
+            growth_baby_ticks: 54000,
             duty_day_watch_share: 33,
             duty_night_watch_share: 67,
             duty_full_moon_share: 100,

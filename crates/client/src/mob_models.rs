@@ -179,6 +179,10 @@ impl Villager {
         l.rotation_z -= cos(bob * 0.09) * 0.05 + 0.05;
         r.rotation_x += sin(bob * 0.067) * 0.05;
         l.rotation_x -= sin(bob * 0.067) * 0.05;
+        // H3: a guard with the bow in hand aims like a skeleton (the biped's `aimedBow` pose, the same function; the armour layers get it from `a.aiming_bow`)
+        if a.aiming_bow {
+            crate::entity_model::aimed_bow_arms(r, l, self.head.rotation_y, self.head.rotation_x, bob);
+        }
         self.tunic.rotation_y = self.body.rotation_y;
         let (hy, by, ay, ly) = (self.head.y, self.body.y, self.guard_right.y, self.right_leg.y);
         self.head.y += p.drop;

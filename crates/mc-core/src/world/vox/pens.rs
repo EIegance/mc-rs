@@ -298,7 +298,7 @@ impl World {
 
     /// A player is near enough to see the butcher (`beats.player-range`): the cull is a walk and a blow, not an instant removal.
     pub(in crate::world) fn vox_cull_audience(&self, cfg: &VoxConfig, e: &EntityBase) -> bool {
-        cfg.beats_player_range > 0 && self.nearest_player(e.x, e.y, e.z, cfg.beats_player_range as f64).is_some()
+        cfg.beats_player_range > 0 && self.nearest_audience(e.x, e.y, e.z, cfg.beats_player_range as f64).is_some()
     }
 
     /// The visible cull (`vox-village-work`, with an audience): the butcher walks to the victim it picked, swings, and the animal dies through the normal damage path

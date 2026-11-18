@@ -105,6 +105,10 @@ impl World {
             return;
         }
         self.village_add_or_update_attacker(v, a.id);
+        if a.player && self.vox.is_some() {
+            // VOX H3: the guards' aggressor list (a stranger that hit a villager is a target until it dies)
+            self.vox_note_aggressor(v, a.id);
+        }
         if a.player {
             let delta = if l.baby { -3 } else { -1 };
             let name = self.player_name_of(a.id);
@@ -119,6 +123,8 @@ impl World {
     /// mating, and so does a death without an attacker with a player within 16 blocks.
     pub(super) fn villager_die_hook(&mut self, e: &EntityBase, l: &LivingBase, attacker: Option<Attacker>) {
         if self.vox.is_some() {
+            // VOX-THREATS hook 3b: a death by a threat mob counts against the threat's loss caps
+            self.vox_threat_died(e, attacker);
             self.vox_chron_death(e, l, attacker);
             if self.vox_villager_died(e, l) {
                 // VOX: a bandit's death costs no reputation (the village does not mourn it)
@@ -356,7 +362,12 @@ impl World {
     pub(super) fn vox_villager_try_damage(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64) -> bool {
         let amount = l.attack_damage_value().unwrap_or(1.0) as f32;
         let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
-        self.mob_deal_damage(attacker, target, amount)
+        let hit = self.mob_deal_damage(attacker, target, amount);
+        if hit {
+            // H2: the sword wears when it strikes (nothing without the overhaul's work switch)
+            self.vox_guard_strike_wear(l);
+        }
+        hit
     }
 
     // ---- the golem's goals (routed from the villager goals)

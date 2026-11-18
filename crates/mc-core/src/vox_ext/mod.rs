@@ -9,16 +9,20 @@ pub mod cleric;
 pub mod config;
 pub mod events;
 pub mod explain;
+pub mod fishing;
 pub mod forge;
 pub mod frame;
 pub mod happiness;
 pub mod home_score;
 pub mod hostile;
+pub mod kids;
 pub mod ledger;
 pub mod levels;
+pub mod moments;
 pub mod needs;
 pub mod prof;
 pub mod ranks;
+pub mod threat;
 pub mod trades;
 pub mod types;
 pub mod view;
@@ -98,6 +102,24 @@ pub struct VoxWalk {
     pub sidestepped: bool,
     pub failed: [(i32, i32, i32); 4],
     pub failed_n: u8,
+    /// AI-5 (M6): the walker gives way (steps aside, waits) until this world time (0: it does not); the villager it nudged at its last stuck check.
+    pub yield_until: i64,
+    pub nudged: u64,
+}
+
+/// H4 (F8): what a patrol remembers of itself (runtime; `VoxRuntime::squads`, by (the vanilla village arena index of its guards, patrol id)): its leader
+/// (entity id and UUID; kept while it is alive and out tonight, else the election of the whole patrol by rank), the way it marches (degrees, Minecraft
+/// yaw: from the leader's movement, never from where it looks), where the leader stood when the heading was last taken, the patrol's members around the
+/// leader (entity ids, sorted: the one villager query of a step, read by every member) and the world time that list was built. Cleared per village at the
+/// muster; a load starts empty (the first step elects again).
+#[derive(Clone, Debug, Default)]
+pub struct SquadRt {
+    pub leader: u64,
+    pub leader_uuid: (i64, i64),
+    pub heading: f32,
+    pub last: (f64, f64),
+    pub members: Vec<u64>,
+    pub built: i64,
 }
 
 /// The runtime state of the alpha-2 packages, one field group per package so none of them edits this file (all keyed by the VOX village id).
@@ -147,6 +169,8 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
+    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. Runtime only.
+    pub aggressors: std::collections::HashSet<(u64, (i32, i32, i32))>,
     /// A4-6: the spawn points of the online players of this world (rebuilt every 100 ticks; a bed slept in is added at once), the spawn points of the saved
     /// players (pushed by the server from `players/*.dat`), and the tick of the last rebuild. A villager never claims a bed that is one of them.
     pub spawn_online: std::collections::HashSet<[i32; 3]>,
@@ -157,10 +181,34 @@ pub struct VoxRuntime {
     /// Alpha 5 (A5-0): the meeting area of each village (by village id) and the farmland list of each farmer (by entity id); runtime, never saved.
     pub plazas: std::collections::HashMap<i32, crate::world::vox::plaza::Plaza>,
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
+    /// H1: the farmland cell a farmer is on its way to (cell -> (farmer entity id, world time the claim ends)); another farmer skips it.
+    pub field_claims: std::collections::HashMap<[i32; 3], (u64, i64)>,
+    /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
+    /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
+    pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,
+    /// H4: the patrols' leaders, headings and member lists (`world/vox/patrols.rs`), and the villager queries made for those lists (a counter for the
+    /// tests and benches, like `path_budget.searches`).
+    /// Keyed by (the VOX village id, the patrol id; user 2026-11-17).
+    pub squads: std::collections::HashMap<(i32, u8), SquadRt>,
+    pub squad_queries: u64,
+    /// H4: the VOX village id each guard (entity id) marches for: filled at the muster of its village, or once at its first step after a reload.
+    pub squad_home: std::collections::HashMap<u64, i32>,
     /// A5-5: the animal each butcher (entity id) walks to for a visible cull (victim entity id).
     pub cull: std::collections::HashMap<u64, u64>,
+    /// VOX fisher: each fisherman's (entity id) fishing spots and the stage of its throw (`world/vox/fisher.rs`); runtime, never saved.
+    pub fishing: std::collections::HashMap<u64, crate::world::vox::fisher::Fishing>,
     /// AI-7: the fence gates villagers opened, closed again by `World::vox_gates_close` (behind the opener) and before a save or an unload.
     pub gates: Vec<crate::world::vox::gates::OpenGate>,
+    /// K2/K3 (children): the chase targets, the play cap, the bed jumps and the held tokens (`kids::KidsRt`; caches, never saved).
+    pub kids: kids::KidsRt,
+    /// VOX-TACTICS hook: the guards' fight stances (`world/vox/tactics.rs`), runtime only.
+    pub tactics: crate::world::vox::tactics::TacticsRt,
+    /// VOX-THREATS: the live threats, their mobs, the awareness, the masons' claims (`world/vox/threat.rs`; never saved).
+    pub threat: crate::world::vox::threat::ThreatRt,
+    /// VOX-MOMENTS: the due village-life moments, the rain and harvest marks (`world/vox/moments.rs`; never saved).
+    pub life: moments::LifeRt,
+    /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
+    pub stand: crate::world::vox::stand::StandRt,
 }
 
 impl VoxRuntime {

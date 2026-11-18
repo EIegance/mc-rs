@@ -6,6 +6,10 @@
 //! with the crop it holds most of, and from level 3 an unripe crop gets bone meal out of the composter's store. When a whole pass finds nothing the farmer goes
 //! to the composter, puts the seeds above `farm.keep-seeds` into its fill (and a bone meal into the store at 8) and rests for [`REST_TICKS`]; the plain work
 //! phase (`PHASE_WORK`, where the A5-3 producers store the harvest) takes over until the next round. No tilling (the player makes the fields).
+//!
+//! H1 (review 2026-11-16, F5): a harvested crop is always replanted (the plant is its own seed; roots give 2-4 less the one that went back), the pocket holds at most
+//! `farm.keep-seeds` seeds (the surplus goes into the composter's store and from there into its fill; user 2026-11-16: no free seeds), and a cell on the way to is claimed (`rt.field_claims`) so two farmers never
+//! share one. What the pocket cannot hold is dropped at the farmer's feet.
 
 use super::super::ai::Navigation;
 use super::schedule::{add_item, take_item, vox_mut};
@@ -245,6 +249,7 @@ impl World {
                 nav.path = None;
                 super::show::set_activity(ax, act::WORK);
                 self.vox_farm_act(cfg, e, l, ax, job, [cx, cy - 1, cz], f);
+                self.farm_release([cx, cy - 1, cz], e.id);
                 *spot = None;
             } else {
                 // (a cell it cannot reach, or has been after for too long, comes off today's list)
@@ -252,6 +257,7 @@ impl World {
                     || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id));
                 if stuck {
                     self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                    self.farm_release([cx, cy - 1, cz], e.id);
                     *spot = None;
                 } else {
                     super::show::set_activity(ax, act::IDLE);
@@ -285,10 +291,14 @@ impl World {
                 }
                 _ => {
                     f.cursor += 1;
-                    f.idle = 0;
-                    f.since = now;
-                    *spot = Some((c[0], c[1] + 1, c[2]));
-                    return;
+                    // H1 (#17): a cell another farmer is on its way to is not this farmer's work
+                    if self.farm_claim(c, e.id, now) {
+                        f.idle = 0;
+                        f.since = now;
+                        *spot = Some((c[0], c[1] + 1, c[2]));
+                        return;
+                    }
+                    f.idle += 1;
                 }
             }
             if pass_over(f) {
@@ -298,6 +308,38 @@ impl World {
         }
         if f.cells.is_empty() || pass_over(f) {
             f.composting = true;
+        }
+    }
+
+    /// Claims the farmland cell `c` for the farmer `id` until `now + CELL_TICKS`; false when another farmer holds a live claim (runtime, `rt.field_claims`).
+    fn farm_claim(&mut self, c: [i32; 3], id: u64, now: i64) -> bool {
+        let Some(w) = self.vox.as_mut() else { return true };
+        let claims = &mut w.rt.field_claims;
+        if claims.len() > PRUNE_AT {
+            claims.retain(|_, (_, until)| *until > now);
+        }
+        match claims.get(&c) {
+            Some((other, until)) if *other != id && *until > now => false,
+            _ => {
+                claims.insert(c, (id, now + CELL_TICKS));
+                true
+            }
+        }
+    }
+
+    /// Ends the claim of `id` on the cell `c` (worked, or given up).
+    fn farm_release(&mut self, c: [i32; 3], id: u64) {
+        if let Some(w) = self.vox.as_mut() {
+            if w.rt.field_claims.get(&c).is_some_and(|(o, _)| *o == id) {
+                w.rt.field_claims.remove(&c);
+            }
+        }
+    }
+
+    /// What a villager could not pocket or store lies on the ground at its feet (an item entity), never away (H1 / H2, finding #14).
+    pub(in crate::world) fn vox_drop_at(&mut self, e: &EntityBase, st: ItemStack) {
+        if st.size > 0 {
+            self.add_entity(Entity::Item(crate::entity::ItemEntity::new(e.x, e.y + 0.5, e.z, st)));
         }
     }
 
@@ -320,25 +362,36 @@ impl World {
             Work::Harvest => {
                 let id = self.get_block(x, y, z);
                 let meta = self.get_block_metadata(x, y, z);
-                let Some((item, seed)) = produce_of(id) else { return };
+                let Some((item, _seed)) = produce_of(id) else { return };
+                let wheat = id == 59;
                 self.vox_swing(e, l);
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
                 self.do_event(None, 2001, x, y, z, id | (meta << 12));
-                let n = 1 + l.random.next_int_bounded(2);
+                // H1 (F5): wheat 1-2 and 0-2 spare seeds; a root 2-4 (1.6.4 drops 1-4). Two draws for every crop, as before.
+                let n = if wheat { 1 + l.random.next_int_bounded(2) } else { 2 + l.random.next_int_bounded(3) };
                 let extra = l.random.next_int_bounded(3);
                 // (A5-3: an unfed village harvests less; hashed by the cell and the day, no extra Random draw)
                 let n = super::stores::thin(n, self.vox_prod_loss(job), super::stores::pos_hash(c), self.day_time / 24000);
-                let v = vox_mut(ax);
-                if n > 0 {
-                    add_item(cfg, &mut v.inventory, ItemStack::new(item, n, 0));
+                // replant first, always: the plant itself is the seed (a root: one of the yield went back in, even when the thinning left none)
+                self.set_block_with_metadata(x, y, z, id, 0, 3);
+                let gain = if wheat { n } else { (n - 1).max(0) };
+                if gain > 0 {
+                    let rest = add_item(cfg, &mut vox_mut(ax).inventory, ItemStack::new(item, gain, 0));
+                    // (#14: what the pocket cannot hold lies on the ground, it does not vanish)
+                    self.vox_drop_at(e, ItemStack::new(item, rest, 0));
                 }
-                // (a stalk always leaves one seed for the replanting: the farmer does not run out)
-                if id == 59 {
-                    add_item(cfg, &mut v.inventory, ItemStack::new(295, extra.max(1), 0));
-                }
-                // replant the same crop from the pocket
-                if take_item(&mut v.inventory, seed, 1) {
-                    self.set_block_with_metadata(x, y, z, id, 0, 3);
+                // (user 2026-11-16: no free seeds, and seeds never fill the pocket: it holds at most `farm.keep-seeds`, the surplus goes into the composter's
+                // store, where the compost step takes it; what the store has no room for is left)
+                if wheat && extra > 0 {
+                    let have: i32 = vox_mut(ax).inventory.iter().filter(|s| s.id == SEEDS).map(|s| s.size).sum();
+                    let pocket = extra.min((cfg.farm_keep_seeds - have).max(0));
+                    let left = if pocket > 0 { add_item(cfg, &mut vox_mut(ax).inventory, ItemStack::new(SEEDS, pocket, 0)) } else { 0 };
+                    let spare = extra - pocket + left;
+                    if spare > 0 {
+                        if let Some(w) = self.vox.as_mut() {
+                            w.store_put(job, Prof::Farmer.id(), &ItemStack::new(SEEDS, spare, 0));
+                        }
+                    }
                 }
             }
             Work::Plant => {
@@ -366,11 +419,19 @@ impl World {
     /// store (when the store is full the bone meal is lost, the fill restarts).
     fn vox_farm_compost(&mut self, cfg: &VoxConfig, l: &mut LivingBase, ax: &mut AnimalCtx, job: [i32; 3]) {
         let seeds: i32 = ax.vil.vox.as_deref().map_or(0, |v| v.inventory.iter().filter(|s| s.id == SEEDS).map(|s| s.size).sum());
-        let n = compost_excess(seeds, cfg.farm_keep_seeds);
+        let pocket = compost_excess(seeds, cfg.farm_keep_seeds);
+        // H1: the surplus seeds the harvest put into the store go into the fill too
+        let stored = self.vox.as_mut().map_or(0, |w| {
+            let k = w.store_count(job, SEEDS, 0);
+            if k > 0 { w.store_take(job, SEEDS, 0, k) } else { 0 }
+        });
+        let n = pocket + stored;
         if n == 0 {
             return;
         }
-        take_item(&mut vox_mut(ax).inventory, SEEDS, n);
+        if pocket > 0 {
+            take_item(&mut vox_mut(ax).inventory, SEEDS, pocket);
+        }
         let mut gained = 0;
         for _ in 0..n {
             if l.random.next_int_bounded(100) < cfg.farm_compost_chance {

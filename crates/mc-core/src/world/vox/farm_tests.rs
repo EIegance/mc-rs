@@ -23,6 +23,7 @@ fn rig(cfg: VoxConfig, level: i32, inv: Vec<ItemStack>) -> (World, u64) {
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Farmer;
     v.job = Some(JOB);
+    v.locked = true;
     v.level = level;
     v.inventory = inv;
     let id = spawn(&mut w, 0.5, 0.5, v);
@@ -157,4 +158,132 @@ fn vox_a5_the_planting_item_is_the_one_held_most() {
     assert_eq!(best_planting(&[ItemStack::new(296, 9, 0)]), None);
     assert_eq!((crop_block(392), crop_block(296)), (Some(142), None));
     assert_eq!((compost_excess(30, 16), compost_excess(10, 16), compost_excess(5, -1)), (14, 0, 5));
+}
+
+// ---- H1 (review 2026-11-16, F5): roots, the seed cap, cell claims. Written without a compile: check the tick counts on the first run. ----
+
+fn count(w: &World, id: u64, item: i32) -> i32 {
+    vox_of(w, id).inventory.iter().filter(|s| s.id == item).map(|s| s.size).sum()
+}
+
+fn crops(w: &mut World, block: i32) -> i32 {
+    (4..=8).flat_map(|x| (-1..=1).map(move |z| (x, z))).filter(|(x, z)| w.get_block(*x, 61, *z) == block).count() as i32
+}
+
+fn fill(w: &mut World, block: i32, meta: i32) {
+    for x in 4..=8 {
+        for z in -1..=1 {
+            crop(w, x, z, block, meta);
+        }
+    }
+}
+
+/// Every crop block of the field ripens again (what growth does over a day), so a farmer harvests round after round inside one work window.
+fn ripen(w: &mut World) {
+    for x in 4..=8 {
+        for z in -1..=1 {
+            let id = w.get_block(x, 61, z);
+            if matches!(id, 59 | 141 | 142) && w.get_block_metadata(x, 61, z) < 7 {
+                crop(w, x, z, id, 7);
+            }
+        }
+    }
+}
+
+#[test]
+fn vox_h1_a_carrot_field_stays_full_over_many_harvest_rounds_and_the_pocket_grows() {
+    let (mut w, id) = rig(VoxConfig { farm_check_ticks: 2, ..cfg0() }, 1, vec![]);
+    // (the entity tick idles after 1200 ticks without a player position)
+    w.players.push((0.0, 61.0, 0.0));
+    // the review's case: a village around the composter that lost 40 % of its production
+    super::super::chain_tests::village(&mut w, 0, 40);
+    assert_eq!(w.vox_prod_loss(JOB), 40);
+    // a field of five cells (the farmland outside the middle row is stone): a farmer reaches many harvest rounds inside one work day
+    for x in 4..=8 {
+        for z in [-1, 1] {
+            put(&mut w, x, 60, z, 1, 0);
+        }
+        crop(&mut w, x, 0, 141, 7);
+    }
+    let mut t = 2500;
+    for step in 0..60 {
+        ripen(&mut w);
+        run(&mut w, t, 100);
+        t += 100;
+        assert_eq!(crops(&mut w, 141), 5, "step {step}: every harvested cell is replanted, the field never thins");
+    }
+    // (a break event for each harvest: at least five rounds of the 5 cells)
+    assert!(events(&w, 2001) >= 25, "{} harvests", events(&w, 2001));
+    assert!(count(&w, id, 391) > 0, "the pocket grows: {:?}", vox_of(&w, id).inventory);
+}
+
+#[test]
+fn vox_h1_bare_farmland_is_planted_from_the_harvest_and_seeds_never_fill_the_pocket() {
+    // user 2026-11-16: no free seeds; the harvest's seeds plant the bare cells, the pocket holds at most farm.keep-seeds
+    let cfg = VoxConfig { farm_keep_seeds: 4, ..cfg0() };
+    let (mut w, id) = rig(cfg, 1, vec![]);
+    w.players.push((0.0, 61.0, 0.0));
+    // seven ripe stalks, eight bare cells at the start
+    for x in 4..=8 {
+        for z in -1..=1 {
+            if (x + z) % 2 == 0 {
+                crop(&mut w, x, z, 59, 7);
+            }
+        }
+    }
+    assert_eq!(stalks(&mut w), 7);
+    let mut t = 2500;
+    let mut trace = Vec::new();
+    for _ in 0..60 {
+        ripen(&mut w);
+        run(&mut w, t, 100);
+        t += 100;
+        assert!(count(&w, id, 295) <= 4, "the pocket never holds more than farm.keep-seeds: {:?}", vox_of(&w, id).inventory);
+        trace.push((stalks(&mut w), count(&w, id, 295)));
+    }
+    assert!(stalks(&mut w) > 7, "bare farmland got planted from the harvest's seeds: {trace:?}");
+    // the surplus went into the composter's store and its fill: seeds still waiting, the fill, or bone meal made from it
+    let s = w.vox.as_ref().unwrap().store_view(JOB).unwrap_or_else(|| panic!("the composter's store: {trace:?}"));
+    let stored: i32 = s.items.iter().filter(|st| st.id == 295 || st.id == 351).map(|st| if st.id == 351 { 8 * st.size } else { st.size }).sum::<i32>() + i32::from(s.fill);
+    assert!(stored > 0, "the surplus is in the store or its fill: {:?} fill {}", s.items, s.fill);
+}
+
+#[test]
+fn vox_h1_a_farmer_with_nothing_to_plant_leaves_bare_farmland_bare() {
+    let (mut w, id) = rig(cfg0(), 1, vec![]);
+    run(&mut w, 4000, 600);
+    assert_eq!((stalks(&mut w), count(&w, id, 295)), (0, 0), "no free seeds");
+}
+
+#[test]
+fn vox_h1_two_farmers_never_claim_the_same_cell() {
+    let (mut w, a) = rig(cfg0(), 1, vec![]);
+    let mut v = VoxVillager::fresh(0);
+    v.prof = Prof::Farmer;
+    v.job = Some(JOB);
+    v.locked = true;
+    let b = spawn(&mut w, 0.5, 1.5, v);
+    fill(&mut w, 59, 7);
+    // the claim table is sampled: a farmer holds at most one claim at a time, and both farmers got work
+    for i in 0..30 {
+        run(&mut w, 4000 + i * 50, 50);
+        let claims = &w.vox.as_ref().unwrap().rt.field_claims;
+        assert!(claims.values().filter(|(o, _)| *o == a).count() <= 1 && claims.values().filter(|(o, _)| *o == b).count() <= 1, "{claims:?}");
+    }
+    assert!(count(&w, a, 296) > 0 && count(&w, b, 296) > 0, "both farmers harvested");
+    assert_eq!(stalks(&mut w), 15, "every stalk replanted");
+}
+
+#[test]
+fn vox_h1_a_full_pocket_still_replants() {
+    let cfg = cfg0();
+    let slots = cfg.food_inventory_slots;
+    // a pocket full of something that neither stacks with wheat nor plants
+    let (mut w, _id) = rig(cfg, 1, (0..slots).map(|_| ItemStack::new(4, 64, 0)).collect());
+    crop(&mut w, 4, 0, 59, 7);
+    run(&mut w, 4000, 1500);
+    assert_eq!(w.get_block(4, 61, 0), 59, "replanted");
+    // #14: the harvest the pocket could not hold lies on the ground, it did not vanish
+    let dropped: i32 = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(&i.stack) } else { None }).filter(|st| st.id == 296).map(|st| st.size).sum();
+    assert!(dropped > 0, "a wheat item entity lies near the field");
 }

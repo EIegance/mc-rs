@@ -253,6 +253,10 @@ pub fn eligible(e: &mc_core::entity::Entity, target: Option<u64>) -> bool {
         Entity::Bat(b) => &b.living,
         _ => return false,
     };
+    // (VOX fisher: a fisherman at its spot draws its bobber and line with the game's context, `entity_render::render_vox_bobber`)
+    if matches!(e, Entity::PathMob(m) if m.kind == K::Villager && m.vil.vox.as_deref().is_some_and(|v| v.hook != 0)) {
+        return false;
+    }
     // (a burning mob draws its flames with the game's context: the block atlas and its tesselator; the item a mob holds is drawn at its place of the
     // recording by the frame's thread, except a skull on its head)
     !crate::entity_render::is_on_fire(e) && l.equipment[4].as_ref().is_none_or(|h| h.id < 256) && crate::occlusion::skip_safe(e, target)

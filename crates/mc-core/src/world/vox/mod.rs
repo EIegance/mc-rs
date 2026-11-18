@@ -14,19 +14,26 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod day;
+pub mod archers;
 pub mod deliver;
 pub mod duty;
 pub mod errand;
 pub mod eval;
 pub mod events;
 pub mod farm;
+pub mod fisher;
 pub mod fletcher;
 pub mod food;
 pub mod gates;
 pub mod gear;
 pub mod guards;
 pub mod hostile;
+/// K1/K2 (children): aging, the child's meal, the birth's bed room, the trade at grow-up.
+pub mod kids;
+/// K3 (children): the play.
+pub mod kids_play;
 pub mod larder;
+pub mod moments;
 pub mod moving;
 pub mod nbt;
 pub mod patrols;
@@ -38,7 +45,10 @@ pub mod scan;
 pub mod schedule;
 pub mod show;
 pub mod sleep;
+pub mod stand;
 pub mod stores;
+pub mod tactics; // VOX-TACTICS hook
+pub mod threat;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;
@@ -69,11 +79,19 @@ mod chain_tests;
 #[cfg(test)]
 mod fletcher_tests;
 #[cfg(test)]
+mod fisher_tests;
+#[cfg(test)]
 mod doors_tests;
 #[cfg(test)]
 mod intent_tests;
 #[cfg(test)]
 mod p2_tests;
+#[cfg(test)]
+mod h2_tests;
+#[cfg(test)]
+mod kids_tests;
+#[cfg(test)]
+mod stand_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

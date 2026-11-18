@@ -281,6 +281,8 @@ pub mod flag {
     pub const DELIVERED: i32 = 1 << 30;
     /// Alpha 5 (A5-9): a guard on duty with a bow and an arrow in its post store (a runtime bit the archer check keeps; the ranged goal ends when it drops; never saved).
     pub const ARCHER: i32 = 1 << 12;
+    /// H2 (F7): the guard was on duty in the night that ends at the next dawn (saved; the dawn applies the night's wear and clears it).
+    pub const NIGHT_DUTY: i32 = 1 << 13;
 }
 
 /// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).
@@ -396,6 +398,22 @@ pub struct VoxVillager {
     pub duty: u8,
     pub carry: Option<ItemStack>,
     pub to: Option<[i32; 3]>,
+    /// H2 (`Vox` V5, `Walks`): the delivery walks started today (cleared at the dawn evaluation; `u8::MAX`: nothing left to carry today).
+    pub walks: u8,
+    /// K1 (children, `vox_ext::kids`; runtime, never saved): a child's growth rate in twentieths of a tick per tick (`kids::GROW_UNKNOWN`: not known yet, rebuilt at
+    /// the next check; a grown villager that still holds a rate grew up in this session and picks its trade) and the village's share of it (`kids::village_points`).
+    pub kid_grow: u8,
+    pub kid_vill: u8,
+    /// VOX fisher (`Vox` V6, `Fish` / `FishDay`): the fish caught with the rod on the day `fish_day` (`world/vox/fisher.rs`); the station's production makes up
+    /// only the rest of the day's catch. Saved, so a reload in the middle of the fishing gives no second catch.
+    pub fish: u8,
+    pub fish_day: i64,
+    /// VOX fisher: the bobber the villager shows ([`super::fishing::pack`], metadata index 21); runtime, never saved (a loaded fisherman casts again).
+    pub hook: i32,
+    /// The client's tick (`Entity.ticks`) at which `hook` last changed, for the flight of the cast and the reel. Client only: the server never reads it.
+    pub hook_tick: i32,
+    /// The fixed look the server sent (metadata 19, a byte of the uuid hash): picks the face, so it survives a chunk reload and a restart. Client-side only, never saved; `None`: no server value.
+    pub look: Option<u8>,
 }
 
 impl VoxVillager {
@@ -442,6 +460,14 @@ impl VoxVillager {
             duty: duty::OFF,
             carry: None,
             to: None,
+            walks: 0,
+            kid_grow: crate::vox_ext::kids::GROW_UNKNOWN,
+            kid_vill: 0,
+            fish: 0,
+            fish_day: -1,
+            hook: 0,
+            hook_tick: 0,
+            look: None,
         }
     }
 }
@@ -534,6 +560,12 @@ pub struct VoxVillage {
     /// Alpha 4 (A4-2): the chronicle (the last 64 events, oldest first; saved) and a wedding waiting for the next gather (saved).
     pub chronicle: Vec<super::chronicle::Row>,
     pub wedding_due: bool,
+    /// Threats (`vox_ext/threat`, THREATS.md): the running threat, the director's clock and the damage ledger the masons repair from (saved).
+    pub threat: super::threat::ThreatState,
+    /// Moments (`vox_ext/moments.rs`): the due moment, the answered threat and the harvest mark (saved, key `Life`), and the players whose help in a threat
+    /// earns a short discount at this village's traders (saved, key `Defend`; pruned at the dawn).
+    pub life: super::moments::VillageLife,
+    pub defenders: Vec<super::moments::Defender>,
 }
 
 /// One patrol group of a village (alpha 2, E1; saved in `mcrs_villages.dat`). Members are the guards whose `VoxGuardState::patrol` equals the id.

@@ -169,6 +169,8 @@ impl World {
             }
             self.vox_alarm_look(&cfg, ri);
         }
+        // VOX-THREATS hook 6b: a player's ring is the alarm when a threat is near; with nothing there the villagers near the bell look around
+        self.vox_threat_bell_rung(ri, [x, y, z], true, false, None);
         let alarm = self.vox.as_ref().is_some_and(|v| ev_alarm_active(v.rt.alarm.get(&vid).copied(), now));
         if alarm || (13_000..23_500).contains(&tod) {
             return;

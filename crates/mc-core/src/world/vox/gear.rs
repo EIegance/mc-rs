@@ -12,6 +12,16 @@ use super::*;
 use crate::vox_ext::forge::guard_gear;
 use crate::vox_ext::work::{GearPiece, GearSlot};
 
+/// H2 (F7): the pieces of the five a night on duty wears (no setting: part of the overhaul, user 2026-11-16).
+const NIGHT_PIECES: i32 = 2;
+/// H2 (F7): the wear a sword takes for each blow that lands.
+const SWORD_WEAR_STRIKE: i32 = 1;
+
+/// What each of the [`NIGHT_PIECES`] takes: the night's `gear.wear-night` of all five pieces, spread over two of them.
+fn night_piece_wear(cfg: &VoxConfig) -> i32 {
+    cfg.gear_wear_night * 5 / NIGHT_PIECES
+}
+
 /// Armour item ids by tier (leather, chain, iron, diamond), helmet first.
 pub(super) const ARMOUR: [i32; 4] = [298, 302, 306, 310];
 /// Sword ids by tier (wood, stone, iron, diamond).
@@ -150,6 +160,11 @@ impl World {
     fn vox_duty_dawn(&mut self, d: &DawnV, l: &mut LivingBase, v: &mut VoxVillager) {
         self.vox_guard_health(d.cfg, l, v, d.village);
         let Some(post) = v.job else { return };
+        // H2 (F7): the wear of the night that just ended, for a guard that was on duty in it (the night watch, a patrol, the day watch that stayed on)
+        if v.flags & crate::vox_ext::types::flag::NIGHT_DUTY != 0 || v.duty == crate::vox_ext::types::duty::ON {
+            v.flags &= !crate::vox_ext::types::flag::NIGHT_DUTY;
+            self.vox_night_wear(d.cfg, l, post, d.id, d.day);
+        }
         if v.duty == crate::vox_ext::types::duty::OFF {
             if l.equipment.iter().flatten().any(|s| gear_of(s.id).is_some()) {
                 self.vox_gear_down(d.cfg, l, v, post);
@@ -180,6 +195,7 @@ impl World {
     pub(in crate::world) fn vox_gear_up(&mut self, cfg: &VoxConfig, l: &mut LivingBase, v: &mut VoxVillager, post: [i32; 3], village: Option<usize>, night: bool) {
         let billeted = v.guard.as_ref().is_some_and(|g| g.billet.is_some());
         self.vox_post_seed(post, village, billeted);
+        let _ = night;
         let Some(vox) = self.vox.as_mut() else { return };
         for slot in GearSlot::ALL {
             let idx = equip_index(slot);
@@ -191,11 +207,8 @@ impl World {
                 .and_then(|s| s.items.iter().filter(|st| !worn_out(st)).filter_map(|st| gear_of(st.id).filter(|g| g.0 == slot).map(|(_, t)| (t, -st.metadata, st.id))).max());
             if let Some((_, neg, id)) = best {
                 if vox.store_take(post, id, -neg, 1) == 1 {
-                    let mut st = ItemStack::new(id, 1, -neg);
-                    if night {
-                        wear_stack(cfg, &mut st, cfg.gear_wear_night);
-                    }
-                    l.equipment[idx] = Some(st);
+                    // (H2: the night's wear is no longer taken here: the dawn takes it, `vox_night_wear`)
+                    l.equipment[idx] = Some(ItemStack::new(id, 1, -neg));
                 }
             }
         }
@@ -219,6 +232,33 @@ impl World {
             if let Some(st) = l.equipment[slot].as_mut().filter(|s| gear_of(s.id).is_some()) {
                 wear_stack(&cfg, st, cfg.gear_wear_hurt);
             }
+        }
+    }
+
+    /// H2 (F7): a night on duty wears two of the five pieces (`gear.wear-night` for the five pieces, split over the two), chosen by a hash of the guard and the day and the next slot, so the pieces
+    /// of a set do not cross `gear.repair-below` on the same night. A piece the guard has on is worn on the body, else the best sound one of the slot in its post's store.
+    pub(in crate::world) fn vox_night_wear(&mut self, cfg: &VoxConfig, l: &mut LivingBase, post: [i32; 3], id: u64, day: i64) {
+        if !cfg.parts.work || cfg.gear_wear_night <= 0 {
+            return;
+        }
+        let k = (crate::vox_ext::beats::mix(id, day as u64) % 5) as usize;
+        for slot in [GearSlot::ALL[k], GearSlot::ALL[(k + 1) % 5]] {  // NIGHT_PIECES = 2
+            let idx = equip_index(slot);
+            if let Some(st) = l.equipment[idx].as_mut().filter(|s| gear_of(s.id).is_some_and(|g| g.0 == slot)) {
+                wear_stack(cfg, st, night_piece_wear(cfg));
+            } else if let Some(s) = self.vox.as_mut().and_then(|w| w.stores.get_mut(&post)) {
+                if let Some(st) = s.items.iter_mut().filter(|st| !worn_out(st) && gear_of(st.id).is_some_and(|g| g.0 == slot)).max_by_key(|st| gear_value(st)) {
+                    wear_stack(cfg, st, night_piece_wear(cfg));
+                }
+            }
+        }
+    }
+
+    /// H2 (F7, #10): a blow that lands wears the sword the guard holds (`SWORD_WEAR_STRIKE`). Nothing without the overhaul or the work switch.
+    pub(in crate::world) fn vox_guard_strike_wear(&mut self, l: &mut LivingBase) {
+        let Some(cfg) = self.vox.as_ref().filter(|v| v.cfg.parts.work).map(|v| v.cfg.clone()) else { return };
+        if let Some(st) = l.equipment[0].as_mut().filter(|s| gear_of(s.id).is_some()) {
+            wear_stack(&cfg, st, SWORD_WEAR_STRIKE);
         }
     }
 

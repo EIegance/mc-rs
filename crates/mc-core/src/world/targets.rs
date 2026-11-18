@@ -131,7 +131,12 @@ impl World {
         }
         let (tx, ty, tz, _, min_y, _) = self.target_body(t).expect("an alive target has a body");
         // VOX hostile villages (alpha 2, E5): a villager that targets a player is a bandit, in range and inside the village bounds
-        if ax.kind == MobKind::Villager && self.vox.is_some() && matches!(self.entity_map.get(&t), Some(Entity::Player(_))) && !self.vox_bandit_may_target(e, ax, tx, tz) {
+        // (H3, user 2026-11-16: or a guard defending its village from a player that is not on its Ledger and attacked it)
+        if ax.kind == MobKind::Villager && self.vox.is_some() && matches!(self.entity_map.get(&t), Some(Entity::Player(_))) && !self.vox_bandit_may_target(e, ax, tx, tz) && !self.vox_guard_defends(l, ax, t) {
+            return false;
+        }
+        // VOX H3 (F4): a villager that is no bandit never takes a villager of its own side or a golem as its target (a stray arrow starts no feud)
+        if ax.kind == MobKind::Villager && self.vox.is_some() && !self.vox_may_target_ally(ax, t) {
             return false;
         }
         // isValidGoalTarget: the village restriction
@@ -246,6 +251,12 @@ impl World {
             TargetGoal::TrackIronGolem { target, nav_flag, nav_cooldown, .. } => {
                 // the golem's village (the field, whatever the collection says now)
                 let Some(v) = ax.vil.village else { return false };
+                if self.vox.is_some() && ax.kind == MobKind::Villager {
+                    // VOX H3: a guard's own goal: the nearest player on the village aggressor list (`vox_guard_defends` screens the Ledger)
+                    *target = self.vox_nearest_aggressor(e, ax);
+                    let t = *target;
+                    return self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown)));
+                }
                 *target = self.village_nearest_attacker(v, e);
                 let t = *target;
                 if !self.track_can_target(e, l, m, nav, ax, t, false, Some((nav_flag, nav_cooldown))) {

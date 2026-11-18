@@ -37,11 +37,17 @@ pub struct PriceFactors {
     pub happy: f64,
     /// `clamped / (size x happy)`: 1 unless the product left `price.min ..= price.max`.
     pub clamp: f64,
-    /// `1 + fee` for a stranger, else 1.
+    /// The personal step: `1 + fee` for a stranger, else 1, times the defender's discount ([`PriceFactors::with_defender`]).
     pub stranger: f64,
 }
 
 impl PriceFactors {
+    /// The factors with a defender's discount (`moments::defender_mult`, 1.0 for none) folded into the personal step.
+    pub fn with_defender(mut self, mult: f64) -> PriceFactors {
+        self.stranger *= mult;
+        self
+    }
+
     /// The member multiplier (the clamped `size x happiness`), the one [`trades::price_mult`] returns.
     pub fn member_mult(&self) -> f64 {
         self.size * self.happy * self.clamp

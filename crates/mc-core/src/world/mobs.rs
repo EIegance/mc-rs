@@ -532,6 +532,10 @@ impl World {
             // LivingEntity.takeDamage: `if (this.world.isMultiplayer) return false`
             return false;
         }
+        // VOX-THREATS hook 3a: villagers take half of a sapper's blast (nothing without the overhaul)
+        if l.is_villager && w.vox.is_some() {
+            amount = w.vox_threat_blast_scale(amount);
+        }
         if l.wither.is_some() && !w.wither_take_damage_gate(e, l, drown, flags.arrow, attacker) {
             return false;
         }
@@ -601,6 +605,14 @@ impl World {
             l.damaged_time = 10;
         }
         l.damaged_swing_dir = 0.0;
+        // VOX-THREATS hook 3: a threat mob's lethal blow beyond the village's loss cap leaves the villager at 1 HP (it flees, the vanilla panic)
+        if l.is_villager && l.health <= 0.0 && w.vox.is_some() {
+            if let Some(a) = attacker {
+                if w.vox_threat_spare(e, a.id) {
+                    l.set_health(1.0);
+                }
+            }
+        }
         if let Some(a) = attacker {
             // setAttacker (a LivingEntity only: not an arrow that is its own attacker); a player: playerHitTimer 100, attackingPlayer
             if a.living {
@@ -769,6 +781,12 @@ impl World {
                 if self.vox.is_some() && matches!(l.loot, Loot::Zombie | Loot::Skeleton | Loot::Creeper | Loot::Spider | Loot::Witch | Loot::Silverfish | Loot::Slime { .. }) {
                     self.vox_guard_kill_by(a.id, matches!(l.loot, Loot::Witch));
                 }
+            }
+        }
+        // VOX-MOMENTS hook 8: a player who kills a threat mob of a village is a defender there (a short discount)
+        if self.vox.is_some() {
+            if let Some(a) = attacker.filter(|a| a.player) {
+                self.vox_moments_defender(e.id, a.id, (e.x, e.y, e.z));
             }
         }
         l.dead = true;
@@ -2810,8 +2828,11 @@ impl World {
                         let (x, y, z, id) = (c.base.x, c.base.y, c.base.z, c.base.id);
                         // Dynamic Mob Difficulty: a high-level target's creeper blows a little harder (vanilla's power when off)
                         let power = crate::world::dmd::blast_power(radius, c.dmd.map_or(0.0, |s| s.blast_bonus));
-                        self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
-                        self.explode_ext(Some(id), x, y, z, power, griefing);
+                        // VOX-THREATS hook 4: a siege's sapper blows its planned, recorded breach; any other creeper is vanilla
+                        if !(self.vox.is_some() && self.vox_sapper_blast_by(id, x, y, z)) {
+                            self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
+                            self.explode_ext(Some(id), x, y, z, power, griefing);
+                        }
                         c.base.removed = true;
                     }
                     c.living.creeper_fuse = Some(fuse);
@@ -3473,6 +3494,8 @@ impl World {
             self.vox_ensure_goal(g);
             self.vox_ensure_guard(g, ts, ax);
             self.vox_archer_tick(e, l, g, ax);
+            // VOX-TACTICS hook 1: the guard's stance for this fight (`vox/tactics.rs`)
+            self.vox_tactics_tick(e, l, ax);
             if self.vox.as_ref().is_some_and(|v| v.cfg.parts.hostile) {
                 self.vox_ensure_bandit(g, ts, ax);
             }
@@ -3623,7 +3646,9 @@ impl World {
                     let (pause, s) = (*pause_when_idle, *speed);
                     let hunt_gate = if ax.hunter { self.hunt_gate(e, l, &ax.hunt_cd, t) } else { super::deep_hunt::HuntGate::Vanilla };
                     let dmd_ai = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) };
-                    if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
+                    if ax.kind == MobKind::Villager && self.vox_tactics_move(e, l, nav, ax) {
+                        // VOX-TACTICS hook 3: a guard holding a place does not chase (it still strikes within reach, below)
+                    } else if hunt_gate != super::deep_hunt::HuntGate::Vanilla {
                         // DEEP-HUNT: the target is far or out of sight: re-plan on the cadence, no Random draw
                         if hunt_gate == super::deep_hunt::HuntGate::Replan {
                             self.nav_move_to_entity(e, l, nav, (tx, min_y, tz), s, ax.safe_fall);
@@ -3698,7 +3723,11 @@ impl World {
                     if let Some(st) = ax.dmd.as_mut().filter(|st| st.aim) {
                         st.aim_observe(tx, tz, self.time);
                     }
-                    if !(d > range_sq) && *seen_target_ticks >= 20 {
+                    if ax.kind == MobKind::Villager && self.vox_tactics_move(e, l, nav, ax) {
+                        // VOX-TACTICS hook 2: a guard holding a place does not walk at its target
+                    } else if !(d > range_sq) && (*seen_target_ticks >= 20 || (ax.kind == MobKind::Villager && sees)) {
+                        // (VOX H3: a guard that has its target in range and in sight stands and shoots at once: the skeleton's 20 ticks of advance would walk it into sword range
+                        // before the first arrow)
                         nav.path = None;
                     } else if let Some(cfg) = if ax.hunter { None } else { self.dmd_ai_cfg(ax.dmd.as_ref()) } {
                         // DMD-AI: on the cadence, to the approach point (or where the target was last seen), not a search every tick

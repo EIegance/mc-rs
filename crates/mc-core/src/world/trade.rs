@@ -435,7 +435,7 @@ impl World {
 
     /// The price multiplier a player pays at the villager's village: size (the village's population) x happiness, clamped, and +50 % for a
     /// stranger (a player who is neither a member nor a King of the village; a village without a Ledger, and a villager outside any village,
-    /// treat everyone as a stranger; round 12/14).
+    /// treat everyone as a stranger; round 12/14), less the defender's discount ([`Self::vox_defender_mult`]).
     pub fn vox_player_mult(&self, village: Option<usize>, customer: Option<&str>) -> f64 {
         let Some(vw) = self.vox.as_ref() else { return 1.0 };
         let cfg = &vw.cfg;
@@ -446,7 +446,16 @@ impl World {
             (Some(r), Some(n)) => r.ledger.is_none() || !r.members.iter().chain(r.kings.iter()).any(|m| m.eq_ignore_ascii_case(n)),
             _ => true,
         };
-        vox_trades::player_mult(vox_trades::price_mult(adults, h, cfg), stranger, cfg)
+        vox_trades::player_mult(vox_trades::price_mult(adults, h, cfg), stranger, cfg) * self.vox_defender_mult(village, customer)
+    }
+
+    /// The discount of a player who helped against a threat at this village (VOX-MOMENTS, `vox_ext::moments::defender_mult`; 1.0 for none).
+    fn vox_defender_mult(&self, village: Option<usize>, customer: Option<&str>) -> f64 {
+        let (Some(vw), Some(n)) = (self.vox.as_ref(), customer) else { return 1.0 };
+        if !vw.cfg.events_moments {
+            return 1.0;
+        }
+        self.vox_village_record(village).map_or(1.0, |r| crate::vox_ext::moments::defender_mult(&r.defenders, n, self.day_time / 24_000))
     }
 
     /// Alpha 4 (A4-1): the price of every offer of a VOX villager taken apart for its customer, in the order of the offers the menu shows (`None`: the
@@ -469,7 +478,8 @@ impl World {
             (Some(r), Some(n)) if r.members.iter().chain(r.kings.iter()).any(|m| m.eq_ignore_ascii_case(n)) => Who::Member,
             _ => Who::Stranger,
         };
-        let f = explain::price_factors(adults, rec.map_or(50, |r| r.happiness), who, &vw.cfg);
+        // (the defender's discount is part of the personal step, so the breakdown still adds up)
+        let f = explain::price_factors(adults, rec.map_or(50, |r| r.happiness), who, &vw.cfg).with_defender(self.vox_defender_mult(village, customer.as_deref()));
         let rows = explain::breakdowns(&state.offers, &f);
         Some((f, rows))
     }
@@ -681,6 +691,42 @@ mod vox_tests {
         w.vox.as_mut().expect("vox").villages[0].ledger = None;
         assert!((w.vox_player_mult(Some(vi), Some("Alex")) - 1.71).abs() < 1e-9);
         assert!((w.vox_player_mult(None, Some("Alex")) - 1.5 * vox_trades::price_mult(0, 50, &VoxConfig::default())).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_defender_pays_less_for_a_day_or_two_and_the_breakdown_still_adds_up() {
+        use crate::vox_ext::moments::Defender;
+        let mut w = world(true);
+        villager(&mut w, Prof::Librarian, 2);
+        let vi = w.villages.new_village();
+        w.villages.arena[vi].population_size = 20;
+        let rec = VoxVillage { id: vi as i32, happiness: 50, ledger: Some(crate::chunk::BlockPos { x: 0, y: 64, z: 0 }), members: vec!["Alex".into()], ..Default::default() };
+        w.vox.as_mut().expect("vox").villages.push(rec);
+        set_village(&mut w, vi);
+        let plain = (w.vox_player_mult(Some(vi), Some("Alex")), w.vox_player_mult(Some(vi), Some("Steve")));
+        w.vox.as_mut().expect("vox").villages[0].defenders = vec![Defender { name: "steve".into(), until_day: 3, pct: 20 }, Defender { name: "Alex".into(), until_day: 3, pct: 6 }];
+        w.day_time = 3 * 24_000 + 100;
+        assert!((w.vox_player_mult(Some(vi), Some("Steve")) - plain.1 * 0.8).abs() < 1e-9, "a stranger: the fee, then the discount");
+        assert!((w.vox_player_mult(Some(vi), Some("Alex")) - plain.0 * 0.94).abs() < 1e-9, "a member too");
+        for name in ["Alex", "Steve"] {
+            customer(&mut w, name);
+            let offers = w.villager_get_offers(VID);
+            let (f, rows) = w.vox_price_breakdown(VID).expect("a VOX trader");
+            assert!((f.mult() - w.vox_player_mult(Some(vi), Some(name))).abs() < 1e-9);
+            assert_eq!(rows.len(), offers.len());
+            for b in &rows {
+                assert_eq!(b.total_tenths(), b.shown * 10, "{name}: the parts add up to the price");
+            }
+        }
+        // two days later it is over
+        w.day_time = 4 * 24_000;
+        assert!((w.vox_player_mult(Some(vi), Some("Steve")) - plain.1).abs() < 1e-9);
+        // with the moments off nothing is discounted
+        w.day_time = 3 * 24_000;
+        let mut cfg = VoxConfig::clone(&w.vox.as_ref().expect("vox").cfg);
+        cfg.events_moments = false;
+        w.vox.as_mut().expect("vox").cfg = std::sync::Arc::new(cfg);
+        assert!((w.vox_player_mult(Some(vi), Some("Steve")) - plain.1).abs() < 1e-9);
     }
 
     #[test]

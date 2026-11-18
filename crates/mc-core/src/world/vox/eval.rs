@@ -84,17 +84,35 @@ impl World {
             self.vox_cleric_tick(&cfg, e, l, ax);
         }
         if cfg.parts.village_life && self.time % 10 == 0 {
-            // E4: the held item of the work show
-            super::show::tick_held(l, ax);
+            if ax.age < 0 && cfg.parts.work {
+                // K2/K3 (children, `kids.rs`): a child's hand holds what its beat gave it (a token of a trade it watches, a snowball)
+                self.vox_kid_held(e, l);
+            } else {
+                // E4: the held item of the work show
+                super::show::tick_held(l, ax);
+            }
         }
         // alpha 5 (A5-6): 40 ticks after a trade screen closes (the 1.14 delay; `villager_trade` set the countdown, the vanilla tick below runs it down) the trades' XP
         // may lift the villager a level
         if ax.vil.level_up_countdown == 1 && ax.vil.customer.is_none() {
             self.vox_xp_close(&cfg, e, l, ax);
         }
+        // K1/K2 (children, `kids.rs`): a child's growth, meal and grow-up hold; a villager that grew up in this session picks its trade at once
+        if cfg.parts.work {
+            if ax.age < 0 {
+                self.vox_kid_tick(&cfg, e, ax);
+            } else if ax.vil.vox.as_deref().is_some_and(|v| v.kid_grow != crate::vox_ext::kids::GROW_UNKNOWN) {
+                {
+                    let v = vox_mut(ax);
+                    v.kid_grow = crate::vox_ext::kids::GROW_UNKNOWN;
+                    v.flags_prev = crate::vox_ext::kids::with_missed(v.flags_prev, 0);
+                }
+                self.vox_claim_pass(&cfg, e, ax, true);
+            }
+        }
         let time = self.time;
         if ax.age >= 0 && (time + e.id as i64) % cfg.jobs_claim_interval.max(1) as i64 == 0 {
-            self.vox_claim_pass(&cfg, e, ax);
+            self.vox_claim_pass(&cfg, e, ax, false);
         }
         let day = self.day_time / 24000;
         let tod = self.day_time % 24000;
@@ -189,7 +207,7 @@ impl World {
 
     /// Re-roll day (A3-3): a villager with new offers shows it (happy villager particles, `mob.villager.yes`) to a player within 32 blocks.
     fn vox_reroll_show(&mut self, e: &EntityBase, l: &LivingBase) {
-        if self.nearest_player(e.x, e.y, e.z, 32.0).is_none() {
+        if self.nearest_audience(e.x, e.y, e.z, 32.0).is_none() {
             return;
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 14 });
@@ -224,8 +242,8 @@ impl World {
         rows.iter().any(|r| r.id != me && r.shape.intersects(&b) && (if job { r.job } else { r.bed }) == Some(pos))
     }
 
-    /// Beds, the bell, the job (plan 1.1).
-    fn vox_claim_pass(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, ax: &mut AnimalCtx) {
+    /// Beds, the bell, the job (plan 1.1). `grown`: K2, the villager just grew up (its trade is the village's most-needed one with a free station).
+    fn vox_claim_pass(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, ax: &mut AnimalCtx, grown: bool) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
         let (ex, ey, ez) = Self::vox_cell_of(e);
         let me = e.id;
@@ -249,7 +267,7 @@ impl World {
             }
         }
         let before = v.prof;
-        self.vox_claim_job(cfg, &mut v, (ex, ey, ez), me, now, &mut view);
+        self.vox_claim_job(cfg, &mut v, (ex, ey, ez), me, now, &mut view, grown);
         if v.prof != before {
             // (a job lost: back to the generic look)
             ax.vil.profession = v.prof.family();
@@ -257,7 +275,8 @@ impl World {
         ax.vil.vox = Some(Arc::new(v));
     }
 
-    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64, view: &mut ClaimView) {
+    #[allow(clippy::too_many_arguments)]
+    fn vox_claim_job(&mut self, cfg: &Arc<VoxConfig>, v: &mut VoxVillager, at: (i32, i32, i32), me: u64, now: i64, view: &mut ClaimView, grown: bool) {
         let (ex, ey, ez) = at;
         if v.prof == Prof::Nitwit {
             return;
@@ -290,7 +309,9 @@ impl World {
                 }
             }
             (Prof::Unemployed, None) => {
-                if let Some(pos) = search(self, view, v, None) {
+                // K2 (children): at grow-up the most-needed trade with a free station, else any free station
+                let found = if grown { self.vox_kid_job(cfg, v, at, me, view) } else { search(self, view, v, None) };
+                if let Some(pos) = found {
                     v.job = Some(pos);
                     v.claim_time = now;
                 }
@@ -316,12 +337,41 @@ impl World {
         }
     }
 
+    /// K2 (children): the station a villager that just grew up claims: the free stations it may take (nearest first, at most 32) scored by what the village lacks
+    /// (`vox_ext::kids::pick_station`).
+    fn vox_kid_job(&mut self, cfg: &Arc<VoxConfig>, v: &VoxVillager, at: (i32, i32, i32), me: u64, view: &mut ClaimView) -> Option<[i32; 3]> {
+        let gaps = self.vox_kid_gaps(cfg, at);
+        let mut cands: Vec<(Prof, [i32; 3])> = Vec::new();
+        let found = self.vox_poi_near(at.0, at.1, at.2, cfg.jobs_search_radius, cfg.jobs_search_vertical, |id| {
+            Prof::for_workstation(id).is_some_and(|pr| (pr != Prof::Guard || cfg.parts.guards) && v.allows(pr))
+        });
+        for p in found {
+            if cands.len() >= 32 {
+                break;
+            }
+            let Some(pr) = Prof::for_workstation(p.id) else { continue };
+            let pos = [p.x, p.y, p.z];
+            if self.vox_claimed(view, true, pos, me) {
+                continue;
+            }
+            if p.id == mc_backports::ids::LEDGER && !(self.vox_ledger_in_village(pos) && self.vox_ledger_valid(cfg, pos)) {
+                continue;
+            }
+            cands.push((pr, pos));
+        }
+        crate::vox_ext::kids::pick_station(&cands, &gaps)
+    }
+
     /// The dawn evaluation of one villager (plan 1.3-1.5, 1.7).
     fn vox_dawn_eval(&mut self, cfg: &Arc<VoxConfig>, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, day: i64) {
         let mut v: VoxVillager = (**ax.vil.vox.as_ref().expect("VOX")).clone();
         v.eval_day = day;
         v.flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
         if ax.age < 0 {
+            // K1 (children, `kids.rs`): the meals it missed and its rate of growth
+            if cfg.parts.work {
+                self.vox_kid_dawn(cfg, e, &mut v);
+            }
             ax.vil.vox = Some(Arc::new(v));
             return;
         }
@@ -463,6 +513,10 @@ impl World {
                 }
                 let (prof, level) = (v.prof.id(), if up { v.level } else { v.level + 1 });
                 self.vox_chron(vidx, |d| crate::vox_ext::chronicle::level_row(d, up, prof, level));
+                // VOX-MOMENTS hook 6: the top level is the village's moment at the next gather
+                if up {
+                    self.vox_moments_mastered(vidx, e.uuid, st.level);
+                }
             }
             if v.level >= 2 {
                 v.locked = true;
@@ -509,6 +563,8 @@ impl World {
         v.report = report;
         v.flags_prev = v.flags & (flag::SLEPT | flag::MET | flag::ATE | flag::WORKED);
         v.flags &= !(flag::SLEPT | flag::MET | flag::ATE | flag::WORKED | flag::SLAUGHTERED | flag::WOKEN | flag::UNREACH_BED | flag::UNREACH_JOB | flag::UNREACH_BELL | flag::FED | flag::DELIVERED);
+        // H2: today's delivery walks start from none
+        v.walks = 0;
         ax.vil.vox = Some(Arc::new(v));
     }
 

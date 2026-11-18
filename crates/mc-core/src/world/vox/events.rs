@@ -52,7 +52,7 @@ impl World {
 
     /// A player within `range` of a block.
     fn vox_player_near(&self, p: [i32; 3], range: i32) -> bool {
-        self.nearest_player(p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5, range as f64).is_some()
+        self.nearest_audience(p[0] as f64 + 0.5, p[1] as f64, p[2] as f64 + 0.5, range as f64).is_some()
     }
 
     /// One step of a stepped show action of a village (see [`ev::step_due`]): true when it is due now (and counted).
@@ -162,7 +162,7 @@ impl World {
         let Some(v) = ax.vil.vox.as_deref() else { return };
         let up = v.flags & flag::LEVEL_UP_SHOW != 0;
         let down = v.flags & flag::LEVEL_DOWN_SHOW != 0;
-        if !(up || down) || !cfg.events_moments || (self.time + e.id as i64) % 20 != 0 || self.nearest_player(e.x, e.y, e.z, 24.0).is_none() {
+        if !(up || down) || !cfg.events_moments || (self.time + e.id as i64) % 20 != 0 || self.nearest_audience(e.x, e.y, e.z, 24.0).is_none() {
             return;
         }
         super::schedule::vox_mut(ax).flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
@@ -342,8 +342,8 @@ impl World {
         }
     }
 
-    /// Looks for a hostile within the village radius (only with a player near the bell) and rings the alarm: the nearest awake villager with a bed within
-    /// `events.alarm-range` of the bell is the ringer.
+    /// Looks for a hostile within the village radius (only with a player near the bell): it keeps a ringing alarm up, and tells the threats what is inside
+    /// (VOX-THREATS: the alarm itself is rung only by the Consul or a player).
     pub(in crate::world) fn vox_alarm_look(&mut self, cfg: &VoxConfig, ri: usize) {
         let now = self.time;
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(ri)) else { return };
@@ -374,38 +374,33 @@ impl World {
                 dx * dx + dz * dz <= r2 && dy.abs() <= 24.0
             })
         });
-        let (state, rang) = ev::alarm_update(vox.rt.alarm.get(&vid).copied(), hostile, now, cfg);
-        let Some(state) = state else { return };
-        vox.rt.alarm.insert(vid, state);
-        if !rang {
+        // VOX-THREATS hook 6 (THREATS.md section 3): nobody rings by himself any more. A ringing alarm is kept up while monsters are inside (never
+        // shortened); a new alarm only comes from the Consul or a player (`World::vox_threat_bell_rung`). What is inside is the Consul's to see.
+        if hostile {
+            vox.rt.threat.seen.insert(vid, now);
+        }
+        let state = vox.rt.alarm.get(&vid).copied();
+        if ev::alarm_active(state, now) {
+            if hostile {
+                let end = state.map_or(0, |s| s.0).max(now + i64::from(cfg.events_alarm_end));
+                vox.rt.alarm.insert(vid, (end, end + i64::from(cfg.events_alarm_cooldown)));
+            }
             return;
         }
-        // the ringer: the nearest awake adult with a bed within range
-        let lim = (cfg.events_alarm_range as f64).powi(2);
-        let mut best: Option<(f64, i32)> = None;
-        for e in self.entity_map.values() {
-            let Entity::PathMob(m) = e else { continue };
-            if m.kind != MobKind::Villager || m.age < 0 || m.vil.customer.is_some() {
-                continue;
-            }
-            let Some(v) = m.vil.vox.as_deref() else { continue };
-            let Some(bed) = v.bed else { continue };
-            if matches!(v.prof, Prof::Guard | Prof::Bandit) || v.flags & flag::SLEEPING_NOW != 0 {
-                continue;
-            }
-            let (dx, dy, dz) = (m.base.x - bell[0] as f64, m.base.y - bell[1] as f64, m.base.z - bell[2] as f64);
-            let d = dx * dx + dy * dy + dz * dz;
-            if d <= lim && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, bed_key(bed)));
-            }
+        if hostile {
+            self.vox_threat_hostile_seen(ri);
         }
-        if let Some(vox) = self.vox.as_mut() {
-            match best {
-                Some((_, k)) => vox.rt.show_step.insert(key(vid, K_RINGER), k),
-                None => vox.rt.show_step.remove(&key(vid, K_RINGER)),
-            };
-            vox.rt.show_step.insert(key(vid, K_RING), 0);
-        }
+        // VOX-THREATS hook 6 end
+    }
+
+    /// VOX-THREATS: the ringer of a village's alarm (the Consul's bed; `None`: nobody tolls, a player rang) and a fresh toll count.
+    pub(in crate::world) fn vox_alarm_set_ringer(&mut self, vid: i32, bed: Option<[i32; 3]>) {
+        let Some(vox) = self.vox.as_mut() else { return };
+        match bed {
+            Some(b) => vox.rt.show_step.insert(key(vid, K_RINGER), bed_key(b)),
+            None => vox.rt.show_step.remove(&key(vid, K_RINGER)),
+        };
+        vox.rt.show_step.insert(key(vid, K_RING), 0);
     }
 
     /// The night look of the alarm, once per village and every 20th tick (every villager of the village passes here, in its pick or, between two picks, in its goal's
@@ -455,6 +450,10 @@ impl World {
         // (a gather a player called with a bell: only the villagers of that bell, `bell.rs`)
         if kind == show_kind::CALL && !self.vox_call_covers(vid, bell) {
             return None;
+        }
+        // VOX-MOMENTS hook 3: a moment is not for everyone (the puddles are the children's)
+        if crate::vox_ext::moments::is_moment(kind) && !crate::vox_ext::moments::joins(kind, ax.age, v.prof) {
+            return self.vox_birth_pick(cfg, v, ax, vid, tod);
         }
         let (from, to) = ev::window(kind, cfg);
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
@@ -521,6 +520,10 @@ impl World {
             super::show::set_event_activity(ax, act::IDLE);
             return;
         }
+        // VOX-THREATS hook 7b: the Consul who knows reaches the rope: the alarm (or, hurt, he goes home)
+        if self.vox_threat_consul_at_bell(e, l, ax, ri, target) {
+            return;
+        }
         if ringing {
             super::show::set_event_activity(ax, act::RING);
             if self.vox_step(key(vid, K_RING), now, 20, cfg.events_alarm_rings).is_some() {
@@ -575,6 +578,8 @@ impl World {
                     }
                 }
             }
+            // VOX-MOMENTS hook 3: the village-life moments (`moments.rs`)
+            k if crate::vox_ext::moments::is_moment(k) => self.vox_moment_show_tick(e, ax, vid, target, k),
             _ => {}
         }
     }
