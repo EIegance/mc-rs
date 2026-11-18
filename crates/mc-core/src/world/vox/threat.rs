@@ -826,19 +826,18 @@ impl World {
             return;
         }
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
-        let (a, mut left) = (rec.threat.assault, rec.threat.points_left);
+        let (a, mut left, c) = (rec.threat.assault, rec.threat.points_left, rec.center);
         let Some(mut live) = self.vox.as_ref().and_then(|v| v.rt.threat.live.get(&vid)).cloned() else { return };
         if live.retreat {
             return;
         }
         let (mut n, mut k) = (alive, 0);
         while left > 0 && n < a.live.max(1) && k < SPAWN_PER_STEP {
-            let Some(role) = next_role(&a, &live.spawned, strike) else { break };
-            if role.cost() > left {
-                break;
-            }
+            let Some(role) = next_role_within(&a, &live.spawned, strike, left) else { break };
+            // never in a player's view (the siege's rule: a pack does not pop into sight)
+            let Some(cell) = self.vox_siege_spawn_cell(c, live.anchor, strike) else { break };
             let idx: i32 = live.spawned.iter().sum();
-            if self.vox_threat_spawn(vid, role, live.anchor, live.objective, idx).is_none() {
+            if self.vox_threat_spawn(vid, role, cell, live.objective, idx).is_none() {
                 break;
             }
             live.spawned[role as usize] += 1;
@@ -1759,8 +1758,16 @@ impl World {
 
     /// The awareness runs out (`aware::step`): a rung alarm after its time, a Consul who hid after an alarm's length.
     fn vox_threat_aware_tick(&mut self, now: i64) {
+        let day = self.day_time / 24000;
         let Some(vox) = self.vox.as_mut() else { return };
         let t = &mut vox.rt.threat;
+        // the look-around windows and the false rings of past days are forgotten (`vox_threat_pick` stops early only with an empty map)
+        if !t.look_until.is_empty() {
+            t.look_until.retain(|_, until| *until > now);
+        }
+        if !t.false_rings.is_empty() {
+            t.false_rings.retain(|_, r| r.0 == day);
+        }
         if t.aware.is_empty() {
             return;
         }

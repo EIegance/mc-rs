@@ -209,7 +209,7 @@ impl World {
     }
 
     /// Where the next mob of a group appears: its muster cell, or further out along the same line when a player would see it appear.
-    fn vox_siege_spawn_cell(&mut self, c: (i32, i32, i32), muster: [i32; 3], strike: bool) -> Option<[i32; 3]> {
+    pub(super) fn vox_siege_spawn_cell(&mut self, c: (i32, i32, i32), muster: [i32; 3], strike: bool) -> Option<[i32; 3]> {
         if !self.vox_siege_seen(muster) {
             return Some(muster);
         }
