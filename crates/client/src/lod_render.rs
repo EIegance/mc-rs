@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
-use mc_lod::section::Section;
+use mc_lod::section::{Section, Source};
 use mc_lod::mesh::{mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
@@ -974,7 +974,6 @@ mod tests {
         }
     }
     use mc_core::lod_ingest::LodIngest;
-    use mc_lod::section::{Section, Source};
     use mc_lod::voxel;
 
     #[derive(Default)]
