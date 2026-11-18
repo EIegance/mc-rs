@@ -337,11 +337,13 @@ impl Sampler {
                     set_meta(meta, i, t.leaf, 256 * h);
                 }
             });
-            for dy in 0..t.height {
-                let i = col + (base + dy) as usize;
-                if matches!(blocks[i], 0 | forest::LEAVES) {
-                    blocks[i] = forest::LOG;
-                    set_meta(meta, i, t.wood, 256 * h);
+            for &(tx, tz) in t.trunk() {
+                for dy in 0..t.height {
+                    let i = ((x + tx) as usize * 16 + (z + tz) as usize) * h + (base + dy) as usize;
+                    if matches!(blocks[i], 0 | forest::LEAVES) {
+                        blocks[i] = forest::LOG;
+                        set_meta(meta, i, t.wood, 256 * h);
+                    }
                 }
             }
         }

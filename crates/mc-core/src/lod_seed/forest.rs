@@ -21,7 +21,7 @@ pub const SPRUCE: u8 = 1;
 pub const BIRCH: u8 = 2;
 pub const JUNGLE: u8 = 3;
 /// No tree's top leaf is higher than this over its base.
-pub const MAX_TOP: i32 = 26;
+pub const MAX_TOP: i32 = 32;
 
 /// SplitMix64 over (seed, two coordinates, a salt): the one source of the forests' randomness (no `Random`, no state).
 pub fn mix(seed: i64, a: i32, b: i32, salt: u32) -> u64 {
@@ -46,6 +46,11 @@ pub enum Shape {
     Cone { bare: i32 },
     /// `WorldGenShrub`: one log and a dome of leaves of radius 2, 1, 0.
     Shrub,
+    /// `WorldGenBigTree` (the big oak): a trunk and a round crown of radius `r` ending `height` over the base, a little thinned at its rim.
+    Ball { r: i32 },
+    /// `WorldGenHugeTrees` (the huge jungle tree): a 2 x 2 trunk, a parasol of three discs (radius 5, 4, 3) on top and discs of radius 3, 2, 1 on branch
+    /// ends four blocks out, every two to five blocks down the upper half. Leaves that would leave the chunk are not made.
+    Huge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,13 +72,28 @@ impl Tree {
         match self.shape {
             Shape::Round { r } => r,
             Shape::Cone { .. } | Shape::Shrub => 2,
+            Shape::Ball { r } => r,
+            Shape::Huge => 5,
         }
+    }
+
+    /// The trunk's cells from its place: one, or the 2 x 2 of the huge tree.
+    pub fn trunk(&self) -> &'static [(i32, i32)] {
+        match self.shape {
+            Shape::Huge => &[(0, 0), (1, 0), (0, 1), (1, 1)],
+            _ => &[(0, 0)],
+        }
+    }
+
+    /// A number in `0..n` from the tree's hash and a counter (the huge tree's branch draws).
+    fn draw(&self, k: u32, n: u32) -> u32 {
+        (mix(self.hash as i64, k as i32, 0x7A, 0xB7) >> 20) as u32 % n
     }
 
     /// The highest leaf, in blocks over the base (the base is the block over the ground).
     pub fn top(&self) -> i32 {
         match self.shape {
-            Shape::Round { .. } | Shape::Cone { .. } => self.height,
+            Shape::Round { .. } | Shape::Cone { .. } | Shape::Ball { .. } | Shape::Huge => self.height,
             Shape::Shrub => 2,
         }
     }
@@ -95,6 +115,7 @@ impl Tree {
                 }
             }
         };
+        let (tx, tz) = (self.x as i32, self.z as i32);
         match self.shape {
             Shape::Round { r } => {
                 for d in -3..=0 {
@@ -117,6 +138,54 @@ impl Tree {
                     layer(dy, 2 - dy, false, self);
                 }
             }
+            Shape::Ball { r } => {
+                // (a squashed sphere: its middle `r` under the top; the rim keeps one leaf in three of what is outside 0.6 of the radius)
+                let mid = self.height - r;
+                for dy in (self.height - 2 * r).max(0)..=self.height {
+                    let up = dy - mid;
+                    let rad2 = r * r - up * up + r;
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            let d2 = dx * dx + dz * dz;
+                            if d2 > rad2 || (d2 * 5 > rad2 * 3 && !self.corner_kept(dx, dy, dz) && self.corner_kept(dz, dy, dx + 1)) {
+                                continue;
+                            }
+                            f(dx, dy, dz);
+                        }
+                    }
+                }
+            }
+            Shape::Huge => {
+                // WorldGenHugeTrees.placeLeavesRing: a disc round the 2 x 2 trunk's corner, a quarter of its rim cells missing
+                let mut ring = |cx: i32, cz: i32, layer: i32, r: i32, t: &Tree| {
+                    for dx in cx - r..=cx + r + 1 {
+                        for dz in cz - r..=cz + r + 1 {
+                            let (ox, oz) = (dx - cx, dz - cz);
+                            let d2 = ox * ox + oz * oz;
+                            let in_ring = (ox >= 0 || oz >= 0 || d2 <= r * r) && (ox <= 0 && oz <= 0 || d2 <= (r + 1) * (r + 1));
+                            let hole = d2 > (r - 1) * (r - 1) && (t.hash >> ((dx * 7 + dz * 13 + layer * 3).rem_euclid(30) * 2)) & 3 == 0;
+                            if in_ring && !hole && (0..16).contains(&(tx + dx)) && (0..16).contains(&(tz + dz)) {
+                                f(dx, layer, dz);
+                            }
+                        }
+                    }
+                };
+                let h = self.height;
+                for layer in h - 2..=h {
+                    ring(0, 0, layer, 2 + 1 - (layer - h), self);
+                }
+                let mut yy = h - 2 - self.draw(0, 4) as i32;
+                let mut k = 1;
+                while yy > h / 2 {
+                    let angle = self.draw(k, 3600) as f32 * (std::f32::consts::TAU / 3600.0);
+                    let (bx, bz) = ((0.5 + angle.cos() * 4.0) as i32, (0.5 + angle.sin() * 4.0) as i32);
+                    for layer in yy - 2..=yy {
+                        ring(bx, bz, layer, 1 - (layer - yy), self);
+                    }
+                    yy -= 2 + self.draw(k + 1, 4) as i32;
+                    k += 2;
+                }
+            }
         }
     }
 
@@ -137,8 +206,7 @@ pub struct Forest {
 
 fn oak(h: u64) -> (Shape, i32, u8, u8) {
     if (h >> 16).is_multiple_of(10) {
-        // (the big oak, as a wide round canopy)
-        (Shape::Round { r: 3 }, 7 + ((h >> 24) % 5) as i32, OAK, OAK)
+        (Shape::Ball { r: 4 }, 8 + ((h >> 24) % 6) as i32, OAK, OAK)
     } else {
         (Shape::Round { r: 2 }, 4 + ((h >> 24) % 3) as i32, OAK, OAK)
     }
@@ -168,12 +236,12 @@ fn swamp(h: u64) -> (Shape, i32, u8, u8) {
 }
 
 fn jungle(h: u64) -> (Shape, i32, u8, u8) {
-    // BiomeGenJungle: one in ten a big oak, else one in two a shrub, else one in three the huge tree, else the jungle tree
-    match (h >> 16) % 30 {
-        0..=2 => (Shape::Round { r: 3 }, 7 + ((h >> 24) % 5) as i32, OAK, OAK),
-        3..=16 => (Shape::Shrub, 1, JUNGLE, OAK),
-        17..=20 => (Shape::Round { r: 3 }, 10 + ((h >> 24) % 16) as i32, JUNGLE, JUNGLE),
-        _ => (Shape::Round { r: 2 }, 4 + ((h >> 24) % 7) as i32, JUNGLE, JUNGLE),
+    // BiomeGenJungle: one in ten a big oak, else one in two a shrub, else one in three the huge tree, else the jungle tree (WorldGenTrees: 4 + rand(7) + rand(3))
+    match (h >> 16) % 1000 {
+        0..=99 => (Shape::Ball { r: 4 }, 8 + ((h >> 24) % 6) as i32, OAK, OAK),
+        100..=549 => (Shape::Shrub, 1, JUNGLE, OAK),
+        550..=699 => (Shape::Huge, 10 + ((h >> 28) % 20) as i32 + ((h >> 40) % 3) as i32, JUNGLE, JUNGLE),
+        _ => (Shape::Round { r: 2 }, 4 + ((h >> 24) % 7) as i32 + ((h >> 40) % 3) as i32, JUNGLE, JUNGLE),
     }
 }
 
@@ -203,7 +271,8 @@ pub fn trees_of_chunk(seed: i64, cx: i32, cz: i32, biome: u8) -> Vec<Tree> {
         let (shape, height, wood, leaf) = (f.pick)(hash);
         let mut t = Tree { x: 0, z: 0, height, wood, leaf, shape, hash };
         let r = t.radius() as u64;
-        let span = 16 - 2 * r;
+        // (the huge tree's trunk is two blocks wide: one cell less to the right and back)
+        let span = 16 - 2 * r - t.trunk().len() as u64 / 4;
         t.x = (r + (hash & 0xFF) % span) as u8;
         t.z = (r + ((hash >> 8) & 0xFF) % span) as u8;
         let covered = out.iter().any(|o| (o.x as i32 - t.x as i32).abs().max((o.z as i32 - t.z as i32).abs()) <= o.radius());
