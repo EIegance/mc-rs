@@ -17,8 +17,8 @@
 //! * The player always wins ([`check`]): a block the player put in a recorded cell stays and the entry is dropped; a repaired block the player
 //!   breaks again is not repaired again (its entry is gone); blocks the player breaks around the damage are not in the ledger and are ignored;
 //!   an entry left with nothing around it (the player demolished the wall) is dropped.
-//! * Saved with the village. Chunks need not stay loaded: a mason works on what is loaded; for an unloaded village the masons' work is
-//!   credited per day ([`Ledger::credit`]) and done at once when the chunks load.
+//! * Saved with the village. Chunks need not stay loaded: a mason works on what is loaded; an unloaded village is frozen (no repair credit,
+//!   user 2026-11-17).
 
 /// Entries one event may add, and one village may hold over all events. At the cap a block is simply NOT broken (the zombie gives up on it,
 /// the blast leaves it standing): nothing is ever destroyed that cannot be rebuilt.
@@ -55,8 +55,6 @@ pub enum Cause {
     Blast = 1,
     /// Ramp dirt the horde placed (`added`).
     Ramp = 2,
-    /// Broken by the off-screen resolution, applied on load.
-    Offscreen = 3,
 }
 
 /// The state of an entry. "Done" and "dropped by the player" are not states: such an entry is deleted at once.
@@ -184,8 +182,6 @@ pub fn filter_blast(candidates: &[([i32; 3], i32, i32, bool)], centre: [i32; 3],
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Ledger {
     pub entries: Vec<Entry>,
-    /// Repairs the masons did while the village was unloaded, not yet applied to the world (see [`Ledger::credit_day`]).
-    pub credit: i32,
 }
 
 const INTS: usize = 6;
@@ -230,9 +226,6 @@ impl Ledger {
     pub fn remove(&mut self, pos: [i32; 3]) -> bool {
         let n = self.entries.len();
         self.entries.retain(|e| e.pos != pos);
-        if self.entries.is_empty() {
-            self.credit = 0;
-        }
         n != self.entries.len()
     }
 
@@ -247,22 +240,16 @@ impl Ledger {
         self.entries.iter().filter(|e| !claimed(e.pos)).min_by_key(|e| order_key(e, bell)).copied()
     }
 
-    /// The dawn of an UNLOADED village: its masons' day of work is credited (never more than there is to do).
-    pub fn credit_day(&mut self, masons: i32) {
-        self.credit = (self.credit + masons.max(0) * PER_MASON_PER_DAY).min(self.entries.len() as i32);
-    }
-
     /// The dawn's expiry: entries older than [`EXPIRE_DAYS`] are forgotten. Returns how many.
     pub fn expire(&mut self, now: i64) -> usize {
         let n = self.entries.len();
         self.entries.retain(|e| now - e.tick < EXPIRE_DAYS * 24000);
-        self.credit = self.credit.min(self.entries.len() as i32);
         n - self.entries.len()
     }
 
     pub fn encode_into(&self, o: &mut Vec<i32>) {
         o.push(self.entries.len() as i32);
-        o.push(self.credit);
+        o.push(0); // (reserved: the credit of an unloaded village's masons was dropped, user 2026-11-17)
         for e in &self.entries {
             let bits = (e.id & 0xFFF) | (e.meta & 15) << 12 | (e.cause as i32) << 16 | (e.added as i32) << 18 | (e.state as i32) << 19 | (e.event & 0xFFF) << 20;
             o.extend_from_slice(&[e.pos[0], e.pos[1], e.pos[2], bits, e.tick as i32, (e.tick >> 32) as i32]);
@@ -277,7 +264,6 @@ impl Ledger {
             let cause = match (c[3] >> 16) & 3 {
                 1 => Cause::Blast,
                 2 => Cause::Ramp,
-                3 => Cause::Offscreen,
                 _ => Cause::Beaten,
             };
             entries.push(Entry {
@@ -291,8 +277,7 @@ impl Ledger {
                 tick: (c[4] as u32 as i64) | ((c[5] as i64) << 32),
             });
         }
-        let credit = a.get(1).copied().unwrap_or(0).clamp(0, entries.len() as i32);
-        Ledger { entries, credit }
+        Ledger { entries }
     }
 
     /// VOX-SIEGE: how many ints of `a` [`Ledger::encode_into`] wrote (what follows them is the siege works' tail). It counts what was written, not
@@ -418,8 +403,7 @@ mod tests {
         let mut l = Ledger::default();
         l.record(Entry::broken([-5, 70, 12], 98, 3, Cause::Blast), 4100, (7 << 32) + 99);
         l.record(Entry::ramp([-5, 71, 13]), 4100, 12);
-        l.record(Entry::broken([30_000_000, 255, -30_000_000], 54, 5, Cause::Offscreen), 9, -1);
-        l.credit = 2;
+        l.record(Entry::broken([30_000_000, 255, -30_000_000], 54, 5, Cause::Beaten), 9, -1);
         l.set_state([-5, 70, 12], State::InRepair);
         let mut o = Vec::new();
         l.encode_into(&mut o);
@@ -431,25 +415,17 @@ mod tests {
         assert_eq!(back.entries[0].event, 4100 & 0xFFF);
         assert_eq!(Ledger::decode(&[]), Ledger::default());
         assert_eq!(Ledger::decode(&[5, 1, 2]).entries.len(), 0);
-        assert_eq!(Ledger::decode(&[1, 9, 1, 2, 3, 98, 0, 0]).credit, 1, "the credit never exceeds the entries");
     }
 
     #[test]
-    fn unloaded_repairs_are_credited_by_time_and_old_entries_expire() {
+    fn old_entries_expire() {
         let mut l = Ledger::default();
         for x in 0..40 {
             wall(&mut l, x, 64);
         }
-        l.credit_day(0);
-        assert_eq!(l.credit, 0, "no mason: nothing is repaired, loaded or not");
-        l.credit_day(1);
-        assert_eq!(l.credit, PER_MASON_PER_DAY);
-        l.credit_day(2);
-        l.credit_day(2);
-        assert_eq!(l.credit, 40, "never more than there is to do");
         assert_eq!(l.expire(1000 + EXPIRE_DAYS * 24000 - 1), 0);
         assert_eq!(l.expire(1000 + EXPIRE_DAYS * 24000), 40);
-        assert_eq!((l.entries.len(), l.credit), (0, 0));
+        assert!(l.entries.is_empty());
     }
 
     #[test]

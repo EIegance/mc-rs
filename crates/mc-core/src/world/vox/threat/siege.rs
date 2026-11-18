@@ -12,7 +12,6 @@
 //!  g. `vox_threat_ramp_place` and the ramp's work step: the siege works instead of the ledger (`vox_siege_ramp_place`, `vox_siege_ramp_rewind`).
 //!  h. `vox_threat_block_changed`: a block written into a work cell (`vox_siege_block_changed`); `vox_threat_tick`: the crumbling
 //!     (`vox_siege_works_tick`).
-//!  i. `vox_threat_offscreen`: the plan's pressure.
 //!
 //! Nothing here draws a Random. Only mobs in `ThreatRt::mobs` are touched: every other monster is vanilla.
 
@@ -485,17 +484,6 @@ impl World {
                 }
             }
         }
-    }
-
-    /// Hook i: the pressure of the siege's plan for the off-screen fight (100 for anything but a siege).
-    pub(super) fn vox_siege_pressure(&self, vi: usize) -> i32 {
-        let seed = self.vox_threat_seed();
-        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return 100 };
-        let t = &rec.threat;
-        if t.kind != Kind::Siege {
-            return 100;
-        }
-        sg::plan(seed, rec.id, t.day, t.side, &t.assault, &t.defences.unwrap_or_default()).pressure_pct
     }
 }
 

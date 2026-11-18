@@ -7,8 +7,8 @@
 //!   the horde's size, its defences (wall cover, gaps, gates and doors, height, thickness, material) give the composition and the way in. A small
 //!   village gets a small horde; a big wall gets mobs that try to get around it (ramping zombies, a sapper, climbing spiders). Every number is capped
 //!   by the village's [`Scale`], so a small walled village still gets a small, beatable siege. The result is stored on the threat record: the
-//!   live siege and the off-screen resolution use the same numbers;
-//! * the creeper's balance ([`sapper`]), the loss caps ([`LossCaps`]) and the off-screen resolution of an unloaded village ([`resolve_offscreen`]);
+//!   live siege spends those numbers;
+//! * the creeper's balance ([`sapper`]), the loss caps ([`LossCaps`]); an unloaded village is frozen (user 2026-11-17), nothing is resolved for it;
 //! * who knows (`aware`) and what broke and how it is repaired (`damage`).
 //!
 //! No settings (user 2026-11-16): every number is a `const` or a table here. Every choice is a hash of (seed, village, day): no draw from the
@@ -30,7 +30,6 @@ const SALT_ROLL: u64 = 0x7E47_0001;
 const SALT_KIND: u64 = 0x7E47_0002;
 const SALT_SIDE: u64 = 0x7E47_0003;
 const SALT_PLAN: u64 = 0x7E47_0004;
-const SALT_FIGHT: u64 = 0x7E47_0005;
 
 /// Days of one moon month (the vanilla moon has 8 phases; day % 8 == 0 is the full moon, 4 the new moon).
 pub const MOON_DAYS: i64 = 8;
@@ -75,7 +74,7 @@ impl Kind {
 }
 
 /// The acts of a threat. `Tell`: visible signs, nothing lost yet (the horde mustering at the tree line, the pack pacing at the fields). `Strike`: the
-/// fight. `Aftermath`: until the off-screen results are applied (the repairs do not hold it: the ledger lives on beside the next threat).
+/// fight. `Aftermath`: until the next loaded dawn (the repairs do not hold it: the ledger lives on beside the next threat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Act {
     #[default]
@@ -201,7 +200,7 @@ pub struct DirectorInput {
 }
 
 /// What the village has against a siege (measured once at the strike by `world/vox/threat.rs`: 16 ring probes and counts; the last measurement is
-/// saved on the record for the off-screen fight of an unloaded village).
+/// saved on the record).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Defences {
     /// Percent of the 16 ring probes that are closed (a column at least 2 high between the outside and the centre), and the probes that are open
@@ -260,7 +259,7 @@ impl Defences {
     }
 }
 
-/// The judged threat: what is sent and how it gets in (stored on the record; the live siege spends it wave by wave, the off-screen fight reads it).
+/// The judged threat: what is sent and how it gets in (stored on the record; the live siege spends it wave by wave).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Assault {
     pub zombies: i32,
@@ -274,7 +273,7 @@ pub struct Assault {
     /// Of the zombies, the ones that carry dirt for the ramp (shown in the hand).
     pub rampers: i32,
     pub entry: Entry,
-    /// The village's scale numbers this assault was judged with (copied so the live and the off-screen fight agree).
+    /// The village's scale numbers this assault was judged with (copied so the live fight keeps them).
     pub live: i32,
     pub ramp_blocks: u8,
     pub breach_blocks: u8,
@@ -344,9 +343,9 @@ pub struct ThreatState {
     pub points: i32,
     pub points_left: i32,
     pub assault: Assault,
-    /// The last measured defences (`None`: never measured; the off-screen fight then assumes an open village).
+    /// The last measured defences (`None`: never measured: an open village is assumed).
     pub defences: Option<Defences>,
-    /// The village's masons, livestock and wealth at its last loaded dawn (the director and the off-screen credit of an unloaded village read them).
+    /// The village's masons, livestock and wealth at its last loaded dawn (the director reads them).
     pub masons: i32,
     pub livestock: i32,
     pub wealth: u8,
@@ -354,12 +353,6 @@ pub struct ThreatState {
     pub lost_villagers: i32,
     pub lost_guards: i32,
     pub lost_livestock: i32,
-    /// Off-screen results that wait for the chunks: villagers, guards and animals to remove, entry blocks to break (each applied and recorded on
-    /// load).
-    pub pending_villagers: i32,
-    pub pending_guards: i32,
-    pub pending_livestock: i32,
-    pub pending_blocks: i32,
     /// The village's damage ledger: what threats broke and the masons still have to repair. It outlives the threat that filled it.
     pub ledger: damage::Ledger,
     /// VOX-SIEGE: the blocks the horde added (ramp dirt). Never in the ledger; they crumble when the siege is over and outlive the threat record's
@@ -419,8 +412,9 @@ impl ThreatState {
             self.points,
             self.points_left,
             b8(self.lost_villagers) | b8(self.lost_guards) << 8 | b8(self.lost_livestock) << 16,
-            b8(self.pending_villagers) | b8(self.pending_guards) << 8 | b8(self.pending_livestock) << 16,
-            self.pending_blocks,
+            // (reserved: the off-screen results of an unloaded village were dropped, user 2026-11-17; nothing is saved here)
+            0,
+            0,
             a[0],
             a[1],
             a[2],
@@ -459,10 +453,6 @@ impl ThreatState {
             lost_villagers: a[14] & 0xFF,
             lost_guards: (a[14] >> 8) & 0xFF,
             lost_livestock: (a[14] >> 16) & 0xFF,
-            pending_villagers: a[15] & 0xFF,
-            pending_guards: (a[15] >> 8) & 0xFF,
-            pending_livestock: (a[15] >> 16) & 0xFF,
-            pending_blocks: a[16].max(0),
             assault: Assault::unpack([a[17], a[18], a[19], a[20]]),
             defences: (a[21] != 0).then(|| Defences::unpack([a[22], a[23], a[24]])),
             masons: a[25] & 0xFF,
@@ -729,74 +719,6 @@ impl LossCaps {
     }
 }
 
-/// The result of a threat fought with nobody there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Outcome {
-    /// 0 repelled at the wall, 1 held (they got to the entry), 2 breached, 3 overrun (everything up to the caps).
-    pub grade: u8,
-    pub villagers: i32,
-    pub guards: i32,
-    pub livestock: i32,
-    /// Entry blocks to break when the chunks load (a gate, a door, a piece of wall): they go through the ledger like live damage.
-    pub blocks: i32,
-}
-
-/// The off-screen fight of an unloaded village: the villagers "have the chance to defend themselves" (user 2026-11-17). Deterministic: the hash of
-/// (seed, village, day) is the only luck, +-20. Losses never pass the caps. It reads the same assessment the live siege would have spent: walls count
-/// in the smaller assault and in [`defence_power`]; a horde that holds at the wall never gets further than "held".
-pub fn resolve_offscreen(kind: Kind, a: &Assault, d: &Defences, caps: &LossCaps, seed: i64, village: i32, day: i64) -> Outcome {
-    resolve_offscreen_with(kind, a, d, caps, seed, village, day, 100)
-}
-
-/// VOX-SIEGE: [`resolve_offscreen`] with the siege plan's pressure (`siege::Plan::pressure_pct`: percent of the points that count).
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_offscreen_with(kind: Kind, a: &Assault, d: &Defences, caps: &LossCaps, seed: i64, village: i32, day: i64, pressure_pct: i32) -> Outcome {
-    let luck = (hash(seed, SALT_FIGHT, village as i64, day, kind as i64) % 41) as i32 - 20;
-    match kind {
-        Kind::None => Outcome::default(),
-        Kind::Wolves => {
-            // by day the guards are few: each one near the pens counts a lot, a fence does not (the pack comes by the gate side)
-            let margin = a.wolves * 30 + luck - d.guards.min(4) * 25;
-            let grade = (margin > 40) as u8 + (margin > 90) as u8;
-            Outcome { grade, livestock: (caps.livestock * grade as i32 / 2).min(caps.livestock), ..Default::default() }
-        }
-        Kind::Siege => {
-            let ratio = a.points() * pressure_pct.clamp(50, 150) / 100 * 400 / (defence_power(d) + 10) + luck;
-            let mut grade: u8 = if ratio < 70 {
-                0
-            } else if ratio < 110 {
-                1
-            } else if ratio < 170 {
-                2
-            } else {
-                3
-            };
-            if a.entry == Entry::Hold {
-                grade = grade.min(1);
-            }
-            let walled = a.entry != Entry::Open;
-            let (v, g) = match grade {
-                0 => (0, 0),
-                1 => (0, (luck > 5) as i32),
-                2 => ((!walled) as i32, 1),
-                _ => (caps.villagers, caps.guards),
-            };
-            let blocks = if grade == 0 {
-                0
-            } else {
-                match a.entry {
-                    Entry::Open | Entry::Gap | Entry::Ramp | Entry::Hold => 0,
-                    Entry::Gate | Entry::Door => 1,
-                    Entry::WeakWall if grade == 1 => (a.beaten_blocks as i32 / 2).max(1),
-                    Entry::WeakWall => a.beaten_blocks as i32,
-                    Entry::Breach => a.breach_blocks as i32 * a.creepers.max(1),
-                }
-            };
-            Outcome { grade, villagers: v.min(caps.villagers), guards: g.min(caps.guards), livestock: 0, blocks: blocks.min(caps.blocks as i32) }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -984,37 +906,11 @@ mod tests {
     }
 
     #[test]
-    fn offscreen_is_deterministic_capped_and_defences_matter() {
-        let caps = LossCaps::of(Kind::Siege, 24, 6, 0);
-        let weak = Defences { guards: 1, morale: 30, ..Default::default() };
-        let strong = Defences { guards: 8, archers: 4, gear: 3, morale: 90, ..fort() };
-        let (mut lw, mut ls) = (0, 0);
-        for day in 0..200 {
-            let aw = assess(Kind::Siege, &town(), &weak, 5, 1, day);
-            let as_ = assess(Kind::Siege, &town(), &strong, 5, 1, day);
-            let (a, b) = (resolve_offscreen(Kind::Siege, &aw, &weak, &caps, 5, 1, day), resolve_offscreen(Kind::Siege, &as_, &strong, &caps, 5, 1, day));
-            assert_eq!(a, resolve_offscreen(Kind::Siege, &aw, &weak, &caps, 5, 1, day));
-            assert!(a.villagers <= caps.villagers && a.guards <= caps.guards && b.villagers <= caps.villagers && b.guards <= caps.guards);
-            assert!(b.blocks <= 1, "through the gate at most");
-            lw += a.villagers + a.guards;
-            ls += b.villagers + b.guards;
-        }
-        assert!(ls * 4 < lw, "strong {ls} weak {lw}");
-        // a horde that holds at the wall never breaches
-        let hold = Assault { zombies: 30, entry: Entry::Hold, ..Default::default() };
-        for day in 0..50 {
-            assert!(resolve_offscreen(Kind::Siege, &hold, &Defences::default(), &caps, 1, 1, day).grade <= 1);
-        }
-    }
-
-    #[test]
     fn the_state_survives_a_save() {
         let a = assess(Kind::Siege, &town(), &sealed(4, 2), 1, 1, 8);
         let mut s = ThreatState { kind: Kind::Siege, act: Act::Strike, day: (1 << 33) + 5, last_end_day: 77, born_day: 3, dawn_day: (1 << 33) + 5, side: 6, ..Default::default() };
         s = ThreatState { points: a.points(), points_left: 7, assault: a, defences: Some(Defences { morale: 77, wall_thick: 3, gate: true, ..fort() }), masons: 2, livestock: 9, wealth: 55, ..s };
         s.lost_guards = 1;
-        s.pending_blocks = 4;
-        s.pending_livestock = 2;
         assert!(s.ledger.record(damage::Entry::broken([1, 64, -3], 5, 2, damage::Cause::Blast), 5, 120_000));
         assert_eq!(ThreatState::decode(&s.encode()), s);
         assert_eq!(ThreatState::decode(&[]), ThreatState::default());

@@ -17,7 +17,8 @@
 //!  7. `schedule.rs` `vox_override_pick`: the Consul's run to the bell, a villager's flight from a threat it sees (`vox_threat_pick`); 7b
 //!     `events.rs` `vox_event_tick`: the Consul at the rope; 7c `guards.rs` `vox_guard_pick`: the watch's look and the fetching guard.
 //!  8. `schedule.rs` the mason's work pick (`vox_threat_repair_pick`) and 8b the `PHASE_REPAIR` goal tick; `rules.rs`: its class.
-//!  9. (no chunk-load hook: the 20-tick step applies off-screen results and credited repairs once the centre chunk is loaded)
+//!  9. (an unloaded village is frozen, user 2026-11-17: no off-screen strike, loss or repair credit; the director rolls and advances only while the
+//!     centre chunk is loaded)
 //! 10. `poi.rs` `vox_poi_hook_slow` (every block write): a block written into a ledger cell (`vox_threat_block_changed`).
 //!
 //! Client: nothing new. A ramping zombie holds dirt (its vanilla held item, synced by the vanilla equipment packet); a sapper looks like a creeper
@@ -59,8 +60,6 @@ const WORK_REACH: f64 = 2.5;
 const RAMP_REACH: f64 = 4.5;
 /// Ticks of work for a wooden door (vanilla's break time).
 const DOOR_TICKS: i32 = 240;
-/// Off-screen results and credited repairs are looked at this often per village.
-const PENDING_EVERY: i64 = 200;
 /// A Consul position older than this is not used for a fetch.
 const CONSUL_STALE: i64 = 400;
 /// The bell block (`vb::BELL`) and the beds: a threat never breaks them (the workstations come with `poi::is_poi_id`).
@@ -204,8 +203,6 @@ pub struct ThreatRt {
     pub blast: bool,
     /// Every ledger cell of every village (`None`: rebuild at the next block write).
     pub cells: Option<HashSet<[i32; 3]>>,
-    /// The last tick each village's pending results were looked at.
-    pub pending_at: HashMap<i32, i64>,
     /// VOX-SIEGE: the live sieges' logistics by village id, and every siege-works cell of every village (`None`: rebuild at the next block write).
     pub siege: HashMap<i32, siege::SiegeRt>,
     pub works_cells: Option<HashSet<[i32; 3]>>,
@@ -249,15 +246,6 @@ fn d2p(a: [f64; 3], b: [i32; 3]) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// The assault with only `left` of its `total` points still to come (a strike the players left in the middle).
-fn scaled(a: &th::Assault, left: i32, total: i32) -> th::Assault {
-    if total <= 0 || left >= total {
-        return *a;
-    }
-    let f = |n: i32| n * left.max(0) / total;
-    th::Assault { zombies: f(a.zombies), skeletons: f(a.skeletons), spiders: f(a.spiders), creepers: f(a.creepers), witches: f(a.witches), wolves: f(a.wolves), rampers: f(a.rampers), ..*a }
-}
-
 /// Clears a mob's goals and targets but swimming: the threat steers it (the muster stands, the horde walks to its entry).
 fn strip(m: &mut PathMob) {
     *m.goals = GoalSelector::default();
@@ -291,7 +279,8 @@ impl World {
         }
     }
 
-    /// Whether the village's centre chunk is loaded (a loaded village fights live; an unloaded one is resolved by `th::resolve_offscreen`).
+    /// Whether the village's centre chunk is loaded. Only a loaded village is touched by a threat at all: an unloaded one is frozen (user 2026-11-17: "if
+    /// the village isn't being loaded in then nothing happens to it, just like the rest of the game").
     fn vox_threat_loaded(&self, vi: usize) -> bool {
         self.vox.as_ref().and_then(|v| v.villages.get(vi)).is_some_and(|r| self.chunks.get(&(r.center.0 >> 4, r.center.2 >> 4)).is_some())
     }
@@ -310,13 +299,14 @@ impl World {
                 return;
             }
         }
-        if loaded {
-            self.vox_threat_count(vi);
+        if !loaded {
+            return;
         }
+        self.vox_threat_count(vi);
         let input = self.vox_threat_input(vi, day);
         let mut measured = None;
         let idle = self.vox.as_ref().is_some_and(|v| v.villages[vi].threat.act == Act::Idle && v.villages[vi].threat.last_end_day != 0);
-        if idle && loaded {
+        if idle {
             // (the walls are measured only when today's roll hits: the roll is pure and cheap, so it is asked first, and again below)
             let (id, last) = self.vox.as_ref().map(|v| (v.villages[vi].id, v.villages[vi].threat.last_end_day)).unwrap_or_default();
             if th::roll(seed, id, day, last, &input) != Kind::None {
@@ -326,11 +316,18 @@ impl World {
         }
         let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return };
         let t = &mut rec.threat;
+        // the days the village was not loaded do not count: the director's clock (the month's guarantee, the record's youth) is moved on by them
+        if t.dawn_day > 0 && day > t.dawn_day {
+            let gap = day - t.dawn_day;
+            if t.last_end_day > 0 {
+                t.last_end_day += gap;
+            }
+            if t.born_day > 0 {
+                t.born_day += gap;
+            }
+        }
         t.dawn_day = day + 1;
         let dirty = t.ledger.expire(now) > 0;
-        if !loaded {
-            t.ledger.credit_day(t.masons);
-        }
         if measured.is_some() {
             t.defences = measured;
         }
@@ -352,12 +349,8 @@ impl World {
             Act::Tell | Act::Strike if day > t.day => {
                 t.act = Act::Aftermath;
             }
-            // the aftermath ends when the off-screen results are applied. The repairs do NOT hold it open: the ledger lives on beside the next threat
-            Act::Aftermath => {
-                if t.pending_blocks + t.pending_villagers + t.pending_guards + t.pending_livestock == 0 {
-                    *t = t.ended(day);
-                }
-            }
+            // the aftermath ends at the next dawn. The repairs do NOT hold it open: the ledger lives on beside the next threat
+            Act::Aftermath => *t = t.ended(day),
             _ => {}
         }
         if dirty {
@@ -428,13 +421,10 @@ impl World {
         self.vox_threat_aware_tick(now);
         let Some(vox) = self.vox.as_ref() else { return };
         let mut live = Vec::new();
-        let mut pending = Vec::new();
         for (i, r) in vox.villages.iter().enumerate() {
             let t = &r.threat;
             if matches!(t.act, Act::Tell | Act::Strike) && t.day == day {
                 live.push(i);
-            } else if t.act != Act::Strike && (t.pending_villagers + t.pending_guards + t.pending_blocks + t.pending_livestock > 0 || t.ledger.credit > 0) {
-                pending.push(i);
             }
         }
         // runtime threats whose record moved on: the retreat walks till the end of its window, then the rest are ordinary monsters
@@ -446,20 +436,13 @@ impl World {
         for vi in live {
             let Some((kind, act)) = self.vox.as_ref().map(|v| (v.villages[vi].threat.kind, v.villages[vi].threat.act)) else { return };
             let Some((tell, strike, end)) = times(kind) else { continue };
-            let loaded = self.vox_threat_loaded(vi);
+            // (an unloaded village is frozen: nothing advances, nothing is resolved for it)
+            if !self.vox_threat_loaded(vi) {
+                continue;
+            }
             match act {
-                Act::Tell if tod >= strike => {
-                    if loaded {
-                        self.vox_threat_strike_start(vi);
-                    } else {
-                        self.vox_threat_offscreen(vi, day);
-                    }
-                }
-                Act::Tell if tod >= tell && loaded => self.vox_threat_tell_tick(vi),
-                Act::Strike if !loaded => {
-                    // the players left in the middle: the rest of the points is fought off-screen, the losses so far stand
-                    self.vox_threat_offscreen(vi, day);
-                }
+                Act::Tell if tod >= strike => self.vox_threat_strike_start(vi),
+                Act::Tell if tod >= tell => self.vox_threat_tell_tick(vi),
                 Act::Strike if tod >= end => {
                     let vid = self.vox.as_ref().map_or(0, |v| v.villages[vi].id);
                     self.vox_threat_finish(vid);
@@ -468,18 +451,6 @@ impl World {
                 Act::Strike => self.vox_threat_strike_tick(vi),
                 _ => {}
             }
-        }
-        for vi in pending {
-            let vid = self.vox.as_ref().map_or(0, |v| v.villages[vi].id);
-            let due = self.vox.as_ref().is_some_and(|v| v.rt.threat.pending_at.get(&vid).is_none_or(|&t| now - t >= PENDING_EVERY || t > now));
-            if !due || !self.vox_threat_loaded(vi) {
-                continue;
-            }
-            if let Some(v) = self.vox.as_mut() {
-                v.rt.threat.pending_at.insert(vid, now);
-            }
-            self.vox_threat_apply_pending(vi);
-            self.vox_threat_apply_credit(vi);
         }
         // VOX-SIEGE hook h: the works of a finished siege crumble
         self.vox_siege_works_tick(day, now);
@@ -491,155 +462,14 @@ impl World {
         }
     }
 
-    /// The off-screen fight (strike time with the centre chunk unloaded, or the players left mid-strike): the stored assessment, what is left of it,
-    /// resolved; the result waits as pending work for the next load. Nothing touches a chunk here.
-    fn vox_threat_offscreen(&mut self, vi: usize, day: i64) {
-        let seed = self.vox_threat_seed();
-        // VOX-SIEGE hook i: the off-screen fight reads the same plan the live siege would have followed
-        let pressure = self.vox_siege_pressure(vi);
+    /// A threat that cannot be fought in its loaded village (the muster ground is not loaded): it is called off, nothing happens (no losses, no damage).
+    fn vox_threat_call_off(&mut self, vi: usize) {
         let vid = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(0, |r| r.id);
         self.vox_threat_finish(vid);
-        let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return };
-        let t = &mut rec.threat;
-        let caps = th::LossCaps::of(t.kind, rec.adults, rec.guards, t.livestock);
-        let a = scaled(&t.assault, t.points_left, t.points);
-        let out = th::resolve_offscreen_with(t.kind, &a, &t.defences.unwrap_or_default(), &caps, seed, rec.id, day, pressure);
-        t.pending_villagers = (out.villagers - t.lost_villagers).max(0);
-        t.pending_guards = (out.guards - t.lost_guards).max(0);
-        t.pending_livestock = (out.livestock - t.lost_livestock).max(0);
-        t.pending_blocks = out.blocks.min(t.ledger.room(t.day) as i32);
-        t.points_left = 0;
-        t.act = Act::Aftermath;
-        // TODO(threats, later): a chronicle row (kind, grade) so the Ledger's history shows the night nobody saw (needs a chronicle code).
-    }
-
-    /// The pending results of an off-screen fight, applied once the centre chunk is loaded. Each unit decrements its counter in the same step, so a
-    /// save in the middle neither repeats nor loses one; a unit that cannot be applied now (its villager not loaded) waits for a later look.
-    fn vox_threat_apply_pending(&mut self, vi: usize) {
-        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
-        let t = &rec.threat;
-        let (side, a, blocks, people, stock) = (t.side, t.assault, t.pending_blocks, t.pending_villagers + t.pending_guards, t.pending_livestock);
-        let (c, r, adults) = (rec.center, f64::from(rec.radius.max(16) + 8), rec.adults);
-        if blocks > 0 {
-            if let Some((_, probe, _)) = self.vox_threat_measure(vi, side) {
-                let cells = self.vox_threat_entry_cells(a.entry, &probe, &a);
-                let mut left = blocks;
-                for cell in cells {
-                    if left == 0 {
-                        break;
-                    }
-                    if self.vox_threat_break(vi, cell[0], cell[1], cell[2], damage::Cause::Offscreen) {
-                        left -= 1;
-                        if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                            rec.threat.pending_blocks = left;
-                        }
-                    }
-                }
-                // (what could not be broken is not owed)
-                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                    rec.threat.pending_blocks = 0;
-                }
-            }
+        if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
+            rec.threat.points_left = 0;
+            rec.threat.act = Act::Aftermath;
         }
-        if people > 0 {
-            if adults <= th::SAFE_ADULTS {
-                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                    (rec.threat.pending_villagers, rec.threat.pending_guards) = (0, 0);
-                }
-            } else {
-                // the loaded adults of the village, never the Consul, in a stable order
-                let mut list: Vec<(u64, u64, bool)> = self
-                    .entity_map
-                    .iter()
-                    .filter_map(|(id, e)| match e {
-                        Entity::PathMob(m) if m.kind == MobKind::Villager && m.age >= 0 && !m.base.removed && m.living.health > 0.0 => {
-                            let v = m.vil.vox.as_deref()?;
-                            let (dx, dz) = (m.base.x - f64::from(c.0), m.base.z - f64::from(c.2));
-                            (dx * dx + dz * dz <= r * r && !matches!(v.prof, Prof::Consul | Prof::Bandit)).then(|| (crate::vox_ext::beats::uuid_hash(m.base.uuid), *id, v.prof == Prof::Guard))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                list.sort_unstable();
-                // (a kind with nobody of it loaded in the radius is not owed: else the aftermath, and with it the director, would wait forever)
-                let (any_guard, any_civ) = (list.iter().any(|x| x.2), list.iter().any(|x| !x.2));
-                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                    if !any_guard {
-                        rec.threat.pending_guards = 0;
-                    }
-                    if !any_civ {
-                        rec.threat.pending_villagers = 0;
-                    }
-                }
-                let mut alive = adults;
-                for (_, id, guard) in list {
-                    if alive <= th::SAFE_ADULTS {
-                        break;
-                    }
-                    let owed = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(0, |r| if guard { r.threat.pending_guards } else { r.threat.pending_villagers });
-                    if owed == 0 || !self.vox_threat_kill(id) {
-                        continue;
-                    }
-                    alive -= 1;
-                    if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                        if guard {
-                            rec.threat.pending_guards -= 1;
-                            rec.threat.lost_guards += 1;
-                        } else {
-                            rec.threat.pending_villagers -= 1;
-                            rec.threat.lost_villagers += 1;
-                        }
-                    }
-                }
-                // (the village is down to its safe size: the rest is not owed, as at the top)
-                if alive <= th::SAFE_ADULTS {
-                    if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                        (rec.threat.pending_villagers, rec.threat.pending_guards) = (0, 0);
-                    }
-                }
-            }
-        }
-        if stock > 0 {
-            let mut list: Vec<u64> = self
-                .entity_map
-                .iter()
-                .filter(|(_, e)| match e {
-                    Entity::PathMob(m) => {
-                        let (dx, dz) = (m.base.x - f64::from(c.0), m.base.z - f64::from(c.2));
-                        matches!(m.kind, MobKind::Cow | MobKind::Sheep | MobKind::Pig | MobKind::Chicken) && m.age >= 0 && m.living.health > 0.0 && dx * dx + dz * dz <= r * r
-                    }
-                    _ => false,
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            list.sort_unstable();
-            // (no animal loaded in the radius: nothing to take, not owed)
-            if list.is_empty() {
-                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                    rec.threat.pending_livestock = 0;
-                }
-            }
-            for id in list {
-                if self.vox.as_ref().and_then(|v| v.villages.get(vi)).is_none_or(|r| r.threat.pending_livestock == 0) {
-                    break;
-                }
-                if self.vox_threat_kill(id) {
-                    if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-                        rec.threat.pending_livestock -= 1;
-                        rec.threat.lost_livestock += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Kills a loaded mob through the normal damage and death path (mourning, chronicle, funeral for a villager). `false`: it did not die now.
-    fn vox_threat_kill(&mut self, id: u64) -> bool {
-        self.vox_threat_with_mob(id, |w, m| {
-            World::living_take_damage_from(w, &mut m.base, &mut m.living, 1000.0, true, false, None, None);
-            m.living.health <= 0.0
-        })
-        .unwrap_or(false)
     }
 
     /// Runs `f` on a loaded path mob taken out of the entity map (as the probe helpers do), then puts it back. `None`: not a loaded path mob.
@@ -823,27 +653,6 @@ impl World {
         Some((d, gate_probe.unwrap_or(probe), gap))
     }
 
-    /// The cells an entry's damage takes, in order (the off-screen results; the live siege breaks the same ones): the gate or door; the weak
-    /// wall's hole (capped); a breach's blast cells (as `vox_sapper_blast` picks them). Ramps, gaps, open villages and a hold break nothing.
-    fn vox_threat_entry_cells(&mut self, entry: Entry, p: &Probe, a: &th::Assault) -> Vec<[i32; 3]> {
-        if !p.closed {
-            return Vec::new();
-        }
-        match entry {
-            Entry::Gate | Entry::Door => vec![p.gate.unwrap_or(p.wall)],
-            Entry::WeakWall => {
-                let mut h = self.vox_threat_hole(p);
-                h.truncate(a.beaten_blocks as usize);
-                h
-            }
-            Entry::Breach => {
-                let n = a.breach_blocks as usize * a.creepers.max(1) as usize;
-                self.vox_threat_blast_cells(p.wall, a.sapper_power(), n).into_iter().map(|e| e.pos).collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     // ---------------------------------------------------------------- setting a live threat up
 
     /// A standable cell on the threat's side between `from` and `to` blocks outside the radius, far first.
@@ -861,7 +670,7 @@ impl World {
     }
 
     /// Sets up the live threat of a loaded village: the walls measured and the siege judged again with them (the record keeps what the live
-    /// siege spends), the muster point, the entry's cells. `false`: it cannot be fought here (the muster ground is not loaded): it goes off-screen.
+    /// siege spends), the muster point, the entry's cells. `false`: it cannot be fought here (the muster ground is not loaded): it is called off.
     fn vox_threat_setup(&mut self, vi: usize) -> bool {
         let seed = self.vox_threat_seed();
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return false };
@@ -1145,8 +954,7 @@ impl World {
     fn vox_threat_strike_start(&mut self, vi: usize) {
         let Some((vid, c, r)) = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map(|r| (r.id, r.center, f64::from(r.radius.max(16) + 8))) else { return };
         if !self.vox.as_ref().is_some_and(|v| v.rt.threat.live.contains_key(&vid)) && !self.vox_threat_setup(vi) {
-            let day = self.day_time / 24000;
-            self.vox_threat_offscreen(vi, day);
+            self.vox_threat_call_off(vi);
             return;
         }
         self.vox_threat_set_act(vi, Act::Strike);
@@ -1193,8 +1001,7 @@ impl World {
         if !self.vox.as_ref().is_some_and(|v| v.rt.threat.live.contains_key(&vid)) {
             // (a reload in the middle of the strike: set up again from the record, the strike goes on with what is left)
             if !self.vox_threat_setup(vi) {
-                let day = self.day_time / 24000;
-                self.vox_threat_offscreen(vi, day);
+                self.vox_threat_call_off(vi);
                 return;
             }
             if let Some(l) = self.vox.as_mut().and_then(|v| v.rt.threat.live.get_mut(&vid)) {
@@ -1914,31 +1721,6 @@ impl World {
         true
     }
 
-    /// The masons' credited work of the days the village was unloaded, applied once its centre chunk is loaded: `credit` entries in repair order,
-    /// each through the same `vox_threat_repair_do` (so the player's edits made since count here too). An entry in a chunk that is still unloaded
-    /// keeps its credit for the next look.
-    pub(in crate::world) fn vox_threat_apply_credit(&mut self, vi: usize) {
-        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
-        if rec.threat.ledger.credit <= 0 {
-            return;
-        }
-        let bell = [rec.center.0, rec.center.1, rec.center.2];
-        let mut left = rec.threat.ledger.credit;
-        let mut skipped: Vec<[i32; 3]> = Vec::new();
-        while left > 0 {
-            let next = self.vox.as_ref().and_then(|v| v.villages.get(vi)).and_then(|r| r.threat.ledger.next(bell, &|p| skipped.contains(&p)));
-            let Some(e) = next else { break };
-            if self.vox_threat_repair_do(vi, e) {
-                left -= 1;
-            } else {
-                skipped.push(e.pos);
-            }
-        }
-        if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) {
-            rec.threat.ledger.credit = left.min(rec.threat.ledger.entries.len() as i32);
-        }
-    }
-
     // ---------------------------------------------------------------- who knows, and the bell
 
     /// The awareness runs out (`aware::step`): a rung alarm after its time, a Consul who hid after an alarm's length.
@@ -2420,33 +2202,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unloaded_strike_is_fought_offscreen_and_applied_once_on_load() {
-        let mut w = world();
-        wall(&mut w, 3, 2, false);
-        let (d, _, _) = w.vox_threat_measure(0, 2).unwrap();
-        {
-            let t = &mut w.vox.as_mut().unwrap().villages[0].threat;
-            let a = th::Assault { zombies: 40, entry: Entry::WeakWall, beaten_blocks: 2, live: 12, ..Default::default() };
-            *t = t.next(Kind::Siege, 20, 2, a);
-            t.defences = Some(d);
-            t.born_day = 1;
-            t.last_end_day = 12;
-        }
-        w.vox_threat_offscreen(0, 20);
-        let t = rec(&w).threat.clone();
-        assert_eq!(t.act, Act::Aftermath);
-        assert!(t.pending_blocks >= 1, "{t:?}");
-        // the next look of a loaded village applies it, once
-        w.vox_threat_apply_pending(0);
-        let n = rec(&w).threat.ledger.entries.len();
-        assert!(n >= 1 && n <= 2);
-        assert_eq!(rec(&w).threat.pending_blocks, 0);
-        w.vox_threat_apply_pending(0);
-        assert_eq!(rec(&w).threat.ledger.entries.len(), n, "applied once");
-    }
-
-    #[test]
-    fn an_unloaded_village_is_credited_its_masons_day() {
+    fn an_unloaded_village_is_frozen_and_its_unloaded_days_do_not_count() {
         let mut w = world();
         let cfg = w.vox.as_ref().unwrap().cfg.clone();
         for x in 0..20 {
@@ -2455,16 +2211,38 @@ mod tests {
         }
         {
             let t = &mut w.vox.as_mut().unwrap().villages[0].threat;
-            (t.masons, t.last_end_day, t.born_day, t.act) = (1, 19, 1, Act::Aftermath);
-            // (the village's centre is far away and unloaded)
+            (t.masons, t.last_end_day, t.born_day, t.act, t.dawn_day) = (1, 19, 1, Act::Idle, 20);
         }
+        let before = rec(&w).threat.clone();
+        // (the village's centre is far away and unloaded)
         w.vox.as_mut().unwrap().villages[0].center = (10_000, 64, 10_000);
-        w.vox_threat_dawn(&cfg, 0, 21);
-        assert_eq!(rec(&w).threat.ledger.credit, damage::PER_MASON_PER_DAY);
+        for day in 21..60 {
+            w.day_time = day * 24_000 + 100;
+            w.vox_threat_dawn(&cfg, 0, day);
+            w.vox_threat_tick();
+        }
+        assert_eq!(rec(&w).threat, before, "nothing rolled, nothing credited, nothing resolved");
+        // loaded again on day 60: the 39 days away are not counted towards the month
         w.vox.as_mut().unwrap().villages[0].center = (8, 64, 8);
-        w.vox_threat_apply_credit(0);
-        assert_eq!(rec(&w).threat.ledger.entries.len(), 20 - damage::PER_MASON_PER_DAY as usize);
-        assert_eq!(rec(&w).threat.ledger.credit, 0);
+        w.day_time = 60 * 24_000 + 100;
+        w.vox_threat_dawn(&cfg, 0, 60);
+        let t = &rec(&w).threat;
+        assert_eq!((t.last_end_day, t.born_day, t.dawn_day), (19 + 39, 1 + 39, 61));
+        assert_eq!(t.ledger.entries.len(), 20, "no repair credit for the days away");
+    }
+
+    #[test]
+    fn a_threat_that_cannot_be_set_up_is_called_off_without_losses() {
+        let mut w = world();
+        {
+            let t = &mut w.vox.as_mut().unwrap().villages[0].threat;
+            let a = th::Assault { zombies: 6, entry: Entry::Open, live: 8, ..Default::default() };
+            *t = t.next(Kind::Siege, 20, 0, a);
+        }
+        w.vox_threat_call_off(0);
+        let t = &rec(&w).threat;
+        assert_eq!((t.act, t.points_left, t.lost_villagers + t.lost_guards + t.lost_livestock), (Act::Aftermath, 0, 0));
+        assert!(t.ledger.is_empty());
     }
 
     #[test]
@@ -2594,7 +2372,5 @@ mod tests {
         }
         assert_eq!(s, planned(&a));
         assert_eq!(n, a.count());
-        assert_eq!(scaled(&a, 0, 10).count(), 0);
-        assert_eq!(scaled(&a, 10, 10), a);
     }
 }
