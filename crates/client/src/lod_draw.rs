@@ -103,6 +103,8 @@ mod real {
             top_level: p.top_level as u32,
             cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
             max_distance: p.max_distance as f32,
+            // (V2 thin dither: on with the look; `MC_LOD_DITHER=0` switches it off in the renderer)
+            dither: true,
         }
     }
 

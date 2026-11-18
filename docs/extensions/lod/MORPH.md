@@ -16,7 +16,8 @@ Before: at the hand-over distance the ground steps up by up to one voxel of the 
 change shape there, and the line moves with the player. After: inside a band in front of the line every column top of the finer level slides up to
 where the coarser level will draw it, so at the line both levels draw the same tops: no step, no pop when the line moves. Steady state at 1080p / 70
 degrees / 2 px: level 0 moves between 430 and 540 blocks (Chebyshev), level 1 between 860 and 1080, and so on; a top moves at most ~0.01 px per block
-walked. Only tops move: walls, tree trunks and canopies (leaves are not opaque) keep the hard switch (the planned thin dither).
+walked. Only tops move: walls, tree trunks and canopies (leaves are not opaque) keep the hard switch; the thin dither (below, branch `lod-dither`)
+cross-fades them.
 
 ## Design
 - **Rise** (`crates/mc-lod/src/morph.rs`): for every column top (opaque voxel, non-opaque above) the voxels between its top and the parent level's top
@@ -60,7 +61,55 @@ byte, no AO on walls), the uniform lanes + CPU mirror with tests, the client's m
    section's cull bounds are not grown by the rise (<= 3 voxels at >= 0.5 ds: under a pixel at the frustum edge). FOV changes (sprint) move the band
    with the cull's `sel` (T1 fix 6, belongs to V2-3). Side textures of a risen top voxel stretch by the rise.
 5. Next on top: the fill plane (FORMAT step) turns the target into the mean ground (tops then move down toward the mean instead of up to the max);
-   the thin dither for walls / canopies; T3 bricks for L11's shading.
+   the thin dither for walls / canopies (written on `lod-dither`, section below); T3 bricks for L11's shading; the localized AA on the band's pixels.
+
+## Thin dither (branch `lod-dither`, on `lod-next`; code only, not compiled or run)
+The second half of the user's round-2 answer ("morphing columns + thin dither for walls/trees only"): what the morph cannot move (walls, trunks, canopies,
+builds, and the morph's own gaps listed above) no longer pops at the level line but cross-fades over a thin band in front of it.
+- **Two levels in the band.** The cull (`lod_cull.wgsl` / `cull.rs` `draw_role`) also draws a node that refines but lies in its children's band (its far
+  corner beyond `DITHER_START = 0.87` of the children's switch distance `ds = 2^(L+1) / sel`), in the *fade* role, and marks its drawn children *child*.
+  Ready, refining, every ancestor refining: exactly the nodes that will be drawn next when the camera backs away. The role rides in `firstVertex`
+  (`slot * 32 + role * 8`, corner in bits 0..2); the CPU path pushes it in `Pc.info.w`. Opaque layer only (water: one level, as D3 said).
+- **Weight.** `w = clamp((d / ds - 0.87) / 0.13, 0, 1)`, `d` the fragment's horizontal Euclidean distance (the cull's metric), times the morph's guard.
+  A child keeps a pixel when its threshold `t >= w`, the fade copy when `t < w`. `w = 1` at `ds`, where every point of the parent lies when the cull
+  accepts it, and a fade copy appears only once its far corner passes `0.87 ds`, where `w = 0` on all of it: neither the switch nor the copy's arrival
+  changes a pixel. About 100 blocks deep at level 0 (2 px, focal 771: 670..771 blocks), a few pixels high on screen. In the band the morph has (on the
+  axes) already put the tops on the parent's, so the two levels differ there only on walls, trunks and canopies: the dither shows there and nowhere
+  else; on the diagonals (Chebyshev 0.615..0.70 ds) tops are 40..100 % risen and get dithered too (<= 1 child voxel, about a pixel).
+- **Pattern (the stability choice).** 8 x 8 Bayer over cells of the pixel's *view direction* in world axes (azimuth `atan2(x, z)`, elevation), one cell =
+  `DITHER_CELL_PX = 1` pixel at the view centre; the ray of each framebuffer position comes from a basis the CPU unprojects from the pass' matrices
+  (`Frame.ray0 / rayx / rayy`). Why: (1) the threshold depends on the pixel only, so the two levels split every pixel exactly: no hole, no double
+  surface, whatever geometry each level has there; (2) it is fixed to world directions, so turning the camera (pans, the view bob's roll) carries the
+  pattern with the land; a screen-fixed Bayer would keep the pattern still while the land slides through it (the screen-door crawl). Walking moves land
+  700 blocks away by <= ~5 px/s against it. Rejected: a pattern on world *positions* (stable while walking too) because a parent's wall stands up to a
+  child voxel in front of the child's, so the two fragments of one pixel would draw independent thresholds and drop both about `w (1 - w)` of the time
+  (see-through walls mid-band); a temporal pattern because the user wants the crossfade without TAAU / SMAA (answer 6). With TAAU the jittered projection
+  moves the rays inside a cell, so TAAU resolves the pattern into a blend for free. A 1-pixel pattern still aliases like any 1-pixel detail under
+  sub-pixel motion; `MC_LOD_DITHER=2` (2-pixel cells) is the A/B for that.
+- **Seam.** No change within 16 blocks of the real chunks: the fragment weight takes the morph's guard (0 within 16 blocks, full from 32), and a node is a
+  fade copy only where the seam rule (`SEAM_L0`) lets it be accepted, so a node within 32 blocks of the real chunks has its old role (`cull.rs` test).
+- **Switch.** No setting row (V2-PLAN: no new switch for the look work). `MC_LOD_DITHER=0` = the hard switch (cull roles and lanes off together),
+  `MC_LOD_DITHER=<px>` = cell size; `MC_LOD_MORPH=0` and the dither are independent (the morph's lanes keep the cover for the guard).
+- **Format.** None. Uniform block + 64 bytes (`DITHER_BYTES`, 9712 <= the 9728 stride); `Selection.dither` (the client sets it, the renderer clears it
+  for `MC_LOD_DITHER=0`); the cull's `sel.z` = the band's start.
+- **Cost (estimate).** Fade copies: the nodes whose far corner is in `[0.87 ds, ds)` plus nearest `< ds`, about one ring of nodes a level: +3..8 % solid
+  sections, all of them far and small on screen; fragments: the band's pixels twice (one copy discards early, before any texture fetch). Measure.
+- **Known gaps.** A level's band and the next level's never overlap for the qualities in use (a node three levels deep would need `sel > 0.008`); a node
+  whose children are not ready is drawn alone, without a role (hard switch, as before); the cover-gap rule's own switch near the real chunks stays hard;
+  sprint FOV changes rescale the cell (shimmer only during the FOV ramp).
+- **Tests written (uncompiled).** `look.rs dither_tests`: the shader's constants and formulas, Bayer levels, the ray basis inverts the pass' projection,
+  the pattern is fixed to world directions under a turn while the pixels move, two (and three) levels split every pixel, `w` 0 before the band and 1
+  where the parent is drawn, the guard, lanes off = hard switch, the variable. `cull.rs`: every ground point's level shares sum to 1 and change by
+  <= 0.06 per 2-block camera step (1 without the dither), fade copies and children pair up and the old walk is unchanged with the dither off, no role
+  changes within 32 blocks of the real chunks. `tests/lod.rs`: the GPU's commands (roles in `firstVertex`) are the reference's, and the CPU path draws
+  the same picture.
+- **Lavapipe picture test (outline, not written).** In `render-vk/tests/lod.rs`: a level-1 slab node (ground to y = 4) whose four level-0 children
+  carry a 1-voxel wall (a column of stone 6 high at the children's level only; the parent's mip makes it 2 voxels wide); `Selection` with a focal that
+  puts the node's far corner at `0.935 ds` (mid-band); camera low, looking across the wall at sky. Render (a) `dither: false`: the children only;
+  (b) `dither: true`; (c) the camera moved so the parent is accepted. Pass: in the wall's silhouette rows (b) has sky pixels where (a) has wall only
+  inside the parent's extra voxel (the fringe), and their share of the fringe is `1 - w` within 3/64 (Bayer granularity); no sky pixel inside the
+  child wall's own silhouette in (b) (exact complementarity); every pixel of (b) is (a)'s or (c)'s colour (no third surface); the CPU path and the
+  GPU path give (b) within 0.5 % pixels; `MC_LOD_DITHER`-less lanes (`DitherLanes::OFF` with roles on) give (a).
 
 ## Verify with seam-framed screenshots
 Same build, same warm cache, A = `MC_LOD_MORPH=0`, B = default; rig of `U:/mcwt/reports/lodint-shots.md` (`lod_look_shots.py shots --v2 --settle 4`).
@@ -74,3 +123,25 @@ Same build, same warm cache, A = `MC_LOD_MORPH=0`, B = default; rig of `U:/mcwt/
   must be pixel-equal in the seam rows (the guard: no morph within 16 blocks of the real chunks). Also one frame at render distance 32 on a diagonal
   (the switch circle passes 33 blocks from the square's corner there).
 - **Motion**: a 10 s straight walk across a level line: no frame whose changed-pixel count along the line exceeds the median x 3 (A has the pops).
+
+### Thin dither: verification plan (`lod-dither`)
+Same rig and warm cache; A = `MC_LOD_DITHER=0`, B = default, both with the morph on; C = `MC_LOD_DITHER=2` for the cell A/B. Then the PC shots (GPU only).
+1. **Build gate on the VM**: compile, clippy, `-k dither` (render-vk lib: `look.rs`, `cull.rs`), `-k uniform`, the device tests in `tests/lod.rs`
+   (lavapipe: `the_gpu_walk_draws_the_references_fade_copies_and_child_roles`, the old `the_gpu_selection_keeps...` with the dither off), then write
+   the outlined picture test.
+2. **Frame the level line**: `MC_LOD_DEBUG=1` (level colours) once per scene to find where level 0 meets level 1: in B the line becomes a dithered
+   two-colour strip about 100 blocks deep (0.87..1.0 of 771 at 2 px), in A a hard edge. Scenes: FS (forest slope, 30 up: trunks, canopies), DS (sand
+   terraces, 10 up: walls), a village or a build with straight walls (MC_LOD on a played world), render distance 8-12 so the line is far from the
+   real chunks; ZF (zoom 4) crops of the strip.
+3. **Pass, still frames**: in B no wall / trunk / canopy edge changes shape at the line (it fades: the extra parent voxel appears as a dither getting
+   denser over the strip); no sky pixels inside a silhouette that both levels cover (count in the strip: B <= A); B minus A is zero outside the strips
+   (nearer than 0.87 ds and beyond ds of each level) and on every pixel of the real chunks.
+4. **Seam unchanged**: the seam poses OC, CO, HO (ring edge 65.5 blocks ahead, seam through the frame centre) and the render distance 32 diagonal frame:
+   A and B pixel-equal in the seam rows and within 16 blocks of the ring (the guard; at RD 32 the level-0 band reaches 670 blocks, so the diagonal
+   frame is the one that tests the guard).
+5. **Motion**: (a) a 10 s straight walk across a level line: no frame whose changed-pixel count in the strip exceeds the median x 3 (A has the pops of
+   walls / trunks); (b) a slow pan (10 deg/s) over the strip with the camera still: B's changed pixels per frame inside the strip stay at the level of a
+   pan over textured ground (the pattern moves with the land); compare a screen-fixed variant only if B crawls; (c) C vs B on the same pan: pick the
+   cell by eye on the user's PC (1 px default).
+6. **Cost**: solid sections drawn and quads (`LodStats`), and the LOD pass GPU ms at RD 12 / 32, A vs B, interleaved (GPU shared by agents);
+   accept <= +10 % sections and <= +0.05 ms.

@@ -78,9 +78,11 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES;
-/// V2 level morph: the two lanes at the end of the block (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES;
+/// V2 level morph: the two lanes after the fog curve (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
 pub const MORPH_BYTES: usize = 32;
+/// V2 thin dither: the four lanes at the end of the block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`; `look::DitherLanes`).
+pub const DITHER_BYTES: usize = 64;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9728;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -444,6 +446,22 @@ pub fn uniform_bytes_look(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ri
 /// [`uniform_bytes_look`] with the level morph's lanes (V2, `look::morph_lanes`; [`look::MorphLanes::OFF`] = zeros = no vertex moves).
 #[allow(clippy::too_many_arguments)]
 pub fn uniform_bytes_morph(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], ring: bool, ao: bool, band: (f32, f32), point_end: f32, morph: &look::MorphLanes) -> Vec<u8> {
+    uniform_bytes_lanes(p, window, mask, ring, ao, band, point_end, morph, &look::DitherLanes::OFF)
+}
+
+/// [`uniform_bytes_morph`] with the thin dither's lanes (V2, `look::dither_lanes`; [`look::DitherLanes::OFF`] = zeros = the hard switch).
+#[allow(clippy::too_many_arguments)]
+pub fn uniform_bytes_lanes(
+    p: &DrawParams<'_>,
+    window: [i32; 2],
+    mask: &[u32],
+    ring: bool,
+    ao: bool,
+    band: (f32, f32),
+    point_end: f32,
+    morph: &look::MorphLanes,
+    dither: &look::DitherLanes,
+) -> Vec<u8> {
     let mut b = Vec::with_capacity(UNIFORM_SIZE);
     let mut f = |v: f32| b.extend_from_slice(&v.to_le_bytes());
     for v in p.proj.iter().chain(p.model_view.iter()) {
@@ -497,6 +515,10 @@ pub fn uniform_bytes_morph(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], r
     for v in morph.sel.iter().chain(morph.cover.iter()) {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the thin dither's lanes (V2): the selection, the band's start, the pattern's cell angle, then the view-ray basis of the framebuffer
+    for v in dither.sel.iter().chain(dither.ray0.iter()).chain(dither.rayx.iter()).chain(dither.rayy.iter()) {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
 }
@@ -506,6 +528,13 @@ pub fn uniform_bytes_morph(p: &DrawParams<'_>, window: [i32; 2], mask: &[u32], r
 fn morph_disabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0"))
+}
+
+/// V2 thin dither: the pattern's cell in pixels, `None` = off. `MC_LOD_DITHER=0` switches the dither off (the A/B of the look rig on one build: the hard switch at
+/// the level lines); `MC_LOD_DITHER=<px>` sets the cell (development: 2 trades a coarser pattern for less aliasing in motion); unset = [`look::DITHER_CELL_PX`].
+fn dither_cell_px() -> Option<f32> {
+    static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| look::dither_cell_of(std::env::var("MC_LOD_DITHER").ok().as_deref()))
 }
 
 /// `MC_LOD_PLANTS=0` switches the distant plant cards off whatever the option says (development: the A/B of the look rig on one build).
@@ -910,10 +939,29 @@ impl Inner {
     /// V2 level morph: the lanes of a frame, from the plan's selection (the numbers the GPU walk selects levels with) and the camera; off without a plan.
     fn morph_lanes(&self, cam: (f64, f64, f64)) -> look::MorphLanes {
         let s = &self.select;
-        if s.enabled && !morph_disabled() {
-            look::morph_lanes(s.quality_px, s.focal_px, s.top_level, s.cover, cam.0, cam.2)
-        } else {
-            look::MorphLanes::OFF
+        if !s.enabled {
+            return look::MorphLanes::OFF;
+        }
+        let mut l = look::morph_lanes(s.quality_px, s.focal_px, s.top_level, s.cover, cam.0, cam.2);
+        if morph_disabled() {
+            // (no vertex moves; the cover stays: the thin dither's guard reads it)
+            l.sel[3] = 0.0;
+        }
+        l
+    }
+
+    /// V2 thin dither: the selection the walk runs with this frame: the plan's, with the dither off for `MC_LOD_DITHER=0` (the cull's roles and the fragment lanes
+    /// both follow this one flag, so they never disagree).
+    fn walk_select(&self) -> Selection {
+        Selection { dither: self.select.dither && dither_cell_px().is_some(), ..self.select }
+    }
+
+    /// V2 thin dither: the lanes of a frame, from the plan's selection and the camera's matrices over the draw's extent; off without a plan or with the dither off.
+    fn dither_lanes(&self, p: &DrawParams<'_>, extent: vk::Extent2D) -> look::DitherLanes {
+        let s = self.walk_select();
+        match dither_cell_px() {
+            Some(cell) if s.enabled && s.dither => look::dither_lanes(s.quality_px, s.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell),
+            _ => look::DitherLanes::OFF,
         }
     }
 
@@ -1542,7 +1590,7 @@ impl Inner {
             layer: layer as u32,
             arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
             max_distance: p.max_distance as f32,
-            select: self.select,
+            select: self.walk_select(),
             segs,
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
@@ -1584,7 +1632,7 @@ impl Inner {
         let indirect = self.gpu_active();
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
-        let block = uniform_bytes_morph(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam));
+        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam), &self.dither_lanes(p, extent));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1657,7 +1705,7 @@ impl Inner {
             layer: layer as u32,
             arenas: 0,
             max_distance: p.max_distance as f32,
-            select: self.select,
+            select: self.walk_select(),
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),
@@ -1684,10 +1732,18 @@ impl Inner {
                 stats.culled += 1;
                 continue;
             }
-            if self.select.enabled && !walk.keeps_node(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32) {
-                stats.culled += 1;
-                continue;
-            }
+            // (the walk; V2 thin dither: the same roles as `cs_cull`, pushed in `Pc.info.w`)
+            let role = if self.select.enabled {
+                match walk.draw_role(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32) {
+                    Some(r) => r,
+                    None => {
+                        stats.culled += 1;
+                        continue;
+                    }
+                }
+            } else {
+                0
+            };
             let rel = [(s.origin[0] as f64 - p.cam.0) as f32, (s.origin[1] as f64 - p.cam.1) as f32, (s.origin[2] as f64 - p.cam.2) as f32];
             // (LOD-G6, the same rule as the GPU's: the faces that can face the camera; the water is drawn two-sided)
             let (runs, n) = if layer == 0 {
@@ -1714,7 +1770,7 @@ impl Inner {
                 stats.culled += 1;
                 continue;
             }
-            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, s.side.map_or(cull::NO_SIDE, |(f, _)| f), 0];
+            let pc = [rel[0].to_bits(), rel[1].to_bits(), rel[2].to_bits(), ((1u64 << s.level) as f32).to_bits(), layer as u32, s.level as u32, s.side.map_or(cull::NO_SIDE, |(f, _)| f), role];
             order.push(DrawItem { d2, key, arena: part.arena, first: part.first, count: part.count, runs, n: n as u32, pc });
         }
         if layer == 0 {
@@ -1810,15 +1866,15 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes (V2)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
         assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
-        // V2: the morph lanes are the block's last 32 bytes, zeros unless given
-        let mat = UNIFORM_SIZE - MORPH_BYTES;
+        // V2: the morph lanes follow the fog curve, the thin dither's lanes end the block; zeros unless given
+        let mat = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES;
         assert!(b[mat..].iter().all(|&x| x == 0));
         let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
         let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
@@ -1826,6 +1882,19 @@ mod tests {
         let lane = |i: usize| f32::from_le_bytes(mb[mat + 4 * i..mat + 4 * i + 4].try_into().unwrap());
         assert_eq!([lane(0), lane(1), lane(2), lane(3)], lanes.sel);
         assert_eq!([lane(4), lane(5), lane(6), lane(7)], lanes.cover);
+        assert!(mb[mat + MORPH_BYTES..].iter().all(|&x| x == 0), "no dither lanes from uniform_bytes_morph");
+        // (a GL perspective: the block's own matrices are zeros)
+        let mut proj = [0.0f32; 16];
+        (proj[0], proj[5], proj[10], proj[11], proj[14]) = (0.8, 1.4, -1.0, -1.0, -0.1);
+        let ident: [f32; 16] = std::array::from_fn(|i| if i % 5 == 0 { 1.0 } else { 0.0 });
+        let dl = look::dither_lanes(2.0, 771.0, &proj, &ident, [320, 180], 1.0);
+        assert!(dl.sel[1] > 0.0, "the lanes are on: {dl:?}");
+        let db = uniform_bytes_lanes(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes, &dl);
+        assert_eq!(db[..mat + MORPH_BYTES], mb[..mat + MORPH_BYTES]);
+        let dat = UNIFORM_SIZE - DITHER_BYTES;
+        let dlane = |i: usize| f32::from_le_bytes(db[dat + 4 * i..dat + 4 * i + 4].try_into().unwrap());
+        let want: Vec<f32> = dl.sel.iter().chain(dl.ray0.iter()).chain(dl.rayx.iter()).chain(dl.rayy.iter()).copied().collect();
+        assert_eq!((0..16).map(dlane).collect::<Vec<f32>>(), want);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);
