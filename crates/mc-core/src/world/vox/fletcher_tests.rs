@@ -717,8 +717,9 @@ mod h3 {
             (out, count(&w, POST, ARROW))
         };
         assert!(bow_in_first_ticks(None).0, "a clear line: the bow comes out");
-        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| villager_at(w, 7.5, 0.5, Prof::Farmer))), (false, 30), "a villager in the line");
-        assert_eq!(bow_in_first_ticks(Some(|w: &mut World| golem_at(w, 7.5, 0.5))), (false, 30), "a golem in the line");
+        // G2 (audit 2026-11-18): the arrows fly through villagers and golems, so they no longer veto the bow (a crowd made the guards flip weapons)
+        assert!(bow_in_first_ticks(Some(|w: &mut World| villager_at(w, 7.5, 0.5, Prof::Farmer))).0, "a villager in the line: the bow still comes out");
+        assert!(bow_in_first_ticks(Some(|w: &mut World| golem_at(w, 7.5, 0.5))).0, "a golem in the line: the bow still comes out");
     }
 
     #[test]

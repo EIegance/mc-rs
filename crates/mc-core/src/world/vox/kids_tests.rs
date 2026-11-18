@@ -507,14 +507,17 @@ fn k1_a_child_goes_to_the_bell_at_the_puddles_and_to_bed_at_the_alarm() {
     let mut w = play_world(cfg.clone());
     let id = event_kid(&mut w);
     let t = 24_000 + i64::from(from) + 100;
+    // (the village's day pass clears the shows once at the start of the day: it runs first)
+    run(&mut w, t, 10);
     w.vox.as_mut().unwrap().rt.show.insert(1, (crate::vox_ext::moments::kind::PUDDLES, t + 800));
-    run(&mut w, t, 40);
+    run(&mut w, t + 10, 40);
     assert_eq!(phase_of(&w, id), super::schedule::PHASE_EVENT, "the child is at the bell");
     // the alarm at night: in bed early
     let mut w = play_world(cfg);
     let id = event_kid(&mut w);
     let t = 24_000 + 12_100;
+    run(&mut w, t, 10);
     w.vox.as_mut().unwrap().rt.alarm.insert(1, (t + 600, 0));
-    run(&mut w, t, 40);
+    run(&mut w, t + 10, 40);
     assert_eq!(phase_of(&w, id), super::schedule::PHASE_SLEEP, "the child goes to bed at the alarm");
 }

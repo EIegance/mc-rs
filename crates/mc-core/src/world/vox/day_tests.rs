@@ -119,6 +119,10 @@ fn k2_level_five_by_trade_xp_queues_the_masters_day() {
     let (mut w, id) = trader(cfg.clone(), 4, crate::vox_ext::work::level_xp(&cfg, 5), rules::required_mask(5));
     super::chain_tests::village(&mut w, 1, 0);
     w.vox.as_mut().unwrap().villages[0].happiness = 100;
+    let a = w.villages.new_village();
+    w.villages.list.push(a);
+    w.villages.arena[a].center = (0, 61, 0);
+    w.villages.arena[a].radius = 40;
     w.villager_trade(id, 0);
     run(&mut w, 3100, 60);
     let v = vox_of(&w, id);
