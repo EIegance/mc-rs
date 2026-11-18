@@ -27,10 +27,13 @@ fn centres(w: &World) -> Vec<(i32, i32, i32)> {
     w.vox.as_ref().expect("VOX").villages.iter().map(|v| v.center).collect()
 }
 
-/// `n` villages of `per` villagers (`cols` huts per row, `radius`), a player at each village's heart block.
+/// `n` villages of `per` villagers (`cols` huts per row, `radius`), a player at each village's heart block. Each bell hangs under a stone block (the game's
+/// attached bell, `BELL_CEILING`; the ground bell of `build_with` is inert): the same bell in every phase, the vanilla one included.
 fn layout(n: i32, per: i32, cols: i32, radius: i32) -> World {
     let mut w = build_with(n, per, cols, radius, true);
     for c in centres(&w) {
+        super::walk_tests::put(&mut w, c.0, 62, c.2, 1, 0);
+        super::walk_tests::put(&mut w, c.0, 61, c.2, i32::from(mc_backports::ids::BELL), crate::bp_ext::vox_blocks::BELL_CEILING);
         player(&mut w, f64::from(c.0) + 0.5, f64::from(c.2) + 3.5);
     }
     w
@@ -82,8 +85,7 @@ fn hash(w: &World) -> u64 {
 }
 
 /// (villagers within 8 blocks of a village's centre, villagers with an unfinished path) now.
-fn census(w: &World) -> (usize, usize) {
-    let cs = centres(w);
+fn census(w: &World, cs: &[(i32, i32, i32)]) -> (usize, usize) {
     let (mut near, mut walking) = (0, 0);
     for e in w.entity_map.values() {
         let Entity::PathMob(m) = e else { continue };
@@ -100,7 +102,8 @@ fn census(w: &World) -> (usize, usize) {
     (near, walking)
 }
 
-fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)]) -> String {
+/// `cs`: the villages' centres (taken before a phase turns VOX off, so the vanilla phase reads the same layout).
+fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)], cs: &[(i32, i32, i32)]) -> String {
     let n = rows.len().max(1) as f64;
     let (si, sn, sv) = rows.iter().fold((0u64, 0u128, 0u128), |(a, b, c), r| (a + r.1, b + r.2, c + r.3));
     let peak = rows.iter().max_by_key(|r| (r.1, r.2)).copied().copied().unwrap_or((0, 0, 0, 0));
@@ -120,8 +123,8 @@ fn line(name: &str, w: &World, villagers: i32, rows: &[&(i64, u64, u128, u128)])
         peak.0 % 24000,
         peak_ns as f64 / 1e6,
         w.vox.as_ref().map_or(0, |v| v.rt.path_budget.searches),
-        census(w).0,
-        census(w).1,
+        census(w, cs).0,
+        census(w, cs).1,
         hash(w),
     )
 }
@@ -162,60 +165,63 @@ fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
     let mut out = vec![format!("TOWN {tag} villagers={villagers}")];
     if want("day") {
         let mut w = make();
+        let cs = centres(&w);
         let rows = run(&mut w, 6000, 6500);
-        out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+        out.push(line("  day  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>(), &cs));
     }
     if want("vanilla") {
         // the same day with the overhaul off (the vanilla villager ticks: what VOX adds is the difference)
         let mut w = make();
+        let cs = centres(&w);
         w.vox = None;
         let rows = run(&mut w, 6000, 6500);
-        out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>()));
+        out.push(line("  day, no VOX", &w, villagers, &rows.iter().filter(|r| r.0 >= 6100).collect::<Vec<_>>(), &cs));
     }
     if want("night") {
         let mut w = make();
+        let cs = centres(&w);
         let rows = run(&mut w, 14000, 14500);
-        out.push(line("  night", &w, villagers, &rows.iter().filter(|r| r.0 >= 14100).collect::<Vec<_>>()));
+        out.push(line("  night", &w, villagers, &rows.iter().filter(|r| r.0 >= 14100).collect::<Vec<_>>(), &cs));
     }
     if want("alarm") {
         // 20 zombies at the plazas
         let mut w = make();
+        let cs = centres(&w);
         run(&mut w, 14000, 14100);
         zombies(&mut w, 20);
         let rows = run(&mut w, 14100, 14500);
-        out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>()));
+        out.push(line("  alarm", &w, villagers, &rows.iter().collect::<Vec<_>>(), &cs));
     }
     if want("gather") {
         // A4-4: the gather window with friends at the bell (chatter, the pairs found), 9300..9800
         let mut w = make();
+        let cs = centres(&w);
         let rows = run(&mut w, 9300, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(9800));
-        out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>()));
+        out.push(line("  gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 9400).collect::<Vec<_>>(), &cs));
     }
     if want("plaza") {
         // A5-4: the gather window of the day AFTER a dawn (the villagers have their heart block then: the meeting area, the groups, the hand-outs), 33300..33800;
         // the first row is the dawn's flood; `TOWN_WORK=0` is the alpha-4 gather for the A/B
         let mut w = make();
-        // (the bench's bells lie on the ground and do nothing: hang them, so the villagers find a heart block)
-        for c in centres(&w) {
-            super::walk_tests::put(&mut w, c.0, 61, c.2, i32::from(mc_backports::ids::BELL), 1);
-            super::walk_tests::put(&mut w, c.0, 62, c.2, 1, 0);
-        }
+        let cs = centres(&w);
         let rows = run(&mut w, 23000, 33800);
-        out.push(line("  plaza gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 33400).collect::<Vec<_>>()));
+        out.push(line("  plaza gather", &w, villagers, &rows.iter().filter(|r| r.0 >= 33400).collect::<Vec<_>>(), &cs));
     }
     if want("dusk") {
         // A4-4: the evening (friends walk home together, the children see the patrol off), 11500..13100
         let mut w = make();
+        let cs = centres(&w);
         let rows = run(&mut w, 11500, std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(13100));
-        out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>()));
+        out.push(line("  dusk  ", &w, villagers, &rows.iter().filter(|r| r.0 >= 11600).collect::<Vec<_>>(), &cs));
     }
     if want("dawn") {
         // the window tod 0..2000 (the evaluations spread over the first 100 ticks), and the tick at tod 1
         let mut w = make();
+        let cs = centres(&w);
         let end = std::env::var("TOWN_END").ok().and_then(|v| v.parse().ok()).unwrap_or(26000);
         let rows = run(&mut w, 23000, end);
         let win: Vec<&(i64, u64, u128, u128)> = rows.iter().filter(|r| r.0 >= 24000).collect();
-        out.push(line("  dawn ", &w, villagers, &win));
+        out.push(line("  dawn ", &w, villagers, &win, &cs));
         let t1 = rows.iter().find(|r| r.0 == 24001).copied().unwrap_or((0, 0, 0, 0));
         let mut top: Vec<&(i64, u64, u128, u128)> = win.clone();
         top.sort_by_key(|r| std::cmp::Reverse((r.1, r.2)));
