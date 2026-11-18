@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 4, "the forests changed the cached seed sections");
+    assert_eq!(SAMPLER_VERSION, 5, "the forest biome of a chunk (one per chunk, no Beta cut world-wide) changed the cached seed sections");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);
@@ -490,7 +490,9 @@ fn the_wire_form_round_trips_and_refuses_bad_bytes() {
         assert!(SeedInfo::from_wire(&other_engine).is_none(), "another engine version");
         let mut other_sampler = good.clone();
         other_sampler[23] ^= 0x7F;
-        assert!(SeedInfo::from_wire(&other_sampler).is_none(), "another sampler version");
+        // (lod-fix3 M3: the sampler runs on the client, a server one sampler build older or newer still gives the client its seed terrain, stamped with the client's own version)
+        let from_older_server = SeedInfo::from_wire(&other_sampler).expect("another sampler version still decodes");
+        assert_eq!(from_older_server.stamp(), SeedInfo::from_wire(&good).unwrap().stamp(), "the stamp is the client's own sampler version, not the wire's");
         let mut bad_bounds = good.clone();
         bad_bounds[11] = 7;
         assert!(SeedInfo::from_wire(&bad_bounds).is_none(), "bounds that are not a multiple of 16");
@@ -516,6 +518,42 @@ fn nodes_far_from_the_origin_and_at_every_level_work() {
         assert!(n.keys().all(|&sy| sy >= 0));
         assert!(n.contains_key(&0), "level {level}: the lowest row (bedrock) is there");
     }
+}
+
+/// lod-fix3 M4: a world with a Beta region cut the canopies of EVERY chunk edge (the neighbours had no forest biome world-wide); only the chunks that are Beta's, wholly
+/// or in part, have none now, and the chunk itself plants by the same biome its neighbours read.
+#[test]
+fn a_beta_region_takes_the_forest_only_from_the_chunks_it_touches() {
+    use mc_worldgen_config::{BandBiome, RegionDef, RegionInterior, RiverMode};
+    big(|| {
+        let mut c = GenConfig { band_biomes: BandBiome::beta_set(), ..GenConfig::default() };
+        let mut d = RegionDef::new("Beta Lands", RegionInterior::Beta { y_shift: -1, structures: false });
+        d.spacing = 4096;
+        d.chance = 1.0;
+        d.radius = [600.0, 600.0];
+        d.wobble.amount = 0.0;
+        d.edge = 128;
+        d.rivers = RiverMode::Avoid;
+        c.layers.regions.push(d);
+        let seed = 20261102;
+        let sv = crate::overworld::survey_regions(&c.layers, seed, 0.0, 0.0, 4096.0);
+        let (rx, rz) = sv[0].nearest_to_origin.expect("the region");
+        let i = info(seed, c, WorldBounds::VANILLA);
+        let mut s = forested(&i);
+        assert!(s.gen.has_beta_regions());
+        // the region's middle: Beta's chunk, no seed forest
+        assert_eq!(s.forest_biome((rx / 16) as i32, (rz / 16) as i32), 255);
+        // chunks of the 1.6.4 land far from it: a real biome, the biome source's (the same answer the neighbours of a chunk get, whatever side asks)
+        let mut real = 0;
+        for k in 0..8 {
+            let (cx, cz) = (800 + k * 3, 800 - k * 5);
+            assert!(!s.gen.beta_touches(cx, cz));
+            let b = s.forest_biome(cx, cz);
+            assert_eq!(b, s.gen.biome_source.get_biomes(cx * 16 + 8, cz * 16 + 8, 1, 1)[0] as u8);
+            real += i32::from(b != 255);
+        }
+        assert_eq!(real, 8, "the cut was world-wide");
+    });
 }
 
 // ---- LOD v2 forests (`forest.rs`, docs/extensions/lod/FORESTS.md). The sampler of this crate's unit tests has them off (`Sampler::new`): these switch them on.

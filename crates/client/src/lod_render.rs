@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
-use mc_lod::section::Section;
+use mc_lod::section::{Section, Source};
 use mc_lod::mesh::{mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
@@ -138,6 +138,21 @@ pub struct ViewParams {
     pub cover: Option<(i64, i64, i64, i64)>,
 }
 
+/// The zoom cone without its direction: the factor and the width (the bits, so the comparison is exact and `Eq`).
+fn zoom_class(z: Option<ZoomSel>) -> Option<(u64, u64)> {
+    z.map(|z| (z.factor.to_bits(), z.half.to_bits()))
+}
+
+/// Whether the plan key changed enough to plan at once: any change of the numbers, of the zoom factor or the cone's width, or the cone appearing or going. A turn of the
+/// head that only changes the cone's direction (2 degree steps) plans at most every [`REPLAN_DIRTY`] (the cone is widened by one step, so the screen's edge stays covered):
+/// holding the zoom key and panning replanned and rebuilt the mesh queue every 2 degrees (lod-fix3 M5).
+fn key_changed(old: &FullKey, new: &FullKey, since: Duration) -> bool {
+    if old == new {
+        return false;
+    }
+    old.0 != new.0 || zoom_class(old.1) != zoom_class(new.1) || since >= REPLAN_DIRTY
+}
+
 /// What a plan depends on (see [`ViewParams::plan_key`]).
 type PlanKey = (i8, u64, u64, Option<(i64, i64)>);
 /// The plan key and the view cone (L5) a plan was made for.
@@ -247,6 +262,8 @@ pub struct LodView {
     /// Resident sections whose data changed after their mesh was made.
     stale: FxSet<SectionKey>,
     versions: FxMap<SectionKey, u32>,
+    /// The neighbours (bit per face) each changed key of the coming [`LodView::update`] can reach ([`LodView::note_reach`]); a key without an entry reaches all.
+    reach: FxMap<SectionKey, u8>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
     wanted_set: FxSet<Node>,
     /// The leaves of the plan (the nodes the selection draws when everything is there).
@@ -303,6 +320,7 @@ impl LodView {
             sections: Arc::new(SectionCache::default()),
             stale: FxSet::default(),
             versions: FxMap::default(),
+            reach: FxMap::default(),
             wanted: Vec::new(),
             wanted_set: FxSet::default(),
             leaves: FxSet::default(),
@@ -555,6 +573,14 @@ impl LodView {
         self.meshes.submit(prio, move || mesh_job(&store, &cache, key));
     }
 
+    /// The neighbours each key of the next [`LodView::update`]'s `changed` can reach (`LodIngest::take_changed_reach`): a change deep inside a section leaves its
+    /// neighbours' meshes as they are, so they are not meshed again. Keys without a note (and the tests' plain lists) reach every neighbour.
+    pub fn note_reach(&mut self, notes: &[(SectionKey, u8)]) {
+        for &(k, faces) in notes {
+            *self.reach.entry(k).or_insert(0) |= faces;
+        }
+    }
+
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
     pub fn update(&mut self, now: Instant, cam: (f64, f64), p: &ViewParams, changed: &[SectionKey], target: &mut dyn LodTarget) {
         self.max_distance = p.max_distance;
@@ -564,20 +590,24 @@ impl LodView {
                 continue;
             }
             self.dirty = true;
+            let faces = self.reach.get(&k).copied().unwrap_or(mc_lod::mesh::ALL_FACES);
             if self.layers.contains(k) {
                 self.stale.insert(k);
-                self.request_with_neighbors(k, cam, true);
+                self.request_with_neighbors(k, cam, true, faces);
             } else {
                 // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present)
-                self.request_with_neighbors(k, cam, false);
+                self.request_with_neighbors(k, cam, false, faces);
             }
         }
+        self.reach.clear();
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
         let key = (p.plan_key(), self.zoom);
         let due = match &self.last_plan {
             None => true,
             Some((at, x, z, k)) => {
-                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS || *k != key || (self.dirty && now.duration_since(*at) >= if v22() { REPLAN_DIRTY } else { LEGACY_REPLAN_DIRTY })
+                (cam.0 - x).hypot(cam.1 - z) >= REPLAN_BLOCKS
+                    || key_changed(k, &key, now.duration_since(*at))
+                    || (self.dirty && now.duration_since(*at) >= if v22() { REPLAN_DIRTY } else { LEGACY_REPLAN_DIRTY })
             }
         };
         if due && !self.plan_in_flight {
@@ -666,11 +696,15 @@ impl LodView {
         }
     }
 
-    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool) {
+    /// `faces`: the neighbours (bit per face, the order of `NEIGHBORS`) the change can reach; the others keep their meshes.
+    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool, faces: u8) {
         if itself {
             self.request(k, cam);
         }
-        for d in NEIGHBORS {
+        for (i, d) in NEIGHBORS.into_iter().enumerate() {
+            if faces >> i & 1 == 0 {
+                continue;
+            }
             let (x, y, z) = (k.x() + d.0, k.y() + d.1, k.z() + d.2);
             if !(-256..256).contains(&y) {
                 continue;
@@ -688,7 +722,9 @@ impl LodView {
         // adds the sections that are not queued yet: resubmitting thousands of jobs a plan was most of the frame thread's time)
         let moved = self.queue_cam.is_none_or(|c| (cam.0 - c.0).hypot(cam.1 - c.1) >= REPLAN_BLOCKS * 0.5);
         // (L5: a new view cone also rebuilds it: the old cone's jobs would hold the workers, and the new cone's priorities are its own)
-        let cone_changed = self.plan_zoom != r.zoom || self.cone.len() != r.zoomed.len();
+        // (the cone's factor or width, not its direction: a head turn of 2 degrees changes the nodes the cone lists, and `request_missing` below queues the new ones; the whole
+        // queue is not cancelled and put in order again for it: lod-fix3 M5)
+        let cone_changed = zoom_class(self.plan_zoom) != zoom_class(r.zoom);
         self.plan_zoom = r.zoom;
         self.cone = r.zoomed.iter().copied().collect();
         if moved || cone_changed || !v22() {
@@ -871,6 +907,13 @@ impl SectionCache {
     }
 }
 
+/// Whether the parent of a section of `level` made from `source` is a mip of it, the target of the level morph (the rise toward the parent's top is predicted with the
+/// mip rule). Seed LOD from level 2 up is sampled at its own spacing, not mipped (`lod_seed.rs`), so a seed section of level 1 or more has a sampled parent whose top
+/// the mip rule does not predict: it takes the plain cut (lod-fix3 H2; the morph aimed at the mip top and the hills popped at the level switch). Level 0 -> 1 is a mip.
+fn morphs_toward_mip(level: u8, source: Source) -> bool {
+    !(level >= 1 && source == Source::Seed)
+}
+
 fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
@@ -892,7 +935,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     let nb = Neighbors { sides };
     // (V2 level morph: the column tops carry their rise toward the parent level's top; `MC_LOD_MORPH=0` builds the plain meshes, the renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) {
+    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
@@ -912,8 +955,42 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_head_turn_while_zoomed_replans_at_most_twice_a_second_and_never_rebuilds_the_queue() {
+        let base: PlanKey = (0, 1, 2, None);
+        let cone = |yaw: f64, half: f64, factor: f64| Some(ZoomSel { factor, yaw_deg: yaw, half });
+        let (a, b) = ((base, cone(10.0, 0.5, 4.0)), (base, cone(12.0, 0.5, 4.0)));
+        assert!(!key_changed(&a, &a, Duration::from_secs(9)), "the same key never plans");
+        // only the direction: waits for REPLAN_DIRTY
+        assert!(!key_changed(&a, &b, Duration::from_millis(100)));
+        assert!(key_changed(&a, &b, REPLAN_DIRTY));
+        // the factor, the width, the cone appearing or going, any other number: at once
+        assert!(key_changed(&a, &(base, cone(10.0, 0.5, 5.0)), Duration::ZERO));
+        assert!(key_changed(&a, &(base, cone(10.0, 0.6, 4.0)), Duration::ZERO));
+        assert!(key_changed(&a, &(base, None), Duration::ZERO));
+        assert!(key_changed(&(base, None), &a, Duration::ZERO));
+        assert!(key_changed(&a, &((1, 1, 2, None), cone(10.0, 0.5, 4.0)), Duration::ZERO));
+        // the queue is rebuilt for the cone's class only, not its direction
+        assert_eq!(zoom_class(cone(10.0, 0.5, 4.0)), zoom_class(cone(300.0, 0.5, 4.0)));
+        assert_ne!(zoom_class(cone(10.0, 0.5, 4.0)), zoom_class(cone(10.0, 0.5, 8.0)));
+        assert_eq!(zoom_class(None), None);
+    }
+
+    #[test]
+    fn the_level_morph_aims_only_at_parents_that_are_mips() {
+        // real chunks and mixed mips: every level's parent is a mip of it
+        for l in 0..=5 {
+            assert!(morphs_toward_mip(l, Source::Real), "real level {l}");
+            assert!(morphs_toward_mip(l, Source::Mixed), "mixed level {l}");
+        }
+        // seed LOD: level 0 -> 1 is a mip, from level 1 the parent (level 2 up) is sampled
+        assert!(morphs_toward_mip(0, Source::Seed));
+        for l in 1..=5 {
+            assert!(!morphs_toward_mip(l, Source::Seed), "seed level {l}");
+        }
+    }
     use mc_core::lod_ingest::LodIngest;
-    use mc_lod::section::{Section, Source};
     use mc_lod::voxel;
 
     #[derive(Default)]
@@ -1300,6 +1377,44 @@ mod tests {
         ing.store().put(&ground(k, 12)).unwrap();
         let target = before + 1;
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| r.uploads.iter().filter(|u| **u == k).count() >= target);
+    }
+
+    #[test]
+    fn a_change_deep_inside_a_section_meshes_it_alone_and_a_note_without_reach_meshes_its_neighbours_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        let ready = |v: &LodView, _: &Rec| {
+            let s = v.stats();
+            s.wanted_nodes > 0 && s.waiting_nodes == 0 && s.queued == 0
+        };
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], ready);
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let east = SectionKey::new(0, 0, 1, 0, 0);
+        let count = |rec: &Rec, key: SectionKey| rec.uploads.iter().filter(|u| **u == key).count();
+        assert!(count(&rec, k) >= 1 && count(&rec, east) >= 1);
+        let hole = |y: usize| {
+            let mut dense = ground(k, 8).to_dense();
+            dense[voxel::index(16, y, 16)] = voxel::pack(0, 1, 0xF0);
+            Section::from_voxels(k, Source::Real, 2, dense, mc_core::lod_vox::class_table())
+        };
+        // a hole in the middle of the stone, the note says no neighbour is reached: the section is sent again, the one beside it is not
+        let (k0, e0) = (count(&rec, k), count(&rec, east));
+        ing.store().put(&hole(3)).unwrap();
+        view.note_reach(&[(k, 0)]);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| count(r, k) > k0);
+        std::thread::sleep(Duration::from_millis(150));
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], ready);
+        assert_eq!(count(&rec, east), e0, "the neighbour's mesh cannot have changed");
+        // the same without a note about reach: every resident neighbour is meshed again with it (its version holds the section's)
+        let (k1, e1) = (count(&rec, k), count(&rec, east));
+        let mut dense = hole(3).to_dense();
+        dense[voxel::index(16, 4, 16)] = voxel::pack(0, 1, 0xF0);
+        ing.store().put(&Section::from_voxels(k, Source::Real, 3, dense, mc_core::lod_vox::class_table())).unwrap();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| count(r, k) > k1 && count(r, east) > e1);
     }
 
     #[test]

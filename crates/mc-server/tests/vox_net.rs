@@ -278,7 +278,7 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
     assert_eq!(price_rows.len(), offers.map_or(0, |o| o.2));
     assert_ne!(parts.who, ch::who::MEMBER, "the player is no member of the village");
     for r in &price_rows {
-        let sum = i32::from(r.base) * 10 + i32::from(r.size) + i32::from(r.happy) + i32::from(r.clamp) + i32::from(r.stranger);
+        let sum = i32::from(r.base) * 10 + i32::from(r.size) + i32::from(r.happy) + i32::from(r.clamp) + i32::from(r.stranger) + i32::from(r.defender);
         assert_eq!(sum, i32::from(r.shown) * 10);
     }
     assert!(!m.iter().any(|m| matches!(m, ch::Message::Happy { .. })), "a village nobody counted yet has no split");

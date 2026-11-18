@@ -156,6 +156,30 @@ fn vox_fisher_walks_to_the_bank_casts_into_the_water_and_brings_in_the_days_catc
 }
 
 #[test]
+fn vox_fisher_pushed_aside_leaves_the_bobber_where_it_floats() {
+    let mut w = flat(cfg0());
+    pond(&mut w);
+    let id = fisher(&mut w, 1, 2.5, 1.5, vec![]);
+    let floating = |w: &World| fx::unpack(vox_of(w, id).hook).state == state::FLOAT;
+    let t = run_until(&mut w, 2000, 4000, floating).expect("the bobber is out");
+    let bobber = |w: &World| {
+        let (p, h) = (at(w, id), fx::unpack(vox_of(w, id).hook));
+        (p.0 + h.off.0, p.2 + h.off.2)
+    };
+    let before = bobber(&w);
+    // another villager shoves him one block along the bank (inside `LEAVE2`: he stays and fishes on)
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        let (x, y, z) = (m.base.x, m.base.y, m.base.z);
+        m.base.set_position(x, y, z + 1.0);
+    }
+    run(&mut w, t + 1, 2);
+    let h = fx::unpack(vox_of(&w, id).hook);
+    assert!(matches!(h.state, state::FLOAT | state::BITE), "still fishing: {h:?}");
+    let after = bobber(&w);
+    assert!((after.0 - before.0).abs() <= 0.2 && (after.1 - before.1).abs() <= 0.2, "the bobber stays on its water: {before:?} -> {after:?}");
+}
+
+#[test]
 fn vox_fisher_without_a_spot_works_at_its_station_as_before() {
     let mut w = flat(cfg0());
     let id = fisher(&mut w, 1, 0.5, 0.5, vec![]);

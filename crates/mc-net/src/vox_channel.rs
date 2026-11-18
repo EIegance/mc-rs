@@ -17,7 +17,7 @@
 //! | S2C | 7 Guards | the Ledger's Guards tab (alpha 2): `[village i32][coverage u8][tier u8][sectors u8][p u8]{id u8, name str, pin i8, sector i8}[g u8]{entity i32, rank u8, merit u16, form u8, morale u8, patrol u8, level u8, armour u8, weapon u8, billeted u8}`; sent on opening the Ledger and after every PatrolEdit |
 //! | C2S | 8 PatrolEdit | `[village i32][op u8][entity i32][patrol u8][sector i8][name str]`: op 0 move the guard `entity` to `patrol`, 1 pin `patrol` to `sector` (-1 unpin), 2 garrison on (`patrol` 1) or off (0) for the guard `entity`, 3 rename `patrol` to `name`; Kings only; the server answers with a fresh Guards |
 //! | S2C | 10 Happy | alpha 4 (A4-1): the happiness split `[village i32][needs u8][needs_max u8][safety u8][leisure u8][n u8]{part u8, input u8, have i16, want i16}`; the three parts add up to the village's H; sent after VillageInfo (and after a Needs) when `ui.happy-parts` is on and the village has a report |
-//! | S2C | 11 Price | alpha 4 (A4-1): the price breakdown of the trade window `[window i8][entity i32][who u8][size_pct i16][happy_pct i16][clamp_pct i16][stranger_pct i16][n u8]{mode u8, base i16, size i16, happy i16, clamp i16, stranger i16, shown i16}` (steps in tenths, one row per offer, in the order of Offers); sent after Offers when `ui.price-breakdown` is on |
+//! | S2C | 11 Price | alpha 4 (A4-1): the price breakdown of the trade window `[window i8][entity i32][who u8][size_pct i16][happy_pct i16][clamp_pct i16][stranger_pct i16][n u8]{mode u8, base i16, size i16, happy i16, clamp i16, stranger i16, shown i16}` then, only with a defender's discount, `[defender_pct i16]{defender i16}` (one per row; an older decoder fails this message alone) (steps in tenths, one row per offer, in the order of Offers); sent after Offers when `ui.price-breakdown` is on |
 //! | S2C | 12 History | alpha 4 (A4-2 fills it, A4-1 draws nothing yet): the chronicle `[village i32][n u8]{day i32, kind u8, arg u8, arg2 u8}`, at most [`MAX_HISTORY`] rows, oldest first |
 //! | S2C | 13 Ui | alpha 4 (A4-1): `[flags u8]` (see [`ui`]): which of the alpha 4 explanations the server has on; sent right after Hello |
 //! | S2C | 14 SetupStatus | the setup screen of a Ledger that belongs to no village yet (2026-11-15), only to a client that listed [`SETUP_CHANNEL`]: `[x i32][y i32][z i32][reply u8 (1: the answer to a SetupAsk, which only refreshes an open screen; 0: the Ledger was used, opens the screen)][inside u8][village i32 (-1: no record)][name str][distance i16 (-1: no village)][radius i16][room u8 (see [`setup_room`])][floor i16][consul u8 (see [`setup_consul`])][free i16]`; resent as the answer to every SetupAsk |
@@ -416,9 +416,11 @@ pub struct PriceParts {
     pub happy_pct: i16,
     pub clamp_pct: i16,
     pub stranger_pct: i16,
+    /// The defender's discount (0: none; on the wire only when a part of it is not 0).
+    pub defender_pct: i16,
 }
 
-/// The breakdown of one offer's price. `base` is in whole units, the steps in tenths of a unit; `base * 10 + size + happy + clamp + stranger` is
+/// The breakdown of one offer's price. `base` is in whole units, the steps in tenths of a unit; `base * 10 + size + happy + clamp + stranger + defender` is
 /// the unrounded total and `shown` is what the offer asks for (the total rounded, with the offer's own limits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PriceRow {
@@ -429,6 +431,8 @@ pub struct PriceRow {
     pub happy: i16,
     pub clamp: i16,
     pub stranger: i16,
+    /// The defender's discount step (0: none), after the fee.
+    pub defender: i16,
     pub shown: i16,
 }
 
@@ -742,6 +746,13 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
                 out.push(r.mode);
                 for v in [r.base, r.size, r.happy, r.clamp, r.stranger, r.shown] {
                     out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            // (audit M2) the defender's discount as an optional tail: a price without one is the old message, byte for byte
+            if parts.defender_pct != 0 || rows.iter().any(|r| r.defender != 0) {
+                out.extend_from_slice(&parts.defender_pct.to_be_bytes());
+                for r in rows {
+                    out.extend_from_slice(&r.defender.to_be_bytes());
                 }
             }
         }
@@ -1060,14 +1071,20 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
         KIND_PRICE => {
             let window = r.u8()? as i8;
             let entity = r.i32()?;
-            let parts = PriceParts { who: r.u8()?, size_pct: r.i16()?, happy_pct: r.i16()?, clamp_pct: r.i16()?, stranger_pct: r.i16()? };
+            let mut parts = PriceParts { who: r.u8()?, size_pct: r.i16()?, happy_pct: r.i16()?, clamp_pct: r.i16()?, stranger_pct: r.i16()?, defender_pct: 0 };
             let n = r.u8()? as usize;
             if n > MAX_OFFERS {
                 return Err(VoxError::Count);
             }
             let mut rows = Vec::with_capacity(n);
             for _ in 0..n {
-                rows.push(PriceRow { mode: r.u8()?, base: r.i16()?, size: r.i16()?, happy: r.i16()?, clamp: r.i16()?, stranger: r.i16()?, shown: r.i16()? });
+                rows.push(PriceRow { mode: r.u8()?, base: r.i16()?, size: r.i16()?, happy: r.i16()?, clamp: r.i16()?, stranger: r.i16()?, defender: 0, shown: r.i16()? });
+            }
+            if r.at < r.data.len() {
+                parts.defender_pct = r.i16()?;
+                for row in &mut rows {
+                    row.defender = r.i16()?;
+                }
             }
             Message::Price { window, entity, parts, rows }
         }
@@ -1237,8 +1254,8 @@ mod tests {
             Message::Price {
                 window: 4,
                 entity: 99,
-                parts: PriceParts { who: who::STRANGER, size_pct: 10, happy_pct: -12, clamp_pct: 0, stranger_pct: 50 },
-                rows: vec![PriceRow { mode: price_mode::SELL, base: 12, size: 12, happy: -14, clamp: 0, stranger: 59, shown: 18 }],
+                parts: PriceParts { who: who::STRANGER, size_pct: 10, happy_pct: -12, clamp_pct: 0, stranger_pct: 50, defender_pct: 0 },
+                rows: vec![PriceRow { mode: price_mode::SELL, base: 12, size: 12, happy: -14, clamp: 0, stranger: 59, defender: 0, shown: 18 }],
             },
             Message::Ui { flags: ui::NEED_HINTS | ui::PRICE },
             Message::SetupStatus { x: -5, y: 64, z: 300, reply: true, inside: true, village: 7, name: "Oakvale".into(), distance: 12, radius: 20, room: setup_room::TOO_SMALL, floor: 31, consul: setup_consul::FREE, free: 2 },
@@ -1298,6 +1315,23 @@ mod tests {
                 assert!(decode(&ok[..cut]).is_err(), "{m:?} cut at {cut}");
             }
         }
+    }
+
+    #[test]
+    fn a_defenders_discount_rides_as_a_tail_and_a_price_without_one_is_the_old_message() {
+        let parts = PriceParts { who: who::STRANGER, size_pct: 10, happy_pct: -12, clamp_pct: 0, stranger_pct: 50, defender_pct: -20 };
+        let row = PriceRow { mode: price_mode::SELL, base: 12, size: 12, happy: -14, clamp: 0, stranger: 89, defender: -30, shown: 18 };
+        let m = Message::Price { window: 4, entity: 99, parts, rows: vec![row, PriceRow { defender: -2, ..row }] };
+        let bytes = encode(&m).unwrap();
+        assert_eq!(decode(&bytes), Ok(m.clone()));
+        // a half tail is refused, a tail with a row missing too
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        assert!(decode(&bytes[..bytes.len() - 2]).is_err());
+        // without a discount: no tail (the bytes an older client reads), and the decoder reads that as no discount
+        let plain = Message::Price { window: 4, entity: 99, parts: PriceParts { defender_pct: 0, ..parts }, rows: vec![PriceRow { defender: 0, ..row }] };
+        let old = encode(&plain).unwrap();
+        assert_eq!(old.len(), 2 + 1 + 4 + 1 + 8 + 1 + 13);
+        assert_eq!(decode(&old), Ok(plain));
     }
 
     #[test]

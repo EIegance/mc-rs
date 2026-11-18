@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 4;
+pub const SAMPLER_VERSION: u32 = 5;
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
@@ -120,8 +120,9 @@ impl SeedInfo {
         v
     }
 
-    /// [`SeedInfo::to_wire`]'s inverse. `None` for bytes that do not decode, a world of another engine or sampler version (its terrain would not be the
-    /// server's: the client then builds nothing from the seed), bounds that are not multiples of 16 or a config of more than [`MAX_WIRE_CONFIG`] bytes.
+    /// [`SeedInfo::to_wire`]'s inverse. `None` for bytes that do not decode, a world of another engine version (its terrain would not be the
+    /// server's: the client then builds nothing from the seed; the sampler version on the wire is informational: the sampler runs on the client, a look change
+    /// of a newer or older sampler needs no agreement with the server, and the local stamp uses the client's own), bounds that are not multiples of 16 or a config of more than [`MAX_WIRE_CONFIG`] bytes.
     pub fn from_wire(data: &[u8]) -> Option<SeedInfo> {
         use std::io::Read;
         if data.len() < 24 {
@@ -129,8 +130,8 @@ impl SeedInfo {
         }
         let seed = i64::from_be_bytes(data[0..8].try_into().ok()?);
         let (min_y, max_y) = (i32::from_be_bytes(data[8..12].try_into().ok()?), i32::from_be_bytes(data[12..16].try_into().ok()?));
-        let (engine, sampler) = (u32::from_be_bytes(data[16..20].try_into().ok()?), u32::from_be_bytes(data[20..24].try_into().ok()?));
-        if engine != ENGINE_VERSION || sampler != SAMPLER_VERSION {
+        let engine = u32::from_be_bytes(data[16..20].try_into().ok()?);
+        if engine != ENGINE_VERSION {
             return None;
         }
         if min_y % 16 != 0 || max_y % 16 != 0 || min_y >= max_y || !(-4096..=4096).contains(&min_y) || !(-4096..=4096).contains(&max_y) {
@@ -256,7 +257,7 @@ impl Sampler {
         let (biomes, mut meta) = self.raw(cx, cz);
         if self.forests {
             // (before the freeze, as the population does: the snow falls on the canopies)
-            self.plant_trees(cx, cz, biomes[8 << 4 | 8], &mut meta);
+            self.plant_trees(cx, cz, &mut meta);
         }
         if freeze {
             self.freeze(&biomes, &mut meta);
@@ -314,13 +315,14 @@ impl Sampler {
         ChunkColumn { dim: 0, cx, cz, stamp: self.stamp, min_sy, slabs: slabs.into_iter().map(|s| s.map(Vec::into_boxed_slice)).collect() }
     }
 
-    /// The forest biome of chunk `(cx, cz)` (the biome of its middle column, as level 0 reads it) for a chunk the sampler has not made: the trees of the
-    /// neighbours that reach into a chunk are chosen by their own chunk's biome. A world with Beta chunks has no neighbour forests (its chunks keep their own).
+    /// The forest biome of chunk `(cx, cz)` (the biome source's biome of its middle column): the one biome every level and every neighbour plants the chunk's
+    /// trees by, so a canopy that crosses a chunk edge is the same from both sides (lod-fix3 M4). A chunk that is Beta's, wholly or in part (and every chunk of a
+    /// Beta world), has none (255: the Beta biomes grow no seed forest); the rest of a world with Beta regions keeps its forests.
     fn forest_biome(&mut self, cx: i32, cz: i32) -> u8 {
         if let Some(&b) = self.forest_biomes.get(&(cx, cz)) {
             return b;
         }
-        let b = if self.beta.is_some() || self.gen.has_beta_regions() {
+        let b = if self.beta.is_some() || self.gen.beta_touches(cx, cz) {
             255
         } else {
             self.gen.biome_source.get_biomes(cx * 16 + 8, cz * 16 + 8, 1, 1).first().map_or(255, |&b| b as u8)
@@ -335,10 +337,11 @@ impl Sampler {
     /// The trees that reach chunk `(cx, cz)` ([`forest::trees_near`]; `own` is the chunk's own forest biome) as logs and leaves in the raw chunk: each on the
     /// highest block of its column when that is grass or dirt (`WorldGenTrees`' soil; a tree whose trunk is in a neighbour stands on the nearest column of
     /// this chunk), leaves in air only, the trunk through its own canopy. A tree that would leave the top of the world is not made.
-    fn plant_trees(&mut self, cx: i32, cz: i32, own: u8, meta: &mut Option<Box<[u8]>>) {
+    fn plant_trees(&mut self, cx: i32, cz: i32, meta: &mut Option<Box<[u8]>>) {
         let h = self.height;
         let seed = self.info.seed;
-        let near = forest::trees_near(seed, cx, cz, |a, b| if (a, b) == (cx, cz) { own } else { self.forest_biome(a, b) });
+        // (every chunk's trees by its `forest_biome`, the chunk's own too: the biome the neighbours read, so the two sides of a canopy that crosses an edge agree)
+        let near = forest::trees_near(seed, cx, cz, |a, b| self.forest_biome(a, b));
         let blocks = &mut self.buf;
         let inside = |v: i32| (0..16).contains(&v);
         for (x, z, t) in near {
@@ -402,14 +405,9 @@ impl Sampler {
             // (one ring of chunks round the node: their canopies reach in)
             for cz in -1..=chunks {
                 for cx in -1..=chunks {
-                    let inner = (0..chunks).contains(&cx) && (0..chunks).contains(&cz);
                     let (bx, bz) = (cx * 16, cz * 16);
-                    let biome = if inner {
-                        // (the biome of the chunk's middle column, as level 0 reads it: the voxel column that holds block (8, 8) of the chunk)
-                        cols[((bz + 8) / size) as usize * 32 + ((bx + 8) / size) as usize].biome
-                    } else {
-                        self.forest_biome((cx0 + cx) as i32, (cz0 + cz) as i32)
-                    };
+                    // (the chunk's `forest_biome` on every side, the inner chunks too: the one biome level 0 plants the chunk's trees by)
+                    let biome = self.forest_biome((cx0 + cx) as i32, (cz0 + cz) as i32);
                     for t in forest::trees_of_chunk(seed, (cx0 + cx) as i32, (cz0 + cz) as i32, biome) {
                         let (tx, tz) = (bx + t.x as i64, bz + t.z as i64);
                         let reach = t.reach() as i64;
