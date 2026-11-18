@@ -800,6 +800,7 @@ impl LodClient {
     #[cfg(feature = "vulkan")]
     pub fn ttd_line(&self, age: u64) -> Option<String> {
         let v = self.draw.as_ref()?.stats();
+        if std::env::var_os("MC_LOD_SRC_LOG").is_some() { eprintln!("[lod-mesh] t{} jobs {} ns {} uploads {}", crate::bench::tick_index(), v.mesh_jobs, v.mesh_ns, v.uploads); }
         Some(ttd_format(
             age,
             crate::bench::tick_index(),
