@@ -328,10 +328,13 @@ mod tests {
         // a chest, stone brick, a bed, air, a door's upper and lower half, a workstation, obsidian
         let list = [([0, 64, 5], 54, 2, false), ([1, 64, 5], 98, 0, false), ([2, 64, 5], 26, 0, false), ([1, 65, 5], 0, 0, false), ([1, 66, 5], 64, 8, false), ([1, 63, 5], 64, 0, false), ([3, 64, 5], 58, 0, true), ([1, 62, 5], 49, 0, false)];
         let got = filter_blast(&list, [1, 64, 5], 12);
-        assert_eq!(got.iter().map(|e| e.id).collect::<Vec<_>>(), vec![98, 54, 64]);
+        assert_eq!(got[0].id, 98, "nearest first");
+        let mut ids = got.iter().map(|e| e.id).collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![54, 64, 98], "the order of equally near blocks is not part of the contract");
         assert_eq!(filter_blast(&list, [1, 64, 5], 1).len(), 1);
         // the chest's entry holds a block and a facing, nothing else: its contents were dropped by the blast, it comes back empty
-        assert_eq!((got[1].id, got[1].meta), (54, 2));
+        assert_eq!(got.iter().find(|e| e.id == 54).map(|e| e.meta), Some(2));
     }
 
     #[test]
