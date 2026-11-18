@@ -767,48 +767,60 @@ fn level_one_has_no_snow_cube_on_leaves() {
 #[test]
 fn zz_scan_cold() {
     big(|| {
-        let mut all: Vec<(f64, i64, f64, f64, i32, i32, f64, f64)> = Vec::new();
+        // (score, seed, cx, cz, yaw, here)
+        let mut ta: Vec<(f64, i64, i32, i32, i32, i32)> = Vec::new();
+        let mut hi: Vec<(f64, i64, i32, i32, i32, i32)> = Vec::new();
         for seed in 1..=48i64 {
-        let mut s = Sampler::new(&vanilla(seed)).unwrap();
-        let n = 1500i32;
-        let ids = s.gen.biome_source.get_noise_biomes(-n / 2, -n / 2, n, n);
-        let at = |x: f64, z: f64| -> i32 {
-            let (cx, cz) = ((x / 4.0).floor() as i32 + n / 2, (z / 4.0).floor() as i32 + n / 2);
-            if cx < 0 || cz < 0 || cx >= n || cz >= n { -1 } else { ids[(cz * n + cx) as usize] }
-        };
-        for cx in (-1000..=1000).step_by(100) {
-            for cz in (-1000..=1000).step_by(100) {
-                let here = at(cx as f64, cz as f64);
-                if matches!(here, 0 | 24 | 10 | 11 | 7) || here < 0 { continue; }
-                for yaw in (0..360).step_by(45) {
-                    let (mut tot, mut cold, mut hills) = (0.0, 0.0, 0.0);
-                    for r in (250..1000).step_by(75) {
-                        for da in (-20..=20).step_by(10) {
-                            let a = f64::from(yaw + da).to_radians();
-                            let (x, z) = (f64::from(cx) + (-a.sin()) * f64::from(r), f64::from(cz) + a.cos() * f64::from(r));
-                            let b = at(x, z);
-                            if b < 0 { continue; }
-                            tot += 1.0;
-                            if matches!(b, 5 | 19 | 12 | 13) { cold += 1.0; }
-                            if matches!(b, 19 | 13 | 3 | 20 | 34) { hills += 1.0; }
+            let mut s = Sampler::new(&vanilla(seed)).unwrap();
+            let n = 1500i32;
+            let ids = s.gen.biome_source.get_noise_biomes(-n / 2, -n / 2, n, n);
+            let at = |x: f64, z: f64| -> i32 {
+                let (cx, cz) = ((x / 4.0).floor() as i32 + n / 2, (z / 4.0).floor() as i32 + n / 2);
+                if cx < 0 || cz < 0 || cx >= n || cz >= n { -1 } else { ids[(cz * n + cx) as usize] }
+            };
+            for cx in (-1000..=1000).step_by(100) {
+                for cz in (-1000..=1000).step_by(100) {
+                    let here = at(cx as f64, cz as f64);
+                    if matches!(here, 0 | 24 | 10 | 11 | 7) || here < 0 { continue; }
+                    for yaw in (0..360).step_by(45) {
+                        for (rs, re, rstep, da_max, kind) in [(250, 1000, 75, 20, 0), (1300, 2700, 100, 15, 1)] {
+                            let (mut tot, mut hit) = (0.0, 0.0);
+                            let mut r = rs;
+                            while r < re {
+                                let mut da = -da_max;
+                                while da <= da_max {
+                                    let a = f64::from(yaw + da).to_radians();
+                                    let (x, z) = (f64::from(cx) + (-a.sin()) * f64::from(r), f64::from(cz) + a.cos() * f64::from(r));
+                                    let b = at(x, z);
+                                    if b >= 0 {
+                                        tot += 1.0;
+                                        let ok = if kind == 0 { matches!(b, 5 | 19) } else { matches!(b, 3 | 20 | 34 | 13 | 19) };
+                                        if ok { hit += 1.0; }
+                                    }
+                                    da += 10;
+                                }
+                                r += rstep;
+                            }
+                            if tot > 20.0 {
+                                let row = (hit / tot, seed, cx, cz, yaw, here);
+                                if kind == 0 { ta.push(row) } else { hi.push(row) }
+                            }
                         }
                     }
-                    if tot > 49.0 { all.push((cold / tot, seed, f64::from(cx), f64::from(cz), yaw, here, hills / tot, tot)); }
                 }
             }
         }
-        }
-        all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        ta.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        hi.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
         let mut out = String::from("
-BYCOLD
+TAIGA
 ");
-        for r in all.iter().take(10) { out += &format!("seed {} cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}
-", r.1, r.2, r.3, r.4, r.5, r.0, r.6); }
-        all.sort_by(|a, b| (b.6 + 0.3 * b.0).partial_cmp(&(a.6 + 0.3 * a.0)).unwrap());
-        out += "BYHILLS
+        for r in ta.iter().take(10) { out += &format!("{:?}
+", r); }
+        out += "HILLS
 ";
-        for r in all.iter().take(10) { out += &format!("seed {} cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}
-", r.1, r.2, r.3, r.4, r.5, r.0, r.6); }
+        for r in hi.iter().take(10) { out += &format!("{:?}
+", r); }
         panic!("{out}");
     });
 }
