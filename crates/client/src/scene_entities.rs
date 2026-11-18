@@ -601,6 +601,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                     v.flags = if sleeping { flag::SLEEPING_NOW } else { 0 } | if angry { flag::ANGRY_NOW } else { 0 };
                     // (alpha 2: the rank, the bandit bit and the activity byte, metadata 17 and 18)
                     crate::vox_show::apply_meta(&mut v, &full, s.i("voxact", 0).clamp(0, 255) as u8);
+                    v.look = u8::try_from(s.i("voxlook", -1)).ok();
                     crate::vox_show::apply_intent(&mut v, s.i("voxint", 0).clamp(0, 255) as u8);
                     // (VOX fisher: metadata index 21, the bobber; its tick is the rebuild's, `net_client::entities`)
                     v.hook = s.i("voxhook", 0);

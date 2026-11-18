@@ -134,13 +134,18 @@ impl Layers {
     }
 }
 
+/// The number that picks a villager's face: the server's fixed look (stable across reloads, restarts and between single player and a server), else the entity id.
+pub fn face_variant_of(look: &VoxLook) -> u32 {
+    look.look.map_or(look.salt as u32, u32::from)
+}
+
 /// The layers a villager wears, from an index: a villager without the overhaul (`prof` none) wears nothing.
 pub fn layers_in(ix: &Index, look: &VoxLook) -> Layers {
     let Some(prof) = look.prof else { return Layers::default() };
     let key = |f: &str| format!("{BIND_PREFIX}{f}");
     Layers {
         hat: ix.hat(prof).map(key),
-        face: ix.face(look.salt as u32).map(key),
+        face: ix.face(face_variant_of(look)).map(key),
         badge: ix.badge(i32::from(look.level)).map(key),
     }
 }
@@ -285,6 +290,30 @@ mod tests {
         // a negative entity id is just another number
         assert!(ix.face(-5i32 as u32).is_some());
         assert_eq!(Index::default().face(3), None);
+    }
+
+    /// Sync audit 1116 (1): the face follows the server's fixed look (metadata 19), never the network entity id, which is new at every load.
+    #[test]
+    fn the_face_follows_the_servers_look_not_the_entity_id() {
+        let t = tempfile::tempdir().unwrap();
+        for f in ["face_1.png", "face_2.png", "face_3.png", "face_4.png"] {
+            put(t.path(), f, &png(64));
+        }
+        let ix = Index::scan(&[t.path().to_path_buf()]);
+        let with = |look: Option<u8>, id: i32| VoxLook { prof: Some(Prof::Farmer), level: 2, salt: id, look, ..VoxLook::default() };
+        for l in [0u8, 37, 200, 255] {
+            // after a chunk reload (a new entity id) and for a second client (another id again): the same face
+            let first = layers_in(&ix, &with(Some(l), 11)).face;
+            assert!(first.is_some());
+            for id in [12, 5000, -3] {
+                assert_eq!(layers_in(&ix, &with(Some(l), id)).face, first, "look {l} id {id}");
+            }
+        }
+        // the looks spread over the pool
+        let seen: std::collections::HashSet<_> = (0..=255u8).filter_map(|l| layers_in(&ix, &with(Some(l), 1)).face).collect();
+        assert_eq!(seen.len(), 4);
+        // a server that sends no look: the entity id picks, as before
+        assert_eq!(layers_in(&ix, &with(None, 41)).face, ix.face(41).map(|f| format!("{BIND_PREFIX}{f}")));
     }
 
     #[test]

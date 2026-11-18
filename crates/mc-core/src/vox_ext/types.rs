@@ -412,6 +412,8 @@ pub struct VoxVillager {
     pub hook: i32,
     /// The client's tick (`Entity.ticks`) at which `hook` last changed, for the flight of the cast and the reel. Client only: the server never reads it.
     pub hook_tick: i32,
+    /// The fixed look the server sent (metadata 19, a byte of the uuid hash): picks the face, so it survives a chunk reload and a restart. Client-side only, never saved; `None`: no server value.
+    pub look: Option<u8>,
 }
 
 impl VoxVillager {
@@ -465,6 +467,7 @@ impl VoxVillager {
             fish_day: -1,
             hook: 0,
             hook_tick: 0,
+            look: None,
         }
     }
 }

@@ -207,7 +207,7 @@ impl World {
 
     /// Re-roll day (A3-3): a villager with new offers shows it (happy villager particles, `mob.villager.yes`) to a player within 32 blocks.
     fn vox_reroll_show(&mut self, e: &EntityBase, l: &LivingBase) {
-        if self.nearest_player(e.x, e.y, e.z, 32.0).is_none() {
+        if self.nearest_audience(e.x, e.y, e.z, 32.0).is_none() {
             return;
         }
         self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 14 });

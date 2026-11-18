@@ -286,6 +286,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
                 // (alpha 2: metadata index 18, the activity byte)
                 put("voxact", byte(d, mc_core::vox_ext::view::META_ACTIVITY as i32).unwrap_or(0).to_string());
                 // (AI-4: metadata index 20, the intent byte; an older server sends none)
+                // (the fixed look, metadata 19: the face; an older server sends none)
+                if let Some(l) = byte(d, mc_core::vox_ext::view::META_LOOK as i32) {
+                    put("voxlook", l.rem_euclid(256).to_string());
+                }
                 put("voxint", byte(d, mc_core::vox_ext::view::META_INTENT as i32).unwrap_or(0).rem_euclid(256).to_string());
                 // (VOX fisher: metadata index 21, the bobber; an older server sends none)
                 put("voxhook", int(d, mc_core::vox_ext::view::META_HOOK as i32).unwrap_or(0).to_string());
