@@ -415,7 +415,7 @@ mod h3 {
 
     use super::super::archers::{arrow_damage, can_shoot_now, ARROW_SPEED_CAP, DAMAGE, DAMAGE_LEVEL};
     use super::super::tactics::{Stance, WATCH_EXTRA, WATCH_TICKS};
-    use super::super::walk_tests::{at, dist, flat, put, run, spawn, vox_of};
+    use super::super::walk_tests::{at, flat, put, run, spawn};
     use super::{bow, count, guard, mob, pin, set_target, village_at_post, zombie_at, POST, SWORD};
     use crate::vox_ext::types::duty;
 
@@ -586,7 +586,7 @@ mod h3 {
         assert_eq!(w.vox_tactics_watch_cell(g), None, "the watch ran out");
         assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::Free));
         run(&mut w, 6300, 400);
-        assert!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_none(), "a record is forgotten after a while");
+        assert!(!w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&g), "a record is forgotten after a while");
     }
 
     #[test]
