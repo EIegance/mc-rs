@@ -1632,6 +1632,28 @@ impl World {
         Some((PHASE_REPAIR, (pos[0], pos[1], pos[2])))
     }
 
+    /// The cell a mason stands on to repair `t` (audit T9): beside it at its level, then one, two and three below (a hole high in a wall is
+    /// worked from the ground at its foot, `repair_reach2`; never from the wall's top), last one above (a hole in the ground); per level the side
+    /// nearest the mason (the village side of a wall). None found: the plain approach.
+    fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32)) -> (i32, i32, i32) {
+        for dy in [0, -1, -2, -3, 1] {
+            let mut best: Option<((i32, i32, i32), f64)> = None;
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let c = (t.0 + dx, t.1 + dy, t.2 + dz);
+                if self.vox_step_cell_ok(c.0, c.1, c.2) {
+                    let d = dist2(e, f64::from(c.0) + 0.5, e.y, f64::from(c.2) + 0.5);
+                    if best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((c, d));
+                    }
+                }
+            }
+            if let Some((c, _)) = best {
+                return c;
+            }
+        }
+        self.vox_approach(t)
+    }
+
     /// Hook 8b: the `PHASE_REPAIR` goal tick. The walk to a stand cell beside the damaged cell, then the work pose there for `damage::PLACE_TICKS`
     /// (the arm swings), then the block appears (`vox_threat_repair_do`). An unreachable cell is given up for the job's wait (`unreach`).
     #[allow(clippy::too_many_arguments)]
@@ -1649,11 +1671,11 @@ impl World {
         let (tx, ty, tz) = target;
         let pos = [tx, ty, tz];
         let now = self.time;
-        if dist2(e, f64::from(tx) + 0.5, f64::from(ty) + 0.5, f64::from(tz) + 0.5) > 3.5 * 3.5 {
+        if dist2(e, f64::from(tx) + 0.5, f64::from(ty) + 0.5, f64::from(tz) + 0.5) > repair_reach2(e.y, ty) {
             let s = match *stand {
                 Some(s) => s,
                 None => {
-                    let s = self.vox_approach(target);
+                    let s = self.vox_threat_repair_stand(e, target);
                     *stand = Some(s);
                     s
                 }
@@ -2020,6 +2042,16 @@ impl World {
             }
             aware::Ring::LookAround | aware::Ring::Ignored | aware::Ring::Plain => {}
         }
+    }
+}
+
+/// The squared reach of a mason's repair from feet height `feet_y` at a cell of height `ty`: 3.5 blocks, 4.5 for a cell two or more above its
+/// feet (a wall hole three blocks up, worked from the ground at the wall's foot: audit T9).
+fn repair_reach2(feet_y: f64, ty: i32) -> f64 {
+    if f64::from(ty) - feet_y >= 2.0 {
+        4.5 * 4.5
+    } else {
+        3.5 * 3.5
     }
 }
 
@@ -2487,6 +2519,27 @@ mod tests {
             struck |= rec(&w).threat.act == Act::Tell;
         }
         assert!(struck, "the director is not frozen for the days the world was old");
+    }
+
+    #[test]
+    fn a_hole_high_in_a_wall_is_worked_from_the_ground_on_the_masons_side() {
+        let mut w = world();
+        // a stone brick wall 4 high along z = 0 (y 64..=67) on the stone ground; one top block is gone
+        for x in 0..10 {
+            for y in 64..68 {
+                put(&mut w, x, y, 0, 98, 0);
+            }
+        }
+        put(&mut w, 5, 67, 0, 0, 0);
+        let mason = w.new_animal(MobKind::Pig, 5.5, 64.0, 3.5);
+        let stand = w.vox_threat_repair_stand(&mason.base, (5, 67, 0));
+        assert_eq!(stand, (5, 64, 1), "three below, on the mason's side of the wall");
+        let far = w.new_animal(MobKind::Pig, 5.5, 64.0, -3.5);
+        assert_eq!(w.vox_threat_repair_stand(&far.base, (5, 67, 0)), (5, 64, -1), "the other side for a mason out there");
+        // from that cell the hole is in reach; a cell at the mason's own height keeps the old reach
+        let d2 = 1.0 + 3.5 * 3.5;
+        assert!(d2 <= repair_reach2(64.0, 67));
+        assert!(d2 > repair_reach2(64.0, 65));
     }
 
     #[test]
