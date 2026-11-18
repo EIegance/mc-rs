@@ -747,12 +747,15 @@ mod tests {
         w.vox_threat_tell_tick(0);
         let alive = w.vox_threat_census(1);
         // (the tell judged the siege again with the walls it sees: the horde is at least the one asked for)
+        // (a first wave of it only: the rout counts the dead against the whole horde the record plans)
         let n = alive.len();
+        let total = rec(&w).threat.assault.count() as usize;
         assert!(n >= 6, "{n}");
         assert!(!w.vox_siege_step(0, 1, &alive));
         let rout = w.vox.as_ref().unwrap().rt.threat.siege[&1].plan.rout_pct as usize;
-        let dead = (rout * n).div_ceil(100);
-        assert!(w.vox_siege_step(0, 1, &alive[dead..]), "{dead} of {n} dead is a rout");
+        let dead = (rout * total).div_ceil(100);
+        assert!((1..=n).contains(&dead), "{dead} of {n} spawned, {total} planned");
+        assert!(w.vox_siege_step(0, 1, &alive[dead..]), "{dead} of {total} dead is a rout");
         assert!(!w.vox_siege_step(0, 1, &alive[dead - 1..]));
         w.day_time = 24_000 * 20 + sg::WITHDRAW_TOD;
         assert!(w.vox_siege_step(0, 1, &alive), "time to go");

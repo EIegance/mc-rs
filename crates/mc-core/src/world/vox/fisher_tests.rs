@@ -61,7 +61,8 @@ fn trace(w: &World, id: u64, t: i64) {
         Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
         _ => 0,
     };
-    eprintln!("TRACE t={t} phase={ph} act={} fish={} hook={:?} pos={:?} work_day={}", v.activity, fish_today(&v, 0), fx::unpack(v.hook), at(w, id), v.work_day);
+    let fs = w.vox.as_ref().unwrap().rt.fishing.get(&id).map(|f| (format!("{:?}", f.stage), f.until, f.cur, f.spots.len()));
+    eprintln!("TRACE t={t} fs={fs:?} phase={ph} act={} fish={} hook={:?} pos={:?} work_day={}", v.activity, fish_today(&v, 0), fx::unpack(v.hook), at(w, id), v.work_day);
 }
 
 #[test]

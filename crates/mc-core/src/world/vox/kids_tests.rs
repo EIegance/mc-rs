@@ -216,12 +216,8 @@ fn k1_a_free_bed_licenses_one_birth_and_the_child_holds_it_until_it_grows_up() {
     assert_eq!(children(&w), 1, "one free bed, one child: full");
     // a second free bed: room for one more
     bed(&mut w, 12, 8);
-    {
-        let cfg = w.vox.as_ref().unwrap().cfg.clone();
-        let beds = w.vox_poi_near(0, 61, 0, cfg.breed_bed_radius, 16, |id| id == 26);
-        let v = vox_of(&w, a);
-        eprintln!("TRACE beds={:?} kids={} bred_day={} points={} claimed={:?}", beds.iter().map(|b| (b.x, b.y, b.z)).collect::<Vec<_>>(), w.vox_kids_near(0, 61, 0, cfg.breed_bed_radius), v.bred_day, food::inventory_points(&cfg, &v.inventory), beds.iter().map(|b| w.vox_claimed_by_other(false, [b.x, b.y, b.z], a)).collect::<Vec<_>>());
-    }
+    // (`put` writes the sections without the block hook: the chunk's list of beds is built again)
+    w.vox_poi_forget_chunk(0, 0);
     breed(&mut w, a, 2);
     assert_eq!(children(&w), 2);
     breed(&mut w, a, 3);
