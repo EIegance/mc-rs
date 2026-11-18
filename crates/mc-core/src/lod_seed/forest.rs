@@ -336,16 +336,26 @@ pub fn trees_near(seed: i64, cx: i32, cz: i32, mut biome_of: impl FnMut(i32, i32
 /// What a biome's forest is on average (levels 4 and up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stats {
-    /// Trees that grow in a chunk (the tries that are not under an earlier canopy).
+    /// Trees that grow in a chunk (the tries that are not blocked).
     pub per_chunk: f32,
     /// Leaf blocks of one tree.
     pub leaf_blocks: f32,
     /// The most common leaf type.
     pub leaf: u8,
+    /// The fraction of the ground columns whose top is a leaf (from above, the canopy's cover).
+    pub cover: f32,
+    /// The canopy's height over the ground (the top leaf's row + 1) at 32 evenly spaced quantiles of the covered columns, ascending.
+    pub tops: [u8; 32],
 }
 
-/// The averages of the biome's tree list over a fixed sample of chunks (seed-independent, so a node's statistics do not depend on where it is).
+static STATS: [std::sync::OnceLock<Option<Stats>>; 256] = [const { std::sync::OnceLock::new() }; 256];
+
+/// The averages of the biome's tree list over a fixed sample of chunks (seed-independent, so a node's statistics do not depend on where it is; made once).
 pub fn stats(biome: u8) -> Option<Stats> {
+    *STATS[biome as usize].get_or_init(|| compute_stats(biome))
+}
+
+fn compute_stats(biome: u8) -> Option<Stats> {
     forest_of(biome)?;
     let (mut trees, mut blocks, mut kinds) = (0u32, 0u64, [0u32; 4]);
     let mut i = 0;
@@ -361,7 +371,41 @@ pub fn stats(biome: u8) -> Option<Stats> {
         return None;
     }
     let leaf = (0..4u8).max_by_key(|&k| (kinds[k as usize], 3 - k)).unwrap_or(OAK);
-    Some(Stats { per_chunk: trees as f32 / i as f32, leaf_blocks: blocks as f32 / trees as f32, leaf })
+    // the canopy seen from above: per ground column the highest leaf row + 1, over a sample of 192 chunks (a tree's own chunk and its neighbours' reaching in)
+    let (mut covered, mut cols) = (0u64, 0u64);
+    let mut hist = [0u64; MAX_TOP as usize + 2];
+    for k in 0..192 {
+        let (cx, cz) = (k * 7 + 3, 100 - k * 3);
+        let mut top = [0u8; 256];
+        for (x, z, t) in trees_near(0x5EED, cx, cz, |_, _| biome) {
+            t.for_each_leaf(|dx, dy, dz| {
+                let (lx, lz) = (x + dx, z + dz);
+                if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                    let c = (lz * 16 + lx) as usize;
+                    top[c] = top[c].max((dy + 1) as u8);
+                }
+            });
+        }
+        for &h in &top {
+            cols += 1;
+            if h > 0 {
+                covered += 1;
+                hist[(h as usize).min(MAX_TOP as usize + 1)] += 1;
+            }
+        }
+    }
+    let mut tops = [1u8; 32];
+    let mut acc = 0u64;
+    let mut h = 0usize;
+    for (q, t) in tops.iter_mut().enumerate() {
+        let want = (covered as f64 * (q as f64 + 0.5) / 32.0) as u64;
+        while acc <= want && h < hist.len() {
+            acc += hist[h];
+            h += 1;
+        }
+        *t = h.saturating_sub(1).clamp(1, MAX_TOP as usize + 1) as u8;
+    }
+    Some(Stats { per_chunk: trees as f32 / i as f32, leaf_blocks: blocks as f32 / trees as f32, leaf, cover: covered as f32 / cols.max(1) as f32, tops })
 }
 
 /// The leaf blocks counted in the voxels of a far node (levels 2 and up): `blocks[((vy - vy0) * 32 + vz) * 32 + vx]`.
@@ -372,11 +416,13 @@ pub struct Canopy {
     pub leaf: Vec<u8>,
     /// The highest voxel row that holds leaves (`vy0 - 1`: none).
     pub top_vy: i64,
+    /// Levels 4 and up: the voxel columns (`vz * 32 + vx`) whose canopy lies inside their ground voxel: it is the leaves' voxel instead (the row holding the ground's top).
+    pub ground: Vec<bool>,
 }
 
 impl Canopy {
     pub fn new(vy0: i64, ny: usize) -> Canopy {
-        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1 }
+        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1, ground: vec![false; 1024] }
     }
 
     pub fn add(&mut self, vx: usize, vy: i64, vz: usize, blocks: f32, leaf: u8) {

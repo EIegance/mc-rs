@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 3;
+pub const SAMPLER_VERSION: u32 = 4;
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
@@ -432,21 +432,32 @@ impl Sampler {
                 }
             }
         } else {
-            let mut known: HashMap<u8, Option<forest::Stats>> = HashMap::new();
+            // (a voxel column is a chunk or more: it holds the canopy with the chance of the biome's cover, as tall as a column of the list's canopy, a draw from
+            // its quantiles: stacked leaf voxels up to the row of the top, or the ground voxel's own top when the canopy lies inside it)
             for vz in 0..32usize {
                 for vx in 0..32usize {
                     let c = &cols[vz * 32 + vx];
                     if !c.plantable() || c.g as i64 + size >= top_cap {
                         continue;
                     }
-                    let Some(st) = *known.entry(c.biome).or_insert_with(|| forest::stats(c.biome)) else { continue };
-                    let n = st.per_chunk * (size * size) as f32 / 256.0;
-                    let p = 1.0 - (-n).exp();
+                    let Some(st) = forest::stats(c.biome) else { continue };
                     let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
-                    if forest::u01(forest::mix(seed, wx, wz, 0xCA90_0000 | level as u32)) >= p {
+                    let h = forest::mix(seed, wx, wz, 0xCA90_0000 | level as u32);
+                    // (the canopy of a column is never denser than 0.9: the leaf voxels are whole)
+                    if forest::u01(h) >= (st.cover / 0.9).min(1.0) {
                         continue;
                     }
-                    can.add(vx, (c.g as i64).div_euclid(size) + 1, vz, n * st.leaf_blocks / p, st.leaf);
+                    let top = c.g as i64 + st.tops[((h >> 8) % 32) as usize] as i64;
+                    let (vg, vc) = ((c.g as i64).div_euclid(size), top.div_euclid(size));
+                    let full = (size * size * size) as f32;
+                    if vc > vg {
+                        for vy in vg + 1..=vc {
+                            can.add(vx, vy, vz, full, st.leaf);
+                        }
+                    } else {
+                        can.add(vx, vg, vz, full, st.leaf);
+                        can.ground[vz * 32 + vx] = true;
+                    }
                 }
             }
         }
@@ -641,7 +652,9 @@ impl Sampler {
                     for vy in 0..32usize {
                         let lo = (sy as i64 * 32 + vy as i64) * size;
                         let mut v = c.voxel(lo, size);
-                        if lo > c.s as i64 {
+                        // (the leaves over the ground; at levels 4 and up where the canopy lies inside the ground voxel, they are the row that holds the ground's top)
+                        let swap = canopy.as_ref().is_some_and(|cn| cn.ground[vz * 32 + vx]) && lo <= c.s as i64 && (c.s as i64) < lo + size;
+                        if lo > c.s as i64 || swap {
                             if let Some((blocks, leaf)) = canopy.as_ref().and_then(|cn| cn.get(vx, sy as i64 * 32 + vy as i64, vz)) {
                                 // (a leaf voxel of a mip: the type in meta bits 0..1, the LK-3 fill quartile in bits 2..3; open sky over a canopy)
                                 let fill = (blocks / (size * size * size) as f32).min(1.0);
