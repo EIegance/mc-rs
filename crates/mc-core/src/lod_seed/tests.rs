@@ -763,26 +763,27 @@ fn level_one_has_no_snow_cube_on_leaves() {
     assert!(total > 100 && on_leaves * 50 < total, "snow on leaves {on_leaves} of {total}; what the level-1 snow voxels stand on: {under:?}");
 }
 
-// TEMP scan (removed before the final commit): where a cold forest / hills lie, to frame the lod-fix3 shots
+// TEMP scan (removed before the final commit)
 #[test]
 fn zz_scan_cold() {
     big(|| {
-        let mut s = Sampler::new(&vanilla(4242)).unwrap();
+        let mut all: Vec<(f64, i64, f64, f64, i32, i32, f64, f64)> = Vec::new();
+        for seed in 1..=48i64 {
+        let mut s = Sampler::new(&vanilla(seed)).unwrap();
         let n = 1500i32;
         let ids = s.gen.biome_source.get_noise_biomes(-n / 2, -n / 2, n, n);
         let at = |x: f64, z: f64| -> i32 {
             let (cx, cz) = ((x / 4.0).floor() as i32 + n / 2, (z / 4.0).floor() as i32 + n / 2);
             if cx < 0 || cz < 0 || cx >= n || cz >= n { -1 } else { ids[(cz * n + cx) as usize] }
         };
-        let mut rows: Vec<(f64, f64, i32, i32, f64, f64, f64)> = Vec::new();
-        for cx in (-1500..=1500).step_by(128) {
-            for cz in (-1500..=1500).step_by(128) {
+        for cx in (-1000..=1000).step_by(100) {
+            for cz in (-1000..=1000).step_by(100) {
                 let here = at(cx as f64, cz as f64);
                 if matches!(here, 0 | 24 | 10 | 11 | 7) || here < 0 { continue; }
                 for yaw in (0..360).step_by(45) {
                     let (mut tot, mut cold, mut hills) = (0.0, 0.0, 0.0);
-                    for r in (300..1500).step_by(100) {
-                        for da in (-30..=30).step_by(10) {
+                    for r in (250..1000).step_by(75) {
+                        for da in (-20..=20).step_by(10) {
                             let a = f64::from(yaw + da).to_radians();
                             let (x, z) = (f64::from(cx) + (-a.sin()) * f64::from(r), f64::from(cz) + a.cos() * f64::from(r));
                             let b = at(x, z);
@@ -792,16 +793,22 @@ fn zz_scan_cold() {
                             if matches!(b, 19 | 13 | 3 | 20 | 34) { hills += 1.0; }
                         }
                     }
-                    if tot > 40.0 { rows.push((f64::from(cx), f64::from(cz), yaw, here, cold / tot, hills / tot, tot)); }
+                    if tot > 49.0 { all.push((cold / tot, seed, f64::from(cx), f64::from(cz), yaw, here, hills / tot, tot)); }
                 }
             }
         }
-        rows.sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap());
-        let mut out = String::from("\nBYCOLD\n");
-        for r in rows.iter().take(8) { out += &format!("cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}\n", r.0, r.1, r.2, r.3, r.4, r.5); }
-        rows.sort_by(|a, b| (b.5 + 0.5 * b.4).partial_cmp(&(a.5 + 0.5 * a.4)).unwrap());
-        out += "BYHILLS\n";
-        for r in rows.iter().take(8) { out += &format!("cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}\n", r.0, r.1, r.2, r.3, r.4, r.5); }
+        }
+        all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        let mut out = String::from("
+BYCOLD
+");
+        for r in all.iter().take(10) { out += &format!("seed {} cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}
+", r.1, r.2, r.3, r.4, r.5, r.0, r.6); }
+        all.sort_by(|a, b| (b.6 + 0.3 * b.0).partial_cmp(&(a.6 + 0.3 * a.0)).unwrap());
+        out += "BYHILLS
+";
+        for r in all.iter().take(10) { out += &format!("seed {} cam ({}, {}) yaw {} here {} cold {:.2} hills {:.2}
+", r.1, r.2, r.3, r.4, r.5, r.0, r.6); }
         panic!("{out}");
     });
 }
