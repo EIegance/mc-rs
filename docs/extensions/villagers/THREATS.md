@@ -87,7 +87,7 @@ behind it), and a slower, smaller way in:
 | a fence gate in the wall | Gate | zombies beat it down (300 ticks, shared by up to 3) | the gate |
 | a house door in the wall | Door | the same (240 ticks, vanilla's break time) | the door (both halves, one entry) |
 | sealed, weak blocks (dirt, wood, glass, wool), thin enough for the horde | Weak wall | zombies beat a 1 x 2 hole through every layer (200-300 ticks per block, shared) | the hole, at most the scale's blocks |
-| sealed, strong, low enough for the horde's ramp | Ramp | zombies with dirt in the hand pile a one-wide stair (h(h-1)/2 blocks) against the wall, one block per 60 ticks, and walk over | the dirt, dug away afterwards |
+| sealed, strong, low enough for the horde's ramp | Ramp | zombies with dirt in the hand pile a one-wide stair (h(h-1)/2 blocks) against the wall, one block per 60 ticks, and walk over | none: the dirt is the horde's siege works and crumbles after the siege (section 14) |
 | sealed, strong, thick or too high to ramp | Breach | the horde waits 8 blocks back while the sapper walks at the wall | the sapper's blocks |
 | no sapper today and too high to ramp | Hold | the horde stands at the wall till dawn; only the spiders climb. The wall won | none |
 
@@ -154,8 +154,7 @@ at a time, never below 5 adults, never the Consul, so a save in the middle neith
 
 - **Where:** in the village's record in `mcrs_villages.dat` (key `Threat`, an int array, version 2: the threat state, the assessment, the last
   measured defences, the counts, then the ledger). An absent or unknown array is "no threat, empty ledger".
-- **One entry:** position; the original block id and meta; the cause (beaten, blast, ramp, off-screen); whether the threat *added* the block
-  (ramp dirt); the event day; the tick it broke; waiting / in repair. 6 ints = 24 bytes. Caps: 48 per event, 192 per village (4616 bytes).
+- **One entry:** position; the original block id and meta; the cause (beaten, blast, off-screen); the event day; the tick it broke; waiting / in repair. 6 ints = 24 bytes. Caps: 48 per event, 192 per village (4616 bytes).
 - **At the cap** the block is simply not broken: the zombie gives up on it (the horde holds), the blast leaves it standing.
 - **Lifetime:** an entry is deleted when the mason repaired it, when somebody else's block is written into that cell, or **16 days** after it broke.
 - **No items:** breaking a recorded block drops nothing (the ledger is where the block is), so a rebuilt wall duplicates nothing and a player's
@@ -171,7 +170,7 @@ at a time, never below 5 adults, never the Consul, so a save in the middle neith
 - **No materials.** In its work hours, before its own work, the mason walks to a stand cell beside the entry (`PHASE_REPAIR`, work class),
   works there visibly for 10 s (the work pose, the arm swinging), then the original block appears. Not during a strike or an alarm.
 - **Pace:** 16 blocks per mason per day. Two masons take different entries (claims are runtime only, 60 s without progress frees one).
-- **Order:** the wall first, bottom up, then doors and gates, then containers and the rest, last the ramp dirt (top down). Inside a class:
+- **Order:** the wall first, bottom up, then doors and gates, then containers and the rest (ramp dirt is not the masons' work: section 14). Inside a class:
   nearest to the village centre.
 - **The player always wins:** every block write into a ledger cell is looked at (one set lookup while any ledger has entries): somebody else's
   block there deletes the entry at once; ramp dirt that is no longer the threat's dirt deletes its entry; a repaired block the player breaks is
@@ -194,6 +193,7 @@ at a time, never below 5 adults, never the Consul, so a save in the middle neith
 | Awareness rules, ledger rules | code, unit tests |
 | World: dawn director (also unloaded villages), counts (masons, livestock, wealth), defence probes, tells, live strike (waves, steering, gate / door / weak wall / ramp / breach / gap / hold), retreat, door break hook, sapper blast, loss caps and death count, off-screen and pending results, credit, watch look, Consul / fetch / flee errands, bell hook, mason pick / walk / pose / quota, player edits | code, world tests (not compiled) |
 | Client | nothing new: a ramper's dirt is its vanilla held item; a sapper is a creeper with a longer fuse |
+| Siege logistics (sections 12-17): plan, musters, fair spawns, waves, formation, rout, stragglers, siege works, targeting | code on `vox-siege`, unit and world tests (not compiled) |
 | Later | a chronicle row for a night nobody saw; TACTICS reading the rung side; pathing quality of the steered horde to be judged in play |
 
 ## 11. For the playtest
@@ -202,3 +202,94 @@ at a time, never below 5 adults, never the Consul, so a save in the middle neith
 2. A low stone wall: the dirt in the zombies' hands, the stair, the dig-away after.
 3. A thick high wall: the sapper's long hiss, archers shooting it, the hole rebuilt.
 4. Leave the village before dusk and come back: the off-screen result, the dead counted, the rebuilt wall on a later day.
+
+---
+
+# Siege logistics (branch `vox-siege`, 2026-11-17)
+
+Written without a compile or a run, on top of `vox-threats`. Pure rules with unit tests: `vox_ext/threat/siege.rs`. World side with world
+tests: `world/vox/threat/siege.rs` (a child module of `threat.rs`; its hooks there are marked `VOX-SIEGE hook a..i`). No settings, no new
+packets, no client change. Where this part differs from sections 2-8 above (the ramp dirt, the single muster point), this part wins.
+
+## 12. The plan: where the horde gathers and how it differs each night (`siege::plan`)
+
+The plan is a pure function of (seed, village, day, side) and the stored assessment. It is never saved: the live siege, a reload in the middle
+of the night and the off-screen fight compute the same one.
+
+| Village | Shape | What it looks like |
+|---|---|---|
+| any, horde under 8, or a wall the horde can only hold at | **Column** | everything from one side |
+| walled (any entry but Hold), 8+ zombies and skeletons | Column 60 %, **Feint** 40 % | the main force at its ONE entry (unchanged rule); a quarter of the plain zombies show themselves at another side of the wall (68-112 degrees round), 6 blocks outside the ring, for 30-60 s, then walk round to the entry |
+| open | **Pincer** 45 %, **Ring** 25 % (horde 14+), Column the rest | two groups (60 / 40) from two sides 90-135 degrees apart; or three (40 / 30 / 30), a loose ring |
+
+- **A walled village is never surrounded on the ground:** the wall's reward stays "one place to hold". Only the feint and the spiders (who take
+  the flank group and climb there) come from elsewhere.
+- **Muster cells** (per group): 24-40 blocks outside the ring (else 8-20), loaded, standable, not inside another village's ring, block light
+  7 or less; the direction may slip a sixteenth. All lit: the darkest is taken (light moves a muster, it never cancels a siege). An open
+  village's main muster drifts a sixteenth either way per night; a walled one faces its entry.
+- **Fair spawns:** never inside the ring (by construction), never within 24 blocks of a player, never inside a player's view cone (140 degrees
+  wide, 80 blocks; no line-of-sight trace, so it errs on the strict side). A watched muster is fed from 16, 32 or 48 blocks further out and the
+  mob walks in ("they gather"). All watched: the tell waits; the strike takes the furthest cell unless a player stands within 24 of it (a siege
+  cannot be stared away). Unloaded muster ground: the existing rule (the siege goes off-screen).
+- **Waves:** under 8 mobs one wave; under 16 two (60 / 40 or 50 / 50); else three (50 / 30 / 20, 40 / 35 / 25 or thirds). 45-75 s apart, counted
+  from the strike's time of day and from the points already spent (a reload restarts nothing). The dusk muster shows the first wave only; later
+  waves arrive from beyond the muster. An empty field calls the next wave at once. Sappers still lead the first wave.
+- **Moments** (one siege in three, one at most): the **rearguard** (when the horde turns back, 2-3 zombies that are inside fight on), or the
+  **late flank** (open villages: the last wave and the witch come from a flank).
+
+## 13. Formation, rout, stragglers
+
+- **Approach:** zombies in front; skeletons in ranks of five 4+ blocks behind the wait point, the witch at the rear (`siege::slot`). While a
+  sapper walks at the wall the zombies wait in ranks too. Skeletons stay steered (no bow goal) until the entry is open: nothing shoots over a wall.
+- **Rout:** the horde turns back when 60-80 % (per night) of the whole planned horde is dead, when the loss caps are used up (unchanged), or at
+  22 500 (before the sun; the window still ends at 23 000). Waves that have not come yet do not come.
+- **Stragglers:** whoever reaches the muster, and whoever is left at the end, is an ordinary monster again: zombies and skeletons burn, spiders
+  calm down, a witch stays a witch to hunt down. **A sapper never becomes an ordinary creeper:** with no player within 32 blocks it is removed;
+  seen, it stays harmless (no fuse goal), walks off and may despawn.
+
+## 14. The siege works: the ramp's dirt (`siege::Works`)
+
+- **Who and how:** unchanged: only rampers (the zombies with dirt in the hand), one block per 3 s, bottom layer first, against the entry column.
+- **Not in the repair ledger.** The dirt is the horde's own list on the threat record (`ThreatState::works`, saved as a tail after the ledger; an
+  absent tail is "none"). Masons never see it, it uses no ledger room, and it has no expiry into the world: a cell leaves the list only when its
+  block is gone or is somebody else's block. Ledger entries with `added` are only read from older saves.
+- **After the siege it crumbles by itself:** as soon as the siege is over (ended, routed, withdrawn, or a later day), top down, no drops; one
+  block per 5 s with the break particles while a player is within 64 blocks, all at once when nobody is. A cell in an unloaded chunk waits in the
+  list until it is loaded: nothing is forgotten, so nothing is left as litter. Dirt that grew grass is still the horde's.
+- **The player mid-siege:** digging a ramp block is an ordinary dig (the dirt drops); the cell leaves the works and a ramper places it again, but
+  the rampers carry only the ramp's blocks and half again: dig enough and they run out, and the horde holds at the wall. A block the player puts
+  into a ramp cell is the player's (it never crumbles). Once the ramp was finished and the horde went over, it is not rebuilt.
+- **Caps:** at most the assessment's ramp blocks standing (10), 16 cells per village; a new ramp waits while an older siege's dirt still stands.
+
+## 15. Who they go for (`siege::Focus`)
+
+Only mobs a threat spawned are touched; every other monster, and every siege mob after the siege, is vanilla.
+
+- **Outside, on the march:** steered mobs have no targets; they go for the entry. A player is not ignored: a mob a player **hits** always turns
+  on him, and a player within 6 blocks **peels off** the nearest, at most a quarter of the horde per player (two at least, never more than half).
+  The crew beating the gate works on unless hit. Rampers and sappers never turn (a sapper lights when someone stands within 3).
+- **The leash:** a peeled mob whose player is 20+ blocks away goes back to its objective. Nobody kites the horde away from the village.
+- **Inside:** each mob has a focus from its spawn number. **Raiders** (75 % with one player there) take villagers and guards as targets and
+  not players; they hit back at whoever hits them. **Hunters** (25 %, +10 per further player up to 45 %, +15 in a flank group) keep the vanilla
+  set: players first. Spiders and witches are hunters by nature. The share is exact and spread through the spawn order: one of the first four
+  mobs is a hunter.
+- **Nobody calls the horde:** a siege mob's revenge does not alert the others (vanilla zombies call every zombie around): hitting one turns one.
+- **Guards and golems draw aggro the vanilla way:** whoever hits a mob becomes its revenge target, so a guard pulls a hunter off the player.
+- **The Consul and the bell:** nobody is sent at the Consul; the objective inside is the bell, where he stands to ring: the danger is the place.
+
+## 16. Seeded, and the same off-screen
+
+- **Seeded per night** (hash of seed, village, day): the side, the shape, the flank, the muster's drift, the number of waves, their shares and
+  gap, the rout share, the feint's time, the moment, where the first hunter falls. **Not random at all:** sizes, composition, the entry, the caps
+  (the assessment). **Left to the world:** what released mobs do (vanilla AI), and the fair-spawn shifts (they depend on where players look).
+- **Off-screen:** the fight reads the same plan through one number, its pressure on the points: a feint or a pincer against under 6 guards
+  110 %, else 95 %; a ring 105 % against under 4 guards, else 90 %. Ramps place nothing off-screen, so there are no works to clean.
+- **Cost:** the plan is 3 hashes, recomputed on demand. Per siege setup at most 27 ground searches per group. Per strike step: one nearest-player
+  query per steered mob. With no siege works anywhere: one empty check per village per second and one empty-set lookup per block write.
+
+## 17. For the playtest (logistics)
+
+1. An open town on several nights: column, pincer and ring; the waves; the withdrawal before dawn.
+2. Stand on the wall and stare at the muster at dusk: nothing appears in view; they walk in from further out.
+3. A low stone wall: dig the ramp away twice; the rampers run out and the horde holds. Leave the ramp: it crumbles after the siege.
+4. Stand in the gateway: a few turn on you, the rest keep beating the gate; run 20 blocks: they go back.

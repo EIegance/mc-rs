@@ -20,6 +20,8 @@
 
 pub mod aware;
 pub mod damage;
+// VOX-SIEGE: the siege's logistics (the plan, the fair-spawn and targeting rules, the siege works)
+pub mod siege;
 
 use super::hostile::hash;
 use super::types::tier;
@@ -360,6 +362,9 @@ pub struct ThreatState {
     pub pending_blocks: i32,
     /// The village's damage ledger: what threats broke and the masons still have to repair. It outlives the threat that filled it.
     pub ledger: damage::Ledger,
+    /// VOX-SIEGE: the blocks the horde added (ramp dirt). Never in the ledger; they crumble when the siege is over and outlive the threat record's
+    /// reset like the ledger does.
+    pub works: siege::Works,
 }
 
 impl ThreatState {
@@ -374,6 +379,7 @@ impl ThreatState {
             livestock: self.livestock,
             wealth: self.wealth,
             ledger: self.ledger.clone(),
+            works: self.works.clone(),
             ..Default::default()
         }
     }
@@ -429,6 +435,8 @@ impl ThreatState {
         ];
         debug_assert_eq!(o.len(), HEAD);
         self.ledger.encode_into(&mut o);
+        // VOX-SIEGE: the siege works, a tail after the ledger (absent when empty)
+        self.works.encode_into(&mut o);
         o
     }
 
@@ -461,6 +469,7 @@ impl ThreatState {
             livestock: (a[25] >> 8) & 0xFF,
             wealth: ((a[25] >> 16) & 0xFF).min(100) as u8,
             ledger: damage::Ledger::decode(&a[HEAD..]),
+            works: siege::Works::decode(a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..])..).unwrap_or(&[])),
         }
     }
 }
@@ -731,6 +740,12 @@ pub struct Outcome {
 /// (seed, village, day) is the only luck, +-20. Losses never pass the caps. It reads the same assessment the live siege would have spent: walls count
 /// in the smaller assault and in [`defence_power`]; a horde that holds at the wall never gets further than "held".
 pub fn resolve_offscreen(kind: Kind, a: &Assault, d: &Defences, caps: &LossCaps, seed: i64, village: i32, day: i64) -> Outcome {
+    resolve_offscreen_with(kind, a, d, caps, seed, village, day, 100)
+}
+
+/// VOX-SIEGE: [`resolve_offscreen`] with the siege plan's pressure (`siege::Plan::pressure_pct`: percent of the points that count).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_offscreen_with(kind: Kind, a: &Assault, d: &Defences, caps: &LossCaps, seed: i64, village: i32, day: i64, pressure_pct: i32) -> Outcome {
     let luck = (hash(seed, SALT_FIGHT, village as i64, day, kind as i64) % 41) as i32 - 20;
     match kind {
         Kind::None => Outcome::default(),
@@ -741,7 +756,7 @@ pub fn resolve_offscreen(kind: Kind, a: &Assault, d: &Defences, caps: &LossCaps,
             Outcome { grade, livestock: (caps.livestock * grade as i32 / 2).min(caps.livestock), ..Default::default() }
         }
         Kind::Siege => {
-            let ratio = a.points() * 400 / (defence_power(d) + 10) + luck;
+            let ratio = a.points() * pressure_pct.clamp(50, 150) / 100 * 400 / (defence_power(d) + 10) + luck;
             let mut grade: u8 = if ratio < 70 {
                 0
             } else if ratio < 110 {

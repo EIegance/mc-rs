@@ -295,6 +295,13 @@ impl Ledger {
         Ledger { entries, credit }
     }
 
+    /// VOX-SIEGE: how many ints of `a` [`Ledger::encode_into`] wrote (what follows them is the siege works' tail). It counts what was written, not
+    /// what `decode` keeps.
+    pub fn saved_ints(a: &[i32]) -> usize {
+        let n = a.first().copied().unwrap_or(0).max(0) as usize;
+        (2 + INTS.saturating_mul(n)).min(a.len())
+    }
+
     /// The saved size in bytes: 8 + 24 per entry (worst case 192 entries = 4616 bytes per village).
     pub fn saved_bytes(&self) -> usize {
         4 * (2 + INTS * self.entries.len())
