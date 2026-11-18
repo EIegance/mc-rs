@@ -172,7 +172,23 @@ fn table(want: usize) -> Vec<String> {
                 }
             }
         }
-        out.push(format!("{name} ({} sites)", found.len()));
+        // the list on flat ground: the covered fraction of the chunks, the trees a chunk and what a chunk's tries leave
+        let (mut cov, mut ntrees, mut chunks) = (0u32, 0u32, 0u32);
+        for &(ax, az) in &found {
+            for cx in ax + 1..=ax + 3 {
+                for cz in az + 1..=az + 3 {
+                    let mut seen = [false; 256];
+                    let trees = mc_core::lod_seed::forest::trees_of_chunk(SEED, cx, cz, ids[0]);
+                    ntrees += trees.len() as u32;
+                    for t in &trees {
+                        t.for_each_leaf(|dx, _, dz| seen[((t.z as i32 + dz) * 16 + t.x as i32 + dx) as usize] = true);
+                    }
+                    cov += seen.iter().filter(|&&b| b).count() as u32;
+                    chunks += 1;
+                }
+            }
+        }
+        out.push(format!("{name} ({} sites) ideal: cover {:.3}, trees/chunk {:.1}", found.len(), cov as f32 / (chunks.max(1) * 256) as f32, ntrees as f32 / chunks.max(1) as f32));
         out.push(real.line("  real"));
         out.push(list.line("  list"));
     }
