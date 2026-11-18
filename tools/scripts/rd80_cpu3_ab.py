@@ -50,7 +50,7 @@ def main():
                 st["other_clients"] = busy
                 result[side][name].append(st)
                 sp = "  ".join(f"{n} {st.get('sp_' + n, 0):.3f}({st.get('spmax_' + n, 0):.1f})" for n in SHOW)
-                print(f"{name} round {rnd} {side}: main {st['main_ms']:.2f} ms  p99 {st['main_p99']:.1f}  max {st['main_max']:.1f}  fps {st["fps"]:.0f}  rt work {st.get("rt_work", 0):.2f}  gpu {st.get("gpu_ms", 0):.2f}  (other clients {busy})\n    {sp}", flush=True)
+                print(f"{name} round {rnd} {side}: main {st['main_ms']:.2f} ms  p99 {st['main_p99']:.1f}  max {st['main_max']:.1f}  fps {st['fps']:.0f}  rt work {st.get('rt_work', 0):.2f}  gpu {st.get('gpu_ms', 0):.2f}  (other clients {busy})\n    {sp}", flush=True)
                 a.out.write_text(json.dumps(result, indent=1), encoding="utf-8")
         if a.shots:
             pa, pb = a.shots / f"A-{name}.png", a.shots / f"B-{name}.png"
