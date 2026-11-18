@@ -400,6 +400,10 @@ pub struct VoxVillager {
     pub to: Option<[i32; 3]>,
     /// H2 (`Vox` V5, `Walks`): the delivery walks started today (cleared at the dawn evaluation; `u8::MAX`: nothing left to carry today).
     pub walks: u8,
+    /// K1 (children, `vox_ext::kids`; runtime, never saved): a child's growth rate in twentieths of a tick per tick (`kids::GROW_UNKNOWN`: not known yet, rebuilt at
+    /// the next check; a grown villager that still holds a rate grew up in this session and picks its trade) and the village's share of it (`kids::village_points`).
+    pub kid_grow: u8,
+    pub kid_vill: u8,
 }
 
 impl VoxVillager {
@@ -447,6 +451,8 @@ impl VoxVillager {
             carry: None,
             to: None,
             walks: 0,
+            kid_grow: crate::vox_ext::kids::GROW_UNKNOWN,
+            kid_vill: 0,
         }
     }
 }

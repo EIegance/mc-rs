@@ -293,10 +293,11 @@ fn a5_6_the_duty_of_the_day_sends_a_worker_to_another_station_in_the_last_slot()
 #[test]
 fn a5_6_babies_take_longer_to_grow_up() {
     let mut w = flat(cfg0());
-    assert_eq!(w.vox_baby_age(), -48000);
+    // (K1, children: 54000 is the full pace, 45 min; `vox_ext::kids` slows it by the village)
+    assert_eq!(w.vox_baby_age(), -54000);
     let id = w.vox_spawn_baby(1.5, 61.0, 1.5, VoxVillager::fresh(-1)).expect("a baby");
     match &w.entity_map[&id] {
-        Entity::PathMob(m) => assert_eq!(m.age, -48000),
+        Entity::PathMob(m) => assert_eq!(m.age, -54000),
         _ => panic!("a mob"),
     }
     let mut c = cfg0();

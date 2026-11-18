@@ -450,7 +450,8 @@ pub struct VoxConfig {
     pub hours_early_start: i32,
     /// Alpha 5: Time of day at which a librarian, cartographer or nitwit starts the day.
     pub hours_late_start: i32,
-    /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000).
+    /// Alpha 5: Ticks a baby villager takes to grow up (most mobs take 24000). K1 (children): at the full pace of a fed child in a good village (54000 = 45 min);
+    /// a hungry child grows at half that pace (90 min), a starving one not at all (`vox_ext::kids::growth_rate`).
     pub growth_baby_ticks: i32,
     /// Alpha 5: Percent of the guards on duty by day (the rest are off duty, arms folded).
     pub duty_day_watch_share: i32,
@@ -871,7 +872,7 @@ impl Default for VoxConfig {
             elder_work_end: 7000,
             hours_early_start: 500,
             hours_late_start: 3000,
-            growth_baby_ticks: 48000,
+            growth_baby_ticks: 54000,
             duty_day_watch_share: 33,
             duty_night_watch_share: 67,
             duty_full_moon_share: 100,

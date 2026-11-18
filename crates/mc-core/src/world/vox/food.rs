@@ -320,7 +320,10 @@ impl World {
         // a free bed: nobody's claim, a head block with room above
         let (ex, ey, ez) = Self::vox_cell_of(e);
         let beds = self.vox_poi_near(ex, ey, ez, cfg.breed_bed_radius, 16, |id| id == 26);
-        let mut free = false;
+        // K1 (children, `kids.rs`): a child sleeps in the family's bed and holds a free bed for when it grows up: a birth needs one more free bed than there are
+        // children around (else one free bed licensed a birth every day)
+        let kids = if cfg.parts.work { self.vox_kids_near(ex, ey, ez, cfg.breed_bed_radius) } else { 0 };
+        let mut free = 0;
         for b in beds.iter().take(24) {
             if my_bed == Some([b.x, b.y, b.z]) {
                 continue;
@@ -329,11 +332,13 @@ impl World {
                 continue;
             }
             if self.vox_block(b.x, b.y + 1, b.z) == 0 && self.vox_block(b.x, b.y + 2, b.z) == 0 {
-                free = true;
-                break;
+                free += 1;
+                if free > kids {
+                    break;
+                }
             }
         }
-        if !free {
+        if free <= kids {
             return;
         }
         // pay
@@ -345,6 +350,10 @@ impl World {
         let mut child_vox = VoxVillager::fresh(-1);
         if cfg.jobs_nitwit_one_in > 0 && l.random.next_int_bounded(cfg.jobs_nitwit_one_in) == 0 {
             child_vox.prof = Prof::Nitwit;
+        }
+        if cfg.parts.work {
+            // K1: born fed (the parents paid for it): no meal on its first evening, no missed meal at its first dawn
+            child_vox.flags |= flag::ATE;
         }
         if let Some(Entity::PathMob(m)) = self.entity_map.get_mut(&pid) {
             if let Some(arc) = m.vil.vox.as_mut() {
