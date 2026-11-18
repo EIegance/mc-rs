@@ -452,6 +452,47 @@ mod tests {
         assert!(e.issues().iter().any(|i| i.path == "layers.biome_sizes[0].size"));
     }
 
+    /// wg-size-fix: an edit of a biome's Size reaches every preview at once: the content hash (the maps' feed token), the 3D view's keys and the
+    /// map engine's inputs change, and the map then makes other biome ids.
+    #[test]
+    fn a_size_edit_remakes_the_map_and_the_3d_view() {
+        use crate::gen3d::{Change3d, Keys};
+        use crate::map::{Change, MapEngine};
+        let mut e = editor();
+        // a rare biome: desert at weight 0.2
+        let table: Vec<Value> = e.doc()["layers"]["biome_table"].as_array().unwrap().iter().map(|r| if r[0] == json!(2) { json!([2, 0.2]) } else { r.clone() }).collect();
+        apply(&mut e, |_| Op::Set("layers.biome_table".into(), Value::Array(table)), 0.0);
+        let (hash0, cfg0) = (e.hash().to_string(), e.cfg().gen.clone());
+        let keys0 = Keys::of(7, &cfg0);
+        let mut engine = MapEngine::new(1);
+        assert_eq!(engine.set_inputs(7, &cfg0), Change::All);
+        assert_eq!(engine.set_inputs(7, &cfg0), Change::None);
+        apply(&mut e, |d| set_size(d, 2, 4.0), 10.0);
+        assert_ne!(e.hash(), hash0, "the content hash follows the size");
+        assert_eq!(Keys::of(7, &e.cfg().gen).change_from(&keys0), Change3d::Everything);
+        assert_eq!(engine.set_inputs(7, &e.cfg().gen), Change::All);
+        // the generator makes other biomes with the size
+        let ids = |g: &mc_worldgen_config::GenConfig| mc_core::biome_source::BiomeSource::with_gen_config(7, g).get_biomes(-1024, -1024, 2048, 2048);
+        assert_ne!(ids(&cfg0), ids(&e.cfg().gen));
+        // every other edit of the layer lists does the same
+        for (path, value) in [
+            ("layers.placements", json!([])),
+            ("layers.rare_variants", json!([])),
+            ("layers.sub_biomes", json!([])),
+            ("layers.regions", json!([])),
+            ("layers.biome_sizes", json!([{"biome": 2, "size": 3.0}, {"biome": 4, "size": 0.5}])),
+            ("layers.biome_sizes", json!([])),
+            ("layers.zoom_count", json!(5)),
+        ] {
+            let before = (e.hash().to_string(), Keys::of(7, &e.cfg().gen));
+            apply(&mut e, |_| Op::Set(path.into(), value.clone()), 20.0);
+            if e.hash() != before.0 {
+                assert_eq!(Keys::of(7, &e.cfg().gen).change_from(&before.1), Change3d::Everything, "{path}");
+                assert_eq!(engine.set_inputs(7, &e.cfg().gen), Change::All, "{path}");
+            }
+        }
+    }
+
     #[test]
     fn the_three_lists_are_added_edited_and_removed() {
         let mut e = editor();
