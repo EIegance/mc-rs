@@ -32,6 +32,9 @@ use crate::vox_ext::threat::{self as th, aware, damage, Act, Entry, Kind};
 use crate::vox_ext::types::{act, flag};
 use std::collections::{HashMap, HashSet};
 
+// VOX-SIEGE: the siege's logistics (`threat/siege.rs`: the plan, musters, waves, targeting, the siege works)
+pub mod siege;
+
 /// Times of day: the siege musters at dusk (the tell: the horde gathers at the tree line), strikes after dark and is over by dawn; the wolves pace
 /// at the fields in the morning and strike at midday.
 const SIEGE_MUSTER_TOD: i64 = 13_000;
@@ -203,6 +206,9 @@ pub struct ThreatRt {
     pub cells: Option<HashSet<[i32; 3]>>,
     /// The last tick each village's pending results were looked at.
     pub pending_at: HashMap<i32, i64>,
+    /// VOX-SIEGE: the live sieges' logistics by village id, and every siege-works cell of every village (`None`: rebuild at the next block write).
+    pub siege: HashMap<i32, siege::SiegeRt>,
+    pub works_cells: Option<HashSet<[i32; 3]>>,
 }
 
 /// A block that stands in a mob's way (a wall).
@@ -475,6 +481,8 @@ impl World {
             self.vox_threat_apply_pending(vi);
             self.vox_threat_apply_credit(vi);
         }
+        // VOX-SIEGE hook h: the works of a finished siege crumble
+        self.vox_siege_works_tick(day, now);
     }
 
     fn vox_threat_set_act(&mut self, vi: usize, a: Act) {
@@ -487,13 +495,15 @@ impl World {
     /// resolved; the result waits as pending work for the next load. Nothing touches a chunk here.
     fn vox_threat_offscreen(&mut self, vi: usize, day: i64) {
         let seed = self.vox_threat_seed();
+        // VOX-SIEGE hook i: the off-screen fight reads the same plan the live siege would have followed
+        let pressure = self.vox_siege_pressure(vi);
         let vid = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(0, |r| r.id);
         self.vox_threat_finish(vid);
         let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return };
         let t = &mut rec.threat;
         let caps = th::LossCaps::of(t.kind, rec.adults, rec.guards, t.livestock);
         let a = scaled(&t.assault, t.points_left, t.points);
-        let out = th::resolve_offscreen(t.kind, &a, &t.defences.unwrap_or_default(), &caps, seed, rec.id, day);
+        let out = th::resolve_offscreen_with(t.kind, &a, &t.defences.unwrap_or_default(), &caps, seed, rec.id, day, pressure);
         t.pending_villagers = (out.villagers - t.lost_villagers).max(0);
         t.pending_guards = (out.guards - t.lost_guards).max(0);
         t.pending_livestock = (out.livestock - t.lost_livestock).max(0);
@@ -879,6 +889,8 @@ impl World {
                 t.points = a.points();
                 t.assault = a;
                 live.probe = probe;
+                // VOX-SIEGE hook a: the siege's plan and its groups' muster points (the main one becomes the anchor)
+                self.vox_siege_setup(vi, &mut live);
                 self.vox_threat_plan_entry(&mut live, a.entry, gap, &a);
             }
         }
@@ -985,6 +997,10 @@ impl World {
 
     /// Spawns up to `SPAWN_PER_STEP` of the planned mobs at the anchor while fewer than the assault's live budget are alive and points are left.
     fn vox_threat_spawn_wave(&mut self, vi: usize, vid: i32, alive: i32, strike: bool) {
+        // VOX-SIEGE hook b: a siege spawns by its plan (waves, groups, never in a player's view)
+        if self.vox_siege_spawn_wave(vi, vid, alive, strike) {
+            return;
+        }
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
         let (a, mut left) = (rec.threat.assault, rec.threat.points_left);
         let Some(mut live) = self.vox.as_ref().and_then(|v| v.rt.threat.live.get(&vid)).cloned() else { return };
@@ -1098,10 +1114,15 @@ impl World {
 
     /// Gives a steered mob its vanilla goals and targets back (a fresh set of its kind; a skeleton's bow attack again), optionally with a first walk.
     fn vox_threat_release(&mut self, id: u64, to: Option<[i32; 3]>) {
+        // VOX-SIEGE hook f: a siege mob's focus (a raider takes no player target; nobody's revenge calls the horde)
+        let focus = self.vox_siege_focus_of(id);
         self.vox_threat_with_mob(id, |w, m| {
             let fresh = w.new_animal(m.kind, m.base.x, m.base.y, m.base.z);
             m.goals = fresh.goals;
             m.targets = fresh.targets;
+            if let Some(f) = focus {
+                siege::apply_focus(m, f);
+            }
             if m.kind == MobKind::Skeleton {
                 World::skeleton_update_attack_type(&mut m.goals, &mut m.nav, m.living.equipment[0].as_ref());
             }
@@ -1232,8 +1253,10 @@ impl World {
         let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return };
         let (spent, left, a, d) = (caps.spent(&rec.threat), rec.threat.points_left, rec.threat.assault, rec.threat.defences.unwrap_or_default());
         let Some(spawned_any) = self.vox.as_ref().and_then(|v| v.rt.threat.live.get(&vid)).map(|l| l.spawned.iter().sum::<i32>() > 0) else { return };
+        // VOX-SIEGE hook d: the leash of peeled mobs; the rout on losses and the withdrawal before the sun
+        let spent = spent || self.vox_siege_step(vi, vid, alive);
         if spent {
-            // every cap used up: the horde turns back towards its muster point
+            // every cap used up (or the horde broke): it turns back towards its muster point
             self.vox_threat_retreat(vid);
             self.vox_threat_set_act(vi, Act::Aftermath);
             return;
@@ -1265,6 +1288,10 @@ impl World {
 
     /// Where a steered mob of a siege goes now, by its role and the entry.
     fn vox_threat_steer(&mut self, live: &Live, id: u64, mr: MobRt, p: [f64; 3], now: i64) {
+        // VOX-SIEGE hook c: the peel on a player, the feint, the ranks at the wait point
+        if self.vox_siege_steer(live, id, mr, p, now) {
+            return;
+        }
         let walk = |w: &mut World, to: [i32; 3]| {
             if d2p(p, to) > 4.0 {
                 w.vox_threat_walk(id, to, 1.0, now, true);
@@ -1384,6 +1411,8 @@ impl World {
                 if now % RAMP_PLACE_TICKS != 0 {
                     return;
                 }
+                // VOX-SIEGE hook g: a block a player dug out of the ramp is placed again (while the dirt lasts)
+                live.done = self.vox_siege_ramp_rewind(&live.work);
                 let Some(&cell) = live.work.get(live.done) else {
                     self.vox_threat_ramp_done(live, alive);
                     return;
@@ -1445,7 +1474,12 @@ impl World {
     /// The horde or the pack turns back: steered again, towards the anchor, free to despawn.
     fn vox_threat_retreat(&mut self, vid: i32) {
         let ids: Vec<u64> = self.vox.as_ref().map(|v| v.rt.threat.mobs.iter().filter(|(_, m)| m.vid == vid).map(|(i, _)| *i).collect()).unwrap_or_default();
+        // VOX-SIEGE hook e: the rearguard fights on
+        let stay = self.vox_siege_rearguard(vid);
         for id in ids {
+            if stay.contains(&id) {
+                continue;
+            }
             self.vox_threat_with_mob(id, |_, m| {
                 strip(m);
                 m.living.can_despawn = true;
@@ -1498,6 +1532,13 @@ impl World {
         let mut ids: Vec<(u64, bool)> = self.vox.as_ref().map(|v| v.rt.threat.mobs.iter().filter(|(_, m)| m.vid == vid).map(|(i, m)| (*i, m.released)).collect()).unwrap_or_default();
         ids.sort_unstable();
         for (id, released) in ids {
+            // VOX-SIEGE hook e: a left-over sapper is never released as an ordinary creeper
+            if self.vox_siege_straggler(id) {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.threat.mobs.remove(&id);
+                }
+                continue;
+            }
             if !released {
                 self.vox_threat_release(id, None);
             }
@@ -1508,6 +1549,7 @@ impl World {
         }
         if let Some(v) = self.vox.as_mut() {
             v.rt.threat.live.remove(&vid);
+            v.rt.threat.siege.remove(&vid);
             v.rt.threat.fetch.remove(&vid);
         }
     }
@@ -1546,20 +1588,9 @@ impl World {
 
     /// Ramp dirt: recorded as an ADDED block, then placed. `false`: the cell is not free or the ramp is at its cap.
     pub(in crate::world) fn vox_threat_ramp_place(&mut self, vi: usize, x: i32, y: i32, z: i32) -> bool {
-        if !damage::junk(self.vox_block(x, y, z)) {
-            return false;
-        }
-        let now = self.time;
-        let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return false };
-        let (event, ev) = (rec.threat.day, (rec.threat.day & 0xFFF) as i32);
-        let cap = (rec.threat.assault.ramp_blocks as usize).clamp(1, damage::MAX_RAMP);
-        let ramp = rec.threat.ledger.entries.iter().filter(|e| e.added && e.event == ev).count();
-        if ramp >= cap || rec.threat.ledger.has([x, y, z]) || !rec.threat.ledger.record(damage::Entry::ramp([x, y, z]), event, now) {
-            return false;
-        }
-        self.vox_threat_dirty();
-        self.set_block_with_metadata(x, y, z, 3, 0, 3);
-        true
+        // VOX-SIEGE hook g: the ramp's dirt is the horde's own list (the siege works), NOT a ledger entry: the masons never dig it away, it
+        // crumbles when the siege is over (`damage::Entry::ramp` and `added` entries are only read from older saves now)
+        self.vox_siege_ramp_place(vi, x, y, z)
     }
 
     /// The blocks a blast of `power` at `c` would take (a sphere of radius `power * 1.3`, never larger than vanilla's rays reach at that power),
@@ -1686,6 +1717,8 @@ impl World {
     /// repair or another block), the entry is deleted: the cell is the player's, the masons never touch it. Ramp dirt that is no longer the
     /// threat's dirt is deleted the same way. Cost: one set lookup per block write while any ledger holds entries; nothing else.
     pub(in crate::world) fn vox_threat_block_changed(&mut self, x: i32, y: i32, z: i32) {
+        // VOX-SIEGE hook h: a block written into a siege-works cell
+        self.vox_siege_block_changed(x, y, z);
         let Some(vox) = self.vox.as_deref_mut() else { return };
         if vox.rt.threat.cells.is_none() {
             let s: HashSet<[i32; 3]> = vox.villages.iter().flat_map(|r| r.threat.ledger.entries.iter().map(|e| e.pos)).collect();
@@ -2377,13 +2410,12 @@ mod tests {
         assert!(w.vox_threat_ramp_place(0, 1, 64, 0));
         assert!(!w.vox_threat_ramp_place(0, 2, 64, 0), "the ramp's cap");
         assert_eq!(w.get_block(0, 64, 0), 3);
-        assert_eq!(rec(&w).threat.ledger.entries.len(), 2, "the dirt is still the threat's after its own write");
-        let e = rec(&w).threat.ledger.entries[0];
-        assert!(w.vox_threat_repair_do(0, e));
-        assert_eq!(w.get_block(0, 64, 0), 0);
-        // the player replaced the other with cobble: it stays and the entry goes
-        put(&mut w, 1, 64, 0, 4, 0);
+        // VOX-SIEGE: the dirt is in the siege works, not in the ledger (the crumbling: `threat/siege.rs` tests)
         assert!(rec(&w).threat.ledger.is_empty());
+        assert_eq!(rec(&w).threat.works.cells.len(), 2, "the dirt is still the horde's after its own write");
+        // the player replaced one with cobble: it stays and the cell leaves the works
+        put(&mut w, 1, 64, 0, 4, 0);
+        assert_eq!(rec(&w).threat.works.cells, vec![[0, 64, 0]]);
         assert_eq!(w.get_block(1, 64, 0), 4);
     }
 
