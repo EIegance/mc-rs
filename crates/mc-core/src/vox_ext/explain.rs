@@ -37,14 +37,17 @@ pub struct PriceFactors {
     pub happy: f64,
     /// `clamped / (size x happy)`: 1 unless the product left `price.min ..= price.max`.
     pub clamp: f64,
-    /// The personal step: `1 + fee` for a stranger, else 1, times the defender's discount ([`PriceFactors::with_defender`]).
+    /// The personal step: `1 + fee` for a stranger, else 1.
     pub stranger: f64,
+    /// The defender's discount (`moments::defender_mult`; 1.0 for none), its own last step ([`PriceFactors::with_defender`]; audit M2: folded
+    /// into the fee it showed as a smaller "stranger fee", and as a negative "rounding" for a member).
+    pub defender: f64,
 }
 
 impl PriceFactors {
-    /// The factors with a defender's discount (`moments::defender_mult`, 1.0 for none) folded into the personal step.
+    /// The factors with a defender's discount (`moments::defender_mult`, 1.0 for none).
     pub fn with_defender(mut self, mult: f64) -> PriceFactors {
-        self.stranger *= mult;
+        self.defender = mult;
         self
     }
 
@@ -55,7 +58,7 @@ impl PriceFactors {
 
     /// The multiplier the player pays; equals [`trades::player_mult`] of the member multiplier.
     pub fn mult(&self) -> f64 {
-        self.member_mult() * self.stranger
+        self.member_mult() * self.stranger * self.defender
     }
 }
 
@@ -65,7 +68,7 @@ pub fn price_factors(adults: i32, h: i32, who: Who, cfg: &VoxConfig) -> PriceFac
     let happy = super::happiness::price_happy(h, cfg);
     let raw = size * happy;
     let clamp = if raw > 0.0 { raw.clamp(cfg.price_min, cfg.price_max) / raw } else { 1.0 };
-    PriceFactors { who, size, happy, clamp, stranger: if who.pays_fee() { 1.0 + cfg.price_stranger_fee } else { 1.0 } }
+    PriceFactors { who, size, happy, clamp, stranger: if who.pays_fee() { 1.0 + cfg.price_stranger_fee } else { 1.0 }, defender: 1.0 }
 }
 
 /// What a price row counts.
@@ -79,13 +82,14 @@ pub enum Mode {
     Scaled,
 }
 
-/// The price of one offer in pieces: `base` whole units, four steps in tenths (size, happiness, clamp, stranger fee), `shown` the units the offer really asks
-/// for (or gives). `base x 10 + sum of the steps = shown x 10`, always; the fourth step carries the rounding.
+/// The price of one offer in pieces: `base` whole units, five steps in tenths (size, happiness, clamp, stranger fee, defender discount), `shown` the
+/// units the offer really asks for (or gives). `base x 10 + sum of the steps = shown x 10`, always; the last step that is there carries the rounding
+/// (the fee step without a discount, so a price without one reads as before; the discount step with one).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Breakdown {
     pub mode: Mode,
     pub base: i32,
-    pub steps: [i32; 4],
+    pub steps: [i32; 5],
     pub shown: i32,
 }
 
@@ -109,14 +113,16 @@ pub fn breakdown(o: &VoxOffer, f: &PriceFactors) -> Breakdown {
     // the running value after each factor, in tenths; a scaled offer divides (a dearer village gives fewer items)
     let b = f64::from(base) * 10.0;
     let after = |m: f64| if mode == Mode::Scaled { b / m } else { b * m };
+    let fee_end = if (f.defender - 1.0).abs() < 1e-12 { shown * 10 } else { after(f.member_mult() * f.stranger).round() as i32 };
     let c = [
         b.round() as i32,
         after(f.size).round() as i32,
         after(f.size * f.happy).round() as i32,
         after(f.member_mult()).round() as i32,
+        fee_end,
         shown * 10,
     ];
-    Breakdown { mode, base, steps: [c[1] - c[0], c[2] - c[1], c[3] - c[2], c[4] - c[3]], shown }
+    Breakdown { mode, base, steps: [c[1] - c[0], c[2] - c[1], c[3] - c[2], c[4] - c[3], c[5] - c[4]], shown }
 }
 
 /// The breakdowns of all stored offers, in order.
@@ -205,6 +211,29 @@ mod tests {
         assert_eq!(s.shown, 17, "10 x 1.71 = 17.1");
         assert!(s.steps[3] > 50, "the fee is the big last step: {s:?}");
         assert_eq!(m.steps[..3], s.steps[..3], "the same first three steps");
+        assert_eq!((m.steps[4], s.steps[4]), (0, 0), "no discount, no discount step");
+    }
+
+    #[test]
+    fn a_defenders_discount_is_its_own_step_after_the_fee() {
+        let c = cfg();
+        let o = sell(10, 1);
+        for who in [Who::Stranger, Who::Member] {
+            let plain = price_factors(20, 50, who, &c);
+            let f = plain.with_defender(0.8);
+            assert!((f.mult() - plain.mult() * 0.8).abs() < 1e-9);
+            assert_eq!(pct(f.stranger), pct(plain.stranger), "the fee reads as the fee: {who:?}");
+            assert_eq!(pct(f.defender), -20);
+            let b = breakdown(&o, &f);
+            assert_eq!(b.total_tenths(), b.shown * 10, "{who:?}");
+            assert_eq!(b.shown, trades::priced_offer(&o, f.mult(), &c).primary.size, "{who:?}");
+            assert!(b.steps[4] < 0, "the discount takes money off: {b:?}");
+            if who == Who::Stranger {
+                assert!(b.steps[3] > 50, "the whole fee, not fee x discount: {b:?}");
+            } else {
+                assert_eq!(b.steps[3], 0, "a member pays no fee: {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -893,8 +893,8 @@ mod tests {
         let o = vox_ui::Offer { a: ItemStack::new(388, 10, 0), b: None, r: ItemStack::new(297, 1, 0), uses: 1, max: 5, tier: 2 };
         let plain = offer_lines(&o, None);
         assert_eq!(plain, vec!["\u{a7}7Stock 4/5".to_string(), "\u{a7}7Apprentice offer".to_string()]);
-        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50 };
-        let row = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, shown: 17 };
+        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50, defender_pct: 0 };
+        let row = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, defender: 0, shown: 17 };
         let with = offer_lines(&o, Some((&parts, &row)));
         assert_eq!(&with[..2], &plain[..]);
         assert_eq!(with[2], "\u{a7}7Price: 17");

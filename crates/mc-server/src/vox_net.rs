@@ -306,7 +306,7 @@ pub fn price_message_of(window: i32, network_id: i32, f: &PriceFactors, rows: &[
         Who::NoLedger => ch::who::NO_LEDGER,
         Who::NoVillage => ch::who::NO_VILLAGE,
     };
-    let parts = ch::PriceParts { who, size_pct: explain::pct(f.size) as i16, happy_pct: explain::pct(f.happy) as i16, clamp_pct: explain::pct(f.clamp) as i16, stranger_pct: explain::pct(f.stranger) as i16 };
+    let parts = ch::PriceParts { who, size_pct: explain::pct(f.size) as i16, happy_pct: explain::pct(f.happy) as i16, clamp_pct: explain::pct(f.clamp) as i16, stranger_pct: explain::pct(f.stranger) as i16, defender_pct: explain::pct(f.defender) as i16 };
     let n = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let rows = rows
         .iter()
@@ -322,6 +322,7 @@ pub fn price_message_of(window: i32, network_id: i32, f: &PriceFactors, rows: &[
             happy: n(b.steps[1]),
             clamp: n(b.steps[2]),
             stranger: n(b.steps[3]),
+            defender: n(b.steps[4]),
             shown: n(b.shown),
         })
         .collect();
@@ -1056,13 +1057,23 @@ mod tests {
         assert_eq!((parts.size_pct, parts.happy_pct), (20, -5));
         assert_eq!(out.len(), 2);
         for (o, b) in out.iter().zip(&rows) {
-            let sum = i32::from(o.base) * 10 + i32::from(o.size) + i32::from(o.happy) + i32::from(o.clamp) + i32::from(o.stranger);
+            let sum = i32::from(o.base) * 10 + i32::from(o.size) + i32::from(o.happy) + i32::from(o.clamp) + i32::from(o.stranger) + i32::from(o.defender);
             assert_eq!(sum, i32::from(o.shown) * 10, "the wire row adds up");
             assert_eq!(i32::from(o.shown), b.shown);
         }
         assert_eq!((out[0].mode, out[1].mode), (ch::price_mode::SELL, ch::price_mode::BUY));
         let off = mc_core::vox_ext::VoxConfig { ui_price_breakdown: false, ..Default::default() };
         assert!(price_message_of(3, 77, &f, &rows, &off).is_none());
+        // a defender's discount (audit M2): the fee still reads +50 %, the discount is its own step
+        let d = f.with_defender(0.8);
+        let rows = explain::breakdowns(&offers, &d);
+        let Some(Message::Price { parts, rows: out, .. }) = price_message_of(3, 77, &d, &rows, &cfg) else { panic!("a Price message") };
+        assert_eq!((parts.stranger_pct, parts.defender_pct), (50, -20));
+        for o in &out {
+            let sum = i32::from(o.base) * 10 + i32::from(o.size) + i32::from(o.happy) + i32::from(o.clamp) + i32::from(o.stranger) + i32::from(o.defender);
+            assert_eq!(sum, i32::from(o.shown) * 10, "the wire row adds up with the discount");
+        }
+        assert!(out[0].defender < 0, "{:?}", out[0]);
     }
 
     #[test]
