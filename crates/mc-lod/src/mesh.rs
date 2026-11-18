@@ -6,7 +6,8 @@
 //!
 //! ```text
 //! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], bit 29: [`FLAG_CUT`]) | leaf depth - 1 30..32 (LK-3)
-//! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0)
+//! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0;
+//!         `0xFE` marks a skirt, `0xF1..=0xF3` a risen column top and `0xE0..=0xEF` a morph wall of the level morph, see [`crate::morph`])
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
 //! along the face's first axis and `h` along its second ([`face_axes`]). Faces: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X (vanilla's order).
@@ -329,12 +330,19 @@ fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &C
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true, false)
+    mesh_impl(s, n, table, tinted, true, false, false)
 }
 
 /// [`mesh_section`] plus the cut walls of the LOD / real seam ([`FLAG_CUT`]): what the renderer draws.
 pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true, true)
+    mesh_impl(s, n, table, tinted, true, true, false)
+}
+
+/// [`mesh_section_cut`] plus the level morph's data ([`crate::morph`]): the faces of the column tops carry their rise toward the parent level's top (they merge only
+/// with faces of the same rise) and the morph walls follow the quads of each side direction. With the shader's morph weight at 0 the picture is
+/// [`mesh_section_cut`]'s. Faces the caller tints by biome keep their biome and do not rise (the client tints none since LK-4).
+pub fn mesh_section_morph(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    mesh_impl(s, n, table, tinted, true, true, true)
 }
 
 /// The light of the cut wall of voxel `p` on side `face` (horizontal), or `None` when the wall is not kept: the wall is hidden against an opaque neighbour, lies on a
@@ -381,11 +389,14 @@ fn cut_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], f
 }
 
 /// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count); `cut` adds the cut walls.
-fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool) -> SectionMesh {
+#[allow(clippy::too_many_arguments)]
+fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool, morph: bool) -> SectionMesh {
     let mut out = SectionMesh::default();
     if s.is_all_air() {
         return out;
     }
+    // (the level morph: the rise of every column top, None when it is off or nothing of the section rises)
+    let rises = if morph { crate::morph::rise_map(s, n, table) } else { None };
     // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
@@ -422,8 +433,17 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         continue;
                     }
                     let st = voxel::state(a);
-                    let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
+                    let mut biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
                     let water = table.is_water(a);
+                    // (the level morph: the up face and the side faces of a column top carry its rise; the map holds opaque tops only, so never water or leaves)
+                    if let Some(r) = &rises {
+                        if biome == 0 && face != FACE_DOWN {
+                            let k = r.get(p);
+                            if k != crate::morph::NOT_TOP {
+                                biome = crate::morph::top_byte(k);
+                            }
+                        }
+                    }
                     // (the voxel above, if it is in a section that is not there, counts as open)
                     let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
                     let depth = if leaf_depths && table.is_leaves(a) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
@@ -435,11 +455,63 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                 merge_slice(&mut cells, face, slice, &mut out);
             }
         }
+        // (the morph walls of this side direction follow its faces: the list stays sorted by direction, the renderer's face runs hold them)
+        if let Some(r) = &rises {
+            if face >= FACE_NORTH {
+                morph_walls(s, n, table, r, face, &mut cells, &mut out);
+            }
+        }
     }
     cards(s, table, &mut out);
     out.surface = surface_of(s, n);
     skirts(s, n, table, &mut out);
     out
+}
+
+/// The level morph's walls of one side direction ([`crate::morph`]). Two column tops of the same height that stand side by side have no face between them. When
+/// the owner's top rises more than the neighbour's, a slit opens under the owner's lifted top, seen from the neighbour's side: the wall closes it. It is a
+/// side face of the owner's voxel that the shader draws *above* the voxel, from `1 + m * bottom` to `1 + m * top` voxels over its floor (no height without the
+/// morph); state = the owner's, light = the open voxel above the neighbour. Equal bytes merge along the border. A neighbour top one voxel lower that would end
+/// above the owner's top (its rise greater by two or more) is not covered: the level switch pops there as before.
+fn morph_walls(s: &Section, n: &Neighbors<'_>, table: &ClassTable, rises: &crate::morph::RiseMap, face: u8, cells: &mut [u64; SECTION_DIM * SECTION_DIM], out: &mut SectionMesh) {
+    use crate::morph::{get_ext, is_top, rise_at, wall_byte, NOT_TOP};
+    let (au, av, an) = face_axes(face);
+    let step: i32 = if face_positive(face) { 1 } else { -1 };
+    for slice in 0..SECTION_DIM {
+        let mut any = false;
+        for v in 0..SECTION_DIM {
+            for u in 0..SECTION_DIM {
+                let mut p = [0usize; 3];
+                p[au] = u;
+                p[av] = v;
+                p[an] = slice;
+                cells[v * SECTION_DIM + u] = 0;
+                let ra = rises.get(p);
+                if ra == NOT_TOP || ra == 0 {
+                    continue;
+                }
+                let mut b = [p[0] as i32, p[1] as i32, p[2] as i32];
+                b[an] += step;
+                // (the neighbour: a column top at the same height; inside the section the map has it, across the border it is worked out from the neighbour section)
+                let rb = match rises.at(b[0], b[1], b[2]) {
+                    Some(NOT_TOP) => continue,
+                    Some(r) => r,
+                    None if is_top(s, n, table, b[0], b[1], b[2]) => rise_at(s, n, table, b[0], b[1], b[2]),
+                    None => continue,
+                };
+                if rb >= ra {
+                    continue;
+                }
+                let light = get_ext(s, n, b[0], b[1] + 1, b[2]).map_or(OPEN_LIGHT, voxel::light);
+                let st = voxel::state(s.get(p[0], p[1], p[2]));
+                cells[v * SECTION_DIM + u] = 1 << 32 | (wall_byte(ra, rb) as u64) << 24 | (light as u64) << 16 | st as u64;
+                any = true;
+            }
+        }
+        if any {
+            merge_slice(cells, face, slice, out);
+        }
+    }
 }
 
 /// V2-1: the level skirts. A solid voxel on a horizontal border of the section whose neighbour across the border is solid too has no face (the wall is
@@ -1112,6 +1184,100 @@ mod tests {
 
     fn ground(top: usize) -> Section {
         section(move |_, y, _| if y <= top { v(STONE) } else { 0 })
+    }
+
+    fn morph(s: &Section, n: &Neighbors<'_>) -> SectionMesh {
+        mesh_section_morph(s, n, &table(), &|_, _| false)
+    }
+
+    fn cut(s: &Section, n: &Neighbors<'_>) -> SectionMesh {
+        mesh_section_cut(s, n, &table(), &|_, _| false)
+    }
+
+    #[test]
+    fn a_section_whose_tops_do_not_rise_meshes_as_before() {
+        // ground to y = 11: every top is the upper voxel of its group, the parent's top is the same
+        let s = ground(11);
+        assert_eq!(morph(&s, &Neighbors::default()), cut(&s, &Neighbors::default()));
+        // and the plain entry points never carry morph bytes
+        let low = ground(10);
+        assert!(cut(&low, &Neighbors::default()).solid.iter().all(|q| q[1] >> 24 == 0));
+        assert!(mesh(&low).solid.iter().all(|q| q[1] >> 24 == 0));
+    }
+
+    #[test]
+    fn a_ground_in_the_lower_half_of_its_groups_rises_one_as_one_quad_with_its_rim() {
+        let s = ground(10);
+        let m = morph(&s, &Neighbors::default());
+        let ups: Vec<&Quad> = m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_UP).collect();
+        assert_eq!(ups.len(), 1, "the same rise everywhere: one merged top");
+        assert_eq!(crate::morph::quad_rise(ups[0]), 1);
+        assert_eq!(unpack_quad(*ups[0]).8, crate::morph::top_byte(1));
+        // a side of the section (no neighbour: open): the top row of voxels is its own quad that carries the rise, the rows below one plain quad
+        let east: Vec<_> = m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_EAST).map(|q| (unpack_quad(*q), crate::morph::quad_rise(q))).collect();
+        assert_eq!(east.len(), 2);
+        assert!(east.iter().any(|(q, r)| (q.1, q.4, *r) == (10, 1, 1)), "the top voxel's side face rises with the top");
+        assert!(east.iter().any(|(q, r)| (q.1, q.4, *r) == (0, 10, 0)), "the wall below does not move");
+        assert!(m.solid.iter().all(|q| unpack_quad(*q).5 != FACE_DOWN || q[1] >> 24 == 0), "a bottom face never moves");
+        assert!(m.solid.iter().all(|q| crate::morph::quad_wall(q).is_none()), "equal rises: no morph wall");
+        assert_eq!(m.solid.len(), cut(&s, &Neighbors::default()).solid.len() + 4, "four more quads: the rim");
+    }
+
+    #[test]
+    fn tops_of_one_height_with_different_rises_get_a_morph_wall_on_the_higher_riser() {
+        // ground to 11 and one block at (4, 12, 4): the three other columns of its group rise 2, the columns around rise 0
+        let s = section(|x, y, z| if y <= 11 || (x, y, z) == (4, 12, 4) { v(STONE) } else { 0 });
+        let m = morph(&s, &Neighbors::default());
+        let walls: Vec<_> = m.solid.iter().filter_map(|q| crate::morph::quad_wall(q).map(|w| (unpack_quad(*q), w))).collect();
+        assert!(!walls.is_empty());
+        let mut cells = 0;
+        for (q, w) in &walls {
+            assert_eq!(*w, (2, 0), "top edge rises 2, bottom edge 0");
+            assert_eq!((q.1, q.4), (11, 1), "owned by the top voxel, one voxel row");
+            assert!((FACE_NORTH..=FACE_EAST).contains(&q.5));
+            assert!((4..6).contains(&q.0) && (4..6).contains(&q.2), "on the group's columns, facing out");
+            cells += q.3;
+        }
+        // (5, 4): east and north; (4, 5): west and south; (5, 5): east and south. The block's own column is no top at 11.
+        assert_eq!(cells, 6);
+        // the walls sit inside their direction's run: the solid list is still sorted by face
+        let faces: Vec<u8> = m.solid.iter().map(|q| unpack_quad(*q).5).collect();
+        assert!(faces.windows(2).all(|w| w[0] <= w[1]));
+        // the block: its top rises 1 (13 -> 14), the tops beside it in the group rise 2 (12 -> 14): they meet the parent's top
+        assert!(m.solid.iter().any(|q| {
+            let u = unpack_quad(*q);
+            (u.0, u.1, u.2, u.5) == (4, 12, 4, FACE_UP) && crate::morph::quad_rise(q) == 1
+        }));
+        assert!(m.solid.iter().any(|q| {
+            let u = unpack_quad(*q);
+            u.1 == 11 && u.5 == FACE_UP && crate::morph::quad_rise(q) == 2
+        }));
+    }
+
+    #[test]
+    fn a_morph_wall_across_a_section_border_uses_the_neighbours_rise() {
+        // this section: ground to 10 (rise 1); the east neighbour: ground to 10 with a block at (0, 12, 0), whose group makes its columns x 0..1, z 0..1 rise 3 (capped)
+        let s = ground(10);
+        let e = section(|x, y, z| if y <= 10 || (x, y, z) == (0, 12, 0) { v(STONE) } else { 0 });
+        let nb = Neighbors { sides: [None, None, None, None, None, Some(&e)] };
+        let m = morph(&s, &nb);
+        // our tops rise less than or as much as the neighbour's everywhere: no wall of ours on the border
+        assert!(m.solid.iter().all(|q| crate::morph::quad_wall(q).is_none()));
+        // seen from the neighbour, its border columns z 0..1 rise 3 against our 1: its wall, on its west side
+        let w = Neighbors { sides: [None, None, None, None, Some(&s), None] };
+        let me = morph(&e, &w);
+        let walls: Vec<_> = me.solid.iter().filter_map(|q| crate::morph::quad_wall(q).map(|x| (unpack_quad(*q), x))).filter(|(q, _)| q.5 == FACE_WEST && q.0 == 0).collect();
+        assert_eq!(walls.iter().map(|(q, _)| q.3).sum::<u32>(), 2, "the two columns of the group on the border");
+        assert!(walls.iter().all(|(_, x)| *x == (3, 1)));
+    }
+
+    #[test]
+    fn water_and_leaves_never_rise() {
+        let s = section(|_, y, _| if y < 10 { v(STONE) } else if y == 10 { v(WATER) } else { 0 });
+        let m = morph(&s, &Neighbors::default());
+        assert!(m.water.iter().all(|q| q[1] >> 24 == 0));
+        let l = section(|_, y, _| if y <= 10 { v(LEAVES) } else { 0 });
+        assert!(morph(&l, &Neighbors::default()).solid.iter().all(|q| q[1] >> 24 == 0));
     }
 
     #[test]

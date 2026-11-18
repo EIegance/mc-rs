@@ -103,6 +103,8 @@ mod real {
             top_level: p.top_level as u32,
             cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
             max_distance: p.max_distance as f32,
+            // (V2 thin dither: on with the look; `MC_LOD_DITHER=0` switches it off in the renderer)
+            dither: true,
         }
     }
 
@@ -309,6 +311,8 @@ mod real {
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.set_look(a.pos, a.yaw);
+            // (L5: the view cone of a zoom, from the frame's field of view and look direction; None at every normal FOV and with `MC_LOD_ZOOM=0`)
+            self.view.set_zoom(crate::lod_render::zoom_for_plan());
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;
