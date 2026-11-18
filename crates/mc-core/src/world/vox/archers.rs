@@ -5,7 +5,7 @@
 //!
 //! Who carries a bow: any guard on duty whose post store holds a sound bow and an arrow (`fletcher::archer_kit`). The sword stays its main weapon.
 //! When it shoots ([`use_bow`]): the target cannot be reached on foot (the chase stalled for `STALL_TICKS`), or the guard stands `HEIGHT`+ blocks above
-//! it (a wall, a tower), or the target is `RANGE_MIN`..`RANGE_MAX` blocks away; always with a clear line of sight and no villager in the line.
+//! it (a wall, a tower), or the target is `RANGE_MIN`..`RANGE_MAX` blocks away; always with a clear line of sight (villagers and golems in the line do not matter: the arrows fly through them).
 //! Back to the sword: the target within `MELEE_RANGE`, no arrows, or the conditions end. Patrol members follow the same rules (no archer rows).
 //! Supply ([`World::vox_archer_posts`]): bows go to the posts high on walls and towers first, then to the post with the fewest bows; arrows to the fewest arrows.
 //!
@@ -49,8 +49,6 @@ pub struct BowSituation {
     pub unreachable: bool,
     /// The guard sees the target (blocks).
     pub sees: bool,
-    /// A villager stands in the line of the shot.
-    pub ally_in_line: bool,
     /// The bow is in hand now (the far band then reaches down to the melee range: no flicker at its inner edge).
     pub using: bool,
 }
@@ -60,7 +58,8 @@ pub fn use_bow(s: &BowSituation) -> bool {
     if s.dist <= MELEE_RANGE || s.dist > RANGE_MAX {
         return false;
     }
-    if !s.sees || s.ally_in_line {
+    // (G2: an ally in the line no longer vetoes the bow; a guard's arrows fly through villagers and golems, `vox_arrow_passes`)
+    if !s.sees {
         return false;
     }
     let far_from = if s.using { MELEE_RANGE } else { RANGE_MIN };
@@ -71,7 +70,7 @@ pub fn use_bow(s: &BowSituation) -> bool {
 /// which stances need a bow). The same rule as [`use_bow`] with the bow taken as in hand, a clear line and no ally assumed (the tactics and the weapon swap
 /// each look at those themselves).
 pub fn can_shoot_now(kit: bool, dist: f64, dy: f64) -> bool {
-    kit && use_bow(&BowSituation { dist, dy, unreachable: false, sees: true, ally_in_line: false, using: true })
+    kit && use_bow(&BowSituation { dist, dy, unreachable: false, sees: true, using: true })
 }
 
 /// The `damage` field of the arrow of a guard of this `level`; `scale` is its rank and morale factor over a plain guard's blow (1.0: none).
@@ -103,8 +102,10 @@ pub fn stall_step(prev: Option<(u64, f64, i64)>, target: u64, dist: f64, now: i6
     }
 }
 
-/// How close (blocks) to the line of a shot a villager or golem may stand before the guard holds its fire.
-const LINE_WIDTH: f64 = 0.8;
+/// User 2026-11-18: a guard forgives a player this many ticks (15 s, as a vanilla golem) after its last hit on a villager of the village; death ends the grudge too.
+pub const AGGRESSOR_FORGIVE: i64 = 300;
+/// G2 (audit 2026-11-18): a guard that swapped between bow and sword keeps the new weapon at least this many ticks (the draw takes 20-60 ticks).
+pub const WEAPON_HOLD: i64 = 60;
 /// How many blocks around a post are looked down from it for the ground (its height above the ground around it).
 const HEIGHT_SCAN: i32 = 12;
 
@@ -125,28 +126,7 @@ impl World {
             stalled
         };
         let sees = self.mob_can_see_cached(e, l, t);
-        let ally_in_line = sees && self.vox_ally_in_line(e, l, (tx, min_y + 0.9, tz), t);
-        use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, ally_in_line, using })
-    }
-
-    /// Whether a villager or an iron golem (not the shooter, not the target) stands within `LINE_WIDTH` blocks of the line from the guard's eyes to `to`.
-    /// A bandit in the line also blocks the shot here; that is harmless (the guard waits a moment).
-    pub(in crate::world) fn vox_ally_in_line(&self, e: &EntityBase, l: &LivingBase, to: (f64, f64, f64), t: u64) -> bool {
-        let from = (e.x, e.y + f64::from(l.eye_height(e)), e.z);
-        let mid = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, (from.2 + to.2) / 2.0);
-        let half = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2)).sqrt() / 2.0 + 1.0;
-        let b = Aabb::new(mid.0 - half, mid.1 - half, mid.2 - half, mid.0 + half, mid.1 + half, mid.2 + half);
-        let friends = self.entities_in_box_of_by(None, &b, section_class::MOB, |o| matches!(o, Entity::PathMob(m) if matches!(m.kind, MobKind::Villager | MobKind::IronGolem)));
-        for id in friends {
-            if id == e.id || id == t {
-                continue;
-            }
-            let Some((x, _, z, _, min_y, _)) = self.target_body(id) else { continue };
-            if point_segment_d2(from, to, (x, min_y + 0.9, z)) < LINE_WIDTH * LINE_WIDTH {
-                return true;
-            }
-        }
-        false
+        use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, using })
     }
 
     /// How high a guard post stands above the ground around it: the deepest drop to a solid block, 3 blocks out on its four sides (at most `HEIGHT_SCAN`).
@@ -201,7 +181,7 @@ impl World {
         let Some(Entity::Player(p)) = self.entity_map.get(&t) else { return false };
         let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         let centre = rec.and_then(|i| self.vox.as_ref().and_then(|w| w.villages.get(i))).map(|r| r.center);
-        let aggressor = centre.is_some_and(|c| self.vox.as_ref().is_some_and(|w| w.rt.aggressors.contains(&(t, c))));
+        let aggressor = centre.is_some_and(|c| self.vox_aggressor_active(t, c));
         if l.attacker != Some(t) && !aggressor {
             return false;
         }
@@ -224,11 +204,18 @@ impl World {
         }
         let key = (player, r.center);
         let entity_map = &self.entity_map;
+        let now = self.time;
         let Some(vox) = self.vox.as_mut() else { return };
         if vox.rt.aggressors.len() >= 32 {
-            vox.rt.aggressors.retain(|(id, _)| entity_map.contains_key(id));
+            vox.rt.aggressors.retain(|(id, _), since| entity_map.contains_key(id) && (0..AGGRESSOR_FORGIVE).contains(&(now - *since)));
         }
-        vox.rt.aggressors.insert(key);
+        // (the grudge is renewed by every hit; `AGGRESSOR_FORGIVE` ticks after the last one it ends)
+        vox.rt.aggressors.insert(key, self.time);
+    }
+
+    /// Whether the player `t` is on the aggressor list of the village with this centre and its last hit is less than `AGGRESSOR_FORGIVE` ticks old.
+    pub(in crate::world) fn vox_aggressor_active(&self, t: u64, centre: (i32, i32, i32)) -> bool {
+        self.vox.as_ref().and_then(|w| w.rt.aggressors.get(&(t, centre))).is_some_and(|since| (0..AGGRESSOR_FORGIVE).contains(&(self.time - since)))
     }
 
     /// The nearest listed aggressor (alive, in the guard's village list) of the guard `e`, for its `TrackIronGolem` goal; `None` when the list is empty (one set check).
@@ -240,8 +227,8 @@ impl World {
         let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
         let centre = vox.villages.get(rec)?.center;
         let mut best: Option<(f64, u64)> = None;
-        for (id, c) in &vox.rt.aggressors {
-            if *c != centre || !self.entity_alive(*id) {
+        for (id, c) in vox.rt.aggressors.keys() {
+            if *c != centre || !self.entity_alive(*id) || !self.vox_aggressor_active(*id, centre) {
                 continue;
             }
             let Some((x, y, z, ..)) = self.target_body(*id) else { continue };
@@ -254,7 +241,7 @@ impl World {
     }
 
     /// F4: whether the arrow of `shooter` flies through the entity `hit`: a guard's arrow passes the golems and villagers of its side and the Kings and members of
-    /// its village's Ledger. Any other shooter: never (one map lookup per candidate, only with the overhaul on).
+    /// its village's Ledger (user 2026-11-18: a stranger player may be hit). Any other shooter: never (one map lookup per candidate, only with the overhaul on).
     pub(in crate::world) fn vox_arrow_passes(&self, shooter: Option<u64>, hit: u64) -> bool {
         let Some(Entity::PathMob(s)) = shooter.and_then(|s| self.entity_map.get(&s)) else { return false };
         if s.kind != MobKind::Villager {

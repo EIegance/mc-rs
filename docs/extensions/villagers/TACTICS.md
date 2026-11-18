@@ -70,3 +70,8 @@ record for non-guards, a tower guard keeps its cell, the watch length, pruning, 
 - "High posts get bows first" is H3's delivery order (`vox_archer_posts`).
 - Not built (ideas for a later slice): a guard that holds a *gate* cell (needs a cheap gate index), archers that leave the wall together when
   the last enemy is inside, a horn-less "rally" where free guards drift to the one standing its ground.
+
+## User decisions 2026-11-18
+- Guard arrows may hit a stranger player (the arrows still never hit villagers, golems or guards; Ledger members are passed). No pass-through change for players.
+- A guard forgives a player about 15 s (300 ticks, like a vanilla golem) after that player's last hit on a villager or guard; each hit renews the grudge; death still ends it (`archers::AGGRESSOR_FORGIVE`).
+- The grace period for new villages (no siege in the first days) stays as it is (the user likes it).
