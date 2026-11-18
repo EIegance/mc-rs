@@ -32,6 +32,7 @@ os.environ.setdefault("MC_CI_DIR", str(WORK))
 import bgproc  # noqa: E402
 import chunk_insert_bench as cb  # noqa: E402
 import perf_bench as pb  # noqa: E402
+import rig_creative  # noqa: E402
 import screendiff  # noqa: E402
 import setup_reference as s  # noqa: E402
 
@@ -67,6 +68,8 @@ def fresh_world(g):
     save = g / "saves" / "bench"
     shutil.rmtree(save, ignore_errors=True)
     shutil.copytree(cb.WORLD, save)
+    # (the pinned camera body must not be pulled back by the server: see rig_creative.py)
+    rig_creative.creative_world(save)
 
 
 def game_dir(view):
