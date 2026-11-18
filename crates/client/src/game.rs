@@ -3446,6 +3446,17 @@ impl Game {
         let third = self.orbit_distance().or_else(|| (self.perspective > 0 && !self.sleeping()).then(|| self.third_person_distance(cam)));
         self.transform_camera(third, partial);
         crate::cam_matrix::end();
+        // (LOD L5, not vanilla: the distant terrain's zoom detail plans its view cone from the frame's field of view, the one the zoom glides to, and the
+        // camera's look direction; the GPU walk reads the projection itself)
+        #[cfg(feature = "vulkan")]
+        {
+            if let Some((_, mv)) = crate::cam_matrix::current() {
+                let (div, to) = (self.zoom.divisor(), self.zoom.target(&crate::gfx_options::zoom()));
+                let fov_target = if div == to { fov } else { fov * div / to };
+                let aspect = ctx.display_width as f32 / ctx.display_height.max(1) as f32;
+                crate::lod_render::publish_view(crate::lod_render::ViewLook { fov_now: fov, fov_target, aspect, forward: [-mv[2], -mv[6], -mv[10]] });
+            }
+        }
         if crate::taau::active() {
             if let Some((proj, model_view)) = crate::cam_matrix::current() {
                 crate::taau::camera(proj, model_view, cam, env.dimension, self.perspective, crate::render_scale::taau_sharpness());

@@ -95,6 +95,12 @@ mod real {
     }
 
     /// What the GPU walk reads of a plan.
+    /// The thin dither is opt-in (`MC_LOD_DITHER=1`, or a cell size in pixels): the look check found no visible gain over the hard switch.
+    fn dither_wanted() -> bool {
+        static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *V.get_or_init(|| std::env::var("MC_LOD_DITHER").is_ok_and(|v| v.trim() != "0" && !v.trim().is_empty()))
+    }
+
     pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
         lod::cull::Selection {
             enabled: true,
@@ -103,6 +109,9 @@ mod real {
             top_level: p.top_level as u32,
             cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
             max_distance: p.max_distance as f32,
+            // (V2 thin dither: SHELVED, off unless `MC_LOD_DITHER` is set to something but `0` (look check integ-b18: no visible gain at the normal view, a stipple
+            // on the silhouettes under a zoom); the renderer reads the same variable for the cell size)
+            dither: dither_wanted(),
         }
     }
 
@@ -309,6 +318,8 @@ mod real {
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.set_look(a.pos, a.yaw);
+            // (L5: the view cone of a zoom, from the frame's field of view and look direction; None at every normal FOV and with `MC_LOD_ZOOM=0`)
+            self.view.set_zoom(crate::lod_render::zoom_for_plan());
             self.view.update(a.now, (a.pos.0, a.pos.2), &p, changed, &mut self.target);
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;

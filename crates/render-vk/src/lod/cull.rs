@@ -21,7 +21,8 @@
 //! -axis when it is before the max plane; inside the slab both) and a section becomes one command per run of memory-contiguous visible faces ([`face_runs`], at most
 //! three: `firstVertex = slot * 16`, `instanceCount` = the run's quads, `firstInstance = first + run start`). The picture does not change; the vertex shader runs for
 //! about half the quads. A section whose visible faces are all empty is dropped. So `firstVertex` is `slot * 16` now (16 words an entry) and an arena's segment of the
-//! command buffer has room for three commands a section.
+//! command buffer has room for three commands a section. **V2 thin dither:** `firstVertex` is [`first_vertex`]`(slot, role)` = `slot * 32 + role * 8`: the corner in
+//! bits 0..2 of the vertex index, the section's dither role ([`ROLE_CHILD`], [`ROLE_FADE`]) in bits 3..4, the slot above.
 //!
 //! **Level selection on the GPU (the hierarchy).** The client keeps a pyramid resident (a node's ancestors up to the top level stay while the node is wanted)
 //! and tells the renderer which column nodes are *ready* (all their sections resident): [`NodeSet`], a hash set the GPU probes. `cs_cull` then walks the
@@ -32,6 +33,11 @@
 //!
 //! The CPU's share of a frame is the dirty entries of the table (arrivals), the pass' uniform block, three dispatches and one draw per arena: it does not
 //! grow with the number of sections.
+//!
+//! **V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither").** A refined node that lies in its children's band ([`CullPass::fade_band`]: its far corner beyond
+//! [`DITHER_START`] of the children's switch distance) is drawn as well, in the *fade* role, and its drawn children in the *child* role: per fragment the child keeps
+//! the pixels whose ordered-dither threshold is at least the weight `w` (0 at `DITHER_START * ds`, 1 at `ds`, the distance where the parent replaces them), the parent
+//! the others (`lod.wgsl` `dither_keep`, the CPU mirror `look::dither_keep`). Opaque layer only; the water keeps the hard switch.
 
 /// Table slots: the most sections resident at once (a section beyond is not uploaded).
 pub const MAX_SECTIONS: usize = 32768;
@@ -58,6 +64,22 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
+/// V2 thin dither: the section's parent is drawn in the fade role over it: the section keeps a fragment when its dither threshold is at least the weight of its
+/// own level's band (`lod.wgsl` `dither_keep`).
+pub const ROLE_CHILD: u32 = 1;
+/// V2 thin dither: the section refines (its children are drawn) but lies in their band: drawn as well, it keeps a fragment when the threshold is below the weight of
+/// the children's band, so the two levels share every pixel of the band and the parent has all of it where it takes over.
+pub const ROLE_FADE: u32 = 2;
+/// V2 thin dither: where the band starts, a fraction of the switch distance `ds` (the children's level hands over to the parent's at `ds`, Euclidean: [`CullPass::accepted`]).
+/// `1 / 1.15` of LOD-TECH-HARDENED T1 ("residual dither, e in [1, 1.15]"), rounded: about 100 blocks deep at level 0 with 2 px at focal 771.
+pub const DITHER_START: f32 = 0.87;
+/// Vertex indices a table slot spans in `firstVertex` (see [`first_vertex`]).
+pub const SLOT_VERTICES: u32 = 32;
+
+/// The `firstVertex` of a section's command: `lod.wgsl` `vs_indirect` reads the slot from bits 5.., the dither role from bits 3..4 and the corner from bits 0..2.
+pub const fn first_vertex(slot: u32, role: u32) -> u32 {
+    slot * SLOT_VERTICES + (role & 3) * 8
+}
 /// Commands a section can need: runs of contiguous visible parts among eleven (six faces, the plant cards LK-6, four skirt sides V2-1) are at most six.
 pub const CMDS_PER_SECTION: usize = 6;
 /// Commands the command buffer holds.
@@ -296,11 +318,13 @@ pub struct Selection {
     pub cover: Option<[i32; 4]>,
     /// The plan's range: nodes beyond are never loaded.
     pub max_distance: f32,
+    /// V2 thin dither: the level hand-over cross-fades over [`DITHER_START`]..1 of the switch distance (opaque layer). The renderer clears it for `MC_LOD_DITHER=0`.
+    pub dither: bool,
 }
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true }
     }
 }
 
@@ -333,7 +357,9 @@ impl CullPass {
             put(v.to_bits());
         }
         let sel = &self.select;
-        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, 0.0, 0.0] {
+        // (z: the thin dither's start, 0 = off; the water layer never dithers)
+        let dither = if sel.dither && self.layer == 0 { DITHER_START } else { 0.0 };
+        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, 0.0] {
             put(v.to_bits());
         }
         for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), u32::from(self.face_cull)] {
@@ -528,6 +554,17 @@ pub fn node_dist(level: u32, nx: i32, nz: i32, cam_floor: [i32; 3], cam_frac: [f
     (dx * dx + dz * dz).sqrt()
 }
 
+/// V2 thin dither: the horizontal distance from the camera to the column node's farthest corner (blocks; `lod_cull.wgsl` `node_far`).
+pub fn node_far(level: u32, nx: i32, nz: i32, cam_floor: [i32; 3], cam_frac: [f32; 3]) -> f32 {
+    let size = (32i32 << level) as f32;
+    let (x0, z0) = (nx.wrapping_shl(5 + level), nz.wrapping_shl(5 + level));
+    let lx = x0.wrapping_sub(cam_floor[0]) as f32 - cam_frac[0];
+    let lz = z0.wrapping_sub(cam_floor[2]) as f32 - cam_frac[2];
+    let dx = lx.abs().max((lx + size).abs());
+    let dz = lz.abs().max((lz + size).abs());
+    (dx * dx + dz * dz).sqrt()
+}
+
 /// Seam fix (mc-lod `select::SEAM_L0`): a node nearer than this (Chebyshev, blocks) to the plan's cover is level 0, the limit doubling with each level.
 pub const SEAM_L0: f32 = 32.0;
 
@@ -590,6 +627,50 @@ impl CullPass {
         }
         true
     }
+
+    /// V2 thin dither: the node of level `level` (>= 1) lies in its children's band: its farthest point is beyond [`DITHER_START`] of the distance where it would be
+    /// accepted (`ds = 2^level / sel`, the children's switch distance), and the seam rule does not hold it back (the cover-gap clause of [`CullPass::accepted`]
+    /// holds, so near the real chunks nothing changes). Off without [`Selection::dither`] and on the water layer.
+    pub fn fade_band(&self, level: u32, nx: i32, nz: i32) -> bool {
+        if !self.select.dither || self.layer != 0 || level == 0 || level > self.select.top_level {
+            return false;
+        }
+        let sel = self.select.quality_px / self.select.focal_px.max(1.0);
+        node_far(level, nx, nz, self.cam_floor, self.cam_frac) > DITHER_START * (1u32 << level) as f32 / sel
+            && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
+    }
+
+    /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band.
+    pub fn fades_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
+        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || !self.refines(nodes, level, nx, nz) {
+            return false;
+        }
+        let (mut l, mut x, mut z) = (level, nx, nz);
+        while l < self.select.top_level {
+            l += 1;
+            x >>= 1;
+            z >>= 1;
+            if !self.refines(nodes, l, x, z) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The role a section of the node is drawn in ([`ROLE_CHILD`] | [`ROLE_FADE`]), `None` when it is not drawn (the selection on: `cs_cull`'s decision).
+    pub fn draw_role(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> Option<u32> {
+        let mut role = if self.keeps_node(nodes, level, nx, nz) {
+            0
+        } else if self.fades_node(nodes, level, nx, nz) {
+            ROLE_FADE
+        } else {
+            return None;
+        };
+        if level < self.select.top_level && self.fades_node(nodes, level + 1, nx >> 1, nz >> 1) {
+            role |= ROLE_CHILD;
+        }
+        Some(role)
+    }
 }
 
 impl CullPass {
@@ -619,6 +700,8 @@ pub struct Keep {
     pub key: u32,
     pub runs: Vec<[u32; 2]>,
     pub all_quads: u32,
+    /// V2 thin dither: [`ROLE_CHILD`] | [`ROLE_FADE`] (0 without the selection or the dither).
+    pub role: u32,
 }
 
 /// The key of a section the pass keeps (`arena * BINS + bin`), or `None`: what `cs_cull` does for one slot, in Rust (the device test compares them).
@@ -664,18 +747,16 @@ pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> 
     if runs.is_empty() {
         return None;
     }
-    if p.select.enabled && !p.keeps_node(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level)) {
-        return None;
-    }
+    let role = if p.select.enabled { p.draw_role(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level))? } else { 0 };
     let mut bin = ((d2.sqrt() / r * BINS as f32) as u32).min(BINS - 1);
     if p.layer == 1 {
         bin = BINS - 1 - bin;
     }
-    Some(Keep { key: arena.min(MAX_LAYER_ARENAS as u32 - 1) * BINS + bin, runs, all_quads: count })
+    Some(Keep { key: arena.min(MAX_LAYER_ARENAS as u32 - 1) * BINS + bin, runs, all_quads: count, role })
 }
 
-/// A reference survivor: (key, slot, first quad, runs).
-pub type RefSection = (u32, u32, u32, Vec<[u32; 2]>);
+/// A reference survivor: (key, slot, first quad, runs, dither role).
+pub type RefSection = (u32, u32, u32, Vec<[u32; 2]>, u32);
 
 /// What the three passes leave: per arena the commands in the order of the buffer (the bins ascending; inside a bin the order is the GPU's, here the
 /// slot's), the survivors and their quads.
@@ -684,7 +765,7 @@ pub struct Reference {
     pub keys: Vec<Option<u32>>,
     /// Commands per key (a section with several runs counts each).
     pub counts: Vec<u32>,
-    /// Per arena: (key, slot, first quad, runs), sorted.
+    /// Per arena: (key, slot, first quad, runs, role), sorted.
     pub per_arena: Vec<Vec<RefSection>>,
     pub tested: u32,
     pub visible: u32,
@@ -708,7 +789,7 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) ->
             r.quads += k.runs.iter().map(|x| x[1]).sum::<u32>();
             r.all_quads += k.all_quads;
             let first = if p.layer == 0 { e[4] } else { e[6] };
-            r.per_arena[(k.key / BINS) as usize].push((k.key, slot as u32, first, k.runs));
+            r.per_arena[(k.key / BINS) as usize].push((k.key, slot as u32, first, k.runs, k.role));
         }
     }
     for a in &mut r.per_arena {
@@ -719,7 +800,7 @@ pub fn reference(table: &[[u32; ENTRY_WORDS]], p: &CullPass, nodes: &NodeSet) ->
 
 /// The commands of an arena as the buffer holds them (`[vertexCount, instanceCount, firstVertex, firstInstance]`), in the reference order.
 pub fn reference_commands(r: &Reference, arena: usize) -> Vec<[u32; 4]> {
-    r.per_arena[arena].iter().flat_map(|(_, slot, first, runs)| runs.iter().map(move |run| [6, run[1], slot * ENTRY_WORDS as u32, first + run[0]])).collect()
+    r.per_arena[arena].iter().flat_map(|(_, slot, first, runs, role)| runs.iter().map(move |run| [6, run[1], first_vertex(*slot, *role), first + run[0]])).collect()
 }
 
 /// The segments of a layer's arenas: the command buffer room of arena `i` is [`CMDS_PER_SECTION`] commands for each live section, one after another.
@@ -857,12 +938,12 @@ mod tests {
         let mut p = pass(0);
         p.slots = 3;
         let solid = reference_commands(&reference(&table, &p, &NodeSet::default()), 0);
-        assert_eq!(solid.iter().map(|c| c[2] / 16).collect::<Vec<_>>(), vec![1, 2, 0], "near to far");
+        assert_eq!(solid.iter().map(|c| c[2] / SLOT_VERTICES).collect::<Vec<_>>(), vec![1, 2, 0], "near to far");
         let mut w = pass(1);
         w.slots = 3;
         let water = reference_commands(&reference(&table, &w, &NodeSet::default()), 0);
-        assert_eq!(water.iter().map(|c| c[2] / 16).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
-        assert_eq!(solid[0], [6, 2, 16, 0]);
+        assert_eq!(water.iter().map(|c| c[2] / SLOT_VERTICES).collect::<Vec<_>>(), vec![0, 2, 1], "far to near");
+        assert_eq!(solid[0], [6, 2, first_vertex(1, 0), 0]);
     }
 
     #[test]
@@ -966,7 +1047,7 @@ mod tests {
             layer: 0,
             arenas: 1,
             max_distance: 1e9,
-            select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max },
+            select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max, dither: false },
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: true,
             hiz: HizPass::default(),
@@ -1256,7 +1337,7 @@ mod tests {
     fn the_neighbour_rule_opens_a_side_for_a_missing_coarser_or_finer_neighbour_only() {
         // a camera at the origin, quality 2 px at focal 771: accepted(l, d) = 2^l <= d / 385.5 (level 1 from 771 blocks, level 2 from 1542)
         let mut p = pass(0);
-        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0 };
+        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0, dither: false };
         let mut nodes = NodeSet::default();
         for x in 12..=16 {
             for z in -1..=1 {
@@ -1383,5 +1464,129 @@ mod tests {
         let mut w = pass(1);
         w.slots = 1;
         assert_eq!(reference_slot(&water, &w, &NodeSet::default()).unwrap().runs, vec![[0, 9]]);
+    }
+
+    /// V2 thin dither: the share of the ground at world (x, z) each level draws, from the pass' roles: a section keeps the pixels whose threshold lies in
+    /// `[w(own band), w(children's band))` (`look::dither_keep`; `w` = 0 without the role), so with thresholds spread evenly its share is the length of that range.
+    fn shares(p: &CullPass, set: &NodeSet, x: f32, z: f32) -> [f32; 6] {
+        let sel = p.select.quality_px / p.select.focal_px.max(1.0);
+        let cam = [p.cam_floor[0] as f32 + p.cam_frac[0], p.cam_floor[2] as f32 + p.cam_frac[2]];
+        let d = ((x - cam[0]).powi(2) + (z - cam[1]).powi(2)).sqrt();
+        // (the hand-over from level l to l + 1 is at 2^(l + 1) / sel: the parent's `accepted`)
+        let w = |l: u32| super::super::look::dither_band(d, (1u32 << (l + 1)) as f32 / sel, DITHER_START);
+        let mut s = [0.0f32; 6];
+        for l in 0..=5u32 {
+            let (nx, nz) = ((x.floor() as i32) >> (5 + l), (z.floor() as i32) >> (5 + l));
+            if let Some(r) = p.draw_role(set, l, nx, nz) {
+                let lower = if r & ROLE_CHILD != 0 { w(l) } else { 0.0 };
+                let upper = if r & ROLE_FADE != 0 { w(l - 1) } else { 1.0 };
+                s[l as usize] = (upper - lower).max(0.0);
+            }
+        }
+        s
+    }
+
+    fn ready(nodes: &[(u32, i32, i32)]) -> NodeSet {
+        let mut set = NodeSet::default();
+        for &(l, x, z) in nodes {
+            set.insert(l, x, z);
+        }
+        set
+    }
+
+    #[test]
+    fn the_dither_shares_every_point_between_the_levels_and_the_switch_never_jumps() {
+        let set = ready(&all_nodes(0, 0, 5));
+        // quality 4 at focal 771: level 0 hands over at 385.5 blocks (its band from 335), level 1 at 771 (from 671): both inside the 1024-block tree
+        let samples: Vec<(f32, f32)> = (0..128).map(|i| (4.0 + 8.0 * i as f32, 300.5)).chain((0..64).map(|i| (12.0 * i as f32 + 0.5, 1000.0 - 15.0 * i as f32))).collect();
+        for dither in [true, false] {
+            let (mut last, mut jump, mut mixed): (Vec<[f32; 6]>, f32, usize) = (Vec::new(), 0.0, 0);
+            for step in 0..120 {
+                let mut p = walk_pass([60.25 + 2.0 * step as f32, 290.75], 4.0, 1e9, None);
+                p.select.dither = dither;
+                let now: Vec<[f32; 6]> = samples.iter().map(|&(x, z)| shares(&p, &set, x, z)).collect();
+                for (i, s) in now.iter().enumerate() {
+                    let sum: f32 = s.iter().sum();
+                    assert!((sum - 1.0).abs() < 1e-5, "dither {dither} step {step}: {:?} has the shares {s:?}", samples[i]);
+                    mixed += usize::from(s.iter().any(|&v| v > 0.0 && v < 1.0));
+                    if let Some(prev) = last.get(i) {
+                        jump = s.iter().zip(prev.iter()).map(|(a, b)| (a - b).abs()).fold(jump, f32::max);
+                    }
+                }
+                last = now;
+            }
+            if dither {
+                assert!(mixed > 100, "the path crosses the bands: {mixed} mixed samples");
+                // (2 blocks a step through a band 0.13 * 385.5 = 50 blocks deep: at most 0.04; a pop is 1)
+                assert!(jump <= 0.06, "a level's share jumps by {jump} in one step");
+            } else {
+                assert_eq!(mixed, 0);
+                assert_eq!(jump, 1.0, "without the dither the levels switch at once");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fade_copy_and_its_children_pair_up_and_without_the_dither_the_walk_is_unchanged() {
+        let nodes = all_nodes(0, 0, 5);
+        let set = ready(&nodes);
+        let mut fades = 0;
+        for cam in [[60.25f32, 290.75], [500.5, 500.5], [10.0, 1000.0], [333.3, 77.7]] {
+            let off = walk_pass(cam, 4.0, 1e9, None);
+            let mut p = off.clone();
+            p.select.dither = true;
+            for &(l, x, z) in &nodes {
+                let role = p.draw_role(&set, l, x, z);
+                let kept = off.keeps_node(&set, l, x, z);
+                assert_eq!(off.draw_role(&set, l, x, z), kept.then_some(0), "dither off: the old walk");
+                // the dither only adds fade copies: a kept node stays kept
+                assert_eq!(role.is_some_and(|r| r & ROLE_FADE == 0), kept);
+                if role.is_some_and(|r| r & ROLE_FADE != 0) {
+                    fades += 1;
+                    assert!(p.refines(&set, l, x, z) && p.fade_band(l, x, z));
+                    for c in 0..4 {
+                        let r = p.draw_role(&set, l - 1, x * 2 + (c & 1), z * 2 + (c >> 1));
+                        assert!(r.is_some_and(|r| r & ROLE_CHILD != 0), "node {l} {x} {z}: child {c} is drawn as a child: {r:?}");
+                    }
+                }
+                if role.is_some_and(|r| r & ROLE_CHILD != 0) {
+                    assert!(p.draw_role(&set, l + 1, x >> 1, z >> 1).is_some_and(|r| r & ROLE_FADE != 0), "the parent of {l} {x} {z} fades");
+                }
+            }
+        }
+        assert!(fades > 4, "{fades} fade copies");
+        // the water layer never dithers
+        let mut w = walk_pass([60.25, 290.75], 4.0, 1e9, None);
+        (w.select.dither, w.layer) = (true, 1);
+        assert!(nodes.iter().all(|&(l, x, z)| w.draw_role(&set, l, x, z) == w.keeps_node(&set, l, x, z).then_some(0)));
+        assert_eq!(f32::from_bits(u32::from_le_bytes(w.to_bytes()[4 * 42..4 * 43].try_into().unwrap())), 0.0, "sel.z = 0 on the water layer");
+        w.layer = 0;
+        assert_eq!(f32::from_bits(u32::from_le_bytes(w.to_bytes()[4 * 42..4 * 43].try_into().unwrap())), DITHER_START, "sel.z = the band's start");
+    }
+
+    #[test]
+    fn the_dither_changes_no_node_within_32_blocks_of_the_real_chunks() {
+        let mut nodes = Vec::new();
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            nodes.extend(all_nodes(tx, tz, 5));
+        }
+        let set = ready(&nodes);
+        // quality 5: level 0 hands over at 308 blocks (band from 268) just outside the real chunks' 256; level 1 at 617 (band from 536)
+        let cover = Some([-256, -256, 256, 256]);
+        let mut changed = 0;
+        for cam in [[0.5f32, 0.5], [40.25, -17.75], [-100.0, 90.0]] {
+            let off = walk_pass(cam, 5.0, 1e9, cover);
+            let mut p = off.clone();
+            p.select.dither = true;
+            for &(l, x, z) in &nodes {
+                let (a, b) = (p.draw_role(&set, l, x, z), off.draw_role(&set, l, x, z));
+                if p.cover_gap(l, x, z) <= 32.0 {
+                    assert_eq!(a, b, "node {l} {x} {z} beside the real chunks");
+                } else {
+                    changed += usize::from(a != b);
+                }
+            }
+        }
+        assert!(changed > 0, "the dither does change nodes further out");
     }
 }

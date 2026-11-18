@@ -53,12 +53,23 @@ struct Frame {
     mask: array<vec4<u32>, 512>,
     // the fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4 (`parts/lod_fog.wgsl`; the terrain pass' lane)
     curve: array<vec4<f32>, 8>,
+    // V2 level morph: x the selection's quality / focal (the cull's `sel.x`, the same number), y the blocks a voxel of the top level spans (it has no parent),
+    // z where the ramp starts (a fraction of the switch distance), w on (0 / 1)
+    morph: vec4<f32>,
+    // V2 level morph: the square of the real chunks relative to the camera, blocks (x0, z0, x1, z1); zeros without one
+    cover: vec4<f32>,
+    // V2 thin dither: x the selection's quality / focal, y the band's start (a fraction of the switch distance; 0 = off), z the angle of a pattern cell (radians), w unused
+    dither: vec4<f32>,
+    // V2 thin dither: the view ray through framebuffer point (0, 0) and its change per pixel along x and y (camera-relative world axes, one common scale)
+    ray0: vec4<f32>,
+    rayx: vec4<f32>,
+    rayy: vec4<f32>,
 }
 
 struct Pc {
     // xyz: the section's minimum corner relative to the camera (blocks), w: blocks per voxel (the direct path; the indirect one reads the table)
     origin: vec4<f32>,
-    // x: layer, y: level (unused by the shader)
+    // x: layer, y: level (unused by the shader), z: the side data offset, w: the V2 thin dither role (cull.rs ROLE_CHILD | ROLE_FADE)
     info: vec4<u32>,
 }
 
@@ -129,25 +140,107 @@ struct VsOut {
     @location(10) @interpolate(flat) side_off: u32,
     // LK-6: 0 a face, 1 the first plant card, 2 the second
     @location(11) @interpolate(flat) card: u32,
+    // V2 thin dither: the section's role (ROLE_CHILD | ROLE_FADE, 0 = no dither)
+    @location(12) @interpolate(flat) role: u32,
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
-    return place(vi, q, pc.origin.xyz, pc.origin.w, pc.info.z);
+    return place(vi, q, pc.origin.xyz, pc.origin.w, pc.info.z, pc.info.w);
 }
 
-// The indirect path: `firstVertex` of the draw is the section's table slot * 16 (16 words an entry), so the vertex index is slot * 16 + the corner (0..5).
+// The indirect path: `firstVertex` of the draw is the section's table slot * 32 + its V2 thin dither role * 8 (cull.rs `first_vertex`), so the vertex index is
+// slot * 32 + role * 8 + the corner (0..5).
 @vertex
 fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
-    let slot = vi >> 4u;
+    let slot = vi >> 5u;
     let h = slot * 16u;
     let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
     let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
     let scale = f32(1u << (sections[h + 3u] & 15u));
-    return place(vi & 15u, q, origin, scale, sections[h + 13u]);
+    return place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 3u);
 }
 
-fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) -> VsOut {
+// V2 level morph (T1; docs/extensions/lod/MORPH.md; the CPU mirror is `lod/look.rs` `morph_weight`): how far a column top of this level has moved toward the top its
+// parent level draws over it, 0..1, at the camera-relative horizontal position `h`. The cull switches a node of this level to its parent where the node is
+// `ds = 2 * voxel / sel` blocks away (Euclidean, horizontal: `lod_cull.wgsl` `accepted`), so the weight is 1 from 0.7 ds of Chebyshev distance (every point a
+// parent can be drawn at is beyond ds / sqrt(2)) and 0 up to frame.morph.z ds (no vertex beside finer land has moved). A linear ramp of the Chebyshev distance is
+// affine along every quad edge (they are axis-aligned), so a long edge and the short edges beside it agree: no T-junction cracks. The guard keeps the weight 0
+// within MORPH_GUARD0 blocks of the real chunks (level 0 must meet them block for block), 1 from MORPH_GUARD1.
+const MORPH_END: f32 = 0.7;
+const MORPH_GUARD0: f32 = 16.0;
+const MORPH_GUARD1: f32 = 32.0;
+fn morph_weight(h: vec2<f32>, scale: f32) -> f32 {
+    if (frame.morph.w < 0.5 || scale >= frame.morph.y) {
+        return 0.0;
+    }
+    let ds = 2.0 * scale / frame.morph.x;
+    let band = clamp((max(abs(h.x), abs(h.y)) / ds - frame.morph.z) / (MORPH_END - frame.morph.z), 0.0, 1.0);
+    let gap = max(max(frame.cover.x - h.x, h.x - frame.cover.z), max(frame.cover.y - h.y, h.y - frame.cover.w));
+    let guard = clamp((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0), 0.0, 1.0);
+    return min(band, guard);
+}
+
+// V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither"; the CPU mirror is `lod/look.rs` `dither_keep`, the roles come from `lod_cull.wgsl` / cull.rs
+// `draw_role`). Where a node hands over to its parent, the cull draws both over a thin band in front of the switch distance ds: the child (ROLE_CHILD) keeps the
+// pixels whose threshold is at least the weight w, the parent (ROLE_FADE) the others. w = 0 at frame.dither.y * ds (horizontal, Euclidean: the cull's metric) and
+// 1 at ds, where every point of the parent node lies when the cull accepts it, so the switch itself shows nothing. The morph has moved the column tops onto the
+// parent's by then (MORPH_END), so in practice the band is seen on walls, trunks and canopies only. The threshold: an 8 x 8 Bayer matrix over cells of the view
+// direction (azimuth and elevation in world axes, frame.dither.z radians a cell, about a pixel). It is the same for every fragment of a pixel, so the two levels
+// split the pixel exactly (no hole, no double surface), and it is fixed to the world's directions, so a pan or a head bob carries the pattern with the land
+// instead of sliding the land through a screen-fixed pattern. Within MORPH_GUARD0 blocks of the real chunks w = 0: nothing changes at the seam.
+const ROLE_CHILD: u32 = 1u;
+const ROLE_FADE: u32 = 2u;
+
+// the 8 x 8 ordered-dither threshold, in (0, 1) (terrain.wgsl `bayer8`)
+fn dither_bayer8(p: vec2<u32>) -> f32 {
+    var v = 0u;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let xb = (p.x >> i) & 1u;
+        let yb = (p.y >> i) & 1u;
+        v = (v << 2u) | (((xb ^ yb) << 1u) | yb);
+    }
+    return (f32(v) + 0.5) * (1.0 / 64.0);
+}
+
+// the threshold of framebuffer position `pix` (the fragment's @builtin(position).xy): the Bayer value of the direction cell its view ray falls in
+fn dither_threshold(pix: vec2<f32>) -> f32 {
+    let d = frame.ray0.xyz + pix.x * frame.rayx.xyz + pix.y * frame.rayy.xyz;
+    let a = vec2<f32>(atan2(d.x, d.z), atan2(d.y, length(d.xz)));
+    let c = vec2<i32>(floor(a / frame.dither.z));
+    return dither_bayer8(vec2<u32>(bitcast<u32>(c.x) & 7u, bitcast<u32>(c.y) & 7u));
+}
+
+// the parent level's share of the band at the camera-relative horizontal position `h`; `scale` the blocks a voxel of the child level spans
+fn dither_weight(h: vec2<f32>, scale: f32) -> f32 {
+    let ds = 2.0 * scale / frame.dither.x;
+    let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);
+    let gap = max(max(frame.cover.x - h.x, h.x - frame.cover.z), max(frame.cover.y - h.y, h.y - frame.cover.w));
+    let guard = clamp((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0), 0.0, 1.0);
+    return min(band, guard);
+}
+
+// whether a fragment of a section drawn in `role` keeps its pixel; `scale` the blocks a voxel of the section's own level spans
+fn dither_keep(role: u32, h: vec2<f32>, scale: f32, pix: vec2<f32>) -> bool {
+    if (role == 0u) {
+        return true;
+    }
+    // (no lanes while the cull marks roles: the hard switch, the fade copy never shows)
+    if (frame.dither.y <= 0.0) {
+        return (role & ROLE_FADE) == 0u;
+    }
+    let t = dither_threshold(pix);
+    var keep = true;
+    if ((role & ROLE_CHILD) != 0u) {
+        keep = t >= dither_weight(h, scale);
+    }
+    if ((role & ROLE_FADE) != 0u) {
+        keep = keep && t < dither_weight(h, 0.5 * scale);
+    }
+    return keep;
+}
+
+fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, role: u32) -> VsOut {
     var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let c = corner_of[vi];
     let raw_face = (q.x >> 25u) & 7u;
@@ -227,6 +320,20 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
             }
         }
     }
+    // V2 level morph (mc-lod morph.rs): the quad's biome byte. 0xF0 | rise: a face of a column top, its top (the up face, the top edge of the side faces) moves up
+    // by rise * weight voxels, toward the parent level's top. 0xE0 | bottom << 2 | top: a morph wall, a side face above its owner voxel between two tops of the
+    // same height that rise differently (no height while the weight is 0). Never a card, a water surface, a cut wall or a skirt (0xFE).
+    let mb = q.y >> 24u;
+    if (!is_card && (q.x & 0x30000000u) == 0u && mb >= 0xE0u && mb != 0xFEu) {
+        let mw = morph_weight(origin.xz + vec2<f32>(p[0], p[2]) * scale, scale);
+        if ((mb & 0xFCu) == 0xF0u) {
+            if (face == 1u || (face >= 2u && cv > 0.5)) {
+                p[1] = p[1] + f32(mb & 3u) * mw;
+            }
+        } else if ((mb & 0xF0u) == 0xE0u && face >= 2u) {
+            p[1] = y + 1.0 + mw * f32(select((mb >> 2u) & 3u, mb & 3u, cv > 0.5));
+        }
+    }
     let rel = origin + vec3<f32>(p[0], p[1], p[2]) * scale;
     let eye = frame.mv * vec4<f32>(rel, 1.0);
     let cl = frame.proj * eye;
@@ -242,6 +349,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32) ->
     out.qx = q.x;
     out.side_off = select(side_off, NO_SIDE, is_card);
     out.card = select(0u, raw_face - 5u, is_card);
+    out.role = role;
     let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
@@ -419,8 +527,9 @@ fn unit_axis(a: u32) -> vec3<i32> {
 // along the face's two axes (the same whichever way the corners are mirrored); the owner voxel is the quad's own plus that, and the layer in front of the face
 // is one step along the normal.
 fn ao_raw(in: VsOut) -> f32 {
-    // (a cut wall or a skirt is hidden inside the ground: its front voxel is solid, no occlusion; a skirt: the biome byte 0xFE, mc-lod `SKIRT_BIOME`)
-    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u || (in.word1 >> 24u) == 0xFEu) {
+    // (a cut wall or a skirt is hidden inside the ground: its front voxel is solid, no occlusion; a skirt: the biome byte 0xFE, mc-lod `SKIRT_BIOME`; a morph wall
+    // (0xE0..0xEF) stands above its owner voxel: none either)
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u || (in.word1 >> 24u) == 0xFEu || ((in.word1 >> 24u) & 0xF0u) == 0xE0u) {
         return 1.0;
     }
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
@@ -517,6 +626,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     if (column_cut(in.cpos)) {
         discard;
     }
+    // V2 thin dither: the pixels of the level band that the other level of the pair owns
+    if (!dither_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
+        discard;
+    }
     // seam fix: a cut wall (mc-lod mesh.rs FLAG_CUT) closes the open cut of the cover mask: drawn only where the column in front of it is real terrain
     if ((in.qx & 0x20000000u) != 0u) {
         var dir = vec2<f32>(0.0);
@@ -535,8 +648,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     let state = in.word1 & 65535u;
     let light = (in.word1 >> 16u) & 255u;
-    // (a skirt's biome byte is its marker, not a biome)
-    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) == 0xFEu);
+    // (a skirt's biome byte is its marker, not a biome; so are the level morph's bytes, 0xE0..0xF3)
+    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) >= 0xE0u);
     let e = faces[state * 6u + in.face];
     let tile = tiles[e & 65535u];
     let kind = (e >> 16u) & 7u;

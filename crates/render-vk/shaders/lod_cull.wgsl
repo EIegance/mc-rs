@@ -9,7 +9,10 @@
 // offset (lod.wgsl); cards (LK-6) = where the plant cards start (= the end of the faces when none), they end where the skirts begin: drawn as one more run, when the
 // section is within `u.range.z` blocks (Chebyshev, the plants' band; 0 = no cards).
 // V2-1: word 15 holds the skirt counts (8 bits a side: -Z, +Z, -X, +X), the last quads of the solid part (after the faces and the cards, which end at count - the skirts).
-// binof[slot] = NONE, or key | run mask << 16 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides).
+// binof[slot] = NONE, or key | run mask << 16 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides) | dither role << 27.
+// V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither"; cull.rs `draw_role` is this file's rule in Rust): u.sel.z = the band's start (0 = off). A node that
+// refines but lies in its children's band is drawn as well (ROLE_FADE), its drawn children carry ROLE_CHILD; lod.wgsl splits the band's pixels between them. The
+// role travels in `firstVertex` = slot * 32 + role * 8 (the corner in bits 0..2).
 //
 // LOD-G1 (occlusion, opaque layer, `u.hiz.x` = the phase; 0 = off: the dispatches above, once). The pass is run twice on two sets of buffers:
 //   phase 1  cs_cull as before, but a section that passes every test and was not seen last time (`seen`) is a candidate: its box (grown by `occ.x` blocks) goes to
@@ -32,7 +35,7 @@ struct CullU {
     misc: vec4<u32>,
     // range squared, range, z: the plant cards' Chebyshev range in blocks (slice 5; 0 = the cards are not drawn)
     range: vec4<f32>,
-    // the level selection: x = quality / focal, y = the plan's range
+    // the level selection: x = quality / focal, y = the plan's range, z = the thin dither's start (a fraction of the switch distance; 0 = off)
     sel: vec4<f32>,
     // x = selection enabled, y = top level, z = the plan has a cover, w = face culling (LOD-G6)
     selu: vec4<u32>,
@@ -83,6 +86,10 @@ const NODE_MASK: u32 = 32767u;
 const MAX_PROBES: u32 = 512u;
 const ENTRY: u32 = 16u;
 const SKIRT_WORD: u32 = 15u;
+// V2 thin dither: the roles (cull.rs ROLE_CHILD, ROLE_FADE) and the vertex indices a slot spans (cull.rs SLOT_VERTICES)
+const ROLE_CHILD: u32 = 1u;
+const ROLE_FADE: u32 = 2u;
+const SLOT_VERTICES: u32 = 32u;
 
 fn node_hash(level: u32, x: i32, z: i32) -> u32 {
     var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (level * 0xC2B2AE3Du);
@@ -142,6 +149,25 @@ fn accepted(level: u32, nx: i32, nz: i32) -> bool {
     return f32(1u << level) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
+// V2 thin dither: the horizontal distance from the camera to the column node's farthest corner (cull.rs `node_far`)
+fn node_far(level: u32, nx: i32, nz: i32) -> f32 {
+    let size = f32(32u << level);
+    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x;
+    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z;
+    let dx = max(abs(lx), abs(lx + size));
+    let dz = max(abs(lz), abs(lz + size));
+    return sqrt(dx * dx + dz * dz);
+}
+
+// V2 thin dither: the node (level >= 1) lies in its children's band: its far corner beyond u.sel.z of the distance it would be accepted at (2^level / sel, the
+// children's switch distance), and the seam rule does not hold it back (cull.rs `fade_band`; the caller has excluded the water layer)
+fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
+    if (u.sel.z <= 0.0 || level == 0u || level > u.selu.y) {
+        return false;
+    }
+    return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
+}
+
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
 fn exempt(level: u32, nx: i32, nz: i32) -> bool {
     if (u.selu.z != 0u) {
@@ -158,8 +184,10 @@ fn exempt(level: u32, nx: i32, nz: i32) -> bool {
 // The node is the one drawn over its ground: ready, not refined, and every ancestor refined (cull.rs `keeps_node`). A node refines when a voxel is too big
 // for the quality at its nearest point and its four children are ready or not needed. Written as one loop with one probe of the hash per step (the
 // section itself, then the four children of the section, then of each ancestor) so the shader holds a single copy of the probe loop.
-fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
+// Returns 1 for a kept node, 2 for a node that is ready and refines while every ancestor refines (V2 thin dither: a fade candidate), 0 otherwise.
+fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
     var ok = true;
+    var split0 = false;
     var l = level;
     var x = nx;
     var z = nz;
@@ -194,13 +222,17 @@ fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
         }
         if (here) {
             if (m == 0u) {
-                ok = own && !splits;
+                ok = own;
+                split0 = splits;
             } else {
                 ok = splits;
             }
         }
     }
-    return ok;
+    if (!ok) {
+        return 0u;
+    }
+    return select(1u, 2u, split0);
 }
 
 // Bit f is set when the faces of direction f (0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X) can face the camera (cull.rs `face_mask`).
@@ -374,9 +406,24 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
     }
-    if (u.selu.x != 0u && !keeps_node(mw & 15u, origin.x >> (5u + (mw & 15u)), origin.z >> (5u + (mw & 15u)))) {
-        binof[i] = NONE;
-        return;
+    // the hierarchy walk; V2 thin dither: a refining node in its children's band is drawn in the fade role, the children of such a node in the child role
+    var role = 0u;
+    if (u.selu.x != 0u) {
+        let lv = mw & 15u;
+        let nx = origin.x >> (5u + lv);
+        let nz = origin.z >> (5u + lv);
+        let st = node_state(lv, nx, nz);
+        let dither = u.misc.y == 0u && u.sel.z > 0.0;
+        if (st == 2u && dither && fade_band(lv, nx, nz)) {
+            role = ROLE_FADE;
+        } else if (st != 1u) {
+            binof[i] = NONE;
+            return;
+        }
+        // (the parent refines and so do its ancestors: the node itself is kept or a fade candidate)
+        if (dither && lv < u.selu.y && fade_band(lv + 1u, nx >> 1u, nz >> 1u) && node_has(lv + 1u, nx >> 1u, nz >> 1u)) {
+            role |= ROLE_CHILD;
+        }
     }
     if (phase == 1u) {
         // the box and its projection
@@ -428,7 +475,7 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         bin = BINS - 1u - bin;
     }
     let key = min(arena, ARENAS - 1u) * BINS + bin;
-    binof[i] = key | (mask << 16u);
+    binof[i] = key | (mask << 16u) | (role << 27u);
     atomicAdd(&ctl[key], runs.n);
     atomicAdd(&ctl[STATS + 1u], 1u);
     atomicAdd(&ctl[STATS + 2u], runs.total);
@@ -459,7 +506,8 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let key = raw & 0xFFFFu;
-    let mask = raw >> 16u;
+    let mask = (raw >> 16u) & 0x7FFu;
+    let role = (raw >> 27u) & 3u;
     let a = key / BINS;
     let h = i * ENTRY;
     var first = table[h + 4u];
@@ -476,7 +524,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = pos * 4u;
             cmds[w] = 6u;
             cmds[w + 1u] = count;
-            cmds[w + 2u] = h;
+            cmds[w + 2u] = i * SLOT_VERTICES;
             cmds[w + 3u] = first;
         }
         return;
@@ -491,7 +539,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w = pos * 4u;
             cmds[w] = 6u;
             cmds[w + 1u] = r.len;
-            cmds[w + 2u] = h;
+            cmds[w + 2u] = i * SLOT_VERTICES + role * 8u;
             cmds[w + 3u] = first + r.start;
         }
     }

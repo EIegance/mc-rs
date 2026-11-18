@@ -19,7 +19,7 @@
 use super::{rows_for, surface2, OverworldGenerator};
 use crate::custom_feature::{build_grid, candidates, writable, Candidate, FeatureGrid};
 use crate::gen_config::GenConfig;
-use mc_worldgen_config::custom_features::{CustomFeature, Placement, Replace, Water, Where, FEATURE_HALF};
+use mc_worldgen_config::custom_features::{CustomFeature, Placement, Replace, Water, Where, DRAPE_MAX, FEATURE_HALF};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -433,24 +433,63 @@ pub(super) fn settle(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, height: i32,
     }
 }
 
+/// The move (blocks, up or down) of a draped column: from the anchor's ground `ground_ref` to the ground of the column itself, the first
+/// block that is not air, water or a plant looking down from `DRAPE_MAX` above. `None` leaves the column out: no ground within reach (a
+/// cliff, an overhang), a ground block the placement does not name, or ground under water for a feature that avoids water. It reads its
+/// own column only, as it is when the copy is painted: the terrain and the copies before this one in the lattice order, which are the
+/// same whichever chunk is made first.
+fn drape_shift(col: &[u8], ground_ref: i32, pl: &Placement) -> Option<i32> {
+    let top = (ground_ref + DRAPE_MAX).min(col.len() as i32 - 1);
+    let low = (ground_ref - DRAPE_MAX).max(0);
+    if top < low || !writable(col[top as usize], Replace::Soft) {
+        return None;
+    }
+    let mut y = top;
+    while y >= low && writable(col[y as usize], Replace::Soft) {
+        y -= 1;
+    }
+    if y < low {
+        return None;
+    }
+    if !pl.drape_on.is_empty() && !pl.drape_on.contains(&(col[y as usize] as i32)) {
+        return None;
+    }
+    if pl.effective_water() == Water::Avoid && matches!(col[(y + 1) as usize], 8 | 9) {
+        return None;
+    }
+    Some(y - ground_ref)
+}
+
 /// Writes the cells of a copy that lie in the chunk `(x0, z0)`; the indices of the sand and gravel it wrote go to `falling`.
 #[allow(clippy::too_many_arguments)]
 fn paint(f: &CustomFeature, cand: &Candidate, a: Anchor, grid: &FeatureGrid, x0: i32, z0: i32, height: i32, blocks: &mut [u8], meta: &mut Option<Vec<u8>>, falling: &mut Vec<usize>) {
     let rule = f.placement.replace;
     let foot = if f.placement.place == Where::Floating { 0 } else { f.placement.foot };
     let mut seen = [false; (FEATURE_HALF as usize * 2 + 1).pow(2)];
+    // follow the ground: the move of each column, found when its first cell comes up (`NO_GROUND` = the column is left out)
+    const NO_GROUND: i8 = i8::MAX;
+    let drape = f.placement.drape && matches!(f.placement.place, Where::Surface | Where::SeaFloor);
+    let ground_ref = a.y - 1 + cand.sink;
+    let mut shift = [0i8; (FEATURE_HALF as usize * 2 + 1).pow(2)];
     // the cells run from the lowest layer up: the first cell of a column is its lowest
     for (lx, ly, lz, b, m) in grid.blocks() {
         let (x, z) = (cand.wx + lx, cand.wz + lz);
         if x < x0 || x > x0 + 15 || z < z0 || z > z0 + 15 {
             continue;
         }
-        let y = if a.flip { a.y - ly } else { a.y + ly };
+        let mut y = if a.flip { a.y - ly } else { a.y + ly };
         let col = (((x - x0) * 16 + (z - z0)) * height) as usize;
-        let first = {
-            let s = &mut seen[((lx + FEATURE_HALF) * (FEATURE_HALF * 2 + 1) + (lz + FEATURE_HALF)) as usize];
-            !std::mem::replace(s, true)
-        };
+        let cell = ((lx + FEATURE_HALF) * (FEATURE_HALF * 2 + 1) + (lz + FEATURE_HALF)) as usize;
+        let first = !std::mem::replace(&mut seen[cell], true);
+        if drape {
+            if first {
+                shift[cell] = drape_shift(&blocks[col..col + height as usize], ground_ref, &f.placement).map_or(NO_GROUND, |s| s as i8);
+            }
+            if shift[cell] == NO_GROUND {
+                continue;
+            }
+            y += shift[cell] as i32;
+        }
         if y < 0 || y >= height {
             continue;
         }
