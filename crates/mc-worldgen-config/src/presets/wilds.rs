@@ -3,7 +3,7 @@
 //!
 //! | biome | where | feel |
 //! |---|---|---|
-//! | Alpine Tarns | 1 in 4 extreme hills cells | a high rocky basin land: cold turquoise lakes under crags, scree, boulders, sparse thin conifers |
+//! | Alpine Tarns | a rare region, one bowl of 760-1040 blocks | one or two big turquoise lakes in a mountain bowl, rocky cliffs and crags round them, scree, boulders, sparse thin conifers |
 //! | Maple Ridges | 1 in 6 forest cells | long winding ridges under a red and amber canopy, dark-trunked maples, pumpkins, fallen logs |
 //! | Terraced Hills | 1 in 5 jungle cells | bright green hills cut into 4-block steps, shrub thickets on the treads, melons, lone jungle trees |
 //! | Red Arches | 1 in 5 desert cells | red slickrock with thin winding rock fins, stone arches, balanced rocks, a canyon river |
@@ -12,12 +12,12 @@
 //! | Dune Sea | 1 in 4 desert cells | tall winding dunes, sandstone outcrops, palm oases round a pool |
 //! | Ice Needles | 1 in 5 ice plains cells | a snowfield of ice spikes: a few towers and a crowd of small ones |
 
-use super::kit::{biome, blend, deco, height_mask, layer, pts, rule, trees, Ids};
+use super::kit::{biome, blend, deco, height_mask, layer, pts, region_mask, rule, trees, Ids};
 use crate::custom_trees::{BlockState, CustomTree, MushroomVariant, TreeBase};
 use crate::decoration::{DensityNoise, FeatureKind, TreeKind};
 use crate::formations::{Formation, FormationFilter, FormationKind, FormationMaterial, HeightFrom};
 use crate::layers::{CurveSource, LayerKind, LayerMask, NoiseShape};
-use crate::regions::{BiomeRivers, RiverMode, ShoreSegment, ShoreVariant};
+use crate::regions::{BiomeRivers, RegionAllow, RegionDef, RegionInterior, RiverMode, RingBand, ShoreSegment, ShoreVariant, Wobble};
 use crate::shaping::{NoiseTerm, RuleNoise, SurfaceRule, Terraces};
 use crate::surface2::{DistRange, DistanceCond, DistanceTarget, Strata, StrataBand, UnderWater};
 use crate::types::{BiomeKind, GenConfig, RareVariant, SpawnEntry};
@@ -60,8 +60,9 @@ fn boulders(name: &str, spacing: u32, chance: f32, radius: [f32; 2], block: i32,
     f
 }
 
-/// Alpine Tarns: a high rocky land whose basins drop to the water line and hold cold lakes; crags and scree above them, boulders everywhere,
-/// thin conifers on the few flat grassy shelves.
+/// Alpine Tarns: a rare grand region (a mountain bowl 800 to 1000 blocks across) whose floor is one or two big lakes: the terrain itself is the
+/// basin (a curve on the distance from the region's centre), ringed by cliffs, a rocky rim, crags, scree, boulders and thin conifers on the shelves.
+/// A low ridge along the zero line of a noise sometimes crosses the basin and splits the lake in two.
 fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     let id = ids.take();
     let sea = g.terrain.sea_level;
@@ -70,21 +71,36 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.base_height = Some(0.8);
     b.height_variation = Some(0.15);
     blend(&mut b, 40);
-    // the basins: where the noise is low the high ground falls to below the sea level (a lake with rock walls), elsewhere it climbs a little
-    let mut basins = layer(
+    // the bowl, by the distance from the centre (0 centre .. 1 edge): a deep floor, steep rocky walls up through the water line at about 0.47, a
+    // shelf, then the rim climbing to the crest and falling away to the foothills at the edge
+    let mut bowl = layer(
         LayerKind::Curve {
-            input: CurveSource::Noise { scale: 220.0, octaves: 2, warp: 50.0 },
-            points: pts(&[(-1.0, -46.0), (-0.5, -38.0), (-0.28, -16.0), (-0.12, -2.0), (0.0, 2.0), (0.5, 8.0), (1.0, 16.0)]),
+            input: CurveSource::Region { field: "radial".into() },
+            points: pts(&[(0.0, -36.0), (0.2, -36.0), (0.34, -31.0), (0.42, -24.0), (0.47, -12.0), (0.52, 8.0), (0.6, 15.0), (0.72, 18.0), (0.86, 22.0), (1.0, 4.0)]),
             smooth: true,
         },
-        "Tarn basins",
+        "Tarn bowl",
     );
-    basins.salt = Some(101);
-    // the crags: warped ridges, only on the ground well above the lakes
-    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 120.0, octaves: 3, amplitude: 16.0, warp: 28.0 }, "Crags");
-    crags.masks = vec![height_mask(sea as f32 + 14.0, 10_000.0, 10.0)];
+    bowl.salt = Some(101);
+    // the divide: a low ridge along the zero line of a warped noise; where it crosses the lake the lake is two, where it ends it is a peninsula
+    let mut divide = layer(
+        LayerKind::Curve {
+            input: CurveSource::Noise { scale: 700.0, octaves: 1, warp: 90.0 },
+            points: pts(&[(-1.0, 0.0), (-0.16, 0.0), (-0.07, 46.0), (0.07, 46.0), (0.16, 0.0), (1.0, 0.0)]),
+            smooth: true,
+        },
+        "Lake divide",
+    );
+    divide.masks = vec![region_mask("radial", 0.0, 0.46, 0.05)];
+    divide.salt = Some(103);
+    // a small roughness everywhere: ragged shores, a lumpy lake floor, bumpy slopes
+    let mut ripples = layer(LayerKind::Noise { shape: NoiseShape::Plain, scale: 48.0, octaves: 3, amplitude: 4.0, warp: 0.0 }, "Shore ripples");
+    ripples.salt = Some(104);
+    // the crags: warped ridges, only on the high rim well above the lakes
+    let mut crags = layer(LayerKind::Noise { shape: NoiseShape::Ridged, scale: 120.0, octaves: 3, amplitude: 12.0, warp: 28.0 }, "Crags");
+    crags.masks = vec![height_mask(sea as f32 + 34.0, 10_000.0, 12.0)];
     crags.salt = Some(102);
-    b.layers = vec![basins, crags];
+    b.layers = vec![bowl, divide, ripples, crags];
     // the surface (the first rule that holds wins): shingle round the water, a stone lake bed, snow on the heights, bare rock where steep, scree
     // on the slopes under it, rock slabs showing through the grass
     let mut shingle = SurfaceRule::new(13, 13);
@@ -109,7 +125,6 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
     b.decorator.tree_attempts = -999.0;
     b.decorator.grass_attempts = 5.0;
     b.decorator.flower_attempts = 1.0;
-    b.decorator.place_lakes = true;
     b.spawns.creatures = vec![SpawnEntry::new("Sheep", 10, 2, 4), SpawnEntry::new("Wolf", 4, 2, 4)];
     {
         // sparse conifers: a narrow spruce with a bare foot, a tall pine with a short crown, a dead snag now and then
@@ -135,16 +150,29 @@ fn alpine_tarns(g: &mut GenConfig, ids: &mut Ids) -> i32 {
         lone.density = Some(DensityNoise { scale: 140.0, octaves: 2, cutoff: -0.2, soft: 0.6 });
         let mut snags = rule(FeatureKind::Tree, 0.15);
         snags.tree = Some("snag".into());
-        d.features = vec![lone, snags, rule(FeatureKind::Fern, 2.0), rule(FeatureKind::WaterLake, 0.5)];
+        d.features = vec![lone, snags, rule(FeatureKind::Fern, 2.0)];
     }
     g.band_biomes.push(b);
-    // the rocks: big stone erratics, a scatter of cobble scree blocks, mossy boulders down by the water
+    // the rocks, on the rims and shores and never in the water: big stone erratics and cobble scree blocks on the high ground, mossy boulders on the
+    // shore line
+    let dry = |f: &mut Formation, lo: f32, hi: Option<f32>| f.filter.ground_y = Some(DistRange { min: Some(sea as f32 + lo), max: hi.map(|h| sea as f32 + h) });
     let mut mossy = boulders("Shore boulders", 24, 0.4, [1.5, 3.0], 48, id);
-    mossy.filter.ground_y = Some(DistRange { min: None, max: Some(sea as f32 + 6.0) });
-    g.formations.extend([boulders("Erratics", 28, 0.5, [2.0, 4.5], 1, id), boulders("Scree blocks", 16, 0.55, [1.0, 2.2], 4, id), mossy]);
-    // streams reach the lakes through valleys, not through a vertical cut
-    g.layers.biome_rivers.push(BiomeRivers { biome: id, rivers: RiverMode::Valley, width: Some(90.0), depth: None });
-    variant(g, id, 4.0, vec![3]);
+    dry(&mut mossy, 1.0, Some(8.0));
+    let mut erratics = boulders("Erratics", 28, 0.5, [2.0, 4.5], 1, id);
+    dry(&mut erratics, 4.0, None);
+    let mut scree = boulders("Scree blocks", 16, 0.55, [1.0, 2.2], 4, id);
+    dry(&mut scree, 3.0, None);
+    g.formations.extend([erratics, scree, mossy]);
+    // the region: one bowl of 760 to 1040 blocks across with the lake in its floor; the rivers keep out of it
+    let mut r = RegionDef::new("Alpine Tarns", RegionInterior::Rings { rings: vec![RingBand { biome: id, from: 0.0, to: 1.0 }], wobble: 0.0 });
+    r.spacing = 3072;
+    r.chance = 0.7;
+    r.radius = [380.0, 520.0];
+    r.wobble = Wobble { scale: 448.0, amount: 0.2 };
+    r.edge = 96;
+    r.allow = RegionAllow { land_fraction_min: 0.8, ..RegionAllow::default() };
+    r.rivers = RiverMode::Avoid;
+    g.layers.regions.push(r);
     id
 }
 

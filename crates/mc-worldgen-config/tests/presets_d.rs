@@ -41,8 +41,10 @@ fn every_wild_biome_preset_is_listed_validates_and_round_trips() {
         // exactly one placement: a rare variant of a vanilla biome, or (the shore) a shore variant
         let rare = c.layers.rare_variants.iter().filter(|v| v.biome == 40).count();
         let shore = c.layers.shore_variants.iter().filter(|v| v.biome == 40).count();
-        assert_eq!(rare + shore, 1, "{id}");
+        let region = c.layers.regions.iter().filter(|r| r.interior.biomes() == [40]).count();
+        assert_eq!(rare + shore + region, 1, "{id}");
         assert_eq!(shore == 1, id == "basalt-shore", "{id}");
+        assert_eq!(region == 1, id == "alpine-tarns", "{id}");
         // every formation of the preset belongs to the biome (by its biome filter or by a distance to it)
         for f in &c.formations {
             let near = f.filter.distance.iter().any(|d| matches!(&d.to, DistanceTarget::Ids(ids) if ids == &[40]));
@@ -54,14 +56,20 @@ fn every_wild_biome_preset_is_listed_validates_and_round_trips() {
 }
 
 #[test]
-fn the_alpine_tarns_are_a_high_basin_with_lakes_rocks_and_sparse_conifers() {
+fn the_alpine_tarns_are_a_grand_bowl_with_big_lakes_rocks_and_sparse_conifers() {
     let c = preset("alpine-tarns").unwrap().gen;
     let sea = c.terrain.sea_level;
     let b = c.band_biome_named("alpine_tarns").unwrap();
-    // high ground whose basins reach far below it (down to the water)
-    assert!(b.base_height.unwrap() >= 0.7);
-    let basins = b.layers.iter().find(|l| l.name == "Tarn basins").unwrap();
-    assert!(matches!(&basins.kind, LayerKind::Curve { input: CurveSource::Noise { warp, .. }, points, .. } if *warp > 0.0 && points.iter().any(|p| p.offset <= -40.0)));
+    // one big region (not a scatter of small cells), 700+ blocks across, rivers kept out
+    let r = &c.layers.regions[0];
+    assert!(r.radius[0] >= 350.0 && r.rivers == RiverMode::Avoid);
+    // the lake is the terrain: a curve on the region's radial distance that goes far below the water line and climbs high above it, no stamped lakes
+    let bowl = b.layers.iter().find(|l| l.name == "Tarn bowl").unwrap();
+    assert!(matches!(&bowl.kind, LayerKind::Curve { input: CurveSource::Region { field }, points, .. }
+        if field == "radial" && points.iter().any(|p| p.offset <= -30.0) && points.iter().any(|p| p.offset >= 20.0)));
+    assert!(b.layers.iter().any(|l| l.name == "Lake divide"));
+    assert!(!b.decorator.place_lakes);
+    assert!(!b.decoration.as_ref().unwrap().features.iter().any(|r| r.feature == FeatureKind::WaterLake));
     let crags = b.layers.iter().find(|l| l.name == "Crags").unwrap();
     assert!(matches!(crags.kind, LayerKind::Noise { shape: NoiseShape::Ridged, .. }) && crags.masks.iter().any(|m| matches!(m, LayerMask::Height { .. })));
     // shingle at the water line, rock on the faces, scree under them
@@ -73,9 +81,9 @@ fn the_alpine_tarns_are_a_high_basin_with_lakes_rocks_and_sparse_conifers() {
     assert!(b.decorator.tree_attempts < 0.0 && d.trees.is_empty());
     assert!(d.custom_trees.iter().any(|t| t.base == TreeBase::Spruce && t.radius == Some([1, 2])) && d.custom_trees.iter().any(|t| t.base == TreeBase::Pine));
     assert!(d.features.iter().any(|r| r.feature == FeatureKind::Tree && r.count <= 1.0 && r.density.is_some()));
-    // boulders of three kinds, and valley rivers
+    // boulders of three kinds, all on dry ground (none in the water)
     assert_eq!(c.formations.iter().filter(|f| f.kind == FormationKind::Boulder).count(), 3);
-    assert_eq!(c.layers.biome_rivers.iter().find(|e| e.biome == b.id).map(|e| e.rivers), Some(RiverMode::Valley));
+    assert!(c.formations.iter().all(|f| f.filter.ground_y.is_some_and(|g| g.min.is_some_and(|m| m > sea as f32))));
 }
 
 #[test]

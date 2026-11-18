@@ -176,7 +176,7 @@ pub const PRESETS: [PresetInfo; 48] = [
     PresetInfo {
         id: "alpine-tarns",
         title: "Alpine Tarns",
-        description: "One new biome in the extreme hills: a high rocky basin land of cold turquoise lakes under crags, with scree, boulders and sparse thin conifers.",
+        description: "A rare grand mountain bowl with one or two big turquoise lakes on its floor, ringed by cliffs, crags, scree, boulders and sparse thin conifers.",
     },
     PresetInfo {
         id: "maple-ridges",

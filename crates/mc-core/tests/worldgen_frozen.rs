@@ -129,7 +129,7 @@ const PLACE_ROWS: [(&str, &str, i64); 43] = [
     ("new-lands+atoll", "new-lands", 101),
     ("new-lands+highland_lochs", "new-lands", 101),
     // WG-PRESETS-D: the first cell of each wild biome (the formations are the point: boulders, spires, arches), seed 0 (the Ice Needles: seed 1)
-    ("alpine-tarns+alpine_tarns", "alpine-tarns", 0),
+    ("alpine-tarns+region", "alpine-tarns", 0),
     ("maple-ridges+maple_ridges", "maple-ridges", 0),
     ("terraced-hills+terraced_hills", "terraced-hills", 0),
     ("red-arches+red_arches", "red-arches", 0),
