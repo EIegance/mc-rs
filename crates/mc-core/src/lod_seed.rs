@@ -37,6 +37,13 @@ pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
 pub const SAMPLER_VERSION: u32 = 5;
 
+/// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
+/// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
+fn stamp_sampler_version() -> u32 {
+    static BUMP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    SAMPLER_VERSION + *BUMP.get_or_init(|| std::env::var("MC_LOD_SAMPLER_BUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
 pub const SEED_SHADE_SKY: u8 = 12;
@@ -157,7 +164,7 @@ impl SeedInfo {
         // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
         // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
         let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
-        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
+        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{}|{}", self.bounds.min_y, self.bounds.max_y, stamp_sampler_version(), self.seed);
         let h = fnv64(&text);
         (h ^ (h >> 32)) as u32
     }
