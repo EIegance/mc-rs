@@ -191,6 +191,22 @@ const WORLDGEN_PRESETS: &[(&str, &str)] = &[
     ("cheese-hollows", "Cheese Hollows"),
     ("underground-rivers", "Underground Rivers"),
     ("cathedral-halls", "Cathedral Halls"),
+    // WG-PRESETS-D
+    ("alpine-tarns", "Alpine Tarns"),
+    ("maple-ridges", "Maple Ridges"),
+    ("terraced-hills", "Terraced Hills"),
+    ("red-arches", "Red Arches"),
+    ("basalt-shore", "Basalt Shore"),
+    ("fungal-hollow", "Fungal Hollow"),
+    ("dune-sea", "Dune Sea"),
+    ("ice-needles", "Ice Needles"),
+    // WG-PRESETS-E
+    ("cenote-jungle", "Cenote Jungle"),
+    ("hollow-hills", "Hollow Hills"),
+    ("geyser-basin", "Geyser Basin"),
+    ("windcut-steppe", "Windcut Steppe"),
+    ("crevasse-glacier", "Crevasse Glacier"),
+    ("sunken-groves", "Sunken Groves"),
 ];
 /// The vertical bounds of a new world (`mc_worldgen_config::WorldBounds`): Vanilla is `0..256`, Tall is `-128..512`.
 const WORLDGEN_HEIGHTS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("tall", "Tall")];
@@ -815,6 +831,12 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod_ring")
         .hint("How many chunks around you are drawn as full chunks; the distant terrain starts there.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    // LOD-LOOK LK-6: crossed-square plants of the finest level as cards
+    tog("lod_plants", DistantTerrain, "Distant Plants", "on", Live)
+        .vk()
+        .needs("lod")
+        .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
+        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
         .vk()
         .needs("lod")

@@ -68,7 +68,7 @@ pub fn palette_name(pal: &[Custom], id: u8) -> String {
 
 /// What the terrain stage reads of the custom biomes: their heights, shaping and surface rules (the key of the map's height pass).
 fn shape_key(gen: &GenConfig) -> String {
-    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?}:{:?}:{};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules, b.strata, b.graph.as_ref().map(|g| g.key()).unwrap_or_default())).collect()
+    gen.band_biomes.iter().map(|b| format!("{}:{:?}:{:?}:{:?}:{:?}:{:?}:{};{:?}:{:?};", b.id, b.base_height, b.height_variation, b.shaping, b.surface_rules, b.strata, b.graph.as_ref().map(|g| g.key()).unwrap_or_default(), b.layers, b.stamps)).collect()
 }
 
 
@@ -367,7 +367,7 @@ impl MapEngine {
             self.revision += 1;
         }
         let layers_key = serde_json::to_string(&gen.layers).unwrap_or_default();
-        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default() + &shape_key(gen);
+        let terrain_key = serde_json::to_string(&gen.terrain).unwrap_or_default() + &shape_key(gen) + &serde_json::to_string(&gen.formations).unwrap_or_default();
         let change = if self.spec.is_none() || seed != self.seed || layers_key != self.layers_key {
             Change::All
         } else if terrain_key != self.terrain_key {

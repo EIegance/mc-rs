@@ -28,8 +28,8 @@ pub struct Cx<'a> {
     pub read_only: bool,
     /// The ore the previews emphasise (index in `ores`).
     pub focus_ore: Option<usize>,
-    /// The custom biome ids the opened world's `worldgen/biome_ids.json` already gave out (a new band biome never reuses one).
-    pub reg_ids: &'a [i32],
+    /// The custom biomes (name, id) the opened world's `worldgen/biome_ids.json` already gave out (a new band biome never reuses an id or a name).
+    pub reg_names: &'a [(String, i32)],
 }
 
 /// Fields of a per-biome row that "Apply to all biomes" leaves alone (they name the row).
@@ -122,12 +122,13 @@ pub fn page_stats(page: Page, cx: &Cx) -> (usize, usize) {
 fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
     if page == Page::Surface {
         // (WG-F1: the entries of the three placement lists, and the problems on them or on the biomes)
-        let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes") || i.path.starts_with("formations")).count();
+        // (and the problems of the surface biomes themselves: a band biome's problems count on the Vertical page)
+        let problems = cx.issues.iter().filter(|i| i.path.starts_with("layers.placements") || i.path.starts_with("layers.rare_variants") || i.path.starts_with("layers.sub_biomes") || i.path.starts_with("formations") || i.path.starts_with("custom_features") || band_issue_is_surface(cx.cur, &i.path) == Some(true)).count();
         return (crate::surface::changed_count(cx.cur), problems);
     }
     if page == Page::Vertical {
         // (no generated rows: the entries of the two lists, and the problems on them)
-        let problems = cx.issues.iter().filter(|i| i.path.starts_with("bands") || i.path.starts_with("band_biomes")).count();
+        let problems = cx.issues.iter().filter(|i| i.path.starts_with("bands") || (i.path.starts_with("band_biomes") && band_issue_is_surface(cx.cur, &i.path) != Some(true))).count();
         return (crate::vertical::changed_count(cx.cur), problems);
     }
     let insts = instances(cx.cur);
@@ -166,9 +167,24 @@ fn page_stats_uncached(page: Page, cx: &Cx) -> (usize, usize) {
     (changed, problems)
 }
 
+/// Whether an issue path `band_biomes[i]...` names a surface biome (one with its own `base_height`) of `cur`; `None` for any other path.
+fn band_issue_is_surface(cur: &Value, path: &str) -> Option<bool> {
+    let rest = path.strip_prefix("band_biomes[")?;
+    let i: usize = rest.split_once(']')?.0.parse().ok()?;
+    Some(get(cur, &format!("band_biomes[{i}].base_height")).is_some())
+}
+
+/// [`page_of_issue`] for a document: a surface biome's problems belong to the Surface page, a band biome's to the Vertical page.
+pub fn page_of_issue_in(cur: &Value, path: &str) -> Option<Page> {
+    if band_issue_is_surface(cur, path) == Some(true) {
+        return Some(Page::Surface);
+    }
+    page_of_issue(path)
+}
+
 /// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
 pub fn page_of_issue(path: &str) -> Option<Page> {
-    if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") || path.starts_with("formations") {
+    if path.starts_with("layers.placements") || path.starts_with("layers.rare_variants") || path.starts_with("layers.sub_biomes") || path.starts_with("formations") || path.starts_with("custom_features") {
         return Some(Page::Surface);
     }
     if path.starts_with("layers.biome_sizes") {
@@ -561,6 +577,7 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
                 crate::surface::placements(ui, cx, ops);
                 crate::rarity_ui::regions_section(ui, cx, ops);
                 crate::formations_ui::formations_section(ui, cx, ops);
+                crate::features_ui::features_section(ui, cx, ops);
             }
         }
         ui.add_space(4.0);
@@ -570,6 +587,8 @@ pub fn show_page(ui: &mut Ui, page: Page, cx: &Cx, ops: &mut Vec<Op>) {
 /// The edits that put every value of the page back to vanilla (lists are replaced as a whole).
 pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
     let mut out = Vec::new();
+    // the biomes a reset of this page removes (id, name): what names them is repaired after the lists are reset
+    let mut removed: Vec<(i64, String)> = Vec::new();
     let insts = instances(cx.cur);
     for section in page.sections() {
         let list = match section {
@@ -590,7 +609,25 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
             Section::StoneMix => Some("deep.stone_mix"),
             Section::Decorators => Some("decorators"),
             Section::Bands => Some("bands"),
-            Section::BandBiomes | Section::SurfaceBiomes => Some("band_biomes"),
+            Section::BandBiomes | Section::SurfaceBiomes => {
+                // (one list holds both kinds: each page resets only its own, a surface biome has a base height)
+                let own_kind_is_surface = matches!(section, Section::SurfaceBiomes);
+                let is_own = |b: &Value| b.get("base_height").is_some() == own_kind_is_surface;
+                let cur_list = get(cx.cur, "band_biomes").and_then(Value::as_array);
+                if let (Some(vanilla), Some(cur_list)) = (get(cx.vanilla, "band_biomes").and_then(Value::as_array), cur_list) {
+                    let mut next: Vec<Value> = vanilla.clone();
+                    next.extend(cur_list.iter().filter(|b| !is_own(b)).cloned());
+                    if &next != cur_list {
+                        for b in cur_list.iter().filter(|b| is_own(b)) {
+                            if let Some(id) = b.get("id").and_then(Value::as_i64) {
+                                removed.push((id, b.get("name").and_then(Value::as_str).unwrap_or("").to_string()));
+                            }
+                        }
+                        out.push(("band_biomes".to_string(), Value::Array(next)));
+                    }
+                }
+                continue;
+            }
             Section::Placement => {
                 for root in ["layers.placements", "layers.rare_variants", "layers.sub_biomes"] {
                     if let Some(v) = get(cx.vanilla, root) {
@@ -600,7 +637,7 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
                     }
                 }
                 // (WG-REGION) the lists vanilla leaves out of the document: a reset empties them
-                for root in ["layers.regions", "layers.shore_variants", "layers.biome_rivers", "formations"] {
+                for root in ["layers.regions", "layers.shore_variants", "layers.biome_rivers", "formations", "custom_features"] {
                     if get(cx.vanilla, root).is_none() && get(cx.cur, root).and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
                         out.push((root.to_string(), Value::Array(Vec::new())));
                     }
@@ -623,6 +660,16 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
                     out.push((i.path.clone(), v.clone()));
                 }
             }
+        }
+    }
+    if !removed.is_empty() {
+        // (the lists above are reset first; then every place that still names a removed biome is repaired, on the document as it will be)
+        let mut work = cx.cur.clone();
+        for (path, v) in &out {
+            let _ = crate::model::set(&mut work, path, v.clone());
+        }
+        for (id, name) in removed {
+            out.extend(crate::biome_refs::repair_after_removal(&mut work, id, &name));
         }
     }
     out
@@ -819,7 +866,16 @@ fn ores(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>, which: OreList)
 /// document leaves the key out; the box turns it into a number, and 0 means no lakes of that kind here.
 fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, all_biomes: bool) {
     let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
-    let path = format!("decorators[{sel}].{field}");
+    // (the world value is the natural start)
+    let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
+    opt_dec_row(ui, cx, &format!("decorators[{sel}].{field}"), spec, start, ops, all_biomes);
+}
+
+/// A per-biome number that is absent while the biome follows the world (a lake chance, a cave amount; `path` is its key in a vanilla
+/// row or in a custom biome's `decorator`): a switch ("its own") that writes `start` or takes the key away, and the box. With
+/// `all_biomes` (vanilla rows only) an edit goes to every vanilla row.
+pub(crate) fn opt_dec_row(ui: &mut Ui, cx: &Cx, path: &str, spec: &Spec, start: f64, ops: &mut Vec<Op>, all_biomes: bool) {
+    let path = path.to_string();
     let cur = get(cx.cur, &path).filter(|v| v.is_number());
     let problems = cx.problems(&path, spec);
     let tip = schema::row_tip(spec, None);
@@ -837,8 +893,6 @@ fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, al
             ui.spacing_mut().item_spacing.x = 6.0;
             let mut on = cur.is_some();
             if ui.checkbox(&mut on, "").on_hover_text("Off: this biome uses the world value. On: this biome has its own number.").changed() {
-                // (the world value is the natural start)
-                let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
                 edit(if on { dec_json(start) } else { Value::Null });
             }
             match cur {
@@ -866,10 +920,57 @@ fn lake_row(ui: &mut Ui, cx: &Cx, sel: usize, spec: &Spec, ops: &mut Vec<Op>, al
     ui.end_row();
 }
 
+/// Whether the built-in surface ruins may start in biome `id` by their own lists (the "default" of the per-biome switch).
+pub(crate) fn ruins_by_default(id: i64) -> bool {
+    mc_core::structure::ruins::surface_set().iter().any(|p| p.def.standalone.biomes.iter().any(|&b| i64::from(b) == id))
+}
+
+/// The edit of a biome's surface ruins switch (`path` = its `surface_ruins` key): `None` takes the key away (the default).
+pub(crate) fn ruins_edit(cur: &Value, path: &str, v: Option<bool>, all_biomes: bool) -> Op {
+    let value = v.map_or(Value::Null, Value::Bool);
+    let all = if all_biomes { all_biomes_edit(cur, path, &value) } else { None };
+    all.unwrap_or_else(|| Op::Set(path.to_string(), value))
+}
+
+/// The surface ruins switch of a biome (`path` = its `surface_ruins` key in a vanilla row or a custom biome's `decorator`): the default
+/// (the key absent: the ruins' own lists), always, or never. With `all_biomes` (vanilla rows only) an edit goes to every vanilla row.
+pub(crate) fn ruins_row(ui: &mut Ui, cx: &Cx, path: &str, biome: i64, ops: &mut Vec<Op>, all_biomes: bool) {
+    let cur = get(cx.cur, path).and_then(Value::as_bool);
+    let default = if ruins_by_default(biome) { "Default (yes)" } else { "Default (no)" };
+    let text = |v: Option<bool>| match v {
+        None => default,
+        Some(true) => "Yes",
+        Some(false) => "No",
+    };
+    let mut label = RichText::new("Surface ruins");
+    if cur.is_some() {
+        label = label.strong().color(accent(ui));
+    }
+    ui.label(label).on_hover_text(schema::RUINS_TIP);
+    ui.add_enabled_ui(!cx.read_only, |ui| {
+        egui::ComboBox::from_id_salt(("ruins-row", path)).width(140.0).selected_text(text(cur)).show_ui(ui, |ui| {
+            for v in [None, Some(true), Some(false)] {
+                if ui.selectable_label(v == cur, text(v)).clicked() && v != cur {
+                    ops.push(ruins_edit(cx.cur, path, v, all_biomes));
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text(schema::RUINS_TIP);
+    ui.end_row();
+}
+
 fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
     collapsing_open(ui, Section::Decorators.title(), "sec-decorators", |ui| {
         let Some(list) = get(cx.cur, "decorators").and_then(Value::as_array) else { return };
         ui.weak("Attempts per chunk of each plant or patch, by biome. A negative number means none.");
+        ui.horizontal(|ui| {
+            ui.weak("These are the vanilla biomes. Your own biomes have their own counts:");
+            if ui.link("Surface biomes page").on_hover_text("The Biome editor there has the Decoration section of every biome of yours").clicked() {
+                ops.push(Op::Focus("goto:surface".into()));
+            }
+        });
         if list.is_empty() {
             return;
         }
@@ -892,14 +993,14 @@ fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
                     }
                 }
             });
-            ui.checkbox(&mut all, "Apply to all biomes").on_hover_text("An edit of a number below sets the same number in every biome's row. Reset still puts back only the biome shown.");
+            ui.checkbox(&mut all, "Apply to all biomes").on_hover_text("An edit of a number below sets the same number in every vanilla biome's row (not your own biomes: they are edited on the Surface biomes page). Reset still puts back only the biome shown.");
         });
         ui.data_mut(|d| {
             d.insert_temp(sel_key, sel);
             d.insert_temp(all_key, all);
         });
         if all {
-            ui.colored_label(ui.visuals().warn_fg_color, format!("Edits below change all {} biomes. A * in the list marks biomes that differ from vanilla.", list.len()));
+            ui.colored_label(ui.visuals().warn_fg_color, format!("Edits below change all {} vanilla biomes. A * in the list marks biomes that differ from vanilla.", list.len()));
         } else {
             ui.weak("A * in the list marks biomes that differ from vanilla.");
         }
@@ -913,8 +1014,62 @@ fn decorators(ui: &mut Ui, cx: &Cx, insts: &[Inst], ops: &mut Vec<Op>) {
             for spec in &schema::BIOME_LAKE_ROWS {
                 lake_row(ui, cx, sel, spec, ops, all);
             }
+            // (Studio audit C) the biome's share of the world's caves and ravines, and its surface ruins switch
+            for spec in &schema::BIOME_CARVE_ROWS {
+                let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
+                opt_dec_row(ui, cx, &format!("decorators[{sel}].{field}"), spec, 1.0, ops, all);
+            }
+            ruins_row(ui, cx, &format!("decorators[{sel}].surface_ruins"), id, ops, all);
         });
     });
+}
+
+#[cfg(test)]
+mod audit_c_tests {
+    use super::*;
+    use crate::model::Editor;
+    use mc_worldgen_config::WorldgenConfig;
+
+    fn apply(e: &mut Editor, op: impl FnOnce(&Value) -> Op) {
+        let doc = e.doc().clone();
+        match op(&doc) {
+            Op::Set(p, v) => {
+                e.set(&p, v, 0.0).unwrap();
+            }
+            Op::Many(m, k) => {
+                e.set_many(&m, &k, 0.0).unwrap();
+            }
+            Op::Focus(_) => {}
+        }
+    }
+
+    /// Studio audit C: the surface ruins switch of a vanilla biome: on, off, back to the default (the key leaves), and "Apply to all biomes".
+    #[test]
+    fn the_ruins_switch_of_a_vanilla_biome_round_trips() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        assert!(ruins_by_default(1) && ruins_by_default(4) && !ruins_by_default(2) && !ruins_by_default(40), "plains and forest yes, desert and custom no");
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", Some(true), false));
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, Some(true));
+        assert_eq!(e.cfg().format(), 3);
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", Some(false), false));
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, Some(false));
+        apply(&mut e, |d| ruins_edit(d, "decorators[2].surface_ruins", None, false));
+        assert_eq!(e.cfg().gen.decorators[2].surface_ruins, None);
+        assert!(get(e.doc(), "decorators[2].surface_ruins").is_none(), "the default: no key");
+        assert_eq!(e.cfg().format(), 1);
+        // every vanilla row at once
+        apply(&mut e, |d| ruins_edit(d, "decorators[0].surface_ruins", Some(false), true));
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.surface_ruins == Some(false)));
+        apply(&mut e, |d| ruins_edit(d, "decorators[0].surface_ruins", None, true));
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.surface_ruins.is_none()));
+        // a cave amount through the same path the rows write (and the broadcast of "Apply to all biomes")
+        apply(&mut e, |d| all_biomes_edit(d, "decorators[3].cave_amount", &json!(0)).unwrap());
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(e.cfg().gen.decorators.iter().all(|d| d.cave_amount == Some(0.0)));
+        apply(&mut e, |_| Op::Set("decorators[3].cave_amount".into(), Value::Null));
+        assert_eq!(e.cfg().gen.decorators[3].cave_amount, None);
+    }
 }
 
 #[cfg(test)]
@@ -924,7 +1079,7 @@ mod tests {
     use mc_worldgen_config::{GenConfig, WorldgenConfig};
 
     fn cx_of<'a>(cur: &'a Value, vanilla: &'a Value, issues: &'a [Issue]) -> Cx<'a> {
-        Cx { cur, vanilla, issues, read_only: false, focus_ore: None, reg_ids: &[] }
+        Cx { cur, vanilla, issues, read_only: false, focus_ore: None, reg_names: &[] }
     }
 
     #[test]
@@ -1070,7 +1225,7 @@ mod tests {
         assert!(issues.len() >= 3);
         let ctx = egui::Context::default();
         for (cur, issues, read_only) in [(&vanilla, Vec::new(), false), (&broken_doc, issues, false), (&vanilla, Vec::new(), true)] {
-            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur, vanilla: &vanilla, issues: &issues, read_only, focus_ore: None, reg_names: &[] };
             for page in Page::ALL {
                 for _ in 0..2 {
                     let mut ops = Vec::new();
@@ -1081,5 +1236,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A document with one surface biome (id 40, placed by a weighted row) and one band biome (id 41, with a rule and a shore variant).
+    fn two_kinds() -> crate::model::Editor {
+        let mut e = crate::model::Editor::new(WorldgenConfig::vanilla());
+        let (op, _) = crate::surface::add_surface_biome(e.doc(), &[]).unwrap();
+        if let Op::Many(m, k) = op {
+            e.set_many(&m, &k, 0.0).unwrap();
+        }
+        let (op, name) = crate::vertical::add_biome(e.doc(), &[]).unwrap();
+        if let Op::Set(p, v) = op {
+            e.set(&p, v, 1.0).unwrap();
+        }
+        if let Op::Set(p, v) = crate::vertical::add_rule(e.doc(), &name) {
+            e.set(&p, v, 2.0).unwrap();
+        }
+        e.set("layers.shore_variants", json!([{"biome": 41, "width": [4.0, 8.0]}]), 3.0).unwrap();
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        e
+    }
+
+    #[test]
+    fn resetting_one_biome_page_keeps_the_other_pages_biomes_and_repairs_what_names_the_removed() {
+        let vanilla = gen_value(&GenConfig::default());
+        // the Vertical page: the band biome, its rule and the shore variant that named it go; the surface biome and its row stay
+        let mut e = two_kinds();
+        let doc = e.doc().clone();
+        let cx = cx_of(&doc, &vanilla, &[]);
+        let edits = reset_ops(Page::Vertical, &cx);
+        e.set_many(&edits, "reset", 10.0).unwrap();
+        let g = &e.cfg().gen;
+        assert_eq!(g.band_biomes.iter().map(|b| b.id).collect::<Vec<_>>(), [40]);
+        assert!(g.bands.is_empty() && g.layers.shore_variants.is_empty());
+        assert_eq!(g.layers.placements.len(), 1, "the surface biome keeps its row");
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // the Surface page: the surface biome and its row go, the band biome and its rule stay
+        let mut e = two_kinds();
+        let doc = e.doc().clone();
+        let cx = cx_of(&doc, &vanilla, &[]);
+        let edits = reset_ops(Page::Surface, &cx);
+        e.set_many(&edits, "reset", 10.0).unwrap();
+        let g = &e.cfg().gen;
+        assert_eq!(g.band_biomes.iter().map(|b| b.id).collect::<Vec<_>>(), [41]);
+        assert_eq!(g.bands.len(), 1);
+        assert!(g.layers.placements.is_empty());
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        // a page with only its own kind of biome (or none) resets as before
+        let vanilla_cfg = gen_value(&GenConfig::default());
+        let cx = cx_of(&vanilla_cfg, &vanilla, &[]);
+        assert!(reset_ops(Page::Vertical, &cx).is_empty() && reset_ops(Page::Surface, &cx).is_empty());
+    }
+
+    #[test]
+    fn a_surface_biomes_problems_count_on_and_go_to_the_surface_page() {
+        let e = two_kinds();
+        let doc = e.doc().clone();
+        let vanilla = gen_value(&GenConfig::default());
+        let issues = vec![
+            Issue { path: "band_biomes[0].name".into(), message: "a".into() },
+            Issue { path: "band_biomes[1].title".into(), message: "b".into() },
+            Issue { path: "layers.placements[0].weight".into(), message: "c".into() },
+        ];
+        let cx = cx_of(&doc, &vanilla, &issues);
+        assert_eq!(page_stats(Page::Surface, &cx).1, 2, "the surface biome and the placement row");
+        assert_eq!(page_stats(Page::Vertical, &cx).1, 1, "the band biome");
+        assert_eq!(page_of_issue_in(&doc, "band_biomes[0].name"), Some(Page::Surface));
+        assert_eq!(page_of_issue_in(&doc, "band_biomes[1].title"), Some(Page::Vertical));
+        assert_eq!(page_of_issue_in(&doc, "band_biomes"), Some(Page::Vertical));
+        assert_eq!(page_of_issue_in(&doc, "terrain.sea_level"), Some(Page::SeaLevel));
     }
 }

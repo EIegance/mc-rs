@@ -7,6 +7,44 @@ pub const BEHIND_SHADE: f32 = 0.8;
 /// The most layers of foliage a face counts.
 pub const LAYERS_MAX: f32 = 8.0;
 
+/// Slice 5 (user 2026-11-16: real plants in the first ~96 blocks of LOD, the grass tint beyond): the plants' band begins at the real chunks' edge. The cards have their full weight
+/// up to [`BAND_FULL`] blocks beyond it, fade out (hashed) to nothing at [`BAND_END`], where the cull drops them; the ground's plant-cover tint takes over with the same smoothstep.
+pub const BAND_FULL: f32 = 64.0;
+pub const BAND_END: f32 = 96.0;
+
+/// The band as Chebyshev distances from the camera (blocks), `(full, end)`: the real chunks' radius (the mean distance from the camera to the four sides of the plan's cover, 0
+/// without a cover) plus [`BAND_FULL`] / [`BAND_END`]. The shader measures `max(|rel.x|, |rel.z|)` against it.
+pub fn band(cover: Option<[i32; 4]>, cam_x: f64, cam_z: f64) -> (f32, f32) {
+    let radius = cover.map_or(0.0, |[x0, z0, x1, z1]| ((cam_x - x0 as f64) + (x1 as f64 - cam_x) + (cam_z - z0 as f64) + (z1 as f64 - cam_z)) / 4.0).max(0.0) as f32;
+    (radius + BAND_FULL, radius + BAND_END)
+}
+
+/// The weight of a card `d` blocks (Chebyshev) from the camera in a band `(full, end)`, the shader's `card_w`: `1 - smoothstep(full, end, d)`. The ground's tint weight is `1 - ` this.
+pub fn card_weight(d: f32, band: (f32, f32)) -> f32 {
+    let t = ((d - band.0) / (band.1 - band.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// LK-6: the corner of a card in voxel units, the shader's card geometry. `card` 0 = the diagonal from (0.05, 0.05) to (0.95, 0.95), 1 = the one from (0.05, 0.95) to (0.95, 0.05)
+/// (vanilla's `drawCrossedSquares`: `0.5 +- 0.45`); `back` = the eye is behind the card's plane, so the corners run the other way and the card still winds counter-clockwise
+/// seen from the eye. Corners 0..3 are bottom start, bottom end, top end, top start along the card.
+pub fn card_corner(card: u32, back: bool, c: usize) -> [f32; 3] {
+    let (cu, cv) = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)][c];
+    let cu = if back { 1.0 - cu } else { cu };
+    let t = 0.05 + 0.9 * cu;
+    if card == 0 {
+        [t, cv, t]
+    } else {
+        [t, cv, 1.0 - t]
+    }
+}
+
+/// LK-6: whether the eye (a vector from the card's voxel centre to the camera, x z) is behind the card's front side: the front normal of card 0 is (-1, 0, 1), of card 1 (1, 0, 1).
+pub fn card_eye_behind(card: u32, eye_x: f32, eye_z: f32) -> bool {
+    let n = if card == 0 { (-1.0, 1.0) } else { (1.0, 1.0) };
+    n.0 * eye_x + n.1 * eye_z < 0.0
+}
+
 /// "lowbias32" (public domain), the shader's `lowbias32`.
 pub fn lowbias32(v: u32) -> u32 {
     let mut x = v;
@@ -241,6 +279,71 @@ mod tests {
         assert!(s.contains("let i = u32((c.x + 1) + OCC_EDGE * ((c.z + 1) + OCC_EDGE * (c.y + 1)));"));
         assert_eq!(mc_lod::mesh::occ_index(0, 0, 0), 1 + 34 + 34 * 34);
         assert_eq!(mc_lod::mesh::occ_index(32, 32, 32), 34 * 34 * 34 - 1);
+    }
+
+    #[test]
+    fn the_plants_band_starts_at_the_real_chunks_edge_and_ends_96_blocks_beyond_it() {
+        // the camera in the middle of a 16-chunk cover (radius 128): the band is 192 .. 224 blocks from the camera
+        let cover = Some([-128, -128, 128, 128]);
+        assert_eq!(band(cover, 0.0, 0.0), (128.0 + BAND_FULL, 128.0 + BAND_END));
+        // off-centre: the mean of the four sides is still the radius of a square cover
+        assert_eq!(band(cover, 40.0, -30.0), (192.0, 224.0));
+        // no cover: the band is measured from the camera itself
+        assert_eq!(band(None, 5.0, 5.0), (BAND_FULL, BAND_END));
+        // a camera outside its cover (a stale plan) never gives a negative radius
+        assert!(band(Some([0, 0, 16, 16]), 1000.0, 1000.0).0 >= BAND_FULL);
+        let b = band(cover, 0.0, 0.0);
+        assert_eq!(card_weight(b.0 - 1.0, b), 1.0);
+        assert_eq!(card_weight(b.0, b), 1.0);
+        assert_eq!(card_weight(b.1, b), 0.0);
+        assert_eq!(card_weight(b.1 + 50.0, b), 0.0);
+        assert!((card_weight((b.0 + b.1) / 2.0, b) - 0.5).abs() < 1e-6);
+        let mut last = 1.0;
+        for i in 0..=100 {
+            let w = card_weight(b.0 + (b.1 - b.0) * i as f32 / 100.0, b);
+            assert!(w <= last + 1e-6 && (0.0..=1.0).contains(&w), "the weight only falls");
+            last = w;
+        }
+        // the shader writes the same: card weight 1 - smoothstep(ao.y, ao.z, Chebyshev distance), the tint takes the smoothstep itself
+        let s = shader();
+        assert!(s.contains("card_w = 1.0 - smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));"));
+        assert!(s.contains("let tw = smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));"));
+        // the jitter constants are mc-lod's: 0.5 / 15 for x and z, 0.2 / 15 for y
+        assert!(s.contains("const JITTER_XZ: f32 = 0.5 / 15.0;") && s.contains("const JITTER_Y: f32 = 0.2 / 15.0;"));
+        assert!((mc_lod::mesh::card_jitter_xz(15) - 0.25).abs() < 1e-6 && (mc_lod::mesh::card_jitter_xz(0) + 0.25).abs() < 1e-6);
+        assert!(mc_lod::mesh::card_jitter_y(15).abs() < 1e-6 && (mc_lod::mesh::card_jitter_y(0) + 0.2).abs() < 1e-6);
+        // the tall grass tile the far ground takes its colour from: state 31 << 4 | 1
+        assert!(s.contains("const PLANT_STATE: u32 = 497u;") && 31 * 16 + 1 == 497);
+    }
+
+    /// The signed area of the quad (corners 0 1 2 3) seen from `eye` projected on the x / z plane with y up: positive = counter-clockwise from the eye.
+    fn winds_ccw_from(card: u32, back: bool, eye: [f32; 3]) -> bool {
+        // 3D: the normal of the triangle 0 1 2 against the vector to the eye
+        let p: Vec<[f32; 3]> = (0..4).map(|c| card_corner(card, back, c)).collect();
+        let a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let v = [eye[0] - p[0][0], eye[1] - p[0][1], eye[2] - p[0][2]];
+        n[0] * v[0] + n[1] * v[1] + n[2] * v[2] > 0.0
+    }
+
+    #[test]
+    fn a_card_always_faces_the_eye_from_both_sides() {
+        for card in 0..2 {
+            for eye in [[5.0, 0.5, 0.0], [-5.0, 0.5, 0.0], [0.0, 0.5, 5.0], [0.0, 0.5, -5.0], [4.0, 3.0, 5.0], [-4.0, 1.0, 5.0], [4.0, 1.0, -5.0], [-4.0, 1.0, -5.0]] {
+                // the eye relative to the voxel centre (0.5, 0.5)
+                let behind = card_eye_behind(card, eye[0], eye[2]);
+                let e = [eye[0] + 0.5, eye[1], eye[2] + 0.5];
+                assert!(winds_ccw_from(card, behind, e), "card {card} eye {eye:?} behind {behind}");
+            }
+        }
+        // the corners stay inside the voxel: 0.05..0.95 in x and z, 0..1 high
+        for card in 0..2 {
+            for c in 0..4 {
+                let p = card_corner(card, false, c);
+                assert!(p[0] >= 0.05 - 1e-6 && p[0] <= 0.95 + 1e-6 && p[2] >= 0.05 - 1e-6 && p[2] <= 0.95 + 1e-6 && (0.0..=1.0).contains(&p[1]));
+            }
+        }
     }
 
     #[test]

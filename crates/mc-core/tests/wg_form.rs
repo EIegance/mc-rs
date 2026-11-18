@@ -104,7 +104,8 @@ fn the_document_round_trips_and_the_validator_names_bad_numbers() {
 
 #[test]
 fn every_kind_makes_blocks_only_where_it_may_and_chunks_do_not_depend_on_the_order() {
-    for kind in FormationKind::ALL {
+    // (the sinkhole removes ground and places no body: `wg_presets_e.rs` has its rules)
+    for kind in FormationKind::ALL.into_iter().filter(|k| !k.carves()) {
         let c = cfg(vec![marker(kind)]);
         let list = square(-5, 5);
         let base = bases(SEED, &GenConfig::default(), list.clone());

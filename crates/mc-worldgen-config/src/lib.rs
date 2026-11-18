@@ -20,7 +20,10 @@ pub mod canonical;
 pub mod cave_kinds;
 pub mod cone;
 pub mod caves;
+pub mod custom_features;
 pub mod custom_trees;
+pub mod tree_decor;
+pub mod tree_shape;
 pub mod decimal;
 pub mod decoration;
 pub mod document;
@@ -50,11 +53,13 @@ pub use store::{BlendState, BlendStatus, ConfigLoader, GenStamp, StoreError, Ver
 pub use document::{ConfigError, MigrationStep, WorldgenConfig, BASE_FORMAT, FIRST_FORMAT, FORMAT_VERSION, MIGRATIONS};
 pub use presets::{older_preset_ids, preset, preset_ids, PresetInfo, LEGACY_PRESET_IDS, PLACE_PRESET_IDS, PRESETS};
 pub use custom_trees::*;
+pub use tree_decor::*;
+pub use tree_shape::*;
 pub use plateau::{PlateauSpec, PlateauStep, MAX_PLATEAU_STEPS};
 pub use cone::{Cavity, CavityLava, ConeGeom, ConeSpec, Ledges, RegionDraws, LEDGE_LAVA_GAP};
 pub use formations::{
-    Formation, FormationFilter, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT, MAX_FORMATION_RADIUS,
-    MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
+    Formation, FormationFilter, FormationFluid, FormationKind, FormationMaterial, FormationNoise, FormationTop, HeightFrom, MAX_FORMATIONS, MAX_FORMATION_DISTANCES, MAX_FORMATION_HEIGHT,
+    MAX_FORMATION_POOL, MAX_FORMATION_RADIUS, MAX_FORMATION_SPACING, MIN_FORMATION_SPACING,
 };
 pub use decoration::*;
 pub use shaping::*;

@@ -11,7 +11,7 @@ use render_vk::lod::{self, DrawParams, Tables};
 use render_vk::terrain::pass::{Fog, FogMode};
 use render_vk::{Instance as VkInstance, VkError};
 
-use mc_lod::mesh::{mesh_section, Neighbors, SectionMesh};
+use mc_lod::mesh::{mesh_section, mesh_section_cut, Neighbors, SectionMesh};
 use mc_lod::section::{Section, Source};
 use mc_lod::voxel::{self, Class, ClassTable};
 use mc_lod::SectionKey;
@@ -138,7 +138,10 @@ fn tables() -> Tables {
     let mut faces = vec![0u32; lod::FACE_ENTRIES];
     for face in 0..6 {
         faces[((STONE as usize) << 4) * 6 + face] = 1;
-        faces[((WATER as usize) << 4) * 6 + face] = 2;
+        // (every fill of a coarse water voxel is its meta nibble)
+        for meta in 0..16 {
+            faces[(((WATER as usize) << 4) + meta) * 6 + face] = 2;
+        }
     }
     // tile 1: the checker, average purple; tile 2: green with the alpha of vanilla's water (0.70; LK-1: the pass blends with the texture's own alpha)
     // (LK-2: [layer, edge, mean, flags]; the layers are the tiles' own indices, 16 texels a side)
@@ -303,6 +306,182 @@ fn ground_is_drawn_with_its_block_texture_and_the_cover_mask_cuts_it() {
     e.finish();
 }
 
+/// Seam fix: the cover mask is tested at the world position of the fragment, whatever the camera's fractional position. The camera at x 20.5 looks down and toward -x at the
+/// ground: the centre pixel lands on x = 16.25, in the first quarter block past the covered column x 0..15 (the exact renderer draws up to x = 16). A cut that stood `camf`
+/// blocks too far out (the world position taken from the floored camera) discarded it and showed the sky.
+#[test]
+fn the_cover_mask_cuts_on_the_chunk_plane_for_a_camera_between_blocks() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    upload(&r, &s);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    for cz in 0..2 {
+        lod::mask_set(&mut covered, window, 0, cz);
+    }
+    r.lod.set_cover(window, &covered);
+    let p = params((20.5, 24.5, 8.5), [-0.5, -1.0, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("cover_fraction.png", &f);
+    let c = px(&f, W / 2, H / 2);
+    assert!(!is_sky(c), "the ground at x = 16.25 is past the covered column: it is drawn ({c:?})");
+    // the same camera one block further in: the pixel is on covered ground (x = 15.25), nothing is drawn
+    let p = params((19.5, 24.5, 8.5), [-0.5, -1.0, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    assert!(is_sky(px(&f, W / 2, H / 2)), "x = 15.25 is covered: {:?}", px(&f, W / 2, H / 2));
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix (hairline): the LOD overlaps the covered chunks by 0.05 block on every edge of the covered area. The covered column is chunk (1, 1), x and z 16..32, over a stone
+/// ground 16 high; the camera hangs 0.6 above the ground at fractional positions and the centre pixel is aimed at a ground point on each of the four edges: 0.025 inside
+/// the covered column (in the band: drawn) and 0.2 inside (outside the band: cut, the sky). The ground does not reach past x / z = 32: the +X / +Z edges also prove that
+/// the band needs no covered neighbour on the far side of an uncovered one (nothing is drawn beyond the section either way).
+#[test]
+fn the_lod_overlaps_the_covered_chunks_by_a_band_on_all_four_edges() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    upload(&r, &s);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    lod::mask_set(&mut covered, window, 1, 1);
+    r.lod.set_cover(window, &covered);
+    // (name, target x, target z) inside the band; the same edge 0.2 further in is the cut one
+    let edges: [(&str, f64, f64, f64, f64); 4] = [("-x", 16.025, 24.3, 16.2, 24.3), ("+x", 31.975, 22.7, 31.8, 22.7), ("-z", 25.6, 16.025, 25.6, 16.2), ("+z", 19.4, 31.975, 19.4, 31.8)];
+    for (name, bx, bz, ix, iz) in edges {
+        for (what, tx, tz, drawn) in [("band", bx, bz, true), ("inside", ix, iz, false)] {
+            // the camera at a fractional position off to the side; the centre ray lands on (tx, tz): the landing is the camera plus dir.xz * height over the ground
+            let (cx, cz) = (tx + 0.37, tz - 0.29);
+            let p = params((cx, 16.6, cz), [((tx - cx) / 0.6) as f32, -1.0, ((tz - cz) / 0.6) as f32], &lm);
+            let (f, _) = r.render(SKY, &p).unwrap();
+            save(&format!("band_{name}_{what}.png"), &f);
+            let c = px(&f, W / 2, H / 2);
+            assert_eq!(!is_sky(c), drawn, "edge {name}, {what} ({tx}, {tz}): drawn = {drawn}, pixel {c:?}");
+        }
+    }
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
+/// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
+/// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.
+#[test]
+fn a_cut_wall_closes_the_cover_mask_cut_only_where_the_column_in_front_is_covered() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 16, 16);
+    let plain = mesh(&s);
+    let cut = mesh_section_cut(&s, &Neighbors::default(), &table(), &|_, _| false);
+    assert!(cut.solid.len() > plain.solid.len(), "the cut mesh has the walls on the chunk plane");
+    let p = params((10.0, 17.5, 8.0), [1.0, -0.5, 0.0], &lm);
+    let window = [-128, -128];
+    let mut covered = lod::new_mask();
+    for cz in 0..2 {
+        lod::mask_set(&mut covered, window, 0, cz);
+    }
+    let uncovered = lod::new_mask();
+    let centre = |f: &render_vk::Frame| px(f, W / 2, H / 2);
+
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), 0, &plain.solid, &plain.water));
+    r.lod.set_cover(window, &covered);
+    let (f_plain, _) = r.render(SKY, &p).unwrap();
+    save("cut_plain.png", &f_plain);
+    assert!(is_sky(centre(&f_plain)), "without the wall the ray leaves through the open cut: {:?}", centre(&f_plain));
+    r.lod.set_cover(window, &uncovered);
+    let (f_plain_open, _) = r.render(SKY, &p).unwrap();
+
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), 0, &cut.solid, &cut.water));
+    r.lod.set_cover(window, &covered);
+    let (f_cut, _) = r.render(SKY, &p).unwrap();
+    save("cut_walled.png", &f_cut);
+    let c = centre(&f_cut);
+    assert!(!is_sky(c), "with the wall the ray ends on the stone: {c:?}");
+    r.lod.set_cover(window, &uncovered);
+    let (f_cut_open, _) = r.render(SKY, &p).unwrap();
+    assert_eq!(f_cut_open.rgba, f_plain_open.rgba, "nothing covered: the walls are discarded, the picture does not change");
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: a coarse water surface (level 2: a voxel is 4 blocks, the mip stores 12/16 of it = 63.0) snaps to the nearest `block + 8/9` = 62.889 in the vertex shader.
+/// A camera at 62.95 stands between the two: over a surface at 62.889 the water's top face is in front of the floor (blended, greenish); at 63.0 the camera would be
+/// under it and see the floor through no water at all (the top face is culled from below).
+#[test]
+fn a_coarse_water_surface_is_snapped_down_to_real_waters_height() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let key = SectionKey::new(0, 2, 0, 0, 0);
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..16 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = if y < 15 { voxel::pack(STONE << 4, 1, 0xF0) } else { voxel::pack(WATER << 4 | 12, 1, 0xF0) };
+            }
+        }
+    }
+    let s = Section::from_voxels(key, Source::Real, 1, v, &table());
+    let m = mesh(&s);
+    assert!(m.water.iter().any(|&q| q[0] & mc_lod::mesh::FLAG_WATER_TOP != 0));
+    assert!(r.lod.upload(key.raw(), key.origin(), 2, &m.solid, &m.water));
+    let p = params((64.0, 62.95, 64.0), [1.0, -0.1, 0.0], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("water_snap.png", &f);
+    let c = px(&f, W / 2, H / 2 + 12);
+    assert!(c[1] > c[0] && c[1] > c[2], "the camera is over the water: greenish: {c:?}");
+    drop(r);
+    e.finish();
+}
+
+/// Seam fix: the fog is per pixel. One level-3 quad of 256 x 256 blocks, radial linear fog, the camera 54 blocks over it: the pixel at the centre of the screen sees the
+/// ground at a known distance, and the fog it shows is the exact factor of that distance (a per-vertex distance interpolated from the four corners is far off).
+#[test]
+fn the_fog_of_a_big_quad_is_exact_per_pixel_and_not_interpolated_from_its_corners() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let s = ground_section(SectionKey::new(0, 3, 0, 0, 0), 12, 12);
+    let m = upload(&r, &s);
+    assert!(m.solid.iter().any(|&q| mc_lod::mesh::unpack_quad(q).5 == mc_lod::mesh::FACE_UP && mc_lod::mesh::unpack_quad(q).3 == 32), "one top quad over the whole section");
+    let (cam, dir) = ((128.0f64, 150.0f64, -100.0f64), [0.0f32, -0.3, 1.0]);
+    let mut p = params(cam, dir, &lm);
+    p.fog = Fog { mode: FogMode::Linear, start: 1.0e6, end: 2.0e6, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true };
+    let (clear, _) = r.render(SKY, &p).unwrap();
+    p.fog = Fog { mode: FogMode::Linear, start: 50.0, end: 400.0, density: 0.0, color: [SKY[0], SKY[1], SKY[2]], radial: true };
+    let (fogged, _) = r.render(SKY, &p).unwrap();
+    save("fog_big_quad.png", &fogged);
+    let (c0, c1) = (px(&clear, W / 2, H / 2), px(&fogged, W / 2, H / 2));
+    let fog_g = (SKY[1] * 255.0).round();
+    assert!(c0[1] as f32 + 100.0 < fog_g, "the ground has no green: {c0:?}");
+    let observed = (c1[1] as f32 - fog_g) / (c0[1] as f32 - fog_g);
+    // the ray through the pixel's centre (the same basis as `look`)
+    let n = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let f = n(dir);
+    let right = n(cross(f, [0.0, 1.0, 0.0]));
+    let up = cross(right, f);
+    let th = (35.0f32).to_radians().tan();
+    let (nx, ny) = ((W / 2) as f32 + 0.5, (H / 2) as f32 + 0.5);
+    let (nx, ny) = (nx / W as f32 * 2.0 - 1.0, 1.0 - ny / H as f32 * 2.0);
+    let a = W as f32 / H as f32;
+    let ray: [f32; 3] = std::array::from_fn(|i| f[i] + right[i] * nx * th * a + up[i] * ny * th);
+    let k = (cam.1 as f32 - 96.0) / -ray[1];
+    let dist = k * (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt();
+    let want = p.fog.factor(dist);
+    assert!((observed - want).abs() < 0.03, "fog factor {observed} at the centre pixel, the exact distance {dist} gives {want}");
+    drop(r);
+    e.finish();
+}
+
 #[test]
 fn water_blends_over_the_ground_and_a_removed_section_is_gone() {
     let Some(e) = env() else { return };
@@ -443,6 +622,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
             face_cull: true,
             hiz: Default::default(),
+            card_range: 0.0,
         };
         let kept: Vec<Node> = all.iter().copied().filter(|n| pass.keeps_node(&set, n.level as u32, n.x, n.z)).collect();
         let want: std::collections::HashSet<Node> = leaves.iter().copied().collect();
@@ -495,6 +675,7 @@ fn pass_of(r: &LodReplay, p: &DrawParams<'_>, sel: Selection, arenas: u32) -> (C
         segs: cull::segments(&live),
         face_cull: true,
         hiz: Default::default(),
+        card_range: 0.0,
     };
     (pass, table, nodes)
 }
@@ -1155,14 +1336,15 @@ fn fnv64(bytes: &[u8]) -> u64 {
 /// The pictures of one fixed scene (levels 0 and 1, ground and water, eight poses from tier A to tier C) as hashes taken on the code before LG-1 (4-vertex quad strips
 /// instead of 6-vertex lists) and LG-3 (device-local arenas): neither changes a pixel, so they must stay (the VMs' software rasteriser made these numbers).
 const PINNED: [u64; 8] = [
-    0xa10f_24fc_c801_a86d,
-    0x2982_7c61_5b8d_a84a,
-    0x63b6_6b46_4942_96d9, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
-    0xce8d_4bde_4b1a_5a7a,
+    // (re-pinned with LOD v2 T4, the far grain draws real texels of the tile instead of its 4 x 4 mip: every pose but 4 has tier C pixels; checked on the pictures, 2026-11-17)
+    0xdace_9caa_d4a4_106c,
+    0xc929_2cd4_a108_44c3,
+    0x6ba8_d63d_eeae_b1b1, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
+    0x83c6_04bd_9319_d366,
     0xae2d_f8cc_84b4_3af3,
-    0x9faa_6596_e524_8c53,
-    0x9ee5_6e56_0cc0_6c72,
-    0x9ee9_fa3a_d9b1_8bf8,
+    0x7f9f_1ff2_e32c_0467,
+    0xabd2_89ca_6933_21dc,
+    0x2281_1980_fd16_7c4a,
 ];
 
 fn pinned_scene_hashes(e: &Env, mode: lod::ArenaMode) -> [u64; 8] {
@@ -1273,6 +1455,112 @@ fn the_inner_corner_of_an_l_wall_darkens_with_ambient_occlusion() {
         }
     }
     r.lod.remove(key.raw());
+    drop(r);
+    e.finish();
+}
+
+// ----- LK-6: plant cards
+
+const FLOWER: u16 = 37;
+
+fn flower_table() -> ClassTable {
+    let mut t = table();
+    t.set(FLOWER, Class::Plant, false);
+    t.set_card(FLOWER, true);
+    t
+}
+
+/// A stone floor (y < 8) with one flower on it at voxel (10, 8, 10).
+fn flower_section() -> Section {
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..8 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = voxel::pack(STONE << 4, 1, 0xF0);
+            }
+        }
+    }
+    v[voxel::index(10, 8, 10)] = voxel::pack(FLOWER << 4, 1, 0xF0);
+    Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, &flower_table())
+}
+
+/// The rig with tile 3 = the flower's sprite (cut-out): opaque green in its left half, clear in its right half, and the section of `flower_section` uploaded.
+fn flower_rig(e: &Env) -> LodReplay {
+    let mut r = LodReplay::new(&e.device, W, H).unwrap();
+    let (rgba, w, h) = atlas();
+    r.set_atlas(w, h, &rgba).unwrap();
+    let mut t = tables();
+    for face in 0..6 {
+        t.faces[((FLOWER as usize) << 4) * 6 + face] = 3;
+    }
+    t.tiles.push([3, 16, 0xFF00_C800, 1]);
+    let mut chain = solid_chain([0, 200, 0, 128]);
+    for y in 0..16usize {
+        for x in 0..16usize {
+            chain[0][(y * 16 + x) * 4..][..4].copy_from_slice(&if x < 8 { [0, 200, 0, 255] } else { [0, 200, 0, 0] });
+        }
+    }
+    t.images.push(chain);
+    r.lod.set_tables(&t).unwrap();
+    let s = flower_section();
+    let m = mesh_section(&s, &Neighbors::default(), &flower_table(), &|_, _| false);
+    assert_eq!(m.solid.iter().filter(|q| (q[0] >> 25) & 7 >= 6).count(), 2, "two cards");
+    assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &m.solid, &m.water));
+    r
+}
+
+fn is_green(c: [u8; 4]) -> bool {
+    c[1] > 150 && c[0] < 60 && c[2] < 60
+}
+
+/// `(count, mean x)` of the green pixels of a frame.
+fn green_of(f: &render_vk::Frame) -> (usize, f64) {
+    let (mut n, mut sx) = (0usize, 0.0f64);
+    for y in 0..H {
+        for x in 0..W {
+            if is_green(px(f, x, y)) {
+                n += 1;
+                sx += x as f64;
+            }
+        }
+    }
+    (n, if n > 0 { sx / n as f64 } else { 0.0 })
+}
+
+#[test]
+fn a_plant_card_faces_the_camera_from_every_side_is_not_mirrored_and_the_option_gates_it() {
+    let Some(e) = env() else { return };
+    let mut r = flower_rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // looking at the flower (centre 10.5, 8.5, 10.5) from the four sides and from a diagonal, 3 blocks away at its half height
+    let views: [((f64, f64, f64), [f32; 3]); 5] = [
+        ((10.5, 8.5, 13.5), [0.0, 0.0, -1.0]),
+        ((10.5, 8.5, 7.5), [0.0, 0.0, 1.0]),
+        ((13.5, 8.5, 10.5), [-1.0, 0.0, 0.0]),
+        ((7.5, 8.5, 10.5), [1.0, 0.0, 0.0]),
+        ((12.6, 8.5, 12.6), [-1.0, 0.0, -1.0]),
+    ];
+    // the option off: the section's cards are in the arena but never drawn
+    r.lod.set_distant_plants(false);
+    for (i, (cam, dir)) in views.iter().enumerate() {
+        let (f, _) = r.render(SKY, &params(*cam, *dir, &lm)).unwrap();
+        assert_eq!(green_of(&f).0, 0, "off: no card in view {i}");
+    }
+    r.lod.set_distant_plants(true);
+    for (i, (cam, dir)) in views.iter().enumerate() {
+        let (f, stats) = r.render(SKY, &params(*cam, *dir, &lm)).unwrap();
+        save(&format!("lk6_card{i}.png"), &f);
+        assert!(stats[0].drawn > 0);
+        let (n, mx) = green_of(&f);
+        assert!(n > 120, "view {i}: {n} green pixels (a card is about 25 x 28 px, its left half green)");
+        // the sprite's green half is the viewer's left half of the card from either side (centre column W / 2)
+        if i < 4 {
+            assert!(mx < W as f64 / 2.0 - 1.0 && mx > W as f64 / 2.0 - 20.0, "view {i}: the green half is on the left of the card ({mx:.1})");
+        }
+    }
+    // far away (no cover in this rig: the plants' band is 64 .. 96 blocks from the camera): beyond it the cull drops the cards
+    let (f, _) = r.render(SKY, &params((10.5, 8.5, 13.5 + 400.0), [0.0, 0.0, -1.0], &lm)).unwrap();
+    assert_eq!(green_of(&f).0, 0, "beyond the card range");
     drop(r);
     e.finish();
 }

@@ -78,6 +78,8 @@ pub struct BuilderView {
     seed: Option<i64>,
     /// MC_STUDIO_BUILDER `biome=<id>`: used once the list is known.
     env_biome: Option<i64>,
+    /// The biome the biome editor had open at the last frame: when it changes the builder follows it (a pick of its own holds until then).
+    editor_biome: Option<i64>,
 }
 
 impl BuilderView {
@@ -87,7 +89,7 @@ impl BuilderView {
         v3.set_area(n, lo, hi);
         v3.set_iso_scale(0.95);
         v3.set_camera(CamMode::Iso);
-        Self { v3, mode: Mode::Bed, biome: None, radius_chunks: RADIUS_DEFAULT, seed: None, env_biome: None }
+        Self { v3, mode: Mode::Bed, biome: None, radius_chunks: RADIUS_DEFAULT, seed: None, env_biome: None, editor_biome: None }
     }
 
     /// For the screenshot hook: `MC_STUDIO_BUILDER="mode=slice;biome=40;radius=3;seed=1234;" + the 3D view's keys (n, at, cam, yaw, pitch, dist, ycut, xcut, zcut ...)`.
@@ -133,6 +135,19 @@ impl BuilderView {
     #[cfg(test)]
     fn look(&self) -> &crate::vk3d::ViewLook {
         &self.v3.look
+    }
+
+    /// The biome open in the biome editor of the page (`None` without biomes): when it is another one than last frame, the builder shows it.
+    pub fn follow_editor(&mut self, open: Option<i64>) {
+        if open == self.editor_biome {
+            return;
+        }
+        let first = self.editor_biome.is_none();
+        self.editor_biome = open;
+        // (the first look at the editor keeps a biome the screenshot hook asked for)
+        if let Some(b) = open.filter(|_| !(first && self.env_biome.is_some())) {
+            self.biome = Some(b);
+        }
     }
 
     /// The edits the 3D handles made (WG-T1).
@@ -307,6 +322,33 @@ mod tests {
         assert_eq!(b.resolve_biome(&list, &custom, Some(41)), 40);
         b.biome = Some(99); // removed from the document
         assert_eq!(b.resolve_biome(&list, &custom, Some(41)), 41);
+    }
+
+    #[test]
+    fn the_builder_follows_the_biome_open_in_the_editor() {
+        let list = vec![(40, "a".to_string()), (41, "b".to_string()), (42, "c".to_string()), (1, "Plains".to_string())];
+        let custom = vec![(40, "a".to_string()), (41, "b".to_string()), (42, "c".to_string())];
+        let mut b = BuilderView::new();
+        b.follow_editor(Some(40));
+        assert_eq!(b.resolve_biome(&list, &custom, Some(40)), 40);
+        // the editor moves on to the second biome: the builder follows
+        b.follow_editor(Some(41));
+        assert_eq!(b.resolve_biome(&list, &custom, Some(40)), 41);
+        // the same biome open again does not undo a pick of the builder's own ...
+        b.biome = Some(42);
+        b.follow_editor(Some(41));
+        assert_eq!(b.resolve_biome(&list, &custom, Some(40)), 42);
+        // ... until the editor changes again
+        b.follow_editor(Some(40));
+        assert_eq!(b.resolve_biome(&list, &custom, Some(41)), 40);
+        // no biome open: the pick stays
+        b.follow_editor(None);
+        assert_eq!(b.resolve_biome(&list, &custom, None), 40);
+        // a biome the screenshot hook named wins the first look
+        let mut b = BuilderView::new();
+        b.apply_spec("biome=42");
+        b.follow_editor(Some(40));
+        assert_eq!(b.resolve_biome(&list, &custom, Some(40)), 42);
     }
 
     #[test]

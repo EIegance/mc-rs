@@ -371,6 +371,12 @@ pub fn create_start(random: &JavaRandom, cx: i32, cz: i32, ps: &Arc<PreparedStru
 
 /// Whether the structure has its start at chunk (sx, sz) (the grid or the chance, then the biome).
 pub fn is_start_chunk(ps: &PreparedStructure, sx: i32, sz: i32, ctx: &mut super::StartContext) -> bool {
+    is_start_chunk_with(ps, sx, sz, ctx, &[])
+}
+
+/// [`is_start_chunk`] where `biome_rules` (biome id, may start) replace the definition's biome list for the biomes they name (Studio audit C:
+/// the per-biome surface ruins switch). Empty = the definition's list alone, with the same biome lookups.
+pub fn is_start_chunk_with(ps: &PreparedStructure, sx: i32, sz: i32, ctx: &mut super::StartContext, biome_rules: &[(i32, bool)]) -> bool {
     use mc_content::structures::RarityMode;
     let s = &ps.def.standalone;
     let here = match s.rarity {
@@ -380,7 +386,16 @@ pub fn is_start_chunk(ps: &PreparedStructure, sx: i32, sz: i32, ctx: &mut super:
         }
         RarityMode::Chance => chance_roll(ctx.seed, sx, sz, ps.salt, s.chance),
     };
-    here && (s.biomes.is_empty() || s.biomes.contains(&ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id))
+    if biome_rules.is_empty() {
+        return here && (s.biomes.is_empty() || s.biomes.contains(&ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id));
+    }
+    here && {
+        let id = ctx.biome_source.get_biome(sx * 16 + 8, sz * 16 + 8).id;
+        match biome_rules.iter().find(|(b, _)| *b == id) {
+            Some(&(_, may)) => may,
+            None => s.biomes.is_empty() || s.biomes.contains(&id),
+        }
+    }
 }
 
 /// A draw that depends only on the seed, the chunk and the structure.

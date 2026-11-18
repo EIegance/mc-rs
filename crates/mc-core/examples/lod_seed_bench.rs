@@ -43,17 +43,54 @@ fn main() {
     // ms per chunk column by level (a warm sampler: the biome layers and noise caches are built by the first node)
     let mut s = Sampler::new(&info).expect("supported");
     let _ = s.node(2, 7, 7);
-    println!("\nlevel  nodes  ms/node   ms/column   (columns per node)");
+    println!("\nlevel  nodes  forests  ms/node   ms/column   (columns per node)");
     for level in 0..=5u8 {
         let n = if quick { 3 } else if level <= 1 { 6 } else { 12 };
-        let t0 = Instant::now();
-        for k in 0..n {
-            let _ = s.node(level, 11 + 3 * k, -9 + 2 * k);
-        }
-        let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
         let cols = ((2u32 << level) * (2u32 << level)) as f64;
-        println!("L{level}     {n:>4}  {per_node:>8.2}  {:>9.4}   ({cols})", per_node / cols);
+        for forests in [false, true] {
+            s.forests = forests;
+            let t0 = Instant::now();
+            for k in 0..n {
+                let _ = s.node(level, 11 + 3 * k, -9 + 2 * k);
+            }
+            let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if forests { "on" } else { "off" }, per_node / cols);
+        }
     }
+    // the worst node: the slowest of a spread of nodes per level, forests on against off (a forest-heavy biome stands out by its ratio)
+    println!("\nlevel  spread  slowest on (ms)  same node off (ms)  ratio");
+    for level in 0..=3u8 {
+        let n = if quick { 8 } else { 40 };
+        let mut worst = (0.0f64, 0.0f64);
+        for k in 0..n {
+            let (x, z) = (5 * k - 17, 3 * k + 2 * (k % 7) - 20);
+            s.forests = true;
+            let t0 = Instant::now();
+            let _ = s.node(level, x, z);
+            let on = t0.elapsed().as_secs_f64() * 1000.0;
+            s.forests = false;
+            let t0 = Instant::now();
+            let _ = s.node(level, x, z);
+            let off = t0.elapsed().as_secs_f64() * 1000.0;
+            if on > worst.0 {
+                worst = (on, off);
+            }
+        }
+        println!("L{level}     {n:>5}  {:>14.2}  {:>18.2}  {:>5.2}", worst.0, worst.1, worst.0 / worst.1.max(1e-9));
+    }
+    s.forests = true;
+    // a forced jungle (50 tries a chunk): the tree list of a level-3 node's 256 chunks, and the leaves of those trees counted
+    let t0 = Instant::now();
+    let (mut trees, mut leaves) = (0usize, 0u64);
+    for cz in 0..16 {
+        for cx in 0..16 {
+            for t in mc_core::lod_seed::forest::trees_of_chunk(info.seed, cx, cz, 21) {
+                trees += 1;
+                leaves += u64::from(t.leaf_blocks());
+            }
+        }
+    }
+    println!("\njungle list of 256 chunks: {trees} trees, {leaves} leaf blocks, {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
 
     // the fill: every node of a view of `radius` chunks (the plan the view makes: L0 within the first ring, coarser with the distance), made by the source
     for threads in [1usize, 2, 4] {

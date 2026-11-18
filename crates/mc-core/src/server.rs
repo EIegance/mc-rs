@@ -5,9 +5,6 @@ use crate::biome_layer::WorldGeneratorType;
 use crate::world::{ChunkSource, World};
 use mc_jvm::JavaRandom;
 
-/// `BiomeSource.biomesForSpawnPoint`: forest, plains, taiga, taiga hills, forest hills, jungle, jungle hills.
-const SPAWN_BIOMES: [i32; 7] = [4, 1, 5, 19, 18, 21, 22];
-
 /// A freshly started server's overworld: the world and its spawn point.
 pub struct StartedWorld {
     pub world: World,
@@ -32,7 +29,9 @@ pub fn init_spawn_point(world: &mut World, seed: i64) -> (i32, i32, i32) {
     let random = JavaRandom::new(seed);
     let found = {
         let source = world.source.as_mut().expect("chunk source");
-        source.generator.biome_source.find_biome(0, 0, 256, &SPAWN_BIOMES, &random)
+        // (vanilla's forest, plains, taiga, taiga hills, forest hills, jungle, jungle hills, and the config's custom land biomes)
+        let allowed = source.generator.spawn_biomes();
+        source.generator.biome_source.find_biome(0, 0, 256, &allowed, &random)
     };
     // vanilla logs "Unable to find spawn biome" and starts at 0, 0
     let (mut x, mut z) = found.unwrap_or((0, 0));

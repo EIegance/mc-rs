@@ -24,8 +24,9 @@ use crate::SECTION_VOLUME;
 /// (2: LK-1 stores a water voxel's fill height in its meta nibble at levels >= 1: caches and server stores of format 1 are rebuilt;
 /// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1;
 /// 4: LOD data audit 1115: "no data" air has biome 255 and real air a chunk reported is stored as known air, all-air sections of it are stored; import state
-/// mtimes are nanoseconds)
-pub const FORMAT: u8 = 4;
+/// mtimes are nanoseconds;
+/// 5: seam fix: a coarse water voxel takes its sky light from the bottom layer of its water children, so the old mips are rebuilt)
+pub const FORMAT: u8 = 5;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;

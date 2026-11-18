@@ -452,7 +452,7 @@ mod tests {
             apply(&mut e, |d| remove_edit(d, &format!("{root}.extra"), 0));
             assert_eq!(list_len(e.doc(), &format!("{root}.extra")), kinds.len() - 1);
             // the page badge counts the entries
-            let cx = Cx { cur: e.doc(), vanilla: &editor().doc().clone(), issues: e.issues(), read_only: false, focus_ore: None, reg_ids: &[] };
+            let cx = Cx { cur: e.doc(), vanilla: &editor().doc().clone(), issues: e.issues(), read_only: false, focus_ore: None, reg_names: &[] };
             let (changed, _) = crate::ui_pages::page_stats(if deep { crate::schema::Page::Deep } else { crate::schema::Page::Caves }, &cx);
             assert!(changed >= 2);
         }

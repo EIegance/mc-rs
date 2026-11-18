@@ -145,7 +145,9 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
 /// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4, then the render-origin block, then the dynamic lights' count and the lights).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_DYN_CONES + super::dynlight::MAX_LIGHTS * 16;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_SEAM + 16;
+/// Where the LOD seam lane is (`seam`, a vec4, the last of the block): the outer edge of the real terrain in blocks, `[min x, min z, max x, max z]`; zeros = none.
+pub const UNIFORM_OFF_SEAM: usize = UNIFORM_OFF_DYN_CONES + super::dynlight::MAX_LIGHTS * 16;
 /// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
 /// alpha-to-coverage instead of discarding (`uniform_bytes` leaves it 0: the alpha test discards, as always).
 pub const UNIFORM_OFF_AA: usize = UNIFORM_OFF_BIG + MAX_BIG_TILES * 16;
@@ -237,6 +239,41 @@ pub fn set_fade_lanes(block: &mut [u8], seconds: f32, now: f32, blended: bool) {
     }
     for (i, v) in [seconds, now, if blended { 1.0 } else { 0.0 }].iter().enumerate() {
         block[UNIFORM_OFF_FADE + i * 4..UNIFORM_OFF_FADE + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// LOD seam (slice 4): the light of the last real chunk ramps toward the distant terrain's flat light over this many blocks (`SEAM_RAMP_BLOCKS` of `parts/seam.wgsl`).
+pub const SEAM_RAMP_BLOCKS: f32 = 16.0;
+
+/// The ramp's weight at `d` blocks inside the real terrain's outer edge (`seam_weight` of `parts/seam.wgsl`): 1 at the edge, 0 from [`SEAM_RAMP_BLOCKS`] in.
+pub fn seam_weight(d: f32) -> f32 {
+    (1.0 - d / SEAM_RAMP_BLOCKS).clamp(0.0, 1.0)
+}
+
+/// Blocks from (x, z) to the outer edge of the real rectangle `[min x, min z, max x, max z]`, inward (what the vertex shader measures).
+pub fn seam_distance(rect: [f32; 4], x: f32, z: f32) -> f32 {
+    (x - rect[0]).min(rect[2] - x).min((z - rect[1]).min(rect[3] - z))
+}
+
+/// The light the lightmap is read at (`seam_light` of `terrain.wgsl`): the vertex's smooth light mixed to the flat one by the weight.
+pub fn seam_light(smooth: [f32; 2], flat: [f32; 2], w: f32) -> [f32; 2] {
+    if w > 0.0 {
+        [smooth[0] + (flat[0] - smooth[0]) * w, smooth[1] + (flat[1] - smooth[1]) * w]
+    } else {
+        smooth
+    }
+}
+
+/// The colour formula the exact and the distant renderer share (`water_rgba` of `parts/seam.wgsl`): `texel * tint * shade * lm`, the alpha `texel * alpha_k * lm.a`.
+pub fn water_rgba(texel: [f32; 4], tint: [f32; 3], shade: f32, lm: [f32; 4], alpha_k: f32) -> [f32; 4] {
+    [texel[0] * tint[0] * shade * lm[0], texel[1] * tint[1] * shade * lm[1], texel[2] * tint[2] * shade * lm[2], texel[3] * alpha_k * lm[3]]
+}
+
+/// Writes the seam lane of a pass block made by [`uniform_bytes`]; `None` leaves the zeros (no distant terrain: the shader does exactly what it did before).
+pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
+    let Some(r) = rect else { return };
+    for (i, v) in r.iter().enumerate() {
+        block[UNIFORM_OFF_SEAM + i * 4..UNIFORM_OFF_SEAM + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
 }
 
@@ -596,7 +633,7 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16, "the 32 lights, then their 32 cones (LIGHT-HELMET)");
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16 + 16, "the 32 lights, then their 32 cones (LIGHT-HELMET), then the seam lane");
         assert_eq!((UNIFORM_OFF_DYN, UNIFORM_OFF_DYN_LIGHTS), (880, 896), "the dynamic lights' count (a uvec4) and the 32 lights follow the render origins' translations");
         assert_eq!(UNIFORM_OFF_AA, 448);
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
@@ -631,7 +668,7 @@ mod tests {
         assert_eq!([f(UNIFORM_OFF_DYN_LIGHTS + 16), f(UNIFORM_OFF_DYN_LIGHTS + 28)], [-10.5, 7.0]);
         assert_eq!(f(UNIFORM_OFF_DYN_LIGHTS + 32), 0.0, "unused entries are zero");
         assert_eq!(&b[..UNIFORM_OFF_DYN], &plain[..UNIFORM_OFF_DYN], "nothing before the lights' block changes");
-        assert!(b[UNIFORM_OFF_DYN_CONES..].iter().all(|v| *v == 0), "point lights leave the cones' block zero");
+        assert!(b[UNIFORM_OFF_DYN_CONES..UNIFORM_OFF_SEAM].iter().all(|v| *v == 0), "point lights leave the cones' block zero");
         // a cone writes its axis and reach beside its light
         let mut c = plain;
         let cone = super::super::dynlight::Cone { dir: [0.0, 0.0, 1.0], reach: 28.0 };
@@ -639,7 +676,7 @@ mod tests {
         let g = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
         assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
         assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
-        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512);
+        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane");
     }
 
     #[test]
@@ -774,5 +811,66 @@ mod tests {
         let b = lightmap_rgba(&px);
         assert_eq!(&b[..4], &[0x11, 0x22, 0x33, 0xFF]);
         assert_eq!(&b[1020..], &[0x40, 0x20, 0x10, 0x80]);
+    }
+
+    #[test]
+    fn the_seam_ramp_weights_are_one_at_the_edge_and_zero_a_chunk_in() {
+        assert_eq!(seam_weight(0.0), 1.0);
+        assert_eq!(seam_weight(-5.0), 1.0, "outside the real terrain: clamped");
+        assert_eq!(seam_weight(8.0), 0.5);
+        assert_eq!(seam_weight(16.0), 0.0);
+        assert_eq!(seam_weight(300.0), 0.0, "the rest of the real terrain is untouched");
+        let mut last = 2.0;
+        for d in 0..=20 {
+            let w = seam_weight(d as f32);
+            assert!(w <= last, "monotone");
+            last = w;
+        }
+        let rect = [-64.0, -64.0, 64.0, 64.0];
+        assert_eq!(seam_distance(rect, 0.0, 0.0), 64.0);
+        assert_eq!(seam_distance(rect, 60.0, 0.0), 4.0);
+        assert_eq!(seam_distance(rect, 0.0, -63.0), 1.0, "the nearer of the four edges");
+        assert_eq!(seam_weight(seam_distance(rect, 0.0, 0.0)), 0.0, "the middle is real terrain, as vanilla");
+    }
+
+    #[test]
+    fn the_seam_light_is_the_vertex_light_without_weight_and_the_flat_one_at_the_edge() {
+        assert_eq!(seam_light([3.0, 12.0], [15.0, 0.0], 0.0), [3.0, 12.0], "no weight: bit for bit the vertex light");
+        assert_eq!(seam_light([3.0, 12.0], [15.0, 0.0], 1.0), [15.0, 0.0]);
+        assert_eq!(seam_light([4.0, 8.0], [8.0, 4.0], 0.5), [6.0, 6.0]);
+    }
+
+    #[test]
+    fn the_shared_colour_formula_leaves_the_exact_renderers_product_alone() {
+        // the exact renderer's `t * color * lm`, left to right: shade 1.0 and a lightmap alpha of 1.0 are exact no-ops
+        let (t, c, lm) = ([0.3f32, 0.5, 0.9, 0.7], [0.25f32, 0.6, 1.0, 0.9], [0.8f32, 0.7, 0.6, 1.0]);
+        let old = [t[0] * c[0] * lm[0], t[1] * c[1] * lm[1], t[2] * c[2] * lm[2], t[3] * c[3] * lm[3]];
+        assert_eq!(water_rgba(t, [c[0], c[1], c[2]], 1.0, lm, c[3]), old);
+        // the distant terrain: the same colour for the same inputs, whichever side computes it (tint x shade given apart or folded into the vertex colour)
+        let far = water_rgba(t, [0.25, 0.5, 1.0], 0.8, lm, 0.9);
+        let near = water_rgba(t, [0.25 * 0.8, 0.5 * 0.8, 1.0 * 0.8], 1.0, lm, 0.9);
+        for k in 0..4 {
+            assert!((far[k] - near[k]).abs() < 1e-6, "channel {k}");
+        }
+    }
+
+    #[test]
+    fn the_seam_lane_is_zero_without_a_rect_and_the_wgsl_twins_agree() {
+        let mut b = [0u8; UNIFORM_SIZE];
+        set_seam_lane(&mut b, None);
+        assert!(b[UNIFORM_OFF_SEAM..].iter().all(|v| *v == 0));
+        set_seam_lane(&mut b, Some([-32.0, -48.0, 96.0, 112.0]));
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!([f(UNIFORM_OFF_SEAM), f(UNIFORM_OFF_SEAM + 4), f(UNIFORM_OFF_SEAM + 8), f(UNIFORM_OFF_SEAM + 12)], [-32.0, -48.0, 96.0, 112.0]);
+        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_SIZE, "the lane is the last of the block (`Pass.seam`)");
+        let part = include_str!("../../shaders/parts/seam.wgsl");
+        assert!(part.contains(&format!("const SEAM_RAMP_BLOCKS: f32 = {SEAM_RAMP_BLOCKS:.1};")));
+        assert!(part.contains("clamp(1.0 - d / SEAM_RAMP_BLOCKS, 0.0, 1.0)"));
+        assert!(part.contains("texel.rgb * tint * shade * lm.rgb, texel.a * alpha_k * lm.a"));
+        for shader in [include_str!("../../shaders/terrain.wgsl"), include_str!("../../shaders/lod.wgsl")] {
+            assert!(shader.contains("//#include \"parts/seam.wgsl\""));
+            assert!(shader.contains("water_rgba("));
+        }
+        assert!(include_str!("../../shaders/terrain.wgsl").contains("mix(f.light, f.light_flat, f.ramp)"));
     }
 }

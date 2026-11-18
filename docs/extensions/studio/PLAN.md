@@ -243,3 +243,10 @@ example) -> ST-5 -> ST-6 -> user build. ST-6 is the smallest content slice and c
 8. Live vs restart split as in section 1 - as recommended.
 9. The `content-packs` setting: on by default.
 
+
+## 8. Per-biome settings (Studio audit slice C, user answers 2026-11-16)
+- YES: caves and ravines per biome (a cave amount and a ravine amount, 0 = none, unset = the world's; the biome editor lists the extra
+  carvers whose biome list names the biome, with links); a per-biome Surface Ruins switch; a Rock strata (mesa bands) editor in the biome editor.
+- NO (not now): per-biome ore multipliers, a player spawn switch, a shore choice.
+- Built as `decorators[].cave_amount` / `ravine_amount` / `surface_ruins` (also in a custom biome's `decorator`), config format 3;
+  details in `docs/decisions/pending/studio-audit-c.md`.

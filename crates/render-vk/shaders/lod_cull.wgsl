@@ -4,9 +4,12 @@
 //              counts its commands under key = arena * 64 + distance bin
 //   cs_scan    one invocation: exclusive prefix of the counts inside each arena's segment of the command buffer, the arena totals (the draw counts)
 //   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommands (one per run of visible faces, up to three) at their place
-// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, 0, 0, 0]; mw = level | solid arena << 4 |
-// water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0).
-// binof[slot] = NONE, or key | face mask << 16.
+// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, skirts]; mw = level | solid arena << 4 |
+// water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0); side = the side data
+// offset (lod.wgsl); cards (LK-6) = where the plant cards start (= the end of the faces when none), they end where the skirts begin: drawn as one more run, when the
+// section is within `u.range.z` blocks (Chebyshev, the plants' band; 0 = no cards).
+// V2-1: word 15 holds the skirt counts (8 bits a side: -Z, +Z, -X, +X), the last quads of the solid part (after the faces and the cards, which end at count - the skirts).
+// binof[slot] = NONE, or key | run mask << 16 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides).
 //
 // LOD-G1 (occlusion, opaque layer, `u.hiz.x` = the phase; 0 = off: the dispatches above, once). The pass is run twice on two sets of buffers:
 //   phase 1  cs_cull as before, but a section that passes every test and was not seen last time (`seen`) is a candidate: its box (grown by `occ.x` blocks) goes to
@@ -27,7 +30,7 @@ struct CullU {
     cam_frac: vec4<f32>,
     // slots to test, layer (0 solid, 1 water), bins, arenas in use
     misc: vec4<u32>,
-    // range squared, range
+    // range squared, range, z: the plant cards' Chebyshev range in blocks (slice 5; 0 = the cards are not drawn)
     range: vec4<f32>,
     // the level selection: x = quality / focal, y = the plan's range
     sel: vec4<f32>,
@@ -79,6 +82,7 @@ const MARGIN: f32 = 0.25;
 const NODE_MASK: u32 = 32767u;
 const MAX_PROBES: u32 = 512u;
 const ENTRY: u32 = 16u;
+const SKIRT_WORD: u32 = 15u;
 
 fn node_hash(level: u32, x: i32, z: i32) -> u32 {
     var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (level * 0xC2B2AE3Du);
@@ -117,8 +121,25 @@ fn node_dist(level: u32, nx: i32, nz: i32) -> f32 {
     return sqrt(dx * dx + dz * dz);
 }
 
-fn accepted(level: u32, d: f32) -> bool {
-    return level == 0u || f32(1u << level) <= u.sel.x * d;
+// seam fix (mc-lod select.rs SEAM_L0): the Chebyshev distance from the column node's square to the plan's cover, 1e30 without one
+fn cover_gap(level: u32, nx: i32, nz: i32) -> f32 {
+    if (u.selu.z == 0u) {
+        return 1e30;
+    }
+    let size = i32(32u << level);
+    let x0 = nx << (5u + level);
+    let z0 = nz << (5u + level);
+    let dx = max(max(u.cover.x - (x0 + size), x0 - u.cover.z), 0);
+    let dz = max(max(u.cover.y - (z0 + size), z0 - u.cover.w), 0);
+    return f32(max(dx, dz));
+}
+
+// level 0 always; a coarser node when its voxels are small enough for the distance and it lies farther than 32 * 2^(level - 1) blocks from the cover
+fn accepted(level: u32, nx: i32, nz: i32) -> bool {
+    if (level == 0u) {
+        return true;
+    }
+    return f32(1u << level) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
@@ -151,7 +172,7 @@ fn keeps_node(level: u32, nx: i32, nz: i32) -> bool {
         // (a node above the top level is not there; m = 0 is the section's own node)
         let here = ok && (m == 0u || l <= u.selu.y);
         // the node splits on its own account: it has children and its voxels are too big
-        var splits = l != 0u && !accepted(l, node_dist(l, x, z));
+        var splits = l != 0u && !accepted(l, x, z);
         var own = true;
         for (var q = 0u; q < 5u; q++) {
             if (here && ((q < 4u && splits) || (q == 4u && m == 0u))) {
@@ -200,7 +221,7 @@ fn face_start(h: u32, f: u32, count: u32) -> u32 {
         return 0u;
     }
     if (f >= 6u) {
-        return count;
+        return min(table[h + 14u], count);
     }
     return table[h + 7u + f];
 }
@@ -213,13 +234,63 @@ struct Runs {
     len: u32,
 }
 
+fn skirt_count(h: u32, side: u32) -> u32 {
+    return (table[h + SKIRT_WORD] >> (8u * side)) & 255u;
+}
+
+// V2-1: the neighbour of the node on `side` (-Z, +Z, -X, +X) is not drawn at this level: not ready, coarser (its parent is fine enough: drawn instead) or
+// refined (finer children are drawn). cull.rs `skirt_sides`. With the selection off the CPU picks the levels: every side is open.
+fn skirt_open(level: u32, nx: i32, nz: i32, side: u32) -> bool {
+    if (u.selu.x == 0u) {
+        return true;
+    }
+    var bx = nx;
+    var bz = nz;
+    if (side == 0u) { bz -= 1; }
+    if (side == 1u) { bz += 1; }
+    if (side == 2u) { bx -= 1; }
+    if (side == 3u) { bx += 1; }
+    let coarser = level < u.selu.y && accepted(level + 1u, bx >> 1u, bz >> 1u);
+    let finer = !accepted(level, bx, bz);
+    return !node_has(level, bx, bz) || coarser || finer;
+}
+
+// bits 7..10 of the run mask: the skirt sides drawn (cull.rs `skirt_mask`)
+fn skirt_bits(h: u32, level: u32, nx: i32, nz: i32, faces: u32) -> u32 {
+    var m = 0u;
+    if (table[h + SKIRT_WORD] == 0u) {
+        return 0u;
+    }
+    for (var s = 0u; s < 4u; s++) {
+        if (skirt_count(h, s) > 0u && ((faces >> (2u + s)) & 1u) == 1u && skirt_open(level, nx, nz, s)) {
+            m |= 1u << (7u + s);
+        }
+    }
+    return m;
+}
+
+// The runs of memory-contiguous visible parts: the six faces, the plant cards (ending at count minus the skirts), then the four skirt sides (cull.rs `face_runs`).
 fn runs_of(h: u32, mask: u32, count: u32, want: u32) -> Runs {
     var r = Runs(0u, 0u, 0u, 0u);
     var rs = 0u;
     var re = 0u;
-    for (var f = 0u; f < 6u; f++) {
-        let a = face_start(h, f, count);
-        let b = face_start(h, f + 1u, count);
+    let main = count - skirt_count(h, 0u) - skirt_count(h, 1u) - skirt_count(h, 2u) - skirt_count(h, 3u);
+    var sk = main;
+    for (var f = 0u; f < 11u; f++) {
+        var a = 0u;
+        var b = 0u;
+        if (f < 6u) {
+            a = face_start(h, f, main);
+            b = face_start(h, f + 1u, main);
+        } else if (f == 6u) {
+            // (the plant cards: from where the faces end up to the skirts)
+            a = face_start(h, 6u, main);
+            b = main;
+        } else {
+            a = sk;
+            b = sk + skirt_count(h, f - 7u);
+            sk = b;
+        }
         if (((mask >> f) & 1u) == 0u || b <= a) {
             continue;
         }
@@ -291,6 +362,11 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (u.misc.y == 0u) {
         if (u.selu.w != 0u) {
             mask = face_mask(lo, hi);
+        }
+        let lv = mw & 15u;
+        mask |= skirt_bits(h, lv, origin.x >> (5u + lv), origin.z >> (5u + lv), mask);
+        if (u.range.z > 0.0 && max(dx, dz) <= u.range.z) {
+            mask |= 64u;
         }
         runs = runs_of(h, mask, count, 0u);
         if (runs.n == 0u) {
@@ -408,7 +484,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = runs_of(h, mask, count, 0u).n;
     let local = atomicAdd(&ctl[CURSORS + key], n);
     let pos0 = atomicLoad(&ctl[OFFSETS + key]) + local;
-    for (var k = 0u; k < 3u; k++) {
+    for (var k = 0u; k < 6u; k++) {
         let r = runs_of(h, mask, count, k);
         let pos = pos0 + k;
         if (k < r.n && pos < u.segs[a].x + u.segs[a].y) {

@@ -48,6 +48,9 @@ const NOISE_BOUND: f64 = 1.6;
 const REFERENCE_ROWS: f64 = 17.0;
 
 mod blend_gen;
+mod carve_amounts;
+pub use carve_amounts::{carve_amounts_key, CarveAmounts};
+use carve_amounts::{CarveKind, ColumnAmounts};
 mod extra_carvers;
 pub use extra_carvers::{field_at, field_slice, graph_slice, placement_present_at, placement_weights, CavityCell, CavityHollow, CellTags};
 pub use graph_terrain::terrain_graph_preview;
@@ -58,6 +61,8 @@ pub use regions::{region_at, region_footprints, region_grid, survey_regions, Reg
 mod shaping;
 mod formations;
 pub use formations::FormationSite;
+mod custom_features;
+pub use custom_features::CustomSite;
 mod surface2;
 pub use surface2::{meta_get, meta_set};
 #[cfg(test)]
@@ -103,6 +108,8 @@ pub struct OverworldGenerator {
     strata: Option<Box<surface2::StrataSet>>,
     /// WG-FORM: the rock formations of the config (`None` = none, the code path is the vanilla one).
     formations: Option<Box<formations::FormationSet>>,
+    /// The feature builder's custom features (`None` = none, the code path is the vanilla one).
+    custom_features: Option<Box<custom_features::FeatureSet>>,
     last_meta: Option<Vec<u8>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
@@ -218,6 +225,7 @@ impl OverworldGenerator {
         let rules = shaping::RuleSet::new(&config, seed, &distances).map(Box::new);
         let strata = surface2::StrataSet::new(&config, seed).map(Box::new);
         let formations = formations::FormationSet::new(&config, seed, &mut distances).map(Box::new);
+        let custom_features = custom_features::FeatureSet::new(&config, seed).map(Box::new);
         let interior = interior::Interior::new(&config).map(Box::new);
         let deep_tags = (config.deep.enabled && config.deep.carvers.extra.iter().any(|e| e.enabled && e.band_biome.is_some()))
             .then(|| Box::new(crate::deep_gen::DeepGenerator::new(seed, &config.deep, crate::deep_gen::BOTTOM)));
@@ -242,6 +250,7 @@ impl OverworldGenerator {
             distances,
             strata,
             formations,
+            custom_features,
             last_meta: None,
             noise_tiles: Vec::new(),
             interior,
@@ -316,6 +325,15 @@ impl OverworldGenerator {
 
     pub fn top(&self) -> i32 {
         self.top
+    }
+
+    /// The biomes the spawn point search looks in: vanilla's seven (`BiomeSource.biomesForSpawnPoint`), then the config's custom land biomes (any
+    /// class but ocean and river), in id order. A config without custom biomes gives exactly vanilla's list.
+    pub fn spawn_biomes(&self) -> Vec<i32> {
+        use mc_worldgen_config::BiomeKind;
+        let mut v = crate::biome_source::SPAWN_BIOMES.to_vec();
+        v.extend(self.config.band_biomes.iter().filter(|b| !matches!(b.kind, BiomeKind::Ocean | BiomeKind::River)).map(|b| b.id));
+        v
     }
 
     /// Blocks per column of the raw chunk [`generate`](Self::generate) makes: the config's `terrain.max_height`, capped by the world's
@@ -412,11 +430,18 @@ impl OverworldGenerator {
         let cfg = self.config.clone();
         // chunk blending: caves and ravines of the old config continue into this chunk (only with an old chunk in carver reach)
         let anchors = self.cavity_anchors(chunk_x, chunk_z);
+        // (Studio audit C) the per-biome cave and ravine amounts; `None` for a config that sets none (the vanilla path)
+        let amounts = CarveAmounts::of(&cfg);
         let tags = match self.carve_plan(chunk_x, chunk_z) {
-            None => carve_chunk_anchored(self.seed, &cfg.carvers, &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
-            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, &plan, &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+            None => carve_chunk_amounts(self.seed, &cfg.carvers, amounts.as_ref(), &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
+            Some(plan) => carve_chunk_mixed(self.seed, &cfg.carvers, amounts.as_ref(), &plan, &anchors, chunk_x, chunk_z, blocks, &biomes, self.biome_source.custom_biomes(), after),
         };
         self.add_cave_tags(chunk_x, chunk_z, tags);
+        // (feature builder) custom cave features need the carved chunk
+        if let Some(mut fs) = self.custom_features.take() {
+            self.apply_custom_cave(&mut fs, chunk_x, chunk_z, blocks);
+            self.custom_features = Some(fs);
+        }
         biomes
     }
 
@@ -478,6 +503,11 @@ impl OverworldGenerator {
         if let Some(mut fs) = self.formations.take() {
             self.apply_formations(&mut fs, chunk_x, chunk_z, blocks);
             self.formations = Some(fs);
+        }
+        // (feature builder) custom surface features stand on the finished surface too
+        if let Some(mut fs) = self.custom_features.take() {
+            self.apply_custom_surface(&mut fs, chunk_x, chunk_z, blocks);
+            self.custom_features = Some(fs);
         }
         // (WG-SURF2) rock strata replace the stone left under the surface
         if let Some(st) = &self.strata {
@@ -1194,6 +1224,24 @@ pub fn carve_chunk_anchored(
     carve_chunk_inner(seed, carvers, anchors, chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
 }
 
+/// [`carve_chunk_anchored`] with the per-biome cave and ravine amounts of the config (Studio audit C, [`CarveAmounts::of`]; `None` =
+/// every biome has the world's caves, exactly [`carve_chunk_anchored`]).
+#[allow(clippy::too_many_arguments)]
+pub fn carve_chunk_amounts(
+    seed: i64,
+    carvers: &CarverConfig,
+    amounts: Option<&CarveAmounts>,
+    anchors: &[RegionAnchor],
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
+    after: &mut dyn FnMut(usize, &[u8]),
+) -> Option<CellTags> {
+    carve_chunk_inner_amounts(seed, carvers, amounts, anchors, chunk_x, chunk_z, blocks, biomes, custom, true, false, after)
+}
+
 /// The region definitions the volcano hollows of a carver config stand in, and their widest reach (WG-VOLC).
 fn cavity_regions_of(k: &CarverConfig) -> Option<(Vec<u32>, f64)> {
     let mut defs: Vec<u32> = Vec::new();
@@ -1242,19 +1290,51 @@ fn carve_chunk_inner(
     tags_only: bool,
     after: &mut dyn FnMut(usize, &[u8]),
 ) -> Option<CellTags> {
+    carve_chunk_inner_amounts(seed, carvers, None, anchors, chunk_x, chunk_z, blocks, biomes, custom, column_biomes, tags_only, after)
+}
+
+/// [`carve_chunk_inner`] with the per-biome amounts (Studio audit C). `amounts` is read only with `column_biomes` (the deep band has none).
+#[allow(clippy::too_many_arguments)]
+fn carve_chunk_inner_amounts(
+    seed: i64,
+    carvers: &CarverConfig,
+    amounts: Option<&CarveAmounts>,
+    anchors: &[RegionAnchor],
+    chunk_x: i32,
+    chunk_z: i32,
+    blocks: &mut [u8],
+    biomes: &[i32],
+    custom: &crate::biome::CustomBiomes,
+    column_biomes: bool,
+    tags_only: bool,
+    after: &mut dyn FnMut(usize, &[u8]),
+) -> Option<CellTags> {
     // World.getBiome(x, z) inside the chunk being generated: never loaded yet, so the biome source - the same
     // ids as `biomes` (index x | z << 4).
     let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
-    let mut caves = Carver::new(seed, carvers);
+    let amounts = if column_biomes { amounts } else { None };
     if carvers.caves.enabled {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Caves);
-        caves.place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
+        match amounts.and_then(|a| a.columns(CarveKind::Caves, biomes)) {
+            None => Carver::new(seed, carvers).place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start),
+            Some(cols) => {
+                for pass in 0..cols.passes {
+                    Carver::gated(seed, carvers, CarveKind::Caves, pass, &cols).place(chunk_x, chunk_z, blocks, &surface_at, Carver::cave_start);
+                }
+            }
+        }
     }
     after(2, blocks);
-    let mut ravines = Carver::new(seed, carvers);
     if carvers.ravines.enabled {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Ravines);
-        ravines.place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+        match amounts.and_then(|a| a.columns(CarveKind::Ravines, biomes)) {
+            None => Carver::new(seed, carvers).place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start),
+            Some(cols) => {
+                for pass in 0..cols.passes {
+                    Carver::gated(seed, carvers, CarveKind::Ravines, pass, &cols).place(chunk_x, chunk_z, blocks, &surface_at, Carver::ravine_start);
+                }
+            }
+        }
     }
     // the cave builder's extra carvers (WG-F6; none in a vanilla config)
     let tags = if carvers.extra.is_empty() {
@@ -1276,6 +1356,7 @@ fn carve_chunk_inner(
 fn carve_chunk_mixed(
     seed: i64,
     carvers: &CarverConfig,
+    amounts: Option<&CarveAmounts>,
     plan: &CarvePlan,
     anchors: &[RegionAnchor],
     chunk_x: i32,
@@ -1288,27 +1369,45 @@ fn carve_chunk_mixed(
     type StartFn = fn(&mut Carver, i32, i32, i32, i32, &mut [u8], SurfaceAt);
     let surface_at = |x: i32, z: i32| custom.get(biomes[((x & 15) | (z & 15) << 4) as usize]).surface_block;
     let band = |old: &CarverConfig| old.range.max(carvers.range).min(plan.max_band);
-    // one carver per config: the new one, and the old ones by stamp
-    let mut new_c = Carver::new(seed, carvers);
-    let mut old_c: Vec<Option<Carver>> = plan.olds.iter().map(|c| c.as_ref().map(|c| Carver::new(seed, &c.carvers))).collect();
     let reach = plan.olds.iter().flatten().map(|c| c.carvers.range).fold(carvers.range, i32::max).min(plan.max_band);
+    // (Studio audit C) the per-biome amounts of each config: the new one's, and the old ones' by stamp
+    let old_amounts: Vec<Option<CarveAmounts>> = plan.olds.iter().map(|c| c.as_ref().and_then(|c| CarveAmounts::of(c))).collect();
     let mut tags = None;
     for (stage, start) in [(2usize, Carver::cave_start as StartFn), (3, Carver::ravine_start as StartFn)] {
         let _t = crate::gen_timing::scope(if stage == 2 { crate::gen_timing::Stage::Caves } else { crate::gen_timing::Stage::Ravines });
         let enabled = |c: &CarverConfig| if stage == 2 { c.caves.enabled } else { c.ravines.enabled };
-        for sx in chunk_x.wrapping_sub(reach)..=chunk_x.wrapping_add(reach) {
-            for sz in chunk_z.wrapping_sub(reach)..=chunk_z.wrapping_add(reach) {
-                let old = plan.map.start(sx, sz).and_then(|(d, i)| {
-                    let cfg = plan.olds[i].as_ref()?;
-                    (d <= band(&cfg.carvers)).then_some(i)
-                });
-                let (carver, used) = match old {
-                    Some(i) => (old_c[i].as_mut().expect("config present"), &plan.olds[i].as_ref().expect("config present").carvers),
-                    None => (&mut new_c, carvers),
-                };
-                // (a carver only runs for the chunks within its own range of the start, as in `place`)
-                if enabled(used) && (sx - chunk_x).abs() <= used.range && (sz - chunk_z).abs() <= used.range {
-                    carver.place_one(sx, sz, chunk_x, chunk_z, blocks, &surface_at, start);
+        let kind = if stage == 2 { CarveKind::Caves } else { CarveKind::Ravines };
+        // the column amounts of each config in this chunk (`None` = all 1: the vanilla carver, one pass)
+        let new_cols = amounts.and_then(|a| a.columns(kind, biomes));
+        let old_cols: Vec<Option<ColumnAmounts>> = old_amounts.iter().map(|a| a.as_ref().and_then(|a| a.columns(kind, biomes))).collect();
+        let passes_of = |cols: &Option<ColumnAmounts>| cols.as_ref().map_or(1, |c| c.passes);
+        let passes = old_cols.iter().map(passes_of).fold(passes_of(&new_cols), i32::max);
+        for pass in 0..passes {
+            // one carver per config and pass: the new one, and the old ones by stamp (a config has none for a pass past its own amounts)
+            let make = |used: &CarverConfig, cols: &Option<ColumnAmounts>| -> Option<Carver> {
+                match cols {
+                    None => (pass == 0).then(|| Carver::new(seed, used)),
+                    Some(c) => (pass < c.passes).then(|| Carver::gated(seed, used, kind, pass, c)),
+                }
+            };
+            let mut new_c = make(carvers, &new_cols);
+            let mut old_c: Vec<Option<Carver>> = plan.olds.iter().zip(&old_cols).map(|(c, cols)| c.as_ref().and_then(|c| make(&c.carvers, cols))).collect();
+            for sx in chunk_x.wrapping_sub(reach)..=chunk_x.wrapping_add(reach) {
+                for sz in chunk_z.wrapping_sub(reach)..=chunk_z.wrapping_add(reach) {
+                    let old = plan.map.start(sx, sz).and_then(|(d, i)| {
+                        let cfg = plan.olds[i].as_ref()?;
+                        (d <= band(&cfg.carvers)).then_some(i)
+                    });
+                    let (carver, used) = match old {
+                        Some(i) => (old_c[i].as_mut(), &plan.olds[i].as_ref().expect("config present").carvers),
+                        None => (new_c.as_mut(), carvers),
+                    };
+                    // (a carver only runs for the chunks within its own range of the start, as in `place`)
+                    if let Some(carver) = carver {
+                        if enabled(used) && (sx - chunk_x).abs() <= used.range && (sz - chunk_z).abs() <= used.range {
+                            carver.place_one(sx, sz, chunk_x, chunk_z, blocks, &surface_at, start);
+                        }
+                    }
                 }
             }
         }
@@ -1349,6 +1448,12 @@ struct Carver {
     random: JavaRandom,
     /// `RavineWorldCarver.buffer` (instance field, refilled per ravine).
     ravine_widths: [f32; 1024],
+    /// Studio audit C: the amount of each column of the chunk (index `x | z << 4`); `None` = every column is carved (vanilla).
+    gate: Option<Box<[f32; 256]>>,
+    /// The carver kind and pass of a gated carver, and the bar of the current start (a column keeps its cells where its amount is above).
+    gate_kind: CarveKind,
+    pass: i32,
+    bar: f32,
 }
 
 type SurfaceAt<'a> = &'a dyn Fn(i32, i32) -> u8;
@@ -1365,6 +1470,28 @@ impl Carver {
             liquid: cfg.liquid,
             random: JavaRandom::new(0),
             ravine_widths: [0.0; 1024],
+            gate: None,
+            gate_kind: CarveKind::Caves,
+            pass: 0,
+            bar: 0.0,
+        }
+    }
+
+    /// Pass `pass` of a carver whose columns have their own amounts (Studio audit C): the starts of the pass's own world seed (pass 0: the
+    /// vanilla ones), each kept in the columns whose amount is above its bar.
+    fn gated(world_seed: i64, cfg: &CarverConfig, kind: CarveKind, pass: i32, cols: &ColumnAmounts) -> Self {
+        let mut c = Self::new(carve_amounts::pass_seed(world_seed, kind, pass), cfg);
+        c.gate = Some(cols.cols.clone());
+        c.gate_kind = kind;
+        c.pass = pass;
+        c
+    }
+
+    /// Seeds the `Random` for a start and, for a gated carver, sets the start's bar (a hash of the seed: no draw).
+    fn seed_start(&mut self, start_seed: i64) {
+        self.random.set_seed(start_seed);
+        if self.gate.is_some() {
+            self.bar = carve_amounts::start_bar(start_seed, self.gate_kind, self.pass);
         }
     }
 
@@ -1386,7 +1513,7 @@ impl Carver {
         let mz = self.random.next_long();
         let a = (sx as i64).wrapping_mul(mx);
         let b = (sz as i64).wrapping_mul(mz);
-        self.random.set_seed(a ^ b ^ self.world_seed);
+        self.seed_start(a ^ b ^ self.world_seed);
         start(self, sx, sz, chunk_x, chunk_z, blocks, surface_at);
     }
 
@@ -1407,7 +1534,7 @@ impl Carver {
             for sz in chunk_z.wrapping_sub(r)..=chunk_z.wrapping_add(r) {
                 let a = (sx as i64).wrapping_mul(mx);
                 let b = (sz as i64).wrapping_mul(mz);
-                self.random.set_seed(a ^ b ^ self.world_seed);
+                self.seed_start(a ^ b ^ self.world_seed);
                 start(self, sx, sz, chunk_x, chunk_z, blocks, surface_at);
             }
         }
@@ -1567,6 +1694,7 @@ impl Carver {
                         blocks,
                         surface_at,
                         (self.lava_level, self.max_y, self.liquid),
+                        self.gate.as_deref().map(|g| (g, self.bar)),
                         x,
                         y,
                         z,
@@ -1680,6 +1808,7 @@ impl Carver {
                         blocks,
                         surface_at,
                         (self.lava_level, self.max_y, self.liquid),
+                        self.gate.as_deref().map(|g| (g, self.bar)),
                         x,
                         y,
                         z,
@@ -1710,6 +1839,7 @@ fn carve_ellipsoid(
     blocks: &mut [u8],
     surface_at: SurfaceAt,
     (lava_level, max_y, liquid): (i32, i32, crate::gen_config::Fill),
+    gate: Option<(&[f32; 256], f32)>,
     x: f64,
     y: f64,
     z: f64,
@@ -1777,6 +1907,13 @@ fn carve_ellipsoid(
     for bx in x0..x1 {
         let rx = (bx.wrapping_add(base_x) as f64 + 0.5 - x) / width;
         for bz in z0..z1 {
+            // (Studio audit C) a column whose biome amount is not above the start's bar keeps its blocks; the water test above and the
+            // return value are the unmasked carver's
+            if let Some((amounts, bar)) = gate {
+                if !(amounts[(bx | bz << 4) as usize] > bar) {
+                    continue;
+                }
+            }
             let rz = (bz.wrapping_add(base_z) as f64 + 0.5 - z) / width;
             let mut idx = (bx * 16 + bz) * col_h + y1;
             let mut grass = false;

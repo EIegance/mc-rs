@@ -152,6 +152,25 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         FormationKind::Hoodoo => {
                             ui.add(egui::DragValue::new(&mut e.neck).range(0.2..=0.9).speed(0.01).prefix("neck ")).on_hover_text("The radius of the neck as a share of the cap's.");
                         }
+                        FormationKind::Yardang => {
+                            ui.horizontal(|ui| {
+                                ui.label("Length");
+                                range_f32(ui, &mut e.span, 4.0, 64.0, 0.5, "The length of a yardang, nose to tail. All yardangs of one formation point the same way.", " blocks");
+                            });
+                        }
+                        FormationKind::Crater | FormationKind::Sinkhole => {
+                            ui.horizontal(|ui| {
+                                if e.kind == FormationKind::Crater {
+                                    ui.add(egui::DragValue::new(&mut e.neck).range(0.2..=0.9).speed(0.01).prefix("bowl ")).on_hover_text("The radius of the bowl as a share of the radius.");
+                                }
+                                ui.add(egui::DragValue::new(&mut e.pool).range(0..=mc_worldgen_config::MAX_FORMATION_POOL).prefix("pool ").suffix(" blocks"))
+                                    .on_hover_text("Blocks of fluid in the hollow (0 = dry). A crater's pool stays one block under its rim; a sinkhole's fills its lowest rows.");
+                                let mut lava = e.fluid == mc_worldgen_config::FormationFluid::Lava;
+                                if ui.checkbox(&mut lava, "lava").on_hover_text("The pool holds lava instead of water.").changed() {
+                                    e.fluid = if lava { mc_worldgen_config::FormationFluid::Lava } else { mc_worldgen_config::FormationFluid::Water };
+                                }
+                            });
+                        }
                         _ => {}
                     }
                     ui.horizontal(|ui| {
@@ -174,12 +193,13 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                             *meta = m as u8;
                             ui.weak(crate::schema::block_name_meta(i64::from(*block), i64::from(*meta)));
                         }
-                        if let FormationMaterial::Strata(s) = &mut e.material {
-                            ui.add(egui::DragValue::new(&mut s.tilt).range(-200.0..=200.0).speed(0.5).prefix("tilt ").suffix(" per 100")).on_hover_text("How much the bands lean: blocks of shift per 100 blocks along x.");
-                            ui.checkbox(&mut s.shuffle, "shuffle").on_hover_text("Each world gets its own band order.");
-                            ui.weak(format!("{} bands (edit the list in the JSON view)", s.bands.len()));
-                        }
                     });
+                    // (Studio audit C) the band list, shared with a surface biome's rock strata
+                    if let FormationMaterial::Strata(s) = &mut e.material {
+                        ui.indent(("form-strata", i), |ui| {
+                            crate::strata_ui::strata_widget(ui, ("form", i), s, !cx.read_only, false);
+                        });
+                    }
                     ui.horizontal(|ui| {
                         let mut on = e.top.is_some();
                         if ui.checkbox(&mut on, "Dress the top").on_hover_text("Put a block on the highest exposed block of the body (grass on a mesa top, sand on a dune stack) and a filler under it.").changed() {
@@ -233,6 +253,7 @@ pub fn formations_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 if ui.add_enabled(!cx.read_only, egui::Button::new("Remove this formation").small()).clicked() {
                     ops.push(crate::surface::remove_entry(cx.cur, "formations", i));
                 }
+                crate::parts_ui::export_button(ui, crate::parts::Kind::Formation, &crate::parts::named(crate::parts::Kind::Formation, &f.name, i));
                 for p in cx.issues.iter().filter(|p| p.path.starts_with(&format!("formations[{i}]"))) {
                     ui.colored_label(ui.visuals().error_fg_color, format!("{}: {}", p.path, p.message));
                 }
@@ -303,7 +324,8 @@ mod tests {
             let Op::Set(p, v) = add_formation_op(ed.doc(), k) else { panic!() };
             assert_eq!(ed.set(&p, v, n as f64 * 5.0), Ok(true), "Add {}", k.title());
         }
-        assert_eq!(ed.cfg().gen.formations.len(), 6);
+        let all = FormationKind::ALL.len();
+        assert_eq!(ed.cfg().gen.formations.len(), all);
         let Op::Set(p, v) = edit(ed.doc(), 2, |f| f.filter.biomes = vec![4, 18]).unwrap() else { panic!() };
         assert_eq!(ed.set(&p, v, 99.0), Ok(true));
         assert_eq!(ed.cfg().gen.formations[2].filter.biomes, vec![4, 18]);
@@ -311,6 +333,6 @@ mod tests {
         assert!(ed.cfg().gen.formations[0].filter.biomes.is_empty());
         let Op::Set(p, v) = crate::surface::remove_entry(ed.doc(), "formations", 0) else { panic!() };
         assert_eq!(ed.set(&p, v, 120.0), Ok(true));
-        assert_eq!(ed.cfg().gen.formations.len(), 5);
+        assert_eq!(ed.cfg().gen.formations.len(), all - 1);
     }
 }

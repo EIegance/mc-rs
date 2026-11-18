@@ -147,11 +147,11 @@ fn with_item(cur: &Value, path: &str, item: Value) -> Value {
 
 /// A new biome with all the settings of `src`: the next free id, the name "<source>_copy" (made unique; a registry name has no spaces) and the
 /// title "<source title> copy". With `placed` (the Surface page) it gets the usual weighted row. One undo step. Returns the edit and the new name.
-pub fn new_from(cur: &Value, reg: &[i32], src: &Value, placed: bool) -> Option<(Op, String)> {
+pub fn new_from(cur: &Value, reg: &[(String, i32)], src: &Value, placed: bool) -> Option<(Op, String)> {
     let id = next_band_id(cur, reg)?;
     let src_name = src.get("name").and_then(Value::as_str).unwrap_or("biome");
     let src_title = src.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or(src_name);
-    let name = unique_name(cur, &format!("{src_name}_copy"));
+    let name = unique_name(cur, &format!("{src_name}_copy"), reg);
     let mut biome = src.clone();
     set_identity(&mut biome, id, &name, &format!("{src_title} copy"));
     let mut edits = vec![("band_biomes".to_string(), with_item(cur, "band_biomes", biome))];
