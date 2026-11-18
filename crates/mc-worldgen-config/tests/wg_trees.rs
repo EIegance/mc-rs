@@ -165,7 +165,7 @@ fn a_giant_jungle_radius_and_unsafe_log_or_leaf_blocks_are_refused() {
         assert_eq!(bad(&|d| d.custom_trees[0].leaves = Some(BlockState { id, meta: 0 })), [format!("{p}.custom_trees[0].leaves.id")], "leaves {id}");
         assert_eq!(bad(&|d| d.custom_trees[0].log = Some(BlockState { id, meta: 0 })), [format!("{p}.custom_trees[0].log.id")], "log {id}");
     }
-    // planks, logs and the second leaf family stay fine
-    assert!(bad(&|d| d.custom_trees[0].log = Some(BlockState { id: 162, meta: 0 })).is_empty());
-    assert!(bad(&|d| d.custom_trees[0].leaves = Some(BlockState { id: 161, meta: 0 })).is_empty());
+    // planks and spruce leaves stay fine
+    assert!(bad(&|d| d.custom_trees[0].log = Some(BlockState { id: 5, meta: 0 })).is_empty());
+    assert!(bad(&|d| d.custom_trees[0].leaves = Some(BlockState { id: 18, meta: 1 })).is_empty());
 }

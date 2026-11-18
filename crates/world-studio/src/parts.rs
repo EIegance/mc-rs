@@ -1548,7 +1548,7 @@ mod tests {
                 crate::ui_pages::Op::Set(p, v) => e.set(&p, v, 1.0 + n as f64).unwrap(),
                 _ => panic!("a Set"),
             };
-            e.set(&format!("custom_features[{n}].biomes"), json!(biomes), 9.0 + n as f64).unwrap();
+            e.set(&format!("custom_features[{n}].placement.biomes"), json!(biomes), 9.0 + n as f64).unwrap();
         }
         let vanilla = vanilla_doc();
         let content = empty_content();

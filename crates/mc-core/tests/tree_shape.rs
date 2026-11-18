@@ -347,7 +347,7 @@ fn oak_leaves_with_a_foreign_log_never_decay() {
     // the decay rule only counts LOG 17: without the no-decay bit the whole canopy would fall at the first leaf update
     for base in [TreeBase::Shape, TreeBase::Oak] {
         let mut t = CustomTree::new("s", base);
-        t.log = Some(mc_worldgen_config::BlockState { id: 162, meta: 0 });
+        t.log = Some(mc_worldgen_config::BlockState { id: 5, meta: 0 });
         let grew = each(&t, 6, |_, c| {
             assert!(count(c, 18) > 4, "{base:?}: leaves grew");
             assert!(c.iter().filter(|b| b.3 == 18).all(|b| b.4 & 4 != 0), "{base:?}: every leaf is persistent");
