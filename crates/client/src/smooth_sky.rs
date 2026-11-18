@@ -35,7 +35,7 @@ pub fn enabled() -> bool {
 /// The scale of the sky planes (their width over vanilla's 384 blocks) for a sky fog that ends at `sky_fog_end` blocks: 1 while vanilla's planes
 /// already reach it (up to about 28 chunks of render distance), else just enough that their edge is inside the full fog.
 pub fn sky_scale(sky_fog_end: f32) -> f32 {
-    if !(sky_fog_end > 0.0) || !sky_fog_end.is_finite() {
+    if sky_fog_end.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !sky_fog_end.is_finite() {
         return 1.0;
     }
     (sky_fog_end * SKY_EDGE_MARGIN / SKY_PLANE_HALF).max(1.0)
@@ -46,7 +46,7 @@ pub fn sky_scale(sky_fog_end: f32) -> f32 {
 /// start, 0 at its end) to full fog at [`EASE_TO`] of the way, then full.
 pub fn amount(start: f32, x: f32) -> f32 {
     let w = 1.0 - start;
-    if !(w > 0.0) || !(0.0..1.0).contains(&start) {
+    if !(0.0..1.0).contains(&start) {
         return x.clamp(0.0, 1.0);
     }
     let u = (x - start) / w;
