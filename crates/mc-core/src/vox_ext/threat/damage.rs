@@ -67,7 +67,7 @@ pub enum State {
     InRepair = 1,
 }
 
-/// One changed block. Saved as 6 ints (24 bytes): x, y, z, bits (id 12, meta 4, cause 2, added 1, state 1, event 12), tick low, tick high.
+/// One changed block. Saved as 6 ints (24 bytes): x, y, z, bits (id 12, meta 4, cause 2, added 1, door hinge 1, event 12), tick low, tick high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Entry {
     pub pos: [i32; 3],
@@ -82,6 +82,9 @@ pub struct Entry {
     pub event: i32,
     /// The world tick it broke.
     pub tick: i64,
+    /// A door: its upper half's hinge bit (meta 1 on the upper half, the mirrored hinge); the rebuilt upper half gets it back. Saved in the
+    /// bit the state had (a load reads the state as `Waiting` anyway); false for anything else.
+    pub hinge: bool,
 }
 
 impl Entry {
@@ -265,7 +268,7 @@ impl Ledger {
         o.push(self.entries.len() as i32);
         o.push(0); // (reserved: the credit of an unloaded village's masons was dropped, user 2026-11-17)
         for e in &self.entries {
-            let bits = (e.id & 0xFFF) | (e.meta & 15) << 12 | (e.cause as i32) << 16 | (e.added as i32) << 18 | (e.state as i32) << 19 | (e.event & 0xFFF) << 20;
+            let bits = (e.id & 0xFFF) | (e.meta & 15) << 12 | (e.cause as i32) << 16 | (e.added as i32) << 18 | (e.hinge as i32) << 19 | (e.event & 0xFFF) << 20;
             o.extend_from_slice(&[e.pos[0], e.pos[1], e.pos[2], bits, e.tick as i32, (e.tick >> 32) as i32]);
         }
     }
@@ -280,15 +283,18 @@ impl Ledger {
                 2 => Cause::Ramp,
                 _ => Cause::Beaten,
             };
+            let id = c[3] & 0xFFF;
             entries.push(Entry {
                 pos: [c[0], c[1], c[2]],
-                id: c[3] & 0xFFF,
+                id,
                 meta: (c[3] >> 12) & 15,
                 cause,
                 added: (c[3] >> 18) & 1 != 0,
                 state: State::Waiting,
                 event: (c[3] >> 20) & 0xFFF,
                 tick: (c[4] as u32 as i64) | ((c[5] as i64) << 32),
+                // (bit 19 was the state before vox-fix3: an older save's door that was in repair comes back mirrored, nothing else)
+                hinge: matches!(id, WOOD_DOOR | IRON_DOOR) && (c[3] >> 19) & 1 != 0,
             });
         }
         Ledger { entries }
@@ -429,6 +435,22 @@ mod tests {
         assert_eq!(back.entries[0].event, 4100 & 0xFFF);
         assert_eq!(Ledger::decode(&[]), Ledger::default());
         assert_eq!(Ledger::decode(&[5, 1, 2]).entries.len(), 0);
+    }
+
+    #[test]
+    fn a_door_keeps_its_hinge_through_a_save_and_nothing_else_gets_one() {
+        let mut l = Ledger::default();
+        let mut door = Entry::broken([1, 64, 1], WOOD_DOOR, 3, Cause::Beaten);
+        door.hinge = true;
+        assert!(l.record(door, 7, 50));
+        assert!(l.record(Entry::broken([2, 64, 1], IRON_DOOR, 1, Cause::Blast), 7, 50));
+        assert!(l.record(Entry::broken([3, 64, 1], 98, 0, Cause::Blast), 7, 50));
+        l.set_state([3, 64, 1], State::InRepair);
+        let mut o = Vec::new();
+        l.encode_into(&mut o);
+        let back = Ledger::decode(&o);
+        assert_eq!(back.entries.iter().map(|e| e.hinge).collect::<Vec<_>>(), vec![true, false, false], "the state is not a hinge");
+        assert_eq!((back.entries[0].id, back.entries[0].meta), (WOOD_DOOR, 3));
     }
 
     #[test]

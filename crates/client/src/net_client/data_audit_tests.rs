@@ -168,4 +168,13 @@ fn vox_fisher_the_hook_int_reaches_the_villager_and_its_tick_survives_other_data
     set_ticks(&mut e, 60);
     e.data(7, &byte(view::META_ACTIVITY as i32, 1));
     assert_eq!((vox(&e).hook, vox(&e).hook_tick), (h, 50), "another entry keeps the throw's tick");
+    // a fisherman pushed aside re-sends the bite with a new offset: the dip is not restarted; a new state is
+    set_ticks(&mut e, 70);
+    let bite = fishing::pack(fishing::state::BITE, true, (3.0, -0.5, 0.0));
+    e.data(7, &int(view::META_HOOK as i32, bite));
+    assert_eq!(vox(&e).hook_tick, 70);
+    set_ticks(&mut e, 75);
+    let moved = fishing::pack(fishing::state::BITE, true, (2.5, -0.5, 0.25));
+    e.data(7, &int(view::META_HOOK as i32, moved));
+    assert_eq!((vox(&e).hook, vox(&e).hook_tick), (moved, 70), "an offset-only change keeps the dip's tick");
 }

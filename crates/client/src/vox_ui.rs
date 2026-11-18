@@ -616,6 +616,8 @@ pub fn price_steps(parts: &ch::PriceParts, r: &ch::PriceRow) -> Vec<(String, i32
         (format!("Happiness ({:+} %)", parts.happy_pct), i32::from(r.happy)),
         ("Price limit".to_string(), i32::from(r.clamp)),
         (if pay_fee { fee_label } else { "Rounding".to_string() }, i32::from(r.stranger)),
+        // (audit M2) a defender's discount after the fee, carrying the rounding when it is there
+        (format!("Defender discount ({:+} %)", parts.defender_pct), i32::from(r.defender)),
     ];
     v.extend(steps.into_iter().filter(|(_, t)| *t != 0));
     v
@@ -856,8 +858,8 @@ mod tests {
 
     #[test]
     fn the_price_steps_add_up_to_the_price() {
-        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50 };
-        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, shown: 17 };
+        let parts = ch::PriceParts { who: ch::who::STRANGER, size_pct: 20, happy_pct: -5, clamp_pct: 0, stranger_pct: 50, defender_pct: 0 };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 56, defender: 0, shown: 17 };
         let steps = price_steps(&parts, &r);
         assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), i32::from(r.shown) * 10);
         let lines = price_lines(&parts, &r);
@@ -867,14 +869,26 @@ mod tests {
         assert_eq!(lines[3], "\u{a7}8  -0.6 Happiness (-5 %)");
         assert_eq!(lines[4], "\u{a7}8  +5.6 Stranger fee (+50 %)");
         // a member pays no fee: the last step is the rounding, and only when there is one
-        let m = ch::PriceParts { who: ch::who::MEMBER, size_pct: 0, happy_pct: -10, clamp_pct: 0, stranger_pct: 0 };
-        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 4, size: 0, happy: -4, clamp: 0, stranger: 4, shown: 4 };
+        let m = ch::PriceParts { who: ch::who::MEMBER, size_pct: 0, happy_pct: -10, clamp_pct: 0, stranger_pct: 0, defender_pct: 0 };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 4, size: 0, happy: -4, clamp: 0, stranger: 4, defender: 0, shown: 4 };
         let steps = price_steps(&m, &r);
         assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), 40);
         assert_eq!(steps.last().map(|s| s.0.as_str()), Some("Rounding"));
         assert!(!steps.iter().any(|s| s.0.contains("Stranger")));
-        let none = ch::PriceRow { mode: ch::price_mode::BUY, base: 12, size: 0, happy: 0, clamp: 0, stranger: 0, shown: 12 };
+        let none = ch::PriceRow { mode: ch::price_mode::BUY, base: 12, size: 0, happy: 0, clamp: 0, stranger: 0, defender: 0, shown: 12 };
         assert_eq!(price_lines(&m, &none), vec!["\u{a7}7You give 12 for 1 emerald".to_string(), "\u{a7}8  12 Base".to_string()]);
+        // a defender's discount (audit M2): the fee reads +50 %, the discount is its own line; a member sees no negative "Rounding"
+        let d = ch::PriceParts { defender_pct: -20, ..parts };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 57, defender: -31, shown: 14 };
+        let steps = price_steps(&d, &r);
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), 140);
+        assert_eq!(steps[steps.len() - 2], ("Stranger fee (+50 %)".to_string(), 57));
+        assert_eq!(steps.last(), Some(&("Defender discount (-20 %)".to_string(), -31)));
+        let dm = ch::PriceParts { defender_pct: -20, ..m };
+        let r = ch::PriceRow { mode: ch::price_mode::SELL, base: 10, size: 20, happy: -6, clamp: 0, stranger: 0, defender: -24, shown: 9 };
+        let steps = price_steps(&dm, &r);
+        assert!(!steps.iter().any(|s| s.0 == "Rounding"), "{steps:?}");
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), 90);
     }
 
     #[test]

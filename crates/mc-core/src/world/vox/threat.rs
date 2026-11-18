@@ -1399,10 +1399,14 @@ impl World {
         if damage::protected(id, self.vox_threat_station(id, x, y, z)) {
             return false;
         }
+        let hinge = matches!(id, 64 | 71) && self.get_block(x, y + 1, z) == id && self.get_block_metadata(x, y + 1, z) & 9 == 9;
         let (now, day) = (self.time, self.day_time / 24000);
         let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return false };
         let event = if rec.threat.act == Act::Idle { day } else { rec.threat.day };
-        if !rec.threat.ledger.record(damage::Entry::broken([x, y, z], id, meta, cause), event, now) {
+        let mut e = damage::Entry::broken([x, y, z], id, meta, cause);
+        // a door's hinge lives in its upper half (meta 1): kept with the entry, the rebuilt door hangs the same way
+        e.hinge = hinge;
+        if !rec.threat.ledger.record(e, event, now) {
             return false;
         }
         self.vox_threat_dirty();
@@ -1470,7 +1474,10 @@ impl World {
     ///     no fire.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_sapper_blast(&mut self, vi: usize, source: Option<u64>, x: f64, y: f64, z: f64, power: f32, max: usize) {
-        let c = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+        // the blocks are ranked from the sapper's HEAD cell (feet + 1), not its feet: from the feet the ground below is as near as the wall in
+        // front, and a small blast (a hamlet's 4 blocks) dug a crater and left a 1-high hole; from the head the wall's feet and head cells come
+        // first and the breach is 2 high (audit T7). The explosion itself stays at the feet (vanilla's sound, knockback, damage).
+        let c = [x.floor() as i32, y.floor() as i32 + 1, z.floor() as i32];
         let room = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map_or(0, |r| r.threat.ledger.room(r.threat.day)).min(max);
         for e in self.vox_threat_blast_cells(c, power, room) {
             self.vox_threat_break(vi, e.pos[0], e.pos[1], e.pos[2], damage::Cause::Blast);
@@ -1625,6 +1632,28 @@ impl World {
         Some((PHASE_REPAIR, (pos[0], pos[1], pos[2])))
     }
 
+    /// The cell a mason stands on to repair `t` (audit T9): beside it at its level, then one, two and three below (a hole high in a wall is
+    /// worked from the ground at its foot, `repair_reach2`; never from the wall's top), last one above (a hole in the ground); per level the side
+    /// nearest the mason (the village side of a wall). None found: the plain approach.
+    fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32)) -> (i32, i32, i32) {
+        for dy in [0, -1, -2, -3, 1] {
+            let mut best: Option<((i32, i32, i32), f64)> = None;
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let c = (t.0 + dx, t.1 + dy, t.2 + dz);
+                if self.vox_step_cell_ok(c.0, c.1, c.2) {
+                    let d = dist2(e, f64::from(c.0) + 0.5, e.y, f64::from(c.2) + 0.5);
+                    if best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((c, d));
+                    }
+                }
+            }
+            if let Some((c, _)) = best {
+                return c;
+            }
+        }
+        self.vox_approach(t)
+    }
+
     /// Hook 8b: the `PHASE_REPAIR` goal tick. The walk to a stand cell beside the damaged cell, then the work pose there for `damage::PLACE_TICKS`
     /// (the arm swings), then the block appears (`vox_threat_repair_do`). An unreachable cell is given up for the job's wait (`unreach`).
     #[allow(clippy::too_many_arguments)]
@@ -1642,11 +1671,11 @@ impl World {
         let (tx, ty, tz) = target;
         let pos = [tx, ty, tz];
         let now = self.time;
-        if dist2(e, f64::from(tx) + 0.5, f64::from(ty) + 0.5, f64::from(tz) + 0.5) > 3.5 * 3.5 {
+        if dist2(e, f64::from(tx) + 0.5, f64::from(ty) + 0.5, f64::from(tz) + 0.5) > repair_reach2(e.y, ty) {
             let s = match *stand {
                 Some(s) => s,
                 None => {
-                    let s = self.vox_approach(target);
+                    let s = self.vox_threat_repair_stand(e, target);
                     *stand = Some(s);
                     s
                 }
@@ -1737,7 +1766,7 @@ impl World {
                 if matches!(e.id, 64 | 71) {
                     if damage::junk(self.vox_block(x, y + 1, z)) {
                         self.set_block_with_metadata(x, y, z, e.id, e.meta, 2);
-                        self.set_block_with_metadata(x, y + 1, z, e.id, 8, 3);
+                        self.set_block_with_metadata(x, y + 1, z, e.id, 8 | i32::from(e.hinge), 3);
                     }
                     // else: the player built where the upper half was; the door is dropped, the player's block stays
                 } else {
@@ -2016,6 +2045,16 @@ impl World {
     }
 }
 
+/// The squared reach of a mason's repair from feet height `feet_y` at a cell of height `ty`: 3.5 blocks, 4.5 for a cell two or more above its
+/// feet (a wall hole three blocks up, worked from the ground at the wall's foot: audit T9).
+fn repair_reach2(feet_y: f64, ty: i32) -> f64 {
+    if f64::from(ty) - feet_y >= 2.0 {
+        4.5 * 4.5
+    } else {
+        3.5 * 3.5
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2199,6 +2238,41 @@ mod tests {
         assert!(!w.vox.as_ref().unwrap().rt.threat.blast);
         // an ordinary creeper is not a sapper: the hook leaves it to vanilla
         assert!(!w.vox_sapper_blast_by(12345, 0.0, 64.0, 0.0));
+    }
+
+    #[test]
+    fn a_hamlet_sapper_opens_a_breach_a_zombie_walks_through() {
+        let mut w = world();
+        w.entities_ticked = true;
+        // a cobble wall 3 high along z = 0 on stone ground (y 63); the sapper stands against it at (5.5, 64, 1.5)
+        for x in 0..10 {
+            for y in 64..67 {
+                put(&mut w, x, y, 0, 4, 0);
+            }
+        }
+        w.vox.as_mut().unwrap().villages[0].threat.day = 20;
+        // a hamlet: power 1.5, 4 blocks
+        w.vox_sapper_blast(0, None, 5.5, 64.0, 1.5, 1.5, 4);
+        assert_eq!((w.get_block(5, 64, 0), w.get_block(5, 65, 0)), (0, 0), "the wall's feet and head cells in front of the sapper");
+        assert_eq!(w.get_block(5, 63, 1), 1, "no crater under the sapper");
+        assert_eq!(rec(&w).threat.ledger.entries.len(), 4);
+    }
+
+    #[test]
+    fn a_rebuilt_door_hangs_on_the_same_hinge() {
+        let mut w = world();
+        w.entities_ticked = true;
+        for (x, hinge) in [(2, 1), (4, 0)] {
+            put(&mut w, x, 64, 4, 64, 2);
+            put(&mut w, x, 65, 4, 64, 8 | hinge);
+            assert!(w.vox_threat_break(0, x, 64, 4, damage::Cause::Beaten));
+        }
+        assert_eq!(rec(&w).threat.ledger.entries.iter().map(|e| e.hinge).collect::<Vec<_>>(), vec![true, false]);
+        for e in rec(&w).threat.ledger.entries.clone() {
+            assert!(w.vox_threat_repair_do(0, e));
+        }
+        assert_eq!((w.get_block(2, 64, 4), w.get_block_metadata(2, 64, 4), w.get_block_metadata(2, 65, 4)), (64, 2, 9), "mirrored stays mirrored");
+        assert_eq!((w.get_block(4, 64, 4), w.get_block_metadata(4, 64, 4), w.get_block_metadata(4, 65, 4)), (64, 2, 8));
     }
 
     #[test]
@@ -2445,6 +2519,27 @@ mod tests {
             struck |= rec(&w).threat.act == Act::Tell;
         }
         assert!(struck, "the director is not frozen for the days the world was old");
+    }
+
+    #[test]
+    fn a_hole_high_in_a_wall_is_worked_from_the_ground_on_the_masons_side() {
+        let mut w = world();
+        // a stone brick wall 4 high along z = 0 (y 64..=67) on the stone ground; one top block is gone
+        for x in 0..10 {
+            for y in 64..68 {
+                put(&mut w, x, y, 0, 98, 0);
+            }
+        }
+        put(&mut w, 5, 67, 0, 0, 0);
+        let mason = w.new_animal(MobKind::Pig, 5.5, 64.0, 3.5);
+        let stand = w.vox_threat_repair_stand(&mason.base, (5, 67, 0));
+        assert_eq!(stand, (5, 64, 1), "three below, on the mason's side of the wall");
+        let far = w.new_animal(MobKind::Pig, 5.5, 64.0, -3.5);
+        assert_eq!(w.vox_threat_repair_stand(&far.base, (5, 67, 0)), (5, 64, -1), "the other side for a mason out there");
+        // from that cell the hole is in reach; a cell at the mason's own height keeps the old reach
+        let d2 = 1.0 + 3.5 * 3.5;
+        assert!(d2 <= repair_reach2(64.0, 67));
+        assert!(d2 > repair_reach2(64.0, 65));
     }
 
     #[test]
