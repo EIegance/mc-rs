@@ -31,8 +31,12 @@ fn world(name: &str) -> SeedInfo {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
+pub fn main() {
+    // (`LOD_SEED_BENCH` = the arguments, when the bench runs as a test on a VM: tests/lod_seed_bench_run.rs)
+    let args: Vec<String> = match std::env::var("LOD_SEED_BENCH") {
+        Ok(a) => std::iter::once("lod_seed_bench".to_string()).chain(a.split_whitespace().map(String::from)).collect(),
+        Err(_) => std::env::args().collect(),
+    };
     let quick = args.iter().any(|a| a == "--quick");
     let arg = |name: &str, default: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| default.to_string());
     let radius: i32 = arg("--radius", if quick { "24" } else { "80" }).parse().unwrap();
