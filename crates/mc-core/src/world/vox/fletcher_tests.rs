@@ -779,12 +779,7 @@ mod h3 {
         assert!(w.vox_arrow_passes(Some(g), vil) && w.vox_arrow_passes(Some(g), golem) && w.vox_arrow_passes(Some(g), other_guard));
         assert!(!w.vox_arrow_passes(Some(g), z), "a zombie is hit");
         assert!(!w.vox_arrow_passes(Some(g), bandit), "a bandit is hit");
-        // G1 (audit 2026-11-18): a stranger that is not the guard's target is flown through (no Ledger: everyone is one); only the target is hit
-        assert!(w.vox_arrow_passes(Some(g), eve), "a stranger that is not the target is passed");
-        set_target(&mut w, g, eve);
-        assert!(!w.vox_arrow_passes(Some(g), eve), "the stranger the guard defends against is hit");
-        set_target(&mut w, g, z);
-        assert!(w.vox_arrow_passes(Some(g), eve), "and passed again once the guard has another target");
+        assert!(!w.vox_arrow_passes(Some(g), eve), "a stranger is hit (no Ledger: everyone is one; user 2026-11-18: that is fine)");
         assert!(!w.vox_arrow_passes(Some(vil), other_guard), "only a guard's arrows pass");
         assert!(!w.vox_arrow_passes(Some(z), vil) && !w.vox_arrow_passes(None, vil));
         // a member of the village's Ledger is passed too
@@ -796,8 +791,7 @@ mod h3 {
         let Some(Entity::PathMob(gm)) = w.entity_map.get(&g) else { panic!() };
         let gm_ctx = ctx_of(gm);
         // (the arrow's village: the guard's job post stands in the village)
-        set_target(&mut w, g, eve);
-        assert!(w.vox_arrow_passes(Some(g), eve), "a member of the Ledger is passed even as the target");
+        assert!(w.vox_arrow_passes(Some(g), eve), "a member of the Ledger is passed");
         // no target: a guard takes neither a villager nor a golem; a bandit and a zombie are fair game
         assert!(!w.vox_may_target_ally(&gm_ctx, vil) && !w.vox_may_target_ally(&gm_ctx, golem) && !w.vox_may_target_ally(&gm_ctx, other_guard));
         assert!(w.vox_may_target_ally(&gm_ctx, z) && w.vox_may_target_ally(&gm_ctx, bandit));
@@ -870,6 +864,36 @@ mod h3 {
         assert!(w.vox.as_ref().unwrap().rt.aggressors.is_empty());
         run(&mut w, 6260, 80);
         assert_eq!(target_of(&w, g), None, "a member is never a target");
+    }
+
+    #[test]
+    fn vox_h3_a_guard_forgives_a_player_300_ticks_after_its_last_hit_and_a_new_hit_renews_the_grudge() {
+        use super::super::archers::AGGRESSOR_FORGIVE;
+        let mut w = flat(VoxConfig::default());
+        village_at_post(&mut w);
+        let g = guard(&mut w, 0.5, 0.5, &[]);
+        let vil = villager_at(&mut w, 6.5, 0.5, Prof::Farmer);
+        let eve = player_at(&mut w, "Eve", 10.5, 0.5);
+        arena_village(&mut w, &[g, vil]);
+        run(&mut w, 6000, 10);
+        let centre = w.vox.as_ref().unwrap().villages[0].center;
+        let near = |w: &World| {
+            let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
+            w.vox_nearest_aggressor(&m.base, &ctx_of(m))
+        };
+        player_hits(&mut w, vil, eve);
+        assert!(w.vox_aggressor_active(eve, centre) && near(&w) == Some(eve));
+        // a second hit 200 ticks later renews it
+        w.time = 6000 + 200;
+        player_hits(&mut w, vil, eve);
+        w.time = 6000 + 200 + AGGRESSOR_FORGIVE - 1;
+        assert!(w.vox_aggressor_active(eve, centre), "still hunted 299 ticks after the last hit");
+        assert_eq!(near(&w), Some(eve));
+        w.time = 6000 + 200 + AGGRESSOR_FORGIVE;
+        assert!(!w.vox_aggressor_active(eve, centre), "forgiven 300 ticks after the last hit");
+        assert_eq!(near(&w), None, "no target any more");
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
+        assert!(!w.vox_guard_defends(&m.living, &ctx_of(m), eve), "the guard does not take the forgiven player");
     }
 
     #[test]

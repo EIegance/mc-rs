@@ -169,8 +169,8 @@ pub struct VoxRuntime {
     pub titles: Vec<VoxTitle>,
     /// A3-3: the dawn queue (read budget, the villages' dawn walks).
     pub dawn: crate::world::vox::scan::DawnState,
-    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. Runtime only.
-    pub aggressors: std::collections::HashSet<(u64, (i32, i32, i32))>,
+    /// H3: the village aggressor list: (player entity id, village centre) of the players that hit a villager and are not on the village's Ledger. The value is the world time of the last hit (the grudge ends `archers::AGGRESSOR_FORGIVE` ticks later). Runtime only.
+    pub aggressors: std::collections::HashMap<(u64, (i32, i32, i32)), i64>,
     /// A4-6: the spawn points of the online players of this world (rebuilt every 100 ticks; a bed slept in is added at once), the spawn points of the saved
     /// players (pushed by the server from `players/*.dat`), and the tick of the last rebuild. A villager never claims a bed that is one of them.
     pub spawn_online: std::collections::HashSet<[i32; 3]>,

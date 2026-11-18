@@ -102,6 +102,8 @@ pub fn stall_step(prev: Option<(u64, f64, i64)>, target: u64, dist: f64, now: i6
     }
 }
 
+/// User 2026-11-18: a guard forgives a player this many ticks (15 s, as a vanilla golem) after its last hit on a villager of the village; death ends the grudge too.
+pub const AGGRESSOR_FORGIVE: i64 = 300;
 /// G2 (audit 2026-11-18): a guard that swapped between bow and sword keeps the new weapon at least this many ticks (the draw takes 20-60 ticks).
 pub const WEAPON_HOLD: i64 = 60;
 /// How many blocks around a post are looked down from it for the ground (its height above the ground around it).
@@ -179,7 +181,7 @@ impl World {
         let Some(Entity::Player(p)) = self.entity_map.get(&t) else { return false };
         let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         let centre = rec.and_then(|i| self.vox.as_ref().and_then(|w| w.villages.get(i))).map(|r| r.center);
-        let aggressor = centre.is_some_and(|c| self.vox.as_ref().is_some_and(|w| w.rt.aggressors.contains(&(t, c))));
+        let aggressor = centre.is_some_and(|c| self.vox_aggressor_active(t, c));
         if l.attacker != Some(t) && !aggressor {
             return false;
         }
@@ -202,11 +204,18 @@ impl World {
         }
         let key = (player, r.center);
         let entity_map = &self.entity_map;
+        let now = self.time;
         let Some(vox) = self.vox.as_mut() else { return };
         if vox.rt.aggressors.len() >= 32 {
-            vox.rt.aggressors.retain(|(id, _)| entity_map.contains_key(id));
+            vox.rt.aggressors.retain(|(id, _), since| entity_map.contains_key(id) && (0..AGGRESSOR_FORGIVE).contains(&(now - *since)));
         }
-        vox.rt.aggressors.insert(key);
+        // (the grudge is renewed by every hit; `AGGRESSOR_FORGIVE` ticks after the last one it ends)
+        vox.rt.aggressors.insert(key, self.time);
+    }
+
+    /// Whether the player `t` is on the aggressor list of the village with this centre and its last hit is less than `AGGRESSOR_FORGIVE` ticks old.
+    pub(in crate::world) fn vox_aggressor_active(&self, t: u64, centre: (i32, i32, i32)) -> bool {
+        self.vox.as_ref().and_then(|w| w.rt.aggressors.get(&(t, centre))).is_some_and(|since| (0..AGGRESSOR_FORGIVE).contains(&(self.time - since)))
     }
 
     /// The nearest listed aggressor (alive, in the guard's village list) of the guard `e`, for its `TrackIronGolem` goal; `None` when the list is empty (one set check).
@@ -218,8 +227,8 @@ impl World {
         let rec = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
         let centre = vox.villages.get(rec)?.center;
         let mut best: Option<(f64, u64)> = None;
-        for (id, c) in &vox.rt.aggressors {
-            if *c != centre || !self.entity_alive(*id) {
+        for (id, c) in vox.rt.aggressors.keys() {
+            if *c != centre || !self.entity_alive(*id) || !self.vox_aggressor_active(*id, centre) {
                 continue;
             }
             let Some((x, y, z, ..)) = self.target_body(*id) else { continue };
@@ -232,7 +241,7 @@ impl World {
     }
 
     /// F4: whether the arrow of `shooter` flies through the entity `hit`: a guard's arrow passes the golems and villagers of its side and the Kings and members of
-    /// its village's Ledger, and every player that is not its attack target. Any other shooter: never (one map lookup per candidate, only with the overhaul on).
+    /// its village's Ledger (user 2026-11-18: a stranger player may be hit). Any other shooter: never (one map lookup per candidate, only with the overhaul on).
     pub(in crate::world) fn vox_arrow_passes(&self, shooter: Option<u64>, hit: u64) -> bool {
         let Some(Entity::PathMob(s)) = shooter.and_then(|s| self.entity_map.get(&s)) else { return false };
         if s.kind != MobKind::Villager {
@@ -243,11 +252,6 @@ impl World {
             Some(Entity::PathMob(o)) if o.kind == MobKind::IronGolem => true,
             Some(Entity::PathMob(o)) if o.kind == MobKind::Villager => !o.vil.vox.as_deref().is_some_and(|x| x.bandit),
             Some(Entity::Player(p)) => {
-                // G1 (audit 2026-11-18): a player is hit only when it is the guard's own target (a stranger it defends against); any other player, a
-                // Ledger member or not, is flown through.
-                if s.mob.attack_target != Some(hit) {
-                    return true;
-                }
                 let rec = sv.bell.or(sv.job).and_then(|b| self.vox_rec_near(b));
                 let vox = self.vox.as_ref();
                 rec.and_then(|i| vox.and_then(|w| w.villages.get(i))).is_some_and(|r| !matches!(role_of(r, &p.name.to_string()), Role::Stranger))
