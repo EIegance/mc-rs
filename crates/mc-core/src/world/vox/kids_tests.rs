@@ -482,7 +482,7 @@ fn k3_children_with_the_work_part_off_keep_the_alpha_3_play() {
 
 fn phase_of(w: &World, id: u64) -> u8 {
     match &w.entity_map[&id] {
-        Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
+        Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, .. } = g { Some(*phase) } else { None }).unwrap_or(0),
         _ => 0,
     }
 }
