@@ -687,3 +687,38 @@ fn a_wire_config_the_generator_would_refuse_is_not_decoded() {
     assert!(SeedInfo::from_wire(&bytes).is_none(), "octaves 10^8 is refused, no seed terrain");
     assert!(SeedInfo::from_wire(&vanilla(5).to_wire()).is_some(), "the vanilla config still decodes");
 }
+
+/// The snow of a cold forest sits on its canopies as thin layers at level 0; the level-1 mip has no snow cube on leaves (the renderer whitens the leaf top).
+#[test]
+fn level_one_has_no_snow_cube_on_leaves() {
+    let i = vanilla(4242);
+    let mut s = forested(&i);
+    let (mut checked, mut leaves_total) = (0usize, 0usize);
+    let mut bad = Vec::new();
+    for x in 0..16 {
+        for z in -8..8 {
+            let node = s.node(1, x, z);
+            let snow = count_block(&node, 78);
+            let leaves = count_block(&node, forest::LEAVES);
+            if snow < 20 || leaves < 40 {
+                continue;
+            }
+            checked += 1;
+            leaves_total += leaves;
+            for (sy, sec) in &node {
+                for vy in 1..32usize {
+                    for vz in 0..32usize {
+                        for vx in 0..32usize {
+                            let v = sec.get(vx, vy, vz);
+                            if is_block(v, 78) && is_block(sec.get(vx, vy - 1, vz), forest::LEAVES) {
+                                bad.push((x, z, *sy, vx, vy, vz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no cold forest node found (checked {checked}, leaves {leaves_total})");
+    assert!(bad.is_empty(), "{} snow voxels on leaves in {checked} nodes, first {:?}", bad.len(), &bad[..bad.len().min(5)]);
+}
