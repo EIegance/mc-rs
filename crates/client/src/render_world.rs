@@ -498,6 +498,9 @@ fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionD
     draws.extend(keyed.iter().map(|&(_, d)| d));
 }
 
+/// What the visible bitmap was made for: (cull epoch, origins' epoch, lowest section row, rows, window width, window depth).
+type VisStamp = (u64, u64, i32, i32, i32, i32);
+
 /// PERF-GEN: the slots that have a display list and animated sprites (`Slot::anim` not 0), so that the sprite catch-up
 /// (`bring_sprites_up_to_date`) goes over these instead of every slot of the window with a read each. Every slot with both is in `list`
 /// once (`member`) while `valid`: `refresh_slot` adds a slot that has them, the catch-up drops (lazily) the ones that lost either. `valid`
@@ -513,7 +516,7 @@ struct AnimSlots {
     /// The last full scan of the catch-up: (the sprites the texture was behind with, `gen`, the visible bitmap's stamp) -> the sprite bits the visible
     /// sections sample. The same three again give the same answer (a sprite nobody shows stays behind for good, and the scan then went over every
     /// water and lava section of the window every frame).
-    seen: Option<(u64, u64, (u64, u64, i32, i32, i32, i32), u64)>,
+    seen: Option<(u64, u64, VisStamp, u64)>,
 }
 
 /// Resident pass lists (`TerrainSink::wants_slot_table`): what the opaque pass needs about the slots, kept in step by `refresh_slot_to`, so that the pass
@@ -577,7 +580,7 @@ impl Slot {
 #[derive(Default)]
 struct VisBits {
     bits: Vec<u64>,
-    stamp: Option<(u64, u64, i32, i32, i32, i32)>,
+    stamp: Option<VisStamp>,
     /// `prepare_visibility` ran for the next `render_pass` call (which uses the bits and clears this).
     ready: bool,
     /// Tests: how often the whole bitmap was made (the others were brought up to date from the change log).

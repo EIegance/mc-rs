@@ -148,6 +148,7 @@ pub fn relative(eye: [f64; 3], key: SectionKey) -> [f32; 3] {
 
 /// Whether the eye moved far enough from `sorted_at` (where the section's layer was last sorted for) to sort it again: a block near the section,
 /// a sixteenth of the distance farther away (the angle the section is seen under changes by about as much). Never sorted (NaN): yes.
+#[cfg_attr(not(test), allow(dead_code))] // (the frame uses `quiet_slack`, which says the same and more)
 pub fn moved_enough(eye: [f64; 3], sorted_at: [f64; 3], key: SectionKey) -> bool {
     if sorted_at.iter().any(|c| c.is_nan()) {
         return true;
