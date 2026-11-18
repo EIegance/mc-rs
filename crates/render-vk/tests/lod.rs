@@ -618,6 +618,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
                 top_level: sp.top_level as u32,
                 cover: Some([cover.0 as i32, cover.1 as i32, cover.2 as i32, cover.3 as i32]),
                 max_distance: 1280.0,
+                dither: false,
             },
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
             face_cull: true,
@@ -705,7 +706,7 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
         r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
-    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0 };
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false };
     r.lod.set_selection(sel);
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     p.max_distance = 700.0;
@@ -732,8 +733,8 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
     let mut last = 0u32;
     for c in &cmds[..n0] {
         assert_eq!(c[0], 6, "six vertices");
-        assert_eq!(c[2] % cull::ENTRY_WORDS as u32, 0);
-        let slot = (c[2] / cull::ENTRY_WORDS as u32) as usize;
+        assert_eq!(c[2] % cull::SLOT_VERTICES, 0, "the dither is off: role 0");
+        let slot = (c[2] / cull::SLOT_VERTICES) as usize;
         assert!(slot < table.len() && c[3] >= table[slot][4] && c[3] + c[1] <= table[slot][4] + table[slot][5], "a command draws a range of its section's quads: {c:?}");
         if off == 0 {
             let k = cull::reference_key(&table[slot], &pass, &nodes).expect("the reference keeps what the GPU drew") % cull::BINS;
@@ -765,6 +766,68 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
     }
     let (_, none) = r.render(SKY, &p).unwrap();
     assert_eq!(none[0].drawn, 0, "no node is ready: {:?}", none[0]);
+    drop(r);
+    e.finish();
+}
+
+/// V2 thin dither: with the dither on, the GPU walk draws the reference's fade copies and marks the reference's children (the role in `firstVertex`), and the CPU
+/// path, which pushes the same roles, draws nearly the same picture.
+#[test]
+fn the_gpu_walk_draws_the_references_fade_copies_and_child_roles() {
+    use mc_lod::select::{pyramid, select, SelectParams};
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        eprintln!("SKIPPED: the device has no drawIndirectCount, the CPU path is the only one");
+        drop(r);
+        e.finish();
+        return;
+    }
+    r.lod.set_gpu_readback(true).unwrap();
+    let lm = [0xFFFF_FFFFu32; 256];
+    let cam = (8.0f64, 30.0f64, 8.0f64);
+    let q = 6.0;
+    let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
+    let all = pyramid(&select(&sp), sp.top_level);
+    for n in &all {
+        let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
+        assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
+    }
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: true };
+    r.lod.set_selection(sel);
+    let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
+    p.max_distance = 700.0;
+    p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
+    let (f_gpu, stats) = r.render(SKY, &p).unwrap();
+    save("dither_walk_gpu.png", &f_gpu);
+    let (pass, table, nodes) = pass_of(&r, &p, sel, 1);
+    let reference = cull::reference(&table, &pass, &nodes);
+    let roles: Vec<u32> = reference.per_arena[0].iter().map(|s| s.4).collect();
+    assert!(roles.iter().any(|&x| x & cull::ROLE_FADE != 0) && roles.iter().any(|&x| x & cull::ROLE_CHILD != 0), "the view crosses a band: {roles:?}");
+    assert!((stats[0].drawn as i64 - reference.visible as i64).abs() <= 3, "gpu {} sections, reference {}", stats[0].drawn, reference.visible);
+    let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
+    let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&reference.counts).map(|(a, b)| a.abs_diff(*b)).sum();
+    assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
+    let n0 = ctl[cull::CTL_TOTALS] as usize;
+    for c in &cmds[..n0] {
+        let slot = (c[2] / cull::SLOT_VERTICES) as usize;
+        assert!(c[2] % 8 == 0 && slot < table.len(), "firstVertex = slot * 32 + role * 8: {c:?}");
+    }
+    if off == 0 {
+        let mut gpu: Vec<[u32; 4]> = cmds[..n0].to_vec();
+        let mut want = cull::reference_commands(&reference, 0);
+        gpu.sort();
+        want.sort();
+        assert_eq!(gpu, want, "the GPU's commands, roles included, are the reference's");
+    }
+    // the CPU path pushes the same roles
+    r.lod.set_gpu_driven(false);
+    let (f_cpu, cpu_stats) = r.render(SKY, &p).unwrap();
+    save("dither_walk_cpu.png", &f_cpu);
+    assert!((cpu_stats[0].drawn as i64 - stats[0].drawn as i64).abs() <= 3, "cpu {} gpu {}", cpu_stats[0].drawn, stats[0].drawn);
+    let differing = f_gpu.rgba.chunks(4).zip(f_cpu.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
+    assert!(differing * 200 < (W * H) as usize, "{differing} of {} pixels differ between the GPU and the CPU path", W * H);
     drop(r);
     e.finish();
 }

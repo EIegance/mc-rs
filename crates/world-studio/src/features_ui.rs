@@ -9,7 +9,7 @@
 
 use egui::{self, Ui};
 use mc_worldgen_config::custom_features::{
-    presets, Axis, CustomFeature, FeatureVariant, MixEntry, PrimKind, PrimMode, Primitive, Replace, Spread, Water, Where, MAX_CUSTOM_FEATURES, MAX_FEATURE_MIX, MAX_FEATURE_PRIMITIVES, MAX_FEATURE_VARIANTS,
+    library, presets, Axis, CustomFeature, FeatureVariant, MixEntry, PrimKind, PrimMode, Primitive, Replace, Spread, Water, Where, MAX_CUSTOM_FEATURES, MAX_FEATURE_MIX, MAX_FEATURE_PRIMITIVES, MAX_FEATURE_VARIANTS,
 };
 use serde_json::Value;
 
@@ -41,6 +41,9 @@ const TIP_DEPTH: &str = "How deep the water over the ground may be, in blocks (f
 const TIP_YRANGE: &str = "The y of the anchor must lie in this range. Use it to keep cave features near the surface or deep down.";
 const TIP_CLUSTER: &str = "Makes a group of copies round each point: a count range and the radius (blocks) they are scattered in.";
 const TIP_REPLACE: &str = "What a copy may overwrite. By default only air, water and plants: the ground stays, so a sunk copy looks embedded.";
+const TIP_TOP: &str = "The top layer: a block of this primitive with nothing over it in the finished copy becomes one of these (grass on a mound, snow on a rock). Block 0 keeps the block as it is.";
+const TIP_DRAPE: &str = "Every column of the copy is moved up or down to the ground of its own column (up to 6 blocks). For flat things: a flower patch, scree, a ring of mushrooms.";
+const TIP_DRAPE_ON: &str = "A column is only written where its ground block is one of these (none = any ground).";
 const TIP_FOOT: &str = "A column whose lowest block hangs over air or water is extended down by up to this many blocks, so the copy is rooted on uneven ground.";
 
 /// The common blocks the pickers name.
@@ -113,14 +116,6 @@ pub fn add_feature_op(cur: &Value) -> Op {
 pub fn preset_op(cur: &Value, id: &str) -> Option<Op> {
     let (_, f) = presets().into_iter().find(|p| p.0 == id)?;
     Some(push_feature_op(cur, &f))
-}
-
-fn preset_title(id: &str) -> String {
-    let mut s = id.replace('_', " ");
-    if let Some(c) = s.get_mut(0..1) {
-        c.make_ascii_uppercase();
-    }
-    s
 }
 
 fn range_f32(ui: &mut Ui, label: &str, r: &mut [f32; 2], lo: f32, hi: f32, speed: f64, tip: &str) {
@@ -202,7 +197,7 @@ fn primitive_editor(ui: &mut Ui, salt: &str, p: &mut Primitive, n: usize, k: usi
                     }
                 })
                 .response
-                .on_hover_text("The axis of the cylinder, cone or line. The size along it is its length.");
+                .on_hover_text("The axis of the cylinder, cone, line or ring. The size along it is its length (the thickness of a ring).");
             }
             if p.kind == PrimKind::Cone {
                 ui.checkbox(&mut p.flip, "tip down").on_hover_text("The tip points to the low end instead of the high one (stalactites).");
@@ -233,6 +228,17 @@ fn primitive_editor(ui: &mut Ui, salt: &str, p: &mut Primitive, n: usize, k: usi
         });
         ui.label("Material").on_hover_text(TIP_MIX);
         mix_editor(ui, &format!("{salt}-mix"), &mut p.material);
+        let mut top_on = !p.top.is_empty();
+        if ui.checkbox(&mut top_on, "Top layer").on_hover_text(TIP_TOP).changed() {
+            if top_on {
+                p.top = vec![MixEntry::new(2, 0, 1.0)];
+            } else {
+                p.top.clear();
+            }
+        }
+        if !p.top.is_empty() {
+            mix_editor(ui, &format!("{salt}-top"), &mut p.top);
+        }
     });
     action
 }
@@ -405,6 +411,33 @@ fn placement_editor(ui: &mut Ui, e: &mut CustomFeature, i: usize, biomes: &[(i64
         .on_hover_text(TIP_REPLACE);
         ui.add(egui::DragValue::new(&mut pl.foot).range(0..=8).prefix("foot ").suffix(" blocks")).on_hover_text(TIP_FOOT);
     });
+    if matches!(pl.place, Where::Surface | Where::SeaFloor) {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut pl.drape, "Follow the ground").on_hover_text(TIP_DRAPE);
+            if pl.drape {
+                ui.label("only on").on_hover_text(TIP_DRAPE_ON);
+                let mut remove = None;
+                for (k, b) in pl.drape_on.iter_mut().enumerate() {
+                    block_combo(ui, ("cf-drape-on", i, k), b);
+                    *b = (*b).max(1);
+                    if ui.small_button("x").on_hover_text("Remove this ground block").clicked() {
+                        remove = Some(k);
+                    }
+                }
+                if let Some(k) = remove {
+                    pl.drape_on.remove(k);
+                }
+                if pl.drape_on.len() < 8 && ui.small_button("Add a ground block").on_hover_text(TIP_DRAPE_ON).clicked() {
+                    pl.drape_on.push(2);
+                }
+            }
+        });
+    } else {
+        pl.drape = false;
+    }
+    if !pl.drape {
+        pl.drape_on.clear();
+    }
 }
 
 /// The settings of one feature (name, variants, variation, placement); edits go into `e`.
@@ -525,14 +558,28 @@ pub fn features_section(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             if ui.add_enabled(room, egui::Button::new("Add a feature")).on_hover_text("A blank feature with one sphere.").clicked() {
                 ops.push(add_feature_op(cx.cur));
             }
-            ui.label("or start from");
-            for (id, _) in presets() {
-                if ui.add_enabled(room, egui::Button::new(preset_title(id))).on_hover_text("A ready-made feature to edit.").clicked() {
-                    if let Some(op) = preset_op(cx.cur, id) {
-                        ops.push(op);
-                    }
+            ui.label("or start from the library");
+            // one list per shelf of the library; hovering an entry shows what it is
+            let lib = library();
+            let mut groups: Vec<&'static str> = Vec::new();
+            for p in &lib {
+                if !groups.contains(&p.group) {
+                    groups.push(p.group);
                 }
             }
+            ui.add_enabled_ui(room, |ui| {
+                for g in groups {
+                    egui::ComboBox::from_id_salt(("cf-library", g)).selected_text(g).show_ui(ui, |ui| {
+                        for p in lib.iter().filter(|p| p.group == g) {
+                            if ui.selectable_label(false, p.feature.name.as_str()).on_hover_text(p.about).clicked() {
+                                if let Some(op) = preset_op(cx.cur, p.id) {
+                                    ops.push(op);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
         });
     });
 }
@@ -560,8 +607,12 @@ mod tests {
             all.push(serde_json::from_value(list[0].clone()).unwrap());
         }
         assert!(preset_op(&cur, "nope").is_none());
-        let g = mc_worldgen_config::GenConfig { custom_features: all, ..Default::default() };
-        assert!(mc_worldgen_config::validate(&g).is_empty());
+        // (the library holds more features than one config may: a config's worth at a time)
+        for part in all.chunks(MAX_CUSTOM_FEATURES) {
+            let g = mc_worldgen_config::GenConfig { custom_features: part.to_vec(), ..Default::default() };
+            let issues = mc_worldgen_config::validate(&g);
+            assert!(issues.is_empty(), "{issues:?}");
+        }
     }
 
     #[test]
@@ -594,7 +645,7 @@ mod tests {
         assert_eq!(block_label(0), "Air (gap)");
         assert_eq!(block_label(48), "Mossy cobblestone (48)");
         assert_eq!(block_label(99), "Block 99");
-        assert_eq!(preset_title("mossy_boulder"), "Mossy boulder");
+        assert!(library().iter().all(|p| !p.feature.name.is_empty() && !p.about.is_empty()));
     }
 
     #[test]
