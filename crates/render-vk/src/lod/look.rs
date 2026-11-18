@@ -19,6 +19,23 @@ pub fn band(cover: Option<[i32; 4]>, cam_x: f64, cam_z: f64) -> (f32, f32) {
     (radius + BAND_FULL, radius + BAND_END)
 }
 
+/// The plants' band ended where the level morph starts: a level-0 card is never lifted, so past the morph's start (level 0: `morph_start(sel) * 2 / sel` blocks, Chebyshev)
+/// a risen top (up to 3 blocks) would bury the grass and flowers on it. The band `(full, end)` of [`band`] keeps its radius and is squeezed (full and end together) so
+/// that `end` is at most the morph's start, never closer than 16 blocks to the real chunks' radius. `sel` is the cull's `quality / focal`; no selection = unchanged.
+pub fn band_under_morph(b: (f32, f32), quality_px: f32, focal_px: f32) -> (f32, f32) {
+    let sel = quality_px / focal_px.max(1.0);
+    if sel.is_nan() || sel <= 0.0 {
+        return b;
+    }
+    let start = morph_start(sel) * 2.0 / sel;
+    if b.1 <= start {
+        return b;
+    }
+    let radius = b.0 - BAND_FULL;
+    let end = start.max(radius + 16.0);
+    (radius + BAND_FULL * (end - radius) / BAND_END, end)
+}
+
 /// The weight of a card `d` blocks (Chebyshev) from the camera in a band `(full, end)`, the shader's `card_w`: `1 - smoothstep(full, end, d)`. The ground's tint weight is `1 - ` this.
 pub fn card_weight(d: f32, band: (f32, f32)) -> f32 {
     let t = ((d - band.0) / (band.1 - band.0)).clamp(0.0, 1.0);
@@ -672,6 +689,25 @@ mod morph_tests {
 
     fn lanes(quality: f32) -> MorphLanes {
         morph_lanes(quality, 771.0, 5, None, 0.5, 0.5)
+    }
+
+    #[test]
+    fn the_plants_band_ends_where_the_morph_starts() {
+        // 2 px at focal 771: the level-0 morph starts at 431 blocks
+        let start = morph_start(2.0 / 771.0) * 2.0 * 771.0 / 2.0;
+        // RD 25 (radius 400): the band 464..496 is squeezed to end at the morph's start but keeps the 16 block minimum from the real chunks
+        let b = band(Some([-400, -400, 400, 400]), 0.0, 0.0);
+        let u = band_under_morph(b, 2.0, 771.0);
+        assert!(u.1 >= 416.0 && u.1 <= start.max(416.0) + 1e-3 && u.0 < u.1 && u.0 >= 400.0, "{u:?} {start}");
+        // a short render distance is untouched
+        let b = band(Some([-160, -160, 160, 160]), 0.0, 0.0);
+        assert_eq!(band_under_morph(b, 2.0, 771.0), b);
+        // quality 4 at RD 9 (radius 144): ends at the morph's start (215)
+        let b = band(Some([-144, -144, 144, 144]), 0.0, 0.0);
+        let u = band_under_morph(b, 4.0, 771.0);
+        assert!(u.1 < b.1 && u.1 > 144.0 + 15.0 && u.0 < u.1 && u.0 > 144.0, "{u:?}");
+        // no plan: unchanged
+        assert_eq!(band_under_morph((64.0, 96.0), 0.0, 771.0), (64.0, 96.0));
     }
 
     #[test]

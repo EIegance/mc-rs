@@ -983,9 +983,15 @@ impl Inner {
 
     /// Slice 5: the plants' band for a camera: the Chebyshev distances (blocks from the camera) where the cards start to fade and where they are gone, `(0, 0)` when Distant
     /// Plants is off (`MC_LOD_PLANTS=0` switches them off whatever the option says: development A/B). The cull drops a section's cards beyond the second.
-    fn card_band(&self, cam: (f64, f64, f64)) -> (f32, f32) {
+    /// With the level morph on the band ends where the morph starts ([`look::band_under_morph`]): cards are never lifted with the ground.
+    fn card_band(&self, cam: (f64, f64, f64), sel: &Selection) -> (f32, f32) {
         if self.plants && !plants_disabled() {
-            look::band(self.select.cover, cam.0, cam.2)
+            let b = look::band(self.select.cover, cam.0, cam.2);
+            if sel.enabled && !morph_disabled() {
+                look::band_under_morph(b, sel.quality_px, sel.focal_px)
+            } else {
+                b
+            }
         } else {
             (0.0, 0.0)
         }
@@ -1598,6 +1604,7 @@ impl Inner {
         } else if layer == 0 {
             self.hiz_last = None;
         }
+        let sel = self.walk_select(&p.proj);
         let cull_pass = CullPass {
             planes: frustum.planes().map(|pl| pl.map(|v| v as f32)),
             cam_floor,
@@ -1606,11 +1613,11 @@ impl Inner {
             layer: layer as u32,
             arenas: live.len().min(MAX_LAYER_ARENAS) as u32,
             max_distance: p.max_distance as f32,
-            select: self.walk_select(&p.proj),
+            select: sel,
             segs,
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
-            card_range: self.card_band(p.cam).1,
+            card_range: self.card_band(p.cam, &sel).1,
         };
         self.plans[frame_slot][layer] = Plan {
             serial,
@@ -1649,7 +1656,7 @@ impl Inner {
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
         let sel = self.walk_select(&p.proj);
-        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
+        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1714,6 +1721,7 @@ impl Inner {
         // the CPU path: cull and order on the CPU, one instanced draw per section
         let frustum = Frustum::new(&p.proj, &p.model_view);
         let (cam_floor, cam_frac) = pass::split_camera(p.cam);
+        let sel = self.walk_select(&p.proj);
         let walk = CullPass {
             planes: [[0.0; 4]; 6],
             cam_floor,
@@ -1722,11 +1730,11 @@ impl Inner {
             layer: layer as u32,
             arenas: 0,
             max_distance: p.max_distance as f32,
-            select: self.walk_select(&p.proj),
+            select: sel,
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),
-            card_range: self.card_band(p.cam).1,
+            card_range: self.card_band(p.cam, &sel).1,
         };
         let max2 = p.max_distance * p.max_distance;
         let card_range = walk.card_range;
