@@ -571,6 +571,7 @@ impl LodView {
                         target.remove(r.key);
                     } else {
                         target.upload(r.key, Arc::new(m));
+                        if std::env::var_os("MC_LOD_SRC_LOG").is_some() { eprintln!("[lod-up] t{} L{} {:?} quads {}", crate::bench::tick_index(), r.key.level(), r.key.origin(), 0); }
                         self.stats.uploads += 1;
                     }
                     self.layers.add(r.key);

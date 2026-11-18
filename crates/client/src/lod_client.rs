@@ -733,6 +733,7 @@ impl LodClient {
         #[cfg(feature = "vulkan")]
         {
             let notes = ingest.take_changed();
+            if std::env::var_os("MC_LOD_SRC_LOG").is_some() { for k in &notes { eprintln!("[lod-note] t{} L{} {:?}", crate::bench::tick_index(), k.level(), k.origin()); } }
             if self.draw.is_some() {
                 self.changed.extend(notes);
             }
