@@ -390,6 +390,14 @@ pub struct BlockEntityMap {
 
 static NEXT_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// RD80-MOVE: counts the spawner tags read (`display_serial` moves with each): with `block_entity_generation`, equal numbers at two moments mean no spawner's
+/// display serial changed and no block entity came or went (the client's list of spawners to make displays for need not be looked at again).
+static SPAWNER_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn spawner_read_generation() -> u64 {
+    SPAWNER_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// RD80-1: a number that moves whenever any block-entity map in the process gets another key set (every `insert` / `remove` / `clear` takes a stamp from the same counter).
 /// Equal numbers at two moments: no map changed its keys in between (the client's signatures of the block entities of its 26 000 chunks need no scan then).
 pub fn block_entity_generation() -> u64 {
@@ -1652,6 +1660,7 @@ pub fn read_spawner_nbt(s: &mut crate::block_entity::MobSpawner, t: &NbtCompound
     }
     // (`if (getWorld() != null && getWorld().isMultiplayer) displayEntity = null`: a client's display mob is made again)
     s.display_serial = s.display_serial.wrapping_add(1);
+    SPAWNER_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 

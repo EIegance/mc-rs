@@ -4430,6 +4430,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             },
             exact: true,
         }),
+        // RD80-MOVE: `MC_GFX_DIFF=rd80_move:600:1` draws random cameras with the slice's CPU savings off (the depth-only twin's list, the sprite catch-up's per-sprite
+        // lists, the translucent sort's due times) and on. The counts are (0, savings made)
+        "rd80_move" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "skips",
+            verb: "skipped",
+            set: |on| cp3_switch::set_move_off(!on),
+            counts: || (0, cp3_switch::SLICE3_HITS.load(Ordering::Relaxed)),
+            exact: true,
+        }),
         // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes
         // to the emulator at once, in the stream's order (the option reaches it a frame later); the counts are (entity batches, of them indirect)
         "entity_indirect" => Some(GfxToggle {

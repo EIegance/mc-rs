@@ -22,6 +22,15 @@ pub const STUCK_TICKS: i64 = 60;
 /// A job nobody has touched for this long is dead (its mason died or left): its blocks wait on the list for any mason.
 pub const JOB_DEAD_TICKS: i64 = 600;
 
+/// A recorded block no mason could be planned a pillar to reach: a failed attempt counts at most once per this many ticks, and after
+/// `FAIL_MAX` the masons leave the cell alone (`vox_scaffold_pick`) and it crumbles top-down (see `CRUMBLE_GAP`).
+pub const FAIL_MAX: u8 = 2;
+pub const FAIL_GAP: i64 = 400;
+/// A loaded village whose list is not empty and that has no adult mason for this long (3 minutes): its scaffold crumbles away, top-down.
+pub const NO_MASON_TICKS: i64 = 3_600;
+/// Ticks between two crumbled blocks of one village (the dirt slumps away from the top, one block at a time).
+pub const CRUMBLE_GAP: i64 = 40;
+
 const DIRT: i32 = 3;
 
 /// The dirt a scaffold is made of.
