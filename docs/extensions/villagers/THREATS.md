@@ -187,6 +187,26 @@ at a time, never below 5 adults, never the Consul, so a save in the middle neith
   demolished) is dropped when the mason comes.
 - **Save / load mid-repair:** claims are not saved; "in repair" loads as "waiting"; the mason picks the entry again.
 
+### 8b. The masons' scaffold (VOX-SCAFFOLD, user 2026-11-18; no setting, tuning numbers are code consts in `vox_ext/threat/scaffold.rs`)
+
+- **Out of reach:** a repair cell that the plain stand rule cannot bring into reach from the ground (a hole 5+ high in a wall) makes the mason
+  pillar up the way a player does: walk to the foot of a column beside the wall, hop, a dirt block appears under its feet (arm swing, dig sound),
+  at most 8 blocks, the fewest that bring the cell into reach. Then the plain repair runs from the top.
+- **The column:** one or two cells off the target; on plain ground (grass, dirt, sand, stone, sandstone) only; inside the village radius first;
+  never over farmland, a road (gravel, cobble, planks, stone brick), a door or gate within one cell, a ledger cell, or beside another job's column.
+- **Down and away:** when the work is done (or another recorded cell in reach comes first, it goes on with that one), the mason takes the block
+  under its feet away top-down, one per 10 ticks, until it stands on the ground. No materials: dirt is never taken from or put into an inventory.
+- **Stuck in a hole:** walls two high on all four sides, open above, 60 ticks (`STUCK_TICKS`): the mason pillars itself level with a way out, steps
+  out, and the dirt of the climb is cleaned like any other scaffold.
+- **Every block is on the village's saved list** (`ThreatState::scaffold`, written before the block is placed; at most 64). It outlives the threat,
+  a save and reload (header int 16 counts the cells, an older save has 0), a mason that dies or changes job, an alarm (a mason whose goal changes
+  while up on its pillar is put on the ground at once, no fall damage). With nothing else to do any mason takes the highest free block of the list
+  away (`vox_scaffold_pick`; from the ground if in reach, else from a pillar of its own).
+- **The player wins:** a scaffold cell whose block is no longer dirt (the player broke it or built there) is forgotten at the block write; a block the
+  player built on top of a scaffold block keeps that block (it is only dropped from the list).
+- **Monsters:** no pillar is started while a hostile monster is within 20 blocks (the plain give-up and flight as before); a mason up on a pillar
+  comes down fast (one block per 3 ticks) when one comes near. Not during a strike or an alarm (as every repair).
+
 ## 9. Cost
 
 - No threat, empty ledgers: one hash per village per day; a few field compares per village every 20 ticks; one empty-set check per block write.
