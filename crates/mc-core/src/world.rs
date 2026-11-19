@@ -3726,6 +3726,9 @@ mod deep_portal_tests;
 #[path = "world/push_fused_tests.rs"]
 mod push_fused_tests;
 #[cfg(test)]
+#[path = "world/srv_ent_tests.rs"]
+mod srv_ent_tests;
+#[cfg(test)]
 #[path = "world/random_tick_tests.rs"]
 mod random_tick_tests;
 #[cfg(test)]
