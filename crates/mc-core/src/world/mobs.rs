@@ -2772,7 +2772,16 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        // (VOX: a villager lying in its bed stays exactly where the sleep goal put it: the gravity, the buoyancy and the pushes of the tick's move leave no trace)
+        let pinned = c.vox_asleep().then(|| (c.base.x, c.base.y, c.base.z));
         self.animal_tick_inner(c);
+        if let Some((x, y, z)) = pinned {
+            if c.vox_asleep() {
+                c.base.set_position(x, y, z);
+                (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z) = (0.0, 0.0, 0.0);
+                c.base.velocity_dirty = false;
+            }
+        }
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(1) from the end portal block it touched in its move (any kind: the monsters, golems, squids,
             // ghasts and slimes return early from the tick): the mob as it is now goes over

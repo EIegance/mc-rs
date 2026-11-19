@@ -94,6 +94,7 @@ impl World {
         self.remote_mob_move = true;
         // VOX: a villager asleep in its bed is pinned (as the server pins it): no velocity, no push by the water or by another entity
         let asleep = c.vox_asleep();
+        let pinned = (c.base.x, c.base.y, c.base.z);
         if asleep {
             (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z) = (0.0, 0.0, 0.0);
         }
@@ -105,7 +106,9 @@ impl World {
         self.client_mob_tick_inner(c, lerped, lerp, ctx);
         self.liquid_push_off = push_off;
         if asleep {
-            (c.base.velocity_x, c.base.velocity_z) = (0.0, 0.0);
+            // (the tick's own move - the gravity, the buoyancy - leaves no trace: the lerp of this tick was made before)
+            c.base.set_position(pinned.0, pinned.1, pinned.2);
+            (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z) = (0.0, 0.0, 0.0);
         }
         self.remote_mob_move = false;
         ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
