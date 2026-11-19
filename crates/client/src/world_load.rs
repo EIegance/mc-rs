@@ -368,6 +368,7 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
             temperature: 0.8,
             band: None,
             deep_void: None,
+            sky_far: None,
         },
     })
 }

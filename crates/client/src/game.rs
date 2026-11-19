@@ -4182,9 +4182,18 @@ impl Game {
                         crate::fog_options::FogPlan::Vanilla => {
                             // (the distant terrain: the fog starts at 75 % of its distance, PLAN section 5 `lod_fog` Far)
                             let start = if lod_fog.is_some() { var10 * (0.25 + 0.5 * lod_ease) } else { var10 * 0.25 };
-                            gl::Fogf(gl::FOG_START, start);
-                            gl::Fogf(gl::FOG_END, var10);
-                            rec = (crate::terrain_sink::FogKind::Linear, start, var10, 0.0);
+                            if mode >= 0 && !thick && var10 > 0.0 && crate::vk_backend::fog_curve_active() && crate::smooth_sky::enabled() {
+                                // (SMOOTH-SKIES, not vanilla: vanilla's ramp, eased into full fog over its last part: no corner at the world's far edge)
+                                crate::smooth_sky::apply(start / var10);
+                                gl::Fogi(gl::FOG_MODE, crate::fog_options::GL_FOG_MODE_CURVE as i32);
+                                gl::Fogf(gl::FOG_START, 0.0);
+                                gl::Fogf(gl::FOG_END, var10);
+                                rec = (crate::terrain_sink::FogKind::Curve, 0.0, var10, 0.0);
+                            } else {
+                                gl::Fogf(gl::FOG_START, start);
+                                gl::Fogf(gl::FOG_END, var10);
+                                rec = (crate::terrain_sink::FogKind::Linear, start, var10, 0.0);
+                            }
                         }
                         crate::fog_options::FogPlan::Linear { start, end } => {
                             gl::Fogf(gl::FOG_START, start);
@@ -4200,6 +4209,7 @@ impl Game {
                         }
                         crate::fog_options::FogPlan::Curve => {
                             // (the Vulkan emulator's private fog mode; the curve itself is `render_vk::fog_curve`'s)
+                            crate::smooth_sky::restore_user_curve();
                             gl::Fogi(gl::FOG_MODE, crate::fog_options::GL_FOG_MODE_CURVE as i32);
                             gl::Fogf(gl::FOG_START, 0.0);
                             gl::Fogf(gl::FOG_END, var10);
@@ -4979,6 +4989,7 @@ impl Game {
                 band: self.band_sky,
                 // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
                 deep_void: crate::depth_fog::hole_view(self.bounds().min_y, crate::gfx_options::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
+                sky_far: None,
             },
             None => self.sky,
         };
@@ -4986,6 +4997,10 @@ impl Game {
         // World.getBiome: the chunk's biome byte (255: not decided yet -> the biome source; here: plains)
         let id = self.chunk_at(x >> 4, z >> 4).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
         env.temperature = mc_core::client_bands::biome_of(id).temperature;
+        // (SMOOTH-SKIES, not vanilla: the sky's fog end of the last frame widens the sky planes; Vulkan only)
+        if crate::vk_backend::fog_curve_active() && crate::smooth_sky::enabled() {
+            env.sky_far = self.sky_fog_end.get();
+        }
         env
     }
 
