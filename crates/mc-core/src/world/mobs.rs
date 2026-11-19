@@ -2994,7 +2994,7 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive, dmd: *dmd, hunter: false, hunt_cd: std::cell::Cell::new(mob.hunt_cd) };
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: std::mem::take(tame), vil: std::mem::take(vil), witch_aggressive: *witch_aggressive, dmd: if dmd.is_some() { dmd.take() } else { None }, hunter: false, hunt_cd: std::cell::Cell::new(mob.hunt_cd) };
             if kind == MobKind::Wither {
                 w.wither_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             } else {
@@ -3010,7 +3010,9 @@ impl World {
             *in_love = ax.in_love;
             *tame = ax.tame;
             *vil = ax.vil;
-            *dmd = ax.dmd;
+            if ax.dmd.is_some() {
+                *dmd = ax.dmd;
+            }
           })();
             // the targets a zombie's `takeDamage` reads (a fall in the move that follows), as the AI left them
             l.view_attack_target = mob.attack_target;
