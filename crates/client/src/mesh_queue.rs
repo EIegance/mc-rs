@@ -1814,12 +1814,13 @@ impl MeshQueue {
 
     /// The column's flags, made (the defaults) when it has none: `state.entry(k).or_default()` that notes the new column.
     fn col_entry<'a>(state: &'a mut HashMap<(i32, i32), ColStates>, keys: &mut u64, k: (i32, i32)) -> &'a mut ColStates {
-        let n = state.len();
-        let c = state.entry(k).or_default();
-        if state.len() != n {
-            *keys += 1;
+        match state.entry(k) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                *keys += 1;
+                v.insert(ColStates::default())
+            }
         }
-        c
     }
 
     /// The number of columns with flags (after a cull of every loaded column: the loaded ones plus those whose chunk is gone).

@@ -2342,7 +2342,7 @@ impl Game {
                         crate::frame_log::span("cull_extra", || {
                             let reuse = !crate::cp3_switch::off("regsettle") && EXTRA_KEY.get() == Some(key);
                             if reuse {
-                                cols.extend(EXTRA.with(|c| c.borrow().iter().copied()));
+                                EXTRA.with(|c| cols.extend(c.borrow().iter().copied()));
                             } else {
                                 self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
                                 EXTRA.with(|c| {
