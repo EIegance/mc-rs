@@ -835,6 +835,16 @@ impl World {
         if !ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.guard.as_ref().is_some_and(|g| g.patrol != 0)) {
             return;
         }
+        // VOX-COMBAT: under an alert the patrol defends the village, each guard by its own choice (no leash, no assignment)
+        if self.vox_guard_alerted(ax).is_some() {
+            if self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id)) {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.assign.remove(&e.id);
+                    v.rt.assign_owner.remove(&e.id);
+                }
+            }
+            return;
+        }
         let cfg = vox.cfg.clone();
         self.vox_squad_refresh(&cfg, e, l, ax);
         let Some(sq) = self.vox_squad(&cfg, e, l, ax) else { return };

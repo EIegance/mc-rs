@@ -168,18 +168,15 @@ impl World {
     }
 
     /// The pick of a guard while its village is alert (item 6; the hook of `vox_guard_pick`): a guard that is not geared puts its gear on at once (a quick visit, where
-    /// it stands: `PHASE_GEAR` under an alert), asleep or not; a geared guard that is out on its patrol goes on with it; every other one answers the alert at the
-    /// cell of the attack (`PHASE_ALERT`), its target goals then do the fighting. `None`: the guard has no post or no duty system and nothing to change.
-    fn vox_alert_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32, cell: (i32, i32, i32)) -> Option<(u8, (i32, i32, i32))> {
+    /// it stands: `PHASE_GEAR` under an alert), asleep or not; every geared one answers the alert at the
+    /// cell of the attack (`PHASE_ALERT`), its target goals then do the fighting (VOX-COMBAT: a patrol out comes back too; it went on with its round before). `None`: the guard has no post or no duty system and nothing to change.
+    fn vox_alert_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, _tod: i32, cell: (i32, i32, i32)) -> Option<(u8, (i32, i32, i32))> {
         let duty = super::duty::duty_applies(cfg, v);
         if duty && v.duty != crate::vox_ext::types::duty::ON {
             let p = v.job?;
             return Some((super::schedule::PHASE_GEAR, (p[0], p[1], p[2])));
         }
-        let (phase, target) = self.vox_guard_pick_on(cfg, e, v, ax, tod, duty, true);
-        if matches!(phase, super::schedule::PHASE_PATROL | super::schedule::PHASE_MUSTER) {
-            return Some((phase, target));
-        }
+        // VOX-COMBAT (playtest 0.7.17): a patrol out beyond the light comes back to defend (it went on with its round before, and the village fell behind it)
         // VOX-COMBAT: attacked from several sides, the guards split over them (each keeps the side it chose)
         let vid = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().map(|w| w.villages[ri].id));
         let cell = match vid {

@@ -161,7 +161,7 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
     for t in 0..limit {
         run(&mut w, start + t, 1);
         let zs = zombies(&w);
-        if t % 100 == 0 {
+        if t % 200 == 0 && t <= 2000 {
             let gs: Vec<String> = gids
                 .iter()
                 .map(|&g| match w.entity_map.get(&g) {
@@ -242,15 +242,20 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
 /// The end-to-end siege (the numbers are in the report and GUARDS-DESIGN.md section 10).
 #[test]
 fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
-    let mut lines = vec![];
+    let (mut lines, mut head) = (vec![], vec![]);
     for (g, z) in [(6, 6), (6, 10), (4, 8)] {
         let s = siege(g, z, 3600);
         if g == 4 {
-            lines.push(s.timeline.join("\n"));
+            head.push(s.timeline.join("\n"));
         }
-        lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}\nSCENE {}",
-            s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max, s.scene));
+        if z == 6 {
+            head.push(format!("SCENE {}", s.scene));
+        }
+        lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
+            s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max));
     }
+    head.append(&mut lines);
+    let lines = head;
     // (the numbers of the report: `--env VOXCOMBAT_REPORT=1` prints them as the failure, the test harness hides a passing test's output)
     if std::env::var_os("VOXCOMBAT_REPORT").is_some() {
         panic!("REPORT\n{}", lines.join("\n"));
