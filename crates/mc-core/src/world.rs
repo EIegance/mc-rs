@@ -645,6 +645,8 @@ pub struct World {
     /// A boat or a minecart was added at some time: entities' collision boxes count in `getCollisions`.
     pub has_vehicles: bool,
     /// The entities `tick_entity_with` has replaced in `entity_map`, kept as the next ticks' working copies (their buffers are reused).
+    // (boxed on purpose: an `Entity` is 3.7 KB and taking one from the list and putting it back must move a pointer, not the entity)
+    #[allow(clippy::vec_box)]
     entity_scratch: Vec<Box<crate::entity::Entity>>,
     /// Whether entities have been ticked (container drops are refused from then on).
     pub entities_ticked: bool,
