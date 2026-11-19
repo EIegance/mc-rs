@@ -460,6 +460,55 @@ fn every_shipped_preset_is_sampled() {
     });
 }
 
+/// LOD world id: the identity stamp of the world's folder rides at the end of the wire form; a world with none is the world of today (same bytes, same key), an
+/// older client that reads the new form still gets the seed and the config, and the stamp is part of the cache key of the world but not of the section stamp.
+#[test]
+fn the_world_id_rides_the_wire_form_and_names_the_world() {
+    let plain = vanilla(5);
+    assert_eq!(plain.world_id, None);
+    let a = vanilla(5).with_world_id(Some(0xAAAA_BBBB_CCCC_DDDD));
+    let b = vanilla(5).with_world_id(Some(0x1111_2222_3333_4444));
+    let back = SeedInfo::from_wire(&a.to_wire()).expect("decodes");
+    assert_eq!(back.world_id, Some(0xAAAA_BBBB_CCCC_DDDD));
+    assert_eq!((back.seed, back.stamp()), (5, plain.stamp()), "the stamp of the sections does not change");
+    assert_eq!(SeedInfo::from_wire(&plain.to_wire()).unwrap().world_id, None, "no stamp on the wire: none");
+    // the key: the same seed and bounds with another stamp is another world; none is the key of before
+    assert_ne!(a.world64(), b.world64());
+    assert_ne!(a.world64(), plain.world64());
+    assert_eq!(SeedInfo::from_wire(&a.to_wire()).unwrap().world64(), a.world64());
+    assert_eq!(SeedInfo::from_wire(&plain.to_wire()).unwrap().world64(), fnv64(&format!("{}..{}|{}", plain.bounds.min_y, plain.bounds.max_y, plain.seed)));
+    assert_eq!(a.lineage64(), plain.lineage64(), "the config's identity is not the world's");
+    // an older client reads the deflated config from byte 24 on and ignores what follows it
+    let mut json = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&a.to_wire()[24..]), &mut json).expect("an older reader copes with the trailer");
+    assert!(!json.is_empty());
+    // a zero stamp is none; a cut trailer leaves a damaged config
+    let mut zero = a.to_wire();
+    let n = zero.len();
+    zero[n - 8..].fill(0);
+    assert_eq!(SeedInfo::from_wire(&zero).unwrap().world_id, None);
+    let whole = a.to_wire();
+    assert!(SeedInfo::from_wire(&whole[..whole.len() - 3]).is_none());
+}
+
+/// LOD world id: the stamp is made once per world folder and read back; a folder made anew has another.
+#[test]
+fn the_world_id_file_is_made_once_per_world_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_world_id(dir.path()), None);
+    let id = read_or_create_world_id(dir.path()).expect("saved");
+    assert_ne!(id, 0);
+    assert_eq!(read_or_create_world_id(dir.path()), Some(id));
+    assert_eq!(read_world_id(dir.path()), Some(id));
+    let again = tempfile::tempdir().unwrap();
+    assert_ne!(read_or_create_world_id(again.path()), Some(id), "a world made anew");
+    // a folder that is not there cannot hold one
+    assert_eq!(read_or_create_world_id(&dir.path().join("missing")), None);
+    // an unreadable file is made again
+    std::fs::write(dir.path().join(WORLD_ID_FILE), "not hex").unwrap();
+    assert!(read_or_create_world_id(dir.path()).is_some());
+}
+
 /// L4: what a server sends is what a client reads: the same seed, bounds and config (the stamp and a generated chunk agree), for the shipped presets too;
 /// bytes that are wrong, truncated or of another engine are refused.
 #[test]
