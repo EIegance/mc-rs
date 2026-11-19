@@ -2773,7 +2773,7 @@ impl World {
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
         // (VOX: a villager lying in its bed stays exactly where the sleep goal put it: the gravity, the buoyancy and the pushes of the tick's move leave no trace)
-        let pinned = c.vox_asleep().then(|| (c.base.x, c.base.y, c.base.z));
+        let pinned = c.vox_asleep().then_some((c.base.x, c.base.y, c.base.z));
         self.animal_tick_inner(c);
         if let Some((x, y, z)) = pinned {
             if c.vox_asleep() {
