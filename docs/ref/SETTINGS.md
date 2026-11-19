@@ -54,7 +54,6 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
 | `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
 | `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
-| `smooth_skies` | Smooth Skies | `on` | on / off | - | Live | No cost | Eases the fog at the far edge and widens the sky to meet it, so high render distances blend into the sky. |
 | `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen. |
 | `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
 | **Shine** | | | | | | | |
