@@ -8,7 +8,7 @@
 //! cells a villager can walk (a step up or down of 1, doors and fence gates open, a fence, a wall and a fence top never walked on: no jumping fences) from its
 //! cell finds the reached cell nearest to the target outside the dead ends, and the way to it (through the house, down the stair, out of the real door) becomes
 //! the walk's route: a waypoint about every [`LEG`] cells, one path search each. Dead ends stay in the walk (`VoxWalk::dead`): no step is taken to a cell near
-//! one, so the walker does not walk back to the balcony. A search that finds nothing closer (a sealed room, a walled target) changes nothing: the walk gives up
+//! one, so the walker does not walk back to the balcony. A walker within [`FAR`] blocks of its target is at its last approach and gets no detour. A search that finds nothing closer (a sealed room, a walled target) changes nothing: the walk gives up
 //! as before. At most [`MAX_DETOURS`] per walk; a walk that is not stuck never gets here, so its path searches are the old ones.
 
 use super::*;
@@ -26,6 +26,8 @@ pub const DEAD_R: i32 = 4;
 const DEAD_Y: i32 = 2;
 /// Detours of one walk.
 const MAX_DETOURS: u8 = 3;
+/// A walker nearer than this to its target (blocks) is at its last approach (a crowded doorstep, a cell behind a wall), no dead end of a long walk: no detour.
+const FAR: f64 = 8.0;
 /// Dead ends one walk remembers.
 const MAX_DEAD: usize = 6;
 /// A route is dropped after this many ticks (a waypoint that cannot be reached must not hold the walk).
@@ -132,6 +134,9 @@ impl World {
     pub(in crate::world) fn vox_detour_plan(&mut self, e: &EntityBase, to: (f64, f64, f64), d2: f64) -> bool {
         #[cfg(test)]
         if OFF.with(std::cell::Cell::get) {
+            return false;
+        }
+        if d2 <= FAR * FAR {
             return false;
         }
         let now = self.time;

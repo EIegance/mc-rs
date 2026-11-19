@@ -78,7 +78,7 @@ def main():
             (game / "saves").mkdir(parents=True)
             build(snap, game / "saves" / "scene")
             (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 5) for cz in range(0, 3)), encoding="utf-8")
-            opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "4",
+            opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.0", "viewDistance": "1",
                     "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
                     "enableVsync": "false", "difficulty": "0", "skin": "Default", "lang": "en_US"}
             (game / "options.txt").write_text("".join(f"{k}:{v}\n" for k, v in opts.items()), encoding="utf-8")
