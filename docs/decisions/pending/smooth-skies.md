@@ -13,7 +13,7 @@ just above the horizon (25 % unfogged at 40 chunks, 50 % at 64). Screenshots: `U
 - The render-distance fog (with or without the distant terrain, from its own start) keeps vanilla's linear ramp for 65 % of its length, then
   eases (Hermite, slope 0 at the end) to full fog at 95 %: no corner at the far edge of the loaded chunks / the LOD. Uses the existing curve fog mode
   (`render_vk::fog_curve`), so no shader change; the user's own `fog_mode=curve` keeps its curve (restored when it is chosen).
-- Row `smooth_skies` moved to Video > Fog, Sky & Clouds > Fog, `needs("lod")` removed, key and default (on) kept, hint reworded. Live.
+- Row `smooth_skies`: `needs("lod")` removed, key and default (on) kept, hint reworded, Live. In the game it sits under Graphics > Fog (`.at`); in the launcher it stays on the Distant Terrain page because the Fog, Sky & Clouds page is at the 12-control limit.
 - Off: sky planes and fog are vanilla's (no extra GL calls).
 
 ## Decisions for the user
