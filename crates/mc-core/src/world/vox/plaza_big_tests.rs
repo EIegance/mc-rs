@@ -5,7 +5,7 @@ use super::super::walk_tests::{at, flat, put, run, spawn, with_bed};
 use super::*;
 use crate::block_entity::BlockEntity;
 use crate::entity::Goal;
-use crate::vox_ext::work::in_plaza_range;
+use crate::vox_ext::work::{in_plaza_range, plaza_keep_out};
 use mc_backports::ids;
 
 fn cfg0() -> VoxConfig {
@@ -152,11 +152,22 @@ fn voxlife2_sixty_villagers_get_a_wide_area_with_a_spot_for_every_group() {
 }
 
 #[test]
-fn voxlife2_sixty_villagers_gather_and_eat_without_anyone_at_the_bell() {
-    let (w, ids, report) = big_village(60, 9300, 11800);
-    assert!(report.is_empty(), "{report:?}");
-    // a wide spread at the gather, tick 10500 was the last sample: groups all over the area, nobody near the bell
-    let ds: Vec<f64> = ids.iter().map(|id| { let a = at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
-    let mean = ds.iter().sum::<f64>() / ds.len() as f64;
-    assert!(mean >= 6.0, "mean {mean:.1} blocks from the bell");
+fn voxlife2_forty_sixty_and_eighty_villagers_gather_and_eat_without_anyone_at_the_bell() {
+    for n in [40, 60, 80] {
+        let (w, ids, report) = big_village(n, 9300, 11800);
+        assert!(report.is_empty(), "{n} villagers: {report:?}");
+        // the groups stand all over the (wider) area, not in a ring round the bell: the last sample is the meal
+        let ds: Vec<f64> = ids.iter().map(|id| { let a = at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
+        let mean = ds.iter().sum::<f64>() / ds.len() as f64;
+        assert!(mean >= 6.0, "{n} villagers: mean {mean:.1} blocks from the bell");
+        let plaza = w.vox.as_ref().unwrap().rt.plazas.values().next().expect("an area");
+        assert!(plaza.radius >= 10 + (n as i32 - 40) / 8, "{n}: radius {}", plaza.radius);
+    }
+}
+
+#[test]
+fn voxlife2_a_small_village_keeps_the_old_keep_out_and_a_crowd_gets_a_wider_one() {
+    let cfg = VoxConfig::default();
+    assert_eq!(plaza_keep_out(&cfg, cfg.plaza_radius), 2);
+    assert_eq!((plaza_keep_out(&cfg, 12), plaza_keep_out(&cfg, 16), plaza_keep_out(&cfg, 30)), (4, 5, 6));
 }
