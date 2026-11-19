@@ -572,12 +572,14 @@ impl ChatScreen {
         }
         if at != self.history_size {
             // modern vanilla's `moveInHistory`: the popup stays away from the recalled line (Up / Down keep walking the history)
-            self.popup.history_recalled();
             if at == n {
+                // back at the half-typed line: it keeps its suggestions
+                self.popup.allow();
                 self.history_size = n;
                 let last = self.last_chat_message.clone();
                 self.field.set_text(&ctx.font, &last);
             } else {
+                self.popup.history_recalled();
                 if self.history_size == n {
                     self.last_chat_message = self.field.text();
                 }

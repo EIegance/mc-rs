@@ -344,11 +344,13 @@ pub fn is_sleeping(v: &VoxVillager) -> bool {
 /// How a sleeping villager lies in its bed (playtest 1115 V5): like a sleeping player (`PlayerRenderer.applyRotation`): turned by the bed's orientation in degrees
 /// (the server sets the villager's yaw to it, `BED_YAW`: the metadata's direction 0..3 = 90, 0, 270, 180), then a quarter turn about z and one of 270 about y, so
 /// the villager lies along the bed on its back with its head on the pillow end. The model's feet are the pivot: [`lie_offset`] moves it from the villager's
-/// position (the middle of the bed, 0.9 from the head block's centre towards the foot) half a block towards the foot end, so the feet are at the foot end and the
-/// head at the pillow, and lifts it by [`LIE_LIFT`] (the back rests on the mattress).
-pub const LIE_LIFT: f32 = 0.3;
+/// position (the server puts it at the middle of the two bed blocks, on the bed's top: `vox/sleep.rs`) a block towards the foot end (the model is 2 blocks
+/// long from the feet to the top of the head, so its middle is the middle of the bed: the feet at the foot end, the head at the pillow), and lifts it by
+/// [`LIE_LIFT`] (the model's back is 3 pixels * 0.9375 behind the pivot line, the head's 4: the back rests on the mattress, no gap; playtest 1118: it was
+/// lifted 0.3 and shifted 0.5, so it floated 2 pixels and stuck half a block out over the pillow).
+pub const LIE_LIFT: f32 = 0.2;
 /// How far (blocks) the pivot moves towards the foot of the bed.
-pub const LIE_SHIFT: f32 = 0.5;
+pub const LIE_SHIFT: f32 = 1.0;
 
 /// The head's way along the bed (x, z) for a bed orientation `angle` in degrees: (-cos, sin) (90: +z, 0: -x, 270: -z, 180: +x, the bed block's head offsets).
 pub fn lie_head_dir(angle: f32) -> (f32, f32) {
@@ -356,10 +358,10 @@ pub fn lie_head_dir(angle: f32) -> (f32, f32) {
     (-a.cos(), a.sin())
 }
 
-/// The translation (x, y, z) applied before the lying turns (world axes).
-pub fn lie_offset(angle: f32) -> (f32, f32, f32) {
+/// The translation (x, y, z) applied before the lying turns (world axes). `scale`: the model's (1 for a grown villager, a child's 0.5).
+pub fn lie_offset(angle: f32, scale: f32) -> (f32, f32, f32) {
     let (hx, hz) = lie_head_dir(angle);
-    (-LIE_SHIFT * hx, LIE_LIFT, -LIE_SHIFT * hz)
+    (-LIE_SHIFT * scale * hx, LIE_LIFT * scale, -LIE_SHIFT * scale * hz)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -711,8 +713,11 @@ mod tests {
             let (hx, hz) = lie_head_dir(angle);
             assert!((hx - head[0]).abs() < 1e-4 && (hz - head[2]).abs() < 1e-4, "bed {meta}");
             // the pivot (the feet) moves towards the foot, half a block, and up
-            let (ox, oy, oz) = lie_offset(angle);
-            assert!((ox + 0.5 * head[0]).abs() < 1e-4 && (oz + 0.5 * head[2]).abs() < 1e-4 && oy > 0.0, "bed {meta}");
+            let (ox, oy, oz) = lie_offset(angle, 1.0);
+            assert!((ox + LIE_SHIFT * head[0]).abs() < 1e-4 && (oz + LIE_SHIFT * head[2]).abs() < 1e-4 && oy > 0.0, "bed {meta}");
+            // a child is half the size: half the shift and the lift
+            let (cx, cy, cz) = lie_offset(angle, 0.5);
+            assert!((cx - ox * 0.5).abs() < 1e-6 && (cy - oy * 0.5).abs() < 1e-6 && (cz - oz * 0.5).abs() < 1e-6, "bed {meta}");
         }
     }
 

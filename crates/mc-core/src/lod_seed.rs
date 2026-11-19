@@ -69,11 +69,47 @@ pub struct SeedInfo {
     pub seed: i64,
     pub config: Arc<GenConfig>,
     pub bounds: WorldBounds,
+    /// The identity of the world's folder on its server ([`read_or_create_world_id`]; LOD world id): a world reset with the same seed and config has another one, so a
+    /// client does not show the old world's builds in the distance. `None`: a server that sends none (an older one), a world with no folder.
+    pub world_id: Option<u64>,
+}
+
+/// The file in a world's folder that holds its identity (16 hex digits).
+pub const WORLD_ID_FILE: &str = "mcrs-world-id.txt";
+/// The marker before the world id at the end of the wire form (an older client ignores the bytes after the deflated config).
+const WIRE_WORLD_ID: &[u8; 4] = b"WID1";
+
+/// The identity stamp of the world in `dir`, `None` when it has none yet.
+pub fn read_world_id(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(dir.join(WORLD_ID_FILE)).ok().and_then(|t| u64::from_str_radix(t.trim(), 16).ok()).filter(|v| *v != 0)
+}
+
+/// The identity stamp of the world in `dir`: a random one saved there the first time (a deleted or reset world folder gets another). `None` when it cannot be saved.
+pub fn read_or_create_world_id(dir: &Path) -> Option<u64> {
+    if let Some(v) = read_world_id(dir) {
+        return Some(v);
+    }
+    // (no rand crate in this one: the std hasher's keys come from the OS, the clock and the process add to them)
+    let v: u64 = {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        h.write_u32(std::process::id());
+        h.finish() | 1
+    };
+    std::fs::write(dir.join(WORLD_ID_FILE), format!("{v:016x}\n")).ok()?;
+    Some(v)
 }
 
 impl SeedInfo {
     pub fn new(seed: i64, config: Arc<GenConfig>, bounds: WorldBounds) -> SeedInfo {
-        SeedInfo { seed, config, bounds }
+        SeedInfo { seed, config, bounds, world_id: None }
+    }
+
+    /// The same world with the identity stamp of its folder.
+    pub fn with_world_id(mut self, world_id: Option<u64>) -> SeedInfo {
+        self.world_id = world_id;
+        self
     }
 
     /// A world of a built-in worldgen preset (`more-mountains`, `grand-range`, ...; benches of the view).
@@ -102,9 +138,9 @@ impl SeedInfo {
             Ok(Some(store)) => {
                 let cfg = store.active_config().ok()?;
                 let bounds = WorldBounds::load(save_dir).ok()?;
-                Some(SeedInfo { seed: data.seed, config: Arc::new(cfg.gen), bounds })
+                Some(SeedInfo { seed: data.seed, config: Arc::new(cfg.gen), bounds, world_id: read_world_id(save_dir) })
             }
-            Ok(None) => Some(SeedInfo { seed: data.seed, config: crate::gen_config::for_world(ty), bounds: WorldBounds::VANILLA }),
+            Ok(None) => Some(SeedInfo { seed: data.seed, config: crate::gen_config::for_world(ty), bounds: WorldBounds::VANILLA, world_id: read_world_id(save_dir) }),
             Err(_) => None,
         }
     }
@@ -124,6 +160,10 @@ impl SeedInfo {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let _ = z.write_all(&json);
         v.extend_from_slice(&z.finish().unwrap_or_default());
+        if let Some(id) = self.world_id {
+            v.extend_from_slice(WIRE_WORLD_ID);
+            v.extend_from_slice(&id.to_be_bytes());
+        }
         v
     }
 
@@ -144,8 +184,12 @@ impl SeedInfo {
         if min_y % 16 != 0 || max_y % 16 != 0 || min_y >= max_y || !(-4096..=4096).contains(&min_y) || !(-4096..=4096).contains(&max_y) {
             return None;
         }
+        let (body, world_id) = match data.len().checked_sub(12) {
+            Some(at) if at >= 24 && &data[at..at + 4] == WIRE_WORLD_ID => (&data[24..at], Some(u64::from_be_bytes(data[at + 4..].try_into().ok()?)).filter(|v| *v != 0)),
+            _ => (&data[24..], None),
+        };
         let mut json = Vec::new();
-        flate2::read::ZlibDecoder::new(&data[24..]).take(MAX_WIRE_CONFIG as u64 + 1).read_to_end(&mut json).ok()?;
+        flate2::read::ZlibDecoder::new(body).take(MAX_WIRE_CONFIG as u64 + 1).read_to_end(&mut json).ok()?;
         if json.len() > MAX_WIRE_CONFIG {
             return None;
         }
@@ -155,7 +199,7 @@ impl SeedInfo {
         if !mc_worldgen_config::validate(&config).is_empty() {
             return None;
         }
-        Some(SeedInfo { seed, config: Arc::new(config), bounds: WorldBounds { min_y, max_y } })
+        Some(SeedInfo { seed, config: Arc::new(config), bounds: WorldBounds { min_y, max_y }, world_id })
     }
 
     /// The `stamp` of every section made from this world: a hash of the config, the bounds, the engine and the sampler version (the seed is part of the
@@ -177,10 +221,14 @@ impl SeedInfo {
         fnv64(&format!("{config}|{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
     }
 
-    /// The seed and the bounds only: what names a server's client-built cache folder (a changed generator config of the same world wipes the seed-made sections inside
+    /// The seed, the bounds and the world's identity stamp when the server sent one: what names a server's client-built cache folder (a changed generator config of the same world wipes the seed-made sections inside
     /// the folder, [`SeedInfo::lineage`]; the real ones are kept).
     pub fn world64(&self) -> u64 {
-        fnv64(&format!("{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
+        match self.world_id {
+            // (LOD world id: a world the server made anew has another stamp, so another folder; none: the key of a server that sends none)
+            Some(id) => fnv64(&format!("{}..{}|{}|{id:016x}", self.bounds.min_y, self.bounds.max_y, self.seed)),
+            None => fnv64(&format!("{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed)),
+        }
     }
 
     /// [`SeedInfo::lineage64`] folded to 32 bits (the marker file of a cache).
