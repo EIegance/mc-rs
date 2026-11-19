@@ -92,7 +92,20 @@ impl World {
     /// The sounds and particles the tick makes - the steps, the splash, the fall, a blaze's smoke - are returned.
     pub fn client_mob_tick(&mut self, c: &mut PathMob, lerped: bool, lerp: &mut ClientLerp, ctx: &ClientMobCtx) -> ClientOut {
         self.remote_mob_move = true;
+        // VOX: a villager asleep in its bed is pinned (as the server pins it): no velocity, no push by the water or by another entity
+        let asleep = c.vox_asleep();
+        if asleep {
+            (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z) = (0.0, 0.0, 0.0);
+        }
+        if c.kind == MobKind::Villager {
+            c.living.pushes = !asleep;
+        }
+        let push_off = std::mem::replace(&mut self.liquid_push_off, self.liquid_push_off || asleep);
         self.client_mob_tick_inner(c, lerped, lerp, ctx);
+        self.liquid_push_off = push_off;
+        if asleep {
+            (c.base.velocity_x, c.base.velocity_z) = (0.0, 0.0);
+        }
         self.remote_mob_move = false;
         ClientOut { sounds: std::mem::take(&mut self.remote_sounds), particles: std::mem::take(&mut self.remote_particles) }
     }

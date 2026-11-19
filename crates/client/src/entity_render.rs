@@ -2219,7 +2219,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     }
     // applyTranslation (`PlayerRenderer`: a sleeping player is moved by the camera offset of its bed)
     let sleep = if matches!(k, Kind::Player) { ctx.look().and_then(|l| l.sleeping) } else { None };
-    let so = sleep.map_or_else(|| if lying { crate::vox_show::lie_offset(head_yaw) } else { (0.0f32, 0.0f32, 0.0f32) }, |s| s.offset);
+    let so = sleep.map_or_else(|| if lying { crate::vox_show::lie_offset(head_yaw, if baby { 0.5 } else { 1.0 }) } else { (0.0f32, 0.0f32, 0.0f32) }, |s| s.offset);
     unsafe { gl::Translatef((d.0 + so.0 as f64) as f32, (dy + so.1 as f64) as f32, (d.2 + so.2 as f64) as f32) };
     let ticks = base.ticks as f32 + t;
     let bob = match k {

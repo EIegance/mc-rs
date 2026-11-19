@@ -1289,6 +1289,10 @@ impl Entities {
     pub fn velocity(&mut self, id: i32, v: (i32, i32, i32)) {
         if let Some(r) = self.map.get_mut(&id) {
             let v = (v.0 as f64 / 8000.0, v.1 as f64 / 8000.0, v.2 as f64 / 8000.0);
+            // (VOX: a villager asleep in its bed is not pushed)
+            if matches!(&r.entity, Entity::PathMob(m) if m.vox_asleep()) {
+                return;
+            }
             if simulated(&r.entity) {
                 lerp_velocity(&mut r.entity, v);
             } else if let Entity::Boat(b) = &mut r.entity {
