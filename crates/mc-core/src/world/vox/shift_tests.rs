@@ -1,13 +1,24 @@
 //! VOX guard shifts (user 2026-11-19, `shifts.rs`): the night watch patrols at night and sleeps from the dawn to about midday, the day watch holds the day and sleeps at night;
 //! a guard without a bed naps at its post; an alert wakes both watches. Days 2 and 3 of these worlds are ordinary days (day 0 is a full moon: no shifts).
 
-use super::walk_tests::{at, bed, dist, flat, put, run, spawn, vox_of};
+use super::walk_tests::{at, bed, dist, flat, put, spawn, vox_of};
 use super::*;
 use crate::entity::Goal;
 use crate::vox_ext::types::{act, duty, flag};
 
 /// 12000 of day 2 (day 2 and 3 are ordinary days, the moon of day 0 is full, day 4 is a rest day).
 const D2: i64 = 48000;
+
+/// `walk_tests::run` with the world kept awake: a world with no player stops ticking its entities after 1200 ticks (`ServerWorld.tickEntities`), a night is longer.
+fn run(w: &mut World, from: i64, ticks: i64) {
+    for t in from..from + ticks {
+        w.idle_timeout = 0;
+        w.time = t;
+        w.day_time = t;
+        w.vox_tick();
+        w.tick_entities();
+    }
+}
 
 fn phase_num(w: &World, id: u64) -> Option<u8> {
     match &w.entity_map[&id] {
@@ -125,22 +136,8 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
     run(&mut w, D2 + 11990, 3000);
     assert_eq!(vox_of(&w, g).duty, duty::ON, "geared for the night");
     assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0);
-    let mut trace = vec![];
-    for k in 0..118 {
-        run(&mut w, D2 + 14990 + k * 100, 100);
-        let v = vox_of(&w, g);
-        let dbg = match &w.entity_map[&g] {
-            Entity::PathMob(m) => format!("hp{} act{:?} task{:?} path{}", m.living.health, m.goals.active, m.goals.active.iter().find_map(|&i| if let Goal::VoxSchedule { task, target, .. } = &m.goals.goals[i].1 { Some((*task, *target)) } else { None }), m.nav.path.is_some()) + &format!(" inchunk{} ticks{} removed{} loaded{} chunk{:?}", m.base.in_chunk, m.base.ticks, m.base.removed, w.is_area_loaded_box(m.base.x as i32 - 32, 0, m.base.z as i32 - 32, m.base.x as i32 + 32, 0, m.base.z as i32 + 32), w.chunks.contains_key(&((m.base.x as i32) >> 4, (m.base.z as i32) >> 4))),
-            _ => String::new(),
-        };
-        let line = format!("ph{:?} duty{} flags{:x} ({:.0},{:.0}) {dbg}", phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2);
-        if k % 6 == 0 || k == 117 {
-            trace.push(format!("t{}: {line}", D2 + 14990 + k * 100 + 100));
-        }
-    }
-    assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}
-{}", at(&w, g), phase_num(&w, g), trace.join("
-"));
+    run(&mut w, D2 + 14990, 11800);
+    assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}", at(&w, g), phase_num(&w, g));
     assert_eq!(vox_of(&w, g).duty, duty::OFF);
 }
 
