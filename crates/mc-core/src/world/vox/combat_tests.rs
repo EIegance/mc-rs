@@ -210,9 +210,15 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
 /// The end-to-end siege (the numbers are in the report and GUARDS-DESIGN.md section 10).
 #[test]
 fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
+    let mut lines = vec![];
     for (g, z) in [(6, 6), (6, 10), (4, 8)] {
         let s = siege(g, z, 3600);
-        eprintln!("SIEGE guards {g} zombies {z}: {s:?}");
+        lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}\nSCENE {}",
+            s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max, s.scene));
+    }
+    // (the numbers of the report: `--env VOXCOMBAT_REPORT=1` prints them as the failure, the test harness hides a passing test's output)
+    if std::env::var_os("VOXCOMBAT_REPORT").is_some() {
+        panic!("REPORT\n{}", lines.join("\n"));
     }
 }
 
@@ -277,15 +283,54 @@ fn voxcombat_guards_pass_a_door_in_single_file() {
             break;
         }
     }
-    eprintln!("DOOR most in the door cell {most_in_door}, guard-ticks waiting {waited}, cleared {cleared:?}
-DOORSCENE {}", scene.1);
-    assert!(most_in_door <= 1, "two guards in the 1-wide door cell at once
-{}", trace.join("
-"));
-    assert!(waited > 0, "nobody queued at the door
-{}", trace.join("
-"));
-    assert!(cleared.is_some(), "the guards got in and killed both zombies
-{}", trace.join("
-"));
+    eprintln!("DOOR most in the door cell {most_in_door}, guard-ticks waiting {waited}, cleared {cleared:?}\nDOORSCENE {}", scene.1);
+    let trace = trace.join("\n");
+    if std::env::var_os("VOXCOMBAT_REPORT").is_some() {
+        panic!("REPORT DOOR most in the door cell {most_in_door}, guard-ticks waiting {waited}, cleared {cleared:?}\nDOORSCENE {}", scene.1);
+    }
+    assert!(most_in_door <= 1, "two guards in the 1-wide door cell at once\n{trace}");
+    assert!(waited > 0, "nobody queued at the door\n{trace}");
+    assert!(cleared.is_some(), "the guards got in and killed both zombies\n{trace}");
+}
+
+fn ctx(m: &crate::entity::PathMob) -> AnimalCtx {
+    AnimalCtx { kind: MobKind::Villager, age: m.age, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil: m.vil.clone(), witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
+}
+
+/// Item 17, the cause of the armour loop: the vanilla village lookup of a guard at the edge of its village (its post, its rounds, a chase) comes and goes every
+/// 70-120 ticks. Without it the guard read an empty watch list (a "new" guard: on duty, no rest), with it its real watch: the wanted duty flipped with each lookup,
+/// and each flip was a gear visit. The guard's own record (by its post) now answers both ways alike; and a gear change is committed for `GEAR_COMMIT` ticks.
+#[test]
+fn voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear() {
+    let mut w = village_world();
+    let a = guard_at(&mut w, [8, 61, 0], 8.5, 1.5, 1, None);
+    let b = guard_at(&mut w, [-8, 61, 0], -8.5, 1.5, 1, None);
+    let hash = |w: &World, g: u64| crate::vox_ext::beats::uuid_hash(w.entity_map[&g].base().uuid);
+    let mut list = vec![hash(&w, a), hash(&w, b)];
+    list.sort_unstable();
+    w.vox.as_mut().unwrap().villages[0].guard_watch = list.clone();
+    let day_watch = if hash(&w, a) == list[1] { a } else { b };
+    run(&mut w, 13000, 3);
+    let cfg = w.vox.as_ref().unwrap().cfg.clone();
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&day_watch) else { panic!() };
+    let (e, inside, mut outside, mut fighting) = (m.base.clone(), ctx(m), ctx(m), ctx(m));
+    let v = vox_of(&w, day_watch);
+    outside.vil.village = None;
+    fighting.attack_target = Some(a);
+    assert!(inside.vil.village.is_some(), "the lookup found the village");
+    for tod in [13500, 20000, 2000, 8000] {
+        let (i, o) = (w.vox_duty_wanted(&cfg, &e, &v, &inside, tod), w.vox_duty_wanted(&cfg, &e, &v, &outside, tod));
+        assert_eq!(i, o, "the day watch wants the same duty in and out of the lookup at {tod}");
+    }
+    assert!(!w.vox_duty_wanted(&cfg, &e, &v, &outside, 13500), "the day watch rests at night, also out of the lookup");
+    // the commitment: no change back within GEAR_COMMIT ticks, but arming for an alert at once; no gear off in a fight
+    w.vox_gear_changed(day_watch);
+    let t0 = w.time;
+    assert!(!w.vox_gear_change_allowed(&e, &inside, true, false, false));
+    assert!(!w.vox_gear_change_allowed(&e, &inside, false, true, false));
+    assert!(w.vox_gear_change_allowed(&e, &inside, false, true, true), "an alert arms at once");
+    w.time = t0 + super::combat::GEAR_COMMIT;
+    assert!(w.vox_gear_change_allowed(&e, &inside, true, false, false));
+    assert!(!w.vox_gear_change_allowed(&e, &fighting, true, false, false), "no gear comes off in a fight");
+    assert!(!w.vox_gear_change_allowed(&e, &inside, true, false, true), "nor under an alert");
 }
