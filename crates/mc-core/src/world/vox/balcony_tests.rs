@@ -25,7 +25,7 @@ fn job(i: usize) -> [i32; 3] {
 
 /// The house: interior x 0..=6, z 0..=4, floors y 61 and 65 (a plank floor at y 64), a roof at y 68; the front door in the west wall (-1, 61, 2) or, with
 /// `front_east`, in the east wall (7, 61, 2); when `balcony`, an upper door in the east wall (7, 65, 2) onto a plank balcony x 8..=10 at y 64 closed by fences (y 65) at
-/// x 11 and at z -1 / 5. A stair of full blocks at z 0 inside (x 0..=2, standing y 62..=64, then the floor). Every door is a village door.
+/// x 11 and at z -1 / 5. A stair of full blocks at z 0 inside (x 0..=2, standing y 62..=64, then the floor), a hole in the upper floor over it (x 0..=2). Every door is a village door.
 pub(super) fn house(w: &mut World, balcony: bool, front_east: bool) {
     for x in -1..=7 {
         for z in -1..=5 {
@@ -43,8 +43,9 @@ pub(super) fn house(w: &mut World, balcony: bool, front_east: bool) {
             put(w, x, y, 0, 5, 0);
         }
     }
-    put(w, 1, 64, 0, 0, 0);
-    put(w, 2, 64, 0, 0, 0);
+    for x in 0..=2 {
+        put(w, x, 64, 0, 0, 0);
+    }
     let v = w.villages.new_village();
     let (fx, off) = if front_east { (7, -1) } else { (-1, 1) };
     put(w, fx, 61, 2, 64, 0);

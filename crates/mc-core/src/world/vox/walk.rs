@@ -243,9 +243,15 @@ impl World {
             #[cfg(test)]
             eprintln!("LEG t={} id={} at=({:.1},{:.1},{:.1}) leg={c:?} ok={ok}", self.time, e.id, e.x, e.shape.min_y, e.z);
             if ok {
+                if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
+                    w.route_fails = 0;
+                }
                 return true;
             }
-            self.vox_route_drop(e.id);
+            // (a search that finds nothing (the walker is in the air, a door is busy) is tried again after the back-off; a leg that keeps failing ends the route)
+            if self.vox_route_failed(e.id) {
+                return false;
+            }
         }
         let dead = self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).map(|w| w.dead.clone()).unwrap_or_default();
         if stage > 0 && !sidestepped {

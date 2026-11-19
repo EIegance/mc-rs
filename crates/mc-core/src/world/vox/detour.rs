@@ -30,6 +30,8 @@ const MAX_DETOURS: u8 = 3;
 const MAX_DEAD: usize = 6;
 /// A route is dropped after this many ticks (a waypoint that cannot be reached must not hold the walk).
 const ROUTE_TICKS: i64 = 900;
+/// Failed leg searches in a row that end a route.
+const MAX_FAILS: u8 = 5;
 /// A waypoint within this horizontal distance and 1.5 vertically is reached.
 const REACHED: f64 = 1.5;
 
@@ -59,6 +61,10 @@ impl World {
         for dy in [0, 1, -1] {
             let ny = c.1 + dy;
             if dy == 1 && !self.vox_cell_pass(c.0, c.1 + 2, c.2) {
+                continue;
+            }
+            // (a step down: the walker goes level first, its head passes over the cell it steps to)
+            if dy == -1 && !self.vox_cell_pass(nx, ny + 2, nz) {
                 continue;
             }
             // (the feet and the head free, a floor that is no fence under them; a gate is passed, never stood on)
@@ -179,15 +185,18 @@ impl World {
         None
     }
 
-    /// Drops the walk's route (a waypoint could not be walked to).
-    pub(in crate::world) fn vox_route_drop(&mut self, id: u64) {
+    /// A leg's path search failed: true while the route is kept (the caller backs off and asks again), false when it was dropped after [`MAX_FAILS`] failures in a row.
+    pub(in crate::world) fn vox_route_failed(&mut self, id: u64) -> bool {
         let now = self.time;
-        #[cfg(test)]
-        eprintln!("ROUTEDROP t={now} id={id}");
-        if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&id)) {
-            w.route.clear();
-            w.best = f64::MAX;
-            w.since = now;
+        let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&id)) else { return false };
+        w.route_fails += 1;
+        if w.route_fails < MAX_FAILS {
+            return true;
         }
+        w.route.clear();
+        w.route_fails = 0;
+        w.best = f64::MAX;
+        w.since = now;
+        false
     }
 }

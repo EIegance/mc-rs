@@ -111,6 +111,7 @@ pub struct VoxWalk {
     pub dead: Vec<(i32, i32, i32)>,
     pub route: Vec<(i32, i32, i32)>,
     pub route_until: i64,
+    pub route_fails: u8,
     pub detours: u8,
 }
 
