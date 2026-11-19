@@ -174,9 +174,10 @@ impl World {
             Activity::Wander => none,
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
             Activity::Sleep => v.bed.map_or(none, |b| reach(unreach::BED, (PHASE_SLEEP, pos(b)))),
-            Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, (PHASE_MEAL, m))),
-            // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
-            Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, if blocked & unreach::bit(unreach::SPOT) != 0 { (PHASE_GATHER, m) } else { self.vox_plaza_gather(cfg, e, v).unwrap_or((PHASE_GATHER, m)) })),
+            // alpha 5 (A5-4) + VOX-LIFE (playtest 0716 item 15): the gather and the meal are held on the spots of the meeting area, in groups; only a village without
+            // an area (no open ground round the bell, `vox-village-work` off) walks to the heart block as in alpha 4. A spot the villager gave up is no reason to go to the bell.
+            Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, self.vox_meet_pick(cfg, e, v, PHASE_MEAL, m, blocked, none))),
+            Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, self.vox_meet_pick(cfg, e, v, PHASE_GATHER, m, blocked, none))),
             // VOX-THREATS hook 8: a mason repairs a threat's damage before its own work (no materials, its time)
             Activity::Work if v.prof == Prof::Mason && cfg.parts.village_life && blocked & unreach::bit(unreach::JOB) == 0 && self.vox_threat_repair_wanted(e, ax) => {
                 self.vox_threat_repair_pick(e, ax).unwrap_or_else(|| v.job.map_or(none, |j| (PHASE_WORK, pos(j))))
@@ -196,6 +197,21 @@ impl World {
                 (_, Some(j)) => reach(unreach::JOB, (PHASE_WORK, pos(j))),
             },
         }
+    }
+
+    /// The pick of the gather and of the meal (`phase` is the alpha-4 phase, `heart` its target): the villager's place in the meeting area, or the alpha-4 walk to the
+    /// heart block when the village has no area.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn vox_meet_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, phase: u8, heart: (i32, i32, i32), blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
+        if cfg.parts.work && v.bell.is_some() {
+            if blocked & unreach::bit(unreach::SPOT) != 0 {
+                return none;
+            }
+            if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
+                return r;
+            }
+        }
+        (phase, heart)
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
@@ -416,7 +432,7 @@ impl World {
                 return;
             }
             PHASE_FARM => {
-                self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_farm_goal_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             PHASE_FISH => {

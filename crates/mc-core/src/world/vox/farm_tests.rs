@@ -287,3 +287,164 @@ fn vox_h1_a_full_pocket_still_replants() {
     let dropped: i32 = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(&i.stack) } else { None }).filter(|st| st.id == 296).map(|st| st.size).sum();
     assert!(dropped > 0, "a wheat item entity lies near the field");
 }
+
+// ---- VOX-LIFE (playtest 0716 item 16): a 9x9 field, the 1.14 farmer's pacing ----
+
+/// What one run over a 9x9 field measured (ticks counted from the first tick of the run).
+#[derive(Debug, Default)]
+struct FieldRun {
+    /// Harvest events seen, the tick of the first and of the last one, the longest gap between two harvests.
+    harvests: usize,
+    first: i64,
+    last: i64,
+    max_gap: i64,
+    /// Blocks walked (sum of the tick-to-tick steps in x, z), and how often the farmer's claim moved to another cell.
+    walked: f64,
+    claims: usize,
+    /// Farmland cells left of the 80 at the end, stalks standing (replanted).
+    farmland: usize,
+    stalks: usize,
+}
+
+/// 9x9 farmland (x 4..=12, z -4..=4) with the composter in the middle (8, 61, 0) on a stone block; every cell ripe wheat; one farmer with seeds at the west edge.
+fn field9(cfg: VoxConfig) -> (World, u64) {
+    let mut w = flat(cfg);
+    w.log_sounds = true;
+    let comp = [8, 61, 0];
+    put(&mut w, comp[0], comp[1], comp[2], i32::from(Prof::Farmer.workstation().unwrap()), 0);
+    for x in 4..=12 {
+        for z in -4..=4 {
+            if (x, z) != (8, 0) {
+                put(&mut w, x, 60, z, 60, 7);
+                put(&mut w, x, 61, z, 59, 7);
+            }
+        }
+    }
+    let mut v = VoxVillager::fresh(0);
+    v.prof = Prof::Farmer;
+    v.job = Some(comp);
+    v.locked = true;
+    v.level = 1;
+    v.inventory = vec![ItemStack::new(295, 8, 0)];
+    let id = spawn(&mut w, 2.5, 0.5, v);
+    w.players.push((8.0, 61.0, 0.0));
+    (w, id)
+}
+
+fn run_field(w: &mut World, id: u64, ticks: i64) -> FieldRun {
+    let mut r = FieldRun::default();
+    let start = 2500;
+    let (mut seen, mut last_at, mut claim) = (0usize, 0i64, None);
+    let mut prev = {
+        let b = w.entity_map[&id].base();
+        (b.x, b.z)
+    };
+    for k in 0..ticks {
+        w.time = start + k;
+        w.day_time = start + k;
+        w.vox_tick();
+        w.tick_entities();
+        let b = w.entity_map[&id].base();
+        r.walked += ((b.x - prev.0).powi(2) + (b.z - prev.1).powi(2)).sqrt();
+        prev = (b.x, b.z);
+        let now = events(w, 2001);
+        if now > seen {
+            if seen == 0 {
+                r.first = k;
+            } else {
+                r.max_gap = r.max_gap.max(k - last_at);
+            }
+            (seen, last_at, r.last) = (now, k, k);
+        }
+        let mine = w.vox.as_ref().unwrap().rt.field_claims.iter().find(|(_, (o, _))| *o == id).map(|(c, _)| *c);
+        if mine.is_some() && mine != claim {
+            r.claims += 1;
+        }
+        if mine.is_some() {
+            claim = mine;
+        }
+        if seen >= 80 && k > r.last + 5 {
+            break;
+        }
+    }
+    r.harvests = seen;
+    r.farmland = (4..=12).flat_map(|x| (-4..=4).map(move |z| (x, z))).filter(|c| *c != (8, 0) && w.get_block(c.0, 60, c.1) == 60).count();
+    r.stalks = (4..=12).flat_map(|x| (-4..=4).map(move |z| (x, z))).filter(|c| *c != (8, 0) && w.get_block(c.0, 61, c.1) == 59).count();
+    r
+}
+
+/// The tick (from the start of the run) by which all 80 cells of the 9x9 field are harvested and replanted.
+const LAST_HARVEST_MAX: i64 = 1600;
+
+#[test]
+fn voxlife_a_9x9_field_is_harvested_and_replanted_without_oscillation() {
+    let (mut w, id) = field9(cfg0());
+    let r = run_field(&mut w, id, 4500);
+    assert_eq!(r.harvests, 80, "every ripe cell is harvested: {r:?}");
+    assert_eq!((r.farmland, r.stalks), (80, 80), "no trampled farmland, every cell replanted: {r:?}");
+    assert!(r.last <= LAST_HARVEST_MAX, "the field is done in time: {r:?}");
+    assert!(r.max_gap <= 70, "no long pause between two cells: {r:?}");
+    // (it sweeps the field: a block or two a cell, not a zig-zag over the whole field every cell)
+    assert!(r.walked <= 100.0, "no oscillation, short paths: {r:?}");
+    // (one claim a cell, a few lost to another walk)
+    assert!(r.claims <= 80 + 8, "the re-target count is bounded: {r:?}");
+}
+
+#[test]
+fn voxlife_the_farmer_takes_the_cell_nearest_to_itself_not_the_next_of_the_list() {
+    let (mut w, id) = field9(cfg0());
+    // two ripe stalks at the two far corners, all the rest of the field young; the farmer stands beside the east one (the list starts at the composter)
+    for x in 4..=12 {
+        for z in -4..=4 {
+            if (x, z) != (8, 0) {
+                put(&mut w, x, 61, z, 59, 1);
+            }
+        }
+    }
+    put(&mut w, 4, 61, -4, 59, 7);
+    put(&mut w, 12, 61, 4, 59, 7);
+    if let Some(crate::entity::Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        crate::world::World::set_position_and_angles(&mut m.base, &mut m.living, 13.5, 61.0, 4.5, 0.0, 0.0);
+    }
+    for k in 0..400 {
+        run(&mut w, 2500 + k, 1);
+        let (far, near) = (w.get_block_metadata(4, 61, -4), w.get_block_metadata(12, 61, 4));
+        if near == 0 || far == 0 {
+            assert_eq!((near, far), (0, 7), "the cell beside the farmer comes first");
+            return;
+        }
+    }
+    panic!("nothing was harvested in 400 ticks");
+}
+
+#[test]
+fn voxlife_a_cell_behind_walls_is_given_up_fast_and_the_rest_of_the_field_goes_on() {
+    let (mut w, id) = field9(cfg0());
+    for x in 4..=12 {
+        for z in -4..=4 {
+            if (x, z) != (8, 0) {
+                put(&mut w, x, 61, z, 59, 1);
+            }
+        }
+    }
+    // a ripe stalk walled in on all four sides (two blocks high), and a ripe one in the open
+    put(&mut w, 11, 61, -3, 59, 7);
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for y in 61..=63 {
+            put(&mut w, 11 + dx, y, -3 + dz, 1, 0);
+        }
+    }
+    put(&mut w, 5, 61, 3, 59, 7);
+    let mut done_at = None;
+    for k in 0..900 {
+        run(&mut w, 2500 + k, 1);
+        if w.get_block_metadata(5, 61, 3) == 0 {
+            done_at = Some(k);
+            break;
+        }
+    }
+    let at = done_at.expect("the open stalk is harvested");
+    assert!(at <= 600, "the open stalk is not held up by the walled-in one ({at} ticks)");
+    let claims = &w.vox.as_ref().unwrap().rt.field_claims;
+    assert!(claims.values().filter(|(o, _)| *o == id).count() <= 1, "{claims:?}");
+}
