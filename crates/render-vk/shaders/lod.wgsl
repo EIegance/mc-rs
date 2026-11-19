@@ -105,7 +105,7 @@ const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
-const SNOW_CAP: f32 = 0.9;
+const SNOW_CAP: f32 = 0.65;
 // lod-look-2: the SIDES of a cold far leaf voxel keep SNOW_SIDE_KEEP of their own colour plus SNOW_SIDE_TINT, SNOW_SIDE_MIX of the way, at the full far px ramp
 const SNOW_SIDE_MIX: f32 = 0.5;
 const SNOW_SIDE_KEEP: f32 = 0.8;

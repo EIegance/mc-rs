@@ -5,7 +5,7 @@ No registry row, no packet, no cache format change (no COMPAT bump): the changes
 
 - **Item 2, far snowy forest.** Compared with the real chunks at the same camera (`jungle-rd48-y120-truth48.png`): the real snowy canopy is DARK green with thin white
   flecks (snow lies on the top faces only), not a white mass. The old shader whitened the sides too (0.8) with `SNOW_COLOR * (0.8 + 0.5 * leaf luminance)`: grey blocks
-  with white streaks. Now a TOP goes to a flat clean white (cap 0.9, no texture / luminance term) once the voxel is under ~5 pixels, near it keeps a frost over the leaf
+  with white streaks. Now a TOP goes to a flat clean white (cap 0.65, no texture / luminance term) once the voxel is under ~5 pixels, near it keeps a frost over the leaf
   texture; a SIDE keeps the leaf's own dark green (only 0.8 x + a hint of snowy tint, whatever the distance), so tiers read as white tops over dark sides like the real trees.
   Decision: this is the real look, less "white" than the user's 2026-11-18 wording; tune `SNOW_CAP`.
 - **Item 4, black dashes at the ring.** Cause: the real water at the outer edge of the loaded chunks sits up to 0.19 block under the LOD water (its corner heights count the
