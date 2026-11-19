@@ -482,13 +482,13 @@ fn the_world_id_rides_the_wire_form_and_names_the_world() {
     let mut json = Vec::new();
     std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&a.to_wire()[24..]), &mut json).expect("an older reader copes with the trailer");
     assert!(!json.is_empty());
-    // a zero stamp is none; a cut trailer leaves a damaged config
+    // a zero stamp is none; a cut trailer is junk after the config (ignored, no stamp)
     let mut zero = a.to_wire();
     let n = zero.len();
     zero[n - 8..].fill(0);
     assert_eq!(SeedInfo::from_wire(&zero).unwrap().world_id, None);
     let whole = a.to_wire();
-    assert!(SeedInfo::from_wire(&whole[..whole.len() - 3]).is_none());
+    assert_eq!(SeedInfo::from_wire(&whole[..whole.len() - 3]).expect("the config is whole").world_id, None);
 }
 
 /// LOD world id: the stamp is made once per world folder and read back; a folder made anew has another.
