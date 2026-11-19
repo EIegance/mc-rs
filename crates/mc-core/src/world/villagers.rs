@@ -121,7 +121,7 @@ impl World {
                 } else {
                     let b = e.shape.grown(*range as f64, 3.0, *range as f64);
                     let want = *class;
-                    let list: Vec<u64> = self.entities_in_box_of_by(None, &b, section_class::MOB, |e| match (want, e) {
+                    let list: Vec<u64> = self.entities_in_box_of_by(None, &b, section_class::FLEE, |e| match (want, e) {
                         // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
                         (crate::entity::FleeClass::Zombie, Entity::PathMob(m)) => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman),
                         (crate::entity::FleeClass::Ocelot, Entity::PathMob(m)) => m.kind == MobKind::Ocelot,
