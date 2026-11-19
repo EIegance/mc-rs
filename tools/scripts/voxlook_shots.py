@@ -85,6 +85,9 @@ VIEWS = {
     "babies_music": ("ents", (16.5, 4.9, 26.3, 0, 8), row(14.3, 0.9, ZE, [music(7, True), music(9, True), music(11, True), music(10, True), music(6, True)]), []),
     "babies_music_side": ("ents", (16.5, 4.9, 26.3, 0, 8), row(14.3, 0.9, ZE, [music(7, True, yaw=90), music(9, True, yaw=90), music(11, True, yaw=90), music(7, True, yaw=135)]), []),
     "items_a": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [item_spec(p) for p in ("farmer", "fisherman", "toolsmith", "weaponsmith")]), []),
+    # the other tools a villager can be given (a stone axe, a shovel, the shears, a stick) from the front and the side
+    "tools_extra": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [dict(item_spec("farmer"), held=h) for h in (258, 256, 359, 280)]), []),
+    "tools_extra_side": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [dict(item_spec("farmer"), held=h, yaw=90) for h in (258, 256, 359, 280)]), []),
     "items_b": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [item_spec(p) for p in ("armorer", "shepherd", "fletcher", "librarian")]), []),
     "items_c": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [item_spec(p) for p in ("cartographer", "cleric", "butcher", "leatherworker", "mason")]), []),
     "items_side": ("ents", (16.5, 5.2, 25.3, 0, 8), row(14.4, 1.2, ZE, [dict(item_spec(p), yaw=90) for p in ("farmer", "fisherman", "toolsmith", "weaponsmith")]), []),

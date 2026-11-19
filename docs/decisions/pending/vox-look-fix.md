@@ -10,10 +10,10 @@ Decisions made without the user (closest to the brief):
   the vanilla fold (-0.75) and never touching poses that are not raised past it. It depends on the head's actual pitch (look + the pose's bow), so it is one rule for every
   activity (celebrate, ring, surrender, throw, alarm, fishing cast, work strokes, meal), adults and babies. Side effect: the raised-arm poses stop at about 100 degrees
   (the head level) instead of straight up; the nose is not part of the test (the vanilla fold touches it when the head bows).
-- **13 Held tools.** A long diagonal tool (what `equipment_render::wielded` says: hoe, rod, pickaxe, sword, shovel, bone...) is gripped at the front of the folded
-  arms and turned like a player's held tool (translate (0, 4/16, -2/16) in the arms' frame, then the player's -100 / 45 degree turn), so it follows the arms' strokes.
-  Flat items (ingots, books, map, potion, porkchop, leather, brick, arrow, shears) keep the flat sprite in front of the arms, which the user said looks good. No
-  profession's item was changed.
+- **13 Held tools.** A long diagonal tool (what `equipment_render::wielded` says: hoe, rod, pickaxe, sword, shovel, axe, stick...) is gripped with its handle end at the
+  front of the folded arms' cross bar where the hands meet (translate (0, 4/16, -1.6/16) in the arms' frame, no extra drop), scaled 0.5 (0.8 of a player's 0.625) and turned
+  -110 / 30 degrees (the player's -100 / 45 leant out so the blade is not edge-on to the face), so it follows the arms' strokes. Round 1 had it 3 px below the hands and
+  too big (user feedback 2026-11-19). Flat items (ingots, books, map, potion, porkchop, leather, brick, arrow, shears) keep the flat sprite, unchanged.
 - **14 Bell.** The wall form (metadata 2..=5, a bell on a fence's side) is no longer placed, drawn or boxed. A click on a block's side gives the hanging form when
   there is a block or fence above the bell's cell, else the floor form (inert, as before). A bell of an older world in the wall form is converted the first time it is
   looked at (`bell_functions`, a ring, the POI scan) or a neighbour changes: under a block above, else a fence arm is added over it (and the top of its own fence post)
