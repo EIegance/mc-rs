@@ -710,7 +710,11 @@ impl Net {
                 let note_block = world.get_block(x, y, z) == 25;
                 // (`bp_dust_dots`: a redstone dust takes the click after the held item had its turn, as in the modern game; see below)
                 let dust_after = held_id.is_some() && world.get_block(x, y, z) == 55;
-                let used = if (sneaking && held_id.is_some()) || dust_after {
+                // (VOX-UI: a function-less workstation shows a client that has it the station screen; its use takes the click)
+                let station = !(sneaking && held_id.is_some()) && self.vox_station_takes(world, idx, x, y, z);
+                let used = if station {
+                    BlockUse::Used
+                } else if (sneaking && held_id.is_some()) || dust_after {
                     BlockUse::Nothing
                 } else if world.block_use_needs_player(x, y, z) {
                     with_player(world, eid, |w, p| w.block_use(x, y, z, nid, yaw, Some(p)))
@@ -719,6 +723,9 @@ impl Net {
                 };
                 // (the sounds and events of the use go out as they happen, before the block updates below)
                 self.drain_entity_events(world);
+                if station {
+                    self.vox_open_station(world, idx, (x, y, z));
+                }
                 if note_block && used == BlockUse::Used {
                     self.bp_stat(world, idx, mc_core::bp_ext::stats::TUNE_NOTEBLOCK, 1);
                 }

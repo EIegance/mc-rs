@@ -181,7 +181,26 @@ pub fn page_of_issue_in(cur: &Value, path: &str) -> Option<Page> {
     if band_issue_is_surface(cur, path) == Some(true) {
         return Some(Page::Surface);
     }
+    // a size of one of the user's own surface biomes is edited on the Surface page (the vanilla biomes' sizes are on the Biomes page)
+    if let Some(i) = path.strip_prefix("layers.biome_sizes[").and_then(|r| r.split_once(']')).and_then(|(i, _)| i.parse::<usize>().ok()) {
+        let id = get(cur, &format!("layers.biome_sizes[{i}].biome")).and_then(Value::as_i64);
+        let own = id.is_some_and(|id| crate::vertical::arr(cur, "band_biomes").iter().any(|b| b.get("id").and_then(Value::as_i64) == Some(id) && b.get("base_height").is_some()));
+        if own {
+            return Some(Page::Surface);
+        }
+    }
     page_of_issue(path)
+}
+
+/// The note above every preview while a problem of the draft pauses it (WG studio audit 1): the first problem (with how many more there are) and
+/// the page it belongs to. `None` while the draft is valid.
+pub fn paused_banner(cur: &Value, issues: &[Issue]) -> Option<(String, Option<Page>)> {
+    let first = issues.first()?;
+    let mut text = first.to_string();
+    if issues.len() > 1 {
+        text.push_str(&format!(" (and {} more)", issues.len() - 1));
+    }
+    Some((text, page_of_issue_in(cur, &first.path)))
 }
 
 /// The problems of the document that belong to a page (by the first spec they name), for the problem list's "go to".
@@ -677,17 +696,20 @@ pub fn reset_ops(page: Page, cx: &Cx) -> Vec<(String, Value)> {
     out
 }
 
-fn table_total(table: &[Value]) -> f64 {
-    table.iter().filter_map(|e| e.get(1).and_then(Value::as_f64)).filter(|w| *w > 0.0).sum()
-}
-
 fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     let section = Section::BiomeTable;
     collapsing_open(ui, section.title(), "sec-biome-table", |ui| {
         let Some(table) = get(cx.cur, "layers.biome_table").and_then(Value::as_array) else { return };
         let van_table = get(cx.vanilla, "layers.biome_table").and_then(Value::as_array);
-        let total = table_total(table);
-        ui.weak("How often each biome is picked: weight divided by the sum of all weights. Vanilla gives every biome the same weight.");
+        // (the share counts the weights of the user's own biomes too: the weighted-pick rows that reach the temperate regions)
+        let total = crate::surface::temperate_total(cx.cur);
+        ui.weak("How often each biome is picked on temperate land: weight divided by the sum of all weights, your own biomes' rows included. Vanilla gives every biome the same weight.");
+        ui.horizontal(|ui| {
+            ui.weak("These are the vanilla biomes. Your own biomes' weight and Size:");
+            if ui.link("Surface biomes page").on_hover_text("The biome editor there has a Placed by row with the weight and the Size; the Placement section has all the rows").clicked() {
+                ops.push(Op::Focus("goto:surface".into()));
+            }
+        });
         let spec = schema::spec_for("layers.biome_table[][1]").expect("spec");
         let mut removed = None;
         egui::Grid::new("biome_table_grid").num_columns(7).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -711,7 +733,7 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 .response
                 .on_hover_text(spec.tip);
                 // (WG-BS) the size of this biome's patches
-                ui.label("Size");
+                crate::surface::size_label(ui);
                 crate::surface::size_control(ui, cx, id.as_i64().unwrap_or(-1), ops);
                 let w = weight.as_f64().unwrap_or(0.0).max(0.0);
                 let share = if total > 0.0 { w * 100.0 / total } else { 0.0 };
@@ -1328,5 +1350,18 @@ mod fix_d_tests {
         // other fields reach every row
         let Some(Op::Many(m, _)) = all_biomes_edit(&cur, "decorators[0].tree_attempts", &json!(3)) else { panic!() };
         assert_eq!(m.len(), 4);
+    }
+
+    /// Studio UX audit 1: the banner above the previews names the first problem, counts the others and knows its page.
+    #[test]
+    fn the_paused_banner_names_the_first_problem_and_its_page() {
+        let doc = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        assert!(paused_banner(&doc, &[]).is_none());
+        let issues = vec![Issue { path: "carvers.extra[0].min_y".into(), message: "too low".into() }, Issue { path: "terrain.sea_level".into(), message: "x".into() }];
+        let (text, page) = paused_banner(&doc, &issues).unwrap();
+        assert_eq!(text, "carvers.extra[0].min_y: too low (and 1 more)");
+        assert_eq!(page, Some(Page::Caves));
+        let (text, _) = paused_banner(&doc, &issues[..1]).unwrap();
+        assert_eq!(text, "carvers.extra[0].min_y: too low");
     }
 }

@@ -454,7 +454,7 @@ impl World {
             Goal::LongDoorInteract { ticks_left, door, .. } => {
                 *ticks_left = 20;
                 let (x, y, z) = *door;
-                self.door_update_open_state(x, y, z, true);
+                self.door_update_open_state_by(x, y, z, true, true);
             }
             Goal::WanderThroughVillage { speed, target } => {
                 let (t, s) = (*target, *speed);
@@ -501,7 +501,7 @@ impl World {
             Goal::LongDoorInteract { should_close, door, .. } => {
                 if *should_close {
                     let (x, y, z) = *door;
-                    self.door_update_open_state(x, y, z, false);
+                    self.door_update_open_state_by(x, y, z, false, true);
                 }
             }
             Goal::WanderThroughVillage { .. } => {}

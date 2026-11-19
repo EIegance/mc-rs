@@ -109,6 +109,27 @@ impl World {
         None
     }
 
+    /// A standable cell of the meeting area of `bell` from the hash `h` (VOX-LIFE, playtest 0716 item 15: the bell is the area's centre, not a place to stand at): the
+    /// ring of 1 block round one of today's spots (`plaza.rs`); without an area the ring cell `rmin..=rmax` beside the bell (the alpha-3 beats).
+    pub(super) fn beat_area_spot(&mut self, bell: [i32; 3], h: u64, rmin: i32, rmax: i32) -> Option<[i32; 3]> {
+        // (the area is built on the ask when the village-work switch is on: once a day, the dawn slot's flood)
+        let cfg = self.vox.as_ref().map(|v| v.cfg.clone())?;
+        if cfg.parts.work {
+            self.plaza_ensure(&cfg, bell, self.day_time / 24000);
+        }
+        let spot = self
+            .vox
+            .as_ref()
+            .and_then(|v| v.rt.plazas.get(&super::plaza::plaza_key(bell)))
+            .filter(|p| p.heart == bell && !p.spots.is_empty())
+            .map(|p| p.spots[(b::mix(h, 0xA2EA_5B07) % p.spots.len() as u64) as usize]);
+        match spot {
+            Some(s) => self.beat_ring_spot(s, h, 0, 1).or(Some(s)),
+            // (no area: no open ground round the bell, or no village-work switch: the alpha-3 ring `rmin..=rmax` beside it)
+            None => self.beat_ring_spot(bell, h, rmin, rmax),
+        }
+    }
+
     /// The workstations around an anchor (a job site or a bell), looked up once a day from the POI index (no block scan).
     fn beat_points(&mut self, anchor: [i32; 3], day: i64, radius: i32) {
         if self.vox.as_ref().and_then(|v| v.rt.beats.points.get(&anchor)).is_some_and(|(d, _)| *d == day) {
@@ -217,7 +238,7 @@ impl World {
     fn beat_free_scene(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, st: i32, h: u64, kind: u8, friends: &mut Option<Vec<Friend>>) -> Option<([i32; 3], [i32; 3])> {
         let (ex, ey, ez) = Self::vox_cell_of(e);
         match kind {
-            K_SIT => v.bell.and_then(|bell| self.beat_ring_spot(bell, h, 2, 4)).map(|p| (p, DEAD)),
+            K_SIT => v.bell.and_then(|bell| self.beat_area_spot(bell, h, 2, 4)).map(|p| (p, DEAD)),
             K_DOOR => {
                 let from = v.bed.map_or((ex, ey, ez), |p| (p[0], p[1], p[2]));
                 let (inside, outside) = self.beat_door_cells(from, (ex, ey, ez))?;
@@ -328,7 +349,7 @@ impl World {
             return Self::beat_pick(c, base);
         }
         let (pt, kind) = if sub == 0 {
-            (self.beat_ring_spot(bell, h, 2, 4).unwrap_or(DEAD), K_SIT)
+            (self.beat_area_spot(bell, h, 2, 4).unwrap_or(DEAD), K_SIT)
         } else {
             self.beat_points(bell, day, cfg.beats_points_radius);
             let pt = match self.vox.as_ref().and_then(|w| w.rt.beats.points.get(&bell)) {
@@ -373,11 +394,12 @@ impl World {
     /// offsets) to 300 after it a villager that has eaten (or is not in bed yet) with a friend of today walks to the home of the pair, the bed of the one with the
     /// lower uuid hash; then each goes to its own bed. The pair is the one the gather found (`beat_find_friend`).
     fn beat_home_together(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, day: i64, uh: u64, base: Pick) -> Option<Pick> {
-        if !cfg.life_friends_home || !matches!(base.0, PHASE_MEAL | PHASE_SLEEP) {
+        // (VOX-LIFE: the meal is held on the meeting area's spots now, `PHASE_PLAZA`; the home window decides when it counts as the meal)
+        if !cfg.life_friends_home || !matches!(base.0, PHASE_MEAL | PHASE_PLAZA | PHASE_SLEEP) {
             return None;
         }
         let tod = (self.day_time % 24000) as i32;
-        if !b::in_home_window(cfg, tod) || v.flags & (flag::SLEEPING_NOW | flag::WOKEN) != 0 || (base.0 == PHASE_MEAL && v.flags & flag::ATE == 0) {
+        if !b::in_home_window(cfg, tod) || v.flags & (flag::SLEEPING_NOW | flag::WOKEN) != 0 || (base.0 != PHASE_SLEEP && v.flags & flag::ATE == 0) {
             return None;
         }
         let home = self.vox.as_ref().and_then(|w| w.rt.beats.pairs.get(&e.id)).filter(|p| p.day == day).and_then(|p| p.home)?;
@@ -492,7 +514,9 @@ impl World {
             (None, None) => None,
         };
         let Some((c, pack, r)) = centre else { return DEAD };
-        let Some(spot) = self.beat_ring_spot(c, pack, 2, r) else { return DEAD };
+        // (VOX-LIFE: the pack that plays at the bell plays on the meeting area, not round the bell itself)
+        let spot = if Some(c) == home.bell { self.beat_area_spot(c, pack, 2, r) } else { self.beat_ring_spot(c, pack, 2, r) };
+        let Some(spot) = spot else { return DEAD };
         self.beat_ring_spot(spot, key, 0, 2).unwrap_or(spot)
     }
 
@@ -699,7 +723,7 @@ impl World {
                 if (ph >> 7) % 100 < cfg.beats_friend_chance as u64 {
                     let lead = (uh, e.id) < (ouh, oid);
                     pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
-                    self.beat_ring_spot(bell, ph, 2, 3)
+                    self.beat_area_spot(bell, ph, 2, 3)
                 } else {
                     None
                 }

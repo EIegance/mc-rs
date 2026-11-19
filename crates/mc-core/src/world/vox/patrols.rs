@@ -22,6 +22,8 @@ pub struct GuardInfo {
     /// Health as a share of the maximum.
     pub frac: f32,
     pub level: i32,
+    /// The guard's own post (its claimed workstation; the store of its gear).
+    pub job: Option<[i32; 3]>,
     pub g: VoxGuardState,
 }
 
@@ -157,6 +159,7 @@ impl World {
                 yaw: m.base.yaw,
                 frac: m.living.health / m.living.max_health.max(1.0),
                 level: v.level,
+                job: v.job,
                 g: v.guard.clone().unwrap_or_else(|| new_guard(&vox.cfg, day)),
             });
         }
@@ -259,6 +262,19 @@ impl World {
         }
         rec.patrols.sort_by_key(|q| q.id);
         rec.rank_changed |= promoted;
+        // playtest 0.7.16 item 5: one gear post per patrol: the post of its best-ranked member that has one (the Centurion's, else the Optio's ...); the patrol puts its
+        // gear on together there (`duty.rs` `vox_gear_spot`); each guard's own post stays the store of its gear
+        vox.rt.patrol_post.retain(|k, _| k.0 != vid);
+        for q in 1..=p {
+            let best = guards
+                .iter()
+                .filter(|g| assigns.iter().any(|a| a.key == g.eid && a.patrol == q))
+                .filter_map(|g| g.job.map(|j| (assigns.iter().find(|a| a.key == g.eid).map_or(0, |a| a.rank), std::cmp::Reverse(g.eid), j)))
+                .max();
+            if let Some((_, _, j)) = best {
+                vox.rt.patrol_post.insert((vid, q), j);
+            }
+        }
     }
 
     /// Called once per village when the time of day passes `guard.patrol-start` (13000): sectors are assigned, `coverage` set, the band's chunks flagged. Only with `vox_patrols`.

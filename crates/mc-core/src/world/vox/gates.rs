@@ -67,7 +67,7 @@ impl World {
             let m = self.get_block_metadata(nx, ny, nz);
             if m & 4 == 0 {
                 self.set_block_metadata(nx, ny, nz, m | 4, 2);
-                self.do_event(None, 1003, nx, ny, nz, 0);
+                self.villager_door_sound(nx, ny, nz, true);
                 let now = self.time;
                 // (the villager's side of the gate: the gate's centre seen from the villager is the other way)
                 let d = if through_z(m) { -dz } else { -dx };
@@ -142,7 +142,7 @@ impl World {
                 }
             }
             self.set_block_metadata(x, y, z, m & !4, 2);
-            self.do_event(None, 1003, x, y, z, 0);
+            self.villager_door_sound(x, y, z, false);
         }
         if let Some(v) = self.vox.as_mut() {
             keep.append(&mut v.rt.gates);

@@ -598,7 +598,7 @@ pub(crate) fn pin(e: &mut Entity, s: &Spec) {
                     let mut v = VoxVillager::fresh(m.vil.profession);
                     v.prof = Prof::from_id(prof).unwrap_or(Prof::Unemployed);
                     v.level = i32::from(level.max(1));
-                    v.flags = if sleeping { flag::SLEEPING_NOW } else { 0 } | if angry { flag::ANGRY_NOW } else { 0 };
+                    v.flags = if sleeping { flag::SLEEPING_NOW } else { 0 } | if angry { flag::ANGRY_NOW } else { 0 } | if full.fighting { flag::FIGHTING_NOW } else { 0 };
                     // (alpha 2: the rank, the bandit bit and the activity byte, metadata 17 and 18)
                     crate::vox_show::apply_meta(&mut v, &full, s.i("voxact", 0).clamp(0, 255) as u8);
                     v.look = u8::try_from(s.i("voxlook", -1)).ok();

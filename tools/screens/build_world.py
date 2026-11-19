@@ -1890,6 +1890,31 @@ def world_voxbarrels():
 WORLDS["voxbarrels"] = (world_voxbarrels, (16, 4, 4))
 
 
+def world_voxbells():
+    """The forms of the VOX bell (`tools/scripts/voxlook_shots.py`, 0.7.16 item 14) in a row along x at z 20, on a stone floor in front of a white wool backdrop:
+    x 8 standing on the floor (metadata 6), x 10 hanging under a stone block (1), x 12 hanging under a fence arm on a post (1), x 14 a bell of the dropped wall
+    form (metadata 4: its fence post on the east side, x 15, nothing above), x 17 the same in the other direction (metadata 5, post at x 16, nothing above)."""
+    w = World()
+    w.fill(4, 3, 14, 40, 3, 26, 1)
+    w.fill(6, 4, 26, 38, 8, 26, 35, 0)
+    w.set(8, 4, 20, 216, 6)
+    w.set(10, 5, 20, 1)
+    w.set(10, 4, 20, 216, 1)
+    w.set(12, 4, 20, 85)
+    w.set(13, 4, 20, 85)
+    w.set(13, 5, 20, 85)
+    w.set(12, 5, 20, 85)
+    w.set(12, 4, 20, 216, 1)
+    w.set(15, 4, 20, 85)
+    w.set(14, 4, 20, 216, 4)
+    w.set(16, 4, 20, 85)
+    w.set(17, 4, 20, 216, 5)
+    return w
+
+
+WORLDS["voxbells"] = (world_voxbells, (16, 4, 4))
+
+
 def world_ctmedge():
     """CTM-EDGE (2026-11-06, `tools/scripts/ctm_edge_shots.py`): rows of 4 joined stained glass blocks on a dark spruce floor: white (x 10..13, z 10),
     light blue (x 10..13, z 13) and a 4 x 2 wall of white glass (x 10..13, y 4..5, z 16)."""

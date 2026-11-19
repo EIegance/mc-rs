@@ -216,7 +216,7 @@ impl World {
                 }
                 l.equipment[0] = Some(bow);
             }
-            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: 1.0, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: super::archers::RANGE_MAX as f32 };
+            g.goals[idx].1 = Goal::ProjectileAttack { target: None, ticks_until_next_attack: -1, speed: super::guards::COMBAT_SPEED, seen_target_ticks: 0, min_cooldown: 20, max_cooldown: 60, attack_range: super::archers::RANGE_MAX as f32 };
             Self::vox_gear_tiers(&cfg, l, vox_mut(ax));
             self.vox_post_worn(post, l);
         } else {
@@ -224,7 +224,7 @@ impl World {
                 l.equipment[0] = None;
                 self.vox_gear_up(&cfg, l, vox_mut(ax), post, village, false);
             }
-            g.goals[idx].1 = Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None };
+            g.goals[idx].1 = Goal::MeleeAttack { target_type: None, speed: super::guards::COMBAT_SPEED, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None };
         }
         // (a swap in the middle of a fight: the replaced goal no longer runs; the selector starts the new one through its `canStart` at its next pass)
         // TODO(builder): UNSURE. Check `GoalSelector` restarts a goal dropped from `active` this way (and that skipping the old goal's stop hook leaves no path

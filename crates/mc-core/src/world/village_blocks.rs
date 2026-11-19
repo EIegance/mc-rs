@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The volume of the door sound of a door or gate a villager moves with the overhaul on (playtest 0.7.16 item 10: about half of vanilla's 1.0; a constant, no setting).
+pub(crate) const VILLAGER_DOOR_VOLUME: f32 = 0.5;
+
 impl World {
     /// `DoorItem.place(world, x, y, z, metadata, block)`: the hinge side from solid blocks and doors beside it, both
     /// halves with flags 2, then `updateNeighbors` around each half.
@@ -76,6 +79,12 @@ impl World {
 
     /// `DoorBlock.updateOpenState`: flips the open bit of the lower half (flags 2; event 1003).
     pub(super) fn door_update_open_state(&mut self, x: i32, y: i32, z: i32, open: bool) {
+        self.door_update_open_state_by(x, y, z, open, false);
+    }
+
+    /// The same for a door a villager opens or closes (`by_villager`): with the overhaul on the sound is the quiet one of [`Self::villager_door_sound`] (playtest 0.7.16
+    /// item 10: many villagers make doors all the time); the overhaul off, or a player or redstone: the vanilla event 1003.
+    pub(super) fn door_update_open_state_by(&mut self, x: i32, y: i32, z: i32, open: bool, by_villager: bool) {
         let m = self.get_block_metadata(x, y, z);
         let upper = m & 8 != 0;
         let (lower, top) = if upper { (self.get_block_metadata(x, y - 1, z), m) } else { (m, self.get_block_metadata(x, y + 1, z)) };
@@ -88,8 +97,24 @@ impl World {
             } else {
                 self.set_block_metadata(x, y - 1, z, flipped, 2);
             }
-            self.do_event(None, 1003, x, y, z, 0);
+            if by_villager {
+                self.villager_door_sound(x, y, z, open);
+            } else {
+                self.do_event(None, 1003, x, y, z, 0);
+            }
         }
+    }
+
+    /// The sound of a door or a gate a villager moves: vanilla's event 1003 (full volume) with the overhaul off; with it on the open or close sound at
+    /// [`VILLAGER_DOOR_VOLUME`] (a constant, no setting), the pitch from the cell (no Random draw).
+    pub(in crate::world) fn villager_door_sound(&mut self, x: i32, y: i32, z: i32, open: bool) {
+        if self.vox.is_none() {
+            self.do_event(None, 1003, x, y, z, 0);
+            return;
+        }
+        let pitch = 0.9 + 0.025 * ((x.wrapping_mul(31) ^ z.wrapping_mul(17) ^ y).rem_euclid(5)) as f32;
+        let name = if open { "random.door_open" } else { "random.door_close" };
+        self.entity_notify(EntityEvent::Sound { name, x: f64::from(x) + 0.5, y: f64::from(y) + 0.5, z: f64::from(z) + 0.5, volume: VILLAGER_DOOR_VOLUME, pitch, except: None });
     }
 
     /// `LadderBlock.neighborChanged`: no solid block behind it breaks it.

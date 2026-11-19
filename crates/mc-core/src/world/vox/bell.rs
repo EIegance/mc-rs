@@ -11,8 +11,9 @@
 //! (no alarm look, no gather). A village without a Ledger answers anyone, and a ring without a known ringer counts as a member's
 //! (`docs/decisions/pending/vox-a4-6-fairness.md`).
 //!
-//! Playtest 1115 V1: only an attached bell works (`bp_ext::vox_blocks::BELL_CEILING` and the fence mounts; [`World::bell_functions`]); one standing on the ground
-//! is inert (no ring, no gathering, no village heart; `docs/extensions/villagers/PLAN.md` section 8.3).
+//! Playtest 1115 V1: only an attached bell works (`bp_ext::vox_blocks::BELL_CEILING`, hanging under a block or a fence; [`World::bell_functions`]); one standing on the floor
+//! is inert (no ring, no gathering, no village heart; `docs/extensions/villagers/PLAN.md` section 8.3). Playtest 0.7.16 item 14: the wall form (a bell on a fence's side,
+//! metadata 2..=5) is gone; a bell of an older world in that form is converted to the nearest valid form when it is looked at ([`World::bell_migrate_legacy`]).
 //!
 //! No vanilla Random draw anywhere (a fixed pitch); a world without the overhaul only plays the sound.
 
@@ -37,56 +38,82 @@ fn bell_hash(b: [i32; 3]) -> i32 {
 }
 
 impl World {
-    /// Whether the bell block at (x, y, z) is attached: hanging under a block or a fence, or hanging on the side of a fence (and the support is still there).
-    /// A bell standing on the ground (metadata 0, what old worlds hold) is not.
+    /// Whether the bell block at (x, y, z) is attached: hanging under a block or a fence (and the support is still there). A bell standing on the floor is not.
     pub(in crate::world) fn bell_attached(&mut self, x: i32, y: i32, z: i32) -> bool {
         let meta = self.get_block_metadata(x, y, z);
         self.bell_mount_ok(meta, x, y, z)
     }
 
-    /// Whether a bell of metadata `meta` at (x, y, z) has its support: a solid block or a fence above (hanging), the fence on its side (on a fence).
+    /// Whether a bell of metadata `meta` at (x, y, z) has its support: a solid block or a fence above (hanging).
     pub(in crate::world) fn bell_mount_ok(&mut self, meta: i32, x: i32, y: i32, z: i32) -> bool {
         if meta == vb::BELL_CEILING {
             let above = self.get_block(x, y + 1, z);
             return vb::is_bell_fence(above) || crate::block::is_solid(above);
         }
-        match vb::bell_fence_side(meta) {
-            Some((dx, dz)) => vb::is_bell_fence(self.get_block(x + dx, y, z + dz)),
-            None => false,
+        // (review: a legacy wall bell whose own side fence is still there keeps working as it is drawn, rather than becoming inert when it cannot be converted)
+        if let Some((dx, dz)) = vb::bell_legacy_wall_side(meta) {
+            return vb::is_bell_fence(self.get_block(x + dx, y, z + dz));
         }
+        false
     }
 
-    /// Whether the block at (x, y, z) is a bell that works. The first ground bell met is logged once.
+    /// Whether the block at (x, y, z) is a bell that works. The first floor bell met is logged once. A bell of an older world (metadata 0, or the dropped wall form
+    /// 2..=5) is converted first.
     pub(in crate::world) fn bell_functions(&mut self, x: i32, y: i32, z: i32) -> bool {
         if self.get_block(x, y, z) != vb::BELL {
             return false;
         }
-        if self.get_block_metadata(x, y, z) == vb::BELL_GROUND {
+        let meta = self.get_block_metadata(x, y, z);
+        if meta == vb::BELL_GROUND || vb::BELL_LEGACY_WALL.contains(&meta) {
             self.bell_migrate_legacy(x, y, z);
         }
         if self.bell_attached(x, y, z) {
             return true;
         }
         if !GROUND_BELL_LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!("[vox] a bell at ({x}, {y}, {z}) is not attached (standing on the ground or its support is gone): it does nothing; hang it under a block or on a fence");
+            eprintln!("[vox] a bell at ({x}, {y}, {z}) is not attached (standing on the floor or its support is gone): it does nothing; hang it under a block or a fence");
         }
         false
     }
 
-    /// The one-time migration of a bell of an older world (metadata 0, `BELL_GROUND`; every bell placed since holds `BELL_FREE` when it stands free). A solid block or a
-    /// fence above hangs it under that; a fence beside it hangs it on that fence's side; the bell of a village's well (on a 3x3 cobblestone roof, in a village) gets
-    /// the gallows of the generated wells (fences, only into air) and hangs from it; any other bell stands free: `BELL_FREE`, inert as the user's rule says.
-    /// Returns whether the bell works afterwards.
+    /// Hangs the bell at (x, y, z) from a gallows over a fence post beside it (the post at (dx, dz), only into air above it and over the bell): the arm over the bell and
+    /// the top of the post are placed as fences. Returns whether the bell hangs now.
+    fn bell_gallows_over_post(&mut self, x: i32, y: i32, z: i32, (dx, dz): (i32, i32)) -> bool {
+        // (review: the post's own fence id is used, so a nether brick fence stays one; the cell above the bell may hold a replaceable plant or a snow layer)
+        let post = self.get_block(x + dx, y, z + dz);
+        let above = self.get_block(x, y + 1, z);
+        if !vb::is_bell_fence(post) || !matches!(above, 0 | 31 | 32 | 78) {
+            return false;
+        }
+        // the top of the post is only cosmetic: placed where it is air, never a reason to fail (a torch or a lantern on the post stays)
+        if self.get_block(x + dx, y + 1, z + dz) == 0 {
+            self.set_block_with_metadata(x + dx, y + 1, z + dz, post, 0, 3);
+        }
+        self.set_block_with_metadata(x, y + 1, z, post, 0, 3);
+        self.bell_mount_ok(vb::BELL_CEILING, x, y, z)
+    }
+
+    /// The one-time conversion of a bell of an older world: the legacy floor bell (metadata 0, `BELL_GROUND`; every bell placed since holds `BELL_FREE` when it stands
+    /// free) and the legacy wall bell (metadata 2..=5, `BELL_LEGACY_WALL`, the form dropped in 0.7.16: the number says which side its fence is on). A solid block or a
+    /// fence above hangs it under that; a fence post beside it (the wall bell's own fence, or one next to a floor bell) gets an arm over the bell and hangs it from that;
+    /// the bell of a village's well (on a 3x3 cobblestone roof, in a village) gets the gallows of the generated wells (fences, only into air) and hangs from it; any
+    /// other bell stands free: `BELL_FREE`, inert as the user's rule says. Returns whether the bell works afterwards.
     pub(in crate::world) fn bell_migrate_legacy(&mut self, x: i32, y: i32, z: i32) -> bool {
         use crate::block::is_solid;
+        let meta = self.get_block_metadata(x, y, z);
         let set = |w: &mut World, meta: i32| w.set_block_with_metadata(x, y, z, vb::BELL, meta, 3);
         if self.bell_mount_ok(vb::BELL_CEILING, x, y, z) {
             set(self, vb::BELL_CEILING);
             return true;
         }
-        for face in 2..=5 {
-            if self.bell_mount_ok(face, x, y, z) {
-                set(self, face);
+        // a fence post beside it: its own for a wall bell, else the first one around
+        let sides: Vec<(i32, i32)> = match vb::bell_legacy_wall_side(meta) {
+            Some(side) => vec![side],
+            None => vec![(1, 0), (-1, 0), (0, 1), (0, -1)],
+        };
+        for side in sides {
+            if self.bell_gallows_over_post(x, y, z, side) {
+                set(self, vb::BELL_CEILING);
                 return true;
             }
         }
@@ -111,26 +138,29 @@ impl World {
                 return true;
             }
         }
+        // (review: the last resort for a legacy wall bell: its side fence is still there, so it stays a working wall bell instead of the inert BELL_FREE)
+        if vb::BELL_LEGACY_WALL.contains(&meta) && self.bell_mount_ok(meta, x, y, z) {
+            return true;
+        }
         set(self, vb::BELL_FREE);
         false
     }
 
-    /// The metadata of a bell placed at (x, y, z) by a click on `face` of the neighbour: on the side of a fence it hangs from there; under a block or a fence it
-    /// hangs; else it stands on the ground (and is inert).
+    /// The metadata of a bell placed at (x, y, z) by a click on `face` of the neighbour: under a block or a fence (whichever side was clicked, except the top of the block
+    /// below) it hangs; else it stands on the floor (and is inert). There is no wall form (0.7.16).
     pub(in crate::world) fn bell_placement_meta(&mut self, x: i32, y: i32, z: i32, face: i32) -> i32 {
-        if (2..=5).contains(&face) && self.bell_mount_ok(face, x, y, z) {
-            return face;
-        }
         if face != 1 && self.bell_mount_ok(vb::BELL_CEILING, x, y, z) {
             return vb::BELL_CEILING;
         }
         vb::BELL_FREE
     }
 
-    /// A neighbour of the bell changed: a hanging bell that lost its support drops (a ground bell stays as it is).
+    /// A neighbour of the bell changed: a hanging bell that lost its support drops (a floor bell stays as it is); a legacy wall bell is converted.
     pub(in crate::world) fn bell_neighbor_changed(&mut self, x: i32, y: i32, z: i32) {
         let meta = self.get_block_metadata(x, y, z);
-        if meta != vb::BELL_GROUND && meta != vb::BELL_FREE && !self.bell_mount_ok(meta, x, y, z) {
+        if vb::BELL_LEGACY_WALL.contains(&meta) {
+            self.bell_migrate_legacy(x, y, z);
+        } else if meta != vb::BELL_GROUND && meta != vb::BELL_FREE && !self.bell_mount_ok(meta, x, y, z) {
             self.break_block(x, y, z);
         }
     }
@@ -293,12 +323,11 @@ mod tests {
         w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 1, 3);
         assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
-        // and so does one on the side of a fence
+        // a legacy wall bell (the dropped form) with no fence beside it is converted to the floor form: inert
         w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
-        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "no fence on its east side yet");
-        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
-        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]));
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), None, "no fence on its east side");
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
     }
 
     /// Playtest 1115 review (3): a bell of an older world (metadata 0) is migrated once, the first time it is looked at.
@@ -314,12 +343,22 @@ mod tests {
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
         assert!(w.bell_functions(10, 64, 10));
         assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
-        // a fence beside it (east): a side bell, the fence on the side the number points away from
+        // a fence post beside it (east), air above both: the arm and the top of the post are added, it hangs (no wall form any more)
         w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
         assert!(w.bell_functions(10, 64, 10));
-        assert_eq!(w.get_block_metadata(10, 64, 10), 4);
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
+        assert_eq!((w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (85, 85), "the arm over the bell and the post's top");
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 65, 10, 0, 0, 3);
+        // a fence post beside it whose top holds another block (review: the post's top is cosmetic): the arm is placed all the same, it hangs
+        w.set_block_with_metadata(11, 65, 10, 4, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block_metadata(10, 64, 10), w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (vb::BELL_CEILING, 85, 4));
+        w.set_block_with_metadata(11, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         // free-standing: marked inert, and stays so (no migration again)
         w.set_block_with_metadata(11, 64, 10, 0, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
@@ -391,5 +430,85 @@ mod tests {
         let mut w = village_with_bell(true);
         w.bell_ring(10, 64, 10, Some("Whoever"));
         assert_eq!(w.vox.as_ref().unwrap().rt.show.get(&4), Some(&(show_kind::CALL, 1_600)));
+    }
+
+    /// Playtest 0.7.16 item 14: a bell of an older world in the dropped wall form (metadata 2..=5) is converted to the nearest valid form: hung from a gallows over its
+    /// own fence post when there is room, under a block above, else the floor form; a neighbour changing converts it too, and it never drops for it.
+    #[test]
+    fn a_legacy_wall_bell_is_converted_to_the_nearest_valid_form() {
+        // (meta, the side its fence is on)
+        for (meta, (dx, dz)) in [(2, (0, 1)), (3, (0, -1)), (4, (1, 0)), (5, (-1, 0))] {
+            // its fence post with room above: an arm and the post's top, the hanging form
+            let mut w = village_with_bell(true);
+            w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+            w.set_block_with_metadata(10 + dx, 64, 10 + dz, 85, 0, 3);
+            w.set_block_with_metadata(10, 64, 10, BELL, meta, 3);
+            assert!(w.bell_functions(10, 64, 10), "meta {meta}");
+            assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING, "meta {meta}");
+            assert_eq!(w.get_block(10, 65, 10), 85, "meta {meta}: the arm");
+            // a block above: under it
+            let mut w = village_with_bell(true);
+            w.set_block_with_metadata(10 + dx, 64, 10 + dz, 85, 0, 3);
+            w.set_block_with_metadata(10, 64, 10, BELL, meta, 3);
+            assert!(w.bell_functions(10, 64, 10), "meta {meta}");
+            assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING, "meta {meta}");
+            // the fence is gone and nothing above: the floor form, and the bell stays (it is not dropped)
+            let mut w = village_with_bell(true);
+            w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+            w.set_block_with_metadata(10, 64, 10, BELL, meta, 3);
+            w.neighbor_changed(10, 64, 10, 0);
+            assert_eq!((w.get_block(10, 64, 10), w.get_block_metadata(10, 64, 10)), (BELL, vb::BELL_FREE), "meta {meta}");
+            assert!(!w.bell_functions(10, 64, 10));
+        }
+        // no wall form is ever made: a click on a fence's side gives the floor form (or hangs under a block above)
+        let mut w = flat_world();
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        for face in 2..=5 {
+            assert_eq!(w.bell_placement_meta(10, 64, 10, face), vb::BELL_FREE, "face {face}");
+        }
+        w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
+        assert_eq!(w.bell_placement_meta(10, 64, 10, 4), vb::BELL_CEILING);
+        assert_eq!(w.bell_placement_meta(10, 64, 10, 1), vb::BELL_FREE, "the top of the block below");
+    }
+
+    /// Review (MED): converting a wall bell never leaves the village without its heart for a cosmetic reason: a torch on the post, a slab or a torch over the bell, a
+    /// nether brick fence, tall grass above.
+    #[test]
+    fn a_legacy_wall_bell_with_a_torch_or_a_slab_around_it_still_works() {
+        // a torch on the post's top: the arm is placed all the same
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(11, 65, 10, 50, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10), "a torch on the post");
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
+        assert_eq!(w.get_block(11, 65, 10), 50, "the torch stays");
+        // the post's own id: a nether brick fence stays one
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 113, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (113, 113));
+        // tall grass above the bell is replaced by the arm
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 31, 1, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block(10, 65, 10), w.get_block_metadata(10, 64, 10)), (85, vb::BELL_CEILING));
+        // water (not air, not replaceable, not solid) above the bell cannot take the arm: the wall bell stays as it is and works (its side fence is there)
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 9, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10), "the legacy wall bell is kept");
+        assert_eq!(w.get_block_metadata(10, 64, 10), 4);
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]), "the village keeps its heart");
+        // ... and once the fence is gone it is the floor form
+        w.set_block_with_metadata(11, 64, 10, 0, 0, 3);
+        assert!(!w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
     }
 }

@@ -288,7 +288,7 @@ pub fn class(phase: u8) -> u8 {
     use super::schedule::*;
     match phase {
         PHASE_EVENT | PHASE_MUSTER => 0,
-        PHASE_GEAR | PHASE_PATROL | PHASE_SUPPORT | PHASE_POST => 1,
+        PHASE_GEAR | PHASE_PATROL | PHASE_SUPPORT | PHASE_POST | PHASE_ALERT => 1,
         PHASE_SLEEP | PHASE_MEAL => 2,
         PHASE_DELIVER => 3,
         // (VOX-THREATS: a mason's repair is work)
