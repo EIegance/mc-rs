@@ -532,7 +532,6 @@ mod tests {
     use super::*;
     use crate::entity::Goal;
     use crate::vox_ext::VoxWorld;
-    use crate::block_entity::BlockEntity;
     use mc_backports::ids;
 
     fn cfg0() -> VoxConfig {
@@ -953,102 +952,8 @@ mod tests {
             }
         }
     }
-
-    // ---- VOX-LIFE-2 (playtest 0717 item 18): a big village ----
-
-    fn chest_with_bread(w: &mut World, c: [i32; 3]) {
-        put(w, c[0], c[1], c[2], 54, 0);
-        if let Some(BlockEntity::Chest(ch)) = w.get_block_entity(c[0], c[1], c[2]) {
-            for s in 0..27 {
-                ch.inventory[s] = Some(ItemStack::new(297, 32, 0));
-            }
-        }
-    }
-
-    /// `n` villagers on two rows 20 blocks south of the bell, a bread chest beside it, the gather and the meal run; returns what each tick sample saw.
-    fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, String) {
-        let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
-        bell(&mut w);
-        chest_with_bread(&mut w, [3, 61, 1]);
-        let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
-        player(&mut w);
-        let mut report = std::collections::BTreeMap::<String, u32>::new();
-        for t in from..to {
-            run(&mut w, t, 1);
-            if t % 10 != 0 {
-                continue;
-            }
-            for id in &ids {
-                let ph = phase(&w, *id);
-                let Entity::PathMob(m) = &w.entity_map[id] else { continue };
-                let (px, pz) = (m.base.x, m.base.z);
-                let mut tag = |what: &str| *report.entry(format!("{what} in phase {ph}")).or_default() += 1;
-                if let Some((target, goto)) = goal_cells(&w, *id) {
-                    if ph != super::super::schedule::PHASE_CHEST && ((target.0.pow(2) + target.2.pow(2)) < 16 || (goto.0.pow(2) + goto.2.pow(2)) < 16) {
-                        tag("goal at the bell");
-                    }
-                }
-                if (m.look.x - 0.5).hypot(m.look.z - 0.5) < 2.5 && (m.look.y - 61.5).abs() < 2.5 {
-                    tag("looks at the bell");
-                }
-                if (px - 0.5).hypot(pz - 0.5) < 2.5 {
-                    tag("stands at the bell");
-                }
-            }
-        }
-        let text = report.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
-        (w, ids, text)
-    }
-
-    #[test]
-    fn voxlife2_probe_sixty_villagers() {
-        let (_w, _ids, text) = big_village(60, 9300, 11800);
-        assert!(text.is_empty(), "{text}");
-    }
-
-    #[test]
-    fn voxlife2_the_area_scales_with_the_crowd_and_a_small_village_keeps_the_settings() {
-        let cfg = VoxConfig::default();
-        let (r12, c12, s12, g12) = plaza_scale(&cfg, 12);
-        assert_eq!((r12, c12, s12, g12), (cfg.plaza_radius, cfg.plaza_max_cells, cfg.plaza_max_spots, cfg.plaza_spot_spacing), "12 villagers: the settings");
-        let mut last = (0, 0, 0);
-        for n in [12, 24, 40, 60, 80, 200] {
-            let (r, c, s, _) = plaza_scale(&cfg, n);
-            assert!(r >= last.0 && c >= last.1 && s >= last.2 && r <= 32 && c <= 4096, "{n}: {r} {c} {s}");
-            last = (r, c, s);
-        }
-        let (r60, _, s60, g60) = plaza_scale(&cfg, 60);
-        assert!(r60 >= 15 && s60 >= 40 && g60 >= 4, "{r60} {s60} {g60}");
-    }
-
-    #[test]
-    fn voxlife2_sixty_villagers_get_a_wide_area_with_a_spot_for_every_group() {
-        let mut w = flat(cfg0());
-        bell(&mut w);
-        for i in 0..60 {
-            villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, Prof::Unemployed);
-        }
-        let cfg = w.vox.as_ref().unwrap().cfg.clone();
-        w.plaza_ensure(&cfg, [0, 61, 0], 0);
-        let p = plaza_of(&w);
-        assert!(p.radius >= 15, "{}", p.radius);
-        assert_eq!(p.members.len(), 20, "60 gatherers: 20 groups of about 3");
-        assert!(p.spots.len() >= 20 && p.round == 20, "a spot for every group in a round: {} {}", p.spots.len(), p.round);
-        // the spots reach across the wide area, none beside the bell, none closer than the crowd's 4 blocks to another of its round
-        let far = p.spots.iter().map(|s| (d2xz(*s, [0, 61, 0]) as f64).sqrt()).fold(0.0, f64::max);
-        assert!(far >= 12.0, "the farthest spot is {far:.1} blocks from the bell");
-        assert!(p.spots.iter().all(|s| d2xz(*s, [0, 61, 0]) >= 16 && d2xz(*s, [0, 61, 0]) <= i64::from(p.radius) * i64::from(p.radius)));
-        for (i, a) in p.spots.iter().enumerate() {
-            for b in &p.spots[..i] {
-                assert!(d2xz(*a, *b) >= 16, "{a:?} {b:?}");
-            }
-        }
-        // the first round's 20 spots: the groups stand all over the area, mean distance well beyond the old 10-block disc's middle
-        let mean = p.spots.iter().take(20).map(|s| (d2xz(*s, [0, 61, 0]) as f64).sqrt()).sum::<f64>() / 20.0;
-        assert!(mean >= 8.0, "mean {mean:.1}");
-        // the Social flag counts the whole wide area, not only the old radius
-        let c = [13, 61, 0];
-        let key = plaza_key([0, 61, 0]);
-        assert!(w.vox.as_ref().unwrap().rt.plazas[&key].radius >= 13 && in_plaza_radius(&cfg, w.vox.as_ref().unwrap().rt.plazas[&key].radius, (0, 61, 0), (c[0], c[1], c[2])));
-    }
 }
+
+#[cfg(test)]
+#[path = "plaza_big_tests.rs"]
+mod big_tests;
