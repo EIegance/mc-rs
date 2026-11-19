@@ -32,9 +32,10 @@ pub fn levels_of(edge: u32) -> u32 {
 
 /// The anisotropy of the filtered sampler (capped by the device; `MC_LOD_ANISO` overrides it for measurements).
 pub const ANISOTROPY: f32 = 4.0;
-/// The look's start values (the shader reads them from the frame's look lane): the noise intensity, the point tier's limit in texels a pixel, the gradient
-/// bias of the filtered tier (0.5: one level sharper than the footprint says).
-pub const NOISE_INTENSITY: f32 = 1.0;
+/// The look's start values (the shader reads them from the frame's look lane): the far levels' per-voxel luminance variation (far-look slice, user 2026-11-18:
+/// DH-style, about 5 %; level 0 has none, the grain of the old tier C is gone), the point tier's limit in texels a pixel, the gradient bias of the filtered tier
+/// (0.5: one level sharper than the footprint says).
+pub const VARIATION: f32 = 0.05;
 pub const TIER_A_RATE: f32 = 2.0;
 pub const GRAD_BIAS: f32 = 0.5;
 /// LK-3: the scale of the layers of leaves a face stands for (`n = 1 + K * depth * voxel * fill`), and the shade of the leaves a filtered face's holes show
