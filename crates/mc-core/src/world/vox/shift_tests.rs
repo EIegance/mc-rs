@@ -40,7 +40,12 @@ fn guard(w: &mut World, post: [i32; 3], x: f64, z: f64, bed_at: Option<[i32; 3]>
         bed(w, b[0], b[2]);
         v.bed = Some(b);
     }
-    spawn(w, x, z, v)
+    let id = spawn(w, x, z, v);
+    // (the test world gives every villager the same uuid: distinct ones, as the game's random ones are)
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.base.uuid = (0x1234_5678 + (id as i64) * 7919, 0x9e37_79b9 ^ (id as i64) * 104_729);
+    }
+    id
 }
 
 /// `n` guards with posts at z -12 and beds at z 12; the village's guard list is set as the dawn pass makes it. Returns (ids, beds) in spawn order.
@@ -120,8 +125,15 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
     run(&mut w, D2 + 11990, 3000);
     assert_eq!(vox_of(&w, g).duty, duty::ON, "geared for the night");
     assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0);
-    run(&mut w, D2 + 22900, 3300);
-    assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}", at(&w, g), phase_num(&w, g));
+    let mut trace = vec![];
+    for k in 0..33 {
+        run(&mut w, D2 + 22900 + k * 100, 100);
+        let v = vox_of(&w, g);
+        trace.push(format!("t{} ph{:?} duty{} flags{:x} ({:.0},{:.0})", D2 + 22900 + k * 100 + 100, phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2));
+    }
+    assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}
+{}", at(&w, g), phase_num(&w, g), trace.join("
+"));
     assert_eq!(vox_of(&w, g).duty, duty::OFF);
 }
 
