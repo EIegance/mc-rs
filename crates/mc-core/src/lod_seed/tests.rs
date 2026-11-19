@@ -829,11 +829,29 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
         }
         info(81, g, WorldBounds::VANILLA)
     };
+    // (chunks whose middle column is hills: the world's land is sparse)
+    let land: Vec<(i32, i32)> = {
+        let mut s = Sampler::new(&hills(None)).unwrap();
+        let mut v = Vec::new();
+        'scan: for cz in -16..16 {
+            for cx in -16..16 {
+                let (ids, _) = s.raw(cx, cz);
+                if i32::from(ids[8 << 4 | 8]) == biome::EXTREME_HILLS {
+                    v.push((cx, cz));
+                    if v.len() == 8 {
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        v
+    };
+    assert_eq!(land.len(), 8, "hills land near the origin");
     // (the highest non-snow block of the sample, the snow layers and how many lie under `above`, the solid blocks at or over it)
     let sample = |i: &SeedInfo, above: i32| {
         let mut s = Sampler::new(i).unwrap();
         let (mut snow, mut low, mut tops, mut max_y, mut with_cells) = (0usize, 0usize, 0usize, 0i32, 0usize);
-        for (cx, cz) in [(0, 0), (3, 1), (-4, 2), (6, -5), (9, 9), (-8, -8), (12, 3), (2, 14)] {
+        for &(cx, cz) in &land {
             let c = s.column(cx, cz);
             with_cells += usize::from(s.cells.is_some());
             for (si, slab) in c.slabs.iter().enumerate() {
