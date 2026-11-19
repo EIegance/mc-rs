@@ -1124,7 +1124,7 @@ mod tests {
     /// box was at depth 0). The box is above every icon, and each VOX screen that queues icons draws its tooltip after the icons' flush, with nothing drawn after.
     #[test]
     fn a_tooltip_is_drawn_above_the_icons_and_after_them() {
-        assert!(TOOLTIP_Z > vp::ICON_Z + 50.0, "above the icons, even with the glint's shift");
+        const { assert!(TOOLTIP_Z > vp::ICON_Z + 50.0, "above the icons, even with the glint's shift") };
         for (name, src) in [("ledger", include_str!("vox_ledger_screen.rs")), ("station", include_str!("vox_station_screen.rs"))] {
             let src = src.split("\nmod tests {").next().unwrap();
             let flush = src.rfind("icons.flush(ctx)").unwrap_or_else(|| panic!("{name}: queues icons"));
