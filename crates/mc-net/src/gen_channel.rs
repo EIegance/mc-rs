@@ -10,7 +10,7 @@
 //!   `mc-core`: seed, bounds, engine and sampler versions, the deflated config), at most [`FRAGMENT`] bytes each, in order. A new `serial` starts a
 //!   new message (a config published while the client is in the world, or a new world): the client drops what it held of the old one.
 //!
-//!   The whole message may end with the world identity stamp (LOD world id, COMPAT 43): the marker `WID1` and a u64, the id the server saved in its world folder. A
+//!   The whole message may end with the world identity stamp (LOD world id, COMPAT 44): the marker `WID1` and a u64, the id the server saved in its world folder. A
 //!   client keys its client-built LOD cache by it, so a world reset with the same seed and config is a fresh cache; an older client ignores the bytes after the
 //!   deflated config, and a server that sends none (an older one) leaves the key as it was.
 //!

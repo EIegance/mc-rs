@@ -7,7 +7,7 @@ Finding (6) of `U:/mcwt/reports/lod-keep-review.md`: a server world reset with t
   server paths both have the folder; a file is the same pattern as `lod/uid.txt`).
 - **Wire**: appended to the `MCRS|Gen` whole message (the `SeedInfo` wire form) as `WID1` + u64, after the deflated config. No new channel or packet kind:
   an older client's zlib read stops at the stream end and ignores the trailer; a client reading an older server's message finds no marker and gets `None`.
-  COMPAT 42 -> 43 (changed payload). No version kick.
+  COMPAT 43 -> 44 (changed payload; renumbered at integ-b22, main was already 43). No version kick.
 - **Key**: `SeedInfo::world64()` (the `client-built-<key>` folder name and the "another world" reopen check) folds the id in when present; with none it is
   byte-identical to before. `lineage64` and the section `stamp` do not use it (config identity stays the config's).
 - **Single player**: `SeedInfo::from_save` reads the file when present, so the single-player info carries the same stamp. Its LOD cache lives inside the
