@@ -947,4 +947,56 @@ mod tests {
             }
         }
     }
+
+    // ---- VOX-LIFE-2 (playtest 0717 item 18): a big village ----
+
+    fn chest_with_bread(w: &mut World, c: [i32; 3]) {
+        put(w, c[0], c[1], c[2], 54, 0);
+        if let Some(BlockEntity::Chest(ch)) = w.get_block_entity(c[0], c[1], c[2]) {
+            for s in 0..27 {
+                ch.inventory[s] = Some(ItemStack::new(297, 32, 0));
+            }
+        }
+    }
+
+    /// `n` villagers on two rows 20 blocks south of the bell, a bread chest beside it, the gather and the meal run; returns what each tick sample saw.
+    fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, String) {
+        let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
+        bell(&mut w);
+        chest_with_bread(&mut w, [3, 61, 1]);
+        let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -30.5 + (i % 30) as f64 * 2.0, 20.5 + (i / 30) as f64 * 2.0, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
+        player(&mut w);
+        let mut report = std::collections::BTreeMap::<String, u32>::new();
+        for t in from..to {
+            run(&mut w, t, 1);
+            if t % 10 != 0 {
+                continue;
+            }
+            for id in &ids {
+                let ph = phase(&w, *id);
+                let Entity::PathMob(m) = &w.entity_map[id] else { continue };
+                let (px, pz) = (m.base.x, m.base.z);
+                let mut tag = |what: &str| *report.entry(format!("{what} in phase {ph}")).or_default() += 1;
+                if let Some((target, goto)) = goal_cells(&w, *id) {
+                    if ph != super::super::schedule::PHASE_CHEST && ((target.0.pow(2) + target.2.pow(2)) < 16 || (goto.0.pow(2) + goto.2.pow(2)) < 16) {
+                        tag("goal at the bell");
+                    }
+                }
+                if (m.look.x - 0.5).hypot(m.look.z - 0.5) < 2.5 && (m.look.y - 61.5).abs() < 2.5 {
+                    tag("looks at the bell");
+                }
+                if (px - 0.5).hypot(pz - 0.5) < 2.5 {
+                    tag("stands at the bell");
+                }
+            }
+        }
+        let text = report.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
+        (w, ids, text)
+    }
+
+    #[test]
+    fn voxlife2_probe_sixty_villagers() {
+        let (_w, _ids, text) = big_village(60, 9300, 11800);
+        assert!(text.is_empty(), "{text}");
+    }
 }
