@@ -36,8 +36,8 @@ fn in_wall_plain(w: &mut World, e: &EntityBase, eye_y: f64) -> bool {
 fn in_wall_matches_the_eight_point_loop() {
     let mut rng = Lcg(7);
     let mut w = World::new(true);
-    for cx in -1..1 {
-        for cz in -1..1 {
+    for cx in -2..2 {
+        for cz in -2..2 {
             w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
         }
     }
@@ -68,6 +68,8 @@ fn in_wall_matches_the_eight_point_loop() {
 fn in_wall_over_an_unloaded_chunk_and_odd_positions_agrees() {
     let mut w = World::new(true);
     w.insert_chunk(crate::chunk::Chunk::empty(0, 0));
+    // (a column that is not loaded reads as air, not as a crash)
+    w.empty_for_missing = true;
     let mut m = w.new_animal(MobKind::Zombie, 0.0, 64.0, 0.0);
     for (x, y, z) in [(40.0, 64.0, 40.0), (f64::NAN, 64.0, 1.0), (1.0, f64::INFINITY, 1.0), (1.0, -5.0, 1.0), (1.0, 400.0, 1.0)] {
         World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
