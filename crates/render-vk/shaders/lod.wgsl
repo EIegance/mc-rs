@@ -107,7 +107,9 @@ const LEAF_BEHIND_SHADE: f32 = 0.8;
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
 const SNOW_CAP: f32 = 0.92;
 // far-look slice: the whitening of the SIDES of a cold far leaf voxel (the opaque far canopy no longer shows the white behind its holes), at the full far px ramp
-const SNOW_CAP_SIDE: f32 = 0.55;
+const SNOW_CAP_SIDE: f32 = 0.8;
+// ... and how far the snow takes the directional face shade toward 1 (a lit snow side is not grey): the share of the cap
+const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
 const SNOW_PX_NEAR: f32 = 0.08;
 const SNOW_PX_FAR: f32 = 0.2;
@@ -830,6 +832,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         tint_rgb = vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0;
     }
     let water_pass = frame.misc.w >= 0.5;
+    var snow_amt = 0.0;
     if (!water_pass) {
         col = vec4<f32>(col.rgb * tint_rgb, col.a);
         // far-look slice: the subtle per-voxel luminance variation of the far levels (a voxel under VAR_PX0 pixels shows none: it would only shimmer)
@@ -851,11 +854,12 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let ramp = smoothstep(SNOW_PX_NEAR, SNOW_PX_FAR, px_blocks);
             let cap = select(SNOW_CAP_SIDE * ramp, mix(SNOW_CAP_NEAR, SNOW_CAP, ramp), in.face == 1u) * cold;
             col = vec4<f32>(mix(col.rgb, SNOW_COLOR * (0.8 + 0.5 * dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11))), cap), col.a);
+            snow_amt = cap;
         }
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     // (vanilla's crossed squares take no directional shade)
-    var rgb = col.rgb * lm_color(light) * select(shade[in.face], 1.0, is_card);
+    var rgb = col.rgb * lm_color(light) * select(mix(shade[in.face], 1.0, SNOW_LIFT * snow_amt), 1.0, is_card);
     var water = vec4<f32>(0.0);
     if (water_pass) {
         // the water pass: the exact renderer's colour formula (`parts/seam.wgsl`), so the two waters meet on the same numbers
