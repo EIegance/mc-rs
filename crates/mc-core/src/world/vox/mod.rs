@@ -41,6 +41,7 @@ pub mod pens;
 pub mod plaza;
 pub mod poi;
 pub mod rules;
+pub mod scaffold;
 pub mod scan;
 pub mod schedule;
 pub mod show;
@@ -66,6 +67,8 @@ mod tests;
 mod walk_tests;
 #[cfg(test)]
 mod bed_pose_tests;
+#[cfg(test)]
+mod scaffold_tests;
 #[cfg(test)]
 mod beats_tests;
 #[cfg(test)]

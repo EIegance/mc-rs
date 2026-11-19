@@ -20,6 +20,7 @@
 
 pub mod aware;
 pub mod damage;
+pub mod scaffold;
 // VOX-SIEGE: the siege's logistics (the plan, the fair-spawn and targeting rules, the siege works)
 pub mod siege;
 
@@ -358,6 +359,8 @@ pub struct ThreatState {
     /// VOX-SIEGE: the blocks the horde added (ramp dirt). Never in the ledger; they crumble when the siege is over and outlive the threat record's
     /// reset like the ledger does.
     pub works: siege::Works,
+    /// VOX-SCAFFOLD: the dirt the masons built to reach a repair (or to climb out of a hole) and have not taken away yet. Outlives the threat.
+    pub scaffold: scaffold::Scaffold,
 }
 
 impl ThreatState {
@@ -373,6 +376,7 @@ impl ThreatState {
             wealth: self.wealth,
             ledger: self.ledger.clone(),
             works: self.works.clone(),
+            scaffold: self.scaffold.clone(),
             ..Default::default()
         }
     }
@@ -414,7 +418,8 @@ impl ThreatState {
             b8(self.lost_villagers) | b8(self.lost_guards) << 8 | b8(self.lost_livestock) << 16,
             // (reserved: the off-screen results of an unloaded village were dropped, user 2026-11-17; nothing is saved here)
             0,
-            0,
+            // VOX-SCAFFOLD: how many scaffold cells follow the ledger (an older save has 0 here: no scaffold)
+            self.scaffold.cells.len() as i32,
             a[0],
             a[1],
             a[2],
@@ -429,6 +434,7 @@ impl ThreatState {
         ];
         debug_assert_eq!(o.len(), HEAD);
         self.ledger.encode_into(&mut o);
+        self.scaffold.encode_into(&mut o);
         // VOX-SIEGE: the siege works, a tail after the ledger (absent when empty)
         self.works.encode_into(&mut o);
         o
@@ -459,7 +465,8 @@ impl ThreatState {
             livestock: (a[25] >> 8) & 0xFF,
             wealth: ((a[25] >> 16) & 0xFF).min(100) as u8,
             ledger: damage::Ledger::decode(&a[HEAD..]),
-            works: siege::Works::decode(a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..])..).unwrap_or(&[])),
+            scaffold: scaffold::Scaffold::decode(a[16], a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..])..).unwrap_or(&[])),
+            works: siege::Works::decode(a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..]) + scaffold::Scaffold::saved_ints(a[16])..).unwrap_or(&[])),
         }
     }
 }
@@ -912,6 +919,8 @@ mod tests {
         s = ThreatState { points: a.points(), points_left: 7, assault: a, defences: Some(Defences { morale: 77, wall_thick: 3, gate: true, ..fort() }), masons: 2, livestock: 9, wealth: 55, ..s };
         s.lost_guards = 1;
         assert!(s.ledger.record(damage::Entry::broken([1, 64, -3], 5, 2, damage::Cause::Blast), 5, 120_000));
+        s.scaffold.cells = vec![[2, 64, 2], [2, 65, 2]];
+        s.works = siege::Works { cells: vec![[9, 64, 9]], day: 5, placed: 1, crumbled_at: 0 };
         assert_eq!(ThreatState::decode(&s.encode()), s);
         assert_eq!(ThreatState::decode(&[]), ThreatState::default());
         assert_eq!(ThreatState::decode(&[99, 1, 2]), ThreatState::default());
@@ -919,6 +928,7 @@ mod tests {
         let n = s.ended(9).next(Kind::Wolves, 12, 1, Assault { wolves: 4, ..Default::default() });
         assert_eq!((n.last_end_day, n.born_day, n.masons, n.points, n.act), (9, 3, 2, 4, Act::Tell));
         assert_eq!(n.ledger, s.ledger);
+        assert_eq!(n.scaffold, s.scaffold, "the scaffold outlives the threat");
         assert_eq!(n.defences, s.defences);
     }
 }
