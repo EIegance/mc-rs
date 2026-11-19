@@ -3,6 +3,7 @@
 
 use super::walk_tests::{at, dist, flat, put, run, spawn, vox_of};
 use super::*;
+use crate::entity::Goal;
 use crate::vox_ext::types::{duty, flag};
 
 fn phase_of(w: &World, id: u64) -> String {

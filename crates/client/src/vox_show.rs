@@ -553,6 +553,19 @@ mod tests {
         assert_eq!(swing_arms(&armed, true), ArmsMode::Weapon);
     }
 
+    /// Playtest 0.7.16 item 9: a guard in combat (the fight bit) is drawn with the attacking arms even bare-handed and unarmoured, outside any swing.
+    #[test]
+    fn a_fighting_guard_opens_its_arms_whatever_it_holds() {
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        assert!(!VoxLook::of(&v, 0, 0.0, 0).fighting);
+        v.flags |= mc_core::vox_ext::types::flag::FIGHTING_NOW;
+        let look = VoxLook::of(&v, 0, 0.0, 0);
+        assert!(look.fighting);
+        let bare = GuardGear::default();
+        assert_eq!(swing_arms(&bare, look.fighting), ArmsMode::Hang, "not the folded arms");
+    }
+
     #[test]
     fn guards_and_bandits_wear_the_blank_robe_not_the_smiths_apron() {
         assert_eq!(villager_texture(3, Some(Prof::Guard)), BLANK_TEXTURE);

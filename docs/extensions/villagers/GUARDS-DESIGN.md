@@ -108,3 +108,12 @@ Ledger tab. Take from C later only the patrol standard as an OPTIONAL route (a g
 9. Coverage reward? **Safety +5 and half the hostile spawns in the inner band of covered sectors** / safety only / none (kills are
    reward enough).
 10. Badge look? **Helmet plume/crest + tunic band by rank** / a small banner on the back of officers / rank in the name tag only.
+
+## 8. Playtest 0.7.16 rules (user 2026-11-18; branch vox-guard-fix; consts in world/vox/guards.rs, no settings)
+- **The post is a brief visit.** A guard on duty never stands at its post: after the gear visit it musters and patrols; a guard that does not go out (garrison, low morale, no way out) walks the watch's rounds. The gear visit of a patrol is made together at ONE post per patrol (the post of its best-ranked member that has one, picked at the muster, runtime only: VoxRuntime.patrol_post); each guard's own post stays the store of its gear. A guard in no patrol, or after a reload, gears up at its own post.
+- **Alert.** A monster that hurts a villager, a siege, or a monster inside the village raises the village's guard alert for 600 ticks (VoxRuntime.guard_alert, renewed by each attack; a ringing alarm counts too). Every guard wakes (a sleeper leaves its bed), puts its gear on in 6 ticks where it stands (not the 20-tick visit at the post), and goes at combat speed to the cell of the attack; a geared guard out on its patrol goes on with it. The guards' own target goals do the fighting.
+- **A guard fights back at any activity** (work, asleep, gearing): the revenge and monster target goals and the attack goal outrank the schedule goal.
+- **Range:** target range on duty 16 -> 20, off duty 8 -> 10 (also applied to guards loaded from older saves).
+- **Speed:** the attack goals' and tactics' speed factor 1.0 / 1.2 -> 0.68 (COMBAT_SPEED): about 5.0 blocks/s (a zombie 2.3, a walking villager 4.0, a sprinting player 5.6).
+- **Arms:** a guard with an attack target is drawn with the attacking arms whatever it holds (metadata index 17, bit 17).
+- **Doors:** a door or gate a villager moves plays at volume 0.5 (VILLAGER_DOOR_VOLUME) with the overhaul on; players' doors are unchanged.
