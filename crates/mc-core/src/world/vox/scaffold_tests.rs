@@ -6,6 +6,7 @@
 use super::walk_tests::{at, flat, put, run, spawn, vox_of};
 use super::*;
 use crate::vox_ext::threat::damage;
+use crate::vox_ext::threat::scaffold as sc;
 use crate::vox_ext::types::{flag, tier};
 use crate::vox_ext::{VoxVillage, VoxVillager};
 
