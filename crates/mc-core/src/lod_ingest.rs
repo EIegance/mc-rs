@@ -344,6 +344,7 @@ impl SeedSink {
     /// - The same lineage made by another sampler or engine version (LOD keep-cache, "regenerate only what is stale"): the older seed sections keep their stamp, stay
     ///   drawn, and the workers replace each one when its node is asked for ([`SeedSink::coverage`] says `Missing` for a stamp that is not the current one). Mixed
     ///   sections are dropped and re-imported only with a save, as above.
+    ///
     /// A cache from before the lineage marker is taken as the same lineage.
     pub fn purge_stale(&self, current: u32, lineage: u32) -> Vec<SectionKey> {
         let core = &self.0;
