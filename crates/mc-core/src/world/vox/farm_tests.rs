@@ -287,3 +287,95 @@ fn vox_h1_a_full_pocket_still_replants() {
     let dropped: i32 = w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some(&i.stack) } else { None }).filter(|st| st.id == 296).map(|st| st.size).sum();
     assert!(dropped > 0, "a wheat item entity lies near the field");
 }
+
+// ---- VOX-LIFE (playtest 0716 item 16): a 9x9 field, the 1.14 farmer's pacing ----
+
+/// What one run over a 9x9 field measured (ticks counted from the first tick of the run).
+#[derive(Debug, Default)]
+struct FieldRun {
+    /// Harvest events seen, the tick of the first and of the last one, the longest gap between two harvests.
+    harvests: usize,
+    first: i64,
+    last: i64,
+    max_gap: i64,
+    /// Blocks walked (sum of the tick-to-tick steps in x, z), and how often the farmer's claim moved to another cell.
+    walked: f64,
+    claims: usize,
+    /// Farmland cells left of the 80 at the end, stalks standing (replanted).
+    farmland: usize,
+    stalks: usize,
+}
+
+/// 9x9 farmland (x 4..=12, z -4..=4) with the composter in the middle (8, 61, 0) on a stone block; every cell ripe wheat; one farmer with seeds at the west edge.
+fn field9(cfg: VoxConfig) -> (World, u64) {
+    let mut w = flat(cfg);
+    w.log_sounds = true;
+    let comp = [8, 61, 0];
+    put(&mut w, comp[0], comp[1], comp[2], i32::from(Prof::Farmer.workstation().unwrap()), 0);
+    for x in 4..=12 {
+        for z in -4..=4 {
+            if (x, z) != (8, 0) {
+                put(&mut w, x, 60, z, 60, 7);
+                put(&mut w, x, 61, z, 59, 7);
+            }
+        }
+    }
+    let mut v = VoxVillager::fresh(0);
+    v.prof = Prof::Farmer;
+    v.job = Some(comp);
+    v.locked = true;
+    v.level = 1;
+    v.inventory = vec![ItemStack::new(295, 8, 0)];
+    let id = spawn(&mut w, 2.5, 0.5, v);
+    w.players.push((8.0, 61.0, 0.0));
+    (w, id)
+}
+
+fn run_field(w: &mut World, id: u64, ticks: i64) -> FieldRun {
+    let mut r = FieldRun::default();
+    let start = 2500;
+    let (mut seen, mut last_at, mut claim) = (0usize, 0i64, None);
+    let mut prev = {
+        let b = w.entity_map[&id].base();
+        (b.x, b.z)
+    };
+    for k in 0..ticks {
+        w.time = start + k;
+        w.day_time = start + k;
+        w.vox_tick();
+        w.tick_entities();
+        let b = w.entity_map[&id].base();
+        r.walked += ((b.x - prev.0).powi(2) + (b.z - prev.1).powi(2)).sqrt();
+        prev = (b.x, b.z);
+        let now = events(w, 2001);
+        if now > seen {
+            if seen == 0 {
+                r.first = k;
+            } else {
+                r.max_gap = r.max_gap.max(k - last_at);
+            }
+            (seen, last_at, r.last) = (now, k, k);
+        }
+        let mine = w.vox.as_ref().unwrap().rt.field_claims.iter().find(|(_, (o, _))| *o == id).map(|(c, _)| *c);
+        if mine.is_some() && mine != claim {
+            r.claims += 1;
+        }
+        if mine.is_some() {
+            claim = mine;
+        }
+        if seen >= 80 && k > r.last + 5 {
+            break;
+        }
+    }
+    r.harvests = seen;
+    r.farmland = (4..=12).flat_map(|x| (-4..=4).map(move |z| (x, z))).filter(|c| *c != (8, 0) && w.get_block(c.0, 60, c.1) == 60).count();
+    r.stalks = (4..=12).flat_map(|x| (-4..=4).map(move |z| (x, z))).filter(|c| *c != (8, 0) && w.get_block(c.0, 61, c.1) == 59).count();
+    r
+}
+
+#[test]
+fn voxlife_baseline_probe() {
+    let (mut w, id) = field9(cfg0());
+    let r = run_field(&mut w, id, 6000);
+    panic!("PROBE {r:?}");
+}
