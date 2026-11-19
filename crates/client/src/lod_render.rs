@@ -2337,6 +2337,6 @@ mod tests {
         view.update(Instant::now(), (0.0, 0.0), &p2, &[], &mut rec);
         assert!(view.requeue_pending, "the numbers changed");
         // (that update started the plan for the new numbers: the flag is taken when it is applied)
-        drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| !v.requeue_pending && v.stats().plans >= plans_before + 1);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| !v.requeue_pending && v.stats().plans > plans_before);
     }
 }
