@@ -11,6 +11,13 @@ static SLICE3_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// How often one of them skipped work (the frame's scan of the translucent sections, a sort of the colour pass, the sprites' scan).
 pub static SLICE3_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// RD80-MOVE's switches (`twinlist`, `animfast`, `tsortdue`) put back at run time (`MC_GFX_DIFF=rd80_move`, the A/B of `rd80mv_ab.py`).
+static MOVE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_move_off(off: bool) {
+    MOVE_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn set_slice3_off(off: bool) {
     SLICE3_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
 }
@@ -19,6 +26,9 @@ pub fn set_slice3_off(off: bool) {
 pub fn off(name: &str) -> bool {
     static LIST: OnceLock<String> = OnceLock::new();
     if matches!(name, "tsortquiet" | "wsortreuse" | "animseen") && SLICE3_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    if matches!(name, "twinlist" | "animfast" | "tsortdue") && MOVE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     let list = LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default());

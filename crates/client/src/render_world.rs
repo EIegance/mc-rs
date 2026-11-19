@@ -96,6 +96,16 @@ struct SortEntry {
     gen: u64,
     /// A sort of it is on the worker.
     busy: bool,
+    /// RD80-MOVE: the eye's path length (`TranslucentSort::path`) before which the section cannot need a sort (NaN: not scheduled).
+    due: f64,
+    /// RD80-MOVE: the section is in `TranslucentSort::need` (it needs a sort and none is out).
+    queued: bool,
+}
+
+impl SortEntry {
+    fn new(src: std::sync::Arc<crate::translucent_sort::SortSource>, eye: [f64; 3], gen: u64) -> Self {
+        SortEntry { src, eye, gen, busy: false, due: f64::NAN, queued: false }
+    }
 }
 
 /// The translucent sort's state (see `translucent_sort`).
@@ -114,6 +124,17 @@ struct TranslucentSort {
     /// RD80-CPU-3: the eye of the last scan that found nothing to sort and the distance it may move before an entry can need one (the scan is skipped
     /// within it); None after anything that changes an entry (a new source, a finished sort).
     quiet: Option<([f64; 3], f64)>,
+    /// RD80-MOVE: how far the eye has gone since the sort began (the sum of its steps from frame to frame: an upper bound of how far it is from where it was).
+    path: f64,
+    last_eye: Option<[f64; 3]>,
+    /// RD80-MOVE: the sections not to look at before the eye's path reaches their `due` (a min-heap on the due path length, as bits: the numbers are
+    /// never negative), the sections that came or changed and are to be looked at, and the ones that need a sort and wait for a job (`SortEntry::queued`).
+    /// Items of a section that is gone or changed are skipped when they come up (its `due` is not theirs).
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, (i32, i32, i32))>>,
+    fresh: Vec<(i32, i32, i32)>,
+    need: Vec<(i32, i32, i32)>,
+    /// RD80-MOVE: the last frame used the due-time scan (switching it, with `MC_CP3_OFF=tsortdue` or the run-time toggle, starts the schedule over).
+    due_on: bool,
 }
 
 /// PERF-STREAM: what `WorldRenderer::replace` reads off a section's layers for the occlusion culling and the section graph, made on the worker
@@ -481,6 +502,18 @@ struct WSortCache {
     pre: Vec<SectionDraw>,
     post: Vec<SectionDraw>,
     keyed: Vec<(f64, SectionDraw)>,
+    /// RD80-MOVE: set by the colour pass when `post` is the order it drew (the frame's translucent list and its sort): the depth-only twin that follows takes
+    /// `post` as its list instead of walking the translucent slots and sorting again. Cleared by the frame's other passes and by a re-sort of the window.
+    twin: Option<TwinList>,
+}
+
+/// What the depth-only pass needs besides `WSortCache::post` of the colour pass' list: its figures and the ghost setting it was made with.
+#[derive(Clone, Copy)]
+struct TwinList {
+    keep_ghosts: bool,
+    dropped: usize,
+    graph_culled: u64,
+    fog_culled: u64,
 }
 
 /// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
@@ -517,6 +550,10 @@ struct AnimSlots {
     /// sections sample. The same three again give the same answer (a sprite nobody shows stays behind for good, and the scan then went over every
     /// water and lava section of the window every frame).
     seen: Option<(u64, u64, VisStamp, u64)>,
+    /// RD80-MOVE: per animated sprite (bit), the slots that have a list and sample it (a superset: a slot that lost the sprite leaves its list when a scan
+    /// comes across it), and per slot the bits it is in the lists of (so that it is in each once). Kept in step by `refresh_slot_to` while `valid`.
+    by_bit: Vec<Vec<u32>>,
+    bits_of: Vec<u64>,
 }
 
 /// Resident pass lists (`TerrainSink::wants_slot_table`): what the opaque pass needs about the slots, kept in step by `refresh_slot_to`, so that the pass
@@ -1272,6 +1309,15 @@ impl WorldRenderer {
         if self.anim_slots.valid && self.slots[i].has_list_and_anim() && !std::mem::replace(&mut self.anim_slots.member[i], true) {
             self.anim_slots.list.push(i as u32);
         }
+        if self.anim_slots.valid && self.slots[i].has_list_and_anim() {
+            let has = self.slots[i].anim[0] | self.slots[i].anim[1];
+            let mut add = has & !self.anim_slots.bits_of[i];
+            self.anim_slots.bits_of[i] |= add;
+            while add != 0 {
+                self.anim_slots.by_bit[add.trailing_zeros() as usize].push(i as u32);
+                add &= add - 1;
+            }
+        }
     }
 
     /// PERF-GEN: makes [`AnimSlots`] from the slots if the window was made again since.
@@ -1279,11 +1325,25 @@ impl WorldRenderer {
         if self.anim_slots.valid {
             return;
         }
-        let AnimSlots { list, member, valid, .. } = &mut self.anim_slots;
+        let AnimSlots { list, member, valid, by_bit, bits_of, .. } = &mut self.anim_slots;
         list.clear();
         member.clear();
         member.extend(self.slots.iter().map(Slot::has_list_and_anim));
         list.extend(member.iter().enumerate().filter(|&(_, &m)| m).map(|(i, _)| i as u32));
+        by_bit.iter_mut().for_each(Vec::clear);
+        by_bit.resize_with(64, Vec::new);
+        bits_of.clear();
+        bits_of.resize(self.slots.len(), 0);
+        for &s in list.iter() {
+            let slot = &self.slots[s as usize];
+            let has = slot.anim[0] | slot.anim[1];
+            bits_of[s as usize] = has;
+            let mut b = has;
+            while b != 0 {
+                by_bit[b.trailing_zeros() as usize].push(s);
+                b &= b - 1;
+            }
+        }
         *valid = true;
     }
 
@@ -1405,6 +1465,21 @@ impl WorldRenderer {
             self.tsort.worker = Some(crate::translucent_sort::Worker::new(self.sink.preparer()));
         }
         let eye = [cam.0, cam.1, cam.2];
+        let due_on = !crate::cp3_switch::off("tsortdue");
+        if due_on != self.tsort.due_on {
+            // (the schedule starts over: every section is looked at once)
+            self.tsort.due_on = due_on;
+            self.tsort.heap.clear();
+            self.tsort.need.clear();
+            self.tsort.fresh.clear();
+            self.tsort.fresh.extend(self.tsort.entries.keys().copied());
+            for e in self.tsort.entries.values_mut() {
+                (e.due, e.queued) = (f64::NAN, false);
+            }
+        }
+        if let Some(p) = self.tsort.last_eye.replace(eye) {
+            self.tsort.path += (0..3).map(|i| (eye[i] - p[i]) * (eye[i] - p[i])).sum::<f64>().sqrt();
+        }
         let now = std::time::Instant::now();
         let dt_ms = self.tsort.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64() * 1000.0);
         let max_jobs = sort_jobs_for(dt_ms);
@@ -1414,6 +1489,9 @@ impl WorldRenderer {
             if let Some(e) = current {
                 self.tsort.quiet = None;
                 e.busy = false;
+                if self.tsort.due_on {
+                    self.tsort.fresh.push(done.key);
+                }
                 e.eye = done.eye;
                 if let Some(&h) = self.sections.get(&done.key) {
                     if h.0[1] != 0 {
@@ -1438,6 +1516,10 @@ impl WorldRenderer {
                 }
             }
             crate::buf_pool::give(done.buf.data);
+        }
+        if due_on {
+            self.tsort_due_jobs(eye, max_jobs);
+            return;
         }
         // (the sections to sort again, nearest first; RD80-CPU-3: nothing to do while the eye stays within the slack of the last scan that found none)
         if let Some((at, slack)) = self.tsort.quiet {
@@ -1482,6 +1564,89 @@ impl WorldRenderer {
             }
         }
         self.tsort.scratch = want;
+    }
+
+    /// RD80-MOVE: a section's sort entry comes (a new source, or a changed one): it is looked at by the next frame's sort update.
+    fn tsort_add(&mut self, key: (i32, i32, i32), entry: SortEntry) {
+        self.tsort.entries.insert(key, entry);
+        if self.tsort.due_on {
+            self.tsort.fresh.push(key);
+        }
+        self.tsort.quiet = None;
+    }
+
+    /// RD80-MOVE: the frame's sort update with a schedule. [`Self::update_translucent_sort`] used to ask every section each frame (a square root
+    /// each) whether the eye had gone far enough from where its layer was sorted for; with thousands of sections some one is always nearly there, so
+    /// the quiet slack was never long. Here each section is asked once and told when to be asked again: `translucent_sort::quiet_slack` is how far
+    /// the eye may go before the answer can change, the eye's path length (never shorter than how far it is from where it was) is the clock, and the
+    /// heap gives the sections whose time has come. The answer is the same frame by frame: a section needing a sort is found in the frame the old
+    /// scan found it, then waits in `need` for a job (nearest first, at most `max_jobs` a frame, as before).
+    fn tsort_due_jobs(&mut self, eye: [f64; 3], max_jobs: usize) {
+        let ts = &mut self.tsort;
+        let path = ts.path;
+        let mut look = std::mem::take(&mut ts.fresh);
+        while let Some(&std::cmp::Reverse((bits, key))) = ts.heap.peek() {
+            if f64::from_bits(bits) > path {
+                break;
+            }
+            ts.heap.pop();
+            if ts.entries.get(&key).is_some_and(|e| e.due.to_bits() == bits) {
+                look.push(key);
+            }
+        }
+        for &key in &look {
+            let Some(e) = ts.entries.get_mut(&key) else { continue };
+            if e.busy || e.queued {
+                continue;
+            }
+            match crate::translucent_sort::quiet_slack(eye, e.eye, key) {
+                Some(slack) => {
+                    let due = path + slack;
+                    e.due = due;
+                    ts.heap.push(std::cmp::Reverse((due.to_bits(), key)));
+                }
+                None => {
+                    e.due = f64::NAN;
+                    e.queued = true;
+                    ts.need.push(key);
+                }
+            }
+        }
+        look.clear();
+        ts.fresh = look;
+        let mut want = std::mem::take(&mut ts.scratch);
+        want.clear();
+        let entries = &ts.entries;
+        ts.need.retain(|key| entries.get(key).is_some_and(|e| e.queued));
+        ts.need.sort_unstable();
+        ts.need.dedup();
+        for &key in &ts.need {
+            if ts.entries.get(&key).is_some_and(|e| !e.busy) {
+                let c = [f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.1) * 16.0 + 8.0 - eye[1], f64::from(key.2) * 16.0 + 8.0 - eye[2]];
+                want.push((c[0] * c[0] + c[1] * c[1] + c[2] * c[2], key));
+            }
+        }
+        if want.len() > max_jobs {
+            want.select_nth_unstable_by(max_jobs, |a, b| a.0.total_cmp(&b.0));
+            want.truncate(max_jobs);
+        }
+        crate::frame_log::count("#tsort_jobs", want.len() as u64);
+        for &(_, key) in &want {
+            let Some(e) = ts.entries.get_mut(&key) else { continue };
+            if e.busy || !e.queued {
+                continue;
+            }
+            let job = crate::translucent_sort::Job { key, gen: e.gen, src: e.src.clone(), eye };
+            if ts.worker.as_ref().is_some_and(|w| w.send(job)) {
+                e.busy = true;
+                e.queued = false;
+                ts.in_flight += 1;
+                let (dx, dz) = (f64::from(key.0) * 16.0 + 8.0 - eye[0], f64::from(key.2) * 16.0 + 8.0 - eye[2]);
+                ts.jobs[usize::from(dx * dx + dz * dz > 320.0 * 320.0)] += 1;
+                ts.jobs[2] += u64::from(e.eye.iter().any(|c| c.is_nan()));
+            }
+        }
+        ts.scratch = want;
     }
 
     /// The sink's converter for the meshing workers.
@@ -1753,9 +1918,8 @@ impl WorldRenderer {
         match mesh.and_then(|m| m.sort.as_ref()) {
             Some(made) => {
                 self.tsort.next_gen += 1;
-                let e = SortEntry { src: made.src.clone(), eye: made.eye, gen: self.tsort.next_gen, busy: false };
-                self.tsort.entries.insert(key, e);
-                self.tsort.quiet = None;
+                let e = SortEntry::new(made.src.clone(), made.eye, self.tsort.next_gen);
+                self.tsort_add(key, e);
             }
             None => {
                 self.tsort.entries.remove(&key);
@@ -2122,8 +2286,12 @@ impl WorldRenderer {
         if pass == 0 {
             crate::frame_log::span("sort_take", || self.take_async_sort());
         }
+        if !self.depth_only {
+            self.wsort_cache.twin = None;
+        }
         let d = (pos.0 - self.prev_cam.0, pos.1 - self.prev_cam.1, pos.2 - self.prev_cam.2);
         if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 > 16.0 {
+            self.wsort_cache.twin = None;
             // (PERF-STREAM-2: a window that is sorted already gets its next order from the worker; a job still out holds the next trigger back)
             let later = self.async_sort.on && self.window_sorted;
             if !(later && self.async_sort.in_flight) {
@@ -2168,8 +2336,13 @@ impl WorldRenderer {
         let keep_ghosts = self.sink.wants_ghosts(pass, self.depth_only);
         // Resident pass lists: the opaque colour pass of a sink that keeps the slot table is made from bitmaps (nothing is listed, sorted or handed over)
         if pass == 0 && !self.depth_only && !keep_ghosts && self.bits_pass_possible() {
-            return self.render_pass_bits(cam, use_graph);
+            return crate::frame_log::span("t_bits", || self.render_pass_bits(cam, use_graph));
         }
+        // RD80-MOVE: the depth-only pass that follows the translucent colour pass in the same frame takes the colour pass' sorted list
+        let twin = (self.depth_only && sorted && pass == 1 && !crate::cp3_switch::off("twinlist"))
+            .then(|| self.wsort_cache.twin.take())
+            .flatten()
+            .filter(|t| t.keep_ghosts == keep_ghosts && self.wsort_cache.cam == cam);
         let mut dropped = 0usize;
         // (the glass test below looks at the ghosts too: it decides whether the depth-only pass is left out)
         let watch_glass = !sorted && pass == 1 && !self.tint_glass.is_empty();
@@ -2180,7 +2353,9 @@ impl WorldRenderer {
         let mut draws = std::mem::take(&mut self.pass_scratch);
         draws.clear();
         // (PERF-1: only the slots that have a list in this layer, in the order of `sorted`)
-        let order: &[usize] = if draw_lists() {
+        let order: &[usize] = if twin.is_some() {
+            &[]
+        } else if draw_lists() {
             if !self.listed.valid {
                 crate::frame_log::span("listed", || self.ensure_listed());
             }
@@ -2203,6 +2378,7 @@ impl WorldRenderer {
         let ring = self.ring_test.clone().or_else(crate::lod_ring::current);
         #[cfg(not(test))]
         let ring = crate::lod_ring::current();
+        crate::frame_log::span("t_list", || {
         for &s in order {
             if fast && self.vis.bits[s >> 6] >> (s & 63) & 1 == 0 {
                 continue;
@@ -2241,6 +2417,13 @@ impl WorldRenderer {
             }
             draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
         }
+        });
+        if let Some(t) = twin {
+            draws.clear();
+            draws.extend_from_slice(&self.wsort_cache.post);
+            (dropped, graph_culled, fog_culled) = (t.dropped, t.graph_culled, t.fog_culled);
+            crate::cp3_switch::hit();
+        }
         if use_graph {
             crate::section_graph::TESTED.fetch_add((draws.len() + dropped) as u64, std::sync::atomic::Ordering::Relaxed);
             crate::section_graph::CULLED.fetch_add(graph_culled, std::sync::atomic::Ordering::Relaxed);
@@ -2255,7 +2438,7 @@ impl WorldRenderer {
         // first would otherwise hide the farther one behind it along the seams.
         // The translucent sort (`translucent_sort`) replaces that: the sections far to near, each sorted inside, the colour pass first (the game draws
         // the depth-only pass after it).
-        if sorted {
+        if sorted && twin.is_none() {
             // (CLIENT-PERF-4: the colour pass sorts on keys made once, the same order as `sort_by` with the distance in the comparator; its depth-only
             // twin, which follows in the same frame with the same list and camera, takes the order the colour pass made instead of sorting again)
             crate::frame_log::span("t_wsort", || {
@@ -2279,6 +2462,9 @@ impl WorldRenderer {
                         cache.post.clear();
                         cache.post.extend_from_slice(&draws);
                     }
+                }
+                if !self.depth_only && pass == 1 {
+                    cache.twin = Some(TwinList { keep_ghosts, dropped, graph_culled, fog_culled });
                 }
             });
         }
@@ -2839,6 +3025,49 @@ impl WorldRenderer {
             }
             let mut found = 0u64;
             let mut complete = true;
+            crate::frame_log::count("#anim_behind", u64::from(behind.count_ones()));
+            crate::frame_log::count("#anim_list", self.anim_slots.list.len() as u64);
+            let mut n_vis = 0u64;
+            if !crate::cp3_switch::off("animfast") {
+                // RD80-MOVE: each sprite the texture is behind with is asked of the slots that sample it only (one list a sprite): the first visible one answers
+                // it. The answer for a sprite does not depend on the others, so the order and the early exit of the loop below do not matter. A sprite the
+                // block particles show needs no answer; then the scan is not kept (the sprites it left out are not part of what it is kept for).
+                let todo_all = behind & !mask;
+                let keep = stamp.is_some() && mask & behind == 0;
+                let slots = &self.slots;
+                let AnimSlots { by_bit, bits_of, .. } = &mut self.anim_slots;
+                let mut todo = todo_all;
+                let mut n_iter = 0u64;
+                while todo != 0 {
+                    let b = todo.trailing_zeros() as usize;
+                    todo &= todo - 1;
+                    let bit = 1u64 << b;
+                    let list = &mut by_bit[b];
+                    let mut i = 0;
+                    while i < list.len() {
+                        let s = list[i] as usize;
+                        let slot = &slots[s];
+                        n_iter += 1;
+                        if !slot.has_list_and_anim() || (slot.anim[0] | slot.anim[1]) & bit == 0 {
+                            bits_of[s] &= !bit;
+                            list.swap_remove(i);
+                            continue;
+                        }
+                        let o = slot.origin;
+                        n_vis += 1;
+                        if visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
+                            found |= bit;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                crate::frame_log::count("#anim_iter", n_iter);
+                crate::frame_log::count("#anim_vis", n_vis);
+                mask |= found;
+                self.anim_slots.seen = stamp.filter(|_| keep).map(|st| (behind, self.anim_slots.gen, st, found));
+                return self.take_sprites(native, mask);
+            }
             let AnimSlots { list, member, .. } = &mut self.anim_slots;
             let slots = &self.slots;
             let mut i = 0;
@@ -2856,6 +3085,7 @@ impl WorldRenderer {
                     continue;
                 }
                 let o = slot.origin;
+                n_vis += 1;
                 if !visible((o.0 >> 4, o.1 >> 4, o.2 >> 4)) {
                     continue;
                 }
@@ -2866,6 +3096,7 @@ impl WorldRenderer {
                     break;
                 }
             }
+            crate::frame_log::count("#anim_vis", n_vis);
             // (a scan that stopped early saw only part of the sections: not kept)
             self.anim_slots.seen = stamp.filter(|_| complete).map(|st| (behind, self.anim_slots.gen, st, found));
         }
@@ -3559,13 +3790,15 @@ mod tests {
         // PERF-GEN: section a loses its lists; the water sprite is behind but no section shows it any more, and the catch-up drops a from the index of
         // the slots with lists and sprites (b and c stay), then draws nothing
         let a_slot = r.slot_of(a).unwrap();
-        assert!(r.anim_slots.valid && r.anim_slots.member[a_slot]);
+        assert!(r.anim_slots.valid && r.anim_slots.member[a_slot] && r.anim_slots.bits_of[a_slot] != 0);
         r.replace(a, None);
         pass(&mut r, 0, &not_c);
         assert!(rec.0.borrow().is_empty(), "water is behind, fire too but its section is out of view");
-        assert!(!r.anim_slots.member[a_slot]);
-        let mut left: Vec<_> = r.anim_slots.list.iter().map(|&s| r.slots[s as usize].origin).collect();
+        // (RD80-MOVE: the per-sprite lists drop it when the scan of the water sprite's list comes across it; the old index when its scan runs)
+        assert_eq!(r.anim_slots.bits_of[a_slot], 0);
+        let mut left: Vec<_> = r.anim_slots.by_bit.iter().flatten().map(|&s| r.slots[s as usize].origin).collect();
         left.sort_unstable();
+        left.dedup();
         assert_eq!(left, vec![(16, 64, 0), (48, 64, 0)]);
         // a section that gets sprites later enters the index, once however often its slot is refreshed
         r.sections.insert(a, SectionHandle([7, 0]));
@@ -3573,6 +3806,7 @@ mod tests {
         r.refresh_slot(a_slot);
         r.refresh_slot(a_slot);
         assert_eq!(r.anim_slots.list.iter().filter(|&&s| s as usize == a_slot).count(), 1);
+        assert_eq!(r.anim_slots.by_bit.iter().flatten().filter(|&&s| s as usize == a_slot).count(), 1);
         // the window made again: the index is rebuilt from the slots at the next catch-up, with the same members
         r.reset_window();
         assert!(!r.anim_slots.valid);
@@ -4126,6 +4360,65 @@ mod tests {
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
     }
 
+    /// RD80-MOVE: the due-time schedule of the translucent sort finds a section that needs a sort in the frame the full scan would: no section that is
+    /// not waiting for a job (`queued`) has `moved_enough`, over a random walk of the eye with new sections coming, and sorted ones (a new `eye`)
+    /// being scheduled again.
+    #[test]
+    fn the_due_schedule_never_misses_a_section_the_full_scan_finds() {
+        let mut t = render_gl::Tesselator::new();
+        t.begin();
+        for (y, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            t.vertex_uv(2.0, y, z, 0.0, 0.0);
+        }
+        let src = std::sync::Arc::new(crate::translucent_sort::SortSource::new(t.take()));
+        let mut r = headless_with(0, Box::new(Rec::default()));
+        r.tsort.due_on = true;
+        // (a small deterministic generator)
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut eye = [0.0f64, 70.0, 0.0];
+        for k in 0..400 {
+            let key = ((next() * 60.0) as i32 - 30, 4, (next() * 60.0) as i32 - 30);
+            let at = [eye[0] + next() * 6.0 - 3.0, eye[1], eye[2] + next() * 6.0 - 3.0];
+            r.tsort_add(key, SortEntry::new(src.clone(), at, k));
+        }
+        for frame in 0..3000 {
+            // (a walk, now and then a jump, now and then still)
+            let step = if frame % 700 == 699 { 90.0 } else if frame % 5 == 0 { 0.0 } else { 0.4 };
+            eye = [eye[0] + (next() - 0.4) * step, eye[1] + (next() - 0.5) * step * 0.1, eye[2] + (next() - 0.4) * step];
+            if frame % 50 == 0 {
+                let key = ((next() * 60.0) as i32 - 30, 4, (next() * 60.0) as i32 - 30);
+                r.tsort_add(key, SortEntry::new(src.clone(), eye, 1000 + frame as u64));
+            }
+            let p = r.tsort.last_eye.replace(eye);
+            if let Some(p) = p {
+                r.tsort.path += (0..3).map(|i| (eye[i] - p[i]) * (eye[i] - p[i])).sum::<f64>().sqrt();
+            }
+            r.tsort_due_jobs(eye, 8);
+            for (&key, e) in &r.tsort.entries {
+                if !e.queued {
+                    assert!(!crate::translucent_sort::moved_enough(eye, e.eye, key), "frame {frame}: {key:?} needs a sort and is not waiting for one");
+                }
+            }
+            // (the worker is not there: what waits is what the full scan would have wanted; some get their sort, as if the worker had answered)
+            if frame % 7 == 0 {
+                let done: Vec<_> = r.tsort.need.iter().copied().take(3).collect();
+                for key in done {
+                    if let Some(e) = r.tsort.entries.get_mut(&key) {
+                        (e.eye, e.queued, e.due) = (eye, false, f64::NAN);
+                        r.tsort.fresh.push(key);
+                    }
+                }
+            }
+        }
+        assert!(r.tsort.entries.values().any(|e| e.queued), "the walk made some sections need a sort");
+    }
+
     #[test]
     fn translucent_sort_draws_far_to_near_and_resorts_on_the_worker() {
         /// What a sorting sink saw: the passes (layer, depth only, sorted, origins) and the re-sorts (key, old handle, the quads' red values).
@@ -4172,7 +4465,7 @@ mod tests {
             }
         }
         let src = std::sync::Arc::new(crate::translucent_sort::SortSource::new(t.take()));
-        r.tsort.entries.insert((1, 4, 0), SortEntry { src, eye: [f64::NAN; 3], gen: 1, busy: false });
+        r.tsort_add((1, 4, 0), SortEntry::new(src, [f64::NAN; 3], 1));
         let sorted_here = crate::translucent_sort::sorts_here();
         rec.0.borrow_mut().0.clear();
         r.render_pass(cam, cam, 0, 1, &all);
