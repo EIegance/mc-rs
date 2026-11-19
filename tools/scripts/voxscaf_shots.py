@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # test world (x, y, z) -> scene world: the ground's top is y 3 in a scene (the test's stone top is y 60), the wall (z 10) at z 26
 DX, DY, DZ = 24, -57, 16
 # the camera: on the mason's side of the wall, a little to the east, looking at the hole's column
-CAM = (27.0, 7.4, 20.0)
-TARGET = (24.5, 7.4, 26.0)
+CAM = (26.2, 8.0, 21.2)
+TARGET = (24.5, 8.2, 26.0)
 
 
 def fetch(log, out):

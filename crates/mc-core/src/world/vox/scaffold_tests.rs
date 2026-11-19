@@ -74,7 +74,7 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
         max_list = max_list.max(list);
         let p = at(&w, id);
         // on top of the pillar and the hole still open: the moment of the first picture
-        if on_pillar.is_none() && p.1 > 63.9 && !rec(&w).threat.ledger.is_empty() && list >= 3 {
+        if on_pillar.is_none() && p.1 > 63.95 && p.1 < 64.01 && !rec(&w).threat.ledger.is_empty() && list >= 3 {
             on_pillar = Some(t);
             snapshot(&mut w, id, "a_on_pillar");
         }
