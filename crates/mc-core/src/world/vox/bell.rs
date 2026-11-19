@@ -50,6 +50,10 @@ impl World {
             let above = self.get_block(x, y + 1, z);
             return vb::is_bell_fence(above) || crate::block::is_solid(above);
         }
+        // (review: a legacy wall bell whose own side fence is still there keeps working as it is drawn, rather than becoming inert when it cannot be converted)
+        if let Some((dx, dz)) = vb::bell_legacy_wall_side(meta) {
+            return vb::is_bell_fence(self.get_block(x + dx, y, z + dz));
+        }
         false
     }
 
@@ -75,17 +79,17 @@ impl World {
     /// Hangs the bell at (x, y, z) from a gallows over a fence post beside it (the post at (dx, dz), only into air above it and over the bell): the arm over the bell and
     /// the top of the post are placed as fences. Returns whether the bell hangs now.
     fn bell_gallows_over_post(&mut self, x: i32, y: i32, z: i32, (dx, dz): (i32, i32)) -> bool {
-        if !vb::is_bell_fence(self.get_block(x + dx, y, z + dz)) || self.get_block(x, y + 1, z) != 0 {
+        // (review: the post's own fence id is used, so a nether brick fence stays one; the cell above the bell may hold a replaceable plant or a snow layer)
+        let post = self.get_block(x + dx, y, z + dz);
+        let above = self.get_block(x, y + 1, z);
+        if !vb::is_bell_fence(post) || !matches!(above, 0 | 31 | 32 | 78) {
             return false;
         }
-        let top = self.get_block(x + dx, y + 1, z + dz);
-        if top != 0 && !vb::is_bell_fence(top) {
-            return false;
+        // the top of the post is only cosmetic: placed where it is air, never a reason to fail (a torch or a lantern on the post stays)
+        if self.get_block(x + dx, y + 1, z + dz) == 0 {
+            self.set_block_with_metadata(x + dx, y + 1, z + dz, post, 0, 3);
         }
-        if top == 0 {
-            self.set_block_with_metadata(x + dx, y + 1, z + dz, 85, 0, 3);
-        }
-        self.set_block_with_metadata(x, y + 1, z, 85, 0, 3);
+        self.set_block_with_metadata(x, y + 1, z, post, 0, 3);
         self.bell_mount_ok(vb::BELL_CEILING, x, y, z)
     }
 
@@ -133,6 +137,10 @@ impl World {
                 set(self, vb::BELL_CEILING);
                 return true;
             }
+        }
+        // (review: the last resort for a legacy wall bell: its side fence is still there, so it stays a working wall bell instead of the inert BELL_FREE)
+        if vb::BELL_LEGACY_WALL.contains(&meta) && self.bell_mount_ok(meta, x, y, z) {
+            return true;
         }
         set(self, vb::BELL_FREE);
         false
@@ -460,5 +468,46 @@ mod tests {
         w.set_block_with_metadata(10, 65, 10, 1, 0, 3);
         assert_eq!(w.bell_placement_meta(10, 64, 10, 4), vb::BELL_CEILING);
         assert_eq!(w.bell_placement_meta(10, 64, 10, 1), vb::BELL_FREE, "the top of the block below");
+    }
+
+    /// Review (MED): converting a wall bell never leaves the village without its heart for a cosmetic reason: a torch on the post, a slab or a torch over the bell, a
+    /// nether brick fence, tall grass above.
+    #[test]
+    fn a_legacy_wall_bell_with_a_torch_or_a_slab_around_it_still_works() {
+        // a torch on the post's top: the arm is placed all the same
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(11, 65, 10, 50, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10), "a torch on the post");
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_CEILING);
+        assert_eq!(w.get_block(11, 65, 10), 50, "the torch stays");
+        // the post's own id: a nether brick fence stays one
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 113, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (113, 113));
+        // tall grass above the bell is replaced by the arm
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 31, 1, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block(10, 65, 10), w.get_block_metadata(10, 64, 10)), (85, vb::BELL_CEILING));
+        // a torch above the bell cannot take the arm: the wall bell stays as it is and works (its side fence is there)
+        let mut w = village_with_bell(true);
+        w.set_block_with_metadata(10, 65, 10, 50, 0, 3);
+        w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
+        w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
+        assert!(w.bell_functions(10, 64, 10), "the legacy wall bell is kept");
+        assert_eq!(w.get_block_metadata(10, 64, 10), 4);
+        assert_eq!(w.vox_nearest_bell(8, 64, 8, 20), Some([10, 64, 10]), "the village keeps its heart");
+        // ... and once the fence is gone it is the floor form
+        w.set_block_with_metadata(11, 64, 10, 0, 0, 3);
+        assert!(!w.bell_functions(10, 64, 10));
+        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
     }
 }
