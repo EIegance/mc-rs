@@ -236,11 +236,12 @@ fn voxguard_range_and_combat_speed() {
         let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&z) else { panic!() };
         m.living.movement_speed = 0.0;
     }
-    run(&mut w, 6000, 10);
+    // (at night: the lone guard of the village is the night watch and rests by day, `shifts.rs`)
+    run(&mut w, 14000, 10);
     assert_eq!(living(&w, g).follow_base, super::guards::ON_DUTY_RANGE);
     let mut samples = vec![];
     for t in 0..60 {
-        run(&mut w, 6010 + t, 1);
+        run(&mut w, 14010 + t, 1);
         samples.push(at(&w, g).2);
     }
     let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
