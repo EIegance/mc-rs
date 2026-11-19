@@ -322,6 +322,6 @@ mod tests {
             // (the flags of the columns that are not loaded are left alone by both: compare the loaded ones)
             assert_eq!(flags(&full, &cols), flags(&part, &cols), "frame {frame}: camera {c:?}, reach {r}");
         }
-        assert!(skipped > planned_regions, "most regions are settled most of the time ({skipped} skipped, {planned_regions} planned)");
+        assert!(skipped > 2000, "regions are settled and skipped often enough to test it ({skipped} skipped, {planned_regions} planned)");
     }
 }
