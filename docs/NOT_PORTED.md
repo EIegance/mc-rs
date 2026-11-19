@@ -87,7 +87,7 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/entities.rs:1990` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:1111` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
 | `crates/mc-core/src/world/fishing.rs:636` | a fishing bobber that could not be added is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
-| `crates/mc-core/src/world/golems.rs:296` | a mob hurting {other:?} is not ported | golem callers pass living targets or entities with a collision box | np3-damage-matrix |
+| `crates/mc-core/src/world/golems.rs:300` | a mob hurting {other:?} is not ported | golem callers pass living targets or entities with a collision box | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:72` | the death message of damage source {name} is not ported | the only unmapped PlayerDamage name is "thrown" (damage 0, never recorded) | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:96` | the fall location {other} is not ported | next_fall_location is only ladder / vines / water | np3-damage-matrix |
 | `crates/mc-core/src/world/hazards.rs:171` | an attacker of that kind is not ported: {:?} | attacker ids are living entities or removed names | np3-damage-matrix |
