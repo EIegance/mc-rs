@@ -1359,7 +1359,7 @@ impl World {
                         let Some(other) = self.entity_map.get_mut(&id) else { continue };
                         // (the mob, by far the commonest entry: its box, `isPushable` and the push without the generic matches)
                         if let Entity::PathMob(o) = other {
-                            if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) {
+                            if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) || o.vox_asleep() {
                                 continue;
                             }
                             if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && l.random.next_int_bounded(20) == 0 {
@@ -2772,7 +2772,16 @@ impl World {
 
     /// An animal's tick (`LivingEntity.tick` with the kind's `mobTick`).
     pub(super) fn animal_tick(&mut self, c: &mut PathMob) {
+        // (VOX: a villager lying in its bed stays exactly where the sleep goal put it: the gravity, the buoyancy and the pushes of the tick's move leave no trace)
+        let pinned = c.vox_asleep().then_some((c.base.x, c.base.y, c.base.z));
         self.animal_tick_inner(c);
+        if let Some((x, y, z)) = pinned {
+            if c.vox_asleep() {
+                c.base.set_position(x, y, z);
+                (c.base.velocity_x, c.base.velocity_y, c.base.velocity_z) = (0.0, 0.0, 0.0);
+                c.base.velocity_dirty = false;
+            }
+        }
         if let Some(to) = c.base.pending_dimension.take() {
             // Entity.changeDimension(1) from the end portal block it touched in its move (any kind: the monsters, golems, squids,
             // ghasts and slimes return early from the tick): the mob as it is now goes over
@@ -2848,8 +2857,15 @@ impl World {
         // (VOX: a villager lying in its bed does not suffocate, as a sleeping player does not: its eyes are in the ceiling of a 2-high room)
         let vox_sleeping = c.kind == MobKind::Villager && c.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::SLEEPING_NOW != 0);
         c.living.sleeping = vox_sleeping;
+        // (VOX: a sleeper is pinned in its bed: the flow of water does not push it, and it pushes nobody)
+        let push_off = self.liquid_push_off;
+        self.liquid_push_off = push_off || vox_sleeping;
         self.living_base_tick(&mut c.base, &mut c.living, None);
+        self.liquid_push_off = push_off;
         c.living.sleeping = false;
+        if c.kind == MobKind::Villager {
+            c.living.pushes = !vox_sleeping;
+        }
         // AnimalEntity.takeDamage in the base tick (fire, lava, void, a wall, drowning, poison) or from outside the tick: the reset
         // is made before the AI sees the love timer
         Self::animal_fall_reset(c.kind, &mut c.living, &mut c.in_love, &mut c.fast_movement_cooldown, &mut c.mob);
