@@ -4078,9 +4078,13 @@ impl World {
     fn goal_can_use(g: &GoalSelector, i: usize) -> bool {
         let (p, ref goal) = g.goals[i];
         let c = goal.controls();
-        for (j, (pj, gj)) in g.goals.iter().enumerate() {
-            if j != i && p >= *pj && g.active.contains(&j) && c & gj.controls() != 0 {
-                return false;
+        // (only the active goals can block: the same test as over all goals with `active.contains`, in the few active ones' order)
+        for &j in &g.active {
+            if j != i {
+                let Some((pj, gj)) = g.goals.get(j) else { continue };
+                if p >= *pj && c & gj.controls() != 0 {
+                    return false;
+                }
             }
         }
         true

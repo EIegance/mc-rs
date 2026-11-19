@@ -50,7 +50,60 @@ fn zombies(w: &mut World, total: i32) {
     }
 }
 
+/// `TOWN_PERF=1` (Linux, `sudo -n perf`): every `run` is profiled by instructions (perf record on this process) and the flat self shares go to the result lines.
+static PROFS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn cg() -> bool {
+    std::env::var("TOWN_PERF").as_deref() == Ok("cg")
+}
+
+fn perf_start(t0: i64) -> Option<(std::process::Child, String)> {
+    std::env::var_os("TOWN_PERF")?;
+    let cg = cg();
+    let n = PROFS.lock().unwrap().len();
+    let file = format!("/tmp/voxperf_{}_{t0}_{n}.data", std::process::id());
+    PROFS.lock().unwrap().push(String::new());
+    let c = std::process::Command::new("sudo")
+        .args(["-n", "perf", "record", "-e", "instructions:u", "-c", if cg { "300000" } else { "20000" }, "-o", &file, "-p", &std::process::id().to_string()])
+        .args(if cg { vec!["--call-graph", "dwarf,12288"] } else { vec![] })
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .spawn();
+    let c = match c {
+        Ok(c) => c,
+        Err(e) => {
+            *PROFS.lock().unwrap().last_mut().unwrap() = format!("perf spawn failed: {e}");
+            return None;
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    Some((c, file))
+}
+
+fn perf_stop(h: Option<(std::process::Child, String)>, t0: i64) {
+    let Some((mut c, file)) = h else { return };
+    let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &file.replacen("voxperf", "[v]oxperf", 1)]).status();
+    let _ = c.wait();
+    let cg = cg();
+    let r = std::process::Command::new("sudo")
+        .args(["-n", "perf", "report", "-i", &file, if cg { "--children" } else { "--no-children" }, "--stdio", "--sort", "symbol", "-g", "none", "--percent-limit", if cg { "1.5" } else { "0.8" }])
+        .output();
+    let txt = r.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).take(60).collect::<Vec<_>>().join("
+")).unwrap_or_default();
+    let mut p = PROFS.lock().unwrap();
+    let n = p.len();
+    p[n - 1] = format!("PROFILE run from t0={t0}
+{txt}");
+}
+
 fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
+    let ph = perf_start(t0);
+    let rows = run_ticks(w, t0, t1);
+    perf_stop(ph, t0);
+    rows
+}
+
+fn run_ticks(w: &mut World, t0: i64, t1: i64) -> Rows {
     let mut rows = Rows::new();
     for t in t0..t1 {
         w.time = t;
@@ -228,6 +281,7 @@ fn phases(tag: &str, make0: &dyn Fn() -> World, villagers: i32) {
         let top5: Vec<String> = top.iter().take(5).map(|r| format!("{}:{}:{:.2}ms", r.0 % 24000, r.1, r.2 as f64 / 1e6)).collect();
         out.push(format!("  dawn tod-1 tick {} instr {:.2} ms | top5 {}", t1.1, t1.2 as f64 / 1e6, top5.join(" ")));
     }
+    out.extend(PROFS.lock().unwrap().iter().cloned());
     panic!("{}", out.join("\n"));
 }
 
@@ -302,3 +356,68 @@ fn villagers_without_a_uuid_get_their_own_day_shift() {
     b.uuid = (5, 6);
     assert_eq!(rules::vox_key(&b), (5, 6));
 }
+
+/// Everything a village shows after N ticks, in id order: the VOX record of each villager (Debug), its cell, age, health and the end of its path, and each zombie's cell.
+fn state_hash(w: &World) -> u64 {
+    let mut ids: Vec<u64> = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(_))).map(|(i, _)| *i).collect();
+    ids.sort_unstable();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |v: u64| h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+    for i in ids {
+        let Some(Entity::PathMob(m)) = w.entity_map.get(&i) else { continue };
+        eat(i);
+        for v in [m.base.x, m.base.y, m.base.z, m.base.velocity_x, m.base.velocity_z, f64::from(m.living.health)] {
+            eat(v.to_bits());
+        }
+        eat(m.age as i64 as u64);
+        eat(u64::from(m.nav.is_done()));
+        for b in format!("{:?}", m.vil.vox).bytes() {
+            eat(u64::from(b));
+        }
+    }
+    h
+}
+
+/// VOX-PERF-1: the hot-path rewrites (the goal selector's blocker test, the claim view's row test) keep every decision: the state after N ticks of a day, a dusk and a
+/// night with guards and a zombie raid is a constant captured on the code before them (`VOXPERF_PRINT=1` prints the values).
+#[test]
+fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
+    let make = || {
+        let mut w = layout(1, 60, 6, 28);
+        let mut ids: Vec<u64> = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager)).map(|(i, _)| *i).collect();
+        ids.sort_unstable();
+        for (k, id) in ids.iter().enumerate() {
+            if k % 4 != 1 {
+                continue;
+            }
+            let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) else { continue };
+            let (x, z) = (m.base.x.floor() as i32 + 1, m.base.z.floor() as i32 + 1);
+            let mut v = (**m.vil.vox.as_ref().expect("VOX")).clone();
+            v.prof = Prof::Guard;
+            v.job = Some([x, 61, z]);
+            v.locked = true;
+            v.guard = Some(crate::world::vox::guards::new_guard(&VoxConfig::default(), 0));
+            m.vil.vox = Some(crate::world::vox::share(v));
+            super::walk_tests::put(&mut w, x, 61, z, mc_backports::ids::GUARD_POST.into(), 0);
+        }
+        w
+    };
+    let mut got = Vec::new();
+    let mut w = make();
+    run_ticks(&mut w, 6000, 6300);
+    got.push(state_hash(&w));
+    let mut w = make();
+    run_ticks(&mut w, 11600, 12100);
+    got.push(state_hash(&w));
+    let mut w = make();
+    run_ticks(&mut w, 14000, 14100);
+    zombies(&mut w, 8);
+    run_ticks(&mut w, 14100, 14400);
+    got.push(state_hash(&w));
+    if std::env::var_os("VOXPERF_PRINT").is_some() {
+        panic!("VOXPERF {got:016x?}");
+    }
+    assert_eq!(got, EXPECTED_STATE, "a village decided differently after the rewrite");
+}
+
+const EXPECTED_STATE: [u64; 3] = [0x86d0_b3c7_c766_921f, 0x52e3_c767_e5f5_8bdb, 0x21be_72a0_ba5e_70c7];

@@ -241,7 +241,7 @@ impl World {
         });
         let (x, y, z) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
         let b = Aabb::new(x - 64.0, y - 24.0, z - 64.0, x + 64.0, y + 24.0, z + 64.0);
-        rows.iter().any(|r| r.id != me && r.shape.intersects(&b) && (if job { r.job } else { r.bed }) == Some(pos))
+        rows.iter().any(|r| (if job { r.job } else { r.bed }) == Some(pos) && r.id != me && r.shape.intersects(&b))
     }
 
     /// Beds, the bell, the job (plan 1.1). `grown`: K2, the villager just grew up (its trade is the village's most-needed one with a free station).
