@@ -1349,6 +1349,7 @@ impl World {
         let g = 0.2f32 as f64;
         let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
         let b = e.shape.grown(g, 0.0, g);
+        let e_id = e.id;
         let (x0, x1, z0, z1, y0, y1) = Self::box_section_range(&b);
         for cx in x0..=x1 {
             for cz in z0..=z1 {
@@ -1360,12 +1361,38 @@ impl World {
                     if !s.has(cy, pushable) {
                         continue;
                     }
-                    for en in &s[cy] {
-                        let id = en.id;
-                        if en.class & pushable == 0 || id == e.id {
+                    // (the table lookups run 4 entries ahead of the visits, so their cache misses overlap: a mob sits behind a box
+                    // (`Entity::PathMob(Box<PathMob>)`) and a lookup done where the entry is used is a dependent chain of misses)
+                    let list = &s[cy];
+                    let mut ring: [(u64, *mut Entity); 8] = [(0, std::ptr::null_mut()); 8];
+                    let mut lookup = |j: usize, ring: &mut [(u64, *mut Entity); 8]| {
+                        let en = list[j];
+                        ring[j & 7] = (0, std::ptr::null_mut());
+                        if en.class & pushable == 0 || en.id == e_id {
+                            return;
+                        }
+                        if let Some(other) = self.entity_map.get_mut(&en.id) {
+                            if let Entity::PathMob(o) = &*other {
+                                prefetch_read(&o.base.shape);
+                            }
+                            ring[j & 7] = (en.id, other as *mut Entity);
+                        }
+                    };
+                    for j in 0..list.len().min(4) {
+                        lookup(j, &mut ring);
+                    }
+                    for i in 0..list.len() {
+                        if i + 4 < list.len() {
+                            lookup(i + 4, &mut ring);
+                        }
+                        let (id, ptr) = ring[i & 7];
+                        if ptr.is_null() {
                             continue;
                         }
-                        let Some(other) = self.entity_map.get_mut(&id) else { continue };
+                        // SAFETY: `ptr` is the map's slot of `id`, taken from `get_mut` a few entries ago; nothing since inserts into or
+                        // removes from `entity_map` (the visits change velocities in place: `push_apart`; the lookups only probe), and the
+                        // pusher's own entry is skipped. Only one `&mut` to a slot is live at a time.
+                        let other = unsafe { &mut *ptr };
                         // (the mob, by far the commonest entry: its box, `isPushable` and the push without the generic matches)
                         if let Entity::PathMob(o) = other {
                             if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) || o.vox_asleep() {
@@ -4629,4 +4656,16 @@ impl World {
             self.brightness_table(b) - 0.5f32
         }
     }
+}
+
+/// A cache hint for the read of `p` soon (x86-64 only; nothing elsewhere).
+#[inline(always)]
+fn prefetch_read<T>(p: &T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults and reads nothing the program can see.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(p as *const T as *const i8, std::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
 }
