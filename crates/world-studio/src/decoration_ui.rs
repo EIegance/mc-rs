@@ -498,7 +498,6 @@ fn toggle_key(set: SetKey, cur: &Value, sel: usize, i: usize, key: &str, on: boo
     set(cur, sel, i, key, on.then(|| json!(default)))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The default and the range of a rule's Size for a feature kind (studio UX audit 9): an ore 1..64 (vanilla 8); a sand / clay / gravel patch 3..9
 /// (the validator's range: a bigger patch can reach a chunk that is not loaded yet) starting at the size the generator uses without the tick, the
 /// document's `decoration.sand_size` / `clay_size` / `gravel_size`.
@@ -514,6 +513,7 @@ fn patch_size_default(cur: &Value, kind: Option<FeatureKind>) -> (i64, Kind, &'s
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, set: SetKey, key: &str, label: &str, tip: &str, default: i64, kind: Kind, ops: &mut Vec<Op>) {
     ui.label(label).on_hover_text(tip);
     ui.horizontal(|ui| {

@@ -1355,7 +1355,7 @@ mod fix_d_tests {
     /// Studio UX audit 1: the banner above the previews names the first problem, counts the others and knows its page.
     #[test]
     fn the_paused_banner_names_the_first_problem_and_its_page() {
-        let doc = gen_value(&GenConfig::default());
+        let doc = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
         assert!(paused_banner(&doc, &[]).is_none());
         let issues = vec![Issue { path: "carvers.extra[0].min_y".into(), message: "too low".into() }, Issue { path: "terrain.sea_level".into(), message: "x".into() }];
         let (text, page) = paused_banner(&doc, &issues).unwrap();

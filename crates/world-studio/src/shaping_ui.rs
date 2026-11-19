@@ -114,6 +114,7 @@ fn meta_box(ui: &mut Ui, meta: i64, block: i64) -> Option<i64> {
 }
 
 /// A surface rule's block field with its data box beside it (`top` + `top_meta`): no tick box to find first; 0 removes the key.
+#[allow(clippy::too_many_arguments)]
 fn rule_block_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, rp: &str, key: &str, meta_key: &str, ops: &mut Vec<Op>) {
     let path = format!("{rp}.{key}");
     let meta_path = format!("{rp}.{meta_key}");
