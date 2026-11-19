@@ -873,9 +873,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         }
         // lod-look-2 (forests lose their gaps and light / dark variety at levels 1..2): a far leaf voxel (opaque, one stretched texture) is a smooth blob, the real trees are not:
         // per BLOCK of its face a fixed luminance step (LEAF_CELL_VAR) and, by the voxel's fill quartile (0 full .. 3 a quarter or less), a share of dark cells (LEAF_GAP_P a
-        // quartile) that stand for the gaps of the leaves, where the real canopy shows its dark inside. The cells fade out as a block shrinks under a pixel or two (no shimmer).
+        // quartile) that stand for the gaps of the leaves, where the real canopy shows its dark inside. The cells fade out as a block shrinks under a pixel or two (no shimmer), and
+        // on a face seen at a grazing angle (a canopy from above, far away) they are weighted by 1 / sqrt(the footprint's aspect): the pixel averages the cells along its long side.
         if (foliage && in.qd.z > FAR_SCALE && in.card == 0u) {
-            let cw = 1.0 - smoothstep(LEAF_CELL_PX0, LEAF_CELL_PX1, max(length(dx), length(dy)));
+            // (the footprint of a pixel on a face seen at a grazing angle is long: the cells fade by its short side, and by the share of its long side they average away)
+            let px_min = max(min(length(dx), length(dy)), 1e-6);
+            let px_max = max(length(dx), length(dy));
+            let cw = (1.0 - smoothstep(LEAF_CELL_PX0, LEAF_CELL_PX1, px_min)) * inverseSqrt(max(px_max / px_min, 1.0));
             if (cw > 0.0) {
                 let cell = world_block(in);
                 let hc = hash4(cell, in.face | 0x500u);
