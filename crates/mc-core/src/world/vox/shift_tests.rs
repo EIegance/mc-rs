@@ -54,7 +54,7 @@ fn guard(w: &mut World, post: [i32; 3], x: f64, z: f64, bed_at: Option<[i32; 3]>
     let id = spawn(w, x, z, v);
     // (the test world gives every villager the same uuid: distinct ones, as the game's random ones are)
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
-        m.base.uuid = (0x1234_5678 + (id as i64) * 7919, 0x9e37_79b9 ^ (id as i64) * 104_729);
+        m.base.uuid = (0x1234_5678 + (id as i64) * 7919, 0x9e37_79b9 ^ ((id as i64) * 104_729));
     }
     id
 }
