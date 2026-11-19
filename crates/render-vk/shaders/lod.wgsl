@@ -103,7 +103,7 @@ const FAR_LEAF_FILL_DARK: f32 = 0.05;
 const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 // lod-look-2: the block cells of a far leaf face (see `frag`): the luminance step, its bias (the gap cells darken, the rest brightens a little to keep the mean), the share of
 // gap cells a fill quartile adds, their shade, and the blocks-a-pixel span where the cells fade out
-const LEAF_CELL_VAR: f32 = 0.14;
+const LEAF_CELL_VAR: f32 = 0.18;
 const LEAF_CELL_BIAS: f32 = 0.05;
 const LEAF_GAP_P: f32 = 0.16;
 const LEAF_GAP_DARK: f32 = 0.5;
