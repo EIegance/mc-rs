@@ -112,7 +112,6 @@ It is **off by default**.
 | Terrain Fade-In | on | Distant terrain fades in instead of popping. | Low |
 | Distant Fog | Far | Where fog starts when distant terrain is drawn. Far keeps nearby land clear and fogs the last quarter. | None |
 | Full Detail Ring / Full Detail Distance | off / 8 chunks | Draws real chunks only close to you and the finest distant level beyond; lighter on weak cards. | None |
-| Smooth Skies | on | A soft fog fade at the far edge instead of a hard cut. | None |
 | Terrain Cache | 2048 MB | Disk space for the distant terrain you have seen; the oldest regions are dropped when full. | None |
 
 ### Shine (light effects)

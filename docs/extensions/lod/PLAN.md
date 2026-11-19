@@ -196,7 +196,7 @@ whether the cap grows past 80 later (the format allows 256+).
 | `lod_quality` | client | choice Fast 4 px / Balanced 2 px / Fine 1 px | Balanced | Video > Distant Terrain | live |
 | `lod_fade` | client | toggle | on | Video > Distant Terrain | live |
 | `lod_fog` | client | choice Far / Vanilla-scaled / Off | Far | Video > Distant Terrain | live |
-| `smooth_skies` | client | toggle (+ `smooth_skies_void`, `smooth_skies_clear` toggles) | on | Video > Sky | live |
+| `smooth_skies` | removed 2026-11-19: always on (user), no setting; `MC_SMOOTH_SKIES=0` is a debug switch only | - | - | - |
 | `lod_distant_players` | client | toggle | on | Video > Distant Terrain | live |
 | `lod_cache_mb` | client | slider 256..16384 | 2048 | Performance > Distant Terrain | live |
 | `max-lod-render-distance` | server | slider 0..80 (existing row) | 80 (was 0) | Server | restart |
