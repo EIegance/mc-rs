@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::model::get;
 use crate::schema::{biome_name, Kind, BIOME_NAMES};
 use crate::ui_pages::{control, Cx, Op};
-use crate::vertical::{arr, collapsing_open, issues_under, next_band_id, new_band_biome, show_issues, unique_name};
+use crate::vertical::{arr, collapsing_open, collapsing_open_resp, issues_under, next_band_id, new_band_biome, show_issues, unique_name};
 
 /// The odds of a chance row (1 in N, decimals allowed).
 const CHANCE: Kind = Kind::Dec { lo: 1.0, hi: 1_000_000.0, step: 0.5 };
@@ -176,22 +176,157 @@ pub fn set_size(cur: &Value, id: i64, size: f64) -> Op {
     Op::Set("layers.biome_sizes".into(), Value::Array(list))
 }
 
-/// The size control of one biome (a row of the biome pick, a placement row): patches `size` times as wide as the stack makes them.
+/// The size factor `v` as the validator accepts it (`BIOME_SIZE_MIN..=BIOME_SIZE_MAX`): a box dragged or typed past the range stops there.
+pub fn clamp_size(v: f64) -> f64 {
+    v.clamp(mc_worldgen_config::BIOME_SIZE_MIN, mc_worldgen_config::BIOME_SIZE_MAX)
+}
+
+/// The weight of biome `id` in the temperate pick: its row of the vanilla table plus its weighted placements that reach the temperate regions.
+fn temperate_weight(cur: &Value, id: i64) -> f64 {
+    let table: f64 = arr(cur, "layers.biome_table").iter().filter(|e| e.get(0).and_then(Value::as_i64) == Some(id)).filter_map(|e| e.get(1)?.as_f64()).filter(|w| *w > 0.0).sum();
+    let placed: f64 = arr(cur, "layers.placements").iter().filter(|e| e.get("biome").and_then(Value::as_i64) == Some(id) && in_temperate(e)).filter_map(|e| e.get("weight")?.as_f64()).filter(|w| *w > 0.0).sum();
+    table + placed
+}
+
+/// Whether a placement row reaches the temperate regions (`temperate` or `any`; no climate = temperate).
+fn in_temperate(e: &Value) -> bool {
+    matches!(e.get("climate").and_then(Value::as_str).unwrap_or("temperate"), "temperate" | "any")
+}
+
+/// The sum of the temperate pick's weights: the vanilla table and every placement row that reaches the temperate regions. A biome's share of the
+/// temperate land is its weight over this (the Biomes page's % column and the placement rows show it).
+pub fn temperate_total(cur: &Value) -> f64 {
+    let table: f64 = arr(cur, "layers.biome_table").iter().filter_map(|e| e.get(1)?.as_f64()).filter(|w| *w > 0.0).sum();
+    let placed: f64 = arr(cur, "layers.placements").iter().filter(|e| in_temperate(e)).filter_map(|e| e.get("weight")?.as_f64()).filter(|w| *w > 0.0).sum();
+    table + placed
+}
+
+/// `weight` as a share of the temperate pick, as the rows show it (`16.7 %`).
+pub fn share_text(cur: &Value, weight: f64) -> String {
+    let total = temperate_total(cur);
+    let share = if total > 0.0 { weight.max(0.0) * 100.0 / total } else { 0.0 };
+    format!("{share:.1} %")
+}
+
+/// Why a Size would change nothing for biome `id` (the size layer works on the temperate pick only: a shrink needs a temperate share, a patch never
+/// grows into the snowy regions' ice plains or the ocean, and the sub-biome rules run after the size layer); `None` when it does.
+pub fn size_no_effect(cur: &Value, id: i64) -> Option<&'static str> {
+    if temperate_weight(cur, id) > 0.0 {
+        return None;
+    }
+    let rows: Vec<&Value> = arr(cur, "layers.placements").iter().filter(|e| e.get("biome").and_then(Value::as_i64) == Some(id)).collect();
+    Some(if !rows.is_empty() && !rows.iter().any(|e| in_temperate(e)) {
+        "No effect: placed in snowy regions only"
+    } else if !rows.is_empty() {
+        "No effect: the weight is 0"
+    } else if arr(cur, "layers.rare_variants").iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
+        "No effect: rare variants are placed by odds"
+    } else if arr(cur, "layers.sub_biomes").iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
+        "No effect: sub-biomes run after the size step"
+    } else {
+        "No effect: no weight in the temperate pick"
+    })
+}
+
+/// The size control of one biome (a row of the biome pick, a placement row): patches `size` times as wide as the stack makes them. The box stops
+/// at the validator's range, shows the problems of its own entry under it, and is disabled with the reason where a Size has no effect.
 pub fn size_control(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
     let now = size_of(cx.cur, id);
-    let bad = arr(cx.cur, "layers.biome_sizes").iter().position(|e| e.get("biome").and_then(Value::as_i64) == Some(id)).is_some_and(|i| cx.issues.iter().any(|p| p.path.starts_with(&format!("layers.biome_sizes[{i}]"))));
-    ui.add_enabled_ui(!cx.read_only, |ui| {
-        if let Some(v) = control(ui, &format!("biome-size-{id}"), SIZE, &json!(now), bad).and_then(|v| v.as_f64()) {
-            ops.push(set_size(cx.cur, id, v));
+    let at = arr(cx.cur, "layers.biome_sizes").iter().position(|e| e.get("biome").and_then(Value::as_i64) == Some(id));
+    let own = at.map(|i| issues_under(cx, &format!("layers.biome_sizes[{i}]"))).unwrap_or_default();
+    let reason = size_no_effect(cx.cur, id);
+    ui.vertical(|ui| {
+        let tip = match reason {
+            Some(r) => format!("{r}\n\n{SIZE_TIP}"),
+            None => SIZE_TIP.to_string(),
+        };
+        ui.add_enabled_ui(!cx.read_only && reason.is_none(), |ui| {
+            if let Some(v) = control(ui, &format!("biome-size-{id}"), SIZE, &json!(now), !own.is_empty()).and_then(|v| v.as_f64()) {
+                ops.push(set_size(cx.cur, id, clamp_size(v)));
+            }
+        })
+        .response
+        .on_hover_text(&tip)
+        .on_disabled_hover_text(&tip);
+        if let Some(r) = reason {
+            ui.label(RichText::new(r).small().weak()).on_hover_text(&tip);
         }
-    })
-    .response
-    .on_hover_text(SIZE_TIP);
+        show_issues(ui, &own);
+    });
+}
+
+/// The flag ("Go to placement") that scrolls the Weighted pick section into view on the next frame it is drawn.
+const SCROLL_TO_WEIGHTS: &str = "scroll-to-surface-weights";
+
+/// The indices of the weighted-pick rows (`layers.placements`) of biome `id`.
+fn placement_rows(cur: &Value, id: i64) -> Vec<usize> {
+    arr(cur, "layers.placements").iter().enumerate().filter(|(_, e)| e.get("biome").and_then(Value::as_i64) == Some(id)).map(|(i, _)| i).collect()
+}
+
+/// The other ways biome `id` is placed (rare variant rules, sub-biome rules), one line each, for the biome editor's Placed by row.
+pub fn other_placement_lines(cur: &Value, id: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in arr(cur, "layers.rare_variants").iter().filter(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
+        out.push(format!("Rare variant: 1 cell in {} of its parent biomes", e.get("odds").and_then(Value::as_f64).unwrap_or(0.0)));
+    }
+    for e in arr(cur, "layers.sub_biomes").iter().filter(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
+        let parent = e.get("parent").and_then(Value::as_i64).unwrap_or(-1);
+        out.push(format!("Sub-biome of {}: 1 eligible cell in {}", label(cur, parent), e.get("odds").and_then(Value::as_f64).unwrap_or(0.0)));
+    }
+    out
+}
+
+/// The "Placed by" row of the biome editor (a surface biome): its weight and Size, where the land layers pick it, and a link to the placement rows.
+/// Written in the editor's two-column grid.
+pub fn placed_by_row(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
+    ui.label("Placed by").on_hover_text("How the land layers put this biome in the world: a row of the weighted pick (with its weight and Size, edited here too), a rare variant rule or a sub-biome rule. The rows themselves are on the Surface biomes page, Placement.");
+    ui.vertical(|ui| {
+        let rows = placement_rows(cx.cur, id);
+        match rows.first() {
+            Some(&i) => {
+                let e = &arr(cx.cur, "layers.placements")[i];
+                let climate = CLIMATES.iter().find(|c| c.0 == e.get("climate").and_then(Value::as_str).unwrap_or("temperate")).map_or("Temperate regions", |c| c.1);
+                ui.weak(format!("Weighted pick: {climate}"));
+                ui.horizontal(|ui| {
+                    ui.label("Weight").on_hover_text(WEIGHT_TIP);
+                    num(ui, cx, &format!("layers.placements[{i}].weight"), WEIGHT, WEIGHT_TIP, ops);
+                    if in_temperate(e) {
+                        ui.weak(format!("= {} of temperate land", share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0))));
+                    }
+                });
+            }
+            None => {
+                ui.weak("Not in the weighted pick");
+            }
+        }
+        ui.horizontal(|ui| {
+            size_label(ui);
+            size_control(ui, cx, id, ops);
+        });
+        if rows.len() > 1 {
+            ui.weak(format!("{} more weighted rows of this biome (Placement)", rows.len() - 1));
+        }
+        for line in other_placement_lines(cx.cur, id) {
+            ui.weak(line);
+        }
+        if ui.link("Go to placement").on_hover_text("The Surface biomes page, Placement: all the rows that place biomes").clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(SCROLL_TO_WEIGHTS), true));
+            ops.push(Op::Focus("goto:surface".into()));
+        }
+    });
+    ui.end_row();
+}
+
+/// The "Size" label of a row; hovering it shows the tip (the number box's own hover does not reach the tip through the drag box).
+pub fn size_label(ui: &mut Ui) -> egui::Response {
+    ui.label("Size").on_hover_text(SIZE_TIP)
 }
 
 /// The range of a size factor (`mc_worldgen_config::BIOME_SIZE_MIN` .. `BIOME_SIZE_MAX`).
-const SIZE: Kind = Kind::Dec { lo: 0.25, hi: 4.0, step: 0.05 };
-const SIZE_TIP: &str = "How big this biome's patches are compared with the default, whatever the global biome size: 2 = twice as wide, 0.5 = half as wide. Above 1 the biome keeps its share of the land; below 1 its patches are cut into small pieces and it covers less (raise its weight to make up for it). 1 = default.";
+const SIZE: Kind = Kind::Dec { lo: mc_worldgen_config::BIOME_SIZE_MIN, hi: mc_worldgen_config::BIOME_SIZE_MAX, step: 0.05 };
+const SIZE_TIP: &str = "How wide this biome's patches are compared with the default, whatever the global biome size: 2 = twice as wide, 0.5 = half as wide (0.25 to 4). The biome keeps its share of the land, so a bigger Size means fewer, wider patches. The patches are placed afresh: the one on screen may vanish and larger ones appear elsewhere, so zoom the Seed map out or compare in its Rarity simulator rather than watching one patch. Below 1 the patches are cut into small pieces and the biome may cover somewhat less (raise its weight to make up for it). No effect in snowy regions, on islands in the ocean or on sub-biomes. 1 = default. Rare but large: a low weight and a high Size.";
+/// The weight of a placement row.
+const WEIGHT_TIP: &str = "Weight against the vanilla rows (1 each; their shares are on the Biomes page). 0 = never picked. Rare but large: a low weight (fewer, rarer patches) and a high Size (each patch Size times as wide, so 4 = 16 times the area).";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // drawing
@@ -263,8 +398,8 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
     let custom = custom_biomes(cx.cur);
     // (the biome the editor has open is the one a new row, variant or rule is made for)
     let selected = crate::vertical::selected_biome_id(ui.ctx(), cx.cur);
-    collapsing_open(ui, "Weighted pick (next to the vanilla biomes)", "sec-surface-weights", |ui| {
-        ui.weak("One more row of the biome pick, with a weight against the vanilla rows (each has weight 1). Temperate regions are all land the island layers make; snowy regions keep a taiga pick and the biomes placed there, everything else becomes ice plains.");
+    let weights = collapsing_open_resp(ui, "Weighted pick (next to the vanilla biomes)", "sec-surface-weights", |ui| {
+        ui.weak("One more row of the biome pick, with a weight against the vanilla rows (see their weights and shares on the Biomes page). Temperate regions are all land the island layers make; snowy regions keep a taiga pick and the biomes placed there, everything else becomes ice plains.");
         let list = arr(cx.cur, "layers.placements");
         egui::Grid::new("surface-weights").num_columns(6).spacing([10.0, 6.0]).show(ui, |ui| {
             for (i, e) in list.iter().enumerate() {
@@ -281,8 +416,14 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         ops.push(Op::Set(format!("{p}.climate"), v));
                     }
                 });
-                num(ui, cx, &format!("{p}.weight"), WEIGHT, "Weight against the vanilla rows (1 each). 0 = never picked.", ops);
-                ui.label("Size");
+                ui.horizontal(|ui| {
+                    num(ui, cx, &format!("{p}.weight"), WEIGHT, WEIGHT_TIP, ops);
+                    // (the share of the temperate land the row's weight gives; a snowy-only row is not in that pick)
+                    if in_temperate(e) {
+                        ui.weak(share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0)));
+                    }
+                });
+                size_label(ui);
                 size_control(ui, cx, id, ops);
                 if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
                     ops.push(remove_entry(cx.cur, "layers.placements", i));
@@ -298,8 +439,12 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
             }
         }
     });
+    // ("Go to placement" of the biome editor's Placed by row: the section comes into view once the page is open)
+    if ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::new(SCROLL_TO_WEIGHTS))).unwrap_or(false) {
+        weights.header_response.scroll_to_me(Some(egui::Align::TOP));
+    }
     collapsing_open(ui, "Rare variants (like the mushroom island)", "sec-surface-variants", |ui| {
-        ui.weak("In each 256-block cell of a parent biome, one in 'odds' becomes the variant, if the square of cells round it (min size) is parent or an allowed neighbour. Ocean as the parent makes islands in open sea.");
+        ui.weak("In each 256-block cell of a parent biome, one in 'odds' becomes the variant, if the square of cells round it (needs room) is parent or an allowed neighbour. Ocean as the parent makes islands in open sea.");
         let list = arr(cx.cur, "layers.rare_variants");
         for (i, e) in list.iter().enumerate() {
             let p = format!("layers.rare_variants[{i}]");
@@ -327,8 +472,8 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                     ui.label("Also allowed round it");
                     id_list(ui, cx, ("sv-neigh", i), &format!("{p}.neighbours"), ops);
                     ui.end_row();
-                    ui.label("Min size (cells round it)");
-                    num(ui, cx, &format!("{p}.min_size"), Kind::Int { lo: 0, hi: 4 }, "0 = no constraint; 1 = the 3x3 cells round the pick (768 blocks) must be parent or an allowed neighbour; 2 = 5x5 ...", ops);
+                    ui.label("Needs room (cells round it)");
+                    num(ui, cx, &format!("{p}.min_size"), Kind::Int { lo: 0, hi: 4 }, "0 = no constraint; 1 = the 3x3 cells round the pick (768 blocks) must be parent or an allowed neighbour; 2 = 5x5 ... A higher number makes the variant rarer, not bigger.", ops);
                     ui.end_row();
                     ui.label("Shore");
                     let shore = e.get("shore").and_then(Value::as_i64).unwrap_or(-1);
@@ -644,6 +789,91 @@ mod tests {
         assert_eq!(biome_for_new_entry(&custom, Some(99), &[40, 41]), Some(42));
         assert_eq!(biome_for_new_entry(&custom, None, &[40, 41, 42]), Some(40));
         assert_eq!(biome_for_new_entry(&[], Some(40), &[]), None);
+    }
+
+    /// Studio UX audit 2: the size box stops at the validator's range, and a draft that is out of it pauses the previews with a banner that names the
+    /// entry and sends the user to the Surface page when the biome is the user's own.
+    #[test]
+    fn a_size_box_stops_at_the_range_and_a_bad_size_pauses_the_previews_with_a_banner() {
+        assert_eq!(clamp_size(9.0), 4.0);
+        assert_eq!(clamp_size(0.0), 0.25);
+        assert_eq!(clamp_size(-3.0), 0.25);
+        assert_eq!(clamp_size(1.5), 1.5);
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        let id = e.cfg().gen.band_biomes[0].id as i64;
+        apply(&mut e, |d| set_size(d, id, clamp_size(9.0)), 10.0);
+        assert!(e.issues().is_empty(), "{:?}", e.issues());
+        assert!(crate::ui_pages::paused_banner(e.doc(), e.issues()).is_none(), "a valid draft shows no banner");
+        // an unclamped edit (an imported pack) is a problem at the entry: the banner names it and its page
+        apply(&mut e, |d| set_size(d, id, 9.0), 20.0);
+        let (text, page) = crate::ui_pages::paused_banner(e.doc(), e.issues()).expect("a banner");
+        assert!(text.starts_with("layers.biome_sizes[0].size"), "{text}");
+        assert_eq!(page, Some(crate::schema::Page::Surface));
+        // a vanilla biome's size lives on the Biomes page
+        apply(&mut e, |d| set_size(d, id, 1.0), 30.0);
+        apply(&mut e, |d| set_size(d, 2, 9.0), 40.0);
+        let (_, page) = crate::ui_pages::paused_banner(e.doc(), e.issues()).expect("a banner");
+        assert_eq!(page, Some(crate::schema::Page::Biomes));
+    }
+
+    /// Studio UX audit 5: where the size layer reaches nothing the Size row is disabled with a reason.
+    #[test]
+    fn size_has_no_effect_in_snowy_regions_as_a_sub_biome_or_an_island() {
+        let mut e = editor();
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        let id = e.cfg().gen.band_biomes[0].id as i64;
+        let mut cur = e.doc().clone();
+        assert!(size_no_effect(&cur, 1).is_none(), "a vanilla table row");
+        assert!(size_no_effect(&cur, id).is_none(), "the temperate placement of a new biome");
+        crate::model::set(&mut cur, "layers.placements[0].climate", json!("cold")).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("snowy"));
+        crate::model::set(&mut cur, "layers.placements[0].climate", json!("any")).unwrap();
+        assert!(size_no_effect(&cur, id).is_none());
+        crate::model::set(&mut cur, "layers.placements[0].climate", json!("temperate")).unwrap();
+        crate::model::set(&mut cur, "layers.placements[0].weight", json!(0)).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("weight is 0"));
+        // a biome only a rare variant rule or a sub-biome rule places
+        crate::model::set(&mut cur, "layers.placements", json!([])).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("no weight"));
+        let Op::Set(p, v) = add_variant(&cur, id) else { panic!("a Set") };
+        crate::model::set(&mut cur, &p, v).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("rare variant"));
+        let Op::Set(p, v) = add_sub(&cur, id) else { panic!("a Set") };
+        crate::model::set(&mut cur, &p, v).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("rare variant"), "the variant row is named first");
+        crate::model::set(&mut cur, "layers.rare_variants", json!([])).unwrap();
+        assert!(size_no_effect(&cur, id).unwrap().contains("sub-biome"));
+        // the lines the biome editor's Placed by row shows for the non-weighted ways
+        assert_eq!(other_placement_lines(&cur, id).len(), 1);
+    }
+
+    /// Studio UX audit 6: the Biomes page's % counts the weights of the user's own placement rows (temperate ones) too.
+    #[test]
+    fn the_percent_column_counts_the_users_own_weighted_rows() {
+        let mut e = editor();
+        let base = temperate_total(e.doc());
+        assert!(base > 0.0);
+        assert_eq!(share_text(e.doc(), 1.0), format!("{:.1} %", 100.0 / base));
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| op, 0.0);
+        let mut cur = e.doc().clone();
+        crate::model::set(&mut cur, "layers.placements[0].weight", json!(5)).unwrap();
+        assert_eq!(temperate_total(&cur), base + 5.0);
+        // a vanilla row now has a smaller share than the vanilla document shows
+        assert_eq!(share_text(&cur, 1.0), format!("{:.1} %", 100.0 / (base + 5.0)));
+        assert_eq!(share_text(&cur, 5.0), format!("{:.1} %", 500.0 / (base + 5.0)));
+        // a snowy-only row is not in the temperate pick; a "both" row is
+        crate::model::set(&mut cur, "layers.placements[0].climate", json!("cold")).unwrap();
+        assert_eq!(temperate_total(&cur), base);
+        crate::model::set(&mut cur, "layers.placements[0].climate", json!("any")).unwrap();
+        assert_eq!(temperate_total(&cur), base + 5.0);
+        // no weights at all: no share, no division by zero
+        crate::model::set(&mut cur, "layers.biome_table", json!([])).unwrap();
+        crate::model::set(&mut cur, "layers.placements", json!([])).unwrap();
+        assert_eq!(share_text(&cur, 1.0), "0.0 %");
     }
 }
 

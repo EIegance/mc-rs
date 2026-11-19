@@ -565,7 +565,7 @@ impl MapView {
                 if ui.button("Cancel").clicked() {
                     self.rarity = None;
                 }
-            } else if ui.add_enabled(input.valid, egui::Button::new("Run")).on_hover_text("Frequency, mean region size and distance between regions of every biome").clicked() {
+            } else if ui.add_enabled(input.valid, egui::Button::new("Run")).on_hover_text("Frequency, mean region size and distance between regions of every biome").on_disabled_hover_text("Fix the config's problems first (the problems badge at the top shows the first one)").clicked() {
                 self.start_rarity(input.gen);
             }
         });
