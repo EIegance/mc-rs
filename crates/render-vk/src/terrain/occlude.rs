@@ -40,8 +40,17 @@ const BLOCK_STRIDE: u64 = 256;
 pub const EXPAND: f32 = 1.0;
 /// The share of the screen above which a box counts as seen without the raster.
 pub const SCREEN_SHARE: f32 = 0.25;
-/// Fewest sections a pass lists for the culling to run (`OcclusionMode::Auto`): under that the boxes cost more than the sections.
-pub const MIN_LIST: usize = 256;
+/// Fewest sections a pass lists for the culling to run (`OcclusionMode::Auto`): under that the boxes (the extra compute pass, the box raster, the split of the
+/// scope) cost more than the sections they hide. GPU-COST-1: 1000 (was 256): on the RTX at 2560x1440 the culling costs 0.03-0.08 ms more than it saves up to
+/// about 1600 listed sections (render distance 24) and wins 0.5 ms at 2800 (render distance 32); the picture is the same either way (the culling is exact).
+/// `MC_OCC_MIN_LIST=n` overrides it (the A/B of `gpucost_survey.py`; 256 is the old value).
+pub const MIN_LIST: usize = 1000;
+
+/// [`MIN_LIST`], or the `MC_OCC_MIN_LIST` diagnostic (read once).
+fn min_list() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("MC_OCC_MIN_LIST").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(MIN_LIST))
+}
 /// Frames between two retests of the seen sections.
 pub const RETEST_SEEN_EVERY: u64 = 8;
 /// Frames the culling stays off before it probes again.
@@ -298,7 +307,7 @@ impl Occlusion {
     pub fn decide(&mut self, frame: u64, mode: OcclusionMode, list_len: usize) -> Option<bool> {
         match mode {
             OcclusionMode::Off => return None,
-            OcclusionMode::Auto if list_len < MIN_LIST => return None,
+            OcclusionMode::Auto if list_len < min_list() => return None,
             _ => {}
         }
         if self.frame != Some(frame) {
