@@ -118,8 +118,8 @@ const SNOW_CAP: f32 = 0.97;
 const SNOW_SIDE_MIX: f32 = 0.5;
 const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.22, 0.30, 0.25);
 // ... and the light snowy green the sides come up to between SNOW_SIDE_FAR0 and SNOW_SIDE_FAR1 blocks a pixel (about 190 to 700 blocks away), with its mix
-const SNOW_SIDE_FAR: vec3<f32> = vec3<f32>(0.64, 0.72, 0.68);
-const SNOW_SIDE_MIX_FAR: f32 = 0.8;
+const SNOW_SIDE_FAR: vec3<f32> = vec3<f32>(0.80, 0.85, 0.83);
+const SNOW_SIDE_MIX_FAR: f32 = 0.9;
 const SNOW_SIDE_FAR0: f32 = 0.25;
 const SNOW_SIDE_FAR1: f32 = 0.9;
 // ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
