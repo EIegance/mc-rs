@@ -105,10 +105,11 @@ const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
-const SNOW_CAP: f32 = 0.92;
-// far-look slice: the whitening of the SIDES of a cold far leaf voxel (the opaque far canopy no longer shows the white behind its holes), at the full far px ramp
-const SNOW_CAP_SIDE: f32 = 0.8;
-// ... and how far the snow takes the directional face shade toward 1 (a lit snow side is not grey): the share of the cap
+const SNOW_CAP: f32 = 0.97;
+// lod-look-2: how far the SIDES of a cold far leaf voxel go toward a snowy green (SNOW_SIDE_TINT plus half their own luminance), at the full far px ramp
+const SNOW_SIDE_MIX: f32 = 0.45;
+const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.22, 0.30, 0.25);
+// ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
 const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
 const SNOW_PX_NEAR: f32 = 0.08;
@@ -843,18 +844,26 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
             }
         }
-        // snow on far canopies: the top of a leaf voxel of two blocks or more in a cold biome wears the snow layer the near chunks lay on their leaves (the mips
-        // drop it with the plants); the sides of a far (opaque) leaf voxel are whitened too (SNOW_CAP_SIDE), level 0 keeps its own look. The quads carry no biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the
-        // foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind (the spruce and birch leaves have a fixed colour)
+        // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
+        // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
+        // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
+        // the leaf texture (SNOW_CAP_NEAR); the SIDES stay the leaf's own dark green, only lightened toward a snowy green (SNOW_SIDE_MIX) with no lift of their face shade, so the
+        // white tops read against dark sides and the tiers of a spruce keep their shape.
         if (foliage && in.qd.z > 1.5) {
             let cold = smoothstep(0.2, 0.8, clip_tint(world_block(in).xz, in.rel.xz, 2u, u32(round(log2(in.qd.z)))).a);
             // (near, where a voxel is many pixels wide, a frost that keeps the leaf texture; far, where it is a few pixels, the full white: the blend runs on the blocks a pixel spans)
             let px_blocks = max(length(dx), length(dy));
-            // (far-look slice: the far leaf voxels are opaque, so the white that showed through their holes is laid on them: the top as before, the sides whitened too, up to SNOW_CAP_SIDE)
             let ramp = smoothstep(SNOW_PX_NEAR, SNOW_PX_FAR, px_blocks);
-            let cap = select(SNOW_CAP_SIDE * ramp, mix(SNOW_CAP_NEAR, SNOW_CAP, ramp), in.face == 1u) * cold;
-            col = vec4<f32>(mix(col.rgb, SNOW_COLOR * (0.8 + 0.5 * dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11))), cap), col.a);
-            snow_amt = cap;
+            let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
+            if (in.face == 1u) {
+                let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
+                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold;
+                col = vec4<f32>(mix(col.rgb, white, cap), col.a);
+                snow_amt = cap;
+            } else {
+                let frost = vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT;
+                col = vec4<f32>(mix(col.rgb, frost, SNOW_SIDE_MIX * ramp * cold), col.a);
+            }
         }
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
