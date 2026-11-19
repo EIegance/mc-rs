@@ -367,6 +367,50 @@ fn the_lod_overlaps_the_covered_chunks_by_a_band_on_all_four_edges() {
     e.finish();
 }
 
+/// lod-look-2: the black dashes on open water at the ring. The real water at the outer edge of the loaded chunks can sit under the LOD's surface, so the LOD water top
+/// stays over the last stretch of covered columns beside an uncovered one (as far in as the step needs at the ray's angle); beside another covered column, and
+/// further in, it is cut as before. A slab of water 2 voxels thick, the exact chunk (1, 1) = blocks 16..31 covered, a camera 2 blocks over the surface and 10 away.
+#[test]
+fn the_water_top_stays_over_the_last_covered_columns_beside_an_uncovered_one() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // (a slab of water with nothing under it: a cut leaves the sky, so what is drawn is only the water top)
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 16..18 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = voxel::pack(WATER << 4, 1, 0xF0);
+            }
+        }
+    }
+    let s = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, &table());
+    upload(&r, &s);
+    let window = [-128, -128];
+    let surface = 18.0 - 1.0 / 9.0;
+    let shoot = |r: &mut LodReplay, tx: f64, tz: f64| {
+        let (cx, cz) = (tx + 10.0, tz - 0.37);
+        let p = params((cx, surface + 2.0, cz), [((tx - cx) / 2.0) as f32, -1.0, ((tz - cz) / 2.0) as f32], &lm);
+        let (f, _) = r.render(SKY, &p).unwrap();
+        px(&f, W / 2, H / 2)
+    };
+    // chunk (1, 1) covered, (0, 1) not: the plane x = 16 is a cover edge; the band is w = 0.25 * 10 / 2 = 1.25 blocks
+    let mut covered = lod::new_mask();
+    lod::mask_set(&mut covered, window, 1, 1);
+    r.lod.set_cover(window, &covered);
+    let near = shoot(&mut r, 16.5, 24.3);
+    assert!(!is_sky(near), "the water top is drawn 0.5 blocks inside the edge: {near:?}");
+    let inside = shoot(&mut r, 22.0, 24.3);
+    assert!(is_sky(inside), "and cut 6 blocks inside it: {inside:?}");
+    // the same plane between two covered chunks: cut up to the plane
+    lod::mask_set(&mut covered, window, 0, 1);
+    r.lod.set_cover(window, &covered);
+    let between = shoot(&mut r, 16.5, 24.3);
+    assert!(is_sky(between), "the water between two covered chunks is cut: {between:?}");
+    drop(r);
+    e.finish();
+}
+
 /// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
 /// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
 /// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.
@@ -1366,6 +1410,47 @@ fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
     let want = (1.0 - a).powf(layers);
     let got = sky_fraction(&f, W / 2 - 24, H / 2 - 24, 48, 48);
     assert!((got - want).abs() < 0.03, "sky fraction {got:.3}, wanted (1 - a)^n = {want:.3}");
+    drop(r);
+    e.finish();
+}
+
+/// lod-look-2: a far leaf voxel (level 1) carries a luminance step per block of its face, so a canopy near enough to show its blocks is not a smooth blob; the steps fade
+/// out when a block is under a pixel or two (no shimmer).
+#[test]
+fn a_far_leaf_face_has_block_cells_that_fade_out_with_distance() {
+    let Some(e) = env() else { return };
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for z in 0..32 {
+        for x in 0..32 {
+            v[voxel::index(x, 7, z)] = voxel::pack(LEAVES << 4, 1, 0xF0);
+        }
+    }
+    let key = SectionKey::new(0, 1, 0, 0, 0);
+    let s = Section::from_voxels(key, Source::Real, 1, v, &leaf_table());
+    let m = mesh_section(&s, &Neighbors::default(), &leaf_table(), &|_, _| false);
+    let mut r = LodReplay::new(&e.device, W, H).unwrap();
+    let (rgba, w, h) = atlas();
+    r.set_atlas(w, h, &rgba).unwrap();
+    let mut t = tables();
+    for face in 0..6 {
+        t.faces[((LEAVES as usize) << 4) * 6 + face] = 3;
+    }
+    t.tiles.push([3, 16, 0xFF28_C828, 1 | 4]);
+    t.images.push(solid_chain([40, 200, 40, 255]));
+    r.lod.set_tables(&t).unwrap();
+    assert!(r.lod.upload(key.raw(), key.origin(), 1, &m.solid, &m.water));
+    let lm = [0xFFFF_FFFFu32; 256];
+    let spread = |r: &mut LodReplay, height: f64, half: u32| {
+        let p = params((32.0, 16.0 + height, 32.0), [0.0, -1.0, 0.001], &lm);
+        let (f, _) = r.render(SKY, &p).unwrap();
+        let vals: Vec<f64> = (H / 2 - half..H / 2 + half).flat_map(|y| (W / 2 - half..W / 2 + half).map(move |x| (x, y))).map(|(x, y)| px(&f, x, y)[1] as f64).collect();
+        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
+    };
+    let near = spread(&mut r, 21.0, 24);
+    let far = spread(&mut r, 120.0, 10);
+    assert!(near > 4.0, "block cells show on a face with four pixels a block: spread {near:.2}");
+    assert!(far < 1.5, "and are gone when a block is under a pixel: spread {far:.2}");
     drop(r);
     e.finish();
 }
