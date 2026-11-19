@@ -11,7 +11,7 @@ use super::schedule::{add_item, dist2, take_item, vox_mut, PHASE_PLAZA};
 use super::*;
 use crate::vox_ext::beats as b;
 use crate::vox_ext::types::{act, flag};
-use crate::vox_ext::work::in_plaza_range;
+use crate::vox_ext::work::{in_plaza_radius, plaza_scale};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -34,6 +34,8 @@ pub struct Plaza {
     pub day: i64,
     /// The heart block (the bell).
     pub heart: [i32; 3],
+    /// The radius the area was flooded with (VOX-LIFE-2: `plaza.radius` at least, more for a crowd, see `plaza_scale`).
+    pub radius: i32,
     /// How many walkable cells the flood found.
     pub cells: u32,
     /// The standing spots (at most `plaza.max-spots`), picked by distance to the heart block, then x, then z.
@@ -139,7 +141,7 @@ impl World {
 
     /// The flood: the walkable cells connected to the standable cell beside the heart block within the range, at most `plaza.max-cells` (about 2,000 reads at most;
     /// every column is tried once). Returns them in discovery order.
-    fn plaza_flood(&mut self, cfg: &VoxConfig, heart: [i32; 3]) -> Vec<[i32; 3]> {
+    fn plaza_flood(&mut self, cfg: &VoxConfig, heart: [i32; 3], radius: i32, max_cells: i32) -> Vec<[i32; 3]> {
         let hc = tup(heart);
         let start = self.vox_approach(hc);
         let mut cells: Vec<[i32; 3]> = Vec::new();
@@ -151,18 +153,18 @@ impl World {
         seen.insert((start.0, start.2));
         q.push_back(start);
         cells.push([start.0, start.1, start.2]);
-        let max = cfg.plaza_max_cells.max(1) as usize;
+        let max = max_cells.max(1) as usize;
         while let Some((x, y, z)) = q.pop_front() {
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 if cells.len() >= max {
                     return cells;
                 }
                 let (nx, nz) = (x + dx, z + dz);
-                if !seen.insert((nx, nz)) || !in_plaza_range(cfg, hc, (nx, hc.1, nz)) {
+                if !seen.insert((nx, nz)) || !in_plaza_radius(cfg, radius, hc, (nx, hc.1, nz)) {
                     continue;
                 }
                 for ny in [y, y + 1, y - 1] {
-                    if in_plaza_range(cfg, hc, (nx, ny, nz)) && self.plaza_cell_ok(nx, ny, nz) {
+                    if in_plaza_radius(cfg, radius, hc, (nx, ny, nz)) && self.plaza_cell_ok(nx, ny, nz) {
                         cells.push([nx, ny, nz]);
                         q.push_back((nx, ny, nz));
                         break;
@@ -177,20 +179,23 @@ impl World {
     fn plaza_build(&mut self, cfg: &VoxConfig, heart: [i32; 3], day: i64) -> Plaza {
         #[cfg(test)]
         BUILDS.with(|c| c.set(c.get() + 1));
-        let cells = self.plaza_flood(cfg, heart);
-        // the gatherers: the adults within the village's reach, counted once a day (counted first: the spots come in rounds of one spot a group)
+        // the gatherers: the adults within the village's reach, counted once a day (counted first: the area grows with the crowd, and the spots come in rounds of one
+        // spot a group)
         let mut gatherers = 0u32;
-        if !cells.is_empty() {
-            for id in self.vox_villagers_near(f64::from(heart[0]), f64::from(heart[1]), f64::from(heart[2]), f64::from(cfg.beats_points_radius), 16.0) {
-                gatherers += matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.age >= 0) as u32;
-            }
+        for id in self.vox_villagers_near(f64::from(heart[0]), f64::from(heart[1]), f64::from(heart[2]), f64::from(cfg.beats_points_radius), 16.0) {
+            gatherers += matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.age >= 0) as u32;
+        }
+        let (radius, max_cells, cap, gap) = plaza_scale(cfg, gatherers as usize);
+        let cells = self.plaza_flood(cfg, heart, radius, max_cells);
+        if cells.is_empty() {
+            gatherers = 0;
         }
         let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
         // the spots (VOX-LIFE, playtest 0716 item 15: the bell only gives the area its centre): spread over the area by farthest-point sampling, in rounds of one spot a
         // group: a round's spots are far from each other and from the round before, so the groups stand all over the area at any time and move to the far side of it, not
         // to the next spot beside them. 4 blocks and more from the heart block (3 when the ground is tight), inside the range's last block, `plaza.spot-spacing` apart.
-        let (cap, gap) = (cfg.plaza_max_spots.max(1) as usize, i64::from(cfg.plaza_spot_spacing.max(1)));
-        let reach = i64::from((cfg.plaza_radius - 1).max(1));
+        let (cap, gap) = (cap.max(1) as usize, i64::from(gap.max(1)));
+        let reach = i64::from((radius - 1).max(1));
         let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 16 && d2xz(*c, heart) <= reach * reach).collect();
         if order.len() < 6 {
             order = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 9).collect();
@@ -225,7 +230,7 @@ impl World {
             gatherers = 0;
         }
         let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
-        Plaza { day, heart, cells: cells.len() as u32, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new() }
+        Plaza { day, heart, radius, cells: cells.len() as u32, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new() }
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
@@ -363,7 +368,7 @@ impl World {
         let bell = ax.vil.vox.as_deref()?.bell?;
         self.plaza_ensure(cfg, bell, self.day_time / 24000);
         self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell)).filter(|p| p.heart == bell && !p.spots.is_empty())?;
-        Some(in_plaza_range(cfg, tup(bell), Self::vox_cell_of(e)))
+        Some(in_plaza_radius(cfg, self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell))?.radius, tup(bell), Self::vox_cell_of(e)))
     }
 
     /// The best food a food role can give now: the best item of the store at its workstation (A5-3's producers fill it), else of its own inventory; the second is
@@ -965,7 +970,7 @@ mod tests {
         let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
         bell(&mut w);
         chest_with_bread(&mut w, [3, 61, 1]);
-        let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -30.5 + (i % 30) as f64 * 2.0, 20.5 + (i / 30) as f64 * 2.0, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
+        let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
         player(&mut w);
         let mut report = std::collections::BTreeMap::<String, u32>::new();
         for t in from..to {
@@ -999,5 +1004,51 @@ mod tests {
     fn voxlife2_probe_sixty_villagers() {
         let (_w, _ids, text) = big_village(60, 9300, 11800);
         assert!(text.is_empty(), "{text}");
+    }
+
+    #[test]
+    fn voxlife2_the_area_scales_with_the_crowd_and_a_small_village_keeps_the_settings() {
+        let cfg = VoxConfig::default();
+        let (r12, c12, s12, g12) = plaza_scale(&cfg, 12);
+        assert_eq!((r12, c12, s12, g12), (cfg.plaza_radius, cfg.plaza_max_cells, cfg.plaza_max_spots, cfg.plaza_spot_spacing), "12 villagers: the settings");
+        let mut last = (0, 0, 0);
+        for n in [12, 24, 40, 60, 80, 200] {
+            let (r, c, s, _) = plaza_scale(&cfg, n);
+            assert!(r >= last.0 && c >= last.1 && s >= last.2 && r <= 32 && c <= 4096, "{n}: {r} {c} {s}");
+            last = (r, c, s);
+        }
+        let (r60, _, s60, g60) = plaza_scale(&cfg, 60);
+        assert!(r60 >= 15 && s60 >= 40 && g60 >= 4, "{r60} {s60} {g60}");
+    }
+
+    #[test]
+    fn voxlife2_sixty_villagers_get_a_wide_area_with_a_spot_for_every_group() {
+        let mut w = flat(cfg0());
+        bell(&mut w);
+        for i in 0..60 {
+            villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, Prof::Unemployed);
+        }
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.plaza_ensure(&cfg, [0, 61, 0], 0);
+        let p = plaza_of(&w);
+        assert!(p.radius >= 15, "{}", p.radius);
+        assert_eq!(p.members.len(), 20, "60 gatherers: 20 groups of about 3");
+        assert!(p.spots.len() >= 20 && p.round == 20, "a spot for every group in a round: {} {}", p.spots.len(), p.round);
+        // the spots reach across the wide area, none beside the bell, none closer than the crowd's 4 blocks to another of its round
+        let far = p.spots.iter().map(|s| (d2xz(*s, [0, 61, 0]) as f64).sqrt()).fold(0.0, f64::max);
+        assert!(far >= 12.0, "the farthest spot is {far:.1} blocks from the bell");
+        assert!(p.spots.iter().all(|s| d2xz(*s, [0, 61, 0]) >= 16 && d2xz(*s, [0, 61, 0]) <= i64::from(p.radius) * i64::from(p.radius)));
+        for (i, a) in p.spots.iter().enumerate() {
+            for b in &p.spots[..i] {
+                assert!(d2xz(*a, *b) >= 16, "{a:?} {b:?}");
+            }
+        }
+        // the first round's 20 spots: the groups stand all over the area, mean distance well beyond the old 10-block disc's middle
+        let mean = p.spots.iter().take(20).map(|s| (d2xz(*s, [0, 61, 0]) as f64).sqrt()).sum::<f64>() / 20.0;
+        assert!(mean >= 8.0, "mean {mean:.1}");
+        // the Social flag counts the whole wide area, not only the old radius
+        let c = [13, 61, 0];
+        let key = plaza_key([0, 61, 0]);
+        assert!(w.vox.as_ref().unwrap().rt.plazas[&key].radius >= 13 && in_plaza_radius(&cfg, w.vox.as_ref().unwrap().rt.plazas[&key].radius, (0, 61, 0), (c[0], c[1], c[2])));
     }
 }

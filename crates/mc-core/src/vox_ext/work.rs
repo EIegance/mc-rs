@@ -401,9 +401,32 @@ pub fn after_loss(base: i32, pct: i32) -> i32 {
 /// Whether `cell` is inside the range the meeting area is flooded in around the heart block: within `plaza.radius` horizontally and `plaza.vertical` up or down.
 /// (Being open walkable ground is the flood's test, A5-4.)
 pub fn in_plaza_range(cfg: &VoxConfig, heart: (i32, i32, i32), cell: (i32, i32, i32)) -> bool {
+    in_plaza_radius(cfg, cfg.plaza_radius, heart, cell)
+}
+
+/// [`in_plaza_range`] with the radius of one village's area (VOX-LIFE-2: the area grows with the crowd, see `plaza_scale`).
+pub fn in_plaza_radius(cfg: &VoxConfig, radius: i32, heart: (i32, i32, i32), cell: (i32, i32, i32)) -> bool {
     let (dx, dz) = (i64::from(cell.0 - heart.0), i64::from(cell.2 - heart.2));
-    let r = i64::from(cfg.plaza_radius);
+    let r = i64::from(radius);
     dx * dx + dz * dz <= r * r && (cell.1 - heart.1).abs() <= cfg.plaza_vertical
+}
+
+/// Open cells a gatherer gets in the meeting area (a group of 3 on a spot with 3 blocks of air round it is about 10 cells; the houses take the rest of the disc).
+pub const CELLS_PER_GATHERER: f64 = 12.0;
+
+/// The size of a village's meeting area for `gatherers` adults (VOX-LIFE-2, playtest 0717 item 18): `(radius, max cells, max spots, spot spacing)`. The settings are the
+/// minimum (what a small village gets: unchanged); a crowd gets about [`CELLS_PER_GATHERER`] cells each (the village's houses take a good part of the disc), so the
+/// radius grows with the square root of the count, up to 32; the cell cap follows the disc, the spot cap is two spots a group, and a crowd of more than 24 keeps its
+/// groups 4 blocks apart.
+pub fn plaza_scale(cfg: &VoxConfig, gatherers: usize) -> (i32, i32, i32, i32) {
+    let need = (gatherers as f64 * CELLS_PER_GATHERER / std::f64::consts::PI).sqrt().ceil() as i32;
+    let radius = cfg.plaza_radius.max(need).min(32);
+    let disc = (f64::from(radius) * f64::from(radius) * std::f64::consts::PI) as i32;
+    let groups = (gatherers / cfg.plaza_group_size.max(1) as usize).max(1) as i32;
+    let cells = cfg.plaza_max_cells.max(disc).min(4096);
+    let spots = cfg.plaza_max_spots.max(groups * 2).min(160);
+    let gap = if gatherers > 24 { cfg.plaza_spot_spacing.max(4) } else { cfg.plaza_spot_spacing };
+    (radius, cells, spots, gap)
 }
 
 /// The group of a gatherer today: `hash(uuid, day) % max(1, gatherers / plaza.group-size)`. No Random draw.
