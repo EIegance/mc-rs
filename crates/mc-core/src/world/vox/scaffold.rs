@@ -203,17 +203,16 @@ impl World {
     /// waiting for a repair of its own.
     fn scaf_alt_target(&mut self, e: &EntityBase, ri: usize) -> Option<[i32; 3]> {
         let now = self.time;
-        let vox = self.vox.as_ref()?;
-        let rec = vox.villages.get(ri)?;
-        let mut cells: Vec<[i32; 3]> = rec.threat.ledger.entries.iter().map(|en| en.pos).collect();
+        let mut cells: Vec<[i32; 3]> = {
+            let vox = self.vox.as_ref()?;
+            let rec = vox.villages.get(ri)?;
+            rec.threat.ledger.entries.iter().map(|en| en.pos).filter(|p| !vox.rt.threat.claims.get(p).is_some_and(|(m, until)| *m != e.id && *until > now)).collect()
+        };
+        cells.retain(|p| in_reach(e, *p));
         cells.sort_by_key(|p| (p[1], *p));
         for p in cells {
-            let claimed = vox.rt.threat.claims.get(&p).is_some_and(|(m, until)| *m != e.id && *until > now);
-            if claimed || !in_reach(e, p) {
-                continue;
-            }
             let below = [p[0], p[1] - 1, p[2]];
-            if rec.threat.ledger.has(below) && crate::vox_ext::threat::damage::junk(self.get_block(below[0], below[1], below[2])) {
+            if self.scaf_ledger_has(ri, below) && crate::vox_ext::threat::damage::junk(self.vox_block(below[0], below[1], below[2])) {
                 continue;
             }
             return Some(p);
@@ -738,7 +737,7 @@ mod tests {
         assert!(w.vox_threat_break(0, 5, 70, 0, damage::Cause::Beaten));
     }
 
-    fn pillar_blocks(w: &World) -> usize {
+    fn pillar_blocks(w: &mut World) -> usize {
         (64..80).filter(|&y| w.get_block(5, y, 2) == 3 || w.get_block(5, y, -1) == 3 || w.get_block(4, y, 1) == 3 || w.get_block(6, y, 1) == 3 || w.get_block(5, y, 1) == 3).count()
     }
 
@@ -782,7 +781,7 @@ mod tests {
         assert_eq!(w.get_block(5, 70, 0), 98, "the hole is repaired");
         assert!(rec(&w).threat.ledger.is_empty());
         assert!(rec(&w).threat.scaffold.is_empty(), "every block taken away: {:?}", rec(&w).threat.scaffold.cells);
-        assert_eq!(pillar_blocks(&w), 0, "no dirt left in the world");
+        assert_eq!(pillar_blocks(&mut w), 0, "no dirt left in the world");
         assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
         assert!(e.y < 64.5 && e.on_ground, "back on the ground: {}", e.y);
     }
@@ -948,7 +947,7 @@ mod tests {
         // another mason (id 78) cleans up: the pick, then the plain removal top-down
         clean(&mut w, 78);
         assert!(rec(&w).threat.scaffold.is_empty());
-        assert_eq!(pillar_blocks(&w), 0);
+        assert_eq!(pillar_blocks(&mut w), 0);
     }
 
     /// A mason `id` takes the village's whole scaffold away: the highest free block, its work (a pillar of its own if it is out of reach).
@@ -1053,7 +1052,7 @@ mod tests {
         w.time += sc::JOB_DEAD_TICKS + 1;
         clean(&mut w, 99);
         assert!(rec(&w).threat.scaffold.is_empty());
-        assert_eq!(pillar_blocks(&w), 0);
+        assert_eq!(pillar_blocks(&mut w), 0);
     }
 
     #[test]
