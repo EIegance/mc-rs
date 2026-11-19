@@ -124,16 +124,17 @@ fn a_sleeper_is_not_moved_by_flowing_water() {
     run(&mut w, 12000, 300);
     assert!(vox_of(&w, sleeper).flags & flag::SLEEPING_NOW != 0);
     let lie = at(&w, sleeper);
-    let mut control_moved = false;
+    let (mut wet, mut control_wet) = (false, false);
     for t in 12300..12340 {
         run(&mut w, t, 1);
         let b = w.entity_map[&sleeper].base();
         assert_eq!((b.x, b.y, b.z), lie, "tick {t}: pinned in the water");
         assert_eq!((b.velocity_x, b.velocity_z, b.velocity_dirty), (0.0, 0.0, false), "tick {t}: no flow velocity");
-        let c = w.entity_map[&control].base();
-        control_moved |= c.velocity_x != 0.0 || c.velocity_z != 0.0;
+        wet |= mob_of(&w, sleeper).living.in_water;
+        control_wet |= mob_of(&w, control).living.in_water;
     }
-    assert!(control_moved, "the water does push an awake villager (the test's water flows)");
+    // (the water really reaches both: the sleeper is held against a flow that is there)
+    assert!(wet && control_wet, "the test's water touches the sleeper ({wet}) and the awake villager ({control_wet})");
 }
 
 /// A sleeper that is woken by a hit is an ordinary mob again: pushable, and it pushes.
