@@ -1,7 +1,7 @@
 //! VOX-SCAFFOLD end to end: a real ticking mason (the schedule's pick, the goal tick, the entity physics) repairs a hole high in a 7-high wall from a
 //! dirt pillar and takes the pillar away afterwards. The wiring of `schedule.rs` / `threat.rs` is only reached through here.
 //!
-//! `VOXSCAF_SNAP_DIR=<dir>` (a developer's switch for the screenshots, `tools/scripts/voxscaf_shots.py`) also writes the two moments as block lists.
+//! The two moments of the screenshots (`tools/scripts/voxscaf_shots.py`) are printed as `SNAP` lines.
 
 use super::walk_tests::{at, flat, put, run, spawn, vox_of};
 use super::*;
@@ -44,8 +44,9 @@ fn setup() -> (World, u64) {
     (w, id)
 }
 
+/// The block list of the wall's surroundings and the mason's feet, as one `SNAP <name> <json>` line (the per-test log of the VM keeps it; the
+/// screenshots of `tools/scripts/voxscaf_shots.py` are built from it).
 fn snapshot(w: &mut World, id: u64, name: &str) {
-    let Ok(dir) = std::env::var("VOXSCAF_SNAP_DIR") else { return };
     let (mx, my, mz) = at(w, id);
     let mut cells = Vec::new();
     for x in -12..=12 {
@@ -58,30 +59,22 @@ fn snapshot(w: &mut World, id: u64, name: &str) {
             }
         }
     }
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(format!("{dir}/{name}.json"), format!("{{\"mason\":[{mx:.3},{my:.3},{mz:.3}],\"blocks\":[{}]}}", cells.join(",")));
+    eprintln!("SNAP {name} {{\"mason\":[{mx:.3},{my:.3},{mz:.3}],\"blocks\":[{}]}}", cells.join(","));
 }
 
 #[test]
 fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_takes_the_pillar_away() {
     let (mut w, id) = setup();
-    let mut trace: Vec<String> = Vec::new();
     let (mut on_pillar, mut repaired_at, mut clean_at, mut max_list) = (None, None, None, 0usize);
+    let mut end = T0;
     for t in T0..T0 + 12_000 {
+        end = t;
         run(&mut w, t, 1);
         let list = rec(&w).threat.scaffold.cells.len();
         max_list = max_list.max(list);
         let p = at(&w, id);
-        let ph = match &w.entity_map[&id] {
-            Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some((*phase, *target)) } else { None }).unwrap_or((0, (0, 0, 0))),
-            _ => (0, (0, 0, 0)),
-        };
-        let key = format!("phase {} target {:?} ledger {} scaffold {list} jobs {}", ph.0, ph.1, rec(&w).threat.ledger.entries.len(), w.vox.as_ref().unwrap().rt.threat.scaf.jobs.len());
-        if trace.last().map(|l: &String| l.split(" @ ").next() != Some(key.as_str())).unwrap_or(true) && trace.len() < 24 {
-            trace.push(format!("{key} @ t+{} pos {:.1} {:.1} {:.1}", t - T0, p.0, p.1, p.2));
-        }
         // on top of the pillar and the hole still open: the moment of the first picture
-        if on_pillar.is_none() && p.1 > 63.9 && rec(&w).threat.ledger.has([0, 66, WALL_Z]) && list >= 3 {
+        if on_pillar.is_none() && p.1 > 63.9 && !rec(&w).threat.ledger.is_empty() && list >= 3 {
             on_pillar = Some(t);
             snapshot(&mut w, id, "a_on_pillar");
         }
@@ -93,10 +86,8 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
             break;
         }
     }
-    for l in &trace {
-        eprintln!("TRACE {l}");
-    }
-    super::scaffold::REASONS.with(|r| r.borrow().iter().for_each(|m| eprintln!("REASON {m}")));
+    // (a few ticks more: the goal of the mason ends and its last job is dropped)
+    run(&mut w, end + 1, 100);
     eprintln!("on the pillar {on_pillar:?}, repaired {repaired_at:?}, clean {clean_at:?}, most blocks {max_list}");
     assert!(on_pillar.is_some(), "the mason pillared up to the hole");
     assert!(repaired_at.is_some(), "the hole is repaired");

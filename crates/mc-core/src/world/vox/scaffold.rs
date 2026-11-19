@@ -409,6 +409,10 @@ impl World {
             }
             return Step::Busy;
         }
+        // (still in a pit, its 60 ticks not up: the plain walk keeps trying; no column elsewhere is built from the bottom of a pit)
+        if self.vox.as_ref().is_some_and(|v| v.rt.threat.scaf.stuck.contains_key(&e.id)) {
+            return Step::Normal;
+        }
         // a stand on the ground that brings the cell into reach: the plain repair (or removal) from there
         let s = match *stand {
             Some(s) => s,
@@ -424,18 +428,12 @@ impl World {
         // (nor is a stand on top of the wall, more than a step above the mason's own ground: the stand rule's "one above" for a hole in the ground)
         let reachable = s != (pos[0], pos[1], pos[2]) && s.1 <= floor_d(e.y + 1e-3) + 1;
         if reachable && self.vox_step_cell_ok(s.0, s.1, s.2) && d2 <= repair_reach2(sy, pos[1]) {
-            #[cfg(test)]
-            dbg_reason(format!("ground stand {s:?} ok d2 {d2:.1}"));
             return Step::Normal;
         }
         if !e.on_ground || self.scaf_hostile(e) {
-            #[cfg(test)]
-            dbg_reason(format!("on_ground {} hostile {}", e.on_ground, self.scaf_hostile(e)));
             return Step::Normal;
         }
         let Some((col, want)) = self.scaf_plan(e, ri, pos) else {
-            #[cfg(test)]
-            dbg_reason(format!("no plan for {pos:?} from {:.1} {:.1} {:.1}", e.x, e.y, e.z));
             return Step::Normal;
         };
         let j = Job { target: pos, col, want, placed: 0, phase: Phase::Walk, last_hop: 0, hopped: false, since: now, touched: now, exit: None };
@@ -667,21 +665,6 @@ impl World {
             }
         }
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(super) static REASONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn dbg_reason(m: String) {
-    REASONS.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.last() != Some(&m) && r.len() < 20 {
-            r.push(m);
-        }
-    });
 }
 
 fn damage_claim() -> i64 {
