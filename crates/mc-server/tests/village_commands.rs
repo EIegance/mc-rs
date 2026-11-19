@@ -95,7 +95,7 @@ fn tab_completion_lists_the_subcommands_and_the_siege_kinds() {
     assert!(texts(&a).contains(&"wolves"), "{:?}", texts(&a));
     // a typed village name is not flagged
     let a = ask(&mut s, &p, "/village info Oak");
-    assert!(a.marks.bad.is_none(), "{:?}", a.marks);
+    assert!(a.marks.as_ref().is_none_or(|m| m.bad.is_none()), "{:?}", a.marks);
 }
 
 #[test]
