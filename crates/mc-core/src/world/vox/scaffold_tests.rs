@@ -71,7 +71,7 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
         let list = rec(&w).threat.scaffold.cells.len();
         max_list = max_list.max(list);
         let p = at(&w, id);
-        if (t - T0) % 250 == 0 {
+        if (t - T0) % 250 == 0 || (t - T0) < 800 && (t - T0) % 40 == 0 {
             let (ph, tg) = match &w.entity_map[&id] {
                 Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some((*phase, *target)) } else { None }).unwrap_or((0, (0, 0, 0))),
                 _ => (0, (0, 0, 0)),

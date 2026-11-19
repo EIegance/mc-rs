@@ -421,12 +421,20 @@ impl World {
         let (sx, sy, sz) = (f64::from(s.0) + 0.5, f64::from(s.1), f64::from(s.2) + 0.5);
         let d2 = (sx - f64::from(pos[0]) - 0.5).powi(2) + (sy - f64::from(pos[1]) - 0.5).powi(2) + (sz - f64::from(pos[2]) - 0.5).powi(2);
         if self.vox_step_cell_ok(s.0, s.1, s.2) && d2 <= repair_reach2(sy, pos[1]) {
+            #[cfg(test)]
+            eprintln!("DBG normal: ground stand {s:?} ok");
             return Step::Normal;
         }
         if !e.on_ground || self.scaf_hostile(e) {
+            #[cfg(test)]
+            eprintln!("DBG normal: on_ground {} hostile {}", e.on_ground, self.scaf_hostile(e));
             return Step::Normal;
         }
-        let Some((col, want)) = self.scaf_plan(e, ri, pos) else { return Step::Normal };
+        let Some((col, want)) = self.scaf_plan(e, ri, pos) else {
+            #[cfg(test)]
+            eprintln!("DBG normal: no plan for {pos:?} from {:.1} {:.1} {:.1}", e.x, e.y, e.z);
+            return Step::Normal;
+        };
         let j = Job { target: pos, col, want, placed: 0, phase: Phase::Walk, last_hop: 0, hopped: false, since: now, touched: now, exit: None };
         if let Some(v) = self.vox.as_deref_mut() {
             v.rt.threat.scaf.jobs.insert(e.id, j);
