@@ -37,6 +37,8 @@ use std::collections::{HashMap, HashSet};
 
 // VOX-SIEGE: the siege's logistics (`threat/siege.rs`: the plan, musters, waves, targeting, the siege works)
 pub mod siege;
+// VOX debug commands (`/village`): the world side
+pub mod debug;
 
 /// Times of day: the siege musters at dusk (the tell: the horde gathers at the tree line), strikes after dark and is over by dawn; the wolves pace
 /// at the fields in the morning and strike at midday.
@@ -216,6 +218,8 @@ pub struct ThreatRt {
     pub works_cells: Option<HashSet<[i32; 3]>>,
     /// VOX-SCAFFOLD: the masons' pillar jobs (`scaffold.rs`).
     pub scaf: super::scaffold::ScafRt,
+    /// `/village siege start <kind>` (debug.rs): the make-up the next set-up of that village's siege gives its horde (consumed when the threat ends).
+    pub debug_variant: HashMap<i32, debug::Variant>,
 }
 
 /// A block that stands in a mob's way (a wall).
@@ -710,7 +714,11 @@ impl World {
                 let Some((d, probe, gap)) = self.vox_threat_measure(vi, side) else { return false };
                 let day = self.day_time / 24000;
                 let input = self.vox_threat_input(vi, day);
-                let a = th::assess(Kind::Siege, &input, &d, seed, vid, t_day);
+                let mut a = th::assess(Kind::Siege, &input, &d, seed, vid, t_day);
+                // (`/village siege start <kind>`: the debug make-up, if one was asked for)
+                if let Some(&var) = self.vox.as_ref().and_then(|v| v.rt.threat.debug_variant.get(&vid)) {
+                    a = debug::apply_variant(var, a, &d, &th::scale(input.tier, input.adults, input.young), input.tier);
+                }
                 let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return false };
                 let t = &mut rec.threat;
                 t.defences = Some(d);
@@ -1385,6 +1393,7 @@ impl World {
             v.rt.threat.live.remove(&vid);
             v.rt.threat.siege.remove(&vid);
             v.rt.threat.fetch.remove(&vid);
+            v.rt.threat.debug_variant.remove(&vid);
         }
     }
 

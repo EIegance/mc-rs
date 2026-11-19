@@ -659,6 +659,7 @@ pub struct Net {
     pub backports: mc_backports::Backports,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
     pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
+    /// The extension `villager-overhaul` is on (set by [`Server::set_villager_overhaul`]): `/village` exists.
     /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
     /// Set by the host together with `dmd_config`.
     pub dmd_file: Option<std::path::PathBuf>,
@@ -859,6 +860,7 @@ impl Net {
             craft_shift_grid: false,
             backports: mc_backports::Backports::none(),
             dmd_config: None,
+            villager_overhaul: false,
             dmd_file: None,
             worldgen_dir: None,
             content_offer: None,
@@ -1957,6 +1959,7 @@ impl Server {
     /// The extension `villager-overhaul` (VOX): sets [`World::vox`] on the overworld, the Nether and the End. `None` is vanilla: every world's `vox`
     /// stays `None` and no villager code path changes. Call after the dimensions exist.
     pub fn set_villager_overhaul(&mut self, cfg: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>) {
+        self.net().villager_overhaul = cfg.is_some();
         let make = |w: &mut mc_core::world::World| {
             w.vox = cfg.as_ref().map(|c| Box::new(mc_core::vox_ext::VoxWorld::new(c.clone())));
         };
