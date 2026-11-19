@@ -2292,7 +2292,7 @@ mod carried_tracking_tests {
             // a pigman is added before the player is (in the destination: here a world whose chunks are loaded)
             let (sx, sy, sz) = world.spawn_point;
             let m = world.new_animal(MobKind::ZombiePigman, sx as f64 + 0.5, sy as f64, sz as f64 + 0.5);
-            let eid = world.add_entity_id(Entity::PathMob(m)).expect("the pigman is added");
+            let eid = world.add_entity_id(Entity::PathMob(Box::new(m))).expect("the pigman is added");
             let nid = world.entity_map[&eid].base().network_id;
             net.drain_entity_events(world);
             let t = net.tracked_mut(nid);

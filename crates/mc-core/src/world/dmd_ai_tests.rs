@@ -86,7 +86,7 @@ fn add_mob(w: &mut World, kind: MobKind, x: f64, target: Option<u64>) -> u64 {
         m.mob.walk_target = target;
         m.living.set_ender_angry(target.is_some());
     }
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 /// (x, z, yaw, the target of the AI that kind uses)

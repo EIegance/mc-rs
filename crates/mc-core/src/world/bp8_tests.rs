@@ -173,7 +173,7 @@ fn an_animal_pushed_into_a_boat_gets_in_and_only_one_does() {
     let mob = |w: &mut World, x: f64| {
         let mut m = w.new_animal(MobKind::Pig, x, 64.0, 8.5);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 64.0, 8.5, 0.0, 0.0);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         w.next_entity_id
     };
     let pig = mob(&mut w, 8.5);
@@ -192,7 +192,7 @@ fn nothing_boards_a_boat_with_the_switch_off() {
     let b = boat_at(&mut w, 8.5, 64.0, 8.5);
     let mut m = w.new_animal(MobKind::Pig, 8.5, 64.0, 8.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 8.5, 64.0, 8.5, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     tick(&mut w, b, 3);
     assert_eq!(boat(&w, b).base.rider, None);
 }

@@ -42,7 +42,7 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
     if init {
         w.initialize_mob(&mut m);
     }
-    assert!(w.add_entity(Entity::PathMob(m)));
+    assert!(w.add_entity(Entity::PathMob(Box::new(m))));
 }
 
 /// What a scenario's test can look at after each tick: the run and the tick (1-based).

@@ -199,7 +199,7 @@ fn an_old_world_is_upgraded_keeps_its_chunks_gets_the_deep_band_and_blends_new_c
         let w = &mut host.server.world;
         let mut pig = w.new_animal(MobKind::Pig, 8.5, -150.0, 8.5);
         World::set_position_and_angles(&mut pig.base, &mut pig.living, 8.5, -150.0, 8.5, 0.0, 0.0);
-        assert!(w.add_entity(Entity::PathMob(pig)));
+        assert!(w.add_entity(Entity::PathMob(Box::new(pig))));
         let id = *w.entity_order.last().unwrap();
         let gone = |w: &World| w.entity_map.get(&id).is_none_or(|e| e.base().removed || matches!(e, Entity::PathMob(m) if m.living.health <= 0.0));
         for _ in 0..8 {

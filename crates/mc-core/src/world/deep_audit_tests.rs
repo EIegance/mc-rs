@@ -55,7 +55,7 @@ fn add_player(w: &mut World, x: f64, y: f64, z: f64) -> u64 {
 fn add_mob(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64) -> u64 {
     let mut m = w.new_animal(kind, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 type Ent = (u64, String, [f64; 7], bool);

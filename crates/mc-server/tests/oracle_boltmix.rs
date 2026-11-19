@@ -87,7 +87,7 @@ fn boltmix_matches_oracle() {
                             if effect >= 0 {
                                 w.mob_add_effect(&mut m.living, mc_core::entity::EffectInstance::new(effect, dur, amp));
                             }
-                            Entity::PathMob(m)
+                            Entity::PathMob(Box::new(m))
                         }
                         65 => {
                             let mut b = w.new_bat(x, y, z);

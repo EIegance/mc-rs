@@ -60,7 +60,7 @@ fn pigride_matches_oracle() {
                 assert_eq!(id, 90);
                 let mut m = run.server.world.new_animal(mc_core::entity::MobKind::Pig, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(Box::new(m)), t));
             }
         }
         set_identities(&mut run, k);

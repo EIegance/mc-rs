@@ -19,7 +19,7 @@ pub(super) mod hw {
     fn open() -> i32 {
         let mut attr = [0u64; 14];
         attr[0] = 112u64 << 32; // type 0 = HARDWARE, size 112
-        attr[1] = 1; // INSTRUCTIONS
+        attr[1] = if std::env::var_os("TOWN_CYCLES").is_some() { 0 } else { 1 }; // 1 = INSTRUCTIONS, 0 = CPU_CYCLES (TOWN_CYCLES set)
         attr[5] = (1 << 5) | (1 << 6); // exclude_kernel, exclude_hv
         unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 }
     }
@@ -154,7 +154,7 @@ pub(super) fn build_with(n: i32, per: i32, cols: i32, radius: i32, bell: bool) -
                 vv.guard = Some(crate::world::vox::guards::new_guard(&VoxConfig::default(), 0));
             }
             m.vil.vox = Some(crate::world::vox::share(vv));
-            w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+            w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
             id += 1;
         }
     }

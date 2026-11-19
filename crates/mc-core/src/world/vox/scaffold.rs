@@ -984,7 +984,7 @@ mod tests {
         let mut e = mason(&mut w, 5.5, 3.5);
         w.entities_ticked = true;
         let z = w.new_animal(MobKind::Zombie, 9.5, 64.0, 9.5);
-        w.add_entity_id(Entity::PathMob(z)).unwrap();
+        w.add_entity_id(Entity::PathMob(Box::new(z))).unwrap();
         let mut stand = None;
         assert_eq!(w.vox_scaffold_step(&mut e, Some(0), [5, 70, 0], &mut stand), Step::Normal, "no job: the plain repair gives up as before");
         assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());

@@ -2,7 +2,7 @@
 //! the name tag (`MobRenderer.shouldRenderNameTag`) reads `hasCustomName()`, `getCustomNameVisibility()` and the targeted entity.
 
 use super::entities::Entities;
-use mc_core::entity::{Entity, PathMob};
+use mc_core::entity::Entity;
 use mc_core::world::World;
 use mc_jvm::JString;
 use mc_net::packets::{SyncedEntry, SyncedValue};
@@ -44,7 +44,7 @@ fn name(s: &str) -> SyncedValue {
 
 fn living(e: &Entities, id: i32) -> (String, bool) {
     match &e.map[&id].entity {
-        Entity::PathMob(PathMob { living: l, .. }) => (l.custom_name.to_string(), l.custom_name_visible),
+        Entity::PathMob(m) => (m.living.custom_name.to_string(), m.living.custom_name_visible),
         Entity::Bat(b) => (b.living.custom_name.to_string(), b.living.custom_name_visible),
         _ => panic!("a mob"),
     }

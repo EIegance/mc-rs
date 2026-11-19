@@ -143,7 +143,7 @@ fn the_pool_counts_use_the_sky_light_rule() {
     let (cx, cy, cz) = cave(&mut w, 80);
     let add = |w: &mut World, x: i32, y: i32, z: i32| {
         let m = w.new_animal(MobKind::Zombie, x as f64 + 0.5, y as f64, z as f64 + 0.5);
-        assert!(w.add_entity(Entity::PathMob(m)));
+        assert!(w.add_entity(Entity::PathMob(Box::new(m))));
     };
     for dx in 0..3 {
         add(&mut w, fx + dx, fy, fz + 3);

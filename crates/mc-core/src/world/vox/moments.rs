@@ -398,7 +398,7 @@ mod tests {
         w.vox_moments_mastered(Some(0), (7, 0), 5);
         let mut m = w.new_animal(MobKind::Villager, 4.5, 61.0, 4.5);
         m.base.uuid = (7, 0);
-        let id = w.add_entity_id(Entity::PathMob(m)).expect("a villager");
+        let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("a villager");
         at(&mut w, 24_000 * 3 + cfg.schedule_gather_start as i64 + 40);
         w.vox_moments_tick();
         assert_eq!(show(&w, 1).map(|s| s.0), Some(kind::MASTER));

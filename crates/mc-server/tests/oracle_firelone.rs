@@ -63,7 +63,7 @@ fn firelone_matches_oracle() {
                     assert_eq!(r.v(1).i(), 90, "a pig");
                     let mut m = run.server.world.new_animal(MobKind::Pig, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                     let id = *run.server.world.entity_order.last().expect("the mob");
                     assert_eq!(run.server.world.entity_map[&id].base().network_id, r.v(5).i(), "tick {t}: the network id of the pig");
                 }

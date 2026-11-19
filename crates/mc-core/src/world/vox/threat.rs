@@ -883,7 +883,7 @@ impl World {
             _ => {}
         }
         strip(&mut m);
-        let id = self.add_entity_id(Entity::PathMob(m))?;
+        let id = self.add_entity_id(Entity::PathMob(Box::new(m)))?;
         if let Some(v) = self.vox.as_mut() {
             v.rt.threat.mobs.insert(id, MobRt { vid, role, released: false });
         }
@@ -2495,7 +2495,7 @@ mod tests {
         put(&mut w, 8, 65, 8, 216, 1);
         w.day_time = 20 * 24_000 + 16_000;
         let z = w.new_animal(MobKind::Zombie, 6.5, 64.0, 6.5);
-        w.add_entity_id(Entity::PathMob(z)).unwrap();
+        w.add_entity_id(Entity::PathMob(Box::new(z))).unwrap();
         // a player at the bell (the look runs only with one near)
         let mut p = w.new_server_player("p", (0, 64, 0), 0, 0);
         World::set_position_and_angles(&mut p.base, &mut p.living, 9.5, 64.0, 9.5, 0.0, 0.0);
@@ -2586,7 +2586,7 @@ mod tests {
             assert!(w.vox_threat_break(0, x, 64, z, damage::Cause::Blast));
         }
         let pig = w.new_animal(MobKind::Pig, 3.5, 64.0, 3.5);
-        w.add_entity_id(Entity::PathMob(pig)).unwrap();
+        w.add_entity_id(Entity::PathMob(Box::new(pig))).unwrap();
         let find = |w: &World, p: [i32; 3]| rec(w).threat.ledger.entries.iter().find(|e| e.pos == p).copied().unwrap();
         let (a, b) = (find(&w, [3, 64, 3]), find(&w, [6, 64, 6]));
         assert!(!w.vox_threat_repair_do(0, a), "waits");
@@ -2600,9 +2600,9 @@ mod tests {
     fn the_saved_chunk_leaves_out_the_threat_mobs() {
         let mut w = world();
         let pig = w.new_animal(MobKind::Pig, 3.5, 64.0, 3.5);
-        let keep = w.add_entity_id(Entity::PathMob(pig)).unwrap();
+        let keep = w.add_entity_id(Entity::PathMob(Box::new(pig))).unwrap();
         let z = w.new_animal(MobKind::Zombie, 5.5, 64.0, 5.5);
-        let horde = w.add_entity_id(Entity::PathMob(z)).unwrap();
+        let horde = w.add_entity_id(Entity::PathMob(Box::new(z))).unwrap();
         let count = |w: &World| w.saved_chunk_root(0, 0).get_compound("Level").unwrap().get_list("Entities").map_or(0, |l| l.elements.len());
         assert_eq!(count(&w), 2);
         w.vox.as_mut().unwrap().rt.threat.mobs.insert(horde, MobRt { vid: 1, role: Role::Zombie, released: false });

@@ -320,7 +320,7 @@ fn play_world(cfg: VoxConfig) -> World {
     kid(&mut w, -3.5, 5.5, -30000, kid_rec(20));
     let mut c = w.new_chicken(6.5, 61.0, -6.5);
     World::set_position_and_angles(&mut c.base, &mut c.living, 6.5, 61.0, -6.5, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(c));
+    w.add_loaded_entity(Entity::PathMob(Box::new(c)));
     player(&mut w, 0.5, 0.5);
     w
 }

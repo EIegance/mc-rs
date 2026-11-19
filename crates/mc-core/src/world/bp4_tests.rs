@@ -132,7 +132,7 @@ fn a_mob_that_kills_a_player_is_counted_and_the_time_since_death_restarts() {
     for (b, want) in [(on(), true), (Backports::none(), false)] {
         let (mut w, mut p) = plateau(b);
         let zombie = pig(&mut w, 9000, MobKind::Zombie);
-        w.entity_map.insert(9000, Entity::PathMob(zombie));
+        w.entity_map.insert(9000, Entity::PathMob(Box::new(zombie)));
         let died = w.player_take_damage(&mut p, crate::world::mining::PlayerDamage::Mob { id: 9000, x: 9.5, z: 9.5 }, 100.0);
         assert!(died && p.living.health <= 0.0, "the blow kills");
         assert!(all_stats(&w).contains(&(stats::DEATHS, 1)), "1.6.4's deaths counter");
@@ -229,7 +229,7 @@ fn damage_blocked_resisted_and_absorbed_are_counted_in_tenths() {
     // a blow of 10 at difficulty 2 (not scaled): the player's sword blocks 4.5
     let (mut w, mut p) = plateau(on());
     let zombie = pig(&mut w, 9000, MobKind::Zombie);
-    w.entity_map.insert(9000, Entity::PathMob(zombie));
+    w.entity_map.insert(9000, Entity::PathMob(Box::new(zombie)));
     let hit = crate::world::mining::PlayerDamage::Mob { id: 9000, x: 9.5, z: 9.5 };
     p.inventory.items[0] = Some(ItemStack::new(267, 1, 0));
     p.selected_slot = 0;
@@ -241,7 +241,7 @@ fn damage_blocked_resisted_and_absorbed_are_counted_in_tenths() {
     // the same blow with only an armour: 10 * 17 / 25 = 6.8 (resisted 3.2)
     let (mut w, mut p) = plateau(on());
     let zombie = pig(&mut w, 9000, MobKind::Zombie);
-    w.entity_map.insert(9000, Entity::PathMob(zombie));
+    w.entity_map.insert(9000, Entity::PathMob(Box::new(zombie)));
     p.inventory.armor[2] = Some(ItemStack::new(311, 1, 0));
     assert!(w.player_take_damage(&mut p, hit, 10.0));
     let c = counted(&w);
@@ -250,7 +250,7 @@ fn damage_blocked_resisted_and_absorbed_are_counted_in_tenths() {
     // an absorption of 2 hearts' worth takes the first 2
     let (mut w, mut p) = plateau(on());
     let zombie = pig(&mut w, 9000, MobKind::Zombie);
-    w.entity_map.insert(9000, Entity::PathMob(zombie));
+    w.entity_map.insert(9000, Entity::PathMob(Box::new(zombie)));
     p.living.absorption = 2.0;
     assert!(w.player_take_damage(&mut p, hit, 10.0));
     let c = counted(&w);
@@ -259,7 +259,7 @@ fn damage_blocked_resisted_and_absorbed_are_counted_in_tenths() {
     // off: the damage statistic of 1.6.4 only
     let (mut w, mut p) = plateau(Backports::none());
     let zombie = pig(&mut w, 9000, MobKind::Zombie);
-    w.entity_map.insert(9000, Entity::PathMob(zombie));
+    w.entity_map.insert(9000, Entity::PathMob(Box::new(zombie)));
     p.living.absorption = 2.0;
     assert!(w.player_take_damage(&mut p, hit, 10.0));
     assert!(counted(&w).is_empty());

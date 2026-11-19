@@ -602,7 +602,7 @@ fn run() {
                             let kind = if i % 3 == 2 { mc_core::entity::MobKind::Skeleton } else { mc_core::entity::MobKind::Zombie };
                             let mut m = w.new_animal(kind, x, y, z);
                             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-                            let _ = w.add_entity(Entity::PathMob(m));
+                            let _ = w.add_entity(Entity::PathMob(m.into()));
                         }
                     });
                 }
@@ -728,7 +728,7 @@ fn run() {
                             m.living.persistent = true; // (a client's world must not despawn them: the player is far from the pen at the first ticks)
                         }
                         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, by as f64, z, 0.0, 0.0);
-                        let _ = w.add_entity(Entity::PathMob(m));
+                        let _ = w.add_entity(Entity::PathMob(m.into()));
                     }
                 });
                 if hoppers > 0 {
@@ -832,7 +832,7 @@ fn run() {
                         let y = w.get_height(x.floor() as i32, z.floor() as i32) as f64 + 0.1;
                         let mut m = w.new_animal(kinds[i % kinds.len()], x, y, z);
                         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-                        let _ = w.add_entity(Entity::PathMob(m));
+                        let _ = w.add_entity(Entity::PathMob(m.into()));
                     }
                 });
                 let start = server.net().ticks;

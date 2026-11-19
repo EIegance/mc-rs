@@ -15,7 +15,7 @@ fn world() -> World {
 
 fn mob(w: &mut World, kind: MobKind, x: f64, z: f64) -> u64 {
     let m = w.new_animal(kind, x, 70.0, z);
-    w.add_entity_id(Entity::PathMob(m)).expect("the mob")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the mob")
 }
 
 fn lit_tnt(w: &mut World, igniter: u64) -> u64 {

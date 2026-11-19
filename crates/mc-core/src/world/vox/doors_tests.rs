@@ -77,7 +77,7 @@ fn a_vanilla_villager_indoors_at_night_stays_shut_in() {
 fn spawn_plain(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 
@@ -196,7 +196,7 @@ fn place(w: &mut World, id: u64, x: f64, z: f64) {
 fn add_sheep(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Sheep, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 

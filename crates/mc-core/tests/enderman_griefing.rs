@@ -20,7 +20,7 @@ fn grass_left(enderman_griefing: bool, mob_griefing: bool) -> usize {
         }
     }
     let m = world.new_animal(MobKind::Enderman, 0.5, 200.0, 0.5);
-    world.add_entity_id(Entity::PathMob(m)).expect("the enderman is added");
+    world.add_entity_id(Entity::PathMob(Box::new(m))).expect("the enderman is added");
     for _ in 0..400 {
         world.tick_entities();
     }

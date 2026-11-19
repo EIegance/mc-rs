@@ -346,7 +346,7 @@ impl Run {
             1 => {
                 let mut pig = self.w.new_animal(MobKind::Pig, x, y, z);
                 World::set_position_and_angles(&mut pig.base, &mut pig.living, x, y, z, 0.0, 0.0);
-                self.w.add_entity(Entity::PathMob(pig));
+                self.w.add_entity(Entity::PathMob(Box::new(pig)));
             }
             _ => {
                 // sand over a gap, which falls as an entity across the edges

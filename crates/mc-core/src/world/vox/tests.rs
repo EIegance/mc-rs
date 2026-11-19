@@ -142,7 +142,7 @@ fn the_poi_index_lists_beds_and_workstations_and_follows_changes() {
 fn spawn_villager(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 
@@ -690,7 +690,7 @@ fn the_look_and_the_nitwit_survive_a_save_and_a_load() {
     // an existing saved villager keeps its profession (vanilla int 1, a librarian, no record yet): loading changes nothing
     let mut old = w2.new_villager(1, 5.5, 61.0, 5.5);
     World::set_position_and_angles(&mut old.base, &mut old.living, 5.5, 61.0, 5.5, 0.0, 0.0);
-    let saved = crate::entity_nbt::write_entity(&Entity::PathMob(old)).expect("saved");
+    let saved = crate::entity_nbt::write_entity(&Entity::PathMob(Box::new(old))).expect("saved");
     let Some(Entity::PathMob(m)) = w2.read_entity(&saved) else { panic!("loads") };
     assert_eq!(m.vil.profession, 1);
 }

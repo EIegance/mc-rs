@@ -1420,7 +1420,7 @@ impl World {
                     let crate::entity::PathMob { base, living, targets, .. } = &mut m;
                     self.attach_variant(base, living, Some(&mut **targets), &key);
                 }
-                (Entity::PathMob(m), py)
+                (Entity::PathMob(Box::new(m)), py)
             }
             "MinecartRideable" | "MinecartChest" | "MinecartFurnace" | "MinecartTNT" | "MinecartHopper" | "MinecartSpawner" => {
                 let variant = match id.as_str() {

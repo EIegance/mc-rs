@@ -39,7 +39,7 @@ fn loved_animal(w: &mut World, kind: MobKind, y: f64, love: i32) -> u64 {
     let mut m: PathMob = w.new_animal(kind, 2.5, y, 8.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 2.5, y, 8.5, 0.0, 0.0);
     m.in_love = love;
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 

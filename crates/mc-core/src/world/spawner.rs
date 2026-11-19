@@ -627,9 +627,9 @@ impl World {
             other => panic!("natural spawning of {other} entities is not ported"),
         };
         let mut e = match kind {
-            Some(MobKind::Slime) => Entity::PathMob(self.new_slime(x, y, z)),
-            Some(MobKind::Enderman) => Entity::PathMob(self.new_enderman(x, y, z)),
-            Some(k) => Entity::PathMob(self.new_animal(k, x, y, z)),
+            Some(MobKind::Slime) => Entity::PathMob(Box::new(self.new_slime(x, y, z))),
+            Some(MobKind::Enderman) => Entity::PathMob(Box::new(self.new_enderman(x, y, z))),
+            Some(k) => Entity::PathMob(Box::new(self.new_animal(k, x, y, z))),
             None => Entity::Bat(self.new_bat(x, y, z)),
         };
         let yaw = self.random.next_float() * 360.0f32;
@@ -938,7 +938,7 @@ mod deep_cap_tests {
     fn each_part_is_capped_by_its_own_cap_and_its_own_mobs() {
         let zombie = |w: &mut World, x: f64, y: f64| {
             let m = w.new_animal(MobKind::Zombie, x, y, 0.5);
-            assert!(w.add_entity(Entity::PathMob(m)));
+            assert!(w.add_entity(Entity::PathMob(Box::new(m))));
         };
         // the Deep's cap 0: only the surface spawns, though both kinds of players are there
         let mut w = world(true);
@@ -973,14 +973,14 @@ mod deep_cap_tests {
         w.mob_caps.deep_monster = 70;
         for i in 0..14 {
             let m = w.new_animal(MobKind::Zombie, 100.5, -60.0, i as f64 + 0.5);
-            assert!(w.add_entity(Entity::PathMob(m)));
+            assert!(w.add_entity(Entity::PathMob(Box::new(m))));
         }
         let (_, _, deep) = pass(&mut w, vec![ABOVE, (48.5, -60.0, 0.5)]);
         assert_eq!(deep, 0, "14 > 13 in the Deep");
         let mut w = world(true);
         for i in 0..13 {
             let m = w.new_animal(MobKind::Zombie, 100.5, -60.0, i as f64 + 0.5);
-            assert!(w.add_entity(Entity::PathMob(m)));
+            assert!(w.add_entity(Entity::PathMob(Box::new(m))));
         }
         let (_, _, deep) = pass(&mut w, vec![ABOVE, (48.5, -60.0, 0.5)]);
         assert!(deep > 0, "13 is not above 13");

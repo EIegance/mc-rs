@@ -113,7 +113,7 @@ impl World {
         }
         c.base.removed = true;
         // (the effect comes after addEntity: the trackers' start-tracking packets list the effects present then)
-        let id = self.add_entity_id(Entity::PathMob(v)).expect("the villager was added");
+        let id = self.add_entity_id(Entity::PathMob(Box::new(v))).expect("the villager was added");
         let Some(Entity::PathMob(mut v)) = self.entity_map.remove(&id) else { unreachable!() };
         self.mob_add_effect(&mut v.living, EffectInstance::new(NAUSEA, 200, 0));
         self.entity_map.insert(id, Entity::PathMob(v));
@@ -148,7 +148,7 @@ impl World {
         if victim_l.baby {
             self.zombie_set_baby(&mut z);
         }
-        self.add_entity(Entity::PathMob(z));
+        self.add_entity(Entity::PathMob(Box::new(z)));
         self.entity_notify(EntityEvent::WorldEvent { event: 1016, x: killer.x as i32, y: self.path_trunc(killer.y), z: killer.z as i32, data: 0, except: None });
     }
 
@@ -230,7 +230,7 @@ impl World {
     pub fn entity_set_breeding_age(&mut self, id: u64, age: i32) {
         let Some(Entity::PathMob(mut m)) = self.entity_map.remove(&id) else { panic!("no mob {id}") };
         {
-            let PathMob { base, living, age: a, kind, .. } = &mut m;
+            let PathMob { base, living, age: a, kind, .. } = &mut *m;
             let k = *kind;
             self.set_breeding_age(base, living, k, a, age);
         }

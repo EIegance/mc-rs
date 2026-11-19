@@ -296,7 +296,7 @@ impl World {
             Self::slime_set_size(&mut child, size / 2);
             let yaw = l.random.next_float() * 360.0f32;
             Self::set_position_and_angles(&mut child.base, &mut child.living, e.x + dx, e.y + 0.5, e.z + dz, yaw, 0.0);
-            self.add_entity(Entity::PathMob(child));
+            self.add_entity(Entity::PathMob(Box::new(child)));
         }
     }
 

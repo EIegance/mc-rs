@@ -194,7 +194,7 @@ impl World {
             Self::set_position_and_angles(&mut cow.base, &mut cow.living, x, y, z, yaw, pitch);
             cow.living.health = crate::math_helper::clamp_f(health, 0.0, cow.living.max_health);
             cow.living.body_yaw = body_yaw;
-            self.add_entity(Entity::PathMob(cow));
+            self.add_entity(Entity::PathMob(Box::new(cow)));
             for _ in 0..5 {
                 let item = crate::entity::ItemEntity::new(x, y + height as f64, z, crate::item::ItemStack::new(40, 1, 0));
                 self.add_entity(Entity::Item(item));

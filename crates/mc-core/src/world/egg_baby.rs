@@ -45,7 +45,7 @@ impl World {
             return;
         }
         // Entities.getType(egg) and makeChild(this): the mate is the parent itself
-        let mate: PathMob = m.clone();
+        let mate: PathMob = (*m).clone();
         let mut child = self.animal_make_child(m.kind, &mut m.living, &m.tame, &mate);
         let (px, py, pz) = (m.base.x, m.base.y, m.base.z);
         self.entity_map.insert(target, Entity::PathMob(m));

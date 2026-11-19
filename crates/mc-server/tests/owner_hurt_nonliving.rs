@@ -27,7 +27,7 @@ fn a_tamed_wolf_ignores_its_owner_punching_a_non_living_entity() {
     wolf.tame.tamed = true;
     wolf.tame.owner = "bob".into();
     let t = server.net().ticks + 1;
-    assert!(server.add_entity_at(Entity::PathMob(wolf), t));
+    assert!(server.add_entity_at(Entity::PathMob(Box::new(wolf)), t));
     for kind in 0..3 {
         // a boat, a minecart and a fireball: none is a LivingEntity
         let target = match kind {

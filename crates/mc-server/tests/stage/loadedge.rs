@@ -55,7 +55,7 @@ pub fn apply(run: &mut Run, t: i32) {
                 let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
                 let mut m = run.server.world.new_animal(kind, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t), "tick {t}: the mob is added");
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t), "tick {t}: the mob is added");
             }
             other => unreachable!("{other}"),
         }

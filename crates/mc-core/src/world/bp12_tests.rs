@@ -47,7 +47,7 @@ fn rose_items(w: &World) -> usize {
 
 fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
     let m = w.new_animal(MobKind::Zombie, x, 64.0, z);
-    w.add_entity_id(Entity::PathMob(m)).expect("a zombie")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("a zombie")
 }
 
 fn attacker_of(w: &World, id: u64) -> Attacker {

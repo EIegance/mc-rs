@@ -38,7 +38,7 @@ pub fn apply(run: &mut Run, t: i32) {
                     }
                     mc_core::world::World::mob_set_equipment(&mut m, slot, Some(st));
                 }
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
             "ctnt" => {
                 let mut tnt = PrimedTntEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d());

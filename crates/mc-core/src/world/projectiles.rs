@@ -464,7 +464,7 @@ impl World {
             let k = *kind;
             self.set_breeding_age(base, living, k, age, -24000);
             Self::set_position_and_angles(&mut c.base, &mut c.living, t.base.x, t.base.y, t.base.z, t.base.yaw, 0.0);
-            self.add_entity(Entity::PathMob(c));
+            self.add_entity(Entity::PathMob(Box::new(c)));
         }
     }
 
