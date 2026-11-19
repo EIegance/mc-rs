@@ -42,6 +42,8 @@ pub struct Plaza {
     pub stalls: Vec<[i32; 3]>,
     /// The villagers that gather (adults near the heart block at the build) and the groups they form.
     pub gatherers: u32,
+    /// The spots come in rounds of this many (one spot a group, far from each other): a group at mingle epoch `e` takes spot `(e mod rounds) * round + group`.
+    pub round: usize,
     /// Members per group so far, and every villager's slot of today.
     pub members: Vec<u8>,
     pub slots: HashMap<u64, Slot>,
@@ -75,6 +77,52 @@ fn is_food_role(p: Prof) -> bool {
 fn epoch_of(cfg: &VoxConfig, group: u32, tod: i64) -> i64 {
     let len = i64::from(cfg.plaza_mingle_ticks.max(1));
     (tod + (b::mix(u64::from(group), 0x9A7A_7101) % ((len / 3).max(1) as u64)) as i64) / len
+}
+
+/// The spot of a group at a mingle epoch: the epoch picks the round, the group the spot in it.
+fn spot_index(round: usize, nspots: usize, group: usize, epoch: i64) -> usize {
+    let round = round.clamp(1, nspots.max(1));
+    let rounds = (nspots / round).max(1);
+    ((epoch.max(0) as usize % rounds) * round + group % round) % nspots.max(1)
+}
+
+/// The standing spots out of the candidate cells `order` (sorted): rounds of `round` spots, each spot the cell farthest from the spots of its round, the round before and
+/// the heart block, at least `gap` blocks from every spot picked so far; at most `cap` spots. The first spot is the cell nearest to 6 blocks from the heart block.
+fn spread_spots(order: &[[i32; 3]], heart: [i32; 3], cap: usize, gap: i64, round: usize) -> Vec<[i32; 3]> {
+    let mut spots: Vec<[i32; 3]> = Vec::new();
+    let mut prev: Vec<[i32; 3]> = Vec::new();
+    while spots.len() < cap {
+        let mut this: Vec<[i32; 3]> = Vec::new();
+        while this.len() < round.max(1) && spots.len() + this.len() < cap {
+            let pick = if spots.is_empty() && this.is_empty() {
+                order.iter().copied().min_by_key(|c| ((d2xz(*c, heart) - 36).abs(), c[0], c[2], c[1]))
+            } else {
+                let mut best: Option<(i64, [i32; 3])> = None;
+                for c in order.iter().copied() {
+                    let used = spots.iter().chain(this.iter()).map(|s| d2xz(*s, c)).min().unwrap_or(i64::MAX);
+                    if used < gap * gap {
+                        continue;
+                    }
+                    let spread = this.iter().chain(prev.iter()).map(|s| d2xz(*s, c)).min().unwrap_or(i64::MAX);
+                    let score = spread.min(d2xz(c, heart));
+                    if best.is_none_or(|b| score > b.0) {
+                        best = Some((score, c));
+                    }
+                }
+                best.map(|b| b.1)
+            };
+            match pick {
+                Some(c) => this.push(c),
+                None => break,
+            }
+        }
+        if this.is_empty() {
+            break;
+        }
+        spots.extend(this.iter().copied());
+        prev = this;
+    }
+    spots
 }
 
 impl World {
@@ -130,9 +178,17 @@ impl World {
         #[cfg(test)]
         BUILDS.with(|c| c.set(c.get() + 1));
         let cells = self.plaza_flood(cfg, heart);
-        // the spots (VOX-LIFE, playtest 0716 item 15: the bell only gives the area its centre): spread over the area by farthest-point sampling, each next one the cell
-        // farthest from the spots so far and from the heart block, `plaza.spot-spacing` from every spot, from 4 blocks off the heart block (3 when the ground is tight)
-        // and inside the range's last block: the first groups stand all over the area, not in the ring round the bell
+        // the gatherers: the adults within the village's reach, counted once a day (counted first: the spots come in rounds of one spot a group)
+        let mut gatherers = 0u32;
+        if !cells.is_empty() {
+            for id in self.vox_villagers_near(f64::from(heart[0]), f64::from(heart[1]), f64::from(heart[2]), f64::from(cfg.beats_points_radius), 16.0) {
+                gatherers += matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.age >= 0) as u32;
+            }
+        }
+        let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
+        // the spots (VOX-LIFE, playtest 0716 item 15: the bell only gives the area its centre): spread over the area by farthest-point sampling, in rounds of one spot a
+        // group: a round's spots are far from each other and from the round before, so the groups stand all over the area at any time and move to the far side of it, not
+        // to the next spot beside them. 4 blocks and more from the heart block (3 when the ground is tight), inside the range's last block, `plaza.spot-spacing` apart.
         let (cap, gap) = (cfg.plaza_max_spots.max(1) as usize, i64::from(cfg.plaza_spot_spacing.max(1)));
         let reach = i64::from((cfg.plaza_radius - 1).max(1));
         let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 16 && d2xz(*c, heart) <= reach * reach).collect();
@@ -140,28 +196,8 @@ impl World {
             order = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 9).collect();
         }
         order.sort_by_key(|c| (c[0], c[2], c[1]));
-        let mut spots: Vec<[i32; 3]> = Vec::new();
-        // (the first spot: the cell nearest to 6 blocks from the heart block)
-        if let Some(first) = order.iter().copied().min_by_key(|c| ((d2xz(*c, heart) - 36).abs(), c[0], c[2], c[1])) {
-            spots.push(first);
-        }
-        while spots.len() < cap && !spots.is_empty() {
-            let mut best: Option<(i64, [i32; 3])> = None;
-            for c in order.iter().copied() {
-                let near = spots.iter().map(|s| d2xz(*s, c)).min().unwrap_or(i64::MAX);
-                if near < gap * gap {
-                    continue;
-                }
-                let score = near.min(d2xz(c, heart));
-                if best.is_none_or(|b| score > b.0) {
-                    best = Some((score, c));
-                }
-            }
-            match best {
-                Some((_, c)) => spots.push(c),
-                None => break,
-            }
-        }
+        let round = groups.min(cap);
+        let mut spots = spread_spots(&order, heart, cap, gap, round);
         // a tiny room (the heart block indoors): any cell but the ones beside it, 2 apart
         if spots.is_empty() {
             let mut near: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 4).collect();
@@ -185,15 +221,11 @@ impl World {
             by.sort_by_key(|s| (d2xz(*s, [sx, 0, sz]), s[0], s[2]));
             stalls = by.into_iter().take(2).collect();
         }
-        // the gatherers: the adults within the village's reach, counted once a day
-        let mut gatherers = 0u32;
-        if !spots.is_empty() {
-            for id in self.vox_villagers_near(f64::from(heart[0]), f64::from(heart[1]), f64::from(heart[2]), f64::from(cfg.beats_points_radius), 16.0) {
-                gatherers += matches!(self.entity_map.get(&id), Some(Entity::PathMob(m)) if m.age >= 0) as u32;
-            }
+        if spots.is_empty() {
+            gatherers = 0;
         }
         let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
-        Plaza { day, heart, cells: cells.len() as u32, spots, stalls, gatherers, members: vec![0; groups], slots: HashMap::new() }
+        Plaza { day, heart, cells: cells.len() as u32, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new() }
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
@@ -278,7 +310,10 @@ impl World {
             return cur.map(|s| (PHASE_PLAZA, tup(s.cell)));
         }
         // the group's spot this epoch, and the villager's cell on the circle around it (radius 1, 2 for the fifth member on)
-        let spot = self.vox.as_ref()?.rt.plazas.get(&key)?.spots[(group as usize + epoch.max(0) as usize) % nspots];
+        let spot = {
+            let p = self.vox.as_ref()?.rt.plazas.get(&key)?;
+            p.spots[spot_index(p.round, nspots, group as usize, epoch)]
+        };
         // (AI-5, `stand.rs`: a cell another villager holds - two groups on one spot, a stall's role - is passed over for the next one round the circle, then
         // the circle one block further out)
         let r0 = 1 + i32::from(idx) / 4;
@@ -877,5 +912,34 @@ mod tests {
         }
         let cfg2 = w2.vox.as_ref().unwrap().cfg.clone();
         assert_eq!(w2.vox_meet_pick(&cfg2, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), 0, none), (super::super::schedule::PHASE_MEAL, (0, 61, 0)));
+    }
+
+    #[test]
+    fn voxlife_the_spots_come_in_rounds_one_spot_a_group_and_each_round_is_spread_over_the_area() {
+        let mut w = flat(cfg0());
+        bell(&mut w);
+        for i in 0..12 {
+            villager(&mut w, -6.5 + i as f64, 14.5, Prof::Unemployed);
+        }
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.plaza_ensure(&cfg, [0, 61, 0], 0);
+        let p = plaza_of(&w);
+        assert_eq!((p.round, p.members.len()), (4, 4), "12 gatherers: 4 groups, rounds of 4");
+        assert!(p.spots.len() >= 16, "{}", p.spots.len());
+        let rounds: Vec<&[[i32; 3]]> = p.spots.chunks(p.round).filter(|r| r.len() == p.round).collect();
+        for (k, r) in rounds.iter().enumerate().take(2) {
+            for (i, a) in r.iter().enumerate() {
+                for b in &r[..i] {
+                    assert!(d2xz(*a, *b) >= 49, "round {k}: {a:?} and {b:?} are 7 blocks apart at least");
+                }
+            }
+        }
+        // the group's spot is the epoch's round, the group's place in it; two groups never share a spot in one epoch
+        for epoch in 0..30 {
+            let mut seen = std::collections::HashSet::new();
+            for g in 0..4 {
+                assert!(seen.insert(spot_index(p.round, p.spots.len(), g, epoch)), "epoch {epoch} group {g}");
+            }
+        }
     }
 }
