@@ -197,7 +197,7 @@ impl World {
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
-    fn plaza_ensure(&mut self, cfg: &VoxConfig, heart: [i32; 3], day: i64) {
+    pub(super) fn plaza_ensure(&mut self, cfg: &VoxConfig, heart: [i32; 3], day: i64) {
         let key = plaza_key(heart);
         if self.vox.as_ref().and_then(|v| v.rt.plazas.get(&key)).is_some_and(|p| p.day == day && p.heart == heart) {
             return;
@@ -843,15 +843,18 @@ mod tests {
         let mut w = flat(cfg0());
         bell(&mut w);
         let cfg = w.vox.as_ref().unwrap().cfg.clone();
-        // (before the area exists: a ring 4..9 blocks out)
+        // (the area is built on the ask; a cell of it is a spot's ring: at least 4 blocks off the bell less the ring's diagonal)
         for h in 0..40u64 {
-            let c = w.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15)).expect("open ground");
-            assert!(d2xz(c, [0, 61, 0]) >= 16, "{c:?}");
+            let c = w.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15), 2, 4).expect("open ground");
+            assert!(d2xz(c, [0, 61, 0]) >= 8, "{c:?}");
         }
-        w.plaza_ensure(&cfg, [0, 61, 0], 0);
+        assert_eq!(plaza_of(&w).heart, [0, 61, 0]);
+        // (without the village-work switch there is no area: the alpha-4 ring beside the bell)
+        let mut w3 = flat(VoxConfig { parts: crate::vox_ext::VoxParts { work: false, ..Default::default() }, ..cfg0() });
+        bell(&mut w3);
         for h in 0..40u64 {
-            let c = w.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15)).expect("open ground");
-            assert!(d2xz(c, [0, 61, 0]) >= 9, "{c:?}");
+            let c = w3.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15), 2, 4).expect("open ground");
+            assert!(d2xz(c, [0, 61, 0]) >= 4 && d2xz(c, [0, 61, 0]) <= 32, "{c:?}");
         }
         // a spot the villager gave up (`unreach::SPOT`) is not a reason to walk to the bell: the pick is the schedule's none
         let mut v = with_bed(24, 10);

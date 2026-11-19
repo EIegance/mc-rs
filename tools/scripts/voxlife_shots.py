@@ -62,7 +62,7 @@ def field_world():
 def entity_lines(rows, prof_of=lambda n: 0):
     out = []
     for n, (x, z, yaw) in enumerate(rows):
-        out.append(f"e{n + 1}=villager {OX + x:.2f} 4 {OZ + z:.2f} yaw={yaw:.0f} profession={prof_of(n)}")
+        out.append(f"e{n + 1}=villager {OX + x:.2f} 4 {OZ + z:.2f} yaw={(yaw % 360):.0f} profession={prof_of(n)}")
     return out
 
 
@@ -100,7 +100,7 @@ def main():
     if a.probe_gather:
         d = json.loads(Path(a.probe_gather).read_text(encoding="utf-8"))
         for key, title in [("gather", "gather"), ("meal", "meal")]:
-            shoot(a, title, gather_world(), entity_lines(d[key], lambda n: 5 if n % 5 == 4 else 1), (OX + 3.0, 10.5, OZ + 17.0, 180, 33, 12100))
+            shoot(a, title, gather_world(), entity_lines(d[key], lambda n: 5 if n % 5 == 4 else 1), (OX + 2.0, 8.5, OZ + 14.0, 180, 27, 12100))
     if a.probe_field:
         d = json.loads(Path(a.probe_field).read_text(encoding="utf-8"))
         for key in ("early", "mid"):
@@ -111,7 +111,7 @@ def main():
                         w.set(OX + 4 + xi, 4, OZ - 4 + zi, 59, int(ch))
             fx, fz, fy = d[key]["farmer"]
             lines = entity_lines([(fx, fz, fy)], lambda n: 0)
-            shoot(a, f"farm_{key}", w, lines, (OX + 8.0, 11.0, OZ + 12.5, 180, 50, 6000))
+            shoot(a, f"farm_{key}", w, lines, (OX + 8.0, 9.0, OZ + 9.0, 180, 52, 6000))
 
 
 if __name__ == "__main__":

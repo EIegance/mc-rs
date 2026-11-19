@@ -110,8 +110,13 @@ impl World {
     }
 
     /// A standable cell of the meeting area of `bell` from the hash `h` (VOX-LIFE, playtest 0716 item 15: the bell is the area's centre, not a place to stand at): the
-    /// ring of 1 block round one of today's spots (`plaza.rs`); without an area (not built yet, no open ground) a ring cell 4..9 blocks from the bell.
-    pub(super) fn beat_area_spot(&mut self, bell: [i32; 3], h: u64) -> Option<[i32; 3]> {
+    /// ring of 1 block round one of today's spots (`plaza.rs`); without an area the ring cell `rmin..=rmax` beside the bell (the alpha-3 beats).
+    pub(super) fn beat_area_spot(&mut self, bell: [i32; 3], h: u64, rmin: i32, rmax: i32) -> Option<[i32; 3]> {
+        // (the area is built on the ask when the village-work switch is on: once a day, the dawn slot's flood)
+        let cfg = self.vox.as_ref().map(|v| v.cfg.clone())?;
+        if cfg.parts.work {
+            self.plaza_ensure(&cfg, bell, self.day_time / 24000);
+        }
         let spot = self
             .vox
             .as_ref()
@@ -120,7 +125,8 @@ impl World {
             .map(|p| p.spots[(b::mix(h, 0xA2EA_5B07) % p.spots.len() as u64) as usize]);
         match spot {
             Some(s) => self.beat_ring_spot(s, h, 0, 1).or(Some(s)),
-            None => self.beat_ring_spot(bell, h, 4, 9),
+            // (no area: no open ground round the bell, or no village-work switch: the alpha-3 ring `rmin..=rmax` beside it)
+            None => self.beat_ring_spot(bell, h, rmin, rmax),
         }
     }
 
@@ -232,7 +238,7 @@ impl World {
     fn beat_free_scene(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, st: i32, h: u64, kind: u8, friends: &mut Option<Vec<Friend>>) -> Option<([i32; 3], [i32; 3])> {
         let (ex, ey, ez) = Self::vox_cell_of(e);
         match kind {
-            K_SIT => v.bell.and_then(|bell| self.beat_area_spot(bell, h)).map(|p| (p, DEAD)),
+            K_SIT => v.bell.and_then(|bell| self.beat_area_spot(bell, h, 2, 4)).map(|p| (p, DEAD)),
             K_DOOR => {
                 let from = v.bed.map_or((ex, ey, ez), |p| (p[0], p[1], p[2]));
                 let (inside, outside) = self.beat_door_cells(from, (ex, ey, ez))?;
@@ -343,7 +349,7 @@ impl World {
             return Self::beat_pick(c, base);
         }
         let (pt, kind) = if sub == 0 {
-            (self.beat_area_spot(bell, h).unwrap_or(DEAD), K_SIT)
+            (self.beat_area_spot(bell, h, 2, 4).unwrap_or(DEAD), K_SIT)
         } else {
             self.beat_points(bell, day, cfg.beats_points_radius);
             let pt = match self.vox.as_ref().and_then(|w| w.rt.beats.points.get(&bell)) {
@@ -509,7 +515,7 @@ impl World {
         };
         let Some((c, pack, r)) = centre else { return DEAD };
         // (VOX-LIFE: the pack that plays at the bell plays on the meeting area, not round the bell itself)
-        let spot = if Some(c) == home.bell { self.beat_area_spot(c, pack) } else { self.beat_ring_spot(c, pack, 2, r) };
+        let spot = if Some(c) == home.bell { self.beat_area_spot(c, pack, 2, r) } else { self.beat_ring_spot(c, pack, 2, r) };
         let Some(spot) = spot else { return DEAD };
         self.beat_ring_spot(spot, key, 0, 2).unwrap_or(spot)
     }
@@ -717,7 +723,7 @@ impl World {
                 if (ph >> 7) % 100 < cfg.beats_friend_chance as u64 {
                     let lead = (uh, e.id) < (ouh, oid);
                     pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
-                    self.beat_area_spot(bell, ph)
+                    self.beat_area_spot(bell, ph, 2, 3)
                 } else {
                     None
                 }
