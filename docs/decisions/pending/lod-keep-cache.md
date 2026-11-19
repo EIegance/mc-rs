@@ -28,7 +28,11 @@ Review fixes (lod-keep-review.md)
 - (1) `LodView::redo`: a section changed while its mesh job was queued/running is meshed again when that result arrives (also for a non-resident key).
 - (2) Single player (`SeedSink::set_has_save`) still drops Mixed sections on a sampler bump and re-imports; seed sections stay. Server client-built caches keep Mixed.
 - (3) Protection region is `chunk >> 5` (a region file = 32 chunks); `>> 4` was wrong.
-- (4) `KEEP_CLIENT_BUILT` = 2; `prune_server_caches` keeps the other folders of a server (any world) within `lod_cache_mb` bytes, oldest `used.txt` first; also on unnamed/server-fed opens.
+- (4) Superseded by the user's decision (LOOK-PLAN.md "User answers 2026-11-18"): no automatic cap in the game. `mc_core::lod_cache_admin` (list with sizes, delete one/all, prune by
+  age from `used.txt`, which the game touches on every open); the launcher's Profiles tab "Terrain cache" section uses it, plus `Settings.lod_cache_prune_days` (30, 0 = never)
+  pruned at launcher start. The folder key is now seed + bounds only (`SeedInfo::world64`); a changed generator config (content pack) of the same world wipes the
+  seed-made sections inside the folder on connect (`purge_stale` lineage rule), real sections stay, mixed ones are dropped only when a save can rebuild them. Folders of
+  worlds never visited again are left to the age prune (a seed change makes a new folder).
 - (5) `column_ready` requires the leaf in `full_nodes` (all sections resident, none stale); ancestors may be sticky.
 - (7) A `MCRS|Gen` naming another world while the keyed cache is open: `LodClient::needs_reopen` -> the game reopens at the new world's folder.
 - (8) A changed quality/distance sets `requeue_pending`: the next plan re-prioritises the queue.

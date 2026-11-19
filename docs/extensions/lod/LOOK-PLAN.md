@@ -165,3 +165,15 @@ RD-80 slice, `docs/decisions/pending/native-rd-80.md`). One-time set, not a recu
 (scenes S / E / N / W, the cameras of `lod_look_shots.py`: the bench world's spawn, 100 blocks up, 1920x1080, picture at tick 2390 of a standing camera), made by
 `tools/scripts/native80_truth.py` on a copy of the bench world whose 80-chunk window had been generated and saved first (`rd_extreme_bench.py gen`). Same seed
 and spawn as the LK-0..LK-4 truth at 32, so a view is comparable with `truth/<scene>-rd32-*-T.png` and with the L pictures.
+
+## User answers 2026-11-18
+
+- **Client-built LOD on servers without the LOD service (cache):** kept on disk per server and world, "like Distant Horizons / Voxy: built once, loaded from disk next
+  time; regenerate only what is stale". Folder `lodcache/<server>/client-built-<seed+bounds hash>/`; a new sampler or engine version marks the seed-made sections stale
+  (they stay drawn until the replacement is ready). (`docs/decisions/pending/lod-keep-cache.md`)
+- **Disk use of the cache (2026-11-18, on the review of the above):** "This is actually fine, as long as it is clear to the user." No tight per-server cap. The launcher
+  (Profiles tab, "Terrain cache") lists the cache with sizes per server and world, deletes one entry or all, and prunes the entries the game has not opened for N days
+  (`lod_cache_prune_days`, default 30, 0 = never) when it starts. The 2 GB budget per cache folder stays, with the files around the player deleted last.
+- **Seed-made sections and worldgen changes:** "cache of purely seed-generated chunks should be wiped when a server makes any world gen changes, like a content pack; this keeps it
+  accurate and trims space." A changed generator config (content pack, worldgen version, seed or bounds) detected on connect wipes the seed-made sections of the cache; sections
+  ingested from real chunks are kept (and only marked stale as for a sampler bump).

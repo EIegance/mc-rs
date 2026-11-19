@@ -177,6 +177,12 @@ impl SeedInfo {
         fnv64(&format!("{config}|{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
     }
 
+    /// The seed and the bounds only: what names a server's client-built cache folder (a changed generator config of the same world wipes the seed-made sections inside
+    /// the folder, [`SeedInfo::lineage`]; the real ones are kept).
+    pub fn world64(&self) -> u64 {
+        fnv64(&format!("{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
+    }
+
     /// [`SeedInfo::lineage64`] folded to 32 bits (the marker file of a cache).
     pub fn lineage(&self) -> u32 {
         let h = self.lineage64();

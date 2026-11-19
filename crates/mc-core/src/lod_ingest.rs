@@ -330,16 +330,21 @@ pub enum Coverage {
 pub struct SeedSink(Arc<Core>);
 
 impl SeedSink {
-    /// The cache meets the seed source of `current` stamp for a world of `lineage` (`SeedInfo::lineage`: the world without the engine and sampler versions).
-    /// Another world (a changed config or seed, a pack swap) removes every seed section of another stamp and the mixed ones, and returns their keys so the view can ask
-    /// for them again. The same world made by another sampler version (LOD keep-cache, the user's rule "regenerate only what is stale") removes nothing: the older
-    /// seed sections keep their stamp, stay drawn, and the workers replace each one when its node is asked for ([`SeedSink::coverage`] says `Missing` for a stamp
-    /// that is not the current one); the mixed sections keep the seed fill they have (real voxels are never regenerated, and a mixed section no longer knows where
-    /// its open air was). A cache from before the lineage marker is taken as the same world.
+    /// The cache has a save to import from (single player): the real part of a mixed section can then be rebuilt from it.
     pub fn set_has_save(&self, has_save: bool) {
         self.0.has_save.store(has_save, Ordering::Release);
     }
 
+    /// The cache meets the seed source of `current` stamp for a world of `lineage` (`SeedInfo::lineage`: seed, bounds and generator config, without the engine and
+    /// sampler versions).
+    /// - Another lineage (a changed config, a content pack, a seed; user 2026-11-18: "cache of purely seed-generated chunks should be wiped when a server makes any
+    ///   world gen changes"): every seed section of another stamp is removed and the keys returned, so the view asks for them again. Real sections are kept. The mixed
+    ///   ones (real voxels with the old seed fill) are dropped only when the cache has a save to import from (the import rebuilds their real part with the new fill);
+    ///   a server's client-built cache keeps them: that real data cannot be rebuilt.
+    /// - The same lineage made by another sampler or engine version (LOD keep-cache, "regenerate only what is stale"): the older seed sections keep their stamp, stay
+    ///   drawn, and the workers replace each one when its node is asked for ([`SeedSink::coverage`] says `Missing` for a stamp that is not the current one). Mixed
+    ///   sections are dropped and re-imported only with a save, as above.
+    /// A cache from before the lineage marker is taken as the same lineage.
     pub fn purge_stale(&self, current: u32, lineage: u32) -> Vec<SectionKey> {
         let core = &self.0;
         let _g = lock(&core.commit);
@@ -349,10 +354,9 @@ impl SeedSink {
         let have_lineage = std::fs::read_to_string(&lineage_marker).unwrap_or_default();
         let have_lineage = have_lineage.trim();
         let other_world = !have_lineage.is_empty() && have_lineage != want_lineage;
-        // (single player: a save is there to rebuild the real part of a mixed section from, so a new sampler version drops them as before and the import redoes
-        // them with the new seed fill; a cache without a save (a server's client-built one) keeps them: that real data cannot be rebuilt)
-        let sampler_bump = !other_world && std::fs::read_to_string(&stamp_marker).is_ok_and(|t| t.trim() != want) && core.has_save.load(Ordering::Acquire);
-        if !other_world && !sampler_bump {
+        let has_save = core.has_save.load(Ordering::Acquire);
+        let stamp_changed = std::fs::read_to_string(&stamp_marker).is_ok_and(|t| t.trim() != want);
+        if !other_world && !(stamp_changed && has_save) {
             if std::fs::read_to_string(&stamp_marker).unwrap_or_default().trim() != want {
                 let _ = std::fs::write(&stamp_marker, format!("{want}\n"));
             }
@@ -361,7 +365,6 @@ impl SeedSink {
             }
             return Vec::new();
         }
-        // (a sampler bump keeps the older seed sections: the workers replace them one by one; another world drops them)
         let mut keys = match if other_world { core.store.purge_stale_seed(current) } else { Ok(Vec::new()) } {
             Ok(keys) => keys,
             Err(e) => {
@@ -370,8 +373,8 @@ impl SeedSink {
             }
         };
         // LOD data audit H2: the sections that mix real voxels with seed terrain carry the stamp of the real data, so the store keeps the stamp its seed terrain is
-        // from; another world (a pack swap) drops them all, the import brings the real part back and the pyramid is rebuilt
-        match core.store.purge_mixed() {
+        // from; they are dropped, the import brings the real part back and the pyramid is rebuilt (with a save only: see above)
+        match if has_save { core.store.purge_mixed() } else { Ok(Vec::new()) } {
             Ok(mixed) => {
                 if !mixed.is_empty() {
                     {
@@ -1589,6 +1592,7 @@ mod tests {
         let first = ing.stats().imported_regions;
         assert!(first >= 1);
         let sink = ing.seed_sink();
+        sink.set_has_save(true);
         assert!(sink.purge_stale(1, 10).is_empty(), "the first purge only records the stamp");
         assert!(cache.path().join("import-d0.txt").exists());
         // a section of real voxels with the seed terrain of the old pack in it, far from the real chunks
@@ -1646,8 +1650,16 @@ mod tests {
         assert_eq!(ing.store().meta(seed_key).unwrap().stamp, 2);
         // the markers follow: the same stamp again does nothing, a different world drops what is not of its stamp
         assert!(sink.purge_stale(2, 10).is_empty() && ing.store().contains(mixed));
+        // another world (a changed config: a content pack): the seed sections go, the real ones and (no save to rebuild them from) the mixed ones stay
+        let real = SectionKey::new(0, 0, 41, 2, 41);
+        let mut r = Section::empty(real, Source::Real, 7);
+        r.set(2, 2, 2, voxel::pack(16, 1, 0xF0));
+        r.refresh(t);
+        ing.store().put(&r).unwrap();
         let gone = sink.purge_stale(3, 99);
-        assert!(gone.contains(&mixed) && !ing.store().contains(mixed) && !ing.store().contains(seed_key));
+        assert!(gone.contains(&seed_key) && !ing.store().contains(seed_key), "the seed-made section is wiped");
+        assert!(ing.store().contains(real) && ing.store().contains(mixed), "real data is kept");
+        assert_eq!(std::fs::read_to_string(cache.path().join("seed-lineage.txt")).unwrap().trim(), "99");
     }
 
     /// LOD keep-cache: a cache with a save to import from (single player) still drops the mixed sections on a sampler bump (the import rebuilds their real part with the

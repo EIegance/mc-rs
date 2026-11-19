@@ -135,6 +135,13 @@ impl App {
             }
             sync_profile(&mut settings, &store);
         }
+        // (the terrain cache folders the game has not opened for a while: pruned at start, off the UI thread)
+        if let Ok(l) = &layout {
+            let (dir, days) = (mc_core::lod_cache_admin::cache_root(&l.run_dir().join("client-rust")), settings.lod_cache_prune_days);
+            std::thread::spawn(move || {
+                mc_core::lod_cache_admin::prune_older_than(&dir, mc_core::lod_cache_admin::days(days), std::time::SystemTime::now());
+            });
+        }
         let saved_settings = serde_json::to_string(&settings).unwrap_or_default();
         // the options of the Rust client are the game folder's `rust-extensions.txt`: a launcher.json (or files) from before moves into it, once
         let (ext, migrated) = match &layout {

@@ -144,63 +144,11 @@ pub struct RemoteStart<'a> {
 /// The store's budget deletes the region files within this many regions (512 blocks) of the player last.
 pub const PROTECT_REGIONS: i32 = 2;
 
-/// Most `client-built-*` caches (one per world seen on a server, the open one included) kept on disk per server; the least recently opened ones are deleted when a new
-/// one opens. (Every cache has its own `lod_cache_mb` budget: with the byte rule of [`prune_server_caches`] a server never holds more than twice that.)
-pub const KEEP_CLIENT_BUILT: usize = 2;
-
-/// The folder name of the client-built cache of the world a server's `MCRS|Gen` message describes: `client-built-<lineage>` (seed, bounds and generator config,
-/// not the sampler version: a newer sampler keeps the cache and replaces its seed sections lazily). `None` for a message that does not decode.
+/// The folder name of the client-built cache of the world a server's `MCRS|Gen` message describes: `client-built-<world>` (the seed and the bounds; not the generator
+/// config or the sampler version: a changed config wipes the seed-made sections inside the folder, a newer sampler replaces them lazily, and the real sections stay).
+/// `None` for a message that does not decode.
 pub fn client_built_world_key(wire: &[u8]) -> Option<String> {
-    SeedInfo::from_wire(wire).map(|i| format!("client-built-{:016x}", i.lineage64()))
-}
-
-/// When a cache folder was last opened (`used.txt`, else the folder's own time).
-fn folder_used(dir: &Path) -> std::time::SystemTime {
-    std::fs::metadata(dir.join("used.txt")).or_else(|_| std::fs::metadata(dir)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
-}
-
-/// Marks a cache folder as opened now (creating it).
-fn touch_used(dir: &Path) {
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(dir.join("used.txt"), b"");
-}
-
-/// Bytes of the files under `dir`.
-fn dir_bytes(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
-    rd.flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { dir_bytes(&e.path()) } else { m.len() })).sum()
-}
-
-/// Deletes the least recently opened `client-built-*` folders of `server_dir` until `keep` are left (never `current`).
-pub fn prune_client_built(server_dir: &Path, current: &str, keep: usize) {
-    let Ok(rd) = std::fs::read_dir(server_dir) else { return };
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = rd
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("client-built-") && e.file_name().to_string_lossy() != current && e.path().is_dir())
-        .map(|e| (folder_used(&e.path()), e.path()))
-        .collect();
-    found.sort();
-    let excess = (found.len() + 1).saturating_sub(keep);
-    for (_, dir) in found.into_iter().take(excess) {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-/// Deletes the least recently opened folders of a server (any world: client-built ones and server-fed ones) until the folders other than `current` hold at most
-/// `max_other_bytes`: the disk use of a server stays within about twice `lod_cache_mb`, however many worlds and modes the address has been through.
-pub fn prune_server_caches(server_dir: &Path, current: &str, max_other_bytes: u64) {
-    let Ok(rd) = std::fs::read_dir(server_dir) else { return };
-    let mut found: Vec<(std::time::SystemTime, u64, PathBuf)> =
-        rd.flatten().filter(|e| e.file_name().to_string_lossy() != current && e.path().is_dir()).map(|e| (folder_used(&e.path()), dir_bytes(&e.path()), e.path())).collect();
-    found.sort();
-    let mut total: u64 = found.iter().map(|f| f.1).sum();
-    for (_, bytes, dir) in found {
-        if total <= max_other_bytes {
-            break;
-        }
-        let _ = std::fs::remove_dir_all(dir);
-        total -= bytes;
-    }
+    SeedInfo::from_wire(wire).map(|i| format!("client-built-{:016x}", i.world64()))
 }
 
 /// SESSION-AUDIT 1115: a cache being opened on a thread of its own ([`LodClient::open`], [`LodClient::open_remote`]); the game thread polls it each tick.
@@ -353,6 +301,14 @@ impl LodClient {
 
     fn spawn_open(root: PathBuf, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
         crate::net_client::chunks::tap_clear(); // (a new LOD client: nothing of the old one's watching is left)
+        // (the launcher's prune goes by when a cache was last opened; after the wipe, which would delete the mark with the folder)
+        let marked = root.clone();
+        let _ = std::thread::Builder::new().name("lod-cache-used".into()).spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            if marked.is_dir() {
+                mc_core::lod_cache_admin::touch_used(&marked);
+            }
+        });
         let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;
         Some(LodOpening { rx, root, dimension, build: Some(build) })
     }
@@ -421,27 +377,16 @@ impl LodClient {
         let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
         match wire {
             Some(w) => Self::spawn_open_keyed(root, w, cache_mb, dimension, wipe, build),
-            None => {
-                let (r2, bytes) = (root.clone(), u64::from(cache_mb) << 20);
-                let _ = std::thread::Builder::new().name("lod-cache-prune".into()).spawn(move || {
-                    touch_used(&r2);
-                    if let (Some(server_dir), Some(name)) = (r2.parent(), r2.file_name()) {
-                        prune_server_caches(server_dir, &name.to_string_lossy(), bytes);
-                    }
-                });
-                Self::spawn_open(root, cache_mb, dimension, wipe, build)
-            }
+            None => Self::spawn_open(root, cache_mb, dimension, wipe, build),
         }
     }
 
     /// The root of the client-built cache of the world `wire` describes (and `false`: no wipe), made from `default_root` (`lodcache/<server>/client-built`); the
-    /// default root and `wipe` when the message does not decode. The folder is marked as used now and the least recently used other ones are pruned.
-    pub fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool, cache_mb: u32) -> (PathBuf, bool) {
+    /// default root and `wipe` when the message does not decode. The folder is marked as used now (the launcher prunes the ones not used for a while).
+    pub fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool) {
         let (Some(key), Some(server_dir)) = (client_built_world_key(wire), default_root.parent()) else { return (default_root.to_path_buf(), wipe) };
         let root = server_dir.join(&key);
-        touch_used(&root);
-        prune_client_built(server_dir, &key, KEEP_CLIENT_BUILT);
-        prune_server_caches(server_dir, &key, u64::from(cache_mb) << 20);
+        mc_core::lod_cache_admin::touch_used(&root);
         (root, false)
     }
 
@@ -453,7 +398,7 @@ impl LodClient {
         std::thread::Builder::new()
             .name("lod-cache-key".into())
             .spawn(move || {
-                let (root, wipe) = Self::keyed_root(&default_root, &wire, wipe, cache_mb);
+                let (root, wipe) = Self::keyed_root(&default_root, &wire, wipe);
                 let r = match LodIngest::open_in_background(root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe) {
                     Some(rx) => rx.recv().unwrap_or_else(|_| Err(std::io::Error::other("the cache thread ended"))),
                     None => Err(std::io::Error::other("no thread for the cache")),
@@ -570,7 +515,7 @@ impl LodClient {
                 Ok(info) => {
                     // (a keyed cache belongs to the world of the first message; a later one that names another world ends it: see `needs_reopen`)
                     if self.keyed {
-                        if let Some(l) = info.as_ref().map(|i| i.lineage64()) {
+                        if let Some(l) = info.as_ref().map(|i| i.world64()) {
                             match self.keyed_lineage {
                                 None => self.keyed_lineage = Some(l),
                                 Some(k) if k != l => self.reopen = true,
@@ -1359,9 +1304,15 @@ mod tests {
         std::fs::write(unnamed.join("old.txt"), b"x").unwrap();
         drop(wait_open(start("host_1", Some(std::sync::Arc::new(vec![1, 2, 3]))).unwrap()));
         assert!(!unnamed.join("old.txt").exists());
-        // the name is the world's (seed, bounds, config), not the sampler's version: it is stable, and another seed is another name
+        // the name is the world's (seed and bounds), not the generator config or the sampler's version: a content pack on the server keeps the folder (the seed-made
+        // sections in it are wiped by the cache, the real ones stay), and another seed is another name
         assert_eq!(client_built_world_key(&wire(7)), client_built_world_key(&wire(7)));
         assert_ne!(client_built_world_key(&wire(7)), client_built_world_key(&wire(8)));
+        let pack = SeedInfo::preset(7, "more-mountains").expect("a preset");
+        assert_ne!(pack.lineage(), SeedInfo::vanilla(7).lineage(), "the config is part of the lineage");
+        assert_eq!(client_built_world_key(&pack.to_wire()), client_built_world_key(&wire(7)));
+        // every opened cache is marked as used (the launcher prunes by it)
+        assert!(dir_of("host_1", 7).join("used.txt").exists());
     }
 
     /// LOD keep-cache review: the budget protects the region files around the player (a region is 32 chunks a side), wherever the player is.
@@ -1403,7 +1354,10 @@ mod tests {
         assert!(!lod.needs_reopen(), "the first message names the cache's world");
         offer(&mut lod, 2, &wire(7));
         assert!(!lod.needs_reopen(), "the same world again (a republish): nothing to do");
-        offer(&mut lod, 3, &wire(8));
+        let pack = std::sync::Arc::new(SeedInfo::preset(7, "more-mountains").expect("a preset").to_wire());
+        offer(&mut lod, 3, &pack);
+        assert!(!lod.needs_reopen(), "the same world with another config (a content pack): the folder stays, its seed-made sections are wiped by the cache");
+        offer(&mut lod, 4, &wire(8));
         assert!(lod.needs_reopen(), "another seed: the folder is the old world's");
         // a cache that is not keyed never asks
         let mut plain = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_2", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
@@ -1412,60 +1366,6 @@ mod tests {
         assert!(!plain.needs_reopen());
         drop(lod.ingest.take());
         drop(plain.ingest.take());
-    }
-
-    /// LOD keep-cache review: the folders of a server (any world, client-built or server-fed) never hold more than the byte cap besides the open one.
-    #[test]
-    fn the_folders_of_a_server_are_pruned_by_bytes_oldest_first() {
-        let game = tempfile::tempdir().unwrap();
-        let server = game.path().join("lodcache").join("host_1");
-        let make = |name: &str, kb: usize, age_s: u64| {
-            let d = server.join(name);
-            std::fs::create_dir_all(d.join("d0")).unwrap();
-            std::fs::write(d.join("d0").join("r.0.0.lod"), vec![1u8; kb * 1024]).unwrap();
-            std::fs::write(d.join("used.txt"), b"").unwrap();
-            let t = std::time::SystemTime::now() - Duration::from_secs(age_s);
-            std::fs::OpenOptions::new().write(true).open(d.join("used.txt")).unwrap().set_modified(t).unwrap();
-        };
-        make("0000000000000042", 100, 300); // a server-fed world, the oldest
-        make("client-built-a", 100, 200);
-        make("client-built-b", 100, 100);
-        make("client-built-current", 100, 0);
-        // others may hold 150 KB: the two oldest go
-        prune_server_caches(&server, "client-built-current", 150 * 1024);
-        assert!(!server.join("0000000000000042").exists() && !server.join("client-built-a").exists());
-        assert!(server.join("client-built-b").exists() && server.join("client-built-current").exists());
-        // under the cap: nothing goes; a cap of 0 drops every other one but never the current one
-        prune_server_caches(&server, "client-built-current", 150 * 1024);
-        assert!(server.join("client-built-b").exists());
-        prune_server_caches(&server, "client-built-current", 0);
-        assert!(!server.join("client-built-b").exists() && server.join("client-built-current").exists());
-        prune_server_caches(&game.path().join("nope"), "x", 0);
-    }
-
-    #[test]
-    fn only_the_most_recently_opened_client_built_caches_of_a_server_are_kept() {
-        let game = tempfile::tempdir().unwrap();
-        let server = game.path().join("lodcache").join("host_1");
-        for i in 0..6u64 {
-            let d = server.join(format!("client-built-{i:016x}"));
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("used.txt"), b"").unwrap();
-            // (file times in the order of the names)
-            let t = std::time::SystemTime::now() - Duration::from_secs(1000 - i * 10);
-            std::fs::OpenOptions::new().write(true).open(d.join("used.txt")).unwrap().set_modified(t).unwrap();
-        }
-        std::fs::create_dir_all(server.join("client-built")).unwrap();
-        // the oldest folder is the one being opened: it is never deleted, the others make room for it
-        let current = format!("client-built-{:016x}", 0);
-        prune_client_built(&server, &current, 3);
-        let left: Vec<u64> = (0..6).filter(|i| server.join(format!("client-built-{i:016x}")).exists()).collect();
-        assert_eq!(left, vec![0, 4, 5], "the current one and the 2 most recently used others stay");
-        assert!(server.join("client-built").exists(), "the unnamed cache is not one of them");
-        // nothing to prune: nothing is deleted, a missing server folder is fine
-        prune_client_built(&server, &current, 8);
-        assert_eq!((0..6).filter(|i| server.join(format!("client-built-{i:016x}")).exists()).count(), 3);
-        prune_client_built(&game.path().join("nope"), &current, 3);
     }
 
     #[test]
