@@ -87,6 +87,9 @@ fn sort_jobs_for(dt_ms: f64) -> usize {
     (SORT_JOBS_PER_FRAME as f64 * scale) as usize
 }
 
+/// A section's key (x, y, z in sections).
+type SectionKey3 = (i32, i32, i32);
+
 /// A section whose translucent layer is sorted (`WorldRenderer::tsort`).
 struct SortEntry {
     src: std::sync::Arc<crate::translucent_sort::SortSource>,
@@ -130,7 +133,7 @@ struct TranslucentSort {
     /// RD80-MOVE: the sections not to look at before the eye's path reaches their `due` (a min-heap on the due path length, as bits: the numbers are
     /// never negative), the sections that came or changed and are to be looked at, and the ones that need a sort and wait for a job (`SortEntry::queued`).
     /// Items of a section that is gone or changed are skipped when they come up (its `due` is not theirs).
-    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, (i32, i32, i32))>>,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, SectionKey3)>>,
     fresh: Vec<(i32, i32, i32)>,
     need: Vec<(i32, i32, i32)>,
     /// RD80-MOVE: the last frame used the due-time scan (switching it, with `MC_CP3_OFF=tsortdue` or the run-time toggle, starts the schedule over).
