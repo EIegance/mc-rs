@@ -217,6 +217,22 @@ fn sync(l: &mut Listener, bots: &[Bot]) {
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
     let started = Instant::now();
+    if LOCK_STEP.with(|f| f.get()) {
+        // (the bots are numbered in accept order: bot k is the connection with accept number k, wherever it stands in the list. The list-order walk
+        // below is cut short as soon as one connection is reaped, a ping's that closes 2 s after its answer for one, and from then on a burst the bots
+        // just wrote can still be on its way to the reader thread when the poll looks: the threaded run applies it one tick later than the inline one)
+        for (seq, b) in bots.iter().enumerate() {
+            while let Some(n) = l.bytes_read_by_seq(seq) {
+                if n >= b.sent || b.closed {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "reader {seq} read {n} of {} bytes", b.sent);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
+        return;
+    }
     for (i, b) in bots.iter().filter(|b| !b.gone).enumerate() {
         if l.connection_count() < bots.iter().filter(|b| !b.gone).count() {
             return;

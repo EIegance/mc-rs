@@ -523,6 +523,13 @@ impl Listener {
         self.conns.get(idx).and_then(|c| c.th.as_ref()).map_or(0, |t| t.sh.read_total.load(Acquire))
     }
 
+    /// Test hook (threaded transport): the raw bytes the reader of the connection with accept number `seq` ([`TraceRow::conn`]) has read and framed;
+    /// None when that connection is no longer in the list (let go of) or the transport is inline. Unlike [`Listener::bytes_read`] it does not shift when
+    /// an earlier connection was reaped.
+    pub fn bytes_read_by_seq(&self, seq: usize) -> Option<u64> {
+        self.conns.iter().find(|c| c.seq == seq).and_then(|c| c.th.as_ref()).map(|t| t.sh.read_total.load(Acquire))
+    }
+
     /// Test hook (threaded transport): every connection's writer has written all the bytes the tick handed it (a test that reads the clients' side
     /// after a poll waits for this, instead of for a sleep that a loaded machine stretches). Inline: true (the poll wrote them itself).
     pub fn writers_drained(&self) -> bool {
