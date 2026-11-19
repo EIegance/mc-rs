@@ -230,7 +230,8 @@ impl World {
             let r = self.vox.as_ref()?.villages.get(ri)?;
             (r.center, r.radius)
         };
-        let mut best: Option<(([i32; 3], i32), (u8, i32, i64))> = None;
+        type Pick = (([i32; 3], i32), (u8, i32, i64));
+        let mut best: Option<Pick> = None;
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
             let (cx, cz) = (t[0] + dx, t[2] + dz);
             if self.scaf_ledger_has(ri, [cx, t[1], cz]) || !sc::cell_free(self.vox_block(cx, t[1], cz)) {

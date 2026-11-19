@@ -20,6 +20,7 @@
 //!  9. (an unloaded village is frozen, user 2026-11-17: no off-screen strike, loss or repair credit; the director rolls and advances only while the
 //!     centre chunk is loaded)
 //! 10. `poi.rs` `vox_poi_hook_slow` (every block write): a block written into a ledger cell (`vox_threat_block_changed`).
+//!
 //! VOX-SCAFFOLD (`scaffold.rs`, its hooks are listed there): the masons' dirt pillars to reach a repair and to climb out of a hole.
 //!
 //! Client: nothing new. A ramping zombie holds dirt (its vanilla held item, synced by the vanilla equipment packet); a sapper looks like a creeper
