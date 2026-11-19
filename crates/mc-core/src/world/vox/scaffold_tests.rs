@@ -71,6 +71,14 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
         let list = rec(&w).threat.scaffold.cells.len();
         max_list = max_list.max(list);
         let p = at(&w, id);
+        if (t - T0) % 250 == 0 {
+            let (ph, tg) = match &w.entity_map[&id] {
+                Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some((*phase, *target)) } else { None }).unwrap_or((0, (0, 0, 0))),
+                _ => (0, (0, 0, 0)),
+            };
+            let (prof, job) = { let v = vox_of(&w, id); (v.prof, v.job) };
+            eprintln!("t+{} pos {:.1} {:.1} {:.1} phase {ph} target {tg:?} prof {prof:?} job {job:?} ledger {} scaffold {} jobs {} village {:?}", t - T0, p.0, p.1, p.2, rec(&w).threat.ledger.entries.len(), list, w.vox.as_ref().unwrap().rt.threat.scaf.jobs.len(), match &w.entity_map[&id] { Entity::PathMob(m) => m.vil.village, _ => None });
+        }
         // on top of the pillar and the hole still open: the moment of the first picture
         if on_pillar.is_none() && p.1 > 63.9 && rec(&w).threat.ledger.has([0, 66, WALL_Z]) && list >= 3 {
             on_pillar = Some(t);
