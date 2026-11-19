@@ -98,7 +98,7 @@ def one(a, label, exe, keys, scene, view, rnd, shot=None):
     pb.write_options(g, {"viewDistance": "0"})
     ss.fresh_world(g)
     gfx = {"renderer": "vulkan", "render_distance": str(view), "lod_distance": str(min(256, view + 24)), "client_relight": "off", "terrain_path": "native"}
-    gfx.update(keys)
+    gfx.update({k: v for k, v in keys.items() if not k.startswith("env.")})
     (g / "rust-graphics.txt").write_text("".join(f"{k}={v}\n" for k, v in gfx.items()), encoding="utf-8")
     spec = ROOT / f"spec-{label}-{scene}-{view}.txt"
     body = f"x={x}\ny={y}\nz={z}\nyaw={yaw}\npitch={pitch}\nwarm={a.warm}\nspin={a.spin if a.spin_mode else 0}\nfly=0\ntail={0 if a.spin_mode else a.spin}\ndaytime=6000\nclear=1\n"
@@ -112,6 +112,7 @@ def one(a, label, exe, keys, scene, view, rnd, shot=None):
         extra.append("MC_GPU_PASS=1")
     env = cb.env_for(spec, frames, view, extra)
     env.update(dict(kv.split("=", 1) for kv in a.env))
+    env.update({k[4:]: v for k, v in keys.items() if k.startswith("env.")})  # a side's own environment: env.NAME=value (commas separate keys, so no commas in values)
     cmd = [exe, "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--integrated", str(g / "saves" / "bench"), "--graphics", str(g / "rust-graphics.txt"),
            "--username", "Bench", "--no-tips", "--width", str(w), "--height", str(h)]
     cb.run_client(cmd, env, ROOT / "results" / f"{label}-{scene}-{view}-{rnd}.log", g, a.timeout)
