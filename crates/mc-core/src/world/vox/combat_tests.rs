@@ -121,6 +121,8 @@ pub(super) struct Siege {
     pub gear_toggles_max: u32,
     /// The scene of the moment the guards fought on both sides at once (the most guards fighting east and west both).
     pub scene: String,
+    /// Every 100 ticks: the living zombies, and per guard its duty, health, phase and target (a diagnosis line).
+    pub timeline: Vec<String>,
 }
 
 /// The siege: `guards` guards (levels 1-3) round the bell of a flat village, 8 adults and 3 children in their beds near the heart, `zombies` zombies coming
@@ -159,6 +161,20 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
     for t in 0..limit {
         run(&mut w, start + t, 1);
         let zs = zombies(&w);
+        if t % 100 == 0 {
+            let gs: Vec<String> = gids
+                .iter()
+                .map(|&g| match w.entity_map.get(&g) {
+                    Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => {
+                        let ph = m.goals.active.iter().find_map(|&i| if let crate::entity::Goal::VoxSchedule { phase, .. } = &m.goals.goals[i].1 { Some(i32::from(*phase)) } else { None }).unwrap_or(-1);
+                        format!("d{}h{:.0}p{}t{}@{:.0},{:.0}", m.vil.vox.as_ref().map_or(9, |v| v.duty), m.living.health, ph, m.mob.attack_target.map_or(0, |x| x % 1000), m.base.x, m.base.z)
+                    }
+                    _ => "dead".into(),
+                })
+                .collect();
+            let alert = w.vox.as_ref().is_some_and(|v| v.rt.guard_alert.values().any(|a| a.0 > w.time));
+            s.timeline.push(format!("t{t} z{} alert{} {}", zs.len(), u8::from(alert), gs.join(" ")));
+        }
         let mut on: std::collections::HashMap<u64, u32> = Default::default();
         for &g in &gids {
             let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { continue };
@@ -229,6 +245,9 @@ fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
     let mut lines = vec![];
     for (g, z) in [(6, 6), (6, 10), (4, 8)] {
         let s = siege(g, z, 3600);
+        if g == 4 {
+            lines.push(s.timeline.join("\n"));
+        }
         lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}\nSCENE {}",
             s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max, s.scene));
     }
@@ -265,7 +284,7 @@ fn voxcombat_guards_pass_a_door_in_single_file() {
     w.ambient_darkness = 11;
     let mut gids = vec![];
     for i in 0..4 {
-        let g = guard_at(&mut w, [6, 61, -6 + 4 * i], 10.5, -3.5 + 2.0 * f64::from(i), 3, None);
+        let g = guard_at(&mut w, [6, 61, -6 + 4 * i], 14.5, -3.5 + 2.0 * f64::from(i), 3, None);
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
             let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
             v.duty = duty::ON;
@@ -275,7 +294,7 @@ fn voxcombat_guards_pass_a_door_in_single_file() {
         }
         gids.push(g);
     }
-    let zs = [zombie_at(&mut w, 24.5, -2.5), zombie_at(&mut w, 24.5, 2.5)];
+    let zs = [zombie_at(&mut w, 21.5, -1.5), zombie_at(&mut w, 21.5, 1.5)];
     let mut most_in_door = 0;
     let mut waited = 0;
     let mut cleared = None;
