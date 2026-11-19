@@ -6,16 +6,16 @@ Base = srv-perf-ent f492e90ef. Tick-thread user-space instructions per tick on t
 
 | scenario | instr/tick base f492e90ef | new | change | Mcycles/tick base | new | change |
 |---|---|---|---|---|---|---|
-| town 1x200 day | 3,731,256 | 3,505,865 | -6.0 % | (cpu us 406 -> 390) | | |
-| town night | 3,055,764 | 2,808,655 | -8.1 % | | | |
-| town alarm (20 zombies) | 3,677,744 | 3,408,762 | -7.3 % | | | |
+| town 1x200 day | 3,731,256 | 3,505,865 | -6.0 % | 1.487 | 1.398 | -6.0 % |
+| town night | 3,055,764 | 2,808,655 | -8.1 % | 1.195 | 1.115 | -6.7 % |
+| town alarm (20 zombies) | 3,677,744 | 3,408,762 | -7.3 % | 1.427 | 1.337 | -6.3 % |
 | srv-farm (420 mobs + 20 hoppers) Minsn | 24.749 | 26.220 | +5.9 % | 11.765 | 11.637 | -1.1 % (wall 3.261 -> 3.218 ms) |
 | survival fly Minsn | 58.955 | 58.758 | -0.3 % | 23.283 | 23.087 | -0.8 % |
 | survival crowd | 109.417 | 108.638 | -0.7 % | 51.396 | 50.593 | -1.6 % |
 | survival busy (2460 entities) | 78.686 | 76.662 | -2.6 % | 44.011 | 44.406 | +0.9 % |
 | survival tnt | 107.508 | 105.247 | -2.1 % | 58.891 | 59.570 | +1.2 % |
 
-Town: 3 runs each, identical within 0.02 %; villager hashes identical. Farm / survival: 5 interleaved A/B rounds on the oracle VM, medians. Spread of the BASE's cycles
+Town: instructions 3 runs each (identical within 0.02 %); cycles 5 interleaved A/B runs of the same test binaries (`TOWN_CYCLES=1` makes the bench count CPU cycles instead of instructions), A spread 0.4-2.0 %; villager hashes identical. Farm / survival: 5 interleaved A/B rounds on the oracle VM, medians. Spread of the BASE's cycles
 over the three 5-round series I ran: farm 11.71-11.85 (+-0.6 %), crowd 51.2-51.5 (+-0.3 %), busy 44.0-45.0 (+-1.1 %), tnt 57.95-58.89 (+-0.8 %): every cycle change in the
 survival rows is inside it (the first 2-round series' "busy +3.8 %" was noise: the 5-round series gave -1.0 % and +0.9 %).
 The one real regression of the box was the farm: with the mob behind `Box<PathMob>` a read through the entity map is two dependent loads, and `push_away_fused`
@@ -38,3 +38,17 @@ What is left (town day profile, after): `PathMob::clone_light` 4.3 % (~150 scala
 `exchange_heavy` 0.8 %; `mc_jvm::soft_math::div_small` shows 4.9 % in a profiled run but is the one-time 65536-entry `MathHelper` sin table (startup, not per tick).
 Not done: a bulk memcpy of the scalar fields (unsafe, needs every owning field taken out first), and "copy only what others read" (the readers of an entity
 mid-tick are unknown: 2300 `entity_map` sites; the `Held` hollow-read panic is the only detector and its coverage is the soaks).
+
+## Why the `unsafe` slot pointer in `push_away_fused` is sound, and why it stays
+`push_lookup` returns the entity table's slot of a list entry as a raw `*mut Entity`; the scan keeps up to 4 such pointers (a ring of 8) and visits an entry 4 lookups later.
+- The table cannot reallocate or move in between: the code that runs between a lookup and its visit is more lookups (`HashMap::get_mut` only probes), the visits (`push_apart`
+  writes velocities in place through the slot, `is_monster_kind` is pure, the pusher's own Random is a field of the working copy) and nothing else. No insert / remove / reserve /
+  rehash is reachable from there (the table is only `&mut` inside the `push_lookup` call itself).
+- No aliasing: no reference into the table is live across iterations (lookups return the raw pointer, not a borrow), each visit creates its one `&mut` and ends with it; the pusher's
+  own entry is never looked up (`id != e.id`, and the working copy is not the map's). A repeated id in a list would revisit the same slot, one `&mut` at a time.
+- Checks: in checked builds (`debug-assertions`) every visit asserts that the table's length and capacity are those of the start of the scan and that `get(&id)` is the same slot. Tests:
+  the 12 existing random-crowd equivalence tests (fused vs plain path, bit for bit, incl. attack targets and Random draws) and `the_lookahead_gives_the_plain_answer_for_every_list_length`
+  (lists of 2..45 entries: the ring's start, wrap-around and end) run in release and checked; a dangling or stale slot reads garbage / trips the assertion there.
+- Safe alternative tried (commit 0a8d44925, not kept): a safe index lookahead = the entry 4 ahead is looked up with `get` + prefetch, the visit looks it up again with `get_mut`. Same
+  prefetch, but two probes per entry: farm 31.00 Minsn (+25 %) and 13.45 Mcycles (+14 % vs base 11.76), far worse than the raw-pointer ring (26.22 Minsn, 11.64 Mcycles), so the `unsafe` stays.
+  (`_mm_prefetch` is also in an `unsafe` block: it reads no memory.)
