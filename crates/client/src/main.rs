@@ -106,6 +106,7 @@ mod vox_panel;
 mod vox_setup_screen;
 mod vox_looks;
 mod vox_show;
+mod vox_scene;
 mod vox_ui;
 mod creative;
 mod credits;
@@ -3707,6 +3708,14 @@ impl App {
             self.random = mc_jvm::JavaRandom::new(spec.seed);
             self.open_title();
         } else {
+            // (VOX-UI: `panelmouse=<x>:<y>:<w>:<h>`, the mouse at (x, y) of a centred w x h panel, whatever the GUI scale)
+            if let Some(v) = spec.keys.get("panelmouse") {
+                let n: Vec<i32> = v.split(':').filter_map(|t| t.trim().parse().ok()).collect();
+                if let [px, py, pw, ph] = n[..] {
+                    let (sw, sh, _, _) = self.scaled_size();
+                    self.pinned_mouse = Some(((sw - pw) / 2 + px, (sh - ph) / 2 + py));
+                }
+            }
             let ctx = self.ctx.as_mut().unwrap();
             let screen = menu_scene::build(ctx, &spec);
             self.handle(Action::Open(screen), event_loop);

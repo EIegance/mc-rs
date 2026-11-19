@@ -269,6 +269,15 @@ impl ContainerScreen {
         Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, vox: Default::default(), anvil: None, beacon: None, cutter: Default::default(), lathe: None, easel: None, lapis }
     }
 
+    /// VOX-UI menu scenes: the trade screen opens on this tab (`needs`, `village`; anything else: the trades).
+    pub fn scene_vox_tab(&mut self, tab: &str) {
+        self.vox.tab = match tab {
+            "needs" => trade_vox::Tab::Needs,
+            "village" => trade_vox::Tab::Village,
+            _ => trade_vox::Tab::Trades,
+        };
+    }
+
     /// `getInventoryName()` of the container, translated.
     fn title(&self, ctx: &Ctx) -> String {
         let name = self.player.borrow().open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
