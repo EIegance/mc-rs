@@ -2,6 +2,7 @@
 //! floored twice) and `block::registered` / `block::is_solid` (the fast paths for air and the vanilla table).
 use super::*;
 use crate::entity::{EntityBase, MobKind};
+use crate::math_helper::floor_d;
 
 struct Lcg(u64);
 
