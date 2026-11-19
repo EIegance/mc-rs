@@ -556,17 +556,17 @@ impl App {
         if let Some(server) = server_arg {
             self.connect_server(ctx, PathBuf::from(server));
         }
+        // (screenshots) MC_STUDIO_NEW_SURFACE=1: the "New surface biome" button pressed once (before MC_STUDIO_SET, whose paths can name it)
+        if var("MC_STUDIO_NEW_SURFACE").is_some() {
+            if let Some((op, _)) = surface::add_surface_biome(self.editor.doc(), &self.reg_names) {
+                self.apply(vec![op], 0.0);
+            }
+        }
         if let Some(sets) = var("MC_STUDIO_SET") {
             if self.live.is_some() {
                 self.deferred_sets = Some(sets);
             } else {
                 self.apply_env_sets(&sets);
-            }
-        }
-        // (screenshots) MC_STUDIO_NEW_SURFACE=1: the "New surface biome" button pressed once
-        if var("MC_STUDIO_NEW_SURFACE").is_some() {
-            if let Some((op, _)) = surface::add_surface_biome(self.editor.doc(), &self.reg_names) {
-                self.apply(vec![op], 0.0);
             }
         }
         self.live_hook = var("MC_STUDIO_LIVE").map(|v| v.eq_ignore_ascii_case("activate"));
