@@ -1,17 +1,20 @@
 //! VOX farming like 1.14 (alpha 5, A5-5; ALPHA5 1.4), behind `vox-village-work` (off: `schedule.rs`'s `vox_farm_tick`, the alpha-2 sampler, untouched).
 //!
 //! A farmer lists the farmland around its composter (up to `farm.max-cells`, runtime only, rebuilt once a day and after a load) and, in the work window, runs
-//! `PHASE_FARM`: every `farm.check-ticks` it looks at the next `farm.cells-per-check` cells of the list (a cursor, 8 block reads) and walks to the first one that
-//! needs work: a ripe crop is harvested (break particles, the yield into the pocket) and replanted from the pocket, empty farmland with air above is planted
-//! with the crop it holds most of, and from level 3 an unripe crop gets bone meal out of the composter's store. When a whole pass finds nothing the farmer goes
-//! to the composter, puts the seeds above `farm.keep-seeds` into its fill (and a bone meal into the store at 8) and rests for [`REST_TICKS`]; the plain work
-//! phase (`PHASE_WORK`, where the A5-3 producers store the harvest) takes over until the next round. No tilling (the player makes the fields).
+//! `PHASE_FARM`. VOX-LIFE (playtest 0716 item 16, the 1.14 `HarvestFarmland` pacing): it looks over the whole list once (2 block reads a cell) and queues the cells
+//! that need work; then it takes, one after the other, the queued cell NEAREST TO ITSELF (so it sweeps a row and steps to the next, it does not zig-zag over the
+//! field), walks there and works it from about a block away: a ripe crop is harvested (break particles, the yield into the pocket) and replanted from the pocket,
+//! empty farmland with air above is planted with the crop it holds most of, and from level 3 an unripe crop gets bone meal out of the composter's store. After each
+//! cell it waits `farm.check-ticks / 2` ticks (1.14: a short cooldown), faces the crop while it works, and drops a cell it makes no headway towards after
+//! [`STUCK_TICKS`]. When the queue is empty and a new look finds nothing the farmer goes to the composter, puts the seeds above `farm.keep-seeds` into its fill (and a
+//! bone meal into the store at 8) and rests for [`REST_TICKS`]; the plain work phase (`PHASE_WORK`, where the A5-3 producers store the harvest) takes over until the
+//! next round. No tilling (the player makes the fields). `farm.cells-per-check` is the most cells it re-reads in one tick while it picks.
 //!
 //! H1 (review 2026-11-16, F5): a harvested crop is always replanted (the plant is its own seed; roots give 2-4 less the one that went back), the pocket holds at most
 //! `farm.keep-seeds` seeds (the surplus goes into the composter's store and from there into its fill; user 2026-11-16: no free seeds), and a cell on the way to is claimed (`rt.field_claims`) so two farmers never
 //! share one. What the pocket cannot hold is dropped at the farmer's feet.
 
-use super::super::ai::Navigation;
+use super::super::ai::{LookControl, Navigation};
 use super::schedule::{add_item, take_item, vox_mut};
 use super::*;
 use crate::vox_ext::types::{act, flag};
@@ -27,8 +30,10 @@ const SEEDS: i32 = 295;
 pub const REST_TICKS: i64 = 600;
 /// Ticks a farmer may spend on one cell before it gives the cell up (a cell it cannot reach).
 const CELL_TICKS: i64 = 400;
-/// Squared distance (feet to the crop cell) from which a farmer works a cell.
-const REACH2: f64 = 2.5 * 2.5;
+/// Ticks a walk to a cell may go without getting closer before the cell is given up (a cell behind a fence or a wall).
+const STUCK_TICKS: i64 = 80;
+/// Squared distance (feet to the crop cell) from which a farmer works a cell (1.14: within about a block).
+const REACH2: f64 = 1.5 * 1.5;
 /// Squared distance to the composter from which the compost step is done.
 const COMPOST_REACH2: f64 = 3.0 * 3.0;
 /// The runtime list of an entity id is dropped when the table grows past this (dead farmers leave entries).
@@ -39,14 +44,14 @@ const PRUNE_AT: usize = 256;
 pub struct Fields {
     /// Up to `farm.max-cells` farmland positions, nearest to the composter first.
     pub cells: Vec<[i32; 3]>,
-    /// The next cell to check (`farm.cells-per-check` at a time).
-    pub cursor: usize,
+    /// The cells the last look found work on, not yet taken (the farmer takes the one nearest to itself).
+    pub queue: Vec<[i32; 3]>,
     /// The day the list was made.
     pub day: i64,
-    /// Cells looked at in a row with nothing to do (a full list of them ends the pass).
-    pub idle: usize,
     /// The pass found nothing: the farmer walks to the composter for the compost step.
     pub composting: bool,
+    /// No new cell before this world time (the cooldown after a cell).
+    pub next_pick: i64,
     /// No new pass before this world time.
     pub rest_until: i64,
     /// The world time the farmer started on its current cell (the give-up clock).
@@ -89,11 +94,6 @@ pub fn best_planting(inv: &[ItemStack]) -> Option<i32> {
         }
     }
     best.map(|b| b.0)
-}
-
-/// The pass is over: every cell of the list was looked at in a row without work.
-fn pass_over(f: &Fields) -> bool {
-    f.idle >= f.cells.len()
 }
 
 /// How many seeds a farmer puts into the composter (everything above `keep`).
@@ -187,6 +187,7 @@ impl World {
         e: &EntityBase,
         l: &mut LivingBase,
         nav: &mut Navigation,
+        look: &mut LookControl,
         ax: &mut AnimalCtx,
         target: (i32, i32, i32),
         spot: &mut Option<(i32, i32, i32)>,
@@ -212,14 +213,14 @@ impl World {
                 Fields { cells, day, ..Default::default() }
             }
         };
-        self.vox_farm_step(cfg, e, l, nav, ax, job, spot, *timer, &mut f);
+        self.vox_farm_step(cfg, e, l, nav, look, ax, job, spot, *timer, &mut f);
         if let Some(v) = self.vox.as_mut() {
             v.rt.fields.insert(e.id, f);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn vox_farm_step(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, job: [i32; 3], spot: &mut Option<(i32, i32, i32)>, timer: i32, f: &mut Fields) {
+    fn vox_farm_step(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, ax: &mut AnimalCtx, job: [i32; 3], spot: &mut Option<(i32, i32, i32)>, timer: i32, f: &mut Fields) {
         let (day, now) = (self.day_time / 24000, self.time);
         if f.cells.is_empty() {
             // no farmland: nothing to tend today (the plain work phase)
@@ -248,13 +249,17 @@ impl World {
             if near {
                 nav.path = None;
                 super::show::set_activity(ax, act::WORK);
+                look.look_at(cx as f64 + 0.5, cy as f64 + 0.3, cz as f64 + 0.5, 10.0, 30.0);
                 self.vox_farm_act(cfg, e, l, ax, job, [cx, cy - 1, cz], f);
                 self.farm_release([cx, cy - 1, cz], e.id);
                 *spot = None;
+                // (1.14: a short cooldown, then the next cell)
+                f.next_pick = now + i64::from((cfg.farm_check_ticks / 2).max(1));
             } else {
-                // (a cell it cannot reach, or has been after for too long, comes off today's list)
+                // (a cell it cannot reach, makes no headway towards, or has been after for too long, comes off today's list)
                 let stuck = now - f.since > CELL_TICKS
-                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id));
+                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id))
+                    || (now - f.since > STUCK_TICKS && self.vox_walk_idle(e.id) > STUCK_TICKS);
                 if stuck {
                     self.farm_drop_cell(f, [cx, cy - 1, cz]);
                     self.farm_release([cx, cy - 1, cz], e.id);
@@ -265,8 +270,8 @@ impl World {
             }
             return;
         }
-        // look at the next cells (the first one with work becomes the spot)
-        if timer % cfg.farm_check_ticks.max(1) != 1 {
+        // the cooldown after the last cell
+        if now < f.next_pick {
             return;
         }
         let (plant, level, stock) = {
@@ -274,40 +279,44 @@ impl World {
             (v.and_then(|v| best_planting(&v.inventory)).is_some(), v.map_or(1, |v| v.level), self.vox.as_ref().map_or(0, |w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1)))
         };
         let bone = level >= 3 && stock > 0;
-        for _ in 0..cfg.farm_cells_per_check.max(1) {
-            if f.cells.is_empty() {
-                break;
-            }
-            f.cursor %= f.cells.len();
-            let c = f.cells[f.cursor];
-            match self.farm_need(c, plant, bone) {
-                Work::Gone => {
-                    f.cells.remove(f.cursor);
-                    continue;
-                }
-                Work::Nothing => {
-                    f.cursor += 1;
-                    f.idle += 1;
-                }
-                _ => {
-                    f.cursor += 1;
-                    // H1 (#17): a cell another farmer is on its way to is not this farmer's work
-                    if self.farm_claim(c, e.id, now) {
-                        f.idle = 0;
-                        f.since = now;
-                        *spot = Some((c[0], c[1] + 1, c[2]));
-                        return;
-                    }
-                    f.idle += 1;
+        // a new look at the whole list when the queue is empty (the pass is over when it finds nothing)
+        if f.queue.is_empty() {
+            let cells = f.cells.clone();
+            let mut gone = Vec::new();
+            for c in cells {
+                match self.farm_need(c, plant, bone) {
+                    Work::Gone => gone.push(c),
+                    Work::Nothing => {}
+                    _ => f.queue.push(c),
                 }
             }
-            if pass_over(f) {
+            f.cells.retain(|c| !gone.contains(c));
+            if f.queue.is_empty() {
                 f.composting = true;
                 return;
             }
         }
-        if f.cells.is_empty() || pass_over(f) {
-            f.composting = true;
+        // the nearest queued cell to the farmer: re-read (the field may have changed), claimed (a cell another farmer is on its way to is not this farmer's work)
+        for _ in 0..cfg.farm_cells_per_check.max(1) {
+            let Some(i) = (0..f.queue.len()).min_by(|a, b| {
+                let d = |c: &[i32; 3]| (f64::from(c[0]) + 0.5 - e.x).powi(2) + (f64::from(c[2]) + 0.5 - e.z).powi(2);
+                let (ca, cb) = (&f.queue[*a], &f.queue[*b]);
+                d(ca).total_cmp(&d(cb)).then((ca[2], ca[0], ca[1]).cmp(&(cb[2], cb[0], cb[1])))
+            }) else {
+                return;
+            };
+            let c = f.queue.swap_remove(i);
+            match self.farm_need(c, plant, bone) {
+                Work::Gone => f.cells.retain(|x| *x != c),
+                Work::Nothing => {}
+                _ => {
+                    if self.farm_claim(c, e.id, now) {
+                        f.since = now;
+                        *spot = Some((c[0], c[1] + 1, c[2]));
+                        return;
+                    }
+                }
+            }
         }
     }
 

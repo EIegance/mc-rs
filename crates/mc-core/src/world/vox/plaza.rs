@@ -1,6 +1,6 @@
 //! VOX meeting area (alpha 5, A5-4; ALPHA5 1.1, `docs/decisions/pending/vox-a5-4.md`). The area is the open walkable ground within `plaza.radius` of the heart block
 //! (`vox_ext::work::in_plaza_range`), flooded once a day (the village's dawn slot, or lazily at the first gather after a load) and never saved. Up to
-//! `plaza.max-spots` standing spots (at least 3 blocks from the heart block, `plaza.spot-spacing` apart) are picked from it; the gatherers form groups of about
+//! `plaza.max-spots` standing spots (spread over the area by farthest-point sampling, 4 blocks and more from the heart block, `plaza.spot-spacing` apart) are picked from it; the gatherers form groups of about
 //! `plaza.group-size` (a hash of the uuid and the day, friend pairs share a group) that stand on a small circle around one spot and move to the next spot every
 //! `plaza.mingle-ticks`. The food roles (farmer, butcher, fisherman) stand at a stall and hand food to hungry neighbours. The Social flag is "inside the area" (one
 //! distance test, no entity query). Everything is a hash: no `Random` draw; the flood is billed to the dawn read budget; with `vox-village-work` off none of it runs.
@@ -130,17 +130,36 @@ impl World {
         #[cfg(test)]
         BUILDS.with(|c| c.set(c.get() + 1));
         let cells = self.plaza_flood(cfg, heart);
-        // the spots: from 3 blocks off the heart block (nobody walks into it), nearest first, `plaza.spot-spacing` apart
-        let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 9).collect();
-        order.sort_by_key(|c| (d2xz(*c, heart), c[0], c[2], c[1]));
+        // the spots (VOX-LIFE, playtest 0716 item 15: the bell only gives the area its centre): spread over the area by farthest-point sampling, each next one the cell
+        // farthest from the spots so far and from the heart block, `plaza.spot-spacing` from every spot, from 4 blocks off the heart block (3 when the ground is tight)
+        // and inside the range's last block: the first groups stand all over the area, not in the ring round the bell
         let (cap, gap) = (cfg.plaza_max_spots.max(1) as usize, i64::from(cfg.plaza_spot_spacing.max(1)));
+        let reach = i64::from((cfg.plaza_radius - 1).max(1));
+        let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 16 && d2xz(*c, heart) <= reach * reach).collect();
+        if order.len() < 6 {
+            order = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 9).collect();
+        }
+        order.sort_by_key(|c| (c[0], c[2], c[1]));
         let mut spots: Vec<[i32; 3]> = Vec::new();
-        for c in order {
-            if spots.len() >= cap {
-                break;
+        // (the first spot: the cell nearest to 6 blocks from the heart block)
+        if let Some(first) = order.iter().copied().min_by_key(|c| ((d2xz(*c, heart) - 36).abs(), c[0], c[2], c[1])) {
+            spots.push(first);
+        }
+        while spots.len() < cap && !spots.is_empty() {
+            let mut best: Option<(i64, [i32; 3])> = None;
+            for c in order.iter().copied() {
+                let near = spots.iter().map(|s| d2xz(*s, c)).min().unwrap_or(i64::MAX);
+                if near < gap * gap {
+                    continue;
+                }
+                let score = near.min(d2xz(c, heart));
+                if best.is_none_or(|b| score > b.0) {
+                    best = Some((score, c));
+                }
             }
-            if spots.iter().all(|s| d2xz(*s, c) >= gap * gap) {
-                spots.push(c);
+            match best {
+                Some((_, c)) => spots.push(c),
+                None => break,
             }
         }
         // a tiny room (the heart block indoors): any cell but the ones beside it, 2 apart
@@ -208,10 +227,7 @@ impl World {
         if !cfg.parts.work {
             return None;
         }
-        // (A5-6: an elder, or a librarian on its reading day, keeps its seat at the bell: the plain gather phase sits it)
-        if self.vox_gather_seat(cfg, e, v) {
-            return None;
-        }
+        // (VOX-LIFE: an elder, or a librarian on its reading day, sits at its group's spot like the others; it no longer has a seat at the bell)
         let bell = v.bell?;
         let day = self.day_time / 24000;
         self.plaza_ensure(cfg, bell, day);
@@ -284,6 +300,22 @@ impl World {
             p.slots.insert(e.id, Slot { group, idx, epoch, spot, cell });
         }
         Some((PHASE_PLAZA, tup(cell)))
+    }
+
+    /// The cell of the villager nearest to `e` within 8 blocks (a stall's customer: the face of a food role in the gathering), `None` when it stands alone.
+    fn plaza_nearest_villager(&self, e: &EntityBase) -> Option<(i32, i32, i32)> {
+        let mut best: Option<(f64, (i32, i32, i32))> = None;
+        for id in self.vox_villagers_near(e.x, e.y, e.z, 8.0, 3.0) {
+            if id == e.id {
+                continue;
+            }
+            let Some(o) = self.entity_map.get(&id).map(|o| o.base()) else { continue };
+            let d = (o.x - e.x).powi(2) + (o.z - e.z).powi(2);
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, Self::vox_cell_of(o)));
+            }
+        }
+        best.map(|b| b.1)
     }
 
     /// The Social flag by area (`vox_goal_tick`, gather and meal): `Some(true)` when the villager stands inside the meeting area of its heart block, `Some(false)`
@@ -402,16 +434,23 @@ impl World {
             return;
         }
         nav.path = None;
-        // facing: the group's spot (the stall's role: the heart block); looked up again every 40 ticks (the goal restarts when the spot changes)
+        // facing: the group's spot (the stall's role: the nearest villager within 8 blocks, VOX-LIFE: nobody stares at the bell); looked up again every 40 ticks (the
+        // goal restarts when the spot changes)
         let key = plaza_key(bell);
         if spot.is_none() || t % 40 == 0 {
-            *spot = if is_food_role(prof) { Some(tup(bell)) } else { self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).and_then(|p| p.slots.get(&e.id)).map(|s| tup(s.spot)) };
+            *spot = if is_food_role(prof) {
+                self.plaza_nearest_villager(e)
+            } else {
+                self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).and_then(|p| p.slots.get(&e.id)).map(|s| tup(s.spot))
+            };
         }
         if let Some((fx, fy, fz)) = *spot {
             look.look_at(f64::from(fx) + 0.5, f64::from(fy) + 1.0, f64::from(fz) + 0.5, 10.0, 30.0);
         }
         let food = is_food_role(prof);
-        super::show::set_activity(ax, act::GATHER);
+        // (an elder, or a librarian on its reading day, sits in the circle of its group; at the meal it eats)
+        let seated = !food && tod < i64::from(cfg.schedule_meal_start) && ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(cfg, e, v));
+        super::show::set_activity(ax, if seated { act::SIT } else if tod >= i64::from(cfg.schedule_meal_start) { act::MEAL } else { act::GATHER });
         if food && t % 10 == 0 {
             // (the food in the hand while there is something to give: `show::tick_held`)
             let has = ax.vil.vox.as_deref().is_some_and(|v| self.plaza_food_source(cfg, v).is_some());
@@ -735,5 +774,103 @@ mod tests {
         let n = BUILDS.with(|c| c.get());
         run(&mut w, 9300, 400);
         assert_eq!(BUILDS.with(|c| c.get()) - n, 1, "one flood for the day, not per villager or per tick");
+    }
+
+    // ---- VOX-LIFE (playtest 0716 item 15): the bell is only the centre of the area ----
+
+    fn goal_cells(w: &World, id: u64) -> Option<((i32, i32, i32), (i32, i32, i32))> {
+        match &w.entity_map[&id] {
+            Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let Goal::VoxSchedule { target, goto, phase, .. } = g { (*phase != 0).then_some((*target, *goto)) } else { None }),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn voxlife_the_spots_spread_over_the_whole_area_and_the_first_ones_are_not_the_ring_round_the_bell() {
+        let mut w = flat(cfg0());
+        bell(&mut w);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.plaza_ensure(&cfg, [0, 61, 0], 0);
+        let p = plaza_of(&w);
+        assert!(p.spots.len() >= 12, "{}", p.spots.len());
+        let first: Vec<f64> = p.spots.iter().take(6).map(|s| (d2xz(*s, [0, 61, 0]) as f64).sqrt()).collect();
+        let mean = first.iter().sum::<f64>() / first.len() as f64;
+        assert!(first.iter().all(|d| *d >= 4.0), "no spot within 4 blocks of the bell: {first:?}");
+        assert!(mean >= 5.5, "the first six spots are spread over the area, mean {mean:.1} blocks from the bell: {first:?}");
+        // all four quarters of the area have a spot among the first eight
+        let mut quarters = std::collections::HashSet::new();
+        for s in p.spots.iter().take(8) {
+            quarters.insert((s[0] > 0, s[2] > 0));
+        }
+        assert_eq!(quarters.len(), 4, "{:?}", p.spots.iter().take(8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn voxlife_gatherers_and_the_meal_stand_spread_over_the_area_and_no_goal_targets_the_bell() {
+        let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
+        bell(&mut w);
+        let ids: Vec<u64> = (0..12).map(|i| villager(&mut w, -6.5 + i as f64, 14.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
+        player(&mut w);
+        let bell_cell = (0, 61, 0);
+        let near_bell = |c: (i32, i32, i32)| (c.0 - bell_cell.0).pow(2) + (c.2 - bell_cell.2).pow(2) < 9;
+        let (mut checked, mut spread_ok) = (0, 0);
+        // the gathering at dusk, then the meal: 10100 is in the gather window, 11300 in the meal window
+        for t in 9300..11800 {
+            run(&mut w, t, 1);
+            if t % 25 != 0 {
+                continue;
+            }
+            for id in &ids {
+                if let Some((target, goto)) = goal_cells(&w, *id) {
+                    assert!(!near_bell(target) && !near_bell(goto), "tick {t}: a goal that targets the bell: {target:?} {goto:?}");
+                }
+            }
+            if t == 10100 || t == 11300 {
+                let ds: Vec<f64> = ids.iter().map(|id| { let a = super::super::walk_tests::at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
+                let mean = ds.iter().sum::<f64>() / ds.len() as f64;
+                checked += 1;
+                spread_ok += (mean >= 4.0 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
+                assert!(ids.iter().all(|id| phase(&w, *id) == PHASE_PLAZA), "tick {t}: the gather and the meal run as the meeting area");
+            }
+        }
+        assert_eq!((checked, spread_ok), (2, 2), "the villagers stand spread over the area, not at the bell");
+    }
+
+    #[test]
+    fn voxlife_an_area_cell_for_a_beat_is_never_beside_the_bell_and_the_gather_does_not_fall_back_to_it() {
+        let mut w = flat(cfg0());
+        bell(&mut w);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        // (before the area exists: a ring 4..9 blocks out)
+        for h in 0..40u64 {
+            let c = w.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15)).expect("open ground");
+            assert!(d2xz(c, [0, 61, 0]) >= 16, "{c:?}");
+        }
+        w.plaza_ensure(&cfg, [0, 61, 0], 0);
+        for h in 0..40u64 {
+            let c = w.beat_area_spot([0, 61, 0], h.wrapping_mul(0x9E37_79B9_7F4A_7C15)).expect("open ground");
+            assert!(d2xz(c, [0, 61, 0]) >= 9, "{c:?}");
+        }
+        // a spot the villager gave up (`unreach::SPOT`) is not a reason to walk to the bell: the pick is the schedule's none
+        let mut v = with_bed(24, 10);
+        v.bell = Some([0, 61, 0]);
+        let e = EntityBase::new();
+        let none = (PHASE_NONE, (0, 0, 0));
+        let blocked = super::super::walk::unreach::bit(super::super::walk::unreach::SPOT);
+        assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), blocked, none), none);
+        assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_GATHER, (0, 61, 0), blocked, none), none);
+        // (a village without an area keeps the alpha-4 walk to the heart block)
+        let mut w2 = flat(cfg0());
+        put(&mut w2, 0, 61, 0, ids::BELL as i32, 1);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                if (x, z) != (0, 0) {
+                    put(&mut w2, x, 61, z, 4, 0);
+                    put(&mut w2, x, 62, z, 4, 0);
+                }
+            }
+        }
+        let cfg2 = w2.vox.as_ref().unwrap().cfg.clone();
+        assert_eq!(w2.vox_meet_pick(&cfg2, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), 0, none), (super::super::schedule::PHASE_MEAL, (0, 61, 0)));
     }
 }
