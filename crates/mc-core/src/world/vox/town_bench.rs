@@ -50,7 +50,47 @@ fn zombies(w: &mut World, total: i32) {
     }
 }
 
+/// `TOWN_PERF=1` (Linux, `sudo -n perf`): every `run` is profiled by instructions (perf record on this process) and the flat self shares go to the result lines.
+static PROFS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn perf_start(t0: i64) -> Option<(std::process::Child, String)> {
+    std::env::var_os("TOWN_PERF")?;
+    let n = PROFS.lock().unwrap().len();
+    let file = format!("/tmp/voxperf_{}_{t0}_{n}.data", std::process::id());
+    PROFS.lock().unwrap().push(String::new());
+    let c = std::process::Command::new("sudo")
+        .args(["-n", "perf", "record", "-e", "instructions:u", "-c", "20000", "-o", &file, "-p", &std::process::id().to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    Some((c, file))
+}
+
+fn perf_stop(h: Option<(std::process::Child, String)>, t0: i64) {
+    let Some((mut c, file)) = h else { return };
+    let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &file]).status();
+    let _ = c.wait();
+    let r = std::process::Command::new("sudo")
+        .args(["-n", "perf", "report", "-i", &file, "--no-children", "--stdio", "--sort", "symbol", "--percent-limit", "0.8"])
+        .output();
+    let txt = r.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).take(40).collect::<Vec<_>>().join("
+")).unwrap_or_default();
+    let mut p = PROFS.lock().unwrap();
+    let n = p.len();
+    p[n - 1] = format!("PROFILE run from t0={t0}
+{txt}");
+}
+
 fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
+    let ph = perf_start(t0);
+    let rows = run_ticks(w, t0, t1);
+    perf_stop(ph, t0);
+    rows
+}
+
+fn run_ticks(w: &mut World, t0: i64, t1: i64) -> Rows {
     let mut rows = Rows::new();
     for t in t0..t1 {
         w.time = t;
