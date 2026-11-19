@@ -65,19 +65,20 @@ fn snapshot(w: &mut World, id: u64, name: &str) {
 #[test]
 fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_takes_the_pillar_away() {
     let (mut w, id) = setup();
+    let mut trace: Vec<String> = Vec::new();
     let (mut on_pillar, mut repaired_at, mut clean_at, mut max_list) = (None, None, None, 0usize);
     for t in T0..T0 + 12_000 {
         run(&mut w, t, 1);
         let list = rec(&w).threat.scaffold.cells.len();
         max_list = max_list.max(list);
         let p = at(&w, id);
-        if (t - T0) % 250 == 0 || (t - T0) < 800 && (t - T0) % 40 == 0 {
-            let (ph, tg) = match &w.entity_map[&id] {
-                Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some((*phase, *target)) } else { None }).unwrap_or((0, (0, 0, 0))),
-                _ => (0, (0, 0, 0)),
-            };
-            let (prof, job) = { let v = vox_of(&w, id); (v.prof, v.job) };
-            eprintln!("t+{} pos {:.1} {:.1} {:.1} phase {ph} target {tg:?} prof {prof:?} job {job:?} ledger {} scaffold {} jobs {} village {:?}", t - T0, p.0, p.1, p.2, rec(&w).threat.ledger.entries.len(), list, w.vox.as_ref().unwrap().rt.threat.scaf.jobs.len(), match &w.entity_map[&id] { Entity::PathMob(m) => m.vil.village, _ => None });
+        let ph = match &w.entity_map[&id] {
+            Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some((*phase, *target)) } else { None }).unwrap_or((0, (0, 0, 0))),
+            _ => (0, (0, 0, 0)),
+        };
+        let key = format!("phase {} target {:?} ledger {} scaffold {list} jobs {}", ph.0, ph.1, rec(&w).threat.ledger.entries.len(), w.vox.as_ref().unwrap().rt.threat.scaf.jobs.len());
+        if trace.last().map(|l: &String| l.split(" @ ").next() != Some(key.as_str())).unwrap_or(true) && trace.len() < 24 {
+            trace.push(format!("{key} @ t+{} pos {:.1} {:.1} {:.1}", t - T0, p.0, p.1, p.2));
         }
         // on top of the pillar and the hole still open: the moment of the first picture
         if on_pillar.is_none() && p.1 > 63.9 && rec(&w).threat.ledger.has([0, 66, WALL_Z]) && list >= 3 {
@@ -92,6 +93,10 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
             break;
         }
     }
+    for l in &trace {
+        eprintln!("TRACE {l}");
+    }
+    super::scaffold::REASONS.with(|r| r.borrow().iter().for_each(|m| eprintln!("REASON {m}")));
     eprintln!("on the pillar {on_pillar:?}, repaired {repaired_at:?}, clean {clean_at:?}, most blocks {max_list}");
     assert!(on_pillar.is_some(), "the mason pillared up to the hole");
     assert!(repaired_at.is_some(), "the hole is repaired");
