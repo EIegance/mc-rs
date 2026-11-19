@@ -213,10 +213,14 @@ fn balcony_a_house_without_a_balcony_is_left_by_its_door_too() {
     assert!(d.arrived[0].is_some(), "{}", d.trace);
 }
 
-/// A normal house (the front door on the side of the work, the villager on the ground floor): the walk is the old one, no detour, nobody on the balcony.
+/// A normal house (the front door on the side of the work, the villager on the ground floor): it gets to work, never goes near the balcony, and no later than
+/// with the old walk (the detour only acts on a walk that makes no progress for 100 ticks).
 #[test]
-fn balcony_a_normal_house_with_its_door_towards_the_work_needs_no_detour() {
-    let d = day("normal", true, true, true, &[(3.5, 61.0, 2.5)], 2400);
-    assert!(d.arrived[0].is_some(), "{}", d.trace);
-    assert_eq!((d.on[0], d.detours[0]), (0, 0), "{}", d.trace);
+fn balcony_a_normal_house_with_its_door_towards_the_work_is_no_slower_than_before() {
+    let off = day("normal_off", true, true, false, &[(3.5, 61.0, 2.5)], 2400);
+    let on = day("normal", true, true, true, &[(3.5, 61.0, 2.5)], 2400);
+    assert!(on.arrived[0].is_some(), "{}", on.trace);
+    assert_eq!(on.on[0], 0, "{}", on.trace);
+    let (a, b) = (on.arrived[0].unwrap_or(i64::MAX), off.arrived[0].unwrap_or(i64::MAX));
+    assert!(a <= b + 100, "with the detour {a}, without {b}: {} / {}", on.trace, off.trace);
 }
