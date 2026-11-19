@@ -101,6 +101,14 @@ const VAR_PX1: f32 = 4.0;
 const FAR_LEAF_FILL_DARK: f32 = 0.05;
 // far leaves: how far the hole shade (frame.cam.w) is eased toward 1: the holes of a far canopy show the bright ground and snow behind, not a dark void (tuned on the taiga shots)
 const FAR_LEAF_HOLE_EASE: f32 = 0.5;
+// lod-look-2: the block cells of a far leaf face (see `frag`): the luminance step, its bias (the gap cells darken, the rest brightens a little to keep the mean), the share of
+// gap cells a fill quartile adds, their shade, and the blocks-a-pixel span where the cells fade out
+const LEAF_CELL_VAR: f32 = 0.14;
+const LEAF_CELL_BIAS: f32 = 0.05;
+const LEAF_GAP_P: f32 = 0.16;
+const LEAF_GAP_DARK: f32 = 0.5;
+const LEAF_CELL_PX0: f32 = 0.5;
+const LEAF_CELL_PX1: f32 = 1.2;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
@@ -627,12 +635,31 @@ fn column_cut(pos: vec2<f32>) -> bool {
     return o.x == 0.0 || o.y == 0.0 || column_masked(pos + o);
 }
 
+// lod-look-2 (the black dashes on open water at the real / LOD ring): the real renderer's water at the outer edge of the loaded chunks sits up to 0.19 block under the
+// LOD's 62.889 at the chunk corners (its corner heights count the missing chunk's air, `getLiquidHeight`). A ray that enters the cut LOD water above that low edge and
+// leaves the covered area under the LOD's surface sees the LOD sea floor through the open cut: one black pixel at each chunk corner of the ring. The LOD water top
+// therefore stays over the last stretch of covered columns beside an uncovered one, as far in as the step needs at the ray's angle (the step over tan(elevation), at most
+// WATER_BAND_MAX blocks): that is a band of about WATER_STEP blocks of height on screen at any distance (a fraction of a pixel), not a visible line.
+const WATER_STEP: f32 = 0.25;
+const WATER_BAND_MAX: f32 = 8.0;
+fn water_overlap(pos: vec2<f32>, rel: vec3<f32>) -> bool {
+    let w = clamp(WATER_STEP * length(rel.xz) / max(abs(rel.y), 0.25), 0.1, WATER_BAND_MAX);
+    let f = pos - 16.0 * floor(pos / 16.0);
+    // (only within w of a chunk plane can the neighbouring column be another one)
+    let near_x = f.x < w || f.x > 16.0 - w;
+    let near_z = f.y < w || f.y > 16.0 - w;
+    if (near_x && (!column_masked(pos + vec2<f32>(w, 0.0)) || !column_masked(pos - vec2<f32>(w, 0.0)))) {
+        return true;
+    }
+    return near_z && (!column_masked(pos + vec2<f32>(0.0, w)) || !column_masked(pos - vec2<f32>(0.0, w)));
+}
+
 fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     // (derivatives first: the discards below make the flow non-uniform)
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    if (column_cut(in.cpos)) {
+    if (column_cut(in.cpos) && !(frame.misc.w >= 0.5 && in.face == 1u && water_overlap(in.cpos, in.rel))) {
         discard;
     }
     // V2 thin dither: the pixels of the level band that the other level of the pair owns
@@ -842,6 +869,19 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             if (wv > 0.0) {
                 let lvl = u32(round(log2(in.qd.z)));
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
+            }
+        }
+        // lod-look-2 (forests lose their gaps and light / dark variety at levels 1..2): a far leaf voxel (opaque, one stretched texture) is a smooth blob, the real trees are not:
+        // per BLOCK of its face a fixed luminance step (LEAF_CELL_VAR) and, by the voxel's fill quartile (0 full .. 3 a quarter or less), a share of dark cells (LEAF_GAP_P a
+        // quartile) that stand for the gaps of the leaves, where the real canopy shows its dark inside. The cells fade out as a block shrinks under a pixel or two (no shimmer).
+        if (foliage && in.qd.z > FAR_SCALE && in.card == 0u) {
+            let cw = 1.0 - smoothstep(LEAF_CELL_PX0, LEAF_CELL_PX1, max(length(dx), length(dy)));
+            if (cw > 0.0) {
+                let cell = world_block(in);
+                let hc = hash4(cell, in.face | 0x500u);
+                let lum_step = (u01(hc) * 2.0 - 1.0) * LEAF_CELL_VAR + LEAF_CELL_BIAS;
+                let gap = u01(lowbias32(hc ^ 0x9e3779b9u)) < LEAF_GAP_P * f32((in.word1 >> 2u) & 3u);
+                col = vec4<f32>(col.rgb * (1.0 + cw * (lum_step + select(0.0, LEAF_GAP_DARK - 1.0, gap))), col.a);
             }
         }
         // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
