@@ -55,7 +55,7 @@ errors, dead flake gates), and one target was deleted by hand in the middle of a
 | after, expected | 25-45 | 5-10 | 30-55 | ESTIMATE: the 2026-11-11 measurement gave debug 0 = 9.8 GB when a dir was 31-70 GB (3-7x); not measured again |
 | after, ceiling | 90 (recycle cap) | - | ~100 | enforced by the job |
 
-Room for agent dirs = disk - goldens (52) - sccache (40) - floor: gcp ~620 GB, ibm ~415 GB, oracle ~75 GB. At 140 GB a
+Room for agent dirs = disk - goldens (52) - sccache (40) - floor: gcp ~620 GB, oracle ~75 GB (ibm ~415 GB until its retirement on 2026-11-19). At 140 GB a
 dir that is 4 + 3 + 0 agents; at 40 GB about 15 + 10 + 1-2. Whatever the real size turns out to be, admission makes the
 jobs wait instead of filling the disk.
 

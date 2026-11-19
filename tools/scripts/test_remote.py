@@ -704,10 +704,27 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "ibm"))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "ibm"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp",))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
+
+    def test_ibm_is_retired_from_auto_and_refuses_from_its_deletion_day(self):
+        self.assertNotIn("ibm", remote.AUTO_VMS)
+        self.assertNotIn("ibm", remote.GOLDENS_VMS)
+        self.assertIsNone(remote.retired_message("ibm", today="2026-11-19"))  # explicit --vm ibm works until the deletion
+        self.assertIn("retired", remote.retired_message("ibm", today="2026-11-20"))
+        self.assertIsNone(remote.retired_message("gcp", today="2030-01-01"))
+
+    def test_auto_never_probes_ibm_even_when_ibm_has_the_most_room(self):
+        seen = []
+
+        def probe(vm, now):
+            seen.append(vm)
+            return {"free": 500 * GB if vm == "ibm" else 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
+        with mock.patch.object(remote, "probe_vm", side_effect=probe):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
+        self.assertEqual(seen, ["gcp"])
 
     def test_auto_probes_both_and_takes_the_one_with_room(self):
         seen = []
