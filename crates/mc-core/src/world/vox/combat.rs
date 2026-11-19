@@ -79,15 +79,20 @@ pub fn caps(kind: MobKind) -> (u32, u32) {
     (2 * t, t)
 }
 
+/// An attack cell of an alert: (ends at, the cell).
+pub type AlertCell = (i64, (i32, i32, i32));
+/// A guard answering an alert: (village id, the cell, when it chose).
+pub type Goer = (i32, (i32, i32, i32), i64);
+
 /// The runtime of this file (`VoxRuntime.combat`; never saved).
 #[derive(Clone, Debug, Default)]
 pub struct CombatRt {
     /// Guard -> the world time of its last gear change.
     pub gear_changed: HashMap<u64, i64>,
     /// Village id -> its alert's attack cells (ends at, cell).
-    pub alert_cells: HashMap<i32, Vec<(i64, (i32, i32, i32))>>,
+    pub alert_cells: HashMap<i32, Vec<AlertCell>>,
     /// Guard -> (village id, the cell it answers, when it chose).
-    pub alert_goers: HashMap<u64, (i32, (i32, i32, i32), i64)>,
+    pub alert_goers: HashMap<u64, Goer>,
     /// Door cell -> (the guard passing it, last refresh).
     pub doors: HashMap<(i32, i32, i32), (u64, i64)>,
     /// Guard -> (the door it waits at, since).
@@ -143,7 +148,7 @@ fn is_archer(l: &LivingBase) -> bool {
 }
 
 /// A guard of the overhaul (not a bandit).
-pub fn is_guard(ax: &AnimalCtx) -> bool {
+pub(in crate::world) fn is_guard(ax: &AnimalCtx) -> bool {
     ax.kind == MobKind::Villager && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit)
 }
 
@@ -413,6 +418,10 @@ impl World {
             }
             false
         });
+        if rt.door_wait.len() > 64 {
+            // (waits of guards that died or unloaded at a door)
+            rt.door_wait.retain(|_, (_, s)| now - *s < 4 * DOOR_WAIT_MAX);
+        }
         let Some(d) = door else {
             rt.door_wait.remove(&e.id);
             return false;

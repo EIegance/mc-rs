@@ -10,7 +10,7 @@ Code: `crates/mc-core/src/world/vox/combat.rs` (consts, no settings); tests `com
 2. **Detection** 24 + 10 x (level - 1) (24 / 34 / 44 / 54 / 64); vertical = range / 4 (6..16; vanilla 4 at 16). Off duty stays 10 (unarmed guards do not
    charge far monsters). Beyond 8 blocks a monster must be in sight to be picked; an unseen one is kept 60 ticks. The detection range is the follow range,
    hence the path range: searches of a guard above 32 blocks stop at 1500 expanded nodes (the deep hunt's budget rule).
-3. **Share per monster** 2 melee + 1 archer x threat (witch, blaze 2, giant 3, others 1). A full monster costs +1000 blocks in the choice (still taken when
+3. **Share per monster** 2 melee + 1 archer x threat (witch, blaze 2, others 1). A full monster costs +1000 blocks in the choice (still taken when
    all are full). Near a villager (6 blocks) -8 blocks, near a child -12. A guard over the share hands over every 20 ticks when a free monster is in range
    and it is not within 3 blocks of its own; patrol followers keep the leader's assignment.
 4. **Focus**: a guard striking a monster within 3 blocks ignores a second attacker's revenge until the first dies. A target the patrol leash drops is shunned
