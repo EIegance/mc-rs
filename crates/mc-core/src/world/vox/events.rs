@@ -338,6 +338,10 @@ impl World {
             return;
         }
         if let Some(ri) = self.vox_rec_of_arena(arena_village) {
+            // VOX-GUARD (playtest 0.7.16 item 6): a siege is an attack: the guards wake and arm
+            if let Some(c) = self.vox.as_ref().and_then(|v| v.villages.get(ri)).map(|r| r.center) {
+                self.vox_guard_alert(arena_village, c);
+            }
             self.vox_alarm_look(&cfg, ri);
         }
     }
@@ -368,12 +372,15 @@ impl World {
             vox.rt.hostiles = Some((stamp.0, stamp.1, list));
         }
         let Some(vox) = self.vox.as_mut() else { return };
-        let hostile = vox.rt.hostiles.as_ref().is_some_and(|h| {
-            h.2.iter().any(|&(x, y, z)| {
+        let found = vox.rt.hostiles.as_ref().and_then(|h| {
+            h.2.iter().copied().find(|&(x, y, z)| {
                 let (dx, dy, dz) = (x - center.0 as f64, y - center.1 as f64, z - center.2 as f64);
                 dx * dx + dz * dz <= r2 && dy.abs() <= 24.0
             })
         });
+        let hostile = found.is_some();
+        // (VOX-GUARD playtest review: a monster merely inside the radius (cave mobs, unlit-village zombies) is NOT an alert source: it kept every guard
+        // awake all night. Only a monster hurting a villager, a siege start and a ringing alarm wake and arm the guards.)
         // VOX-THREATS hook 6 (THREATS.md section 3): nobody rings by himself any more. A ringing alarm is kept up while monsters are inside (never
         // shortened); a new alarm only comes from the Consul or a player (`World::vox_threat_bell_rung`). What is inside is the Consul's to see.
         if hostile {

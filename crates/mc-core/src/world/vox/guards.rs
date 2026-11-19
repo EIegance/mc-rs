@@ -7,6 +7,19 @@ use super::*;
 use crate::entity::{Goal, GoalSelector, TargetGoal, TargetSelector};
 use crate::vox_ext::types::VoxGuardState;
 
+/// The speed factor of a guard that walks at a monster (the attack goals', the tactics' runs; user playtest 0.7.16 item 8). A walker's pace is about
+/// `44 * (factor * 0.5)^2` blocks per second (the move control squares it, the villager's base speed is 0.5): 0.68 gives about 5.0 blocks/s, quicker than a zombie
+/// (0.23 * 1.0: about 2.3) and a walking villager (0.6: 4.0), at or below a player's sprint (5.6). It was 1.0 (11 blocks/s) and 1.2 (16 blocks/s).
+pub const COMBAT_SPEED: f64 = 0.68;
+/// A guard's target range (the follow range) on duty / off duty: the playtest of 0.7.16 asked for a slight increase over the 16 and the 8 (item 7).
+pub const ON_DUTY_RANGE: f64 = 20.0;
+pub const OFF_DUTY_RANGE: f64 = 10.0;
+/// A guard that wakes to an attack on its village puts the gear on in this many ticks (a gear visit is `duty.gear-ticks`, 20): a quick one (item 6).
+pub const ALERT_GEAR_TICKS: i32 = 6;
+
+/// How long an attack on the village keeps its guards alert (the alert is renewed by each new attack).
+pub const ALERT_TICKS: i64 = 600;
+
 /// Maximum health by level (plan 1.8: 20 / 24 / 28 / 32 / 40).
 pub fn health_of(cfg: &VoxConfig, level: i32) -> f32 {
     (match level {
@@ -52,7 +65,7 @@ impl World {
         }
         // (A5-9: an archer has the ranged goal in its place, fletcher.rs)
         if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. } | Goal::ProjectileAttack { .. })) {
-            g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: 1.0, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
+            g.goals.push((1, Goal::MeleeAttack { target_type: None, speed: COMBAT_SPEED, pause_when_idle: true, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
         // H3: a player that hit a villager and is no Ledger member is a target until it dies (the village aggressor list; `TrackIronGolem` reads it for a villager)
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::TrackIronGolem { .. })) {
@@ -60,6 +73,23 @@ impl World {
         }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveMonster { .. })) {
             ts.goals.push((3, TargetGoal::ActiveMonster { check_visibility: false, check_can_navigate: true, target: None, time_without_visibility: 0, nav_flag: 0, nav_cooldown: 0 }));
+        }
+    }
+
+    /// The guard's target range (item 7: every tick, so a guard loaded from an older save is brought to the new ranges too) and whether it fights now (item 9: the
+    /// runtime bit the clients draw the attacking arms from). Nothing for anyone else.
+    pub(in crate::world) fn vox_guard_range(&self, l: &mut LivingBase, ax: &mut AnimalCtx) {
+        let (Some(v), Some(vox)) = (ax.vil.vox.as_deref(), self.vox.as_ref()) else { return };
+        if v.prof != Prof::Guard || v.bandit {
+            return;
+        }
+        let want = if super::duty::duty_applies(&vox.cfg, v) && v.duty != crate::vox_ext::types::duty::ON { OFF_DUTY_RANGE } else { ON_DUTY_RANGE };
+        if (l.follow_base - want).abs() > f64::EPSILON {
+            l.follow_base = want;
+        }
+        let fighting = ax.attack_target.is_some();
+        if (v.flags & crate::vox_ext::types::flag::FIGHTING_NOW != 0) != fighting {
+            super::schedule::vox_mut(ax).flags ^= crate::vox_ext::types::flag::FIGHTING_NOW;
         }
     }
 
@@ -108,6 +138,48 @@ impl World {
         v.guard = Some(g);
     }
 
+    /// Playtest 0.7.16 item 6: an attack on village `arena` (a monster hit one of its villagers, a siege began, a monster is inside): its guards are alert for
+    /// [`ALERT_TICKS`], `cell` the place. Nothing with the guards off.
+    pub(in crate::world) fn vox_guard_alert(&mut self, arena: usize, cell: (i32, i32, i32)) {
+        if !self.vox.as_ref().is_some_and(|v| v.cfg.parts.guards) {
+            return;
+        }
+        let Some(ri) = self.vox_rec_of_arena(arena) else { return };
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return };
+        let vid = vox.villages[ri].id;
+        vox.rt.guard_alert.insert(vid, (now + ALERT_TICKS, cell));
+    }
+
+    /// The cell of the attack the guards of `ax`'s village answer now: the alert's, or (a ringing alarm) the village's heart. `None`: all quiet.
+    pub(in crate::world) fn vox_guard_alerted(&self, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
+        let vox = self.vox.as_ref().filter(|v| v.cfg.parts.guards && (!v.rt.guard_alert.is_empty() || !v.rt.alarm.is_empty()))?;
+        let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
+        let rec = &vox.villages[ri];
+        if let Some(&(until, cell)) = vox.rt.guard_alert.get(&rec.id) {
+            if self.time < until {
+                return Some(cell);
+            }
+        }
+        crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&rec.id).copied(), self.time).then_some(rec.center)
+    }
+
+    /// The pick of a guard while its village is alert (item 6; the hook of `vox_guard_pick`): a guard that is not geared puts its gear on at once (a quick visit, where
+    /// it stands: `PHASE_GEAR` under an alert), asleep or not; a geared guard that is out on its patrol goes on with it; every other one answers the alert at the
+    /// cell of the attack (`PHASE_ALERT`), its target goals then do the fighting. `None`: the guard has no post or no duty system and nothing to change.
+    fn vox_alert_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32, cell: (i32, i32, i32)) -> Option<(u8, (i32, i32, i32))> {
+        let duty = super::duty::duty_applies(cfg, v);
+        if duty && v.duty != crate::vox_ext::types::duty::ON {
+            let p = v.job?;
+            return Some((super::schedule::PHASE_GEAR, (p[0], p[1], p[2])));
+        }
+        let (phase, target) = self.vox_guard_pick_on(cfg, e, v, ax, tod, duty, true);
+        if matches!(phase, super::schedule::PHASE_PATROL | super::schedule::PHASE_MUSTER) {
+            return Some((phase, target));
+        }
+        Some((super::schedule::PHASE_ALERT, cell))
+    }
+
     /// What a guard does now (alpha 1: by day at the post; at night a guard with morale and a way out patrols the ring, plan 1.8). With `vox_patrols` (E1): the
     /// guards sleep from `patrol.sleep-start` to `patrol.sleep-end` (in the billet or their bed; it counts as slept), and a member of a patrol musters at the
     /// bell from `patrol.muster-start`. The hook of `vox_pick` for `Prof::Guard`: `(phase, block)`.
@@ -123,6 +195,14 @@ impl World {
         if let Some(c) = self.vox_tactics_watch_cell(e.id) {
             // (G3, audit 2026-11-18: the watch stands at the cell, it is not work strokes)
             return Some((super::schedule::PHASE_POST, c));
+        }
+        // playtest 0.7.16 item 6: an attack on the village wakes the guards, who arm quickly and defend (a guard with a post needs the duty system for the gear)
+        if !v.bandit {
+            if let Some(cell) = self.vox_guard_alerted(ax) {
+                if let Some(r) = self.vox_alert_pick(cfg, e, v, ax, tod, cell) {
+                    return Some(r);
+                }
+            }
         }
         let duty = super::duty::duty_applies(cfg, v);
         if duty {
@@ -146,11 +226,12 @@ impl World {
             }
             return None;
         }
-        Some(self.vox_guard_pick_on(cfg, e, v, ax, tod, duty))
+        Some(self.vox_guard_pick_on(cfg, e, v, ax, tod, duty, false))
     }
 
     /// The pick of a guard that is on duty (or not under the duty system): the alpha-1/2 day.
-    fn vox_guard_pick_on(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32, duty: bool) -> (u8, (i32, i32, i32)) {
+    #[allow(clippy::too_many_arguments)]
+    fn vox_guard_pick_on(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32, duty: bool, alert: bool) -> (u8, (i32, i32, i32)) {
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let g = v.guard.as_ref();
@@ -159,7 +240,8 @@ impl World {
         let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
         let patrols = cfg.parts.patrols_on();
         if patrols {
-            if self.vox_guard_asleep(cfg, tod) {
+            // (an alert: the guard is up, it does not go back to bed)
+            if !alert && self.vox_guard_asleep(cfg, tod) {
                 if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
                     return (super::schedule::PHASE_SLEEP, pos(b));
                 }
@@ -173,8 +255,8 @@ impl World {
         if let (true, Some(c)) = (!garrison && tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end && morale >= cfg.morale_low && out, centre) {
             return (super::schedule::PHASE_PATROL, c);
         }
-        if duty && !(tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_end) {
-            // the day watch walks its rounds
+        if duty {
+            // the watch walks its rounds (playtest 0.7.16 item 5: also at night when the guard does not go out: the post is a brief visit, a guard never stands there)
             return self.vox_day_rounds(cfg, e, v, ax);
         }
         v.job.map_or(none, |j| (super::schedule::PHASE_WORK, pos(j)))

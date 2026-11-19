@@ -220,6 +220,24 @@ pub fn trader_store_message(world: &World, eid: u64) -> Option<Message> {
     Some(Message::Stores { village, stores: rows.into_iter().collect() })
 }
 
+/// VOX-UI: the Station message of the workstation at `pos` (its store, its villager, each level's requirements; `World::vox_station_view`). None when the block is no
+/// station that opens the screen or the overhaul is off.
+pub fn station_message(world: &mut World, pos: (i32, i32, i32)) -> Option<Message> {
+    let v = world.vox_station_view([pos.0, pos.1, pos.2])?;
+    let clamp16 = |n: i32| n.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    Some(Message::Station {
+        x: pos.0,
+        y: pos.1,
+        z: pos.2,
+        prof: v.prof,
+        worker_level: v.worker.map_or(0, |w| w.0),
+        worker_xp: v.worker.map_or(0, |w| w.1),
+        unknown: v.unknown,
+        store: v.store.iter().take(ch::MAX_STORE_ITEMS).map(|&(id, damage, count)| ch::StoreItem { item: id as i16, damage: damage as i16, count: count.clamp(0, 255) as u8 }).collect(),
+        reqs: v.reqs.iter().take(ch::MAX_STATION_REQS).map(|r| ch::StationReq { level: r.level, kind: r.kind, have: clamp16(r.have), want: clamp16(r.want) }).collect(),
+    })
+}
+
 /// The `Ui` flags of a server's alpha 4 explanation switches.
 pub fn ui_flags(cfg: &mc_core::vox_ext::VoxConfig) -> u8 {
     (if cfg.ui_need_hints { ch::ui::NEED_HINTS } else { 0 }) | (if cfg.ui_happy_parts { ch::ui::HAPPY_PARTS } else { 0 }) | (if cfg.ui_price_breakdown { ch::ui::PRICE } else { 0 })
@@ -472,8 +490,11 @@ impl Net {
         }
         // (2026-11-15: the Ledger setup screen; a client without it gets the chat line)
         self.players[idx].vox_setup = ch::lists_setup(data.unwrap_or_default());
+        // (VOX-UI: the workstation screen; a client without it keeps the block's old behaviour, and its Ui flags do not say STATION)
+        self.players[idx].vox_station = ch::lists_station(data.unwrap_or_default());
         self.vox_send(idx, &Message::Hello { parts: parts_bits(vox.cfg.parts) });
-        self.vox_send(idx, &Message::Ui { flags: ui_flags(&vox.cfg) });
+        let station = if self.players[idx].vox_station { ch::ui::STATION } else { 0 };
+        self.vox_send(idx, &Message::Ui { flags: ui_flags(&vox.cfg) | station });
     }
 
     /// A trader menu was opened by player `idx` (window `window`): the Offers and the Needs of the villager, for a client that registered the channel.
@@ -547,6 +568,25 @@ impl Net {
             // (2026-11-15: a Ledger that is not set up opens the setup screen for a client that has it, the chat line for any other)
             None if self.players[idx].vox_setup => self.vox_send_setup(world, idx, pos, false),
             None => self.vox_chat(idx, "This Ledger is not part of a village yet."),
+        }
+    }
+
+    /// VOX-UI: whether a right-click on the block at (x, y, z) by player `idx` opens the workstation screen (the overhaul is on, the client listed the channel, the
+    /// block is a station without a function of its own). Then the click is the block's use: nothing is placed.
+    pub fn vox_station_takes(&self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
+        self.players[idx].vox_station && world.vox.is_some() && mc_core::vox_ext::station::opens_screen(world.get_block(x, y, z))
+    }
+
+    /// VOX-UI: the workstation screen of the station at `pos` to player `idx`.
+    pub fn vox_open_station(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (review: the click is still the block's use, but the message (a village tally scan) is answered at most every 5 ticks per player)
+        let now = world.time;
+        if now.saturating_sub(self.players[idx].vox_station_at) < 5 && self.players[idx].vox_station_at <= now {
+            return;
+        }
+        self.players[idx].vox_station_at = now;
+        if let Some(m) = station_message(world, pos) {
+            self.vox_send(idx, &m);
         }
     }
 

@@ -4,7 +4,7 @@
 use super::types::{flag, Need, NeedState, Prof, VoxVillage, VoxVillager, LEVEL_NAMES};
 use super::VoxConfig;
 
-/// The bits of the villager metadata index 17 (`int` = prof | level << 8 | sleeping << 12 | angry << 13 | rank << 14 (2 bits) | bandit << 16).
+/// The bits of the villager metadata index 17 (`int` = prof | level << 8 | sleeping << 12 | angry << 13 | rank << 14 (2 bits) | bandit << 16 | fighting << 17).
 pub const META_INDEX: u8 = 17;
 /// Metadata index 18 (a byte): the villager's activity ([`super::types::act`]).
 pub const META_ACTIVITY: u8 = 18;
@@ -21,6 +21,7 @@ const SLEEPING: i32 = 1 << 12;
 const ANGRY: i32 = 1 << 13;
 const RANK_SHIFT: i32 = 14;
 const BANDIT: i32 = 1 << 16;
+const FIGHT: i32 = 1 << 17;
 
 /// The value of metadata index 17 without rank and bandit.
 pub fn pack_meta(prof: Prof, level: i32, sleeping: bool, angry: bool) -> i32 {
@@ -29,18 +30,24 @@ pub fn pack_meta(prof: Prof, level: i32, sleeping: bool, angry: bool) -> i32 {
 
 /// The value of metadata index 17 (`rank`: 0 none, 1 Legionary, 2 Optio, 3 Centurion).
 pub fn pack_meta_ex(prof: Prof, level: i32, sleeping: bool, angry: bool, rank: u8, bandit: bool) -> i32 {
+    pack_meta_full(prof, level, sleeping, angry, rank, bandit, false)
+}
+
+/// The same with the fight bit (a guard with an attack target: the clients draw the attacking arms).
+pub fn pack_meta_full(prof: Prof, level: i32, sleeping: bool, angry: bool, rank: u8, bandit: bool, fighting: bool) -> i32 {
     i32::from(prof.id())
         | (level.clamp(1, 5) << 8)
         | if sleeping { SLEEPING } else { 0 }
         | if angry { ANGRY } else { 0 }
         | (i32::from(rank.min(3)) << RANK_SHIFT)
         | if bandit { BANDIT } else { 0 }
+        | if fighting { FIGHT } else { 0 }
 }
 
 /// The value of metadata index 17 of a villager with overhaul state.
 pub fn villager_meta(v: &VoxVillager) -> i32 {
     let rank = v.guard.as_ref().map_or(0, |g| g.rank);
-    pack_meta_ex(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0, rank, v.bandit)
+    pack_meta_full(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0, rank, v.bandit, v.flags & flag::FIGHTING_NOW != 0)
 }
 
 /// The value of metadata index 19: a byte of the hash of the villager's uuid.
@@ -72,10 +79,12 @@ pub struct Meta {
     pub angry: bool,
     pub rank: u8,
     pub bandit: bool,
+    /// A guard with an attack target (bit 17).
+    pub fighting: bool,
 }
 
 pub fn unpack_meta_ex(v: i32) -> Meta {
-    Meta { prof: (v & 0xFF) as u8, level: ((v >> 8) & 0xF) as u8, sleeping: v & SLEEPING != 0, angry: v & ANGRY != 0, rank: ((v >> RANK_SHIFT) & 3) as u8, bandit: v & BANDIT != 0 }
+    Meta { prof: (v & 0xFF) as u8, level: ((v >> 8) & 0xF) as u8, sleeping: v & SLEEPING != 0, angry: v & ANGRY != 0, rank: ((v >> RANK_SHIFT) & 3) as u8, bandit: v & BANDIT != 0, fighting: v & FIGHT != 0 }
 }
 
 /// What metadata index 17 says: the profession id, the level (1 to 5; 0 only when the byte was never set), sleeping, angry.

@@ -1,0 +1,17 @@
+# VOX guard fix (playtest 0.7.16 item 9), close up: the same bare-handed guard off duty at rest (arms folded, the "before" of vox_guard_fight_close).
+# `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.2
+z=26.0
+yaw=0
+pitch=4
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 16.5 4 28.5 yaw=180 profession=3 vox=16911

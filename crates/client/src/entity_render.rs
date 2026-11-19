@@ -161,8 +161,6 @@ struct Renderers {
     badge: BadgeParts,
 }
 
-/// Where the hand is on the villager guard's 8-pixel arm (blocks down from the shoulder pivot).
-const VILLAGER_HAND_Y: f32 = 0.1875;
 
 /// The boxes of [`crate::vox_show::badge`].
 struct BadgeParts {
@@ -1481,6 +1479,14 @@ fn render_badge(ctx: &mut crate::entity_par::Ec, r: &Renderers, b: &crate::vox_s
     unsafe { gl::Color4f(bright, bright, bright, 1.0) };
 }
 
+/// Where a tool's handle is gripped, in the folded arms' frame (blocks: down, forward: the front of the cross bar where the hands meet), how it is turned there
+/// (degrees about x, about y: the player's wielded turn leant out a little so the blade is not edge-on to the face), its scale (0.8 of the player's 0.625, the villager
+/// being a smaller figure) and the extra drop of a flipped tool (the rod). Playtest 0.7.16 item 13, second round: the handle end sits in the hand, not below it.
+const TOOL_HAND: (f32, f32) = (0.25, -0.1);
+const TOOL_TILT: (f32, f32) = (-110.0, 30.0);
+const TOOL_SCALE: f32 = 0.5;
+const TOOL_FLIP_DROP: f32 = -0.125;
+
 /// VOX alpha 2: the item a villager holds (its main hand) in front of the folded arms.
 /// (Playtest 1115 V3: a work item is held down and forward in the hands, 5 pixels below and 1.5 in front of the place at the top of the folded arms, which is
 /// where a meal's food stays: at the mouth.)
@@ -1497,13 +1503,25 @@ fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, it
             gl::Scalef(s, s, s);
         }
     }
-    if in_hands {
+    if in_hands && !crate::vox_show::is_held_tool(item.id) {
         // (in the body's frame, before the arms' own turn: 5 pixels down and 1.5 forward; model y is down, the front is -z)
         unsafe { gl::Translatef(0.0, 5.0 / 16.0, -1.5 / 16.0) };
     }
     villager.arms.transform(0.0625);
     unsafe {
-        if item.id < 256 && crate::equipment_render::is_3d_block(item) {
+        if crate::vox_show::is_held_tool(item.id) {
+            // (playtest 0.7.16 item 13) a tool is gripped like a player's: at the front of the folded arms, pointing out and up with the arms (the player's wielded
+            // transform of `render_held_at`; a flat sprite in front of the body made the hoe look like a sign)
+            let (_, flipped) = crate::equipment_render::wielded(item.id);
+            gl::Translatef(0.0, TOOL_HAND.0, TOOL_HAND.1);
+            if flipped {
+                gl::Rotatef(180.0, 0.0, 0.0, 1.0);
+                gl::Translatef(0.0, TOOL_FLIP_DROP, 0.0);
+            }
+            gl::Scalef(TOOL_SCALE, -TOOL_SCALE, TOOL_SCALE);
+            gl::Rotatef(TOOL_TILT.0, 1.0, 0.0, 0.0);
+            gl::Rotatef(TOOL_TILT.1, 0.0, 1.0, 0.0);
+        } else if item.id < 256 && crate::equipment_render::is_3d_block(item) {
             let s = 0.3f32;
             gl::Translatef(0.0, 0.25, -0.22);
             gl::Rotatef(45.0, 0.0, 1.0, 0.0);
@@ -1767,8 +1785,8 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
-        Kind::Villager { vox, .. } if vox.guard && crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0) != crate::vox_show::ArmsMode::Folded => {
-            let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0);
+        Kind::Villager { vox, .. } if vox.guard && crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0 || vox.fighting) != crate::vox_show::ArmsMode::Folded => {
+            let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0 || vox.fighting);
             r.villager.render_guard(a, SCALE, &crate::vox_show::pose_of(vox), mode, vox.gear.tunic())
         }
         Kind::Villager { vox, .. } if crate::vox_show::has_pose(vox) => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),
@@ -2562,12 +2580,12 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         // UndeadMobRenderer.renderMore / PlayerRenderer.renderMore: the helmet block, then the cape (above), then the
         // item in the right hand
         unsafe { gl::Color4f(bright, bright, bright, 1.0) };
-        // (A5-2: a guard's head, right arm and the hand's place on its 8-pixel arm)
+        // (A5-2: a guard's head and right arm; 0.7.16 item 11: its arm is a player's, so the hand is where a player's is)
         let (head, arm, hand_y): (&Part, &Part, f32) = match k {
             Kind::Zombie { .. } | Kind::ZombiePigman { .. } => (&r.zombie.head, &r.zombie.right_arm, crate::equipment_render::HAND_Y),
             Kind::ZombieVillager { .. } => (&r.zombie_villager.head, &r.zombie_villager.right_arm, crate::equipment_render::HAND_Y),
             Kind::Skeleton { .. } => (&r.skeleton.head, &r.skeleton.right_arm, crate::equipment_render::HAND_Y),
-            Kind::Villager { .. } => (&r.villager.head, &r.villager.guard_right, VILLAGER_HAND_Y),
+            Kind::Villager { .. } => (&r.villager.head, &r.villager.guard_right, crate::equipment_render::HAND_Y),
             _ => (&r.player.head, &r.player.right_arm, crate::equipment_render::HAND_Y),
         };
         if let Some(helmet) = &eq.armor[3] {
