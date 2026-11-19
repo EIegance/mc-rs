@@ -49,6 +49,47 @@ fn offers(prof: u8) -> Vec<(ItemStack, Option<ItemStack>, ItemStack, i32, i32)> 
     ]
 }
 
+/// The workstation screen of a made-up composter (`worker=0` for a station nobody works at, `unknown=1` for the incomplete note).
+pub fn station(_ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
+    use mc_core::vox_ext::station::req;
+    crate::vox_ui::new_connection();
+    feed(&ch::Message::Hello { parts: 0xFF });
+    let prof: u8 = key(spec, "prof", 1);
+    let worker: u8 = key(spec, "worker", 2);
+    let r = |level: u8, kind: u8, have: i16, want: i16| ch::StationReq { level, kind, have, want };
+    let reqs = if prof == 15 {
+        vec![r(2, req::MORALE, 42, 30), r(2, req::XP, 34, 10), r(3, req::XP, 34, 70), r(4, req::MORALE, 42, 60), r(4, req::BARRACKS, 0, 1), r(4, req::XP, 34, 150), r(5, req::XP, 34, 250), r(5, req::HAPPINESS, 64, 60)]
+    } else {
+        vec![
+            r(2, req::FARMLAND, 12, 16),
+            r(2, req::PLANTED, 20, 8),
+            r(2, req::XP, 34, 10),
+            r(3, req::XP, 34, 70),
+            r(4, req::FARMLAND, 12, 32),
+            r(4, req::CROP_KINDS, 1, 3),
+            r(4, req::CHEST, 1, 1),
+            r(4, req::XP, 34, 150),
+            r(5, req::XP, 34, 250),
+            r(5, req::HAPPINESS, 64, 60),
+        ]
+    };
+    let item = |item: i16, count: u8| ch::StoreItem { item, damage: 0, count };
+    feed(&ch::Message::Station {
+        x: 0,
+        y: 64,
+        z: 0,
+        prof,
+        worker_level: worker,
+        worker_xp: 34,
+        unknown: spec.keys.get("unknown").is_some_and(|v| v == "1"),
+        store: vec![item(296, 64), item(296, 40), item(392, 23), item(391, 9), item(297, 6), item(351, 3), item(295, 12)],
+        reqs,
+    });
+    // (the message would open the screen in a game; the scene opens it itself)
+    let _ = crate::vox_ui::take_open_station();
+    Box::new(crate::vox_station_screen::VoxStationScreen::new())
+}
+
 /// The trade screen of a made-up villager (VOX-UI shots): the Hello, the Ui flags, the Offers, the Needs, the Happy split, the XP Progress and the station store.
 pub fn trade(_ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
     let prof: u8 = key(spec, "prof", 1);

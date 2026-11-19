@@ -513,9 +513,88 @@ impl World {
         r.adv = basic && adv;
         r.have = have;
         r.want = want;
+        debug_assert!(role_reqs(cfg, prof, &t, &a, claimants).is_none_or(|(b, ad)| (b.iter().all(|q| q.2 >= q.3), ad.iter().all(|q| q.2 >= q.3)) == (basic, adv)));
         r
     }
 
+    /// VOX-UI: the station screen's view of the workstation at `pos` (the server answers a right-click with it): its profession, the villager working there, the
+    /// store, and each level's requirements with the counts [`Self::vox_role`] judges (the basic tier unlocks level 2, the advanced one level 4), the trade XP
+    /// thresholds (XP levelling only) and the Master's village happiness. None when the block is no station that opens the screen, or the overhaul is off.
+    pub fn vox_station_view(&mut self, pos: [i32; 3]) -> Option<crate::vox_ext::station::StationView> {
+        use crate::vox_ext::station::{req, Req, StationView};
+        let prof = crate::vox_ext::station::station_prof(self.get_block(pos[0], pos[1], pos[2]))?;
+        let cfg = self.vox.as_ref()?.cfg.clone();
+        let store = self.vox.as_ref().and_then(|v| v.store_view(pos)).map(|s| s.items.iter().map(|i| (i.id, i.metadata, i.size)).collect()).unwrap_or_default();
+        // the villager whose job site this is (near the station: a job site is within a villager's reach of its home)
+        let worker = self
+            .vox_villagers_near(f64::from(pos[0]) + 0.5, f64::from(pos[1]), f64::from(pos[2]) + 0.5, 96.0, 32.0)
+            .into_iter()
+            .filter_map(|id| match self.entity_map.get(&id) {
+                Some(Entity::PathMob(m)) => m.vil.vox.as_ref().filter(|v| v.job == Some(pos)).map(|v| (id, v.level, v.xp, v.guard.as_ref().map(|g| (g.morale, g.billet.is_some())))),
+                _ => None,
+            })
+            .min_by_key(|w| w.0);
+        let mut v = StationView { prof: prof.id(), worker: worker.map(|w| (w.1.clamp(1, 5) as u8, w.2.max(0))), store, reqs: Vec::new(), unknown: false };
+        let push = |v: &mut StationView, level: u8, rows: &[(u8, i32, i32)]| v.reqs.extend(rows.iter().map(|&(kind, have, want)| Req { level, kind, have, want }));
+        let (basic, adv) = if prof == Prof::Guard {
+            let (morale, billeted) = worker.and_then(|w| w.3).unwrap_or((0, false));
+            (vec![(req::MORALE, morale, cfg.role_guard_morale)], vec![(req::MORALE, morale, cfg.role_guard_morale_adv), (req::BARRACKS, i32::from(billeted), 1)])
+        } else {
+            let t = self.vox_tally(&cfg, pos);
+            v.unknown = t.unknown;
+            let a = if matches!(prof, Prof::Shepherd | Prof::Fletcher | Prof::Butcher | Prof::Leatherworker) { self.vox_animals(&cfg, pos) } else { Animals::default() };
+            let claimants = if prof == Prof::Librarian { 1 + worker.map_or(0, |w| self.vox_claimants_near(prof, pos, w.0)) } else { 1 };
+            role_reqs(&cfg, prof, &t, &a, claimants).unwrap_or_default()
+        };
+        let xp = super::rules::xp_mode(&cfg, prof);
+        let have_xp = worker.map_or(0, |w| w.2.max(0));
+        for level in 2..=5u8 {
+            match level {
+                2 => push(&mut v, level, &basic),
+                4 => push(&mut v, level, &adv),
+                _ => {}
+            }
+            if xp {
+                push(&mut v, level, &[(req::XP, have_xp, crate::vox_ext::work::level_xp(&cfg, i32::from(level)))]);
+            }
+            if level == 5 {
+                let happiness = self.vox_village_at(pos[0], pos[1], pos[2]).and_then(|i| self.vox.as_ref().map(|w| w.villages[i].happiness)).unwrap_or(0);
+                push(&mut v, level, &[(req::HAPPINESS, happiness, cfg.levels_happiness_l5)]);
+            }
+        }
+        Some(v)
+    }
+}
+
+/// The role requirements of `prof` at a workstation as rows (code, have, want), the basic tier then the advanced one: exactly what [`World::vox_role`] checks
+/// (`basic` = every basic row met, `adv` = basic and every advanced row met). None for a profession whose role is judged elsewhere (the guard) or that has none.
+pub(crate) fn role_reqs(cfg: &VoxConfig, prof: Prof, t: &Tally, a: &Animals, claimants: i32) -> Option<(Vec<(u8, i32, i32)>, Vec<(u8, i32, i32)>)> {
+    use crate::vox_ext::station::req;
+    let (s, l) = (t.s, t.l);
+    Some(match prof {
+        Prof::Farmer => (
+            vec![(req::FARMLAND, l.farmland, cfg.role_farmer_farmland), (req::PLANTED, l.planted, cfg.role_farmer_planted)],
+            vec![(req::FARMLAND, l.farmland, cfg.role_farmer_farmland_adv), (req::CROP_KINDS, l.kinds.count_ones() as i32, cfg.role_farmer_crop_kinds_adv), (req::CHEST, s.chest, 1)],
+        ),
+        Prof::Fisherman => (vec![(req::WATER, l.water, cfg.role_fisherman_water)], vec![(req::WATER, l.water, cfg.role_fisherman_water_adv), (req::CHEST, s.chest, 1)]),
+        Prof::Shepherd => (vec![(req::SHEEP, a.sheep, cfg.role_shepherd_sheep)], vec![(req::SHEEP, a.sheep, cfg.role_shepherd_sheep_adv), (req::SHEEP_COLOURS, a.colours.count_ones() as i32, cfg.role_shepherd_colours_adv)]),
+        Prof::Fletcher => (vec![(req::CHICKENS, a.chicken, cfg.role_fletcher_chickens)], vec![(req::CHICKENS, a.chicken, cfg.role_fletcher_chickens_adv), (req::CHEST, s.chest, 1)]),
+        Prof::Librarian => {
+            let k = claimants.max(1);
+            (vec![(req::BOOKSHELVES, s.shelves, cfg.role_librarian_shelves * k)], vec![(req::BOOKSHELVES, s.shelves, cfg.role_librarian_shelves_adv * k), (req::CHEST, s.chest, 1)])
+        }
+        Prof::Cartographer => (vec![(req::ITEM_FRAMES, t.frames, cfg.role_cartographer_frames)], vec![(req::MAP_FRAMES, t.frames, cfg.role_cartographer_frames_adv)]),
+        Prof::Cleric => (vec![(req::CAULDRON, s.cauldron, 1)], vec![(req::NETHER_WART, l.wart, cfg.role_cleric_wart_adv)]),
+        Prof::Armorer | Prof::Weaponsmith | Prof::Toolsmith => (vec![(req::ANVIL, s.anvil, 1), (req::FURNACES, s.furnace, 1)], vec![(req::FURNACES, l.furnace, cfg.role_smith_furnaces_adv), (req::WATER, l.water, 1)]),
+        Prof::Butcher => (vec![(req::ANIMALS, a.meat(), cfg.role_butcher_animals)], vec![(req::ANIMALS, a.meat(), cfg.role_butcher_animals_adv), (req::ANIMAL_KINDS, a.meat_kinds(), cfg.role_butcher_kinds_adv)]),
+        Prof::Leatherworker => (vec![(req::COWS_HORSES, a.cow + a.horse, cfg.role_leatherworker_animals)], vec![(req::COWS_HORSES, a.cow + a.horse, cfg.role_leatherworker_animals_adv), (req::CHEST, s.chest, 1)]),
+        Prof::Mason => (vec![(req::FURNACES, s.furnace, 1)], vec![(req::FURNACES, l.furnace, cfg.role_mason_furnaces_adv), (req::WATER, l.water, 1)]),
+        Prof::Consul => (Vec::new(), Vec::new()),
+        Prof::Guard | Prof::Unemployed | Prof::Nitwit | Prof::Bandit => return None,
+    })
+}
+
+impl World {
     /// The room a Ledger at `pos` stands in (plan section 6: >= [`LEDGER_ROOM_MIN`] floor cells; user 2026-11-15: no bell or banner rule). None: no free cell beside the block.
     pub(in crate::world) fn vox_ledger_room(&mut self, cfg: &VoxConfig, pos: [i32; 3]) -> Option<Room> {
         // the room around the block: flood from the cell beside it that has room above
@@ -738,3 +817,7 @@ mod tests {
         assert_eq!(all.iter().fold(0, |a, b| a | b).count_ones(), 6);
     }
 }
+
+#[cfg(test)]
+#[path = "station_tests.rs"]
+mod station_tests;

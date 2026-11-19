@@ -287,6 +287,8 @@ pub struct ServerPlayer {
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// The client lists `MCRS|Vox.Setup`: it draws the Ledger setup screen (2026-11-15).
     pub vox_setup: bool,
+    /// VOX-UI: the client listed `MCRS|Vox.Station`: a right-click on a function-less workstation shows it the station screen.
+    pub vox_station: bool,
     /// The world time of the last SetupAsk answered (an ask is answered at most every 5 ticks).
     pub vox_setup_at: i64,
     /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
@@ -412,6 +414,7 @@ impl ServerPlayer {
             tab_count: 0,
             vox_enter: None,
             vox_setup: false,
+            vox_station: false,
             vox_setup_at: i64::MIN,
             vox_inspect_at: i64::MIN,
             vox_ask_at: i64::MIN,

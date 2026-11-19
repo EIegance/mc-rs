@@ -107,6 +107,7 @@ mod vox_setup_screen;
 mod vox_looks;
 mod vox_show;
 mod vox_scene;
+mod vox_station_screen;
 mod vox_ui;
 mod creative;
 mod credits;
@@ -2451,6 +2452,11 @@ impl App {
         if vox_ui::take_open_setup() && self.game.is_some() && !self.stack.last().is_some_and(|s| matches!(s.type_name(), "VoxSetupScreen" | "VoxLedgerScreen")) {
             self.set_grab(false);
             self.handle(Action::Open(Box::new(vox_setup_screen::VoxSetupScreen::new())), event_loop);
+        }
+        // VOX-UI: a Station message (a right-click on a workstation) opens the workstation screen
+        if vox_ui::take_open_station() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxStationScreen") {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(vox_station_screen::VoxStationScreen::new())), event_loop);
         }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {

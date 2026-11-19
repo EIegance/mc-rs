@@ -23,6 +23,7 @@
 //! | S2C | 14 SetupStatus | the setup screen of a Ledger that belongs to no village yet (2026-11-15), only to a client that listed [`SETUP_CHANNEL`]: `[x i32][y i32][z i32][reply u8 (1: the answer to a SetupAsk, which only refreshes an open screen; 0: the Ledger was used, opens the screen)][inside u8][village i32 (-1: no record)][name str][distance i16 (-1: no village)][radius i16][room u8 (see [`setup_room`])][floor i16][consul u8 (see [`setup_consul`])][free i16]`; resent as the answer to every SetupAsk |
 //! | C2S | 15 SetupAsk | `[x i32][y i32][z i32]`: the open setup screen asks for a fresh SetupStatus (about once a second); the server answers only for a Ledger block within reach |
 //! | S2C | 19 VillageRefresh | sync audit 1116: the VillageInfo body under kind 19; the client applies it only while a Ledger of that village is open and never opens one |
+//! | S2C | 20 Station | VOX-UI: the workstation screen (only to a client that listed [`STATION_CHANNEL`]); see [`KIND_STATION`] |
 //! | S2C | 9 Title | a screen title (alpha 2): `[kind u8 (0 tier-up, 1 conquest, 2 enter)][tier u8][name str]`; kind 2 only to a client that listed [`ENTER_CHANNEL`] |
 //!
 //! A `str` is `[u16 len][UTF-8]`.
@@ -119,6 +120,29 @@ pub mod ui {
     pub const PRICE: u8 = 4;
     /// Alpha 5: the server runs `vox-village-work` (the Economy tab and the Village tab's store make sense; the Hello byte has no room for it).
     pub const VILLAGE_WORK: u8 = 8;
+    /// VOX-UI: this server answers a right-click on a function-less workstation with the Station message (only for a client that listed [`super::STATION_CHANNEL`]),
+    /// so such a click is the block's use, not a placement.
+    pub const STATION: u8 = 16;
+}
+
+/// VOX-UI (playtest 0.7.16): a client that lists this channel shows the workstation screen; the server sends the Station message (kind [`KIND_STATION`]) only to such a client.
+pub const STATION_CHANNEL: &str = "MCRS|Vox.Station";
+/// The Station message: `[x i32][y i32][z i32][prof u8][worker_level u8 (0: nobody works here)][worker_xp i32][unknown u8][n u8]{item i16, damage i16, count u8}[r u8]{level u8, kind u8, have i16, want i16}`.
+pub const KIND_STATION: u8 = 20;
+pub const MAX_STATION_REQS: usize = 48;
+
+/// One requirement row of the Station message (the codes are `mc_core::vox_ext::station::req`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StationReq {
+    pub level: u8,
+    pub kind: u8,
+    pub have: i16,
+    pub want: i16,
+}
+
+/// Whether a `REGISTER` message lists [`STATION_CHANNEL`] (the client draws the workstation screen).
+pub fn lists_station(data: &[u8]) -> bool {
+    data.len() <= MAX_PAYLOAD && data.split(|b| *b == 0).any(|name| name == STATION_CHANNEL.as_bytes())
 }
 
 /// `Ask.what`: which Stores message the client wants.
@@ -542,6 +566,8 @@ pub enum Message {
     Ask { what: u8 },
     /// Sync audit 1116: a [`Message::VillageInfo`] (always that variant inside) that refreshes an open Ledger and never opens one.
     VillageRefresh(Box<Message>),
+    /// VOX-UI: the workstation screen of the station at (x, y, z): its villager (level 0: nobody), its store and each level's requirements ([`KIND_STATION`]).
+    Station { x: i32, y: i32, z: i32, prof: u8, worker_level: u8, worker_xp: i32, unknown: bool, store: Vec<StoreItem>, reqs: Vec<StationReq> },
 }
 
 /// Why a payload was refused.
@@ -835,6 +861,32 @@ pub fn encode(m: &Message) -> Result<Vec<u8>, VoxError> {
         Message::Ask { what } => {
             out.push(KIND_ASK);
             out.push(*what);
+        }
+        Message::Station { x, y, z, prof, worker_level, worker_xp, unknown, store, reqs } => {
+            if store.len() > MAX_STORE_ITEMS || reqs.len() > MAX_STATION_REQS {
+                return Err(VoxError::Count);
+            }
+            out.push(KIND_STATION);
+            for v in [x, y, z] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            out.push(*prof);
+            out.push(*worker_level);
+            out.extend_from_slice(&worker_xp.to_be_bytes());
+            out.push(u8::from(*unknown));
+            out.push(store.len() as u8);
+            for i in store {
+                out.extend_from_slice(&i.item.to_be_bytes());
+                out.extend_from_slice(&i.damage.to_be_bytes());
+                out.push(i.count);
+            }
+            out.push(reqs.len() as u8);
+            for q in reqs {
+                out.push(q.level);
+                out.push(q.kind);
+                out.extend_from_slice(&q.have.to_be_bytes());
+                out.extend_from_slice(&q.want.to_be_bytes());
+            }
         }
         Message::VillageRefresh(info) => {
             if !matches!(**info, Message::VillageInfo { .. }) {
@@ -1151,6 +1203,26 @@ pub fn decode(data: &[u8]) -> Result<Message, VoxError> {
             Message::Stores { village, stores }
         }
         KIND_ASK => Message::Ask { what: r.u8()? },
+        KIND_STATION => {
+            let (x, y, z, prof, worker_level, worker_xp, unknown) = (r.i32()?, r.i32()?, r.i32()?, r.u8()?, r.u8()?, r.i32()?, r.u8()? != 0);
+            let n = r.u8()? as usize;
+            if n > MAX_STORE_ITEMS {
+                return Err(VoxError::Count);
+            }
+            let mut store = Vec::with_capacity(n);
+            for _ in 0..n {
+                store.push(StoreItem { item: r.i16()?, damage: r.i16()?, count: r.u8()? });
+            }
+            let k = r.u8()? as usize;
+            if k > MAX_STATION_REQS {
+                return Err(VoxError::Count);
+            }
+            let mut reqs = Vec::with_capacity(k);
+            for _ in 0..k {
+                reqs.push(StationReq { level: r.u8()?, kind: r.u8()?, have: r.i16()?, want: r.i16()? });
+            }
+            Message::Station { x, y, z, prof, worker_level, worker_xp, unknown, store, reqs }
+        }
         KIND_VILLAGE_EDIT => Message::VillageEdit { village: r.i32()?, op: r.u8()?, text: r.string()? },
         k => return Err(VoxError::Kind(k)),
     };
@@ -1274,6 +1346,18 @@ mod tests {
             Message::Stores { village: 0, stores: vec![] },
             Message::Ask { what: ask::STORES },
             Message::Ask { what: ask::TRADER },
+            Message::Station {
+                x: -7,
+                y: 64,
+                z: 1200,
+                prof: 1,
+                worker_level: 2,
+                worker_xp: 34,
+                unknown: true,
+                store: vec![StoreItem { item: 296, damage: 0, count: 64 }],
+                reqs: vec![StationReq { level: 2, kind: 2, have: 12, want: 16 }, StationReq { level: 5, kind: 1, have: -1, want: 60 }],
+            },
+            Message::Station { x: 0, y: 0, z: 0, prof: 15, worker_level: 0, worker_xp: 0, unknown: false, store: vec![], reqs: vec![] },
         ]
     }
 
