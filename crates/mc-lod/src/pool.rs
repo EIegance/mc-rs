@@ -14,6 +14,8 @@ type Work<R> = Box<dyn FnOnce() -> R + Send + 'static>;
 struct Job<R> {
     prio: u64,
     seq: u64,
+    /// The caller's name for the job ([`JobPool::submit_tagged`]; 0 for plain submits): what [`JobPool::reprioritize`] asks about.
+    tag: u64,
     work: Work<R>,
 }
 impl<R> PartialEq for Job<R> {
@@ -71,10 +73,15 @@ impl<R: Send + 'static> JobPool<R> {
 
     /// Queues a job; returns immediately. Lower `prio` runs first.
     pub fn submit(&self, prio: u64, work: impl FnOnce() -> R + Send + 'static) {
+        self.submit_tagged(prio, 0, work);
+    }
+
+    /// [`submit`](JobPool::submit) with a tag the caller can later [`reprioritize`](JobPool::reprioritize) by.
+    pub fn submit_tagged(&self, prio: u64, tag: u64, work: impl FnOnce() -> R + Send + 'static) {
         let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let seq = st.seq;
         st.seq += 1;
-        st.heap.push(Job { prio, seq, work: Box::new(work) });
+        st.heap.push(Job { prio, seq, tag, work: Box::new(work) });
         drop(st);
         self.shared.cv.notify_one();
     }
@@ -96,6 +103,24 @@ impl<R: Send + 'static> JobPool<R> {
         let n = st.heap.len();
         st.heap.clear();
         n
+    }
+
+    /// Puts the queued jobs in order again without dropping them: `f(tag)` gives a job's new priority, or `None` to drop it (a job that has started is not
+    /// touched; submission order breaks ties as before). Returns `(kept, dropped)`.
+    pub fn reprioritize(&self, mut f: impl FnMut(u64) -> Option<u64>) -> (usize, usize) {
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = std::mem::take(&mut st.heap).into_vec();
+        let total = jobs.len();
+        let mut kept: Vec<Job<R>> = Vec::with_capacity(total);
+        for mut j in jobs {
+            if let Some(p) = f(j.tag) {
+                j.prio = p;
+                kept.push(j);
+            }
+        }
+        let n = kept.len();
+        st.heap = BinaryHeap::from(kept);
+        (n, total - n)
     }
 
     /// Jobs queued or running.
@@ -243,6 +268,27 @@ mod tests {
         release_tx.send(()).unwrap();
         assert_eq!(wait_for(&p, 1), vec![1]);
         assert!(p.poll().is_none(), "the cancelled jobs never ran");
+    }
+
+    #[test]
+    fn reprioritize_reorders_and_drops_without_losing_the_others() {
+        let p: JobPool<u64> = JobPool::new("lod-test", 1);
+        let (release_tx, release_rx) = sync_channel::<()>(0);
+        let (started_tx, started_rx) = sync_channel::<()>(1);
+        p.submit(0, move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            0
+        });
+        started_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        for tag in 1..=5u64 {
+            p.submit_tagged(tag * 10, tag, move || tag);
+        }
+        // reverse the order, drop tag 3
+        assert_eq!(p.reprioritize(|t| (t != 3).then_some(100 - t)), (4, 1));
+        release_tx.send(()).unwrap();
+        assert_eq!(wait_for(&p, 5), vec![0, 5, 4, 2, 1]);
+        assert!(p.poll().is_none());
     }
 
     #[test]

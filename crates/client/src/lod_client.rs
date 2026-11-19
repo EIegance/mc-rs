@@ -133,7 +133,22 @@ pub struct RemoteStart<'a> {
     pub caps: Option<crate::lod_remote::Caps>,
     /// Without `caps`: start the client-built cache empty (the first start of a connection; a cache built from the chunks of one connection only: another
     /// world on the same address must not inherit it). Later starts of the same connection (a dimension round trip, LOD off and on) keep it.
+    /// Ignored when `seed_wire` names the world.
     pub wipe: bool,
+    /// Without `caps`: the server's generator message (`MCRS|Gen`) when it sent one. It names the world (seed, bounds, config): the client-built cache is then
+    /// kept on disk per server and world (`client-built-<lineage>`) and found again on the next connection, never wiped (LOD keep-cache). `None`: the world
+    /// cannot be told from another one on the same address, the cache starts empty once per connection as before.
+    pub seed_wire: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+/// The store's budget deletes the region files within this many regions (512 blocks) of the player last.
+pub const PROTECT_REGIONS: i32 = 2;
+
+/// The folder name of the client-built cache of the world a server's `MCRS|Gen` message describes: `client-built-<world>` (the seed and the bounds; not the generator
+/// config or the sampler version: a changed config wipes the seed-made sections inside the folder, a newer sampler replaces them lazily, and the real sections stay).
+/// `None` for a message that does not decode.
+pub fn client_built_world_key(wire: &[u8]) -> Option<String> {
+    SeedInfo::from_wire(wire).map(|i| format!("client-built-{:016x}", i.world64()))
 }
 
 /// SESSION-AUDIT 1115: a cache being opened on a thread of its own ([`LodClient::open`], [`LodClient::open_remote`]); the game thread polls it each tick.
@@ -241,6 +256,13 @@ pub struct LodClient {
     /// GP-1 R1: N (chunks) of the full detail ring while it is on, and the player's chunk of the last tick.
     ring: Option<i32>,
     center: (i32, i32),
+    /// The region the store's budget protection was last set around (`(dimension, x, z)`).
+    protected_at: Option<(i8, i32, i32)>,
+    /// The cache is the client-built one of the world the server's `MCRS|Gen` named (a folder per lineage): the lineage of the first generator message the client
+    /// read, and whether a later one names another world (the folder is then the old world's: the game reopens the cache at the new one).
+    keyed: bool,
+    keyed_lineage: Option<u64>,
+    reopen: bool,
     /// Snapshots handed to the workers (the debug line).
     pub submitted: u64,
     /// L3: the drawing side (the view that picks and meshes sections, and the renderer's pass); None without the Vulkan terrain.
@@ -279,6 +301,14 @@ impl LodClient {
 
     fn spawn_open(root: PathBuf, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
         crate::net_client::chunks::tap_clear(); // (a new LOD client: nothing of the old one's watching is left)
+        // (the launcher's prune goes by when a cache was last opened; after the wipe, which would delete the mark with the folder)
+        let marked = root.clone();
+        let _ = std::thread::Builder::new().name("lod-cache-used".into()).spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            if marked.is_dir() {
+                mc_core::lod_cache_admin::touch_used(&marked);
+            }
+        });
         let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;
         Some(LodOpening { rx, root, dimension, build: Some(build) })
     }
@@ -312,6 +342,10 @@ impl LodClient {
             cache_mb,
             ring: None,
             center: (0, 0),
+            protected_at: None,
+            keyed: false,
+            keyed_lineage: None,
+            reopen: false,
             submitted: 0,
         });
         Some((root, build))
@@ -339,12 +373,45 @@ impl LodClient {
     /// previous ingest of the root (SESSION-AUDIT 1115). `None`: the dimension is not covered or no thread.
     pub fn open_remote(a: RemoteStart<'_>) -> Option<LodOpening> {
         let dimension = a.dimension;
+        let wire = a.seed_wire.clone().filter(|_| a.caps.is_none());
         let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
-        Self::spawn_open(root, cache_mb, dimension, wipe, build)
+        match wire {
+            Some(w) => Self::spawn_open_keyed(root, w, cache_mb, dimension, wipe, build),
+            None => Self::spawn_open(root, cache_mb, dimension, wipe, build),
+        }
+    }
+
+    /// The root of the client-built cache of the world `wire` describes (and `false`: no wipe), made from `default_root` (`lodcache/<server>/client-built`); the
+    /// default root and `wipe` when the message does not decode. The folder is marked as used now (the launcher prunes the ones not used for a while).
+    pub fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool) {
+        let (Some(key), Some(server_dir)) = (client_built_world_key(wire), default_root.parent()) else { return (default_root.to_path_buf(), wipe) };
+        let root = server_dir.join(&key);
+        mc_core::lod_cache_admin::touch_used(&root);
+        (root, false)
+    }
+
+    /// [`LodClient::spawn_open`] for a cache named by the server's world: the message is decoded (a config is parsed) and the folder chosen on a thread of its own.
+    fn spawn_open_keyed(default_root: PathBuf, wire: std::sync::Arc<Vec<u8>>, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
+        crate::net_client::chunks::tap_clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shown = default_root.clone();
+        std::thread::Builder::new()
+            .name("lod-cache-key".into())
+            .spawn(move || {
+                let (root, wipe) = Self::keyed_root(&default_root, &wire, wipe);
+                let r = match LodIngest::open_in_background(root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe) {
+                    Some(rx) => rx.recv().unwrap_or_else(|_| Err(std::io::Error::other("the cache thread ended"))),
+                    None => Err(std::io::Error::other("no thread for the cache")),
+                };
+                let _ = tx.send(r);
+            })
+            .ok()?;
+        Some(LodOpening { rx, root: shown, dimension, build: Some(build) })
     }
 
     fn remote_plan(a: RemoteStart<'_>) -> Option<(PathBuf, u32, bool, Build)> {
-        let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps, wipe } = a;
+        let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps, wipe, seed_wire } = a;
+        let keyed = caps.is_none() && seed_wire.is_some();
         region_dir(Path::new(""), dimension)?;
         let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
         let build: Build = Box::new(move |ingest| {
@@ -375,6 +442,10 @@ impl LodClient {
                 cache_mb,
                 ring: None,
                 center: (0, 0),
+                protected_at: None,
+                keyed,
+                keyed_lineage: None,
+                reopen: false,
                 submitted: 0,
             };
             #[cfg(feature = "vulkan")]
@@ -431,11 +502,27 @@ impl LodClient {
     /// SEEDGEN-LOD: the settings `lod_seed` (already ANDed with `lod`) and `lod_seed_threads` (0 = Auto), once a second: starts, restarts or ends the source.
     /// Only the overworld of a world the client knows the seed of, and never while a server fills the cache. Nothing here waits: the save is read, the source made
     /// (its generator built, its config hashed) and the old one ended on helper threads, and the answers are taken on a later call.
+    /// The server's generator changed to another world (seed, bounds or config) while this client-built cache, kept per world, is open: the game closes it and opens
+    /// the one of the new world (LOD keep-cache; the sections of this connection would otherwise be orphaned in the old world's folder).
+    pub fn needs_reopen(&self) -> bool {
+        self.reopen
+    }
+
     pub fn apply_seed(&mut self, enabled: bool, threads_setting: u32) {
         self.seed_async.retiring.retain(|h| !h.is_finished());
         if let Some(rx) = self.seed_async.info.as_ref() {
             match rx.try_recv() {
                 Ok(info) => {
+                    // (a keyed cache belongs to the world of the first message; a later one that names another world ends it: see `needs_reopen`)
+                    if self.keyed {
+                        if let Some(l) = info.as_ref().map(|i| i.world64()) {
+                            match self.keyed_lineage {
+                                None => self.keyed_lineage = Some(l),
+                                Some(k) if k != l => self.reopen = true,
+                                _ => {}
+                            }
+                        }
+                    }
                     self.seed_info = info;
                     self.seed_gen += 1;
                     self.seed_async.info = None;
@@ -484,6 +571,7 @@ impl LodClient {
         if want && self.seed.is_none() && self.seed_async.start.is_none() {
             let (Some(info), Some(ingest)) = (self.seed_info.clone(), self.ingest.as_ref()) else { return };
             let sink = ingest.seed_sink();
+            sink.set_has_save(self.region_dir.is_some());
             let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
             let threads = thread_count(threads_setting, logical);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -731,6 +819,13 @@ impl LodClient {
         self.center = center;
         let Some(ingest) = self.ingest.as_ref() else { return };
         ingest.tick_flush();
+        // (LOD keep-cache: the 2 GB budget deletes the region files around the player last, whatever their age)
+        // (`center` is in chunks, a region file covers 32 chunks: 512 blocks)
+        let at = (self.dim as i8, center.0 >> 5, center.1 >> 5);
+        if self.protected_at != Some(at) {
+            ingest.store_handle().protect_around(at.0, at.1, at.2, PROTECT_REGIONS);
+            self.protected_at = Some(at);
+        }
         // (the drawing side reads the notes; without it they must not pile up)
         #[cfg(feature = "vulkan")]
         {
@@ -806,7 +901,7 @@ impl LodClient {
         Some(ttd_format(
             age,
             crate::bench::tick_index(),
-            &TtdFields { wanted: v.wanted_nodes, waiting: v.waiting_nodes, queued: v.queued, resident: v.resident, uploads: v.uploads, view_waiting: v.waiting_view, hidden: v.horizon.hidden },
+            &TtdFields { wanted: v.wanted_nodes, waiting: v.waiting_nodes, queued: v.queued, resident: v.resident, uploads: v.uploads, view_waiting: v.waiting_view, hidden: v.horizon.hidden, ready_flips: v.ready_flips, fallback_leaves: v.fallback_leaves, fallback_view: v.fallback_view, queue_cancelled: v.queue_cancelled, queue_reprio: v.queue_reprio },
         ))
     }
 
@@ -1040,7 +1135,7 @@ mod tests {
     fn a_client_of_a_server_builds_from_the_seed_the_server_sent() {
         use mc_core::worldgen_ext::WorldBounds;
         let game = tempfile::tempdir().unwrap();
-        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
         let info = |seed: i64| SeedInfo::new(seed, mc_core::gen_config::for_world(mc_core::biome_layer::WorldGeneratorType::Default), WorldBounds::VANILLA);
         let wait = |lod: &mut LodClient, f: &dyn Fn(&LodClient) -> bool| {
             let t = Instant::now();
@@ -1087,7 +1182,7 @@ mod tests {
     fn a_cache_a_server_fills_takes_what_the_server_sends_and_ingests_nothing_of_its_own() {
         use mc_net::lod_channel as lc;
         let game = tempfile::tempdir().unwrap();
-        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "0000000000000005", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: Some(caps()), wipe: false }).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "0000000000000005", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: Some(caps()), wipe: false, seed_wire: None }).expect("the cache opens");
         assert!(lod.is_server_fed());
         assert_eq!(lod.server_cap(), Some(80));
         assert!(game.path().join("lodcache").join("host_25565").join("0000000000000005").exists());
@@ -1147,7 +1242,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("old.txt"), b"from an earlier connection").unwrap();
         let start = |wipe: bool, dimension: i32| {
-            LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe })
+            LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe, seed_wire: None })
         };
         // the first start of the connection: empty (and the game thread did not wait for it)
         let t = Instant::now();
@@ -1173,13 +1268,113 @@ mod tests {
         drop(wait_open(start(false, 0).unwrap()));
     }
 
+    /// LOD keep-cache: a server without the LOD service that tells its world (`MCRS|Gen`) gets a client-built cache kept per server and world: a reconnect finds
+    /// it (no wipe even on the first start of a connection), another seed or server has its own, a message that does not decode behaves as before.
+    #[test]
+    fn a_client_built_cache_of_a_named_world_is_kept_across_connections_and_each_world_and_server_has_its_own() {
+        let game = tempfile::tempdir().unwrap();
+        let wire = |seed: i64| std::sync::Arc::new(SeedInfo::vanilla(seed).to_wire());
+        let start = |server: &'static str, w: Option<std::sync::Arc<Vec<u8>>>| {
+            LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: server, world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: w })
+        };
+        let dir_of = |server: &str, seed: i64| mc_lod::key::client_cache_dir(game.path(), server, &client_built_world_key(&wire(seed)).unwrap());
+        // the first connection builds something
+        let t = Instant::now();
+        let opening = start("host_1", Some(wire(7))).expect("the overworld is covered");
+        assert!(t.elapsed() < Duration::from_secs(1), "the game thread does not wait for the folder");
+        drop(wait_open(opening));
+        std::fs::write(dir_of("host_1", 7).join("built.txt"), b"x").unwrap();
+        // a reconnect (the first start of a connection asks for a wipe): the same world is found again
+        drop(wait_open(start("host_1", Some(wire(7))).unwrap()));
+        assert!(dir_of("host_1", 7).join("built.txt").exists(), "same server and seed: the cache is reused");
+        // another seed on the same address: its own folder, the first one stays
+        drop(wait_open(start("host_1", Some(wire(8))).unwrap()));
+        assert_ne!(dir_of("host_1", 7), dir_of("host_1", 8));
+        assert!(!dir_of("host_1", 8).join("built.txt").exists() && dir_of("host_1", 7).join("built.txt").exists());
+        // another server with the same seed: its own folder
+        drop(wait_open(start("host_2", Some(wire(7))).unwrap()));
+        assert!(!dir_of("host_2", 7).join("built.txt").exists());
+        // no message (a vanilla server): the world is not known, the old rule (wipe on the first start of a connection)
+        let unnamed = mc_lod::key::client_cache_dir(game.path(), "host_1", "client-built");
+        std::fs::create_dir_all(&unnamed).unwrap();
+        std::fs::write(unnamed.join("old.txt"), b"x").unwrap();
+        drop(wait_open(start("host_1", None).unwrap()));
+        assert!(!unnamed.join("old.txt").exists());
+        // a message that does not decode: the same
+        std::fs::write(unnamed.join("old.txt"), b"x").unwrap();
+        drop(wait_open(start("host_1", Some(std::sync::Arc::new(vec![1, 2, 3]))).unwrap()));
+        assert!(!unnamed.join("old.txt").exists());
+        // the name is the world's (seed and bounds), not the generator config or the sampler's version: a content pack on the server keeps the folder (the seed-made
+        // sections in it are wiped by the cache, the real ones stay), and another seed is another name
+        assert_eq!(client_built_world_key(&wire(7)), client_built_world_key(&wire(7)));
+        assert_ne!(client_built_world_key(&wire(7)), client_built_world_key(&wire(8)));
+        let pack = SeedInfo::preset(7, "more-mountains").expect("a preset");
+        assert_ne!(pack.lineage(), SeedInfo::vanilla(7).lineage(), "the config is part of the lineage");
+        assert_eq!(client_built_world_key(&pack.to_wire()), client_built_world_key(&wire(7)));
+        // every opened cache is marked as used (the launcher prunes by it)
+        assert!(dir_of("host_1", 7).join("used.txt").exists());
+    }
+
+    /// LOD keep-cache review: the budget protects the region files around the player (a region is 32 chunks a side), wherever the player is.
+    #[test]
+    fn the_budget_protects_the_region_files_around_the_players_chunk() {
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
+        let world = world_with(&[]);
+        lod.tick(&world, (100, -100), t0());
+        let store = lod.ingest.as_ref().unwrap().store();
+        let region = |x, z| mc_lod::RegionId { dim: 0, x, z };
+        // chunk 100 is block 1600: region 3; chunk -100 is block -1600: region -4
+        assert!(store.is_protected(region(3, -4)) && store.is_protected(region(1, -6)) && store.is_protected(region(5, -2)));
+        assert!(!store.is_protected(region(6, -4)) && !store.is_protected(region(6, -3)) && !store.is_protected(region(0, 0)));
+        // the player moves to another region: the protection follows
+        lod.tick(&world, (-1, 0), t0());
+        let store = lod.ingest.as_ref().unwrap().store();
+        assert!(store.is_protected(region(-1, 0)) && store.is_protected(region(0, 0)) && !store.is_protected(region(3, -4)));
+        drop(lod.ingest.take());
+    }
+
+    /// LOD keep-cache review: a generator message that names another world while the keyed cache is open asks for a reopen; one of the same world does not.
+    #[test]
+    fn a_generator_message_for_another_world_asks_to_reopen_the_keyed_cache() {
+        let game = tempfile::tempdir().unwrap();
+        let wire = |seed: i64| std::sync::Arc::new(SeedInfo::vanilla(seed).to_wire());
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_1", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: Some(wire(7)) }).expect("the cache opens");
+        let offer = |lod: &mut LodClient, id: u64, w: &std::sync::Arc<Vec<u8>>| {
+            let want = lod.seed_gen + 1;
+            lod.offer_seed_wire(id, w);
+            let t = Instant::now();
+            while lod.seed_gen < want {
+                lod.apply_seed(false, 1);
+                assert!(t.elapsed() < Duration::from_secs(30), "the message is read on a thread");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        offer(&mut lod, 1, &wire(7));
+        assert!(!lod.needs_reopen(), "the first message names the cache's world");
+        offer(&mut lod, 2, &wire(7));
+        assert!(!lod.needs_reopen(), "the same world again (a republish): nothing to do");
+        let pack = std::sync::Arc::new(SeedInfo::preset(7, "more-mountains").expect("a preset").to_wire());
+        offer(&mut lod, 3, &pack);
+        assert!(!lod.needs_reopen(), "the same world with another config (a content pack): the folder stays, its seed-made sections are wiped by the cache");
+        offer(&mut lod, 4, &wire(8));
+        assert!(lod.needs_reopen(), "another seed: the folder is the old world's");
+        // a cache that is not keyed never asks
+        let mut plain = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_2", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
+        offer(&mut plain, 1, &wire(7));
+        offer(&mut plain, 2, &wire(8));
+        assert!(!plain.needs_reopen());
+        drop(lod.ingest.take());
+        drop(plain.ingest.take());
+    }
+
     #[test]
     fn a_server_without_the_service_gets_a_cache_built_from_the_chunks_the_client_holds_and_started_empty() {
         let game = tempfile::tempdir().unwrap();
         let dir = mc_lod::key::client_cache_dir(game.path(), "host_25565", "client-built");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("old.txt"), b"from an earlier session").unwrap();
-        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).expect("the cache opens");
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
         assert!(!lod.is_server_fed() && lod.server_cap().is_none());
         assert!(!dir.join("old.txt").exists(), "another session's chunks are not this world's");
         let world = world_with(&[(0, 0)]);
@@ -1189,7 +1384,7 @@ mod tests {
         assert_eq!(lod.submitted, 1, "the chunk the server sent is voxelized, as in single player");
         assert_eq!(lod.remote_message(&[1, 2, 3]), None, "no remote link: nothing to route");
         assert!(lod.remote_tick(now).is_empty());
-        assert!(LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "x", dimension: -1, has_sky: false, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true }).is_none(), "the Nether is not covered");
+        assert!(LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "x", dimension: -1, has_sky: false, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).is_none(), "the Nether is not covered");
         drop(lod.ingest.take());
     }
 
@@ -1231,8 +1426,8 @@ mod tests {
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn ttd_format(age: u64, bench_tick: u64, f: &TtdFields) -> String {
     format!(
-        "[lod-ttd] age {age} bt {bench_tick} wanted {} waiting {} queued {} resident {} uploads {} view_waiting {} hidden {}",
-        f.wanted, f.waiting, f.queued, f.resident, f.uploads, f.view_waiting, f.hidden
+        "[lod-ttd] age {age} bt {bench_tick} wanted {} waiting {} queued {} resident {} uploads {} view_waiting {} hidden {} ready_flips {} fallback_leaves {} fallback_view {} queue_cancelled {} queue_reprio {}",
+        f.wanted, f.waiting, f.queued, f.resident, f.uploads, f.view_waiting, f.hidden, f.ready_flips, f.fallback_leaves, f.fallback_view, f.queue_cancelled, f.queue_reprio
     )
 }
 
@@ -1248,12 +1443,18 @@ pub struct TtdFields {
     /// V2-2: the waiting nodes the horizon does not call hidden, and the hidden ones.
     pub view_waiting: usize,
     pub hidden: usize,
+    /// LOD-KEEP-DETAIL: ready -> unready flips, the plan's leaves that draw a coarser ancestor (all / not hidden), jobs thrown away / put in order again.
+    pub ready_flips: u64,
+    pub fallback_leaves: usize,
+    pub fallback_view: usize,
+    pub queue_cancelled: u64,
+    pub queue_reprio: u64,
 }
 
 #[cfg(test)]
 mod ttd_tests {
     #[test]
     fn the_progress_line_has_the_fields_the_rig_parses() {
-        assert_eq!(super::ttd_format(40, 0, &super::TtdFields { wanted: 120, waiting: 3, queued: 7, resident: 500, uploads: 77, view_waiting: 1, hidden: 9 }), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77 view_waiting 1 hidden 9");
+        assert_eq!(super::ttd_format(40, 0, &super::TtdFields { wanted: 120, waiting: 3, queued: 7, resident: 500, uploads: 77, view_waiting: 1, hidden: 9, ready_flips: 4, fallback_leaves: 2, fallback_view: 1, queue_cancelled: 0, queue_reprio: 30 }), "[lod-ttd] age 40 bt 0 wanted 120 waiting 3 queued 7 resident 500 uploads 77 view_waiting 1 hidden 9 ready_flips 4 fallback_leaves 2 fallback_view 1 queue_cancelled 0 queue_reprio 30");
     }
 }

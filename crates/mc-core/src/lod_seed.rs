@@ -37,6 +37,13 @@ pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
 pub const SAMPLER_VERSION: u32 = 5;
 
+/// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
+/// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
+fn stamp_sampler_version() -> u32 {
+    static BUMP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    SAMPLER_VERSION + *BUMP.get_or_init(|| std::env::var("MC_LOD_SAMPLER_BUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
 pub const SEED_SHADE_SKY: u8 = 12;
@@ -154,14 +161,31 @@ impl SeedInfo {
     /// The `stamp` of every section made from this world: a hash of the config, the bounds, the engine and the sampler version (the seed is part of the
     /// config's cache folder, not of the stamp). A different value means the cached seed sections are stale ([`mc_lod::LodStore::purge_stale_seed`]).
     pub fn stamp(&self) -> u32 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
         // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
         let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
-        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{SAMPLER_VERSION}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
-        for b in text.bytes() {
-            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
-        }
+        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{}|{}", self.bounds.min_y, self.bounds.max_y, stamp_sampler_version(), self.seed);
+        let h = fnv64(&text);
+        (h ^ (h >> 32)) as u32
+    }
+
+    /// The world this info describes, without the engine and sampler versions: the same lineage with another [`SeedInfo::stamp`] is the same terrain made by
+    /// another version of the sampler (LOD keep-cache: the cached seed sections are then stale, not wrong, and stay drawn until the sampler replaces them),
+    /// another lineage is another world (its cached seed sections are dropped). 64 bits: the folder name of a client-built cache is made from it.
+    pub fn lineage64(&self) -> u64 {
+        let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
+        fnv64(&format!("{config}|{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
+    }
+
+    /// The seed and the bounds only: what names a server's client-built cache folder (a changed generator config of the same world wipes the seed-made sections inside
+    /// the folder, [`SeedInfo::lineage`]; the real ones are kept).
+    pub fn world64(&self) -> u64 {
+        fnv64(&format!("{}..{}|{}", self.bounds.min_y, self.bounds.max_y, self.seed))
+    }
+
+    /// [`SeedInfo::lineage64`] folded to 32 bits (the marker file of a cache).
+    pub fn lineage(&self) -> u32 {
+        let h = self.lineage64();
         (h ^ (h >> 32)) as u32
     }
 
@@ -169,6 +193,14 @@ impl SeedInfo {
     pub fn supported(&self) -> bool {
         Sampler::new(self).is_some()
     }
+}
+
+fn fnv64(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
 }
 
 /// What a sampler did (the benchmarks and the debug line).

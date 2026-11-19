@@ -193,7 +193,8 @@ impl TreeBase {
             TreeBase::JungleBush => (1, 3),
             TreeBase::BigOak => (2, 4),
             TreeBase::Pine => (1, 6),
-            TreeBase::GiantJungle => (1, 5),
+            // (the top ring of a giant jungle tree reaches radius + 4 from a foot that may stand 23 blocks into a chunk: 5 would cross the window)
+            TreeBase::GiantJungle => (1, 4),
             _ => (1, 4),
         }
     }

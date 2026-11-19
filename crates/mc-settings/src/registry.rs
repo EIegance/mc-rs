@@ -882,12 +882,12 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
+    // SMOOTH-SKIES (not vanilla): works with or without the distant terrain; the launcher lists it with the distant terrain (the Fog page is full), the game under Fog
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
         .store()
         .vk()
-        .needs("lod")
-        .hint("A soft fog fall-off at the far edge of distant terrain instead of a hard cut.")
-        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+        .hint("Eases the fog at the far edge and widens the sky to meet it, so high render distances blend into the sky.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()
         .vk()

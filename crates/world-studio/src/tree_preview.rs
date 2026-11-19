@@ -23,6 +23,14 @@ pub fn grow_scene(tree: &CustomTree, seed: i64, samples: usize) -> Scene {
     let xs: Vec<i32> = (0..n).map(|i| Z0 + SPACING * i - SPACING * (n - 1) / 2).collect();
     let mut st = Stage::new(Ground::Grass, [xs[0] - PLATE, xs[xs.len() - 1] + PLATE], [Z0 - PLATE, Z0 + PLATE]);
     let ty = st.floor;
+    // a tree with its own soil list (sand, mycelium) stands on that soil, as the world would only grow it there
+    if let Some(&soil) = tree.soil.first() {
+        for bx in st.x[0]..=st.x[1] {
+            for bz in st.z[0]..=st.z[1] {
+                st.set(bx, ty - 1, bz, soil, 0);
+            }
+        }
+    }
     let mut grew = 0;
     for (i, &x) in xs.iter().enumerate() {
         let rnd = JavaRandom::new(seed.wrapping_mul(7919).wrapping_add(i as i64 * 104_729 + 13));
@@ -94,6 +102,16 @@ mod tests {
             assert!(sc.grew >= 1, "{b:?}: nothing grew");
             assert!(sc.logs + sc.leaves > 0 || b == TreeBase::HugeMushroom, "{b:?}");
             assert!(!sc.quads.is_empty(), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_tree_with_its_own_soil_grows_on_it_in_the_preview() {
+        for soil in [12, 110] {
+            let mut t = CustomTree::new("t", TreeBase::Oak);
+            t.soil = vec![soil];
+            let sc = grow_scene(&t, 5, 3);
+            assert!(sc.grew >= 1, "soil {soil}: nothing grew");
         }
     }
 

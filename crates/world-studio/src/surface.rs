@@ -39,6 +39,19 @@ pub(crate) fn all_biomes(cur: &Value) -> Vec<(i64, String)> {
     BIOME_NAMES.iter().enumerate().map(|(i, n)| (i as i64, (*n).to_string())).chain(custom_biomes(cur)).collect()
 }
 
+/// The biomes a column of the world can have, which is what a feature's biome list is compared with: the vanilla 23, and the custom biomes that
+/// a layer row places (a placement, a rare variant and its shore, a sub-biome rule, a shore variant). A vertical or cave band biome is never
+/// one, so a feature limited to it would never generate.
+pub(crate) fn column_biomes(cur: &Value) -> Vec<(i64, String)> {
+    let mut placed = std::collections::BTreeSet::new();
+    for (list, keys) in [("layers.placements", &["biome"][..]), ("layers.rare_variants", &["biome", "shore"][..]), ("layers.sub_biomes", &["biome"][..]), ("layers.shore_variants", &["biome"][..])] {
+        for e in arr(cur, list) {
+            placed.extend(keys.iter().filter_map(|k| e.get(*k).and_then(Value::as_i64)));
+        }
+    }
+    all_biomes(cur).into_iter().filter(|(id, _)| (*id as usize) < BIOME_NAMES.len() || placed.contains(id)).collect()
+}
+
 /// How many placement entries (rows, variants, sub-biome rules) name the custom biome `id`.
 #[cfg(test)]
 pub fn entries_using(cur: &Value, id: i64) -> usize {
@@ -631,5 +644,34 @@ mod tests {
         assert_eq!(biome_for_new_entry(&custom, Some(99), &[40, 41]), Some(42));
         assert_eq!(biome_for_new_entry(&custom, None, &[40, 41, 42]), Some(40));
         assert_eq!(biome_for_new_entry(&[], Some(40), &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn only_biomes_a_layer_row_places_are_column_biomes() {
+        let mut e = crate::model::Editor::new(mc_worldgen_config::WorldgenConfig::vanilla());
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        let Op::Many(m, k) = op else { panic!("a Many") };
+        e.set_many(&m, &k, 0.0).unwrap();
+        let id = e.cfg().gen.band_biomes[0].id as i64;
+        // a vertical band biome that no row places
+        let mut cur = e.doc().clone();
+        let mut v = cur["band_biomes"].as_array().cloned().unwrap();
+        let mut cave = v[0].clone();
+        cave["id"] = json!(id + 1);
+        cave["name"] = json!("cave_band");
+        v.push(cave);
+        crate::model::set(&mut cur, "band_biomes", Value::Array(v)).unwrap();
+        let ids: Vec<i64> = column_biomes(&cur).into_iter().map(|(i, _)| i).collect();
+        assert!(ids.contains(&1) && ids.contains(&id), "{ids:?}");
+        assert!(!ids.contains(&(id + 1)), "a band biome no row places is never a column biome: {ids:?}");
+        assert_eq!(all_biomes(&cur).len(), ids.len() + 1);
+        // a placement row makes it one
+        crate::model::set(&mut cur, "layers.placements", json!([{"biome": id + 1, "climate": "temperate", "weight": 1}])).unwrap();
+        assert!(column_biomes(&cur).iter().any(|(i, _)| *i == id + 1));
     }
 }

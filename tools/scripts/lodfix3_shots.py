@@ -67,11 +67,26 @@ def shot(a):
                **dict(x.split("=", 1) for x in cb.GFX))
     if a.debug:
         env["MC_LOD_DEBUG"] = str(a.debug)
+    flog = WORK / f"frames-{a.tag}-{Path(a.out).stem}.log"
+    if a.gpu:
+        # GPU ms of the standing camera: the frame log's `#gpu_us` column, the median of the last third of the frames (the far field is loaded by then)
+        flog.unlink(missing_ok=True)
+        env.update(MC_GPU_TIMER="1", MC_FRAME_LOG=str(flog), MC_GFX_FPS_LIMIT="unlimited")
     cmd = [exe, "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--integrated", str(save), "--graphics", str(g / "rust-graphics.txt"),
            "--username", "Bench", "--no-tips", "--width", str(a.width), "--height", str(a.height)]
     log = WORK / f"run-{a.tag}-{out.stem}.log"
     cb.run_client(cmd, env, log, g, a.timeout)
     print("picture:", out, "exists" if out.exists() else "MISSING", "log", log)
+    if a.gpu:
+        names, rows = None, []
+        for l in flog.read_text(encoding="utf-8").splitlines():
+            if l.startswith("names "):
+                names = ["(wall per frame)"] + l[len("names "):].split()
+            elif names and l[:1].isdigit():
+                rows.append(dict(zip(names, (float(v) for v in l.split()[1:]))))
+        tail = [r["#gpu_us"] for r in rows[len(rows) * 2 // 3:] if r.get("#gpu_us", 0) > 0]
+        tail.sort()
+        print(f"gpu_ms {a.tag} {out.stem}: median {tail[len(tail) // 2] / 1000:.3f} over {len(tail)} frames" if tail else f"gpu_ms {a.tag}: no readings")
 
 
 def main():
@@ -95,6 +110,7 @@ def main():
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--gpu", action="store_true", help="MC_GPU_TIMER + frame log: print the median GPU ms of the last third of the frames")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=shot)
     a = ap.parse_args()

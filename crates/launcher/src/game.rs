@@ -391,6 +391,8 @@ pub struct Settings {
     pub launcher_dark: bool,
     /// INST-3: where suite updates come from (`host:port` of the Server Manager's build host).
     pub update_source: String,
+    /// The terrain cache folders the game has not opened for this many days are deleted when the launcher starts (0: never; `Terrain cache` in the Profiles tab).
+    pub lod_cache_prune_days: u32,
 }
 
 impl Default for Settings {
@@ -405,6 +407,7 @@ impl Default for Settings {
             texture_pack: None,
             launcher_dark: false,
             update_source: crate::suite_ctl::DEFAULT_SOURCE.into(),
+            lod_cache_prune_days: 30,
         }
     }
 }
@@ -582,6 +585,18 @@ mod data_dir_tests {
         assert_eq!(layout.run_dir(), t.path().join("data"));
         assert_eq!(layout.settings_file(), t.path().join("data").join("launcher.json"));
         assert_eq!(layout.game_dir(Build::Rust, Side::Client), t.path().join("data").join("client-rust"));
+    }
+
+    /// The terrain cache prune age: 30 days by default, also for a launcher.json from before the setting; 0 means never.
+    #[test]
+    fn the_terrain_cache_prune_age_defaults_to_30_days_and_old_settings_files_still_load() {
+        assert_eq!(Settings::default().lod_cache_prune_days, 30);
+        let old: Settings = serde_json::from_str(r#"{"username":"Steve","memory_mb":2048}"#).unwrap();
+        assert_eq!((old.username.as_str(), old.lod_cache_prune_days), ("Steve", 30));
+        let never: Settings = serde_json::from_str(r#"{"lod_cache_prune_days":0}"#).unwrap();
+        assert_eq!(never.lod_cache_prune_days, 0);
+        assert!(mc_core::lod_cache_admin::days(never.lod_cache_prune_days).is_zero());
+        assert_eq!(mc_core::lod_cache_admin::days(30).as_secs(), 30 * 86_400);
     }
 }
 

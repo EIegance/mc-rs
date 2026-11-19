@@ -33,6 +33,7 @@ pub mod blend;
 pub mod far_read;
 pub mod lod_ingest;
 pub mod lod_vox;
+pub mod lod_cache_admin;
 pub mod lod_seed;
 pub mod lod_seed_src;
 pub mod biome_layer;

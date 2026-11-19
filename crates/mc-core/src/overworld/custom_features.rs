@@ -76,6 +76,8 @@ pub(super) struct Anchor {
 struct Compiled {
     f: CustomFeature,
     idx: usize,
+    /// The seed number of the feature's points (its salt, else its list position).
+    salt: u64,
     reach: i32,
 }
 
@@ -102,7 +104,7 @@ impl FeatureSet {
             .iter()
             .enumerate()
             .filter(|(_, f)| !f.hidden && !f.variants.is_empty() && f.total_weight() > 0.0)
-            .map(|(idx, f)| Compiled { f: f.clone(), idx, reach: f.placement.reach() })
+            .map(|(idx, f)| Compiled { f: f.clone(), idx, salt: f.point_salt(idx), reach: f.placement.reach() })
             .collect();
         if feats.is_empty() {
             return None;
@@ -254,7 +256,7 @@ impl OverworldGenerator {
             let (iz0, iz1) = ((z0 - reach).div_euclid(cell), (z1 + reach).div_euclid(cell));
             for ix in ix0..=ix1 {
                 for iz in iz0..=iz1 {
-                    for cand in candidates(&fs.feats[fi].f, fs.feats[fi].idx, fs.seed, ix, iz) {
+                    for cand in candidates(&fs.feats[fi].f, fs.feats[fi].salt as usize, fs.seed, ix, iz) {
                         if cand.wx + FEATURE_HALF < x0 || cand.wx - FEATURE_HALF > x1 || cand.wz + FEATURE_HALF < z0 || cand.wz - FEATURE_HALF > z1 {
                             continue;
                         }

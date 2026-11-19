@@ -146,3 +146,26 @@ fn bad_trees_and_rules_are_refused_on_the_field() {
     // a mix with no weight at all
     assert_eq!(bad(&|d| d.custom_trees.iter_mut().for_each(|t| t.weight = 0)), [format!("{p}.custom_trees")]);
 }
+
+/// Studio fix D: a giant jungle tree's leaf radius stops at 4 (its top ring would cross the population window), and a tree's log and leaves
+/// must be blocks that can stand in the world (no sand or gravel leaves, no water, no chest).
+#[test]
+fn a_giant_jungle_radius_and_unsafe_log_or_leaf_blocks_are_refused() {
+    let p = "band_biomes[0].decoration";
+    let giant = |lr: i32| {
+        move |d: &mut DecorationExt| {
+            let mut t = CustomTree::new("giant", TreeBase::GiantJungle);
+            t.leaf_radius = Some(lr);
+            d.custom_trees.push(t);
+        }
+    };
+    assert!(bad(&giant(4)).is_empty());
+    assert_eq!(bad(&giant(5)), [format!("{p}.custom_trees[2].leaf_radius")]);
+    for id in [12, 13, 9, 54] {
+        assert_eq!(bad(&|d| d.custom_trees[0].leaves = Some(BlockState { id, meta: 0 })), [format!("{p}.custom_trees[0].leaves.id")], "leaves {id}");
+        assert_eq!(bad(&|d| d.custom_trees[0].log = Some(BlockState { id, meta: 0 })), [format!("{p}.custom_trees[0].log.id")], "log {id}");
+    }
+    // planks and spruce leaves stay fine
+    assert!(bad(&|d| d.custom_trees[0].log = Some(BlockState { id: 5, meta: 0 })).is_empty());
+    assert!(bad(&|d| d.custom_trees[0].leaves = Some(BlockState { id: 18, meta: 1 })).is_empty());
+}

@@ -1469,12 +1469,15 @@ impl Game {
             let p = crate::lod_cfg::params();
             let covered = dimension == 0 || dimension == 1;
             if p.enabled && covered && crate::gfx_options::vulkan_running() {
+                let mut reopen_lod = false;
                 match (self.lod.as_mut(), self.lod_site.as_ref(), server.as_ref()) {
                     (None, _, _) if self.lod_opening.is_some() => {}
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
                         l.apply_seed(p.seed, p.seed_threads);
+                        // (the server's generator names another world than the one this client-built cache is kept for: the next check opens the new world's cache)
+                        reopen_lod = l.needs_reopen();
                         // (the distance changed: the server is told, it may serve less)
                         if l.is_server_fed() && self.lod_hello.map(|h| h.1) != Some(p.distance_chunks) {
                             net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
@@ -1511,6 +1514,7 @@ impl Game {
                                     cache_mb: p.cache_mb,
                                     caps: Some(c),
                                     wipe: false,
+                                    seed_wire: None,
                                 }),
                                 None => crate::lod_client::LodClient::open_remote(crate::lod_client::RemoteStart {
                                     game_dir,
@@ -1522,6 +1526,8 @@ impl Game {
                                     cache_mb: p.cache_mb,
                                     caps: None,
                                     wipe,
+                                    // (the world the server told: its client-built cache is kept per world, not wiped per connection)
+                                    seed_wire: self.lod_gen.as_ref().map(|g| g.1.clone()),
                                 }),
                             };
                             // (the client-built cache is started empty once per connection: a dimension round trip or LOD off and on keeps it)
@@ -1532,6 +1538,10 @@ impl Game {
                         }
                     }
                     (None, None, None) => {}
+                }
+                if reopen_lod {
+                    self.lod = None;
+                    self.lod_opening = None;
                 }
             } else {
                 self.lod = None;
