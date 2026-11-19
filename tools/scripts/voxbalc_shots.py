@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DX, DY, DZ = 16, -57, 8
 # views: name -> (camera, target) in test coordinates
 VIEWS = {
-    "balcony": ((20.5, 69.0, 12.5), (9.5, 65.5, 2.0)),
+    "balcony": ((27.5, 69.0, 12.5), (16.5, 65.5, 2.0)),
     "work": ((37.0, 64.5, 17.0), (46.0, 61.5, 7.0)),
 }
 

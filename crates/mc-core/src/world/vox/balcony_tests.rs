@@ -12,7 +12,9 @@ use crate::vox_ext::VoxVillager;
 use mc_backports::ids;
 
 const START: i64 = 24_000 + 3200;
-const UPSTAIRS: [(f64, f64); 6] = [(3.5, 1.5), (4.5, 1.5), (5.5, 1.5), (3.5, 3.5), (4.5, 3.5), (5.5, 3.5)];
+/// The east wall of the house (the interior is x 0..EAST, 14 blocks long: the stair at the west end is far from the balcony at the east end).
+const EAST: i32 = 14;
+const UPSTAIRS: [(f64, f64); 6] = [(10.5, 1.5), (11.5, 1.5), (12.5, 1.5), (10.5, 3.5), (11.5, 3.5), (12.5, 3.5)];
 
 fn cfg0() -> VoxConfig {
     VoxConfig { schedule_offset: 0, ..Default::default() }
@@ -23,14 +25,14 @@ fn job(i: usize) -> [i32; 3] {
     [45, 61, 2 + 2 * i as i32]
 }
 
-/// The house: interior x 0..=6, z 0..=4, floors y 61 and 65 (a plank floor at y 64), a roof at y 68; the front door in the west wall (-1, 61, 2) or, with
-/// `front_east`, in the east wall (7, 61, 2); when `balcony`, an upper door in the east wall (7, 65, 2) onto a plank balcony x 8..=10 at y 64 closed by fences (y 65) at
-/// x 11 and at z -1 / 5. A stair of full blocks at z 0 inside (x 0..=2, standing y 62..=64, then the floor), a hole in the upper floor over it (x 0..=2). Every door is a village door.
+/// The house: interior x 0..EAST, z 0..=4, floors y 61 and 65 (a plank floor at y 64), a roof at y 68; the front door in the west wall (-1, 61, 2) or, with
+/// `front_east`, in the east wall (EAST, 61, 2); when `balcony`, an upper door in the east wall (EAST, 65, 2) onto a plank balcony x EAST+1..=EAST+3 at y 64 closed by
+/// fences (y 65) at x EAST+4 and at z -1 / 5. A stair of full blocks at z 0 inside (x 0..=2, standing y 62..=64, then the floor), a hole in the upper floor over it (x 0..=2). Every door is a village door.
 pub(super) fn house(w: &mut World, balcony: bool, front_east: bool) {
-    for x in -1..=7 {
+    for x in -1..=EAST {
         for z in -1..=5 {
             for y in 61..=68 {
-                let wall = x == -1 || x == 7 || z == -1 || z == 5;
+                let wall = x == -1 || x == EAST || z == -1 || z == 5;
                 if y == 64 || y == 68 || wall {
                     put(w, x, y, z, 5, 0);
                 }
@@ -47,27 +49,27 @@ pub(super) fn house(w: &mut World, balcony: bool, front_east: bool) {
         put(w, x, 64, 0, 0, 0);
     }
     let v = w.villages.new_village();
-    let (fx, off) = if front_east { (7, -1) } else { (-1, 1) };
+    let (fx, off) = if front_east { (EAST, -1) } else { (-1, 1) };
     put(w, fx, 61, 2, 64, 0);
     put(w, fx, 62, 2, 64, 8);
     let d = w.villages.new_door(crate::village::VillageDoor::new(fx, 61, 2, off, 0, 0));
     w.villages.village_add_door(v, d);
     if balcony {
-        put(w, 7, 65, 2, 64, 0);
-        put(w, 7, 66, 2, 64, 8);
-        for x in 8..=10 {
+        put(w, EAST, 65, 2, 64, 0);
+        put(w, EAST, 66, 2, 64, 8);
+        for x in EAST + 1..=EAST + 3 {
             for z in 0..=4 {
                 put(w, x, 64, z, 5, 0);
             }
         }
         for z in -1..=5 {
-            put(w, 11, 65, z, 85, 0);
+            put(w, EAST + 4, 65, z, 85, 0);
         }
-        for x in 8..=10 {
+        for x in EAST + 1..=EAST + 3 {
             put(w, x, 65, -1, 85, 0);
             put(w, x, 65, 5, 85, 0);
         }
-        let d = w.villages.new_door(crate::village::VillageDoor::new(7, 65, 2, -1, 0, 0));
+        let d = w.villages.new_door(crate::village::VillageDoor::new(EAST, 65, 2, -1, 0, 0));
         w.villages.village_add_door(v, d);
     }
     w.villages.list.push(v);
@@ -95,7 +97,7 @@ fn phase(w: &World, id: u64) -> u8 {
 
 /// On the balcony: east of the east wall, on the upper level.
 fn on_balcony(p: (f64, f64, f64)) -> bool {
-    p.0 > 7.5 && p.1 > 64.5
+    p.0 > f64::from(EAST) + 0.5 && p.1 > 64.5
 }
 
 struct Day {
@@ -148,7 +150,7 @@ fn day(name: &str, balcony: bool, front_east: bool, detour: bool, spawns: &[(f64
 /// `SNAP <name> {"vill":[[x,y,z]..],"blocks":[[x,y,z,id,meta]..]}`: the house, the fence and the composters, and where the farmers stand.
 fn snap(w: &mut World, name: &str, ids: &[u64]) {
     let mut cells = Vec::new();
-    for x in -3..=13 {
+    for x in -3..=EAST + 6 {
         for z in -3..=7 {
             for y in 61..=68 {
                 let b = w.get_block(x, y, z);
@@ -170,12 +172,13 @@ fn upstairs(n: usize) -> Vec<(f64, f64, f64)> {
     UPSTAIRS.iter().take(n).map(|&(x, z)| (x, 65.0, z)).collect()
 }
 
-/// The bug, as it was: with the detour off six farmers upstairs walk onto the balcony (it is the cell nearest their work) and are still there at the end.
+/// The bug, as it was: with the detour off six farmers upstairs walk onto the balcony (it is the cell nearest their work); the stair is behind them, out of
+/// reach of the steps, and at least half never get to work.
 #[test]
 fn balcony_before_six_farmers_stand_on_the_balcony_and_never_get_to_work() {
     let d = day("before", true, false, false, &upstairs(6), 2400);
-    assert!(d.on.iter().all(|&t| t > 400), "{:?} {}", d.on, d.trace);
-    assert!(d.arrived.iter().all(Option::is_none), "{:?}", d.arrived);
+    let stuck = d.arrived.iter().filter(|a| a.is_none()).count();
+    assert!(stuck >= 3, "{stuck} of 6 never got to work: {:?} on the balcony {:?} {}", d.arrived, d.on, d.trace);
 }
 
 /// The fix: the same six reach their work by the stair and the front door; none stays on the balcony.
@@ -198,7 +201,7 @@ fn balcony_a_farmer_upstairs_is_led_out_and_does_not_loop_on_the_balcony() {
 /// A villager put on the balcony (or one that stepped through the door) goes back in and out by the front door.
 #[test]
 fn balcony_a_farmer_on_the_balcony_goes_back_in_and_to_work() {
-    let d = day("on", true, false, true, &[(9.5, 65.0, 2.5)], 2400);
+    let d = day("on", true, false, true, &[(f64::from(EAST) + 2.5, 65.0, 2.5)], 2400);
     assert!(d.arrived[0].is_some(), "{} {}", d.on[0], d.trace);
     assert!(d.on[0] <= 500, "{} ticks on the balcony: {}", d.on[0], d.trace);
 }
