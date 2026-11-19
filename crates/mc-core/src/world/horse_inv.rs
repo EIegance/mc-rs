@@ -130,13 +130,13 @@ impl World {
     /// kept any more (2048 mobs left since): the menu then works on its own copy of the slots, as the orphan's changes cannot be seen.
     fn take_horse_object(&mut self, horse: u64) -> Option<(PathMob, bool)> {
         match self.entity_map.remove(&horse) {
-            Some(Entity::PathMob(m)) => Some((m, true)),
+            Some(Entity::PathMob(m)) => Some((*m, true)),
             Some(other) => {
                 self.entity_map.insert(horse, other);
                 None
             }
             None => match self.ghosts.get(&horse) {
-                Some(Entity::PathMob(m)) if m.living.horse.is_some() => Some((m.clone(), false)),
+                Some(Entity::PathMob(m)) if m.living.horse.is_some() => Some(((**m).clone(), false)),
                 _ => None,
             },
         }
@@ -145,9 +145,9 @@ impl World {
     /// Puts back what [`World::take_horse_object`] took.
     fn put_horse_object(&mut self, horse: u64, m: PathMob, live: bool) {
         if live {
-            self.entity_map.insert(horse, Entity::PathMob(m));
+            self.entity_map.insert(horse, Entity::PathMob(Box::new(m)));
         } else {
-            self.ghosts.insert(horse, Entity::PathMob(m));
+            self.ghosts.insert(horse, Entity::PathMob(Box::new(m)));
         }
     }
 

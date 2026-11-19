@@ -171,7 +171,7 @@ impl World {
                 let PathMob { base, living, age, kind, .. } = &mut kitten;
                 let k = *kind;
                 self.set_breeding_age(base, living, k, age, -24000);
-                self.add_entity(Entity::PathMob(kitten));
+                self.add_entity(Entity::PathMob(Box::new(kitten)));
             }
             self.ocelot_pending = reserved;
         }

@@ -24,7 +24,7 @@ fn an_arrow_whose_shooter_is_gone_hits_a_player() {
         _ => panic!("the player"),
     };
     // the shooter left the world 5 blocks away
-    let skeleton = Entity::PathMob(server.world.new_animal(mc_core::entity::MobKind::Skeleton, x + 5.0, y, z));
+    let skeleton = Entity::PathMob(Box::new(server.world.new_animal(mc_core::entity::MobKind::Skeleton, x + 5.0, y, z)));
     let t = server.net().ticks + 1;
     assert!(server.add_entity_at(skeleton, t));
     let ghost = *server.world.entity_map.iter().find(|(_, e)| matches!(e, Entity::PathMob(_))).map(|(k, _)| k).expect("the skeleton");

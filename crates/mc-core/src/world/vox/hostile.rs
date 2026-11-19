@@ -644,7 +644,7 @@ mod tests {
         let mut m = w.new_villager(0, x, 61.0, z);
         m.vil.vox = Some(share(VoxVillager::fresh(-1)));
         World::vox_make_bandit(&cfg, &mut m, guard, 3);
-        w.add_entity_id(Entity::PathMob(m)).expect("added")
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
     }
 
     #[test]
@@ -803,10 +803,10 @@ mod tests {
         v.prof = Prof::Guard;
         v.guard = Some(super::super::guards::new_guard(&cfg, 0));
         m.vil.vox = Some(share(v));
-        let guard = w.add_entity_id(Entity::PathMob(m)).expect("added");
+        let guard = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
         let mut z = w.new_animal(MobKind::Zombie, 4.5, 61.0, 3.5);
         World::set_position_and_angles(&mut z.base, &mut z.living, 4.5, 61.0, 3.5, 0.0, 0.0);
-        let zombie = w.add_entity_id(Entity::PathMob(z)).expect("added");
+        let zombie = w.add_entity_id(Entity::PathMob(Box::new(z))).expect("added");
         w.day_time = 18000;
         for _ in 0..100 {
             w.tick_entities();
@@ -1106,7 +1106,7 @@ mod tests {
         let mut w = wide_world();
         let mut m = w.new_villager(0, 20.5, 61.0, 20.5);
         m.vil.vox = Some(share(VoxVillager::fresh(-1)));
-        let id = w.add_entity_id(Entity::PathMob(m)).expect("added");
+        let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
         // the generator's cell is not where the villager stands: it is still the one that becomes a bandit
         w.vox_hostile_spawned(3, 61, 3, Some(id));
         let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!() };

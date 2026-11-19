@@ -156,7 +156,7 @@ fn kill_crowd(base: i32, deep: bool) -> Vec<Row> {
         let (x, z) = (0.4 + (i % 3) as f64 * 0.9, 0.4 + ((i / 3) % 3) as f64 * 0.9 + (i / 9) as f64 * 0.05);
         let mut m = w.new_animal(MobKind::Zombie, x, f64::from(base), z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, f64::from(base), z, 0.0, 0.0);
-        ids.push(w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded"));
+        ids.push(w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded"));
     }
     let shift = if deep { SHIFT } else { 0.0 };
     let mut rows = Vec::new();

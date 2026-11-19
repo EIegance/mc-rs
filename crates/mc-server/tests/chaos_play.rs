@@ -489,7 +489,7 @@ fn common_add(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64) 
             };
             let mut m = if mk == M::Slime { w.new_slime(x, y, z) } else if mk == M::Enderman { w.new_enderman(x, y, z) } else { w.new_animal(mk, x, y, z) };
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-            Entity::PathMob(m)
+            Entity::PathMob(Box::new(m))
         }
     };
     let _ = w.add_entity(e);

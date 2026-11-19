@@ -169,7 +169,7 @@ fn death(w: &mut World, kind: MobKind, wither_skeleton: bool, equip: bool, seed:
     }
     let killer = skeleton_killer.then(|| {
         let sk = w.new_animal(MobKind::Skeleton, 3.5, 70.0, 3.5);
-        let id = w.add_entity_id(Entity::PathMob(sk)).expect("the skeleton is added");
+        let id = w.add_entity_id(Entity::PathMob(Box::new(sk))).expect("the skeleton is added");
         Attacker { id, x: 3.5, y: 70.0, z: 3.5, player: false, living: true, looting: 0 }
     });
     let seen = w.entity_map.values().map(|e| e.base().id).max().unwrap_or(0);

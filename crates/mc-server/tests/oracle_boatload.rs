@@ -56,7 +56,7 @@ fn boatload_matches_oracle() {
                     let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
                     let mut m = run.server.world.new_animal(MobKind::Pig, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 _ => {
                     let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), mc_core::item::ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));

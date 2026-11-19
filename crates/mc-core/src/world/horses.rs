@@ -321,7 +321,7 @@ impl World {
             if ty == 0 && (417..=419).contains(&id) {
                 if !tame {
                     // a horse armour on a wild horse: the angry sound
-                    let PathMob { base, living, .. } = &mut m;
+                    let PathMob { base, living, .. } = &mut *m;
                     self.horse_angry_sound(base, living);
                     self.entity_map.insert(target, Entity::PathMob(m));
                     return true;
@@ -356,7 +356,7 @@ impl World {
                 if m.age < 0 && grow > 0 {
                     // growUp(grow): at most 0
                     let a = (m.age + grow * 20).min(0);
-                    let PathMob { base, living, age, kind, .. } = &mut m;
+                    let PathMob { base, living, age, kind, .. } = &mut *m;
                     let k = *kind;
                     self.set_breeding_age(base, living, k, age, a);
                     done = true;
@@ -382,7 +382,7 @@ impl World {
                 }
                 let Some(Entity::PathMob(mm)) = self.entity_map.remove(&target) else { unreachable!("the horse") };
                 m = mm;
-                let PathMob { base, living, .. } = &mut m;
+                let PathMob { base, living, .. } = &mut *m;
                 self.horse_angry_sound(base, living);
                 self.entity_map.insert(target, Entity::PathMob(m));
                 return true;

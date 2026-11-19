@@ -249,7 +249,7 @@ fn a_trader_window_is_followed_by_its_offers_and_needs_and_a_consul_opens_the_le
             vv.level = level;
             vv.need_bits = 0b1;
             v.vil.vox = Some(mc_core::world::vox::share(vv));
-            w.add_entity_id(Entity::PathMob(v)).expect("the villager is added")
+            w.add_entity_id(Entity::PathMob(Box::new(v))).expect("the villager is added")
         };
         (make(Prof::Librarian, 2, 1.0), make(Prof::Consul, 1, -1.0))
     });
@@ -516,7 +516,7 @@ fn an_ask_does_not_use_up_the_inspect_of_the_villagers_tab() {
         vv.prof = Prof::Librarian;
         vv.need_bits = 0b1;
         v.vil.vox = Some(mc_core::world::vox::share(vv));
-        let eid = w.add_entity_id(Entity::PathMob(v)).expect("the villager is added");
+        let eid = w.add_entity_id(Entity::PathMob(Box::new(v))).expect("the villager is added");
         w.entity_map.get(&eid).unwrap().base().network_id
     });
     wait(&mut s);

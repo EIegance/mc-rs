@@ -585,7 +585,7 @@ impl World {
         // playAmbientSound: its pitch from the mob's own Random
         let pitch = Self::living_sound_pitch(&mut m.living);
         let base = m.base.clone();
-        self.add_entity(crate::entity::Entity::PathMob(m));
+        self.add_entity(crate::entity::Entity::PathMob(Box::new(m)));
         self.living_sound(&base, "mob.zombiepig.zpig", 1.0f32, pitch);
     }
 

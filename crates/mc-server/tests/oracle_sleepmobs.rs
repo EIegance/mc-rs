@@ -79,7 +79,7 @@ fn sleepmobs_matches_oracle() {
                         mc_core::world::World::slime_set_size(&mut m, size);
                     }
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                     let id = *run.server.world.entity_order.last().expect("the mob");
                     assert_eq!(run.server.world.entity_map[&id].base().network_id, r.v(7).i(), "tick {t}: the network id of the new mob");
                     slept_with.push((kind, false));

@@ -104,7 +104,7 @@ impl World {
         m.living.body_yaw = m.base.yaw;
         self.initialize_kind(&mut m);
         let mut sound_copy = m.clone();
-        let added = self.add_entity_id(Entity::PathMob(m));
+        let added = self.add_entity_id(Entity::PathMob(Box::new(m)));
         match added {
             Some(eid) => {
                 if name.is_some() && self.entity_events.contains(&EntityEvent::Added(eid)) {

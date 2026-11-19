@@ -215,7 +215,7 @@ impl World {
             };
             let mut pm = self.new_animal(MobKind::ZombiePigman, x, y, z);
             World::set_position_and_angles(&mut pm.base, &mut pm.living, x, y, z, yaw, pitch);
-            self.add_entity(Entity::PathMob(pm));
+            self.add_entity(Entity::PathMob(Box::new(pm)));
             if let Some(e) = self.entity_map.get_mut(&id) {
                 e.base_mut().removed = true;
             }

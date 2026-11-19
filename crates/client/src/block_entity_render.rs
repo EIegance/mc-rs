@@ -1279,15 +1279,15 @@ fn make_display_entity(w: &mut mc_core::world::World, s: &mut mc_core::block_ent
         }
     };
     let mut e = match name {
-        "Slime" => Entity::PathMob(w.new_slime(0.0, 0.0, 0.0)),
-        "Enderman" => Entity::PathMob(w.new_enderman(0.0, 0.0, 0.0)),
+        "Slime" => Entity::PathMob(Box::new(w.new_slime(0.0, 0.0, 0.0))),
+        "Enderman" => Entity::PathMob(Box::new(w.new_enderman(0.0, 0.0, 0.0))),
         "Bat" => Entity::Bat(w.new_bat(0.0, 0.0, 0.0)),
         "LavaSlime" => {
             let mut m = w.new_animal(MobKind::MagmaCube, 0.0, 0.0, 0.0);
             m.slime.size = 1;
-            Entity::PathMob(m)
+            Entity::PathMob(Box::new(m))
         }
-        _ => Entity::PathMob(w.new_animal(kind, 0.0, 0.0, 0.0)),
+        _ => Entity::PathMob(Box::new(w.new_animal(kind, 0.0, 0.0, 0.0))),
     };
     // prepareEntityForSpawning with a next entry: `entity.writeNbtIfNotMount(nbt)`, its properties put over it, `entity.readNbt(nbt)`
     if let Some(props) = s.next_entry.as_ref().and_then(|n| n.properties.as_ref()) {

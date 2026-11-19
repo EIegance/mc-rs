@@ -42,7 +42,7 @@ fn field(live: bool) -> (World, PlayerEntity) {
 fn pig(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Pig, x, 50.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 50.0, z, 0.0, 0.0);
-    w.add_entity_id(Entity::PathMob(m)).expect("a pig")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("a pig")
 }
 
 fn uuid_of(w: &World, id: u64) -> (i64, i64) {

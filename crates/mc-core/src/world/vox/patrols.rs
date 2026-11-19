@@ -975,7 +975,7 @@ mod tests {
             v.prof = Prof::Guard;
             v.guard = Some(new_guard(&cfg, i as i64));
             m.vil.vox = Some(super::share(v));
-            w.add_loaded_entity(Entity::PathMob(m));
+            w.add_loaded_entity(Entity::PathMob(Box::new(m)));
             ids.push(w.next_entity_id);
         }
         (w, ids)
@@ -1068,7 +1068,7 @@ mod tests {
     fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
         let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-        w.add_entity_id(Entity::PathMob(m)).expect("added")
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
     }
 
     fn ctx(m: &PathMob) -> AnimalCtx {

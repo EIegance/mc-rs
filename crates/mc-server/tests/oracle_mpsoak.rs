@@ -110,7 +110,7 @@ fn run_mpsoak(golden: &str, expect_ticks: usize, expect_log: &[&str], checks: &[
             run.server.world_edit_in_at(-1, t, |w| {
                 let mut m = w.new_animal(mc_core::entity::MobKind::ZombiePigman, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(w.add_entity(Entity::PathMob(m)));
+                assert!(w.add_entity(Entity::PathMob(Box::new(m))));
             });
         }
         // boxes of blocks the probe set in the Nether (flags 2)

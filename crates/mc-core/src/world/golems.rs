@@ -546,7 +546,7 @@ impl World {
             self.set_block_with_metadata(x, y - 2, z, 0, 0, 2);
             let mut g = self.new_snow_golem(0.0, 0.0, 0.0);
             Self::set_position_and_angles(&mut g.base, &mut g.living, x as f64 + 0.5, y as f64 - 1.95, z as f64 + 0.5, 0.0, 0.0);
-            self.add_entity(Entity::PathMob(g));
+            self.add_entity(Entity::PathMob(Box::new(g)));
             self.update_neighbors(x, y, z, 0);
             self.update_neighbors(x, y - 1, z, 0);
             self.update_neighbors(x, y - 2, z, 0);
@@ -573,7 +573,7 @@ impl World {
                 let mut g = self.new_iron_golem(0.0, 0.0, 0.0);
                 g.living.golem_player_created = true;
                 Self::set_position_and_angles(&mut g.base, &mut g.living, x as f64 + 0.5, y as f64 - 1.95, z as f64 + 0.5, 0.0, 0.0);
-                self.add_entity(Entity::PathMob(g));
+                self.add_entity(Entity::PathMob(Box::new(g)));
                 // 120 x addParticle("snowballpoof", x + nextDouble(), y - 2 + nextDouble() * 3.9, z + nextDouble(), 0, 0, 0)
                 for _ in 0..120 {
                     self.random.next_double();

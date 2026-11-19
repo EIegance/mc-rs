@@ -40,7 +40,7 @@ fn a_roosting_bat_presses_neither_a_wooden_plate_nor_a_string_but_a_zombie_press
             let t = server.net().ticks + 1;
             let e = match who {
                 "bat" => Entity::Bat(server.world.new_bat(x as f64 + 0.5, by as f64 + 0.1, z as f64 + 0.5)),
-                _ => Entity::PathMob(server.world.new_animal(MobKind::Zombie, x as f64 + 0.5, by as f64, z as f64 + 0.5)),
+                _ => Entity::PathMob(Box::new(server.world.new_animal(MobKind::Zombie, x as f64 + 0.5, by as f64, z as f64 + 0.5))),
             };
             assert!(server.add_entity_at(e, t), "the {who} at {x} {z}");
         }

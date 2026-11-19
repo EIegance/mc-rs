@@ -46,7 +46,7 @@ fn zombies(w: &mut World, total: i32) {
         let (x, z) = (f64::from(c.0) - 28.5 + 3.0 * f64::from(i / cs.len() as i32), f64::from(c.2) - 3.0);
         let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-        w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
     }
 }
 

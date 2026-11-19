@@ -1388,7 +1388,7 @@ pub enum Entity {
     Fireball(FireballEntity),
     XpOrb(XpOrbEntity),
     Bat(BatEntity),
-    PathMob(PathMob),
+    PathMob(Box<PathMob>),
     Player(Box<PlayerEntity>),
     /// `EnderEyeEntity` (an eye of ender thrown towards the nearest stronghold).
     EnderEye(EnderEyeEntity),
@@ -4598,7 +4598,7 @@ impl Entity {
     /// entity's `yOffset` (`eye_height` here), the angles are the entity's own (an item has no pitch).
     pub fn place_at(&mut self, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
         match self {
-            Entity::PathMob(m) => crate::world::PortalSubject::place(m, x, y, z, yaw, pitch),
+            Entity::PathMob(m) => crate::world::PortalSubject::place(&mut **m, x, y, z, yaw, pitch),
             Entity::Item(i) => crate::world::PortalSubject::place(i, x, y, z, yaw, 0.0),
             other => {
                 let b = other.base_mut();

@@ -77,7 +77,7 @@ fn reversals(xs: &[f64]) -> usize {
 /// Takes a villager out of the map (its base for the claim calls); the claims need no ticking.
 fn base_of(w: &mut World, id: u64) -> crate::entity::PathMob {
     let Some(Entity::PathMob(m)) = w.entity_map.remove(&id) else { panic!("a mob") };
-    m
+    *m
 }
 
 // ---- the claim rules -------------------------------------------------------------------------------------------------------------------------------------------

@@ -426,7 +426,7 @@ impl World {
             self.set_breeding_age(base, living, k, age, -24000);
         }
         Self::set_position_and_angles(&mut a.base, &mut a.living, x, y, z, 0.0, 0.0);
-        self.add_entity_id(Entity::PathMob(a));
+        self.add_entity_id(Entity::PathMob(Box::new(a)));
     }
 }
 

@@ -3309,7 +3309,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let (mut server, mut c) = hurt_game(tmp.path());
             let (x, y, z) = (c.eye.0, c.eye.1 - 1.62, c.eye.2);
-            let zombie = mc_core::entity::Entity::PathMob(server.host.server.world.new_animal(mc_core::entity::MobKind::Zombie, x + 1.0, y, z));
+            let zombie = mc_core::entity::Entity::PathMob(Box::new(server.host.server.world.new_animal(mc_core::entity::MobKind::Zombie, x + 1.0, y, z)));
             let t = server.host.server.net().ticks + 1;
             assert!(server.host.server.add_entity_at(zombie, t));
             run(&mut server, &mut c, 120);
@@ -4486,7 +4486,7 @@ mod tests {
         let before = squid_ids(server);
         let mut m = server.host.server.world.new_animal(MobKind::Squid, x, y, z);
         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 90.0, 0.0);
-        assert!(server.host.server.add_entity_at(Entity::PathMob(m), t));
+        assert!(server.host.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
         server.step();
         squid_ids(server).into_iter().find(|i| !before.contains(i)).expect("the new squid")
     }

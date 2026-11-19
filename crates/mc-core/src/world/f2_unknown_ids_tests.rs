@@ -176,7 +176,7 @@ fn unknown_blocks_do_not_panic_water_explosions_or_walking_mobs() {
     // a villager walking into one
     let mut m = w.new_villager(0, 0.5, 61.0, 1.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 61.0, 1.5, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     for t in 1..=80 {
         w.time = t;
         w.do_scheduled_ticks(false);
@@ -242,7 +242,7 @@ fn a_vox_record_of_a_newer_format_is_kept_raw_and_never_rewritten() {
     w.vox = Some(Box::new(VoxWorld::new(std::sync::Arc::new(VoxConfig::default()))));
     let mut m = w.new_villager(0, 5.5, 61.0, 5.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 5.5, 61.0, 5.5, 0.0, 0.0);
-    let mut saved = crate::entity_nbt::write_entity(&Entity::PathMob(m)).expect("saved");
+    let mut saved = crate::entity_nbt::write_entity(&Entity::PathMob(Box::new(m))).expect("saved");
     let mut vox = NbtCompound::new();
     vox.put("V", Nbt::Byte(99));
     vox.put("Fam", Nbt::Int(-1));
@@ -311,7 +311,7 @@ fn a_vox_record_with_an_unknown_profession_is_kept_raw() {
     w.vox = Some(Box::new(VoxWorld::new(std::sync::Arc::new(VoxConfig::default()))));
     let mut m = w.new_villager(0, 5.5, 61.0, 5.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 5.5, 61.0, 5.5, 0.0, 0.0);
-    let mut saved = crate::entity_nbt::write_entity(&Entity::PathMob(m)).expect("saved");
+    let mut saved = crate::entity_nbt::write_entity(&Entity::PathMob(Box::new(m))).expect("saved");
     let mut vox = NbtCompound::new();
     vox.put("V", Nbt::Byte(crate::world::vox::nbt::VERSION as i8));
     vox.put("Fam", Nbt::Int(-1));

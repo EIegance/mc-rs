@@ -21,7 +21,7 @@ impl World {
         let mut w = self.new_animal(crate::entity::MobKind::Witch, 0.0, 0.0, 0.0);
         Self::set_position_and_angles(&mut w.base, &mut w.living, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.0, 0.0);
         self.initialize_kind(&mut w);
-        self.add_entity(Entity::PathMob(w));
+        self.add_entity(Entity::PathMob(Box::new(w)));
     }
 
     /// `WitchEntity.mobTick()` before `super.mobTick()` (server): a drinking witch finishes after `drinkTimeLeft` ticks (the

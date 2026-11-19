@@ -67,7 +67,7 @@ fn run_village(file: &str, ticks_wanted: usize, time_of_day: Option<i64>) {
             let w = &mut run.server.world;
             let mut m = w.new_villager(prof, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
         }
         // a villager removed by the probe (Entity.remove(): flagged dead, the world drops it in its pass; variant leftvillager)
         for r in run.records.iter().filter(|r| r.op == "mkill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
@@ -81,7 +81,7 @@ fn run_village(file: &str, ticks_wanted: usize, time_of_day: Option<i64>) {
             let w = &mut run.server.world;
             let mut m = w.new_animal(mc_core::entity::MobKind::Zombie, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
         }
         set_identities(&mut run, k);
         run.server.tick();

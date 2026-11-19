@@ -2760,7 +2760,7 @@ impl World {
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
         if kind == MobKind::Horse {
             // addEntity, then initialize (the group's data shared)
-            let id = self.add_entity_id(crate::entity::Entity::PathMob(m)).expect("the horse was added");
+            let id = self.add_entity_id(crate::entity::Entity::PathMob(Box::new(m))).expect("the horse was added");
             self.initialize_horse(id);
             return;
         }
@@ -2771,7 +2771,7 @@ impl World {
         let g = m.living.random.next_gaussian();
         let amount = g * 0.05;
         m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
-        self.add_entity(crate::entity::Entity::PathMob(m));
+        self.add_entity(crate::entity::Entity::PathMob(Box::new(m)));
     }
 
     /// `new ChickenEntity(world)` at a position.
@@ -2800,7 +2800,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.push_transfer(Entity::PathMob(Box::new(old)), to);
             c.base.removed = true;
         }
     }
@@ -2884,7 +2884,7 @@ impl World {
             // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
             let mut old = c.clone();
             old.base.dimension = to;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.push_transfer(Entity::PathMob(Box::new(old)), to);
             c.base.removed = true;
             return;
         }
@@ -4085,7 +4085,7 @@ impl World {
             // VOX (alpha 2, E3): a baby of a pair a villager set in love is a kept animal
             self.vox_pens_on_baby(&mut ax.vil, mate, &mut child);
         }
-        self.add_entity(Entity::PathMob(child));
+        self.add_entity(Entity::PathMob(Box::new(child)));
         for _ in 0..7 {
             l.random.next_gaussian();
             l.random.next_gaussian();
@@ -4212,10 +4212,11 @@ impl World {
                 if !self.entity_alive(t) {
                     return false;
                 }
-                let assignable = matches!(
-                    (*target_type, self.entity_map.get(&t)),
-                    (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))) | (Some(TargetKind::Villager), Some(Entity::PathMob(PathMob { kind: MobKind::Villager, .. })))
-                );
+                let assignable = match (*target_type, self.entity_map.get(&t)) {
+                    (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))) => true,
+                    (Some(TargetKind::Villager), Some(Entity::PathMob(v))) => v.kind == MobKind::Villager,
+                    _ => false,
+                };
                 if !assignable {
                     return false;
                 }

@@ -160,13 +160,13 @@ mod tests {
         // a mob built from the server's data
         set_packs(&[("deep.mcsp".to_string(), pack(1.5))]);
         let mut w = mc_core::world::World::new(false);
-        let mut e = Entity::PathMob(w.new_animal(mc_core::entity::MobKind::Zombie, 0.0, 70.0, 0.0));
+        let mut e = Entity::PathMob(Box::new(w.new_animal(mc_core::entity::MobKind::Zombie, 0.0, 70.0, 0.0)));
         apply(&mut e, "deep:cave_zombie");
         let Entity::PathMob(m) = &e else { panic!() };
         assert_eq!(render_scale(m.living.variant.as_ref()), 1.5);
         assert!((m.base.height - 1.8 * 1.5).abs() < 1e-5);
         // an unknown key leaves the mob alone
-        let mut e = Entity::PathMob(w.new_animal(mc_core::entity::MobKind::Zombie, 0.0, 70.0, 0.0));
+        let mut e = Entity::PathMob(Box::new(w.new_animal(mc_core::entity::MobKind::Zombie, 0.0, 70.0, 0.0)));
         apply(&mut e, "nobody:home");
         let Entity::PathMob(m) = &e else { panic!() };
         assert!(m.living.variant.is_none());

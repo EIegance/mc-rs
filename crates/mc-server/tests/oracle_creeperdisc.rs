@@ -79,7 +79,7 @@ fn creeperdisc_matches_oracle() {
                     let (kind, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
                     let mut m = run.server.world.new_animal(mob_kind(kind), x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                     mob_ids.push(*run.server.world.entity_order.last().expect("the new mob"));
                     mob_nids.push(run.server.world.entity_map[mob_ids.last().unwrap()].base().network_id);
                 }

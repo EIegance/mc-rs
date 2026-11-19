@@ -296,7 +296,7 @@ mod tests {
     fn villager(w: &mut World, x: f64, z: f64) -> u64 {
         let mut m = w.new_villager(0, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         w.next_entity_id
     }
 
@@ -494,7 +494,7 @@ mod tests {
         if !name.is_empty() {
             a.living.custom_name = mc_jvm::JString::from(name);
         }
-        w.add_loaded_entity(Entity::PathMob(a));
+        w.add_loaded_entity(Entity::PathMob(Box::new(a)));
         w.next_entity_id
     }
 

@@ -602,7 +602,7 @@ pub fn make_mob(w: &mut mc_core::world::World, kind: i32, x: f64, y: f64, z: f64
     };
     let mut m = w.new_animal(mk, x, y, z);
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-    Entity::PathMob(m)
+    Entity::PathMob(Box::new(m))
 }
 
 /// The `pse` records of this tick (the piston scenarios of the moved entities' `Entity.move` tail, `ScenarioPistfire` / `ScenarioPistportal`):

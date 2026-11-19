@@ -45,7 +45,7 @@ impl World {
     pub(super) fn infested_on_broken(&mut self, x: i32, y: i32, z: i32) {
         let mut s = self.new_animal(MobKind::Silverfish, 0.0, 0.0, 0.0);
         Self::set_position_and_angles(&mut s.base, &mut s.living, x as f64 + 0.5, y as f64, z as f64 + 0.5, 0.0, 0.0);
-        let id = self.add_entity_id(Entity::PathMob(s));
+        let id = self.add_entity_id(Entity::PathMob(Box::new(s)));
         if let Some(id) = id {
             if let Some(Entity::PathMob(s)) = self.entity_map.get(&id) {
                 Self::mob_animate_spawn(&s.living);

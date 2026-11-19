@@ -33,7 +33,7 @@ fn make_mob(w: &mut World, kind: i32, x: f64, y: f64, z: f64, yaw: f32) -> Entit
     };
     let mut m = w.new_animal(mk, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-    Entity::PathMob(m)
+    Entity::PathMob(Box::new(m))
 }
 
 /// Replays this tick's records (before the tick).
@@ -55,7 +55,7 @@ pub fn apply(run: &mut Run, t: i32) {
                     m.living.wither.as_mut().expect("a wither").invulnerability = 220;
                     m.living.health = m.living.max_health / 3.0f32;
                 }
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
             "wmove" => {
                 let (nid, x, y, z, yaw) = (r.v(1).i(), r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());

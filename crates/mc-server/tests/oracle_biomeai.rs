@@ -58,7 +58,7 @@ fn biomeai_matches_oracle() {
                 other => panic!("placed entity {other} is not known"),
             };
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(Box::new(m)), t));
         }
         // the probe's box and platforms, set (flags 2) before the tick they are recorded at
         for r in run.records.iter().filter(|r| r.op == "wfill" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

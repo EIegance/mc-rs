@@ -154,7 +154,7 @@ pub(super) fn build_with(n: i32, per: i32, cols: i32, radius: i32, bell: bool) -
                 vv.guard = Some(crate::world::vox::guards::new_guard(&VoxConfig::default(), 0));
             }
             m.vil.vox = Some(crate::world::vox::share(vv));
-            w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+            w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
             id += 1;
         }
     }

@@ -64,7 +64,7 @@ fn add_enderman(w: &mut World, x: f64, target: Option<u64>) -> u64 {
     m.base.on_ground = true;
     m.mob.walk_target = target;
     m.living.set_ender_angry(target.is_some());
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 fn state(w: &World, id: u64) -> (Option<u64>, f64, f64) {

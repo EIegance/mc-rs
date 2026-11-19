@@ -1273,7 +1273,7 @@ fn end_island_decorate(world: &mut World, rnd: &JavaRandom, cfg: &GenConfig, x: 
         World::set_position_and_angles(&mut d.base, &mut d.living, 0.0, 128.0, 0.0, yaw, 0.0);
         // (recorded where the entity stands: `setPositionAndAngles` adds the eye height)
         world.end_entities.push(("EnderDragon".to_string(), d.base.x, d.base.y, d.base.z, yaw));
-        world.add_entity(crate::entity::Entity::PathMob(d));
+        world.add_entity(crate::entity::Entity::PathMob(Box::new(d)));
     }
 }
 

@@ -243,7 +243,7 @@ impl World {
             // random sequence after it differs from vanilla's; user 2026-11-08: a bat spawner must work, not stop the server)
             // Entities.createSilently(type, world) (a mob's constructor draws Math.random(); a cart's nothing)
             let mut e = match kind {
-                SpawnKind::Mob(k) => Entity::PathMob(self.new_animal(k, 0.0, 0.0, 0.0)),
+                SpawnKind::Mob(k) => Entity::PathMob(Box::new(self.new_animal(k, 0.0, 0.0, 0.0))),
                 SpawnKind::Bat => Entity::Bat(self.new_bat(0.0, 0.0, 0.0)),
                 SpawnKind::Cart(v) => self.new_minecart(v, 0.0, 0.0, 0.0),
             };

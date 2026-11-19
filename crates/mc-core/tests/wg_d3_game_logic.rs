@@ -228,7 +228,7 @@ fn the_void_is_64_below_the_world_floor() {
     }
     let mut pig = w.new_animal(MobKind::Pig, 8.5, -100.0, 8.5);
     World::set_position_and_angles(&mut pig.base, &mut pig.living, 8.5, -100.0, 8.5, 0.0, 0.0);
-    assert!(w.add_entity(Entity::PathMob(pig)));
+    assert!(w.add_entity(Entity::PathMob(Box::new(pig))));
     let id = *w.entity_order.last().unwrap();
     ticks_at(&mut w, 60, (8.5, -100.0, 8.5));
     let e = w.entity_map.get(&id).expect("still there");
@@ -238,7 +238,7 @@ fn the_void_is_64_below_the_world_floor() {
     let mut w = tall_world(2);
     let mut pig = w.new_animal(MobKind::Pig, 8.5, -200.0, 8.5);
     World::set_position_and_angles(&mut pig.base, &mut pig.living, 8.5, -200.0, 8.5, 0.0, 0.0);
-    assert!(w.add_entity(Entity::PathMob(pig)));
+    assert!(w.add_entity(Entity::PathMob(Box::new(pig))));
     let id = *w.entity_order.last().unwrap();
     ticks_at(&mut w, 80, (8.5, -200.0, 8.5));
     assert!(w.entity_map.get(&id).is_none_or(|e| e.base().removed || gone_living(e)), "the pig at -200 fell out of the world");
@@ -254,7 +254,7 @@ fn the_void_is_64_below_the_world_floor() {
     }
     let mut pig = v.new_animal(MobKind::Pig, 8.5, -70.0, 8.5);
     World::set_position_and_angles(&mut pig.base, &mut pig.living, 8.5, -70.0, 8.5, 0.0, 0.0);
-    assert!(v.add_entity(Entity::PathMob(pig)));
+    assert!(v.add_entity(Entity::PathMob(Box::new(pig))));
     let id = *v.entity_order.last().unwrap();
     for _ in 0..80 {
         v.tick_sandbox(vec![(8.5, -70.0, 8.5)]);

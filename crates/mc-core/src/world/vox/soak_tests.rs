@@ -62,7 +62,7 @@ fn spawn(w: &mut World, x: f64, z: f64, make: impl FnOnce(&mut PathMob)) -> u64 
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     make(&mut m);
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 fn player(w: &mut World, x: f64, z: f64) -> u64 {
@@ -85,7 +85,7 @@ fn zombies(w: &mut World, at: (f64, f64)) {
         let (x, z) = (at.0 + i as f64, at.1);
         let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-        w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
     }
 }
 

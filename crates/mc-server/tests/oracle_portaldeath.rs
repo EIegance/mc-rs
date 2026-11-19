@@ -63,7 +63,7 @@ fn portaldeath_matches_oracle() {
             run.server.world_edit_in_at(-1, t, |w| {
                 let mut m = w.new_animal(mc_core::entity::MobKind::ZombiePigman, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(w.add_entity(Entity::PathMob(m)));
+                assert!(w.add_entity(Entity::PathMob(Box::new(m))));
             });
         }
         for r in run.records.iter().filter(|r| r.op == "setb" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

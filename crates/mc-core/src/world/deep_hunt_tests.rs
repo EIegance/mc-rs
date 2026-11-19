@@ -54,7 +54,7 @@ fn add_mob(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64) -> u64 {
     let mut m = w.new_animal(kind, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     m.base.on_ground = true;
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 fn dist(w: &World, a: u64, b: u64) -> Option<f64> {

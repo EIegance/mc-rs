@@ -37,6 +37,6 @@ pub fn apply(run: &mut Run, t: i32) {
                 h.set_flag(4, true);
             }
         }
-        assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+        assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
     }
 }

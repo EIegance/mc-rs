@@ -60,7 +60,7 @@ pub fn apply(run: &mut Run, t: i32) {
                 if r.v(6).i() == 1 {
                     mc_core::world::World::mob_set_equipment(&mut m, 0, Some(mc_core::item::ItemStack::new(261, 1, 0)));
                 }
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
             "npkill" => {
                 // Entity.remove() between ticks: flagged dead; the world's pass drops it

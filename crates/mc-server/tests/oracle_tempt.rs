@@ -47,7 +47,7 @@ fn tempt_matches_oracle() {
                 let w = &mut run.server.world;
                 let mut m = w.new_animal(kind, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
         }
         if t == 80 || t == 140 {
