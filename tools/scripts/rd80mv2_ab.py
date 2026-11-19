@@ -20,7 +20,7 @@ import chunk_insert_bench as cb  # noqa: E402
 from rd80_mem_ab import png_diff  # noqa: E402
 
 SIDES = {"A": {"MC_CP3_OFF": os.environ.get("RD80MV2_OFF", "regsettle,regextra")}, "B": {}}
-SHOW = ("l_water", "t_render", "t_list", "t_wsort", "tsort", "terrain", "cull", "cull_filter", "cull_apply", "l_blockent", "ticks")
+SHOW = ("l_water", "t_render", "t_list", "t_wsort", "tsort", "terrain", "cull", "cull_filter", "cull_apply", "cull_extra", "l_blockent", "ticks")
 
 
 def main():
