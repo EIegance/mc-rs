@@ -165,9 +165,9 @@ pub(crate) fn own_block_row(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, top: bool
         if let Some(i) = plain {
             let rule_block = get(cx.cur, &format!("{p}.surface_rules[{i}].{}", if top { "top" } else { "filler" })).and_then(Value::as_i64);
             if rule_block != cur.as_i64() {
-                ui.weak(format!("Surface rule {} (no conditions) sets these blocks and wins over this one.", i + 1));
+                ui.weak(format!("Surface rule {} (no conditions) wins over this.", i + 1));
             } else if base_meta(cx.cur, sel, top) != 0 {
-                ui.weak(format!("The data is kept in surface rule {} (no conditions).", i + 1));
+                ui.weak(format!("Data kept in surface rule {} (no conditions).", i + 1));
             }
         }
         show_issues(ui, &bad);

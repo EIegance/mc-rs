@@ -216,15 +216,15 @@ pub fn size_no_effect(cur: &Value, id: i64) -> Option<&'static str> {
     }
     let rows: Vec<&Value> = arr(cur, "layers.placements").iter().filter(|e| e.get("biome").and_then(Value::as_i64) == Some(id)).collect();
     Some(if !rows.is_empty() && !rows.iter().any(|e| in_temperate(e)) {
-        "No effect: Size works on temperate land only, and this biome is placed in snowy regions only."
+        "No effect: placed in snowy regions only"
     } else if !rows.is_empty() {
-        "No effect: the weight is 0, so nothing is placed."
+        "No effect: the weight is 0"
     } else if arr(cur, "layers.rare_variants").iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
-        "No effect: a rare variant (an island or a patch inside its parent) is placed by its odds, not by Size."
+        "No effect: rare variants are placed by odds"
     } else if arr(cur, "layers.sub_biomes").iter().any(|e| e.get("biome").and_then(Value::as_i64) == Some(id)) {
-        "No effect: a sub-biome is placed inside its parent after the size step."
+        "No effect: sub-biomes run after the size step"
     } else {
-        "No effect: this biome has no weight in the temperate pick (add a Weighted pick row)."
+        "No effect: no weight in the temperate pick"
     })
 }
 
@@ -282,33 +282,36 @@ pub fn placed_by_row(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
     ui.label("Placed by").on_hover_text("How the land layers put this biome in the world: a row of the weighted pick (with its weight and Size, edited here too), a rare variant rule or a sub-biome rule. The rows themselves are on the Surface biomes page, Placement.");
     ui.vertical(|ui| {
         let rows = placement_rows(cx.cur, id);
-        ui.horizontal_wrapped(|ui| {
-            match rows.first() {
-                Some(&i) => {
-                    let e = &arr(cx.cur, "layers.placements")[i];
-                    let climate = CLIMATES.iter().find(|c| c.0 == e.get("climate").and_then(Value::as_str).unwrap_or("temperate")).map_or("Temperate regions", |c| c.1);
-                    ui.label(format!("Weighted pick ({climate}), weight"));
+        match rows.first() {
+            Some(&i) => {
+                let e = &arr(cx.cur, "layers.placements")[i];
+                let climate = CLIMATES.iter().find(|c| c.0 == e.get("climate").and_then(Value::as_str).unwrap_or("temperate")).map_or("Temperate regions", |c| c.1);
+                ui.weak(format!("Weighted pick: {climate}"));
+                ui.horizontal(|ui| {
+                    ui.label("Weight");
                     num(ui, cx, &format!("layers.placements[{i}].weight"), WEIGHT, WEIGHT_TIP, ops);
                     if in_temperate(e) {
-                        ui.weak(format!("= {} of temperate land,", share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0))));
+                        ui.weak(format!("= {} of temperate land", share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0))));
                     }
-                }
-                None => {
-                    ui.label("Not in the weighted pick,");
-                }
+                });
             }
+            None => {
+                ui.weak("Not in the weighted pick");
+            }
+        }
+        ui.horizontal(|ui| {
             ui.label("Size");
             size_control(ui, cx, id, ops);
-            if ui.link("Go to placement").on_hover_text("The Surface biomes page, Placement: all the rows that place biomes").clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(SCROLL_TO_WEIGHTS), true));
-                ops.push(Op::Focus("goto:surface".into()));
-            }
         });
         if rows.len() > 1 {
             ui.weak(format!("{} more weighted rows of this biome (Placement)", rows.len() - 1));
         }
         for line in other_placement_lines(cx.cur, id) {
             ui.weak(line);
+        }
+        if ui.link("Go to placement").on_hover_text("The Surface biomes page, Placement: all the rows that place biomes").clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(SCROLL_TO_WEIGHTS), true));
+            ops.push(Op::Focus("goto:surface".into()));
         }
     });
     ui.end_row();

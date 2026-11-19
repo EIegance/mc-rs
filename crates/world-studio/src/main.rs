@@ -2384,14 +2384,16 @@ impl App {
         // (studio UX audit 1) a problem anywhere in the draft pauses every preview: say so above them, with the problem and a way to it
         if let Some((text, target)) = ui_pages::paused_banner(cx.cur, cx.issues) {
             egui::Frame::NONE.fill(p.raised).stroke(egui::Stroke::new(1.0, p.warn)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(t) = target.filter(|t| *t != page) {
-                        if ui.small_button(format!("Go to {}", t.title())).on_hover_text("Open the page of this problem; the previews update once it is fixed").clicked() {
-                            ops.push(Op::Focus(format!("goto:page={}", t.title())));
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(t) = target.filter(|t| *t != page) {
+                            if ui.small_button(format!("Go to {}", t.title())).on_hover_text("Open the page of this problem; the previews update once it is fixed").clicked() {
+                                ops.push(Op::Focus(format!("goto:page={}", t.title())));
+                            }
                         }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(format!("Preview paused: {text}")).color(p.warn)).truncate());
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(format!("Preview paused: {text}")).color(p.warn)).truncate());
+                        });
                     });
                 });
             });
