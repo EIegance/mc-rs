@@ -480,3 +480,32 @@ fn town_bench_sizes_more() {
         z::<TargetSelector>(),
     );
 }
+
+#[test]
+fn town_bench_sizes_living() {
+    if std::env::var_os("TOWN_SIZES").is_none() {
+        return;
+    }
+    use crate::entity::*;
+    use std::mem::size_of as z;
+    panic!(
+        "SIZES3 horse {} equip5 {} itemstack {} optitem {} loot {} damageflags {} effects {} jstring {} random {} leashtag {} optnbt {} held_modlist {} variant {} hazard {} damage_records {} dormancy {} vs {}",
+        z::<HorseState>(),
+        z::<[Option<crate::item::ItemStack>; 5]>(),
+        z::<crate::item::ItemStack>(),
+        z::<Option<crate::item::ItemStack>>(),
+        z::<Loot>(),
+        z::<DamageFlags>(),
+        z::<mc_jvm::hash_map::JavaHashMap<EffectInstance, i32>>(),
+        z::<mc_jvm::JString>(),
+        z::<mc_jvm::JavaRandom>(),
+        z::<Option<LeashTag>>(),
+        z::<Option<crate::nbt::NbtCompound>>(),
+        z::<Held<ModList>>(),
+        z::<Option<std::sync::Arc<crate::variants::VariantTag>>>(),
+        z::<Option<Vec<HazardOp>>>(),
+        z::<Vec<(Option<(u64, bool)>, f32)>>(),
+        z::<Dormancy>(),
+        z::<crate::village::VillagerState>(),
+    );
+}
