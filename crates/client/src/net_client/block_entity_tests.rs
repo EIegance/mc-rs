@@ -566,6 +566,7 @@ fn a_spawner_event_restarts_the_delay_and_a_packet_resets_the_display_mob() {
     set_block(&mut w, 6, 70, 7, 52, 0);
     apply_update(&mut w, &spawner_packet(6, 70, 7, spawner_tag(57, Some(0))));
     let serial = spawner_of(&mut w, 6, 70, 7).display_serial;
+    let reads = mc_core::chunk::spawner_read_generation();
     assert!(w.client_block_event(6, 70, 7, 52, 1, 0));
     assert_eq!(spawner_of(&mut w, 6, 70, 7).delay, 200);
     // an event of another type changes nothing (`super.doEvent`)
@@ -589,6 +590,7 @@ fn a_spawner_event_restarts_the_delay_and_a_packet_resets_the_display_mob() {
     let s = spawner_of(&mut w, 6, 70, 7);
     assert!(s.next_entry.is_none() && s.potentials.is_none());
     assert_eq!(s.display_serial, serial.wrapping_add(2));
+    assert!(mc_core::chunk::spawner_read_generation() >= reads + 2, "each spawner tag read moves the generation");
 }
 
 fn tall_client() -> World {
