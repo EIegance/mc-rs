@@ -13,7 +13,7 @@ Updated 2026-11-18 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.m
 - Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). All A5 rows landed; batch 3 fixes in INTEG-B19.
 - LOD v2: plan `docs/extensions/lod/V2-PLAN.md` + `BEST-LOD-TECH.md`, `LOD-TECH-2-HORIZON.md`, `LOD-TECH-HARDENED.md` (build order). LOD-SEAM landed; V2-2 landed off by default; LK-7, V2-1 shelved; dither opt-in.
 - User playtest notes: `docs/playtest/NOTES-0.7.13.md` (open items in QUEUE PLAYTEST-1115). Work queue: `docs/QUEUE.md`; closed rows in `docs/history/queue-*.md`.
-- VMs: `gcp` (default), `ibm` (delete ~2026-11-20), Oracle (disk too small for a full preland).
+- VMs: `gcp` (default, the only `--vm auto` candidate), `ibm` (retired 2026-11-19, delete 2026-11-20), Oracle (disk too small for a full preland).
 - Rules (memory): no spawning during a land; agents make their own worktree in `U:/mcwt/<name>`; graphics features off / lossless perf on; LODs client-side (discrete GPUs); no version kick; Fable sparingly.
 
 ## Areas (open the detail file only when the task needs it)

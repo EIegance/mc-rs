@@ -260,8 +260,8 @@ and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64
 | | |
 |---|---|
 | Machine | IBM Cloud VPC `mcrs-build`, Dallas 1 (us-south-1), bx2d-16x64: 16 vCPU, 62 GB RAM, 10 GB boot + 559 GB local NVMe (`/dev/vdb`, label `mcdata` on `/data`; `/home` and `/tmp` are bind mounts of it, fstab `nofail`) |
-| Login | `ssh -i ~/.ssh/ibm_build ubuntu@174.37.175.82` (floating IP); `remote.py` name `ibm`, in `AUTO_VMS` and `GOLDENS_VMS` |
-| Cost | the user's $200 IBM credit (30-day expiry), about $0.85/h: delete the VM and its floating IP before about 2026-11-20 and drop `ibm` from the lists |
+| Login | `ssh -i ~/.ssh/ibm_build ubuntu@174.37.175.82` (floating IP); `remote.py` name `ibm`. RETIRED 2026-11-19: out of `AUTO_VMS` and `GOLDENS_VMS`; explicit `--vm ibm` works until 2026-11-20 (`RETIRED_VMS`), then refuses |
+| Cost | the user's $200 IBM credit (30-day expiry), about $0.85/h: the user or coordinator deletes the VM and its floating IP on 2026-11-20 (the code does not touch it). Then drop the `ibm` row and `RETIRED_VMS` from remote.py |
 | Caution | a STOP from the console wipes the NVMe (a reboot keeps it): redo mkfs + mounts, the set-up and the goldens |
 
 Set-up, as done: the Azure recipe (apt list + clang lld), `remote.py sync HEAD --vm ibm`, `cloud_setup.sh -j 16` (71 s); goldens rsync GCP -> IBM with a temporary key (removed from both sides afterwards), 1120 entries / 49 GB in 49 min. First runs: clippy cold OK; `-p mc-server -k oracle_cmds3` 2 passed (cold build 1883 s).
