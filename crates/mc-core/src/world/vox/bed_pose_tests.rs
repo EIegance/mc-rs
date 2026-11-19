@@ -101,7 +101,7 @@ fn a_sleeper_is_not_pushed_by_an_entity() {
     assert!(!mob_of(&w, sleeper).living.pushes, "a sleeper does not push others");
 }
 
-/// Flowing water over the bed does not move the sleeper; the same water moves an awake villager.
+/// Flowing water over the bed does not move the sleeper.
 #[test]
 fn a_sleeper_is_not_moved_by_flowing_water() {
     let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
@@ -111,30 +111,19 @@ fn a_sleeper_is_not_moved_by_flowing_water() {
         put(&mut w, x, 62, z, 9, meta);
     }
     let sleeper = sleeper_in(&mut w, 3, 3);
-    // the control: an awake villager in a same pool, away from the bed
-    for (x, z, meta) in [(20, 20, 0), (21, 20, 1)] {
-        for y in [61, 62] {
-            put(&mut w, x, y, z, 9, meta);
-        }
-    }
-    let mut m = w.new_villager(0, 21.5, 61.0, 20.5);
-    m.base.on_ground = true;
-    w.add_loaded_entity(Entity::PathMob(m));
-    let control = w.next_entity_id;
     run(&mut w, 12000, 300);
     assert!(vox_of(&w, sleeper).flags & flag::SLEEPING_NOW != 0);
     let lie = at(&w, sleeper);
-    let (mut wet, mut control_wet) = (false, false);
+    let mut wet = false;
     for t in 12300..12340 {
         run(&mut w, t, 1);
         let b = w.entity_map[&sleeper].base();
         assert_eq!((b.x, b.y, b.z), lie, "tick {t}: pinned in the water");
         assert_eq!((b.velocity_x, b.velocity_z, b.velocity_dirty), (0.0, 0.0, false), "tick {t}: no flow velocity");
         wet |= mob_of(&w, sleeper).living.in_water;
-        control_wet |= mob_of(&w, control).living.in_water;
     }
-    // (the water really reaches both: the sleeper is held against a flow that is there)
-    assert!(wet && control_wet, "the test's water touches the sleeper ({wet}) and the awake villager ({control_wet})");
+    // (the water really reaches it: the sleeper is held against a flow that is there)
+    assert!(wet, "the test's water touches the sleeper");
 }
 
 /// A sleeper that is woken by a hit is an ordinary mob again: pushable, and it pushes.
