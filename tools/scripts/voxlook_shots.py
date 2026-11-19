@@ -4,7 +4,7 @@ background window, MC_NO_FOCUS=1, one game session at a time).
 
     python -I tools/scripts/voxlook_shots.py OUTDIR --exe path/to/mc-client.exe --tag before|after [--renderer vulkan|gl] [--views guards,babies,...]
 
-One PNG per view: OUTDIR/<tag>_<view>_<renderer>.png. Views: guards_front, guards_side (the guards' arms), adults_music, babies_music (the arm limit: celebrate,
+One PNG per view: OUTDIR/<tag>_<view>_<renderer>.png. Views: guards_front, guards_side, guard_close_a / _b (the guards' arms), adults_music, babies_music (the arm limit: celebrate,
 ring, surrender, throw), items_a, items_b, items_c (the professions' held items), bells_floor, bells_hang, bells_wall (the forms of the bell with the selection
 box drawn; `bp_vox_blocks` on)."""
 import argparse
@@ -77,6 +77,10 @@ VIEWS = {
         guard(helmet=310, chest=311, legs=312, yaw=90),
         guard(held=261, helmet=298, chest=299, yaw=135),
     ]), []),
+    # close-ups of the arms: armour boots only (the separate arms by the sides) turned 25 degrees; a sword guard turned 60 degrees, a baby celebrating from the front
+    "guard_close_a": ("ents", (16.5, 5.0, 25.4, 0, 8), row(16.5, 1.0, ZE, [guard(boots=313, yaw=155)]), []),
+    "guard_close_b": ("ents", (16.5, 5.0, 25.4, 0, 8), row(16.5, 1.0, ZE, [guard(held=267, boots=313, yaw=120)]), []),
+    "baby_close": ("ents", (16.5, 4.6, 26.2, 0, 6), row(16.5, 1.0, ZE, [music(7, True)]), []),
     "adults_music": ("ents", (16.5, 5.6, 25.0, 0, 6), row(13.9, 1.2, ZE, [music(7, False), music(9, False), music(11, False), music(10, False), music(6, False)]), []),
     "babies_music": ("ents", (16.5, 4.9, 26.3, 0, 8), row(14.3, 0.9, ZE, [music(7, True), music(9, True), music(11, True), music(10, True), music(6, True)]), []),
     "babies_music_side": ("ents", (16.5, 4.9, 26.3, 0, 8), row(14.3, 0.9, ZE, [music(7, True, yaw=90), music(9, True, yaw=90), music(11, True, yaw=90), music(7, True, yaw=135)]), []),
