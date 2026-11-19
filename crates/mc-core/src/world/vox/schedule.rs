@@ -203,6 +203,12 @@ impl World {
             if let Some(r) = self.vox_threat_pick(v, ax, e) {
                 return Some(r);
             }
+            // VOX-SCAFFOLD hook 3: a mason up on its pillar stays on its job until it is down (the flight above is let through: the rescue)
+            if v.prof == Prof::Mason {
+                if let Some(r) = self.vox_scaffold_override(e) {
+                    return Some(r);
+                }
+            }
         }
         if cfg.parts.village_life {
             if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
@@ -361,6 +367,10 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
+        // VOX-SCAFFOLD hook 3: a goal that is not the repair while the mason's pillar job runs: off the pillar, safely
+        if *phase != PHASE_REPAIR && self.vox.as_ref().is_some_and(|v| !v.rt.threat.scaf.jobs.is_empty()) {
+            self.vox_scaffold_rescue(e);
+        }
         // (AI-7: a closed gate among the next two cells of the path is opened)
         self.vox_gate_walk(e, nav);
         // AI-5 (M6, `stand.rs`): the stand cell is held while the goal runs; a villager a walker nudged steps aside first (the phase waits for it)

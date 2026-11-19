@@ -41,6 +41,7 @@ pub mod pens;
 pub mod plaza;
 pub mod poi;
 pub mod rules;
+pub mod scaffold;
 pub mod scan;
 pub mod schedule;
 pub mod show;

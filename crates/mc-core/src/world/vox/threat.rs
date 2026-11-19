@@ -20,6 +20,7 @@
 //!  9. (an unloaded village is frozen, user 2026-11-17: no off-screen strike, loss or repair credit; the director rolls and advances only while the
 //!     centre chunk is loaded)
 //! 10. `poi.rs` `vox_poi_hook_slow` (every block write): a block written into a ledger cell (`vox_threat_block_changed`).
+//! VOX-SCAFFOLD (`scaffold.rs`, its hooks are listed there): the masons' dirt pillars to reach a repair and to climb out of a hole.
 //!
 //! Client: nothing new. A ramping zombie holds dirt (its vanilla held item, synced by the vanilla equipment packet); a sapper looks like a creeper
 //! and hisses longer (its own fuse time). No text, no GUI.
@@ -212,6 +213,8 @@ pub struct ThreatRt {
     /// VOX-SIEGE: the live sieges' logistics by village id, and every siege-works cell of every village (`None`: rebuild at the next block write).
     pub siege: HashMap<i32, siege::SiegeRt>,
     pub works_cells: Option<HashSet<[i32; 3]>>,
+    /// VOX-SCAFFOLD: the masons' pillar jobs (`scaffold.rs`).
+    pub scaf: super::scaffold::ScafRt,
 }
 
 /// A block that stands in a mob's way (a wall).
@@ -469,6 +472,8 @@ impl World {
         }
         // VOX-SIEGE hook h: the works of a finished siege crumble
         self.vox_siege_works_tick(day, now);
+        // VOX-SCAFFOLD: the jobs of masons that are gone are forgotten (their blocks wait on the village's list)
+        self.vox_scaffold_prune();
     }
 
     fn vox_threat_set_act(&mut self, vi: usize, a: Act) {
@@ -1554,6 +1559,8 @@ impl World {
     pub(in crate::world) fn vox_threat_block_changed(&mut self, x: i32, y: i32, z: i32) {
         // VOX-SIEGE hook h: a block written into a siege-works cell
         self.vox_siege_block_changed(x, y, z);
+        // VOX-SCAFFOLD hook 4: a block somebody else wrote into a scaffold cell
+        self.vox_scaffold_block_changed(x, y, z);
         let Some(vox) = self.vox.as_deref_mut() else { return };
         if vox.rt.threat.cells.is_none() {
             let s: HashSet<[i32; 3]> = vox.villages.iter().flat_map(|r| r.threat.ledger.entries.iter().map(|e| e.pos)).collect();
@@ -1590,21 +1597,37 @@ impl World {
     /// Whether a mason has repairs to do now: its village's ledger holds entries, no strike and no alarm, and its day's quota is not used up.
     pub(in crate::world) fn vox_threat_repair_wanted(&self, e: &EntityBase, ax: &AnimalCtx) -> bool {
         let Some(vox) = self.vox.as_ref() else { return false };
-        if vox.villages.iter().all(|r| r.threat.ledger.is_empty()) {
+        // (VOX-SCAFFOLD hook 2: a village's scaffold list wants a mason as well: its dirt is taken away, no quota)
+        if vox.villages.iter().all(|r| r.threat.ledger.is_empty() && r.threat.scaffold.is_empty()) {
             return false;
         }
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
         let rec = &vox.villages[ri];
-        if rec.threat.act == Act::Strike || rec.threat.ledger.is_empty() || crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&rec.id).copied(), self.time) {
+        if rec.threat.act == Act::Strike || (rec.threat.ledger.is_empty() && rec.threat.scaffold.is_empty()) || crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&rec.id).copied(), self.time) {
             return false;
         }
+        !rec.threat.scaffold.is_empty() || self.vox_threat_quota_left(e)
+    }
+
+    /// Whether the mason's day quota of repairs is not used up.
+    fn vox_threat_quota_left(&self, e: &EntityBase) -> bool {
         let day = self.day_time / 24000;
-        vox.rt.threat.quota.get(&e.id).is_none_or(|&(d, n)| d != day || n < damage::PER_MASON_PER_DAY)
+        self.vox.as_ref().is_some_and(|v| v.rt.threat.quota.get(&e.id).is_none_or(|&(d, n)| d != day || n < damage::PER_MASON_PER_DAY))
     }
 
     /// Hook 8: the mason's repair pick: its claimed entry, else the next in repair order that no other mason holds (claims are runtime: after a
     /// load, an alarm or the mason's death the entry is free again). Only masons repair; no materials are fetched or used.
     pub(in crate::world) fn vox_threat_repair_pick(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(u8, (i32, i32, i32))> {
+        // VOX-SCAFFOLD hook 2: the repairs first (while the day's quota lasts), then the scaffold's dirt comes away
+        if self.vox_threat_quota_left(e) {
+            if let Some(r) = self.vox_threat_ledger_pick(e, ax) {
+                return Some(r);
+            }
+        }
+        self.vox_scaffold_pick(e, ax)
+    }
+
+    fn vox_threat_ledger_pick(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(u8, (i32, i32, i32))> {
         let now = self.time;
         let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
         // the recorded cells whose block is still junk: a cell above one of them waits for it (see `Ledger::footing_first`)
@@ -1635,7 +1658,7 @@ impl World {
     /// The cell a mason stands on to repair `t` (audit T9): beside it at its level, then one, two and three below (a hole high in a wall is
     /// worked from the ground at its foot, `repair_reach2`; never from the wall's top), last one above (a hole in the ground); per level the side
     /// nearest the mason (the village side of a wall). None found: the plain approach.
-    fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32), ri: Option<usize>) -> (i32, i32, i32) {
+    pub(in crate::world) fn vox_threat_repair_stand(&mut self, e: &EntityBase, t: (i32, i32, i32), ri: Option<usize>) -> (i32, i32, i32) {
         // an open ledger cell (a neighbouring hole of the same breach) is never a stand: it is a hole, or the next cell to repair
         let open = |w: &World, c: (i32, i32, i32)| ri.and_then(|ri| w.vox.as_ref()?.villages.get(ri)).is_some_and(|r| r.threat.ledger.has([c.0, c.1, c.2]));
         for dy in [0, -1, -2, -3, 1] {
@@ -1661,7 +1684,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_threat_repair_tick(
         &mut self,
-        e: &EntityBase,
+        e: &mut EntityBase,
         l: &mut LivingBase,
         nav: &mut Navigation,
         look: &mut LookControl,
@@ -1673,6 +1696,10 @@ impl World {
         let (tx, ty, tz) = target;
         let pos = [tx, ty, tz];
         let now = self.time;
+        // VOX-SCAFFOLD hook 1: the pillar, the work from its top, the removal, the climb out of a pit (`Normal`: the plain repair below)
+        if self.vox_scaffold_tick(e, l, nav, look, ax, pos, stand, timer) {
+            return;
+        }
         if dist2(e, f64::from(tx) + 0.5, f64::from(ty) + 0.5, f64::from(tz) + 0.5) > repair_reach2(e.y, ty) {
             let s = match *stand {
                 Some(s) => s,
@@ -2050,7 +2077,7 @@ impl World {
 
 /// The squared reach of a mason's repair from feet height `feet_y` at a cell of height `ty`: 3.5 blocks, 4.5 for a cell two or more above its
 /// feet (a wall hole three blocks up, worked from the ground at the wall's foot: audit T9).
-fn repair_reach2(feet_y: f64, ty: i32) -> f64 {
+pub(super) fn repair_reach2(feet_y: f64, ty: i32) -> f64 {
     if f64::from(ty) - feet_y >= 2.0 {
         4.5 * 4.5
     } else {
