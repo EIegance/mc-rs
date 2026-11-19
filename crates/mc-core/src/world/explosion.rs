@@ -806,6 +806,46 @@ impl World {
         out
     }
 
+    /// [`World::entities_in_box_of_by`] without the list: `f` is called, in the same order, for each entity in the map whose box meets `b` (no `except`, no
+    /// dragon parts, no carts; the spectator filter is the caller's: it is for players).
+    pub(super) fn for_each_in_box_of(&self, b: &Aabb, mask: u8, mut f: impl FnMut(u64, &Entity)) {
+        let (x0, x1) = (floor_d((b.min_x - 2.0) / 16.0), floor_d((b.max_x + 2.0) / 16.0));
+        let (z0, z1) = (floor_d((b.min_z - 2.0) / 16.0), floor_d((b.max_z + 2.0) / 16.0));
+        let mut y0 = floor_d((b.min_y - 2.0) / 16.0);
+        let mut y1 = floor_d((b.max_y + 2.0) / 16.0);
+        if y0 < 0 {
+            y0 = 0;
+            y1 = y1.max(y0);
+        }
+        if y1 >= 16 {
+            y1 = 15;
+            y0 = y0.min(y1);
+        }
+        for cx in x0..=x1 {
+            for cz in z0..=z1 {
+                let Some(s) = self.entity_sections.get(&(cx, cz)) else { continue };
+                if !s.has_any(mask) || !self.is_chunk_loaded_at(cx, cz) {
+                    continue;
+                }
+                for cy in y0 as usize..=y1 as usize {
+                    if !s.has(cy, mask) {
+                        continue;
+                    }
+                    for en in &s[cy] {
+                        if en.class & mask == 0 {
+                            continue;
+                        }
+                        if let Some(e) = self.entity_map.get(&en.id) {
+                            if e.base().shape.intersects(b) {
+                                f(en.id, e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// `plain`: the scan of [`World::entities_in_box_scan`] (a dragon's parts, the carts out of the map); otherwise only entities in the
     /// map that `keep` accepts.
     fn entities_in_box_scan_by(&self, except: Option<u64>, b: &Aabb, mask: u8, keep: impl Fn(&Entity) -> bool, plain: bool) -> Vec<u64> {

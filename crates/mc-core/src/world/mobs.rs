@@ -3579,8 +3579,9 @@ impl World {
         for i in to_start {
             self.goal_start(e, l, nav, &mut g.goals[i].1, ax);
         }
-        let active = g.active.clone();
-        for i in active {
+        // (the loop below never changes `g.active`: indexed, no copy of the list per tick)
+        for k in 0..g.active.len() {
+            let i = g.active[k];
             match &mut g.goals[i].1 {
                 Goal::Swim => {
                     if l.random.next_float() < 0.8f32 {
