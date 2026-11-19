@@ -1864,6 +1864,8 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
                     _ => [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
                 }
             }
+            // the VOX bell: its box follows how it hangs (playtest 0.7.16 item 14: a hanging bell's box was the floor bell's, 5 pixels under the model)
+            mc_core::bp_ext::vox_blocks::BELL => mc_core::bp_ext::vox_blocks::bell_shape(meta),
             // SkullBlock.updateShape (metadata & 7): the floor skull by default
             144 => match meta & 7 {
                 2 => [0.25, 0.25, 0.5, 0.75, 0.75, 1.0],
@@ -4147,6 +4149,8 @@ mod piston_sprite_tests {
 mod buried_tests;
 #[cfg(test)]
 mod unknown_tests;
+#[cfg(test)]
+mod bell_tests;
 
 /// CULL-FACES: the faces on the wall of a cell that look into a solid neighbour.
 #[cfg(test)]

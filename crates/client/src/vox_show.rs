@@ -158,6 +158,12 @@ pub fn swing_arms(g: &GuardGear, swinging: bool) -> ArmsMode {
     }
 }
 
+/// Whether a held item is a tool or a weapon of the long, diagonal kind (a hoe, a rod, a pickaxe, a sword, ...): a villager grips it out from the folded arms as a player
+/// holds it (`equipment_render::wielded`); everything else (ingots, books, a bone, shears ...) is shown flat in front of the arms.
+pub fn is_held_tool(id: i32) -> bool {
+    crate::equipment_render::wielded(id).0
+}
+
 /// Fills a client-side [`VoxVillager`] from the decoded metadata (index 17, 18).
 pub fn apply_meta(v: &mut VoxVillager, meta: &mc_core::vox_ext::view::Meta, activity: u8) {
     v.bandit = meta.bandit;
@@ -192,6 +198,80 @@ pub struct VoxPose {
     pub arms_x: Option<f32>,
     /// Replaces both legs' pitch (sitting: forward).
     pub legs_x: Option<f32>,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// the limit of the folded arms (playtest 0.7.16 item 12): the cross bar of the folded arms (8 x 4 pixels, the part of the box the hands rest on, `defs::villager`) is
+// as wide as the head, so an arm pose that turns it up far enough runs it through the face (a baby at the celebration's -2.7 had its arms in its head). Every pose's
+// pitch for the arms is limited to where the bar stays out of the head, whatever the pitch of the head. (The nose is left out: the vanilla folded arms already touch it
+// when the head bows.)
+
+/// The pivot of the folded arms in the model (pixels, y down, z forward negative): `VillagerModel.setupAnimation` sets y 3 and z -1.
+const ARMS_PIVOT: (f32, f32) = (3.0, -1.0);
+/// The cross bar of the folded arms relative to the pivot: y 2..6, z -2..2 (`defs::villager`: `addBox(-4, 2, -2, 8, 4, 4)`; the part's own y of 2 + 3 - 3 cancels).
+const BAR: [(f32, f32); 4] = [(2.0, -2.0), (2.0, 2.0), (6.0, 2.0), (6.0, -2.0)];
+/// The head (y -10..0, z -4..4) in the head's frame, and the gap kept from it, in pixels.
+const HEAD_BOX: [(f32, f32); 4] = [(-10.0, -4.0), (-10.0, 4.0), (0.0, 4.0), (0.0, -4.0)];
+const ARMS_GAP: f32 = 0.25;
+/// The vanilla folded pose: the limit never goes below it (up) and a pose less raised than it is left alone.
+pub const FOLDED_X: f32 = -0.75;
+
+fn turn(p: (f32, f32), a: f32) -> (f32, f32) {
+    // `ModelRenderer.render`'s rotateX in the (y, z) plane
+    let (s, c) = a.sin_cos();
+    (p.0 * c - p.1 * s, p.0 * s + p.1 * c)
+}
+
+/// Whether two convex quadrilaterals in the (y, z) plane overlap (separating axis test).
+fn overlap(a: &[(f32, f32); 4], b: &[(f32, f32); 4]) -> bool {
+    for poly in [a, b] {
+        for i in 0..4 {
+            let (p, q) = (poly[i], poly[(i + 1) % 4]);
+            let axis = (q.1 - p.1, p.0 - q.0);
+            let project = |pts: &[(f32, f32); 4]| pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                let d = v.0 * axis.0 + v.1 * axis.1;
+                (lo.min(d), hi.max(d))
+            });
+            let (alo, ahi) = project(a);
+            let (blo, bhi) = project(b);
+            if ahi <= blo || bhi <= alo {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether the cross bar of the folded arms, turned by `arms_x`, runs into the head turned by `head_x` (the head grown by [`ARMS_GAP`]).
+pub fn arms_hit_head(arms_x: f32, head_x: f32) -> bool {
+    let bar = BAR.map(|p| {
+        let q = turn(p, arms_x);
+        (ARMS_PIVOT.0 + q.0, ARMS_PIVOT.1 + q.1)
+    });
+    let grown = |b: [(f32, f32); 4]| {
+        let cy = b.iter().map(|p| p.0).sum::<f32>() / 4.0;
+        let cz = b.iter().map(|p| p.1).sum::<f32>() / 4.0;
+        b.map(|p| turn((p.0 + ARMS_GAP * (p.0 - cy).signum(), p.1 + ARMS_GAP * (p.1 - cz).signum()), head_x))
+    };
+    overlap(&bar, &grown(HEAD_BOX))
+}
+
+/// The most raised pitch of the arms at or below `arms_x` (more negative = higher) that keeps the bar out of the head turned by `head_x`: `arms_x` itself when it
+/// does, else the highest clear one down to the folded pose ([`FOLDED_X`]; a pose that is not raised past it is left as it is).
+pub fn clamp_arms_x(arms_x: f32, head_x: f32) -> f32 {
+    if arms_x >= FOLDED_X || !arms_hit_head(arms_x, head_x) {
+        return arms_x;
+    }
+    let (mut hit, mut clear) = (arms_x, FOLDED_X);
+    for _ in 0..12 {
+        let mid = 0.5 * (hit + clear);
+        if arms_hit_head(mid, head_x) {
+            hit = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    clear
 }
 
 /// The pose of an activity at `time` (`ticks + partialTick`).
@@ -789,5 +869,56 @@ mod tests {
         let plain = VoxLook::of(&v, 100, 0.0, 4);
         assert!(!shows_bobber(&plain));
         assert_eq!(pose_of(&plain), work_pose(100.0, 4, true));
+    }
+
+    /// Playtest 0.7.16 item 12: no pose of any activity (or intent, work stroke or fishing stance), at any time and with the head turned any way a villager's head goes,
+    /// has the cross bar of the folded arms in the head; the vanilla folded pose and every pose not raised past it are left as they are.
+    #[test]
+    fn no_arm_pose_runs_the_arms_into_the_head() {
+        let mut checked = 0;
+        let mut raised = 0;
+        for head in [-0.6f32, -0.3, 0.0, 0.2, 0.45, 0.75, 1.0] {
+            for k in 0..240 {
+                let time = k as f32 * 0.37;
+                let mut poses = Vec::new();
+                for a in 0..=act::MAX {
+                    poses.push(pose(a, time));
+                }
+                for i in 0..=intent::MAX {
+                    poses.push(intent_pose(i, time, 7));
+                }
+                for stir in [false, true] {
+                    poses.push(work_pose(time, k, stir));
+                }
+                for state in 0..8u8 {
+                    poses.push(fish_pose(state, time * 0.3, time));
+                }
+                for p in poses {
+                    let Some(x) = p.arms_x else { continue };
+                    let total_head = head + p.head_x;
+                    let c = clamp_arms_x(x, total_head);
+                    checked += 1;
+                    raised += usize::from(c < x - 1e-3);
+                    assert!(c >= x, "the limit only lowers the arms ({x} -> {c})");
+                    assert!(c <= FOLDED_X || (c - x).abs() < 1e-6, "a clamped pose is never above the folded one");
+                    // clear of the head, unless the folded pose itself touches it at this head pitch (the vanilla look)
+                    assert!(!arms_hit_head(c, total_head) || c == FOLDED_X, "arms {x} -> {c} with the head at {total_head} are in the head");
+                }
+            }
+        }
+        assert!(checked > 10_000 && raised > 100, "{checked} poses checked, {raised} limited");
+        // the vanilla fold and a modest swing around it are untouched, with the head level
+        assert_eq!(clamp_arms_x(-0.75, 0.0), -0.75);
+        assert_eq!(clamp_arms_x(-1.0, 0.0), -1.0);
+        assert_eq!(clamp_arms_x(0.2, 0.0), 0.2);
+        // the celebration's -2.7 (a baby's arms went into its head) and the surrender's -2.9 are held below the head
+        for x in [-2.7, -2.95, -2.9, -2.75, -3.5] {
+            let c = clamp_arms_x(x, 0.0);
+            assert!((-2.0..-1.2).contains(&c), "{x} -> {c}");
+            assert!(!arms_hit_head(c, 0.0));
+            assert!(arms_hit_head(x, 0.0), "{x} was in the head");
+        }
+        // a bowed head lowers the limit (the chin is where the arms would go), a raised head lifts it
+        assert!(clamp_arms_x(-2.7, 0.75) > clamp_arms_x(-2.7, 0.0) && clamp_arms_x(-2.7, -0.5) < clamp_arms_x(-2.7, 0.0));
     }
 }
