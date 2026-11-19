@@ -133,7 +133,7 @@ fn day(name: &str, balcony: bool, front_east: bool, detour: bool, spawns: &[(f64
             if let Some(wk) = w.vox.as_ref().and_then(|v| v.rt.walks.get(&id)) {
                 d.detours[i] = d.detours[i].max(wk.detours);
             }
-            if i == 0 && t % 150 == 0 {
+            if i == 0 && t % 60 == 0 && t < 900 || i == 0 && t % 300 == 0 {
                 let wk = w.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).map(|k| (k.detours, k.dead.len(), k.route.len(), k.gave_up));
                 d.trace += &format!("[{t}: {:.1},{:.1},{:.1} ph{} {wk:?}] ", p.0, p.1, p.2, phase(&w, id));
             }

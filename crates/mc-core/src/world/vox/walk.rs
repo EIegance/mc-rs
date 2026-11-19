@@ -239,7 +239,10 @@ impl World {
             self.vox_detour_plan(e, to, d2);
         }
         if let Some(c) = self.vox_route_leg(e) {
-            if self.nav_move_to(e, l, nav, f64::from(c.0) + 0.5, f64::from(c.1), f64::from(c.2) + 0.5, speed, safe_fall) {
+            let ok = self.nav_move_to(e, l, nav, f64::from(c.0) + 0.5, f64::from(c.1), f64::from(c.2) + 0.5, speed, safe_fall);
+            #[cfg(test)]
+            eprintln!("LEG t={} id={} at=({:.1},{:.1},{:.1}) leg={c:?} ok={ok}", self.time, e.id, e.x, e.shape.min_y, e.z);
+            if ok {
                 return true;
             }
             self.vox_route_drop(e.id);
@@ -395,6 +398,8 @@ impl World {
         let fresh = VoxWalk { to: cell, best: d2, since: now, seen: now, failed: [NO_CELL; 4], ..Default::default() };
         let w = vox.rt.walks.entry(id).or_insert_with(|| fresh.clone());
         if w.to != cell || now - w.seen > STALE || now < w.since {
+            #[cfg(test)]
+            eprintln!("WALKRESET t={now} id={id} to={:?}->{cell:?} stale={} route={}", w.to, now - w.seen, w.route.len());
             *w = fresh;
         }
         w.seen = now;

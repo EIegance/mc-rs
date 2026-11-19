@@ -182,6 +182,8 @@ impl World {
     /// Drops the walk's route (a waypoint could not be walked to).
     pub(in crate::world) fn vox_route_drop(&mut self, id: u64) {
         let now = self.time;
+        #[cfg(test)]
+        eprintln!("ROUTEDROP t={now} id={id}");
         if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&id)) {
             w.route.clear();
             w.best = f64::MAX;
