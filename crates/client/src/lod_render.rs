@@ -2269,7 +2269,8 @@ mod tests {
         // a job that read the old data and is still "running" when the data changes
         let old = mesh_job(&ing.store_handle(), &SectionCache::default(), k);
         ing.store().put(&ground(k, 12)).unwrap();
-        let new_version = ing.store().meta(k).unwrap().version;
+        // (a mesh's version is the section's and its neighbours' together: what a mesh job reads now)
+        let new_version = mesh_job(&ing.store_handle(), &SectionCache::default(), k).version;
         assert_ne!(old.version, new_version);
         view.queued.insert(k);
         view.meshes.submit(0, move || old);
@@ -2279,7 +2280,9 @@ mod tests {
         // a change that does not meet a job asks for nothing twice
         let jobs = view.stats().mesh_jobs;
         ing.store().put(&ground(k, 14)).unwrap();
-        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |v, _| v.versions.get(&k) == Some(&ing.store().meta(k).unwrap().version) && v.stats().queued == 0);
+        let latest = mesh_job(&ing.store_handle(), &SectionCache::default(), k).version;
+        assert_ne!(latest, new_version);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |v, _| v.versions.get(&k) == Some(&latest) && v.stats().queued == 0);
         assert!(view.stats().mesh_jobs - jobs <= 7, "the section and its neighbours: {} jobs", view.stats().mesh_jobs - jobs);
     }
 
@@ -2330,9 +2333,10 @@ mod tests {
         settle(&mut view, &mut rec, (0.0, 0.0), &p);
         assert!(!view.requeue_pending);
         let p2 = ViewParams { quality_px: 3.0, ..params(200.0, None) };
+        let plans_before = view.stats().plans;
         view.update(Instant::now(), (0.0, 0.0), &p2, &[], &mut rec);
         assert!(view.requeue_pending, "the numbers changed");
-        let plans = view.stats().plans;
-        drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| v.stats().plans > plans && !v.requeue_pending);
+        // (that update started the plan for the new numbers: the flag is taken when it is applied)
+        drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| !v.requeue_pending && v.stats().plans >= plans_before + 1);
     }
 }
