@@ -611,9 +611,22 @@ impl CullPass {
         })
     }
 
+    /// LOD load-in: the node is two or more levels coarser than its nearest point allows (its own children's level `level - 1` would not be accepted there
+    /// either). Such a node is never drawn as the stand-in of children that are not ready: a 32-block voxel over the ground that will be block-fine in a
+    /// moment reads as an enormous cube, and a hole (sky and fog) reads better than that. A node one level too coarse still stands in. Mirrored by
+    /// `lod_cull.wgsl` `too_coarse`; an accepted node is never too coarse.
+    pub fn too_coarse(&self, level: u32, nx: i32, nz: i32) -> bool {
+        if level < 2 {
+            return false;
+        }
+        let l1 = level - 1;
+        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac);
+        !((1u32 << l1) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (l1 - 1)) as f32)
+    }
+
     /// Whether the node of level `level` at (nx, nz) is the one drawn over its ground: ready, not refined, and every ancestor refined.
     pub fn keeps_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
-        if !nodes.contains(level, nx, nz) || self.refines(nodes, level, nx, nz) {
+        if !nodes.contains(level, nx, nz) || self.refines(nodes, level, nx, nz) || self.too_coarse(level, nx, nz) {
             return false;
         }
         let (mut l, mut x, mut z) = (level, nx, nz);
@@ -1128,15 +1141,53 @@ mod tests {
                     assert!(over <= 1, "overlap at ({x}, {z}) with 1 in {modulus} unready");
                 }
             }
-            // with every ancestor ready down to level 3 there is always something at level 3 or finer: no point is bare
+            // with every ancestor ready down to level 3 there is always something at level 3 or finer, except where that stand-in would be two or more
+            // levels too coarse for its distance (load-in: such a node draws nothing, a hole reads better than a giant voxel)
             for z in (0..1024).step_by(29) {
                 for x in (0..1024).step_by(31) {
-                    assert!(k.iter().any(|&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz), "hole at ({x}, {z}) with 1 in {modulus} unready");
+                    let covered = k.iter().any(|&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz);
+                    assert!(covered || p.too_coarse(3, x >> 8, z >> 8) || p.too_coarse(2, x >> 7, z >> 7), "hole at ({x}, {z}) with 1 in {modulus} unready");
                 }
             }
+            // and what is kept is never too coarse
+            assert!(k.iter().all(|&(l, nx, nz)| !p.too_coarse(l, nx, nz)));
         }
         // nothing ready: nothing drawn
         assert!(kept(&p, &NodeSet::default(), &nodes).is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_two_levels_too_coarse_draws_nothing_and_one_level_too_coarse_still_stands_in() {
+        // only levels 5..2 are ready (the join: the coarse pyramid is in, the fine nodes are not): quality 8 px, the camera in the corner of the top node
+        let nodes = all_nodes(0, 0, 3);
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        let p = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        let k = kept(&p, &set, &nodes);
+        // next to the camera the stand-in would be level 2 (voxels of 4 blocks over ground that wants 1): bare
+        assert!(!p.accepted(1, 0, 0) && p.too_coarse(2, 0, 0));
+        assert!(!k.iter().any(|&(l, nx, nz)| (10 >> (5 + l)) == nx && (10 >> (5 + l)) == nz), "no giant voxel over the camera: {k:?}");
+        // far away the same nodes are accepted and drawn
+        assert!(k.iter().any(|&(l, nx, nz)| (1000 >> (5 + l)) == nx && (1000 >> (5 + l)) == nz), "the far ground is still drawn: {k:?}");
+        // nothing kept is too coarse, and an accepted node never is
+        assert!(k.iter().all(|&(l, nx, nz)| !p.too_coarse(l, nx, nz)));
+        for &(l, nx, nz) in &nodes {
+            assert!(!p.accepted(l, nx, nz) || !p.too_coarse(l, nx, nz));
+        }
+        // one level too coarse stands in: with the level-1 nodes of a patch ready (level 0 missing) and the camera where level 1 is one step coarser than accepted
+        let mut near = NodeSet::default();
+        for &(l, x, z) in &all_nodes(0, 0, 4) {
+            if l >= 1 {
+                near.insert(l, x, z);
+            }
+        }
+        let k1 = kept(&p, &near, &all_nodes(0, 0, 4));
+        assert!(k1.iter().any(|&(l, nx, nz)| l == 1 && (10 >> 6) == nx && (10 >> 6) == nz), "level 1 over the camera stands in for level 0: {k1:?}");
+        // the seam: level 2 touching the cover is too coarse whatever the distance
+        let q = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
+        assert!(q.too_coarse(2, 4, 0) && !q.too_coarse(1, 8, 0));
     }
 
     #[test]

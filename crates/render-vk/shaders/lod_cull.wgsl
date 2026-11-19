@@ -168,6 +168,16 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
     return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
+// LOD load-in: the node is two or more levels coarser than its nearest point allows (the level below it would not be accepted there either): it is never drawn
+// as the stand-in of children that are not ready (cull.rs `too_coarse`). An accepted node is never too coarse.
+fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
+    if (level < 2u) {
+        return false;
+    }
+    let l1 = level - 1u;
+    return !(f32(1u << l1) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (l1 - 1u)));
+}
+
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
 fn exempt(level: u32, nx: i32, nz: i32) -> bool {
     if (u.selu.z != 0u) {
@@ -222,7 +232,8 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         }
         if (here) {
             if (m == 0u) {
-                ok = own;
+                // (a node that stands in for children that are not ready, and is too coarse for its distance, draws nothing)
+                ok = own && (splits || !too_coarse(l, x, z));
                 split0 = splits;
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
                 if (splits && u.sel.z <= 0.0) {
