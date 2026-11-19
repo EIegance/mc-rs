@@ -1328,12 +1328,13 @@ pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_ge
 fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
     let mut drawn = Drawn::take();
     drawn.world_gen = world_gen;
-    drawn.refresh(chunks);
+    crate::frame_log::span("bs_refresh", || drawn.refresh(chunks));
+    crate::frame_log::count("#spawners", drawn.spawners.len() as u64);
     let spawner_at = |&(x, y, z): &Pos| match chunks.get(&(x >> 4, z >> 4))?.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 })? {
         BlockEntity::MobSpawner(s) => Some(s),
         _ => None,
     };
-    let out = SPAWNERS.with(|cell| {
+    let out = crate::frame_log::span("bs_out", || SPAWNERS.with(|cell| {
         let mut map = cell.borrow_mut();
         if drawn.spawner_sig != drawn.sig {
             let present: std::collections::HashSet<Pos> = drawn.spawners.iter().copied().collect();
@@ -1346,7 +1347,8 @@ fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world
             assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), fresh, "PERF-3: the cached spawner displays differ from a fresh scan");
         }
         out
-    });
+    }));
+    crate::frame_log::count("#spawn_made", out.len() as u64);
     drawn.give_back();
     out
 }
