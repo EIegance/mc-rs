@@ -4436,6 +4436,7 @@ mod tests {
     #[test]
     fn the_translucent_list_from_the_bitmaps_is_the_list_of_the_walk() {
         #[derive(Clone, Default)]
+        #[allow(clippy::type_complexity)]
         struct Seen(std::rc::Rc<std::cell::RefCell<Vec<(bool, Vec<(i32, i32, i32)>)>>>);
         impl TerrainSink for Seen {
             fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
