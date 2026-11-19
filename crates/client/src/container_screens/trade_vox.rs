@@ -614,7 +614,15 @@ pub fn village_layout(needs: Option<&NeedsInfo>, happy: Option<&HappyInfo>, stor
         let days = format!("\u{a7}7{} day{} left", n.mourn_days, if n.mourn_days == 1 { "" } else { "s" });
         text(&mut out, &mut y, &format!("Mourning -{} %", n.mourn_pct), 0x802020, vec![days]);
     }
-    text(&mut out, &mut y, &format!("New offers in {} day{}", n.days_to_reroll, if n.days_to_reroll == 1 { "" } else { "s" }), 0x202020, Vec::new());
+    // (too long for one line: "New offers in" / "4 days", never a lone "days")
+    let days = format!("{} day{}", n.days_to_reroll, if n.days_to_reroll == 1 { "" } else { "s" });
+    let offers = format!("New offers in {days}");
+    if width(&offers) <= inner {
+        text(&mut out, &mut y, &offers, 0x202020, Vec::new());
+    } else {
+        text(&mut out, &mut y, "New offers in", 0x202020, Vec::new());
+        text(&mut out, &mut y, &days, 0x202020, Vec::new());
+    }
     if n.supply_iron > 0 || n.supply_diamond > 0 {
         let tip = vec!["\u{a7}7The village's supply for its guards' gear".to_string()];
         text(&mut out, &mut y, &format!("Iron stock {}", n.supply_iron), vp::SUB, tip.clone());
@@ -1111,7 +1119,7 @@ mod tests {
         assert_eq!(lines[1], "Prices +15 %");
         // (the price's split is its tooltip)
         assert!(p.iter().any(|q| q.tip.iter().any(|t| t.ends_with("Village size +20 %"))));
-        assert!(lines.iter().any(|l| l == "New offers in 1 day"));
+        assert!(lines.iter().any(|l| l == "New offers in") && lines.iter().any(|l| l == "1 day"), "{lines:?}");
         assert!(!lines.iter().any(|l| l.starts_with("Mourning")));
         n.mourn_pct = 30;
         n.mourn_days = 5;
