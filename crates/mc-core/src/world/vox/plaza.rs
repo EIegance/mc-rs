@@ -527,6 +527,7 @@ mod tests {
     use super::*;
     use crate::entity::Goal;
     use crate::vox_ext::VoxWorld;
+    use crate::block_entity::BlockEntity;
     use mc_backports::ids;
 
     fn cfg0() -> VoxConfig {
