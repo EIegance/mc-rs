@@ -2340,7 +2340,7 @@ impl Game {
                         // flags' map with a lookup of each column in the chunk table)
                         let key = (self.mesh.state_keys_generation(), w.chunk_set_generation(), chunks.len());
                         crate::frame_log::span("cull_extra", || {
-                            let reuse = !crate::cp3_switch::off("regsettle") && EXTRA_KEY.get() == Some(key);
+                            let reuse = !crate::cp3_switch::off("regextra") && EXTRA_KEY.get() == Some(key);
                             if reuse {
                                 EXTRA.with(|c| cols.extend(c.borrow().iter().copied()));
                             } else {

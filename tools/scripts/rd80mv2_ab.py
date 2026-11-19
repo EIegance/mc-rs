@@ -2,7 +2,7 @@
 
     python -I tools/scripts/rd80mv2_ab.py --exe EXE --out JSON [--rounds 3] [--scenarios far80d,farwalk80d,farfast80d] [--shots DIR]
 
-A = MC_CP3_OFF=regsettle,adaptsort (the two savings put back, as at the tip of rd80-move), B = the default; the same exe, so the code is the same.
+A = MC_CP3_OFF=regsettle,regextra (the savings put back, as at the tip of rd80-move), B = the default; the same exe, so the code is the same.
 Interleaved A B rounds of stress.py's dedicated-server scenarios (view 20, far ring to 80); prints the main-thread ms, p99 and the spans the slice changes
 Needs stress.py's world80 (MC_RDX_DIR) and MC_SERVE_EXE.
 """
@@ -19,7 +19,7 @@ import stress  # noqa: E402
 import chunk_insert_bench as cb  # noqa: E402
 from rd80_mem_ab import png_diff  # noqa: E402
 
-SIDES = {"A": {"MC_CP3_OFF": os.environ.get("RD80MV2_OFF", "regsettle,adaptsort")}, "B": {}}
+SIDES = {"A": {"MC_CP3_OFF": os.environ.get("RD80MV2_OFF", "regsettle,regextra")}, "B": {}}
 SHOW = ("l_water", "t_render", "t_list", "t_wsort", "tsort", "terrain", "cull", "cull_filter", "cull_apply", "l_blockent", "ticks")
 
 
