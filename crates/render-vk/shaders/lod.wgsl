@@ -117,6 +117,11 @@ const SNOW_CAP: f32 = 0.97;
 // lod-look-2: how far the lower part of the SIDES of a cold far leaf voxel goes toward a snowy green (SNOW_SIDE_TINT plus half their own luminance), at the full far px ramp
 const SNOW_SIDE_MIX: f32 = 0.5;
 const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.22, 0.30, 0.25);
+// ... and the light snowy green the sides come up to between SNOW_SIDE_FAR0 and SNOW_SIDE_FAR1 blocks a pixel (about 190 to 700 blocks away), with its mix
+const SNOW_SIDE_FAR: vec3<f32> = vec3<f32>(0.64, 0.72, 0.68);
+const SNOW_SIDE_MIX_FAR: f32 = 0.8;
+const SNOW_SIDE_FAR0: f32 = 0.25;
+const SNOW_SIDE_FAR1: f32 = 0.9;
 // ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
 const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
@@ -905,13 +910,16 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
             } else {
-                // a side: the leaf's dark green lightened toward a snowy green; its upper part (the top block of a voxel, the top half of a bigger one) goes to the white of the
-                // cap, so a thin top face seen edge-on (one pixel of white) is a band of white over a dark tier, not a streak
+                // a side: the leaf's dark green lightened toward a snowy green, lighter the farther it is (a far tier is a few pixels: its dark side against a one-pixel white top
+                // read as streaks, so with the distance the sides come up toward the tops' tone); the upper part of a small voxel (the top block of a 2-block one, the top half of a
+                // 4-block one) goes white too, so a thin top face seen edge-on is a band of white over a dark tier
                 let lvl = u32(round(log2(in.qd.z)));
+                let far_lift = smoothstep(SNOW_SIDE_FAR0, SNOW_SIDE_FAR1, px_blocks);
                 let yin = (f32(world_block(in).y & (i32(1u << lvl) - 1)) + 0.5) / in.qd.z;
-                let upper = smoothstep(0.5, 1.0, yin);
-                let frost = mix(vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT, SNOW_COLOR, upper);
-                col = vec4<f32>(mix(col.rgb, frost, mix(SNOW_SIDE_MIX, SNOW_CAP, upper) * ramp * cold), col.a);
+                let upper = select(0.0, smoothstep(0.5, 1.0, yin), lvl <= 2u) * (1.0 - far_lift);
+                let low = mix(vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT, SNOW_SIDE_FAR, far_lift);
+                let frost = mix(low, SNOW_COLOR, upper);
+                col = vec4<f32>(mix(col.rgb, frost, mix(mix(SNOW_SIDE_MIX, SNOW_SIDE_MIX_FAR, far_lift), SNOW_CAP, upper) * ramp * cold), col.a);
             }
         }
     }
