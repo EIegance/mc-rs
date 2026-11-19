@@ -37,7 +37,7 @@ const MAX_FAILS: u8 = 5;
 /// A waypoint within this horizontal distance and 1.5 vertically is reached.
 const REACHED: f64 = 1.5;
 
-/// Tests: the world of the thread runs the old walk (the "before" picture of the balcony screenshots).
+// Tests: the world of the thread runs the old walk (the "before" picture of the balcony screenshots).
 #[cfg(test)]
 thread_local! {
     pub static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
