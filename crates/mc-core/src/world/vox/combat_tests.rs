@@ -1,9 +1,17 @@
 //! VOX guard combat (playtest 0.7.17 items 17, 19-22; branch vox-guard-combat): a scripted siege of a village at night from two sides, measured end to end
 //! (villager and guard deaths, the time to clear, guards per target, target switches and look-aways per second, gear toggles), and the single rules behind it.
 
-use super::walk_tests::{at, bed, flat, put, run, spawn, vox_of};
+use super::walk_tests::{at, bed, flat, put, spawn, vox_of};
 use super::*;
 use crate::vox_ext::types::duty;
+
+/// `walk_tests::run`, with the no-player idle count held at 0 (vanilla stops ticking the entities 1200 ticks after the last player left; the siege runs longer).
+fn run(w: &mut World, from: i64, ticks: i64) {
+    for t in from..from + ticks {
+        w.idle_timeout = 0;
+        super::walk_tests::run(w, t, 1);
+    }
+}
 
 /// A vanilla village record around the origin (the villagers' `village` is found from it), beside the VOX one.
 fn arena_village(w: &mut World) {
