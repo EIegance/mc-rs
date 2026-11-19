@@ -377,11 +377,6 @@ pub fn station_screens() -> bool {
     with(|s| s.active && s.ui_flags & ch::ui::STATION != 0)
 }
 
-/// VOX-UI menu scenes: the workstation screen's data without a server.
-pub fn scene_station(info: StationInfo) {
-    with(|s| s.station = Some(info));
-}
-
 /// The setup screen closed: its status is forgotten (a late answer is dropped, the next use of a Ledger opens the screen again).
 pub fn clear_setup() {
     with(|s| s.setup = None);
