@@ -47,7 +47,12 @@ fn setup() -> (World, u64) {
 /// The block list of the wall's surroundings and the mason's feet, as one `SNAP <name> <json>` line (the per-test log of the VM keeps it; the
 /// screenshots of `tools/scripts/voxscaf_shots.py` are built from it).
 fn snapshot(w: &mut World, id: u64, name: &str) {
-    let (mx, my, mz) = at(w, id);
+    let m = at(w, id);
+    snapshot_of(w, Some(m), name);
+}
+
+/// As `snapshot`, with the mason's feet or none (`"mason":null`: the picture of an abandoned pillar has nobody on it).
+fn snapshot_of(w: &mut World, mason: Option<(f64, f64, f64)>, name: &str) {
     let mut cells = Vec::new();
     for x in -12..=12 {
         for y in 61..=75 {
@@ -59,7 +64,8 @@ fn snapshot(w: &mut World, id: u64, name: &str) {
             }
         }
     }
-    eprintln!("SNAP {name} {{\"mason\":[{mx:.3},{my:.3},{mz:.3}],\"blocks\":[{}]}}", cells.join(","));
+    let m = mason.map_or("null".to_string(), |(x, y, z)| format!("[{x:.3},{y:.3},{z:.3}]"));
+    eprintln!("SNAP {name} {{\"mason\":{m},\"blocks\":[{}]}}", cells.join(","));
 }
 
 #[test]
@@ -104,4 +110,110 @@ fn a_ticking_mason_repairs_a_hole_in_a_seven_high_wall_from_a_dirt_pillar_and_ta
     }
     assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
     assert!(vox_of(&w, id).prof == Prof::Mason);
+}
+
+// ---------------------------------------------------------------- round 2: an abandoned pillar is always cleaned up
+
+/// A second mason of the village (the first one's replacement).
+fn spawn_mason(w: &mut World) -> u64 {
+    let station = [6, 61, 3];
+    let mut v = VoxVillager::fresh(0);
+    (v.prof, v.job, v.locked) = (Prof::Mason, Some(station), true);
+    v.flags |= flag::WORKED;
+    let id = spawn(w, 3.5, 6.5, v);
+    let a = w.villages.list[0];
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.vil.village = Some(a);
+    }
+    id
+}
+
+fn dirt_anywhere(w: &mut World) -> usize {
+    let mut n = 0;
+    for x in -12..=12 {
+        for y in 61..=75 {
+            for z in 0..=14 {
+                n += usize::from(w.get_block(x, y, z) == 3);
+            }
+        }
+    }
+    n
+}
+
+/// The first mason pillars up to the hole; returns the tick it stands on its pillar (3 or more blocks).
+fn pillar_up(w: &mut World, id: u64) -> i64 {
+    for t in T0..T0 + 6_000 {
+        run(w, t, 1);
+        let p = at(w, id);
+        if p.1 > 63.95 && p.1 < 64.01 && rec(w).threat.scaffold.cells.len() >= 3 {
+            return t;
+        }
+    }
+    panic!("no pillar: {:?}", at(w, id));
+}
+
+/// The mason dies on its pillar, the player fills the hole (nobody is left to repair it or to take the dirt away).
+fn mason_dies_and_the_player_repairs(w: &mut World, id: u64) {
+    assert!(w.remove_entity_now(id).is_some());
+    for y in 66..=67 {
+        w.set_block_with_metadata(0, y, WALL_Z, 98, 0, 3);
+    }
+    assert!(rec(w).threat.ledger.is_empty(), "the player's repair is the ledger's end");
+    snapshot_of(w, None, "c_abandoned");
+}
+
+#[test]
+fn a_new_mason_takes_the_dirt_of_a_pillar_whose_mason_died() {
+    let (mut w, id) = setup();
+    let t = pillar_up(&mut w, id);
+    let n = rec(&w).threat.scaffold.cells.len();
+    mason_dies_and_the_player_repairs(&mut w, id);
+    // (a day of the village's life with no mason: the dirt stands, under the wait for a mason)
+    let mut now = t + 1;
+    run(&mut w, now, 1_000);
+    now += 1_000;
+    assert_eq!(rec(&w).threat.scaffold.cells.len(), n, "nothing crumbles while a mason may still come");
+    let new = spawn_mason(&mut w);
+    let mut clean_at = None;
+    for k in 0..8_000 {
+        run(&mut w, now + k, 1);
+        if rec(&w).threat.scaffold.is_empty() && dirt_anywhere(&mut w) == 0 && at(&w, new).1 < 61.5 {
+            clean_at = Some(k);
+            break;
+        }
+    }
+    eprintln!("a new mason cleaned {n} blocks in {clean_at:?} ticks");
+    assert!(clean_at.is_some(), "the pillar is gone: {:?}", rec(&w).threat.scaffold.cells);
+    assert_eq!(dirt_anywhere(&mut w), 0);
+    assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty() || at(&w, new).1 < 61.5);
+    snapshot(&mut w, new, "d_cleaned");
+}
+
+#[test]
+fn a_village_with_no_mason_at_all_lets_the_dirt_crumble_top_down_after_the_wait() {
+    let (mut w, id) = setup();
+    let t = pillar_up(&mut w, id);
+    let n = rec(&w).threat.scaffold.cells.len();
+    mason_dies_and_the_player_repairs(&mut w, id);
+    let start = t + 1;
+    // the first sight of the village without a mason is the next 20-tick step: the wait runs from there
+    run(&mut w, start, sc::NO_MASON_TICKS - 100);
+    assert_eq!(rec(&w).threat.scaffold.cells.len(), n, "the wait is not over");
+    let mut tops = Vec::new();
+    let mut last = n;
+    for k in 0..(sc::NO_MASON_TICKS / 2) {
+        run(&mut w, start + sc::NO_MASON_TICKS - 100 + k, 1);
+        let c = &rec(&w).threat.scaffold.cells;
+        if c.len() < last {
+            tops.push(c.len());
+            last = c.len();
+        }
+        if c.is_empty() {
+            break;
+        }
+    }
+    assert!(rec(&w).threat.scaffold.is_empty(), "everything crumbled: {:?}", rec(&w).threat.scaffold.cells);
+    assert_eq!(dirt_anywhere(&mut w), 0);
+    assert_eq!(tops, (0..n).rev().collect::<Vec<_>>(), "one block at a time");
+    snapshot_of(&mut w, None, "d_crumbled");
 }

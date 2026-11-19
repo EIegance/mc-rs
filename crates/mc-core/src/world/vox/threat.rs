@@ -291,7 +291,7 @@ impl World {
 
     /// Whether the village's centre chunk is loaded. Only a loaded village is touched by a threat at all: an unloaded one is frozen (user 2026-11-17: "if
     /// the village isn't being loaded in then nothing happens to it, just like the rest of the game").
-    fn vox_threat_loaded(&self, vi: usize) -> bool {
+    pub(in crate::world) fn vox_threat_loaded(&self, vi: usize) -> bool {
         self.vox.as_ref().and_then(|v| v.villages.get(vi)).is_some_and(|r| self.chunks.get(&(r.center.0 >> 4, r.center.2 >> 4)).is_some())
     }
 
@@ -1604,10 +1604,12 @@ impl World {
         }
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
         let rec = &vox.villages[ri];
-        if rec.threat.act == Act::Strike || (rec.threat.ledger.is_empty() && rec.threat.scaffold.is_empty()) || crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&rec.id).copied(), self.time) {
+        // (a list whose every cell was given up, `vox_scaffold_wanted`, wants no mason: it crumbles by itself)
+        let scaf = self.vox_scaffold_wanted(ri);
+        if rec.threat.act == Act::Strike || (rec.threat.ledger.is_empty() && !scaf) || crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&rec.id).copied(), self.time) {
             return false;
         }
-        !rec.threat.scaffold.is_empty() || self.vox_threat_quota_left(e)
+        scaf || self.vox_threat_quota_left(e)
     }
 
     /// Whether the mason's day quota of repairs is not used up.
@@ -1715,6 +1717,8 @@ impl World {
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
                 if !self.vox_walk_to(e, l, nav, (f64::from(s.0) + 0.5, f64::from(s.1), f64::from(s.2) + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    // (VOX-SCAFFOLD hook 5: a scaffold block no mason can walk to is counted; after two tries it crumbles)
+                    self.vox_scaffold_note_fail(pos);
                     self.vox_unreach_set(e.id, unreach::JOB);
                     if let Some(v) = self.vox.as_mut() {
                         v.rt.threat.claims.remove(&pos);
