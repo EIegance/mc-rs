@@ -291,6 +291,8 @@ pub struct ServerPlayer {
     pub vox_station: bool,
     /// The world time of the last SetupAsk answered (an ask is answered at most every 5 ticks).
     pub vox_setup_at: i64,
+    /// VOX-UI (review): the world time of the last Station message sent (a held right-click repeats every 4 ticks: one scan per 5 ticks at most).
+    pub vox_station_at: i64,
     /// VOX: the world tick of the last Inspect this player was answered (audit 1115 #10: one scan of the world per 5 ticks at most).
     pub vox_inspect_at: i64,
     /// VOX (sync audit 1116 #8): the same for an Ask (its own stamp: the Economy tab's poll must not swallow a click on the Villagers tab).
@@ -416,6 +418,7 @@ impl ServerPlayer {
             vox_setup: false,
             vox_station: false,
             vox_setup_at: i64::MIN,
+            vox_station_at: i64::MIN,
             vox_inspect_at: i64::MIN,
             vox_ask_at: i64::MIN,
             vox_ledger_village: -1,

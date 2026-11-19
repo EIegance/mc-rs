@@ -579,6 +579,12 @@ impl Net {
 
     /// VOX-UI: the workstation screen of the station at `pos` to player `idx`.
     pub fn vox_open_station(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+        // (review: the click is still the block's use, but the message (a village tally scan) is answered at most every 5 ticks per player)
+        let now = world.time;
+        if now.saturating_sub(self.players[idx].vox_station_at) < 5 && self.players[idx].vox_station_at <= now {
+            return;
+        }
+        self.players[idx].vox_station_at = now;
         if let Some(m) = station_message(world, pos) {
             self.vox_send(idx, &m);
         }

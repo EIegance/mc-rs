@@ -592,4 +592,23 @@ fn a_workstation_shows_its_screen_only_to_a_client_that_has_it() {
     let st = m.iter().find_map(|m| if let ch::Message::Station { x, y, z, prof, worker_level, .. } = m { Some((*x, *y, *z, *prof, *worker_level)) } else { None });
     assert_eq!(st, Some((pos.0, pos.1, pos.2, Prof::Farmer.id(), 0)), "{m:?}");
     assert!(messages(&mut s, b, fb).iter().all(|m| !matches!(m, ch::Message::Station { .. })));
+    // review: a held right-click repeats every 4 ticks: the Station message (a village scan) is answered at most every 5 ticks per player
+    let count = |m: &[ch::Message]| m.iter().filter(|m| matches!(m, ch::Message::Station { .. })).count();
+    let fa = sent(&mut s, a);
+    s.with_net(|net, w| {
+        net.vox_open_station(w, a, pos);
+        net.vox_open_station(w, a, pos);
+    });
+    s.tick();
+    assert_eq!(count(&messages(&mut s, a, fa)), 0, "asked again within 5 ticks of the last answer: nothing");
+    for _ in 0..6 {
+        s.tick();
+    }
+    let fa = sent(&mut s, a);
+    s.with_net(|net, w| {
+        net.vox_open_station(w, a, pos);
+        net.vox_open_station(w, a, pos);
+    });
+    s.tick();
+    assert_eq!(count(&messages(&mut s, a, fa)), 1, "after the pause one answer, the second click in the same tick is dropped");
 }
