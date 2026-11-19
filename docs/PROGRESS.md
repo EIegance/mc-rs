@@ -7,10 +7,11 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-18 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, snapshot 7 + 11-18 entries; main = d27d452c5, COMPAT 41, integ-b19 at COMPAT 42).
-- Builds: list in `docs/BUILDS.md`. Latest build 0.7.16 (438e2225: gate verify OK, screens 422/422) on the user's PC, checklist `docs/playtest/PLAYTEST-0.7.16.md`; VERSION 0.7.17. Before it: 0.7.15, 0.7.14.
-- Landed since 0.7.15: villager alpha 5 (A5-2..9) and batch 2 + vox-fix1/2 (threats, guards forgive ~15 s, kids, siege, fisher); LOD morph + zoom kept, forest density + canopy snow, seam and churn fixes, V2-2 (off by default); RD80 CPU slices 1-2 + far ring; Studio audits + feature library presets; settings-a; land-cross-screens (VM cross client for screens).
-- Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). All A5 rows landed; batch 3 fixes in INTEG-B19.
+Updated 2026-11-19 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, 11-19 entries; main = 75ab38e20, COMPAT 45).
+- Builds: list in `docs/BUILDS.md`. Latest build 0.7.17 (895fa212: verify OK, screens 422/422, packaged) on the user's PC, checklist `docs/playtest/PLAYTEST-0.7.17.md`; VERSION 0.7.18. Before it: 0.7.16, 0.7.15.
+- In 0.7.17: LOD keep detail + client cache (launcher Terrain cache, delete / prune 30 d), far look (stretched texture, snow), world id; Smooth Skies (soft far fog); villager playtest fixes (1.14 trades, guards forgive, tools, scaffolds, bed pose, life); villager + entity perf (town instr -7..-10 %); Studio UX + audit fixes; RD80 main thread still -32 %.
+- Landed after 0.7.17 (integ-b24 75ab38e20): rd80-move walk/fly main thread -34 %, vox-scaffold-2 (masons clean recorded dirt).
+- Villager alpha 5: plan `docs/extensions/villagers/ALPHA5.md` (+ user answers). All A5 rows landed; batch 3 fixes landed in 0.7.17 (integ-b23).
 - LOD v2: plan `docs/extensions/lod/V2-PLAN.md` + `BEST-LOD-TECH.md`, `LOD-TECH-2-HORIZON.md`, `LOD-TECH-HARDENED.md` (build order). LOD-SEAM landed; V2-2 landed off by default; LK-7, V2-1 shelved; dither opt-in.
 - User playtest notes: `docs/playtest/NOTES-0.7.13.md` (open items in QUEUE PLAYTEST-1115). Work queue: `docs/QUEUE.md`; closed rows in `docs/history/queue-*.md`.
 - VMs: `gcp` (default), `ibm` (delete ~2026-11-20), Oracle (disk too small for a full preland).
