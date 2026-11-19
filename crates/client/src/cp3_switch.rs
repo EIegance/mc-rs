@@ -28,7 +28,7 @@ pub fn off(name: &str) -> bool {
     if matches!(name, "tsortquiet" | "wsortreuse" | "animseen") && SLICE3_OFF.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
-    if matches!(name, "twinlist" | "animfast" | "tsortdue") && MOVE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+    if matches!(name, "twinlist" | "animfast" | "tsortdue" | "tlistbits") && MOVE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     let list = LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default());
