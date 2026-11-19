@@ -1230,6 +1230,8 @@ type Pos = (i32, i32, i32);
 
 thread_local! {
     static SPAWNERS: RefCell<HashMap<Pos, SpawnerDisplay>> = RefCell::new(HashMap::new());
+    /// RD80-MOVE: what the last call of `spawners_to_display_cached` that listed nothing was made from.
+    static SPAWNERS_CLEAN: std::cell::Cell<Option<(u64, u64, u64, usize)>> = const { std::cell::Cell::new(None) };
     /// `BeaconBlockEntity.lastBeamRenderTime` and `beamAngle` (`getBeamAngle` is called by every frame's render).
     static BEACONS: RefCell<HashMap<Pos, (i64, f32)>> = RefCell::new(HashMap::new());
     /// The tinted segments of each beacon's beam, with the world time they were read at (`beam_segments`).
@@ -1326,14 +1328,22 @@ pub fn spawners_to_display(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_ge
 /// PERF-3: [`spawners_to_display`] from the kept spawner list (the scan of every chunk runs only when the block-entity key sets changed);
 /// the displays are still compared with each spawner's `display_serial` every call.
 fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world_gen: Option<u64>) -> Vec<(Pos, mc_core::block_entity::MobSpawner)> {
+    // RD80-MOVE: a call that listed nothing is remembered with what it was made from (the chunk set, the block entities' key sets, the spawner tags read, the map): the same
+    // numbers again list nothing again (the displays are only made from a non-empty list, and a spawner's serial moves only with a tag read). Not in the check mode.
+    let clean_at = world_gen.map(|g| (g, mc_core::chunk::block_entity_generation(), mc_core::chunk::spawner_read_generation(), chunks as *const _ as usize));
+    if clean_at.is_some() && SPAWNERS_CLEAN.with(|c| c.get()) == clean_at && !list_check() && !crate::cp3_switch::off("spawnclean") {
+        crate::cp3_switch::hit();
+        return Vec::new();
+    }
     let mut drawn = Drawn::take();
     drawn.world_gen = world_gen;
-    drawn.refresh(chunks);
+    crate::frame_log::span("bs_refresh", || drawn.refresh(chunks));
+    crate::frame_log::count("#spawners", drawn.spawners.len() as u64);
     let spawner_at = |&(x, y, z): &Pos| match chunks.get(&(x >> 4, z >> 4))?.block_entities.get(&mc_core::chunk::BlockPos { x: x & 15, y, z: z & 15 })? {
         BlockEntity::MobSpawner(s) => Some(s),
         _ => None,
     };
-    let out = SPAWNERS.with(|cell| {
+    let out = crate::frame_log::span("bs_out", || SPAWNERS.with(|cell| {
         let mut map = cell.borrow_mut();
         if drawn.spawner_sig != drawn.sig {
             let present: std::collections::HashSet<Pos> = drawn.spawners.iter().copied().collect();
@@ -1346,7 +1356,9 @@ fn spawners_to_display_cached(chunks: &mc_core::pos_hash::ChunkMap<Chunk>, world
             assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), fresh, "PERF-3: the cached spawner displays differ from a fresh scan");
         }
         out
-    });
+    }));
+    crate::frame_log::count("#spawn_made", out.len() as u64);
+    SPAWNERS_CLEAN.with(|c| c.set(clean_at.filter(|_| out.is_empty())));
     drawn.give_back();
     out
 }
@@ -2114,6 +2126,39 @@ mod list_cache_tests {
             assert_eq!(tables, tables_in(w.chunk_map()), "tables at step {step}");
         }
         assert!(skipped > 100, "the fast path ran {skipped} times");
+    }
+
+    /// RD80-MOVE: a call that listed nothing is remembered until the chunk set, a block entity key set or a spawner tag changes.
+    #[test]
+    fn a_pass_that_listed_no_spawner_is_remembered_until_something_changes() {
+        let mut chunks: ChunkMap<Chunk> = Default::default();
+        chunks.insert((0, 0), Chunk::empty(0, 0));
+        let c = chunks.get_mut(&(0, 0)).unwrap();
+        put(c, 5, 40, 5, 52);
+        c.add_block_entity(BlockEntity::create(52).unwrap(), 5, 40, 5).unwrap();
+        SPAWNERS.with(|c| c.borrow_mut().clear());
+        SPAWNERS_CLEAN.with(|c| c.set(None));
+        let call = |chunks: &ChunkMap<Chunk>, gen: u64| spawners_to_display_cached(chunks, Some(gen));
+        let first = call(&chunks, 7);
+        assert_eq!(first.len(), 1, "nothing is made yet: listed");
+        assert_eq!(call(&chunks, 7).len(), 1, "and listed again (the displays are made by the caller)");
+        make_spawner_displays(None, first);
+        assert!(call(&chunks, 7).is_empty());
+        // (the pass is remembered: a display the map lost is not noticed while nothing the call reads has moved)
+        SPAWNERS.with(|c| c.borrow_mut().clear());
+        assert!(call(&chunks, 7).is_empty(), "remembered");
+        // a new chunk set (the world's generation moved): looked at again
+        assert_eq!(call(&chunks, 8).len(), 1);
+        // a block entity coming moves the key-set generation
+        let to_make = call(&chunks, 8);
+        make_spawner_displays(None, to_make);
+        assert!(call(&chunks, 8).is_empty());
+        let c = chunks.get_mut(&(0, 0)).unwrap();
+        put(c, 6, 40, 5, 52);
+        c.add_block_entity(BlockEntity::create(52).unwrap(), 6, 40, 5).unwrap();
+        assert_eq!(call(&chunks, 8).iter().map(|f| f.0).collect::<Vec<_>>(), vec![(6, 40, 5)]);
+        SPAWNERS.with(|c| c.borrow_mut().clear());
+        SPAWNERS_CLEAN.with(|c| c.set(None));
     }
 
     #[test]
