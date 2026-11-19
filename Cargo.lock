@@ -4713,6 +4713,7 @@ dependencies = [
  "mc-core",
  "mc-jvm",
  "mc-model",
+ "mc-update",
  "mc-worldgen-config",
  "png",
  "render-vk",

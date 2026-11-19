@@ -35,6 +35,8 @@ const fn k(key: &'static str, kind: Kind, default: &'static str, help: &'static 
 pub struct ExtensionRow {
     pub def: KeyDef,
     pub label: &'static str,
+    /// The server key of the switch this row is a sub-option of (VOX one switch): the lists show it only inside that switch.
+    pub parent: Option<&'static str>,
 }
 
 const DIFFICULTY: &[(&str, &str)] = &[("0", "Peaceful"), ("1", "Easy"), ("2", "Normal"), ("3", "Hard")];
@@ -113,7 +115,11 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
                 }
                 _ => default,
             };
-            Some(ExtensionRow { def: KeyDef { key, kind, default, help: s.hint }, label: s.label })
+            let parent = s.parent.and_then(mc_settings::setting).map(|p| match p.side {
+                mc_settings::Side::Integrated { server_key } => server_key,
+                _ => p.key,
+            });
+            Some(ExtensionRow { def: KeyDef { key, kind, default, help: s.hint }, label: s.label, parent })
         })
         .collect()
 }

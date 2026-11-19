@@ -33,6 +33,7 @@ fn bare_app() -> App {
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
+            fly_view_distance: flythrough::DEFAULT_VIEW_DISTANCE,
             fly_shot: None,
             live: None,
             deferred_sets: None,
