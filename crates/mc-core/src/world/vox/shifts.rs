@@ -67,11 +67,15 @@ impl World {
     }
 
     /// Whether the guard is on the day's rota now (outside the night, awake): only the day watch holds the day duty, `duty.day-watch-share` of the village's guards (at
-    /// least one while the share is above 0, at most the day watch), a different part each day. The night watch is off duty by day.
+    /// least one while the share is above 0, at most the day watch), a different part each day. The night watch is off duty by day; a guard not on the dawn list is on duty (by day).
     pub(in crate::world) fn vox_day_watch_duty(&self, cfg: &VoxConfig, uuid: (i64, i64), ax: &AnimalCtx, tod: i32) -> bool {
         let list = self.vox_shift_list(ax);
         let mine = beats::uuid_hash(uuid);
         let day = self.day_time / 24000;
+        if !list.contains(&mine) {
+            // (a guard hired since the dawn count, or a village not counted yet: on duty until the next dawn, as before)
+            return true;
+        }
         if is_night_watch(cfg, day, tod, list, mine) {
             return false;
         }
