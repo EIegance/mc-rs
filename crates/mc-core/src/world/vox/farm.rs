@@ -234,7 +234,6 @@ impl World {
                 nav.path = None;
                 self.vox_farm_compost(cfg, l, ax, job);
                 f.composting = false;
-                f.idle = 0;
                 f.rest_until = now + REST_TICKS;
                 super::show::set_activity(ax, act::WORK);
             } else if (nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {

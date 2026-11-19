@@ -857,7 +857,7 @@ mod tests {
         let mut v = with_bed(24, 10);
         v.bell = Some([0, 61, 0]);
         let e = EntityBase::new();
-        let none = (PHASE_NONE, (0, 0, 0));
+        let none = (super::super::schedule::PHASE_NONE, (0, 0, 0));
         let blocked = super::super::walk::unreach::bit(super::super::walk::unreach::SPOT);
         assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), blocked, none), none);
         assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_GATHER, (0, 61, 0), blocked, none), none);
