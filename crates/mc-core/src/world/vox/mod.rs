@@ -81,8 +81,6 @@ mod fletcher_tests;
 #[cfg(test)]
 mod guard_fix_tests;
 #[cfg(test)]
-mod guard_fix_diag;
-#[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
