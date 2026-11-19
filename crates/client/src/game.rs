@@ -3591,10 +3591,10 @@ impl Game {
         {
             // WorldRenderer.renderEntities' tile entity loop (Lighting.turnOn, the lightmap still enabled)
             if let Some(w) = self.world.as_mut() {
-                crate::block_entity_render::update_chest_shapes(w, cam);
+                crate::frame_log::span("be_shapes", || crate::block_entity_render::update_chest_shapes(w, cam));
             }
             // `MobSpawner.getDisplayEntity()`: the mobs the spawners show (made at the first draw)
-            let to_make = crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()), self.world.as_ref().map(|w| w.chunk_set_generation()));
+            let to_make = crate::frame_log::span("be_spawn", || crate::block_entity_render::spawners_to_display(self.world.as_ref().map_or(&self.view_chunks, |w| w.chunk_map()), self.world.as_ref().map(|w| w.chunk_set_generation())));
             if !to_make.is_empty() {
                 crate::block_entity_render::make_spawner_displays(self.world.as_deref_mut(), to_make);
             }
@@ -3604,7 +3604,7 @@ impl Game {
                 None => &self.view_chunks,
             };
             crate::entity_render::begin();
-            let occlusion = self.occlusion_query(ctx, cam, &frustum);
+            let occlusion = crate::frame_log::span("be_occ", || self.occlusion_query(ctx, cam, &frustum));
             // `Camera.setup`: `gluUnProject` of the middle of the near plane (0.05 in front of the eye, which sits 0.1 in front of the origin)
             let (view_yaw, view_pitch) = self.view_angles();
             let (rp, ry) = (view_pitch * std::f32::consts::PI / 180.0, (view_yaw + 180.0) * std::f32::consts::PI / 180.0);
@@ -3613,7 +3613,7 @@ impl Game {
             // (`MC_SCENE_WORLD_TIME=<ticks>`: a viewed scene draws the beacon's beam at the world time of an old server, BEACON-LOOK / DEEP-BEACON-2)
             static SCENE_TIME: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
             let time = SCENE_TIME.get_or_init(|| std::env::var("MC_SCENE_WORLD_TIME").ok().and_then(|v| v.trim().parse().ok())).unwrap_or(time);
-            crate::block_entity_render::render_all(
+            crate::frame_log::span("be_all", || crate::block_entity_render::render_all(
                 ctx,
                 &crate::block_entity_render::View {
                     chunks,
@@ -3634,7 +3634,7 @@ impl Game {
                         ambient_occlusion: ctx.options.ambient_occlusion,
                     }),
                 },
-            );
+            ));
             crate::entity_render::end();
         }
         crate::frame_log::lap("l_blockent");
