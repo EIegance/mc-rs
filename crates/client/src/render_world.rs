@@ -508,6 +508,9 @@ struct WSortCache {
     unsorted: Vec<SectionDraw>,
     /// The list's slots' ranks in the window's order (the tie-break of the sort when the list is made in slot order).
     ties: Vec<u32>,
+    /// RD80-MOVE-2: the window slot of each entry of a list made in slot order, and the order the last sort made (as slots), for the adaptive sort.
+    slot_ids: Vec<u32>,
+    prev: PrevOrder,
     /// How many translucent lists were made from the bitmaps, and how many depth-only passes took the colour pass' list (the tests read them).
     made_from_bits: u64,
     twins_taken: u64,
@@ -546,6 +549,64 @@ fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(i64, u32, u32
     unsorted.extend_from_slice(draws);
     draws.clear();
     draws.extend(keyed.iter().map(|&(_, _, i)| unsorted[i as usize]));
+}
+
+/// RD80-MOVE-2: the order of the last translucent sort as window slots (`slots`), the place of each slot in it (`pos`, `NO_PLACE` for a slot that was not in the list)
+/// and scratch buffers: the next sort starts from this order, which a camera that moved little leaves nearly right.
+#[derive(Default)]
+struct PrevOrder {
+    slots: Vec<u32>,
+    pos: Vec<u32>,
+    by_pos: Vec<u32>,
+    seq: Vec<(i64, u32, u32)>,
+}
+
+const NO_PLACE: u32 = u32::MAX;
+
+/// [`sort_far_to_near`] for a list made in slot order (`slot_ids`: the window slot of each entry; `ties` the slots' ranks), the same order as a result (the keys
+/// (distance, tie) differ from entry to entry, so every correct sort gives it): the keys are put in the order of the last sort first and sorted by the
+/// stable sort, which finds the runs a nearly sorted input has and merges them, instead of sorting the keys from scratch. Entries that were not in the
+/// last list come after it (the slot's place is `NO_PLACE`).
+#[allow(clippy::too_many_arguments)]
+fn sort_far_to_near_adaptive(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(i64, u32, u32)>, unsorted: &mut Vec<SectionDraw>, prev: &mut PrevOrder, slot_ids: &[u32], ties: &[u32], slot_count: usize, cam: (f64, f64, f64)) {
+    let dist = |o: (i32, i32, i32)| {
+        let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    keyed.clear();
+    keyed.extend(draws.iter().enumerate().map(|(i, d)| {
+        let b = dist(d.origin).to_bits() as i64;
+        (b ^ (((b >> 63) as u64) >> 1) as i64, ties[i], i as u32)
+    }));
+    if prev.pos.len() != slot_count {
+        prev.pos.clear();
+        prev.pos.resize(slot_count, NO_PLACE);
+        prev.slots.clear();
+    }
+    prev.by_pos.clear();
+    prev.by_pos.resize(prev.slots.len(), NO_PLACE);
+    for (i, &sl) in slot_ids.iter().enumerate() {
+        let p = prev.pos[sl as usize];
+        if p != NO_PLACE {
+            prev.by_pos[p as usize] = i as u32;
+        }
+    }
+    prev.seq.clear();
+    prev.seq.extend(prev.by_pos.iter().filter(|&&i| i != NO_PLACE).map(|&i| keyed[i as usize]));
+    prev.seq.extend(slot_ids.iter().enumerate().filter(|&(_, &sl)| prev.pos[sl as usize] == NO_PLACE).map(|(i, _)| keyed[i]));
+    prev.seq.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for &sl in &prev.slots {
+        prev.pos[sl as usize] = NO_PLACE;
+    }
+    prev.slots.clear();
+    prev.slots.extend(prev.seq.iter().map(|k| slot_ids[k.2 as usize]));
+    for (p, &sl) in prev.slots.iter().enumerate() {
+        prev.pos[sl as usize] = p as u32;
+    }
+    unsorted.clear();
+    unsorted.extend_from_slice(draws);
+    draws.clear();
+    draws.extend(prev.seq.iter().map(|&(_, _, i)| unsorted[i as usize]));
 }
 
 /// What the visible bitmap was made for: (cull epoch, origins' epoch, lowest section row, rows, window width, window depth).
@@ -2407,6 +2468,8 @@ impl WorldRenderer {
             && self.listed.rank.len() == self.slots.len();
         let mut ties = std::mem::take(&mut self.wsort_cache.ties);
         ties.clear();
+        let mut slot_ids = std::mem::take(&mut self.wsort_cache.slot_ids);
+        slot_ids.clear();
         self.wsort_cache.made_from_bits += u64::from(by_slot);
         crate::frame_log::span("t_list", || {
         if by_slot {
@@ -2432,6 +2495,7 @@ impl WorldRenderer {
                     }
                     draws.push(SectionDraw { handle: list, origin: o, lod: 0, ghost });
                     ties.push(self.listed.rank[s]);
+                    slot_ids.push(s as u32);
                 }
             }
             return;
@@ -2516,7 +2580,11 @@ impl WorldRenderer {
                         cache.pre.clear();
                         cache.pre.extend_from_slice(&draws);
                     }
-                    sort_far_to_near(&mut draws, &mut cache.keyed, &mut cache.unsorted, by_slot.then_some(&ties[..]), cam);
+                    if by_slot && !self.depth_only && !crate::cp3_switch::off("adaptsort") {
+                        sort_far_to_near_adaptive(&mut draws, &mut cache.keyed, &mut cache.unsorted, &mut cache.prev, &slot_ids, &ties, self.slots.len(), cam);
+                    } else {
+                        sort_far_to_near(&mut draws, &mut cache.keyed, &mut cache.unsorted, by_slot.then_some(&ties[..]), cam);
+                    }
                     if !self.depth_only {
                         cache.post.clear();
                         cache.post.extend_from_slice(&draws);
@@ -2528,6 +2596,7 @@ impl WorldRenderer {
             });
         }
         self.wsort_cache.ties = ties;
+        self.wsort_cache.slot_ids = slot_ids;
         let glass = watch_glass && (ghost_glass || draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4))));
         let leave_out = glass && self.depth_only;
         if !leave_out {
@@ -3597,6 +3666,64 @@ mod tests {
                 assert_eq!(shuffled, want, "n {n} case {case} shuffled");
             }
         }
+    }
+
+    /// RD80-MOVE-2: the adaptive sort gives the order of the plain one, over a walk of cameras with slots that come and go and a window that is made again.
+    #[test]
+    fn the_adaptive_sort_gives_the_order_of_the_plain_sort() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % m
+        };
+        let (mut keyed, mut unsorted, mut keyed2, mut unsorted2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut prev = PrevOrder::default();
+        // a window of 40 x 40 columns x 4 rows of slots; each has an origin; a slot may have a list or not
+        let slot_count = 6400usize;
+        let origin_of = |s: usize| (((s % 40) as i32) * 16, ((s / 1600) as i32) * 16, (((s / 40) % 40) as i32) * 16);
+        let mut cam = (300.0f64, 40.5f64, 300.0f64);
+        let mut present: Vec<bool> = (0..slot_count).map(|_| next(3) != 0).collect();
+        for frame in 0..300 {
+            match next(20) {
+                0 => cam = (next(640) as f64, 40.5, next(640) as f64),
+                1 => {
+                    for _ in 0..30 {
+                        let s = next(slot_count as u64) as usize;
+                        present[s] = !present[s];
+                    }
+                }
+                _ => {
+                    cam.0 += next(100) as f64 / 100.0;
+                    cam.2 -= next(100) as f64 / 100.0;
+                }
+            }
+            // the list in slot order with the ties the window's order gives (here a fixed permutation of the slots); some visible slots drop out each frame
+            let slot_ids: Vec<u32> = (0..slot_count).filter(|&s| present[s] && (frame % 2 == 0 || next(5) != 0)).map(|s| s as u32).collect();
+            let ties: Vec<u32> = slot_ids.iter().map(|&s| (s * 7919) % 6400).collect();
+            let draws: Vec<SectionDraw> = slot_ids.iter().map(|&s| SectionDraw { handle: s + 1, origin: origin_of(s as usize), lod: 0, ghost: false }).collect();
+            let mut want = draws.clone();
+            sort_far_to_near(&mut want, &mut keyed2, &mut unsorted2, Some(&ties), cam);
+            let mut got = draws.clone();
+            sort_far_to_near_adaptive(&mut got, &mut keyed, &mut unsorted, &mut prev, &slot_ids, &ties, slot_count, cam);
+            assert_eq!(got, want, "frame {frame}");
+            if frame == 200 {
+                // the window made again with another number of slots: the old places are forgotten
+                let few: Vec<u32> = slot_ids.iter().copied().take(5).collect();
+                let tie5: Vec<u32> = few.iter().map(|&s| s % 5).collect();
+                let d5: Vec<SectionDraw> = few.iter().map(|&s| SectionDraw { handle: s + 1, origin: origin_of(s as usize), lod: 0, ghost: false }).collect();
+                let mut w = d5.clone();
+                sort_far_to_near(&mut w, &mut keyed2, &mut unsorted2, Some(&tie5), cam);
+                let mut g = d5.clone();
+                sort_far_to_near_adaptive(&mut g, &mut keyed, &mut unsorted, &mut prev, &few, &tie5, slot_count + 1, cam);
+                assert_eq!(g, w);
+                // (and back to the old size: the places of the five are forgotten with the table)
+            }
+        }
+        let mut e: Vec<SectionDraw> = Vec::new();
+        sort_far_to_near_adaptive(&mut e, &mut keyed, &mut unsorted, &mut prev, &[], &[], slot_count, cam);
+        assert!(e.is_empty());
     }
 
     /// VK-RD: the presets' windows are vanilla's (`64 << 3 - viewDistance` blocks, at most 400, `/ 16 + 1`); a custom render distance of N chunks
