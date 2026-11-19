@@ -51,6 +51,10 @@ fn the_client_receives_the_servers_seed_and_generator() {
     let source = server.host.server.world.source.as_ref().expect("a generator");
     assert_eq!(*info.config, *source.config);
     assert!(info.supported());
+    // (LOD world id: the server's world folder holds a stamp, and the client got it with the message)
+    let dir = server.host.server.world.storage.as_ref().expect("a world folder").dir.clone();
+    let id = mc_core::lod_seed::read_world_id(&dir).expect("the server made the stamp");
+    assert_eq!(info.world_id, Some(id));
     assert!(remote.take_gen_info().is_none(), "taken once");
     finish(server, remote);
 }

@@ -65,6 +65,8 @@ mod tests;
 #[cfg(test)]
 mod walk_tests;
 #[cfg(test)]
+mod bed_pose_tests;
+#[cfg(test)]
 mod beats_tests;
 #[cfg(test)]
 mod free_time_tests;

@@ -18,10 +18,12 @@ What it does (Windows):
   * `popen_background` on that path returns a `DesktopProcess` (pid, poll, wait, kill, terminate, returncode); stdout / stderr may be a
     file object, DEVNULL or (run_background only) PIPE; there is no stdin pipe.
 
-  * The PC thermal gate (pc_gate.py, 2026-11-17): every game process started here (client, local server, bot, bench) waits for the one
-    machine-wide "PC game session" slot, runs at BELOW_NORMAL priority with an affinity mask of half the cores (MCR_PC_CPU_FRACTION,
-    MCR_PC_FULL_CPU=1 opts out; MCR_PC_GAME_SLOTS raises the session count; MCR_PC_GATE=0 turns it off). A game or server that is not a
-    window (a dedicated server, a bot, a bench probe) uses `popen_game` / `run_game` / `call_game`: the same gate, no focus handling.
+  * The PC thermal gate (pc_gate.py, 2026-11-17): every game process started here (client, local server, bot, bench) waits for one of
+    the machine-wide "PC game session" slots (MCR_PC_GAME_SLOTS, default 3), runs at BELOW_NORMAL priority with an affinity mask of half
+    the cores, the same cores for every session (MCR_PC_CPU_FRACTION, MCR_PC_FULL_CPU=1 opts out; MCR_PC_GATE=0 turns it off). A game
+    or server that is not a window (a dedicated server, a bot, a bench probe) uses `popen_game` / `run_game` / `call_game`: the same
+    gate, no focus handling. A BENCHMARK (fps / GPU ms / CPU ms numbers) is exclusive: call `bgproc.mark_bench()` at the top of the
+    script (or pass `bench=True` to one launch, or set MCR_PC_BENCH=1); it then waits for every other session to end and holds all slots.
 
 `foreground_window()` / `cursor_pos()` are for the checks: the handle of the window that has the focus now, the mouse position.
 """
@@ -243,6 +245,12 @@ def _run_on_desktop(cmd, timeout=None, check=False, capture_output=False, text=N
     return r
 
 
+def mark_bench():
+    """Mark this script (and the child scripts it starts) as a benchmark: its game sessions are EXCLUSIVE (pc_gate: it waits until no
+    other session runs and holds every slot, so no screenshot run disturbs its numbers). Call it once, at the start of the script."""
+    os.environ["MCR_PC_BENCH"] = "1"
+
+
 def _kw(kw):
     kw = dict(kw)
     kw["env"] = background_env(kw.get("env"))
@@ -254,8 +262,9 @@ def _kw(kw):
 
 
 def _desktop_popen(cmd, kw):
-    kw = {k: v for k, v in kw.items() if k not in ("text", "errors", "encoding", "universal_newlines", "startupinfo")}
-    held = pc_gate.acquire(pc_gate.label_of(cmd))
+    bench = kw.get("bench")
+    kw = {k: v for k, v in kw.items() if k not in ("text", "errors", "encoding", "universal_newlines", "startupinfo", "bench")}
+    held = pc_gate.acquire(pc_gate.label_of(cmd), bench=bench)
     try:
         proc = DesktopProcess(cmd, policy=pc_gate.policy(), **{**kw, "env": pc_gate.with_holder(background_env(kw.get("env")))})
     except BaseException:
@@ -277,8 +286,9 @@ def popen_background(cmd, **kw):
 def run_background(cmd, **kw):
     """subprocess.run for a game window (see popen_background; the slot is held until the process ended)."""
     if _use_desktop(cmd):
-        kw = {k: v for k, v in kw.items() if k != "startupinfo"}
-        held = pc_gate.acquire(pc_gate.label_of(cmd))
+        bench = kw.get("bench")
+        kw = {k: v for k, v in kw.items() if k not in ("startupinfo", "bench")}
+        held = pc_gate.acquire(pc_gate.label_of(cmd), bench=bench)
         try:
             return _run_on_desktop(cmd, **{**kw, "env": pc_gate.with_holder(background_env(kw.get("env")))})
         finally:

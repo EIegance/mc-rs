@@ -1315,6 +1315,49 @@ mod tests {
         assert!(dir_of("host_1", 7).join("used.txt").exists());
     }
 
+    /// LOD world id: the same server, seed and config with another world stamp (the server's world was reset) is another cache; the same stamp is reused; a server that
+    /// sends none keeps the key of before.
+    #[test]
+    fn a_world_made_anew_on_the_same_server_and_seed_gets_a_fresh_client_built_cache() {
+        let game = tempfile::tempdir().unwrap();
+        let wire = |id: Option<u64>| std::sync::Arc::new(SeedInfo::vanilla(7).with_world_id(id).to_wire());
+        let start = |w: std::sync::Arc<Vec<u8>>| {
+            LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: "host_1", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: Some(w) })
+        };
+        let dir_of = |id: Option<u64>| mc_lod::key::client_cache_dir(game.path(), "host_1", &client_built_world_key(&wire(id)).unwrap());
+        drop(wait_open(start(wire(Some(0xA1))).unwrap()));
+        std::fs::write(dir_of(Some(0xA1)).join("built.txt"), b"old world").unwrap();
+        // the same stamp: the cache is found again
+        drop(wait_open(start(wire(Some(0xA1))).unwrap()));
+        assert!(dir_of(Some(0xA1)).join("built.txt").exists());
+        // the world was reset: a fresh cache, the old one stays for the launcher's age prune
+        drop(wait_open(start(wire(Some(0xB2))).unwrap()));
+        assert_ne!(dir_of(Some(0xA1)), dir_of(Some(0xB2)));
+        assert!(!dir_of(Some(0xB2)).join("built.txt").exists());
+        assert!(dir_of(Some(0xA1)).join("built.txt").exists());
+        // a server that sends no stamp: the folder of before (seed and bounds only), and it is not either of the stamped ones
+        assert_eq!(client_built_world_key(&wire(None)), Some(format!("client-built-{:016x}", SeedInfo::vanilla(7).world64())));
+        assert_ne!(dir_of(None), dir_of(Some(0xA1)));
+        drop(wait_open(start(wire(None)).unwrap()));
+        assert!(dir_of(None).join("used.txt").exists() && !dir_of(None).join("built.txt").exists());
+        // the open cache of a stamped world asks to be reopened when the server then names another stamp
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_2", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: Some(wire(Some(0xA1))) }).expect("the cache opens");
+        let mut offer = |id: u64, w: std::sync::Arc<Vec<u8>>| {
+            let want = lod.seed_gen + 1;
+            lod.offer_seed_wire(id, &w);
+            let t = Instant::now();
+            while lod.seed_gen < want {
+                lod.apply_seed(false, 1);
+                assert!(t.elapsed() < Duration::from_secs(30), "the message is read on a thread");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        offer(1, wire(Some(0xA1)));
+        offer(2, wire(Some(0xB2)));
+        assert!(lod.needs_reopen(), "the server's world was made anew while connected");
+        drop(lod.ingest.take());
+    }
+
     /// LOD keep-cache review: the budget protects the region files around the player (a region is 32 chunks a side), wherever the player is.
     #[test]
     fn the_budget_protects_the_region_files_around_the_players_chunk() {

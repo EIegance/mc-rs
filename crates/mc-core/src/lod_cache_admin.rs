@@ -31,13 +31,64 @@ pub fn touch_used(dir: &Path) {
     let _ = std::fs::write(dir.join("used.txt"), b"");
 }
 
-/// Bytes of the files under `dir`, and the newest modification time among them.
+/// True for a symlink and, on Windows, for any reparse point (junction, mount point, cloud placeholder): such an entry is never followed.
+fn is_link_meta(m: &std::fs::Metadata) -> bool {
+    if m.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// `path` itself (not its target) is a link. A missing path is not.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_link_meta(&m))
+}
+
+/// `path` is a real directory (no link, nothing followed).
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !is_link_meta(&m))
+}
+
+/// Removes a link entry itself, never its target.
+fn remove_link(path: &Path) -> io::Result<()> {
+    // a directory symlink / junction goes with `remove_dir`, a file symlink with `remove_file`
+    std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path))
+}
+
+/// Deletes a directory tree without ever following a link: a link inside is removed as a link only.
+fn remove_tree(dir: &Path) -> io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        let m = std::fs::symlink_metadata(&p)?;
+        if is_link_meta(&m) {
+            remove_link(&p)?;
+        } else if m.is_dir() {
+            remove_tree(&p)?;
+        } else {
+            std::fs::remove_file(&p)?;
+        }
+    }
+    std::fs::remove_dir(dir)
+}
+
+/// Bytes of the files under `dir`, and the newest modification time among them (links are not followed).
 fn scan(dir: &Path) -> (u64, SystemTime) {
     let mut bytes = 0;
     let mut newest = SystemTime::UNIX_EPOCH;
     let Ok(rd) = std::fs::read_dir(dir) else { return (0, newest) };
     for e in rd.flatten() {
-        let Ok(m) = e.metadata() else { continue };
+        let Ok(m) = e.path().symlink_metadata() else { continue };
+        if is_link_meta(&m) {
+            continue;
+        }
         if m.is_dir() {
             let (b, t) = scan(&e.path());
             bytes += b;
@@ -54,11 +105,15 @@ fn scan(dir: &Path) -> (u64, SystemTime) {
 pub fn list(root: &Path) -> Vec<CacheEntry> {
     let mut out = Vec::new();
     let Ok(servers) = std::fs::read_dir(root) else { return out };
-    for s in servers.flatten().filter(|e| e.path().is_dir()) {
+    // a server folder must be a real folder: a link there would lead the world loop out of the cache
+    for s in servers.flatten().filter(|e| is_real_dir(&e.path())) {
         let Ok(worlds) = std::fs::read_dir(s.path()) else { continue };
-        for w in worlds.flatten().filter(|e| e.path().is_dir()) {
-            let (bytes, newest) = scan(&w.path());
-            let used = std::fs::metadata(w.path().join("used.txt")).and_then(|m| m.modified()).unwrap_or(newest);
+        // a world entry that is a link is listed (size 0, never followed) so that it can be removed as a link
+        for w in worlds.flatten().filter(|e| e.path().symlink_metadata().is_ok_and(|m| m.is_dir() || is_link_meta(&m))) {
+            let link = is_link(&w.path());
+            let newest = if link { w.path().symlink_metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH) } else { SystemTime::UNIX_EPOCH };
+            let (bytes, newest) = if link { (0, newest) } else { scan(&w.path()) };
+            let used = if link { newest } else { std::fs::metadata(w.path().join("used.txt")).and_then(|m| m.modified()).unwrap_or(newest) };
             out.push(CacheEntry { server: s.file_name().to_string_lossy().into_owned(), world: w.file_name().to_string_lossy().into_owned(), path: w.path(), bytes, used });
         }
     }
@@ -66,17 +121,32 @@ pub fn list(root: &Path) -> Vec<CacheEntry> {
     out
 }
 
-/// Deletes one cache folder; refuses a path that is not a `<server>/<world>` folder of `root`.
+/// Deletes one cache folder; refuses a path that is not a `<server>/<world>` folder strictly inside the canonical `root`, or whose server folder is a
+/// link. A world folder that is itself a link is removed as a link (its target stays); nothing is ever deleted through a link.
 pub fn delete_entry(root: &Path, entry: &CacheEntry) -> io::Result<()> {
-    let ok = entry.path.parent().and_then(Path::parent) == Some(root) && entry.path.is_dir();
-    if !ok {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a cache folder"));
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "not a cache folder");
+    let server = entry.path.parent().ok_or_else(bad)?;
+    let name = entry.path.file_name().ok_or_else(bad)?;
+    if server.parent() != Some(root) || server.file_name().is_none() || !is_real_dir(server) {
+        return Err(bad());
     }
-    std::fs::remove_dir_all(&entry.path)?;
+    // the server folder is a real folder, so canonicalizing it resolves no link
+    let canon_root = std::fs::canonicalize(root)?;
+    let canon_server = std::fs::canonicalize(server)?;
+    if canon_server.parent() != Some(canon_root.as_path()) {
+        return Err(bad());
+    }
+    let target = canon_server.join(name);
+    let m = std::fs::symlink_metadata(&target).map_err(|_| bad())?;
+    if is_link_meta(&m) {
+        remove_link(&target)?;
+    } else if m.is_dir() {
+        remove_tree(&target)?;
+    } else {
+        return Err(bad());
+    }
     // (an empty server folder goes with its last world)
-    if let Some(server) = entry.path.parent() {
-        let _ = std::fs::remove_dir(server);
-    }
+    let _ = std::fs::remove_dir(&canon_server);
     Ok(())
 }
 
@@ -204,6 +274,82 @@ mod tests {
         assert_eq!(delete_all(&root).unwrap(), 2);
         assert!(list(&root).is_empty());
         assert_eq!(delete_all(&dir.path().join("none")).unwrap(), 0);
+    }
+
+    /// Makes `link` point at `target`: a symlink on unix, a junction (`mklink /J`) on Windows. False when it cannot be created here.
+    fn link_dir(link: &Path, target: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).output().is_ok_and(|o| o.status.success())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (link, target);
+            false
+        }
+    }
+
+    fn precious(dir: &Path) -> PathBuf {
+        let p = dir.join("precious");
+        std::fs::create_dir_all(p.join("sub")).unwrap();
+        std::fs::write(p.join("sub").join("keep.dat"), b"keep").unwrap();
+        std::fs::write(p.join("top.dat"), b"keep").unwrap();
+        p
+    }
+
+    fn assert_kept(p: &Path) {
+        assert!(p.join("sub").join("keep.dat").exists() && p.join("top.dat").exists(), "the link target was touched");
+    }
+
+    #[test]
+    fn a_server_folder_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        std::fs::create_dir_all(&root).unwrap();
+        let target = precious(dir.path());
+        if !link_dir(&root.join("evil"), &target) {
+            eprintln!("skipped: cannot create a link here");
+            return;
+        }
+        make(&root, "host_1", "a", 1, Some(100));
+        assert_eq!(list(&root).len(), 1, "the link's subfolders are not worlds");
+        // a forged entry below the link is refused
+        let forged = CacheEntry { server: "evil".into(), world: "sub".into(), path: root.join("evil").join("sub"), bytes: 0, used: SystemTime::UNIX_EPOCH };
+        assert!(delete_entry(&root, &forged).is_err());
+        assert_kept(&target);
+        assert_eq!(prune_older_than(&root, days(30), SystemTime::now()).len(), 1);
+        assert_kept(&target);
+        make(&root, "host_1", "b", 1, Some(0));
+        assert_eq!(delete_all(&root).unwrap(), 1);
+        assert_kept(&target);
+    }
+
+    #[test]
+    fn a_world_folder_link_is_removed_as_a_link_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        std::fs::create_dir_all(root.join("host_1")).unwrap();
+        let target = precious(dir.path());
+        if !link_dir(&root.join("host_1").join("moved"), &target) {
+            eprintln!("skipped: cannot create a link here");
+            return;
+        }
+        let l = list(&root);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].bytes, 0, "the target's size is not counted");
+        delete_entry(&root, &l[0]).unwrap();
+        assert!(!root.join("host_1").join("moved").exists(), "the link is gone");
+        assert_kept(&target);
+        // a link inside a real world folder is not followed by the delete either
+        make(&root, "host_1", "real", 1, Some(100));
+        assert!(link_dir(&root.join("host_1").join("real").join("inner"), &target));
+        assert_eq!(prune_older_than(&root, days(30), SystemTime::now()).len(), 1);
+        assert!(!root.join("host_1").join("real").exists());
+        assert_kept(&target);
     }
 
     #[test]

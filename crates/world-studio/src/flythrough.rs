@@ -265,6 +265,18 @@ pub trait Proc: Send {
 pub trait Spawner: Send {
     fn server(&mut self, world: &TempWorld) -> Result<Box<dyn Proc>, String>;
     fn client(&mut self, world: &TempWorld) -> Result<Box<dyn Proc>, String>;
+    /// The fly-through is over (both programs are stopped): remove what the session left outside its throw-away world.
+    fn session_ended(&mut self, _world: &TempWorld) {}
+}
+
+/// The client builds distant terrain into `<game dir>/lodcache/127.0.0.1_<port>/`: a new folder for each run (the port is random), so it is deleted
+/// when the run ends (the link-safe delete of the launcher's Terrain cache page; a link is never followed).
+pub fn remove_session_cache(game_dir: &Path, port: u16) {
+    let root = mc_core::lod_cache_admin::cache_root(game_dir);
+    let server = format!("127.0.0.1_{port}");
+    for e in mc_core::lod_cache_admin::list(&root).iter().filter(|e| e.server == server) {
+        let _ = mc_core::lod_cache_admin::delete_entry(&root, e);
+    }
 }
 
 /// Waits and limits of [`run`]; the tests use short ones.
@@ -298,6 +310,7 @@ fn set(status: &Mutex<Status>, s: Status) {
 /// when it returns; the last [`Status`] is `Stopped` or `Failed`.
 pub fn run(spawner: &mut dyn Spawner, world: &TempWorld, keep: bool, status: &Mutex<Status>, cancel: &AtomicBool, timing: Timing) {
     let outcome = run_inner(spawner, world, status, cancel, timing);
+    spawner.session_ended(world);
     let kept = if keep {
         Some(world.root.clone())
     } else {
@@ -600,6 +613,10 @@ pub struct RealSpawner {
 }
 
 impl Spawner for RealSpawner {
+    fn session_ended(&mut self, w: &TempWorld) {
+        remove_session_cache(&self.tools.game_dir, w.port);
+    }
+
     fn server(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
         let mut cmd = Command::new(&self.tools.server);
         cmd.arg("--world")
@@ -939,6 +956,21 @@ mod tests {
         let jar = tmp.path().join("vendor-private").join("1.6.4").join("client.jar");
         assert_eq!(project_root(&jar).as_deref(), Some(tmp.path()));
         assert_eq!(project_root(Path::new("C:/x/client.jar")), None);
+    }
+
+    #[test]
+    fn the_session_lod_cache_is_removed_and_other_caches_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("lodcache");
+        for (server, world) in [("127.0.0.1_50000", "client-built-aa"), ("127.0.0.1_50001", "client-built-aa"), ("local", "w")] {
+            std::fs::create_dir_all(cache.join(server).join(world)).unwrap();
+            std::fs::write(cache.join(server).join(world).join("r.lod"), b"x").unwrap();
+        }
+        remove_session_cache(dir.path(), 50000);
+        assert!(!cache.join("127.0.0.1_50000").exists(), "this run's cache is gone");
+        assert!(cache.join("127.0.0.1_50001").exists() && cache.join("local").exists(), "other caches stay");
+        remove_session_cache(dir.path(), 50000); // nothing left: no panic
+        remove_session_cache(&dir.path().join("none"), 1);
     }
 
     #[test]

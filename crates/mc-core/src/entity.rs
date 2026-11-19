@@ -2391,6 +2391,13 @@ impl Clone for PathMob {
 }
 
 impl PathMob {
+    /// VOX: a villager lying in its bed (`flag::SLEEPING_NOW`). A sleeper is pinned like a sleeping player: no entity pushes it (or is pushed by it),
+    /// the flow of water does not move it (`World::push_away_colliding`, `is_pushable`, the mob ticks).
+    #[inline]
+    pub fn vox_asleep(&self) -> bool {
+        self.kind == MobKind::Villager && self.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::SLEEPING_NOW != 0)
+    }
+
     /// Every field but the heavy ones (`Held`), field by field so the buffers `self` holds are reused.
     pub fn clone_light(&mut self, source: &Self) {
         // (every field named, so a new one is a compile error here)
@@ -4655,7 +4662,7 @@ impl Entity {
     pub fn is_pushable(&self) -> bool {
         match self {
             // (HorseBaseEntity.isPushable: nobody rides it)
-            Entity::PathMob(c) => !c.base.removed && !(c.living.horse.is_some() && c.base.rider.is_some()),
+            Entity::PathMob(c) => !c.base.removed && !(c.living.horse.is_some() && c.base.rider.is_some()) && !c.vox_asleep(),
             Entity::Player(p) => !p.base.removed,
             Entity::Minecart(_) | Entity::Boat(_) => true,
             _ => false,

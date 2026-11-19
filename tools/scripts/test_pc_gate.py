@@ -1,4 +1,4 @@
-"""Unit tests of pc_gate.py (the PC game gate: one session at a time, below-normal priority, half the cores):
+"""Unit tests of pc_gate.py (the PC game gate: 3 sessions, benchmarks exclusive, below-normal priority, half the cores):
 python -I tools/scripts/test_pc_gate.py"""
 import os
 import subprocess
@@ -19,7 +19,7 @@ import sys, time
 sys.path.insert(0, {scripts!r})
 import pc_gate
 try:
-    pc_gate.acquire({label!r}, timeout={timeout}, poll=0.05)
+    pc_gate.acquire({label!r}, timeout={timeout}, poll=0.05, bench={bench})
 except TimeoutError:
     print('timeout', flush=True); sys.exit(3)
 print('got', time.time(), flush=True)
@@ -46,15 +46,33 @@ class GateCase(unittest.TestCase):
         pc_gate.release()
         pc_gate._S.count = 0
 
-    def child(self, label="child", timeout=30, hold=0.0, inherit=False):
+    def child(self, label="child", timeout=30, hold=0.0, inherit=False, bench=False, env_extra=None):
         env = dict(os.environ)
+        env.update(env_extra or {})
         if not inherit:
             env.pop(pc_gate.HOLDER_ENV, None)
-        code = CHILD.format(scripts=str(HERE), label=label, timeout=timeout, hold=hold)
+        code = CHILD.format(scripts=str(HERE), label=label, timeout=timeout, hold=hold, bench=bench)
         return subprocess.Popen([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
 
-    def lock_file(self):
-        return Path(self.tmp.name) / "pc-game.lock"
+    def lock_file(self, i=0):
+        return Path(self.tmp.name) / ("pc-game.lock" if i == 0 else f"pc-game-{i}.lock")
+
+    def held_slots(self):
+        return [i for i in range(3) if self.lock_file(i).exists()]
+
+    def queue_names(self):
+        try:
+            return os.listdir(Path(self.tmp.name) / "pc-game.q")
+        except OSError:
+            return []
+
+    def wait_until(self, cond, secs=30):
+        end = time.time() + secs
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
 
 
 class Cpu(unittest.TestCase):
@@ -247,14 +265,13 @@ class Lock(GateCase):
     def test_slots_raise_the_session_limit(self):
         os.environ["MCR_PC_GAME_SLOTS"] = "2"
         pc_gate.acquire("one")
-        c = self.child(label="two", hold=0.0, timeout=20)
+        c = self.child(label="two", hold=3.0, timeout=20)
+        self.assertTrue(self.wait_until(lambda: self.lock_file(0).exists() and self.lock_file(1).exists()))
+        c3 = self.child(label="three", timeout=1.0)
+        out, err = c3.communicate(timeout=60)
+        self.assertEqual(c3.returncode, 3, err)  # both slots are taken
         out, err = c.communicate(timeout=60)
         self.assertEqual(c.returncode, 0, err)  # the second slot was free
-        pc_gate._S.count = 0
-        os.environ["MCR_PC_GAME_SLOTS"] = "1"
-        c = self.child(label="three", timeout=1.0)
-        out, err = c.communicate(timeout=60)
-        self.assertEqual(c.returncode, 3, err)
 
     def test_a_child_script_inherits_the_session(self):
         pc_gate.acquire("parent script")
@@ -290,6 +307,158 @@ class Lock(GateCase):
         text = pc_gate.status()
         self.assertIn("held now", text)
         self.assertIn("queue: 0 waiting", text)
+
+
+class Slots(GateCase):
+    """The multi-slot gate: 3 normal sessions, exclusive benchmarks, FIFO, coexistence with the old one-slot code."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["MCR_PC_GAME_SLOTS"] = "3"
+        os.environ.pop("MCR_PC_BENCH", None)
+
+    def test_the_default_is_three_slots(self):
+        os.environ.pop("MCR_PC_GAME_SLOTS")
+        self.assertEqual(pc_gate.slots(), 3)
+
+    def test_three_normal_sessions_run_together_a_fourth_waits(self):
+        kids = [self.child(label=f"k{i}", hold=4.0) for i in range(2)]
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 2))
+        self.assertTrue(pc_gate.acquire("third", timeout=10, poll=0.05))
+        self.assertEqual(len(self.held_slots()), 3)
+        c = self.child(label="fourth", timeout=0.8)
+        out, err = c.communicate(timeout=60)
+        self.assertEqual(c.returncode, 3, err)  # no slot for it
+        pc_gate.release()
+        for k in kids:
+            out, err = k.communicate(timeout=60)
+            self.assertEqual(k.returncode, 0, err)
+        self.assertEqual(self.held_slots(), [])
+
+    def test_a_fourth_session_gets_a_slot_when_one_ends(self):
+        kids = [self.child(label=f"k{i}", hold=2.0) for i in range(3)]
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 3))
+        c = self.child(label="fourth", timeout=30)
+        out, err = c.communicate(timeout=60)
+        self.assertEqual(c.returncode, 0, err)
+        for k in kids:
+            k.communicate(timeout=60)
+
+    def test_a_bench_waits_for_everybody_then_runs_alone(self):
+        pc_gate.acquire("normal")
+        b = self.child(label="the bench", bench=True, hold=3.0, timeout=60)
+        time.sleep(1.0)
+        self.assertIsNone(b.poll())
+        self.assertEqual(self.held_slots(), [2])  # only the normal session (it took the highest slot); the bench holds nothing yet
+        pc_gate.release()
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 3))
+        for i in range(3):
+            info = pc_gate._read(self.lock_file(i))
+            self.assertTrue(info["bench"])
+            self.assertEqual(info["cmd"], "the bench")
+        c = self.child(label="screenshots", timeout=0.8)
+        out, err = c.communicate(timeout=60)
+        self.assertEqual(c.returncode, 3, err)  # normal sessions wait while the bench runs
+        out, err = b.communicate(timeout=60)
+        self.assertEqual(b.returncode, 0, err)
+        self.assertEqual(self.held_slots(), [])
+
+    def test_normal_takers_wait_behind_a_queued_bench(self):
+        pc_gate.acquire("normal")  # one slot used, two free
+        b = self.child(label="the bench", bench=True, hold=1.0, timeout=60)
+        self.assertTrue(self.wait_until(lambda: any(n.endswith(".bench.q") for n in self.queue_names())))
+        late = self.child(label="late normal", timeout=1.0)
+        out, err = late.communicate(timeout=60)
+        self.assertEqual(late.returncode, 3, err)  # free slots, but the bench is ahead of it in the queue
+        self.assertIn("waiting", err)
+        pc_gate.release()
+        out, err = b.communicate(timeout=60)
+        self.assertEqual(b.returncode, 0, err)
+
+    def test_a_normal_taker_ahead_of_a_bench_is_served_first(self):
+        kids = [self.child(label=f"k{i}", hold=3.0) for i in range(3)]
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 3))
+        n = self.child(label="normal waiting", hold=0.2, timeout=60)
+        self.assertTrue(self.wait_until(lambda: len(self.queue_names()) == 1))
+        b = self.child(label="the bench", bench=True, hold=0.2, timeout=60)
+        out_n, err_n = n.communicate(timeout=120)
+        out_b, err_b = b.communicate(timeout=120)
+        self.assertEqual((n.returncode, b.returncode), (0, 0), err_n + err_b)
+        self.assertLess(float(out_n.split("got")[1].split()[0]), float(out_b.split("got")[1].split()[0]))
+        for k in kids:
+            k.communicate(timeout=60)
+
+    def test_a_stale_bench_and_stale_slots_are_taken_over(self):
+        dead = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+        dead.wait()
+        for i in (0, 1, 2):
+            self.lock_file(i).write_text('{"pid": %d, "cmd": "old bench", "since": 1, "bench": true}' % dead.pid)
+        self.assertTrue(pc_gate.acquire("new bench", timeout=10, poll=0.05, bench=True))
+        self.assertEqual([pc_gate._read(self.lock_file(i))["cmd"] for i in range(3)], ["new bench"] * 3)
+        pc_gate.release()
+        self.assertEqual(self.held_slots(), [])
+        self.lock_file(1).write_text('{"pid": %d, "cmd": "hung", "since": 1}' % os.getpid())  # a live pid, silent for an hour
+        old = time.time() - 3600
+        os.utime(self.lock_file(1), (old, old))
+        self.assertTrue(pc_gate.acquire("normal", timeout=10, poll=0.05))
+
+    def test_a_live_normal_holder_blocks_a_bench(self):
+        self.lock_file(1).write_text('{"pid": %d, "cmd": "alive", "since": %f}' % (os.getpid(), time.time()))
+        with self.assertRaises(TimeoutError):
+            pc_gate.acquire("bench", timeout=0.4, poll=0.05, bench=True)
+        self.assertEqual(self.held_slots(), [1])
+
+    def test_old_one_slot_code_coexists(self):
+        old = {"MCR_PC_GAME_SLOTS": "1"}  # what a worktree with the old gate does: slot 0 only
+        pc_gate.acquire("new normal")
+        self.assertEqual(self.held_slots(), [2])  # the new code leaves slot 0 for the old one
+        c = self.child(label="old normal", hold=0.0, timeout=5, env_extra=old)
+        out, err = c.communicate(timeout=60)
+        self.assertEqual(c.returncode, 0, err)  # it got slot 0 beside the new session
+        pc_gate.release()
+        b = self.child(label="new bench", bench=True, hold=2.5, timeout=30)
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 3))
+        o = self.child(label="old normal 2", timeout=0.8, env_extra=old)
+        out, err = o.communicate(timeout=60)
+        self.assertEqual(o.returncode, 3, err)  # slot 0 is held by the bench: the old code waits
+        b.communicate(timeout=60)
+        # an old holder of slot 0 blocks a new bench; the old holder's file format is read as before
+        self.lock_file(0).write_text('{"pid": %d, "cmd": "old holder", "since": %f}' % (os.getpid(), time.time()))
+        with self.assertRaises(TimeoutError):
+            pc_gate.acquire("new bench", timeout=0.4, poll=0.05, bench=True)
+
+    def test_status_shows_slots_bench_and_queue(self):
+        b = self.child(label="a bench", bench=True, hold=2.0)
+        self.assertTrue(self.wait_until(lambda: len(self.held_slots()) == 3))
+        c = self.child(label="queued normal", timeout=30)
+        self.assertTrue(self.wait_until(lambda: len(self.queue_names()) == 1))
+        text = pc_gate.status()
+        self.assertIn("slots in use: 3 of 3", text)
+        self.assertIn("slot 2: BENCH", text)
+        self.assertIn("queue: 1 waiting", text)
+        self.assertIn("queued normal", text)
+        b.communicate(timeout=60)
+        c.communicate(timeout=60)
+        self.assertIn("slots in use: 0 of 3", pc_gate.status())
+
+    def test_popen_bench_holds_every_slot_until_the_process_ends(self):
+        with mock.patch.object(pc_gate, "_set_priority_and_affinity"):
+            p = pc_gate.popen([sys.executable, "-I", "-c", "import time; time.sleep(1.2)"], bench=True)
+            self.assertEqual(self.held_slots(), [0, 1, 2])
+            p.wait()
+            p._pc_watcher.join(10)
+            self.assertEqual(self.held_slots(), [])
+            os.environ["MCR_PC_BENCH"] = "1"  # the marker of a bench script (bgproc.mark_bench) does the same
+            p = pc_gate.popen([sys.executable, "-I", "-c", "pass"])
+            self.assertEqual(self.held_slots(), [0, 1, 2])
+            p.wait()
+            p._pc_watcher.join(10)
+
+    def test_mark_bench_sets_the_environment_marker(self):
+        with mock.patch.dict(os.environ):
+            bgproc.mark_bench()
+            self.assertTrue(pc_gate.bench_env())
+        self.assertFalse(pc_gate.bench_env({"MCR_PC_BENCH": "0"}))
 
 
 if __name__ == "__main__":

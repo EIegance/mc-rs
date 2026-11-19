@@ -50,7 +50,9 @@ fn wire_of(world: &World) -> Option<(usize, Vec<u8>)> {
     if source.flat.is_some() || source.nether.is_some() || source.end.is_some() {
         return None;
     }
-    let info = SeedInfo::new(source.seed, source.config.clone(), world.bounds());
+    // (LOD world id: the stamp saved in the world's folder, made the first time; a world with no folder sends none)
+    let world_id = world.storage.as_ref().and_then(|s| mc_core::lod_seed::read_or_create_world_id(&s.dir));
+    let info = SeedInfo::new(source.seed, source.config.clone(), world.bounds()).with_world_id(world_id);
     Some((Arc::as_ptr(&source.config) as usize, info.to_wire()))
 }
 

@@ -420,7 +420,7 @@ fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
     assert_eq!(got, EXPECTED_STATE, "a village decided differently after the rewrite");
 }
 
-const EXPECTED_STATE: [u64; 3] = [0x86d0_b3c7_c766_921f, 0x52e3_c767_e5f5_8bdb, 0x21be_72a0_ba5e_70c7];
+const EXPECTED_STATE: [u64; 3] = [0x86d0_b3c7_c766_921f, 0x57ed_debe_c15e_a3df, 0x7a60_b122_211d_67d4];
 
 /// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`), not on villagers; a column with a zombie has it, one without does not.
 #[test]
