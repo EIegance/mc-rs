@@ -4426,6 +4426,62 @@ mod tests {
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
     }
 
+    /// RD80-MOVE: the sorted translucent list made from the bitmaps (slot order, the window's rank as the tie-break) is the list the walk over the window's order
+    /// makes: the same sections in the same order, ties (sections as far from the eye as each other) included, for the colour pass and its depth-only twin.
+    #[test]
+    fn the_translucent_list_from_the_bitmaps_is_the_list_of_the_walk() {
+        #[derive(Clone, Default)]
+        struct Seen(std::rc::Rc<std::cell::RefCell<Vec<(bool, Vec<(i32, i32, i32)>)>>>);
+        impl TerrainSink for Seen {
+            fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+                unreachable!()
+            }
+            fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+            fn draw_pass(&mut self, pass: &PassDraw) {
+                self.0.borrow_mut().push((pass.depth_only, pass.sections.iter().map(|s| s.origin).collect()));
+            }
+        }
+        let rec = Seen::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        r.set_translucent_sorted(true);
+        let keys: Vec<(i32, i32, i32)> = (-2..=2).flat_map(|x| (-2..=2).map(move |z| (x, 4, z))).collect();
+        for (n, &key) in keys.iter().enumerate() {
+            // (every other one has a list in layer 1)
+            if n % 3 != 1 {
+                r.sections.insert(key, SectionHandle([0, 5 + n as u32]));
+            }
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let hidden = (1, 4, 1);
+        let seen = move |k: (i32, i32, i32)| k != hidden;
+        let cam = (8.0, 70.0, 8.0);
+        let mut frames = Vec::new();
+        for bitmap in [false, true] {
+            rec.0.borrow_mut().clear();
+            if bitmap {
+                r.prepare_visibility(1, 0, None, &seen, &|_, _, _, _| None);
+                assert!(r.vis.ready);
+            }
+            r.render_pass(cam, cam, 0, 1, &seen);
+            r.set_depth_only(true);
+            if bitmap {
+                r.prepare_visibility(1, 0, None, &seen, &|_, _, _, _| None);
+            }
+            r.render_pass(cam, cam, 0, 1, &seen);
+            r.set_depth_only(false);
+            frames.push(rec.0.borrow().clone());
+        }
+        let (walk, bits) = (&frames[0], &frames[1]);
+        assert_eq!(walk.len(), 2);
+        assert!(walk[0].1.len() > 6, "a list with ties in it: {:?}", walk[0].1);
+        assert_eq!(walk, bits, "the list from the bitmaps and its depth-only twin are the walk's");
+        assert_eq!(walk[0].1, walk[1].1);
+        assert!(!walk[0].1.contains(&(hidden.0 << 4, hidden.1 << 4, hidden.2 << 4)));
+    }
+
     /// RD80-MOVE: the due-time schedule of the translucent sort finds a section that needs a sort in the frame the full scan would: no section that is
     /// not waiting for a job (`queued`) has `moved_enough`, over a random walk of the eye with new sections coming, and sorted ones (a new `eye`)
     /// being scheduled again.
