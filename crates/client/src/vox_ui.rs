@@ -189,10 +189,13 @@ struct State {
     /// The last SetupStatus (a VillageInfo clears it: the Ledger is set up), and whether it is new and the setup screen is to open.
     setup: Option<SetupInfo>,
     open_setup: bool,
+    /// VOX-UI: the last Station message, and whether its screen is to open.
+    station: Option<StationInfo>,
+    open_station: bool,
     outbox: Vec<Vec<u8>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { progress: None, stores: None, guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, ledger_open: false, setup: None, open_setup: false, outbox: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { progress: None, stores: None, guards: None, titles: Vec::new(), active: false, trader: None, needs: None, happy: None, history: None, ui_flags: 0, village: None, open_ledger: false, ledger_open: false, setup: None, open_setup: false, station: None, open_station: false, outbox: Vec::new() });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -346,6 +349,34 @@ pub fn take_open_setup() -> bool {
     with(|s| std::mem::take(&mut s.open_setup))
 }
 
+/// VOX-UI: the workstation screen's data (the Station message).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StationInfo {
+    pub pos: [i32; 3],
+    pub prof: u8,
+    /// The villager working there: (level, trade XP).
+    pub worker: Option<(u8, i32)>,
+    pub unknown: bool,
+    pub store: Vec<ch::StoreItem>,
+    pub reqs: Vec<ch::StationReq>,
+}
+
+/// The last Station message.
+pub fn station() -> Option<StationInfo> {
+    with(|s| s.station.clone())
+}
+
+/// Whether a Station message arrived that the game should show as the workstation screen (taken once).
+pub fn take_open_station() -> bool {
+    with(|s| std::mem::take(&mut s.open_station))
+}
+
+/// Whether the server answers a right-click on a function-less workstation with its screen (its `Ui` flag): the client then takes such a click as the block's
+/// use and places nothing in its own world.
+pub fn station_screens() -> bool {
+    with(|s| s.active && s.ui_flags & ch::ui::STATION != 0)
+}
+
 /// The setup screen closed: its status is forgotten (a late answer is dropped, the next use of a Ledger opens the screen again).
 pub fn clear_setup() {
     with(|s| s.setup = None);
@@ -466,6 +497,11 @@ pub fn on_message(data: &[u8]) {
         }
         ch::Message::Progress { window, entity, xp, from, to, locked, needs } => s.progress = Some(ProgressInfo { window: i32::from(window), entity, xp, from, to, locked, needs }),
         ch::Message::Stores { village, stores } => s.stores = Some(StoresInfo { village, stores }),
+        // (VOX-UI: a right-click on a workstation: its screen opens)
+        ch::Message::Station { x, y, z, prof, worker_level, worker_xp, unknown, store, reqs } => {
+            s.station = Some(StationInfo { pos: [x, y, z], prof, worker: (worker_level > 0).then_some((worker_level, worker_xp)), unknown, store, reqs });
+            s.open_station = true;
+        }
         // (Ask is the client's own request)
         ch::Message::Pick { .. } | ch::Message::VillageEdit { .. } | ch::Message::Inspect { .. } | ch::Message::PatrolEdit { .. } | ch::Message::SetupAsk { .. } | ch::Message::Ask { .. } => {}
     });
@@ -481,9 +517,9 @@ pub fn need_name(code: u8) -> &'static str {
         4 => "Company",
         5 => "Freedom",
         6 => "Work",
-        7 => "Work (advanced)",
+        7 => "Advanced work",
         8 => "Morale",
-        9 => "Patrol way out",
+        9 => "Way out",
         10 => "Family",
         _ => "?",
     }
@@ -982,6 +1018,14 @@ mod tests {
         // the live refresh of the same Ledger does not open another screen, and carries the new numbers
         on_message(&ch::encode(&status(36, true)).unwrap());
         assert!(!take_open_setup());
+        // VOX-UI: a Station message opens the workstation screen once; the server's Ui flag says whether a station click is the block's use
+        assert!(!station_screens());
+        on_message(&ch::encode(&ch::Message::Station { x: 1, y: 2, z: 3, prof: 1, worker_level: 0, worker_xp: 0, unknown: false, store: vec![], reqs: vec![ch::StationReq { level: 2, kind: 2, have: 1, want: 16 }] }).unwrap());
+        assert!(take_open_station() && !take_open_station());
+        let st = station().unwrap();
+        assert_eq!((st.pos, st.worker, st.reqs.len()), ([1, 2, 3], None, 1));
+        on_message(&ch::encode(&ch::Message::Ui { flags: ch::ui::STATION }).unwrap());
+        assert_eq!(station_screens(), active(), "only with the Hello too");
         assert_eq!(setup().map(|s| (s.pos, s.floor)), Some(([4, 64, -9], 36)));
         // the screen asks with the Ledger's position
         ask_setup([4, 64, -9]);

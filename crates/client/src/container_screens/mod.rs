@@ -193,9 +193,9 @@ impl Kind {
         }
     }
 
-    /// Whether the screen's overlay draws item icons that the slot tooltip must be drawn over (the stonecutter's cuts).
+    /// Whether the screen's overlay draws item icons that the slot tooltip must be drawn over (the stonecutter's cuts, the VOX trade list: playtest 0.7.16, a tooltip under the icons).
     pub fn tooltips_after_overlay(self) -> bool {
-        self == Kind::Stonecutter
+        matches!(self, Kind::Stonecutter | Kind::TradeVox)
     }
 
     /// `slot.isActive()`: a donkey's or mule's armour slot is drawn and clickable but never highlighted.
@@ -267,6 +267,15 @@ impl ContainerScreen {
         };
         let lapis = kind == Kind::Enchant && player.borrow().open.as_ref().is_some_and(|o| o.menu.lapis_slot());
         Self { st, player, kind, phrases: enchanting_table::Phrases::new(), book: enchanting_table::BookState::new(), trade: trade::State { page, ..Default::default() }, vox: Default::default(), anvil: None, beacon: None, cutter: Default::default(), lathe: None, easel: None, lapis }
+    }
+
+    /// VOX-UI menu scenes: the trade screen opens on this tab (`needs`, `village`; anything else: the trades).
+    pub fn scene_vox_tab(&mut self, tab: &str) {
+        self.vox.tab = match tab {
+            "needs" => trade_vox::Tab::Needs,
+            "village" => trade_vox::Tab::Village,
+            _ => trade_vox::Tab::Trades,
+        };
     }
 
     /// `getInventoryName()` of the container, translated.
@@ -764,8 +773,10 @@ mod tests {
     /// The slot tooltip is drawn after the screen's overlay (the stonecutter's cut icons) only where the overlay draws icons; every vanilla screen
     /// keeps the original's order.
     #[test]
-    fn only_the_stonecutter_draws_its_slot_tooltip_after_the_overlay() {
+    fn only_the_stonecutter_and_the_vox_trade_screen_draw_the_slot_tooltip_after_the_overlay() {
         assert!(Kind::Stonecutter.tooltips_after_overlay());
+        // (VOX-UI, playtest 0.7.16: the trade list's icons covered a slot's tooltip)
+        assert!(Kind::TradeVox.tooltips_after_overlay());
         for kind in [Kind::CraftingTable, Kind::Chest { rows: 3 }, Kind::Furnace, Kind::Dispenser, Kind::Hopper, Kind::Enchant, Kind::Brewing, Kind::Trade, Kind::Anvil, Kind::Beacon] {
             assert!(!kind.tooltips_after_overlay());
         }

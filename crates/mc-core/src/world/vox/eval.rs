@@ -572,7 +572,7 @@ impl World {
     }
 
     /// Other villagers of the profession whose workstation is within the librarian's box (they share the shelves).
-    fn vox_claimants_near(&self, p: Prof, job: [i32; 3], me: u64) -> i32 {
+    pub(in crate::world) fn vox_claimants_near(&self, p: Prof, job: [i32; 3], me: u64) -> i32 {
         self.vox_villagers_near(job[0] as f64, job[1] as f64, job[2] as f64, 24.0, 8.0)
             .into_iter()
             .filter(|id| {

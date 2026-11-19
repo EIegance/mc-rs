@@ -558,3 +558,38 @@ fn a_client_of_a_lower_ids_level_is_sent_stand_ins_in_the_stores() {
     assert_eq!(stores(&messages(&mut s, steve, fs)), vec![218], "a current client sees the item");
     assert_eq!(stores(&messages(&mut s, alex, fa)), vec![47], "an older one its stand-in");
 }
+
+/// VOX-UI (playtest 0.7.16): a function-less workstation shows a client that listed `MCRS|Vox.Station` the station screen (its Ui flags say so); a client
+/// without it keeps the old block (no flag, the click is no station click, nothing sent).
+#[test]
+fn a_workstation_shows_its_screen_only_to_a_client_that_has_it() {
+    let mut s = server(true);
+    let (a, b) = (join(&mut s, "Steve"), join(&mut s, "Alex"));
+    let (fa, fb) = (sent(&mut s, a), sent(&mut s, b));
+    send_channel(&mut s, a, ch::REGISTER, mc_net::ench_channel::register_list(&[ch::CHANNEL, ch::STATION_CHANNEL]));
+    register(&mut s, b);
+    let flags = |m: &[ch::Message]| m.iter().find_map(|m| if let ch::Message::Ui { flags } = m { Some(*flags) } else { None });
+    assert_eq!(flags(&messages(&mut s, a, fa)).map(|f| f & ch::ui::STATION), Some(ch::ui::STATION));
+    assert_eq!(flags(&messages(&mut s, b, fb)).map(|f| f & ch::ui::STATION), Some(0));
+    let eid = s.net().players[a].eid;
+    let pos = s.with_net(|_, w| {
+        let (x, y, z) = match w.entity_map.get(&eid) {
+            Some(Entity::Player(p)) => (p.base.x.floor() as i32 + 2, p.base.y.floor() as i32, p.base.z.floor() as i32),
+            _ => panic!("the player is in the world"),
+        };
+        assert!(w.set_block_with_metadata(x, y, z, i32::from(mc_backports::ids::COMPOSTER), 0, 3));
+        (x, y, z)
+    });
+    let (fa, fb) = (sent(&mut s, a), sent(&mut s, b));
+    let (ta, tb, other) = s.with_net(|net, w| {
+        let r = (net.vox_station_takes(w, a, pos.0, pos.1, pos.2), net.vox_station_takes(w, b, pos.0, pos.1, pos.2), net.vox_station_takes(w, a, pos.0, pos.1 - 1, pos.2));
+        net.vox_open_station(w, a, pos);
+        r
+    });
+    assert!(ta && !tb && !other, "only the station, only for the client with the screen");
+    s.tick();
+    let m = messages(&mut s, a, fa);
+    let st = m.iter().find_map(|m| if let ch::Message::Station { x, y, z, prof, worker_level, .. } = m { Some((*x, *y, *z, *prof, *worker_level)) } else { None });
+    assert_eq!(st, Some((pos.0, pos.1, pos.2, Prof::Farmer.id(), 0)), "{m:?}");
+    assert!(messages(&mut s, b, fb).iter().all(|m| !matches!(m, ch::Message::Station { .. })));
+}
