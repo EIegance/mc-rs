@@ -100,7 +100,8 @@ impl World {
         if c.kind == MobKind::Villager {
             c.living.pushes = !asleep;
         }
-        let push_off = std::mem::replace(&mut self.liquid_push_off, self.liquid_push_off || asleep);
+        let push_off = self.liquid_push_off;
+        self.liquid_push_off = push_off || asleep;
         self.client_mob_tick_inner(c, lerped, lerp, ctx);
         self.liquid_push_off = push_off;
         if asleep {

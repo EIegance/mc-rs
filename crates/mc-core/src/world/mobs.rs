@@ -2849,7 +2849,8 @@ impl World {
         let vox_sleeping = c.kind == MobKind::Villager && c.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::SLEEPING_NOW != 0);
         c.living.sleeping = vox_sleeping;
         // (VOX: a sleeper is pinned in its bed: the flow of water does not push it, and it pushes nobody)
-        let push_off = std::mem::replace(&mut self.liquid_push_off, self.liquid_push_off || vox_sleeping);
+        let push_off = self.liquid_push_off;
+        self.liquid_push_off = push_off || vox_sleeping;
         self.living_base_tick(&mut c.base, &mut c.living, None);
         self.liquid_push_off = push_off;
         c.living.sleeping = false;
