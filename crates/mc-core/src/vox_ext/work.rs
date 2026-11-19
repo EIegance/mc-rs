@@ -168,8 +168,12 @@ pub fn watch_count(cfg: &VoxConfig, guards: usize, night: bool, kind: DayKind) -
 /// and the first `watch_count` of that order are on duty. `uuid_hashes` are all the village's guards (`beats::uuid_hash` of their uuids). The night watch always
 /// holds the day watch's guards of the same day (one order for both).
 pub fn on_watch(cfg: &VoxConfig, uuid_hashes: &[u64], idx: usize, day: i64, night: bool, kind: DayKind) -> bool {
+    on_watch_n(uuid_hashes, idx, day, watch_count(cfg, uuid_hashes.len(), night, kind))
+}
+
+/// [`on_watch`] with the number of guards on duty given (the guard shifts rank their day watch alone).
+pub fn on_watch_n(uuid_hashes: &[u64], idx: usize, day: i64, n: usize) -> bool {
     let Some(&mine) = uuid_hashes.get(idx) else { return false };
-    let n = watch_count(cfg, uuid_hashes.len(), night, kind);
     let key = |h: u64| super::beats::mix(h, (day as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let my = (key(mine), idx);
     uuid_hashes.iter().enumerate().filter(|(i, h)| (key(**h), *i) < my).count() < n

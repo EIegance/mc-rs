@@ -288,15 +288,16 @@ fn vox_a5_a_third_of_the_guards_stand_the_day_watch_and_more_stand_the_night() {
     w.players.push((0.0, 61.0, 0.0));
     let ids: Vec<u64> = (0..6).map(|i| rota_guard(&mut w, 4 * i)).collect();
     let on = |w: &World| ids.iter().filter(|g| vox_of(w, **g).duty == duty::ON).count();
-    // the dawn pass counts the guards (sorted hashes), then the day: a third of six
-    run(&mut w, 24100, 2900);
+    // the dawn pass counts the guards (sorted hashes), then the day: a third of six, all from the day watch (the shifts, `shifts.rs`: the night watch rests until 6000; day 2,
+    // not day 1: the morning after the full moon of day 0 every guard sleeps in)
+    run(&mut w, 48100, 2900);
     assert_eq!(w.vox.as_ref().unwrap().villages[0].guard_watch.len(), 6);
     assert!(w.vox.as_ref().unwrap().villages[0].guard_watch.windows(2).all(|p| p[0] < p[1]));
     let state = |w: &World| ids.iter().map(|g| { let v = vox_of(w, *g); (v.duty, v.prof, v.job.is_some()) }).collect::<Vec<_>>();
     assert_eq!(on(&w), 2, "the day watch {:?} {:?}", state(&w), w.vox.as_ref().unwrap().villages[0].guard_watch);
-    // the night: two thirds
-    run(&mut w, 27000, 11500);
-    assert_eq!(on(&w), 5, "the night watch {:?} {:?}", state(&w), ids.iter().map(|g| match &w.entity_map[g] { Entity::PathMob(m) => m.goals.active.iter().map(|&i| format!("{:?}", m.goals.goals[i].1)).collect::<Vec<_>>(), _ => vec![] }).collect::<Vec<_>>());
+    // the night: the night watch, half of the guards (the day watch rests)
+    run(&mut w, 51000, 11500);
+    assert_eq!(on(&w), 3, "the night watch {:?} {:?}", state(&w), ids.iter().map(|g| match &w.entity_map[g] { Entity::PathMob(m) => m.goals.active.iter().map(|&i| format!("{:?}", m.goals.goals[i].1)).collect::<Vec<_>>(), _ => vec![] }).collect::<Vec<_>>());
     // (gear matches duty: the guards on duty wear it, the others do not)
     for g in &ids {
         let worn = living(&w, *g).equipment.iter().flatten().count();

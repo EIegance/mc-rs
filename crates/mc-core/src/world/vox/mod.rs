@@ -44,6 +44,7 @@ pub mod rules;
 pub mod scaffold;
 pub mod scan;
 pub mod schedule;
+pub mod shifts;
 pub mod show;
 pub mod sleep;
 pub mod stand;
@@ -85,6 +86,8 @@ mod chain_tests;
 mod fletcher_tests;
 #[cfg(test)]
 mod guard_fix_tests;
+#[cfg(test)]
+mod shift_tests;
 #[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
