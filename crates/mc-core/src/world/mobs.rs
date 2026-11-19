@@ -1112,16 +1112,25 @@ impl World {
 
     /// `Entity.isInWall` for eyes at `eye_y`.
     pub(super) fn is_in_wall_eyes(&mut self, e: &EntityBase, eye_y: f64) -> bool {
-        for k in 0..8 {
-            let ox = ((k % 2) as f32 - 0.5f32) * e.width * 0.8f32;
-            let oy = (((k >> 1) % 2) as f32 - 0.5f32) * 0.1f32;
-            let oz = (((k >> 2) % 2) as f32 - 0.5f32) * e.width * 0.8f32;
-            let x = floor_d(e.x + ox as f64);
-            let y = floor_d(eye_y + oy as f64);
-            let z = floor_d(e.z + oz as f64);
-            if self.is_solid_block(x, y, z) {
+        // (SRV-ENT-PERF: a point's offset in an axis takes one of two values, so each axis is computed (and floored) twice, not eight times; the points
+        // mostly fall into one or two cells; a cell asked before answered "not solid" (a solid one ended the loop), and a read changes nothing, so it is
+        // not asked again)
+        let side = |b: i32| (b as f32 - 0.5f32) * e.width * 0.8f32;
+        let fx = [floor_d(e.x + side(0) as f64), floor_d(e.x + side(1) as f64)];
+        let fz = [floor_d(e.z + side(0) as f64), floor_d(e.z + side(1) as f64)];
+        let fy = [floor_d(eye_y + ((0.0f32 - 0.5f32) * 0.1f32) as f64), floor_d(eye_y + ((1.0f32 - 0.5f32) * 0.1f32) as f64)];
+        let mut seen = [(0i32, 0i32, 0i32); 8];
+        let mut n = 0;
+        for k in 0..8usize {
+            let c = (fx[k & 1], fy[(k >> 1) & 1], fz[(k >> 2) & 1]);
+            if seen[..n].contains(&c) {
+                continue;
+            }
+            if self.is_solid_block(c.0, c.1, c.2) {
                 return true;
             }
+            seen[n] = c;
+            n += 1;
         }
         false
     }

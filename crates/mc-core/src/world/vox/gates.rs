@@ -191,7 +191,9 @@ impl World {
     /// Whether the villager's cell lies in a closed space of at most `ENCLOSURE_CELLS` cells (doors count as open) that has a closed fence gate in its wall.
     pub(in crate::world) fn vox_inside_gated_fence(&mut self, e: &EntityBase) -> bool {
         let start = (floor_d(e.x), floor_d(e.shape.min_y + 0.5), floor_d(e.z));
-        let mut seen: HashSet<(i32, i32, i32)> = HashSet::new();
+        // (SRV-ENT-PERF: only `contains` / `insert` / `len` are used, so the hasher is free: the position hasher, not SipHash)
+        let mut seen: crate::pos_hash::PosSet<(i32, i32, i32)> = crate::pos_hash::PosSet::default();
+        seen.reserve(ENCLOSURE_CELLS + 1);
         let mut stack = vec![start];
         seen.insert(start);
         let mut gate = false;

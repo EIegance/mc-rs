@@ -106,7 +106,20 @@ pub const fn is_extension_block(id: i32) -> bool {
 /// `Block.BY_ID[id]` of a block this build registers (`None` where the original has null, including id 0, air, and for every id above vanilla that no
 /// extension of this build registers). Panics outside 0..4095 like Java. The vanilla static arrays (`is_solid_render`, `is_translucent`, `uses_neighbor_light`,
 /// `opacity`, `light`) answer from this one.
+#[inline]
 pub fn registered(id: i32) -> Option<&'static BlockProps> {
+    // (SRV-ENT-PERF: air, by far the commonest id a world read returns, and a vanilla block of the table answer from `INDEX` alone; air is no block of any
+    // extension table either, so the slow path's four lookups would end in None)
+    match INDEX.get(id as usize) {
+        Some(&k) if k >= 0 => Some(&BLOCKS[k as usize]),
+        Some(_) if id == 0 => None,
+        _ => registered_slow(id),
+    }
+}
+
+/// [`registered`] for an id that is not in the vanilla table: the extension tables (and the range check).
+#[inline(never)]
+fn registered_slow(id: i32) -> Option<&'static BlockProps> {
     check(id);
     // (ids 256..4095 are never registered; the backports' own blocks, 200..=231, are in `bp_ext::blocks`, asked only for an id this table lacks)
     let k = *INDEX.get(id as usize)?;
