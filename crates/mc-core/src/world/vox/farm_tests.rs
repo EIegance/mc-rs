@@ -374,7 +374,7 @@ fn run_field(w: &mut World, id: u64, ticks: i64) -> FieldRun {
 }
 
 /// The tick (from the start of the run) by which all 80 cells of the 9x9 field are harvested and replanted.
-const LAST_HARVEST_MAX: i64 = 4000;
+const LAST_HARVEST_MAX: i64 = 1600;
 
 #[test]
 fn voxlife_a_9x9_field_is_harvested_and_replanted_without_oscillation() {
@@ -383,9 +383,9 @@ fn voxlife_a_9x9_field_is_harvested_and_replanted_without_oscillation() {
     assert_eq!(r.harvests, 80, "every ripe cell is harvested: {r:?}");
     assert_eq!((r.farmland, r.stalks), (80, 80), "no trampled farmland, every cell replanted: {r:?}");
     assert!(r.last <= LAST_HARVEST_MAX, "the field is done in time: {r:?}");
-    assert!(r.max_gap <= 90, "no long pause between two cells: {r:?}");
+    assert!(r.max_gap <= 70, "no long pause between two cells: {r:?}");
     // (it sweeps the field: a block or two a cell, not a zig-zag over the whole field every cell)
-    assert!(r.walked <= 80.0 * 2.0 + 30.0, "no oscillation, short paths: {r:?}");
+    assert!(r.walked <= 100.0, "no oscillation, short paths: {r:?}");
     // (one claim a cell, a few lost to another walk)
     assert!(r.claims <= 80 + 8, "the re-target count is bounded: {r:?}");
 }

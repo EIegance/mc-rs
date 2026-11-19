@@ -50,8 +50,8 @@ Work time is a cycle of 2-4 **beats** per profession: stand at the workstation, 
 - **Friends:** each adult has one friend among its neighbours (hash). Friends pair up at the bell and walk home together.
 - **The bell is a centre, not a place (VOX-LIFE, user playtest 0.7.16 item 15):** the bell only defines the centre of the **meeting area** (open ground
   within `plaza.radius`). The gather AND the evening meal stand on the area's spots, which are spread by farthest-point sampling (4+ blocks from the bell,
-  `plaza.spot-spacing` apart; the first groups sit at opposite sides, not in a ring round the bell); small groups face each other and move to another spot
-  every `plaza.mingle-ticks`. Elders and reading librarians sit in their group's circle; the food roles face the nearest customer, not the bell; the free-time
+  `plaza.spot-spacing` apart); the spots come in rounds of one spot a group, each round far from itself and from the round before, so the groups stand at
+  opposite sides of the area and, small groups facing each other, move to the far side every `plaza.mingle-ticks`. Elders and reading librarians sit in their group's circle; the food roles face the nearest customer, not the bell; the free-time
   "sit" beat, the friends' meeting spot and the children's play pack use an area cell too. Nothing falls back to the bell block when a spot is given up (the
   villager wanders); only a village with no open ground round the bell keeps the alpha-4 walk to it. Villagers go to the bell itself only for a purpose: the
   Consul ringing it, the guards' muster and event shows, the chest deposit, and the **alarm / a player's ring** (run to the bell, as before).

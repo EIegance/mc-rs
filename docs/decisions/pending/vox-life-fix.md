@@ -8,7 +8,8 @@ Branch `vox-life-fix`. Spec: the brief (items 15 and 16), `docs/extensions/villa
    gather was already spread (A5-4). The meal is now picked as `PHASE_PLAZA` (the area's spots); `vox_plaza_tick` already ate / deposited at meal time. The
    friends-walk-home beat accepts `PHASE_PLAZA` as the meal.
 2. **Spots by farthest-point sampling**, not nearest-first: nearest-first put the first groups (a 12-villager village has 4) on the ring 3-4 blocks round the bell.
-   Spots are now 4+ blocks from the bell (3 when the ground is tight) and inside `plaza.radius - 1`.
+   The spots come in rounds of one spot a group (`plaza.round`), each round farthest-point sampled against itself and the round before, so no two groups
+   share a corner and a group's next spot is on the far side. Spots are now 4+ blocks from the bell (3 when the ground is tight) and inside `plaza.radius - 1`.
 3. **No fall-back to the bell**: a gatherer that gave up its spot (`unreach::SPOT`) wanders instead of walking to the bell. Elders / reading librarians no
    longer have a "seat at the bell" (the `PHASE_GATHER` loiter branch): they sit (`act::SIT`) in their group's circle. Food roles face the nearest villager.
 4. **Kept on purpose:** alarm / rung bell (run to the bell), Consul rounds, guards' muster, event shows (funeral, promotion ... at the bell), the dusk watch of the

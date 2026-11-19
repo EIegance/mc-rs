@@ -455,16 +455,22 @@ fn ai3_walker(w: &mut World, x: f64) -> u64 {
 fn ai3_the_pace_constant_is_the_measured_walking_speed() {
     let mut w = ai3_bell_world();
     let id = ai3_walker(&mut w, -45.5);
-    let mut ticks = 0;
+    // (VOX-LIFE: the meal is held on the meeting area, not at the bell: the time between two points of the straight walk east, 20 blocks apart)
+    let (mut from, mut to) = (0, 0);
     for t in DAY1 + 11_000..DAY1 + 11_800 {
         run(&mut w, t, 1);
-        if dist(at(&w, id), 0.5, 0.5) < 5.0 {
-            ticks = t - DAY1 - 11_000;
+        let x = at(&w, id).0;
+        if from == 0 && x >= -35.5 {
+            from = t - DAY1 - 11_000;
+        }
+        if to == 0 && x >= -15.5 {
+            to = t - DAY1 - 11_000;
             break;
         }
     }
-    assert!(ticks > 0, "it reached the bell");
-    let speed = 40.0 / ticks as f64;
+    let ticks = to - from;
+    assert!(from > 0 && ticks > 0, "it walked 20 blocks towards the area");
+    let speed = 20.0 / ticks as f64;
     assert!(speed > 0.5 * rules::PACE && speed < 2.0 * rules::PACE, "measured {speed} blocks per tick in {ticks} ticks, PACE {}", rules::PACE);
 }
 

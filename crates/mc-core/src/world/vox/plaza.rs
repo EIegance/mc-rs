@@ -834,12 +834,11 @@ mod tests {
         let mean = first.iter().sum::<f64>() / first.len() as f64;
         assert!(first.iter().all(|d| *d >= 4.0), "no spot within 4 blocks of the bell: {first:?}");
         assert!(mean >= 5.5, "the first six spots are spread over the area, mean {mean:.1} blocks from the bell: {first:?}");
-        // all four quarters of the area have a spot among the first eight
-        let mut quarters = std::collections::HashSet::new();
-        for s in p.spots.iter().take(8) {
-            quarters.insert((s[0] > 0, s[2] > 0));
-        }
-        assert_eq!(quarters.len(), 4, "{:?}", p.spots.iter().take(8).collect::<Vec<_>>());
+        // the first eight spots go all the way round the bell: no gap of more than 120 degrees between two of them
+        let mut angles: Vec<f64> = p.spots.iter().take(8).map(|s| f64::from(s[2]).atan2(f64::from(s[0])).to_degrees().rem_euclid(360.0)).collect();
+        angles.sort_by(f64::total_cmp);
+        let gap = angles.windows(2).map(|w| w[1] - w[0]).fold(360.0 - angles[angles.len() - 1] + angles[0], f64::max);
+        assert!(gap <= 120.0, "{gap} degrees: {:?}", p.spots.iter().take(8).collect::<Vec<_>>());
     }
 
     #[test]

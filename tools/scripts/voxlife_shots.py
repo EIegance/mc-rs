@@ -111,7 +111,7 @@ def main():
                         w.set(OX + 4 + xi, 4, OZ - 4 + zi, 59, int(ch))
             fx, fz, fy = d[key]["farmer"]
             lines = entity_lines([(fx, fz, fy)], lambda n: 0)
-            shoot(a, f"farm_{key}", w, lines, (OX + 8.0, 9.0, OZ + 9.0, 180, 52, 6000))
+            shoot(a, f"farm_{key}", w, lines, (OX + 8.0, 12.5, OZ + 6.0, 180, 66, 6000))
 
 
 if __name__ == "__main__":
