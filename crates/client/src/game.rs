@@ -2301,6 +2301,7 @@ impl Game {
                             for (it, (worked, planned)) in items_a.iter().chain(items_b.iter()).zip(ra.into_iter().chain(rb)) {
                                 set.finish(it, worked, planned, (smin, scount));
                             }
+                            crate::frame_log::count("#cull_regions_settled", set.settled_count() as u64);
                             regions_done = true;
                         }
                         REGIONS.with(|c| *c.borrow_mut() = set);
