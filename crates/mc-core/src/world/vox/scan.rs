@@ -566,9 +566,12 @@ impl World {
     }
 }
 
+/// A requirement row: (code, have, want).
+pub(crate) type ReqRow = (u8, i32, i32);
+
 /// The role requirements of `prof` at a workstation as rows (code, have, want), the basic tier then the advanced one: exactly what [`World::vox_role`] checks
 /// (`basic` = every basic row met, `adv` = basic and every advanced row met). None for a profession whose role is judged elsewhere (the guard) or that has none.
-pub(crate) fn role_reqs(cfg: &VoxConfig, prof: Prof, t: &Tally, a: &Animals, claimants: i32) -> Option<(Vec<(u8, i32, i32)>, Vec<(u8, i32, i32)>)> {
+pub(crate) fn role_reqs(cfg: &VoxConfig, prof: Prof, t: &Tally, a: &Animals, claimants: i32) -> Option<(Vec<ReqRow>, Vec<ReqRow>)> {
     use crate::vox_ext::station::req;
     let (s, l) = (t.s, t.l);
     Some(match prof {
