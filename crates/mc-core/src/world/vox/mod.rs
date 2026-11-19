@@ -89,6 +89,8 @@ mod guard_fix_tests;
 #[cfg(test)]
 mod shift_tests;
 #[cfg(test)]
+mod combat_tests;
+#[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
