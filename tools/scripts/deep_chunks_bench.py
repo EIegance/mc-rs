@@ -110,4 +110,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import bgproc  # noqa: E402
+    bgproc.mark_bench()  # a benchmark: exclusive PC game session (pc_gate.py)
     sys.exit(main())
