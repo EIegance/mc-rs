@@ -2,7 +2,7 @@
 
     python -I tools/scripts/rd80mv_ab.py --exe EXE --out JSON [--rounds 3] [--scenarios far80d,farwalk80d,farfast80d] [--shots DIR]
 
-A = MC_CP3_OFF=twinlist,animfast,tsortdue (the four savings put back, as before the slice), B = the default; the same exe, so the code is the same.
+A = MC_CP3_OFF=twinlist,animfast,tsortdue (the five savings put back, as before the slice), B = the default; the same exe, so the code is the same.
 Interleaved A B rounds of stress.py's dedicated-server scenarios (view 20, far ring to 80); prints the main-thread ms, p99 and the spans the slice changes
 Needs stress.py's world80 (MC_RDX_DIR) and MC_SERVE_EXE.
 """
@@ -19,7 +19,7 @@ import stress  # noqa: E402
 import chunk_insert_bench as cb  # noqa: E402
 from rd80_mem_ab import png_diff  # noqa: E402
 
-SIDES = {"A": {"MC_CP3_OFF": "twinlist,animfast,tsortdue,tlistbits"}, "B": {}}
+SIDES = {"A": {"MC_CP3_OFF": "twinlist,animfast,tsortdue,tlistbits,spawnclean"}, "B": {}}
 SHOW = ("l_water", "t_render", "t_list", "t_wsort", "anim_catchup", "tsort", "terrain", "cull", "l_blockent", "be_all", "be_occ", "be_shapes", "be_spawn", "ticks")
 
 
