@@ -129,7 +129,10 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
     for k in 0..118 {
         run(&mut w, D2 + 14990 + k * 100, 100);
         let v = vox_of(&w, g);
-        trace.push(format!("t{} ph{:?} duty{} flags{:x} ({:.0},{:.0})", D2 + 14990 + k * 100 + 100, phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2));
+        let line = format!("ph{:?} duty{} flags{:x} ({:.0},{:.0})", phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2);
+        if trace.last().is_none_or(|l: &String| l.split_once(": ").map(|x| x.1) != Some(line.as_str())) {
+            trace.push(format!("t{}: {line}", D2 + 14990 + k * 100 + 100));
+        }
     }
     assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}
 {}", at(&w, g), phase_num(&w, g), trace.join("
