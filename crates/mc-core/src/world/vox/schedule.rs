@@ -44,6 +44,9 @@ pub const PHASE_GEAR: u8 = 17;
 pub const PHASE_FISH: u8 = 19;
 /// VOX-THREATS: a mason's repair of a threat's damage (`threat.rs`): the walk to the damaged cell, then the work pose for `damage::PLACE_TICKS`.
 pub const PHASE_REPAIR: u8 = 18;
+/// Playtest 0.7.16 item 6: a guard answering an attack on its village (`guards.rs` `vox_alert_pick`): it walks at combat speed to the cell of the attack and stands there
+/// (its target goals do the rest); the target is the alert's cell.
+pub const PHASE_ALERT: u8 = 20;
 
 /// AI-5 (M6): a walker within this many blocks of its stand cell has arrived (work); one stuck short of it for `WORK_STUCK` ticks within the old reach of
 /// the station works from where it stands; a gatherer at its cell steps to another free cell of the ring about once in `20 * SHUFFLE` ticks.
@@ -171,9 +174,10 @@ impl World {
             Activity::Wander => none,
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
             Activity::Sleep => v.bed.map_or(none, |b| reach(unreach::BED, (PHASE_SLEEP, pos(b)))),
-            Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, (PHASE_MEAL, m))),
-            // alpha 5 (A5-4): with the meeting area the gatherers stand on its spots in groups; without one it is the walk to the heart block
-            Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, if blocked & unreach::bit(unreach::SPOT) != 0 { (PHASE_GATHER, m) } else { self.vox_plaza_gather(cfg, e, v).unwrap_or((PHASE_GATHER, m)) })),
+            // alpha 5 (A5-4) + VOX-LIFE (playtest 0716 item 15): the gather and the meal are held on the spots of the meeting area, in groups; only a village without
+            // an area (no open ground round the bell, `vox-village-work` off) walks to the heart block as in alpha 4. A spot the villager gave up is no reason to go to the bell.
+            Activity::Meal => meet(ax).map_or(none, |m| reach(unreach::MEAL, self.vox_meet_pick(cfg, e, v, PHASE_MEAL, m, blocked, none))),
+            Activity::Gather => meet(ax).map_or(none, |m| reach(unreach::GATHER, self.vox_meet_pick(cfg, e, v, PHASE_GATHER, m, blocked, none))),
             // VOX-THREATS hook 8: a mason repairs a threat's damage before its own work (no materials, its time)
             Activity::Work if v.prof == Prof::Mason && cfg.parts.village_life && blocked & unreach::bit(unreach::JOB) == 0 && self.vox_threat_repair_wanted(e, ax) => {
                 self.vox_threat_repair_pick(e, ax).unwrap_or_else(|| v.job.map_or(none, |j| (PHASE_WORK, pos(j))))
@@ -195,6 +199,25 @@ impl World {
         }
     }
 
+    /// The pick of the gather and of the meal (`phase` is the alpha-4 phase, `heart` its target): the villager's place in the meeting area, or the alpha-4 walk to the
+    /// heart block when the village has no area.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn vox_meet_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, phase: u8, heart: (i32, i32, i32), blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
+        if cfg.parts.work && v.bell.is_some() {
+            if blocked & unreach::bit(unreach::SPOT) != 0 {
+                // (review: a villager that gave up its spot still has its dinner, at home: the meal takes the pocket and the station store; only the gather is skipped)
+                if phase == PHASE_MEAL {
+                    return v.bed.map_or((phase, heart), |b| (PHASE_MEAL, (b[0], b[1], b[2])));
+                }
+                return none;
+            }
+            if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
+                return r;
+            }
+        }
+        (phase, heart)
+    }
+
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
     /// to the bell chest, a pen's breeding walk. Each is a no-op (`None`) with its switch off.
     fn vox_override_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32, e: &EntityBase, running: u8) -> Option<(u8, (i32, i32, i32))> {
@@ -202,6 +225,12 @@ impl World {
         if cfg.parts.village_life {
             if let Some(r) = self.vox_threat_pick(v, ax, e) {
                 return Some(r);
+            }
+            // VOX-SCAFFOLD hook 3: a mason up on its pillar stays on its job until it is down (the flight above is let through: the rescue)
+            if v.prof == Prof::Mason {
+                if let Some(r) = self.vox_scaffold_override(e) {
+                    return Some(r);
+                }
             }
         }
         if cfg.parts.village_life {
@@ -263,7 +292,7 @@ impl World {
                 self.vox_stand_cell(e.id, t);
                 t
             }
-            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR => t,
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => t,
             PHASE_SLEEP => self.vox_approach(t),
             // (a beat's place that is itself a cell to stand on - the cell inside the own door, a seat by the bell, a friend's doorstep - is stood on, its own)
             PHASE_BEAT if self.vox_step_cell_ok(t.0, t.1, t.2) && self.vox_stand_cell(e.id, t) => t,
@@ -361,6 +390,10 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
+        // VOX-SCAFFOLD hook 3: a goal that is not the repair while the mason's pillar job runs: off the pillar, safely
+        if *phase != PHASE_REPAIR && self.vox.as_ref().is_some_and(|v| !v.rt.threat.scaf.jobs.is_empty()) {
+            self.vox_scaffold_rescue(e);
+        }
         // (AI-7: a closed gate among the next two cells of the path is opened)
         self.vox_gate_walk(e, nav);
         // AI-5 (M6, `stand.rs`): the stand cell is held while the goal runs; a villager a walker nudged steps aside first (the phase waits for it)
@@ -413,7 +446,7 @@ impl World {
                 return;
             }
             PHASE_FARM => {
-                self.vox_farm_goal_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_farm_goal_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath);
                 return;
             }
             PHASE_FISH => {
@@ -432,6 +465,7 @@ impl World {
             PHASE_GEAR => 2.5,
             PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
             PHASE_POST => 1.5,
+            PHASE_ALERT => 3.0,
             _ => 5.0,
         };
         // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
@@ -442,6 +476,9 @@ impl World {
             // reach works from there once its walk has made no progress for `WORK_STUCK` ticks
             dist2(e, cx_of(*goto), goto.1 as f64, cz_of(*goto)) <= STAND_REACH * STAND_REACH
                 || (dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach && nav.is_done() && self.vox_walk_idle(e.id) >= WORK_STUCK)
+        } else if *phase == PHASE_GEAR && self.vox_guard_alerted(ax).is_some() {
+            // (item 6: a guard woken by an attack puts its gear on where it stands: the gear is a record in the post's store, not a place)
+            true
         } else {
             dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach
         };
@@ -456,14 +493,16 @@ impl World {
                 *repath = 40;
                 let (gx, gy, gz) = *goto;
                 // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
-                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), if *phase == PHASE_ALERT { super::guards::COMBAT_SPEED } else { self.vox_pace(e, ax) }, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     // (the flag is the dawn report's hint; the pick reads the expiring per-kind table)
                     let (bit, kind) = match *phase {
                         PHASE_SLEEP => (flag::UNREACH_BED, unreach::BED),
                         PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => (flag::UNREACH_JOB, unreach::JOB),
                         PHASE_MEAL => (flag::UNREACH_BELL, unreach::MEAL),
                         PHASE_GATHER => (flag::UNREACH_BELL, unreach::GATHER),
-                        _ => (flag::UNREACH_BELL, unreach::OTHER),
+                        // (review: a guard giving up an alert walk is no "cannot reach the bell" in the dawn report)
+                        PHASE_ALERT => (0, unreach::OTHER),
+                        _ =>(flag::UNREACH_BELL, unreach::OTHER),
                     };
                     vox_mut(ax).flags |= bit;
                     self.vox_unreach_set(e.id, kind);

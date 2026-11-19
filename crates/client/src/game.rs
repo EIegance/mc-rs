@@ -3179,6 +3179,10 @@ impl Game {
         if mc_core::bp_ext::blocks::toggled(mc_core::bp_ext::render::current(), id).is_some() {
             return true;
         }
+        // VOX-UI: a server that shows the workstation screen takes the click on a function-less station (no block placed on it)
+        if mc_core::vox_ext::station::opens_screen(id) && crate::vox_ui::station_screens() {
+            return true;
+        }
         matches!(
             block::by_id(id).map(|b| b.class),
             Some(

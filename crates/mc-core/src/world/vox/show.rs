@@ -36,7 +36,7 @@ pub fn phase_intent(phase: u8, alarm: bool, rain: bool) -> u8 {
         PHASE_SLEEP => intent::TO_BED,
         PHASE_DELIVER => intent::CARRYING,
         PHASE_FARM => intent::TO_FIELD,
-        PHASE_PATROL | PHASE_SUPPORT => intent::ON_WATCH,
+        PHASE_PATROL | PHASE_SUPPORT | PHASE_ALERT => intent::ON_WATCH,
         PHASE_POST => intent::TO_POST,
         _ => intent::NONE,
     };

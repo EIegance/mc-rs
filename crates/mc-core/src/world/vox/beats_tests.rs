@@ -204,7 +204,9 @@ fn a_nitwit_sits_down_at_the_bell() {
         for t in 2000..5000 {
             run(&mut w, t, 1);
             if vox_of(&w, id).activity == crate::vox_ext::types::act::SIT && phase(&w, id) == PHASE_BEAT {
-                assert!(dist(at(&w, id), 0.5, 0.5) < 6.0);
+                // (VOX-LIFE: it sits on the meeting area, 3 to 12 blocks from the bell, not beside it)
+                let d = dist(at(&w, id), 0.5, 0.5);
+                assert!((2.5..12.0).contains(&d), "{d}");
                 sat = true;
             }
         }

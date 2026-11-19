@@ -910,6 +910,8 @@ impl Remote {
             channels.push(mc_net::vox_channel::ENTER_CHANNEL);
             // (2026-11-15: this client draws the Ledger setup screen; a server sends the status to no client without this)
             channels.push(mc_net::vox_channel::SETUP_CHANNEL);
+            // (VOX-UI: this client draws the workstation screen; a server sends the Station message to no client without this)
+            channels.push(mc_net::vox_channel::STATION_CHANNEL);
             // (EXT-SORT-8: a client with Inventory Sorting off at login does not list the channel, so a server never sends it a byte of it)
             self.sort_listed = crate::inv_sort::enabled();
             if self.sort_listed {

@@ -106,6 +106,8 @@ mod vox_panel;
 mod vox_setup_screen;
 mod vox_looks;
 mod vox_show;
+mod vox_scene;
+mod vox_station_screen;
 mod vox_ui;
 mod creative;
 mod credits;
@@ -2451,6 +2453,11 @@ impl App {
             self.set_grab(false);
             self.handle(Action::Open(Box::new(vox_setup_screen::VoxSetupScreen::new())), event_loop);
         }
+        // VOX-UI: a Station message (a right-click on a workstation) opens the workstation screen
+        if vox_ui::take_open_station() && self.game.is_some() && !self.stack.last().is_some_and(|s| s.type_name() == "VoxStationScreen") {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(vox_station_screen::VoxStationScreen::new())), event_loop);
+        }
         // `handleOpenSignEditor`: `player.openSignEditor(sign)`
         if let Some(open) = self.game.as_mut().and_then(|g| g.take_sign_request()) {
             self.open_sign_editor_screen(open, event_loop);
@@ -3707,6 +3714,14 @@ impl App {
             self.random = mc_jvm::JavaRandom::new(spec.seed);
             self.open_title();
         } else {
+            // (VOX-UI: `panelmouse=<x>:<y>:<w>:<h>`, the mouse at (x, y) of a centred w x h panel, whatever the GUI scale)
+            if let Some(v) = spec.keys.get("panelmouse") {
+                let n: Vec<i32> = v.split(':').filter_map(|t| t.trim().parse().ok()).collect();
+                if let [px, py, pw, ph] = n[..] {
+                    let (sw, sh, _, _) = self.scaled_size();
+                    self.pinned_mouse = Some(((sw - pw) / 2 + px, (sh - ph) / 2 + py));
+                }
+            }
             let ctx = self.ctx.as_mut().unwrap();
             let screen = menu_scene::build(ctx, &spec);
             self.handle(Action::Open(screen), event_loop);

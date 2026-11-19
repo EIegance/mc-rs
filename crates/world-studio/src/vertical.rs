@@ -393,7 +393,12 @@ fn accent(ui: &Ui) -> Color32 {
 }
 
 pub(crate) fn collapsing_open(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).show(ui, add);
+    collapsing_open_resp(ui, title, id, add);
+}
+
+/// [`collapsing_open`] with the header's response (a link scrolls to it).
+pub(crate) fn collapsing_open_resp(ui: &mut Ui, title: &str, id: &str, add: impl FnOnce(&mut Ui)) -> egui::CollapsingResponse<()> {
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(true).show(ui, add)
 }
 
 /// An optional height of a rule: a checkbox (present or not) and the number.
@@ -881,6 +886,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
         let own = issues_under(cx, &p).into_iter().filter(|i| i.path == p).collect::<Vec<_>>();
         show_issues(ui, &own);
         let name = list[sel].get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let surface = list[sel].get("base_height").is_some();
         egui::Grid::new(("band-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             let bad = |f: &str| cx.issues.iter().any(|i| i.path == format!("{p}.{f}"));
             if let Some(new) = text_row_focus(ui, "Name", "The registry name (a-z 0-9 _ . : -) the rules and the world's biome list use. Renaming updates the rules.", &name, bad("name"), cx.read_only, focus_name) {
@@ -903,18 +909,27 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             ui.label("Id").on_hover_text("The number chunks store for this biome. From the world's biome list (40 and up); never changes once given.");
             ui.label(format!("{}", list[sel].get("id").and_then(Value::as_i64).unwrap_or(-1)));
             ui.end_row();
+            if surface {
+                // (studio UX audit 3) where the biome is placed, with its weight and Size, without hunting for the Placement section
+                crate::surface::placed_by_row(ui, cx, list[sel].get("id").and_then(Value::as_i64).unwrap_or(-1), ops);
+            }
             field_row(ui, cx, "Class", "Which tree the biome's decoration attempts pick (a forest picks birch, a taiga spruce ...)", &format!("{p}.kind"), Kind::Choice(&KINDS), ops);
             field_row(ui, cx, "Temperature", "0.15 and under snows and freezes; the surface and the sky read it. Vanilla plains 0.8, ice plains 0.0.", &format!("{p}.temperature"), Kind::Float { lo: -2.0, hi: 2.0, open_lo: false }, ops);
             field_row(ui, cx, "Rainfall", "0 to 1; with the temperature it gives the climate colours of the \"Colours from climate\" button below. The grass and foliage colours decide the tint in the world, not this.", &format!("{p}.rainfall"), Kind::Float { lo: 0.0, hi: 1.0, open_lo: false }, ops);
             field_row(ui, cx, "Snows", "Snow falls here (where the temperature allows it) and it never rains", &format!("{p}.snowy"), Kind::Bool, ops);
             field_row(ui, cx, "Rains", "Rain falls here (off and not snowy: dry)", &format!("{p}.rainy"), Kind::Bool, ops);
-            field_row(ui, cx, "Top block", "The surface block where the terrain surface lies in the band", &format!("{p}.top_block"), Kind::Block, ops);
-            field_row(ui, cx, "Filler block", "The blocks under the top block", &format!("{p}.filler_block"), Kind::Block, ops);
+            if surface {
+                crate::shaping_ui::own_block_row(ui, cx, sel, &p, true, ops);
+                crate::shaping_ui::own_block_row(ui, cx, sel, &p, false, ops);
+            } else {
+                field_row(ui, cx, "Top block", "The surface block where the terrain surface lies in the band", &format!("{p}.top_block"), Kind::Block, ops);
+                field_row(ui, cx, "Filler block", "The blocks under the top block", &format!("{p}.filler_block"), Kind::Block, ops);
+            }
             shape_rows(ui, cx, sel, &p, &list[sel], ops);
             for (f, label, tip) in [
-                ("grass", "Grass colour", "Tint of grass blocks and tall grass in the band (the client's grass colour at that height)"),
-                ("foliage", "Foliage colour", "Tint of leaves and vines in the band"),
-                ("water", "Water colour", "Tint of water in the band"),
+                ("grass", "Grass colour", if surface { "Tint of grass blocks and tall grass in the biome" } else { "Tint of grass blocks and tall grass in the band (the client's grass colour at that height)" }),
+                ("foliage", "Foliage colour", if surface { "Tint of leaves and vines in the biome" } else { "Tint of leaves and vines in the band" }),
+                ("water", "Water colour", if surface { "Tint of water in the biome" } else { "Tint of water in the band" }),
                 ("sky", "Sky colour", "The sky colour while the camera is in the biome (a band or a surface biome); it fades in over a second"),
             ] {
                 if let Some(cur) = get(cx.cur, &format!("{p}.colors.{f}")) {
@@ -981,7 +996,7 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
         crate::decoration_ui::sections(ui, cx, sel, ops);
         mobs_section(ui, cx, sel, &p, &list[sel], ops);
         egui::CollapsingHeader::new(RichText::new("Spawns").strong()).id_salt(("band-spawns", sel)).default_open(crate::decoration_ui::hook_open()).show(ui, |ui| {
-            ui.weak("Mob, weight and group size, per list. An empty list spawns nothing of that kind in the band.");
+            ui.weak(if surface { "Mob, weight and group size, per list. An empty list spawns nothing of that kind in the biome." } else { "Mob, weight and group size, per list. An empty list spawns nothing of that kind in the band." });
             for (list_name, label) in SPAWN_LISTS {
                 let lp = format!("{p}.spawns.{list_name}");
                 let entries = arr(cx.cur, &lp);

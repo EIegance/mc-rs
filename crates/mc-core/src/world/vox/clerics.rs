@@ -208,7 +208,7 @@ impl World {
     }
 
     /// The position of the nearest hostile monster within `r` blocks (and 4 high) of a point.
-    fn vox_hostile_near(&self, p: (f64, f64, f64), r: f64) -> Option<(f64, f64, f64)> {
+    pub(in crate::world) fn vox_hostile_near(&self, p: (f64, f64, f64), r: f64) -> Option<(f64, f64, f64)> {
         self.vox_hostile_id_near(p, r).map(|(_, pos)| pos)
     }
 

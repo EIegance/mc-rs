@@ -251,6 +251,10 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
             let select = spec.keys.get("select").and_then(|v| v.trim().parse::<usize>().ok());
             Box::new(crate::my_art_screen::MyArtScreen::scene(select))
         }
+        // VOX-UI: the 1.14 style trade screen with made-up offers (`tab=`, `prof=`, `level=`, `select=`; `vox_scene.rs`)
+        "vox_trade" => crate::vox_scene::trade(ctx, spec),
+        // VOX-UI: the workstation screen of a made-up composter (`prof=`, `worker=`, `unknown=`)
+        "vox_station" => crate::vox_scene::station(ctx, spec),
         other => crate::fatal(&format!("--menu: the screen {other} is not known to the Rust client's menu scenes")),
     }
 }

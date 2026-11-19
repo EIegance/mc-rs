@@ -1,0 +1,18 @@
+# VOX guard fix (playtest 0.7.16 item 9), close up: a bare-handed guard off duty in combat with a zombie (vox bit 17 = fighting: the arms open, not folded). Compare vox_guard_calm_close.
+# `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.2
+z=26.0
+yaw=0
+pitch=4
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 16.5 4 28.5 yaw=180 profession=3 vox=147983
+e2=zombie 17.9 4 28.0 yaw=90 helmet=298
