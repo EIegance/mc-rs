@@ -236,7 +236,8 @@ impl World {
         let tod = self.day_time % 24000;
         let (nspots, cur, groups) = {
             let p = self.vox.as_ref()?.rt.plazas.get(&key).filter(|p| p.heart == bell && !p.spots.is_empty())?;
-            if is_food_role(v.prof) {
+            // (an elder farmer sits with a group, it does not keep a stall)
+            if is_food_role(v.prof) && !self.vox_gather_seat(cfg, e, v) {
                 // (AI-5: the stall the uuid says, the other one when another food role stands at it)
                 let n = p.stalls.len();
                 let stalls: Vec<[i32; 3]> = (0..n).map(|i| p.stalls[((uh % n as u64) as usize + i) % n]).collect();
@@ -437,8 +438,9 @@ impl World {
         // facing: the group's spot (the stall's role: the nearest villager within 8 blocks, VOX-LIFE: nobody stares at the bell); looked up again every 40 ticks (the
         // goal restarts when the spot changes)
         let key = plaza_key(bell);
+        let elder = ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(cfg, e, v));
         if spot.is_none() || t % 40 == 0 {
-            *spot = if is_food_role(prof) {
+            *spot = if is_food_role(prof) && !elder {
                 self.plaza_nearest_villager(e)
             } else {
                 self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).and_then(|p| p.slots.get(&e.id)).map(|s| tup(s.spot))
@@ -447,9 +449,9 @@ impl World {
         if let Some((fx, fy, fz)) = *spot {
             look.look_at(f64::from(fx) + 0.5, f64::from(fy) + 1.0, f64::from(fz) + 0.5, 10.0, 30.0);
         }
-        let food = is_food_role(prof);
+        let food = is_food_role(prof) && !elder;
         // (an elder, or a librarian on its reading day, sits in the circle of its group; at the meal it eats)
-        let seated = !food && tod < i64::from(cfg.schedule_meal_start) && ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(cfg, e, v));
+        let seated = elder && tod < i64::from(cfg.schedule_meal_start);
         super::show::set_activity(ax, if seated { act::SIT } else if tod >= i64::from(cfg.schedule_meal_start) { act::MEAL } else { act::GATHER });
         if food && t % 10 == 0 {
             // (the food in the hand while there is something to give: `show::tick_held`)

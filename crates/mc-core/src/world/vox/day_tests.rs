@@ -188,9 +188,10 @@ fn a5_6_the_new_moon_is_a_rest_day_and_the_full_moon_sends_everyone_home_early()
     off.parts.work = false;
     assert_eq!(farmer_at(4, 7000, off), PHASE_WORK, "off with vox-village-work");
     // day 1 at 11000 is the evening meal; the full moon (day 0 / 8) has the village asleep by then
-    assert_eq!(farmer_at(1, 11_000, cfg0()), PHASE_MEAL);
+    // (VOX-LIFE: the meal is held on the meeting area's spots like the gathering, not at the bell)
+    assert_eq!(farmer_at(1, 11_000, cfg0()), super::schedule::PHASE_PLAZA);
     assert_eq!(farmer_at(8, 11_000, cfg0()), PHASE_SLEEP);
-    assert_eq!(farmer_at(8, 11_000, VoxConfig { moon_full_watch: false, ..cfg0() }), PHASE_MEAL, "off: the plain evening");
+    assert_eq!(farmer_at(8, 11_000, VoxConfig { moon_full_watch: false, ..cfg0() }), super::schedule::PHASE_PLAZA, "off: the plain evening");
 }
 
 #[test]
@@ -201,12 +202,13 @@ fn a5_6_a_master_is_an_elder_who_sits_at_the_gathering() {
         put(&mut w, 0, 62, 0, 1, 0);
         put(&mut w, 0, 61, 0, ids::BELL as i32, 1);
         let id = worker(&mut w, Prof::Farmer, level, [8, 61, 0], Some([0, 61, 0]), 2.5, 0.5);
-        run(&mut w, 7500, 120);
+        // (VOX-LIFE: the elder walks to its group's spot in the meeting area and sits there)
+        run(&mut w, 7500, 500);
         (phase(&w, id), vox_of(&w, id).activity)
     };
     assert_eq!(mk(4, cfg0()).0, PHASE_WORK, "an ordinary day: still at work at 7500");
     let (ph, act_now) = mk(5, cfg0());
-    assert_eq!(ph, PHASE_GATHER, "an elder's work ends at 7000");
+    assert_eq!(ph, super::schedule::PHASE_PLAZA, "an elder's work ends at 7000");
     assert_eq!(act_now, act::SIT, "and it sits");
     let mut c = cfg0();
     c.parts.work = false;
@@ -477,8 +479,9 @@ fn ai3_a_villager_80_blocks_from_the_bell_100_ticks_before_the_gathering_ends_go
         far_ph.push(phase(&w, far));
         near_ph.push(phase(&w, near));
     }
-    assert!(!far_ph.iter().any(|p| matches!(*p, PHASE_GATHER | PHASE_PLAZA)), "the far one never takes up the gathering: {far_ph:?}");
-    assert!(far_ph.contains(&PHASE_MEAL), "it walks for the meal at the bell");
+    // (VOX-LIFE: the gathering and the meal are both the meeting area's spots; the skip to the meal's pick is `rules::eta_skip`'s, tested there)
+    assert!(far_ph.contains(&PHASE_PLAZA), "it walks for the meal on the meeting area: {far_ph:?}");
+    assert!(!far_ph.contains(&PHASE_GATHER) && !far_ph.contains(&PHASE_MEAL), "and not to the bell: {far_ph:?}");
     assert!(near_ph.iter().any(|p| matches!(*p, PHASE_GATHER | PHASE_PLAZA)), "control: one at the bell still gathers");
 }
 
