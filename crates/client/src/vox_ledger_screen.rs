@@ -15,6 +15,7 @@ use crate::vox_panel::{self as vp, Box9, Frame, Icons, ScrollList, PH, PW};
 use crate::vox_ui::{self, HappyInfo, VillageInfo};
 use crate::widgets::TextField;
 use crate::Ctx;
+use render_gl::gl;
 use mc_core::vox_ext::types::Prof;
 use mc_net::vox_channel as ch;
 
