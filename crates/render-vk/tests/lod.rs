@@ -1439,13 +1439,14 @@ fn a_far_leaf_face_has_block_cells_that_fade_out_with_distance() {
     t.images.push(solid_chain([40, 200, 40, 255]));
     r.lod.set_tables(&t).unwrap();
     assert!(r.lod.upload(key.raw(), key.origin(), 1, &m.solid, &m.water));
+    // (the clipmap starts all ones: every column cold, the tops snow-white; a cleared one is a warm biome)
+    r.lod.set_tint_clip(Some([0; 12]), &[(0, vec![0u32; 18 * 65536])]);
     let lm = [0xFFFF_FFFFu32; 256];
     let spread = |r: &mut LodReplay, height: f64, half: u32| {
         let p = params((32.0, 16.0 + height, 32.0), [0.0, -1.0, 0.001], &lm);
         let (f, _) = r.render(SKY, &p).unwrap();
         let vals: Vec<f64> = (H / 2 - half..H / 2 + half).flat_map(|y| (W / 2 - half..W / 2 + half).map(move |x| (x, y))).map(|(x, y)| px(&f, x, y)[1] as f64).collect();
         let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-        eprintln!("height {height}: mean {mean:.1}, first {:?}", &vals[..6]);
         (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
     };
     let near = spread(&mut r, 21.0, 24);
