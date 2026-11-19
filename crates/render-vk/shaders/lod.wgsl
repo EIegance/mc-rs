@@ -114,8 +114,8 @@ const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
 const SNOW_CAP: f32 = 0.97;
-// lod-look-2: how far the SIDES of a cold far leaf voxel go toward a snowy green (SNOW_SIDE_TINT plus half their own luminance), at the full far px ramp
-const SNOW_SIDE_MIX: f32 = 0.45;
+// lod-look-2: how far the lower part of the SIDES of a cold far leaf voxel goes toward a snowy green (SNOW_SIDE_TINT plus half their own luminance), at the full far px ramp
+const SNOW_SIDE_MIX: f32 = 0.5;
 const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.22, 0.30, 0.25);
 // ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
 const SNOW_LIFT: f32 = 0.6;
@@ -901,8 +901,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
             } else {
-                let frost = vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT;
-                col = vec4<f32>(mix(col.rgb, frost, SNOW_SIDE_MIX * ramp * cold), col.a);
+                // a side: the leaf's dark green lightened toward a snowy green; its upper part (the top block of a voxel, the top half of a bigger one) goes to the white of the
+                // cap, so a thin top face seen edge-on (one pixel of white) is a band of white over a dark tier, not a streak
+                let lvl = u32(round(log2(in.qd.z)));
+                let yin = (f32(world_block(in).y & (i32(1u << lvl) - 1)) + 0.5) / in.qd.z;
+                let upper = smoothstep(0.5, 1.0, yin);
+                let frost = mix(vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT, SNOW_COLOR, upper);
+                col = vec4<f32>(mix(col.rgb, frost, mix(SNOW_SIDE_MIX, SNOW_CAP, upper) * ramp * cold), col.a);
             }
         }
     }
