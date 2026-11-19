@@ -517,7 +517,7 @@ impl ChatScreen {
 
     /// CMD-SUGGEST: the line before the cursor while the popup applies (the option is on and the line is a command).
     fn popup_line(&self) -> Option<String> {
-        if !crate::ext_options::command_suggestions() {
+        if !crate::ext_options::command_suggestions() || self.popup.held() {
             return None;
         }
         let text = self.field.text();
@@ -571,6 +571,8 @@ impl ChatScreen {
             at = n;
         }
         if at != self.history_size {
+            // modern vanilla's `moveInHistory`: the popup stays away from the recalled line (Up / Down keep walking the history)
+            self.popup.history_recalled();
             if at == n {
                 self.history_size = n;
                 let last = self.last_chat_message.clone();
@@ -706,6 +708,10 @@ impl Screen for ChatScreen {
 
     fn key_pressed(&mut self, ctx: &mut Ctx, chr: char, key: i32) -> Action {
         self.completed = false;
+        if key == 15 {
+            // (Tab brings the popup back for a recalled line)
+            self.popup.allow();
+        }
         // CMD-SUGGEST: on a command line (option on) Tab, Up / Down and Escape belong to the popup; plain chat keeps vanilla's
         if let Some(line) = self.popup_line() {
             match key {
@@ -752,7 +758,12 @@ impl Screen for ChatScreen {
             let n = -chat.visible_lines(&ctx.options) + 1;
             chat.scroll(&ctx.options, n);
         } else {
+            let before = self.field.text();
             self.field.key_pressed(ctx, chr, key);
+            if self.popup.held() && self.field.text() != before {
+                // typing re-allows the popup
+                self.popup.allow();
+            }
         }
         Action::None
     }

@@ -70,6 +70,9 @@ pub struct Popup {
     quiet: u32,
     pending: bool,
     tab_pending: bool,
+    /// Up / Down recalled a sent line (modern vanilla's `setAllowSuggestions(false)`): no popup for this line until the player edits it or presses Tab,
+    /// so Up / Down keep walking the history. Survives `reset`.
+    history_hold: bool,
 }
 
 fn chars(s: &str) -> usize {
@@ -86,8 +89,26 @@ impl Popup {
     /// Nothing is active (the line is not a command, the option is off or the screen closes).
     pub fn reset(&mut self) {
         let seq = self.seq;
+        let hold = self.history_hold;
         *self = Popup::default();
         self.seq = seq;
+        self.history_hold = hold;
+    }
+
+    /// Up / Down put a line from the sent history in the field: the popup is hidden for it and Up / Down stay the history's.
+    pub fn history_recalled(&mut self) {
+        self.reset();
+        self.history_hold = true;
+    }
+
+    /// The line was edited or Tab was pressed: the popup applies again.
+    pub fn allow(&mut self) {
+        self.history_hold = false;
+    }
+
+    /// A recalled history line holds the popup back.
+    pub fn held(&self) -> bool {
+        self.history_hold
     }
 
     /// A request is on its way and the plain (203) protocol has no sequence numbers: only one may be.
@@ -97,6 +118,7 @@ impl Popup {
 
     /// Notes the line before the cursor (`None`: no popup for this line).
     fn observe(&mut self, line: Option<&str>) {
+        let line = if self.history_hold { None } else { line };
         let Some(line) = line else {
             self.reset();
             return;
@@ -206,6 +228,7 @@ impl Popup {
     /// Tab with the line before the cursor: the edit that inserts the selected candidate (the next one when the last Tab inserted one). With
     /// no fresh answer yet the request goes out at once and the Tab is applied when the answer comes.
     pub fn tab(&mut self, line: Option<&str>) -> Option<Edit> {
+        self.history_hold = false;
         self.observe(line);
         let line = self.seen.clone()?;
         self.dismissed = false;
@@ -514,6 +537,62 @@ mod tests {
         // nothing more is sent for the same line
         assert_eq!(p.tick(Some("/gam"), false), None);
         assert_eq!(p.tick(Some("/gam"), false), None);
+    }
+
+    /// Modern vanilla's `moveInHistory`: a recalled sent line hides the popup, so Up / Down keep walking the history (`nav` is false).
+    #[test]
+    fn recalled_history_lines_keep_up_and_down_for_the_history() {
+        let mut p = Popup::default();
+        let r = type_line(&mut p, "/ga");
+        p.answer(answer(r.seq, 1, "", &["gamemode", "gamerule"]));
+        assert!(p.nav(1), "while the popup is shown it takes Up / Down");
+        for line in ["/give a b", "/gamemode 1", "/time set 0"] {
+            p.history_recalled();
+            assert_eq!(p.tick(Some(line), false), None, "no request for a recalled line");
+            assert!(!p.visible());
+            assert!(!p.nav(-1), "Up goes on to the history");
+            assert!(!p.nav(1), "Down too");
+        }
+        // an answer that was on its way is dropped
+        assert_eq!(p.answer(answer(p.seq, 1, "", &["x"])), None);
+        assert!(!p.visible());
+    }
+
+    #[test]
+    fn typing_after_a_recall_brings_the_popup_back_and_the_arrows_navigate_it() {
+        let mut p = Popup::default();
+        p.history_recalled();
+        assert_eq!(p.tick(Some("/gamemode 1"), false), None);
+        assert!(p.held());
+        // the player types a character: the screen calls allow()
+        p.allow();
+        let r = p.tick(Some("/gamemode 12"), false).expect("asks again once edited");
+        p.answer(answer(r.seq, 10, "", &["a", "b", "c"]));
+        assert!(p.visible());
+        assert!(p.nav(1));
+        assert_eq!(p.view().unwrap().selected, 1);
+        assert!(p.nav(-1));
+        assert_eq!(p.view().unwrap().selected, 0);
+    }
+
+    #[test]
+    fn tab_brings_the_popup_back_for_a_recalled_line() {
+        let mut p = Popup::default();
+        p.history_recalled();
+        assert_eq!(p.tick(Some("/ga"), false), None);
+        // Tab: no fresh answer yet, so the request goes out and the Tab waits for it
+        assert_eq!(p.tab(Some("/ga")), None);
+        assert!(!p.held());
+        let r = p.tick(Some("/ga"), false).expect("the Tab's request");
+        let edit = p.answer(answer(r.seq, 1, "", &["gamemode"])).expect("the waiting Tab is applied");
+        assert_eq!(edit.text, "gamemode");
+    }
+
+    #[test]
+    fn an_empty_line_never_has_the_popup_so_up_is_history() {
+        let mut p = Popup::default();
+        assert_eq!(p.tick(None, false), None);
+        assert!(!p.nav(-1) && !p.nav(1));
     }
 
     #[test]
