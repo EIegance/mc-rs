@@ -23,6 +23,14 @@ fn arena_village(w: &mut World) {
 
 fn village_world() -> World {
     let mut w = flat(VoxConfig::default());
+    // (air chunks around the stone: the long detection ranges reach their path searches further than the flat test world)
+    for cx in -14..=14 {
+        for cz in -14..=14 {
+            if !w.chunks.contains_key(&(cx, cz)) {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+    }
     w.vox.as_mut().unwrap().villages.push(crate::vox_ext::VoxVillage { id: 1, center: (0, 61, 0), radius: 32, ..Default::default() });
     arena_village(&mut w);
     w
@@ -326,11 +334,14 @@ fn voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear() {
     outside.vil.village = None;
     fighting.attack_target = Some(a);
     assert!(inside.vil.village.is_some(), "the lookup found the village");
-    for tod in [13500, 20000, 2000, 8000] {
+    let mut off = 0;
+    for tod in (0..24000).step_by(250) {
         let (i, o) = (w.vox_duty_wanted(&cfg, &e, &v, &inside, tod), w.vox_duty_wanted(&cfg, &e, &v, &outside, tod));
-        assert_eq!(i, o, "the day watch wants the same duty in and out of the lookup at {tod}");
+        assert_eq!(i, o, "the guard wants the same duty in and out of the lookup at {tod}");
+        off += usize::from(!i);
     }
-    assert!(!w.vox_duty_wanted(&cfg, &e, &v, &outside, 13500), "the day watch rests at night, also out of the lookup");
+    // (the old code answered "on duty" all day out of the lookup: the times off duty are where it flipped)
+    assert!(off > 0, "the guard has times off duty");
     // the commitment: no change back within GEAR_COMMIT ticks, but arming for an alert at once; no gear off in a fight
     w.vox_gear_changed(day_watch);
     let t0 = w.time;
