@@ -181,7 +181,7 @@ fn a_new_mason_takes_the_dirt_of_a_pillar_whose_mason_died() {
         if k % 400 == 0 && k <= 1200 {
             let v = vox_of(&w, new);
             let goals: Vec<String> = match &w.entity_map[&new] {
-                Entity::PathMob(m) => m.goals.goals.iter().filter_map(|(_, g)| if let Goal::VoxSchedule { phase, target, .. } = g { Some(format!("phase {phase} target {target:?}")) } else { None }).collect(),
+                Entity::PathMob(m) => m.goals.goals.iter().filter_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, .. } = g { Some(format!("phase {phase} target {target:?}")) } else { None }).collect(),
                 _ => vec![],
             };
             eprintln!("DIAG prof {:?} job {:?} flags {} unreach {} goals {goals:?} id {new}", v.prof, v.job, v.flags, w.vox_unreach_mask(new));
