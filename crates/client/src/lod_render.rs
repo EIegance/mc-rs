@@ -27,8 +27,10 @@ use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
 use mc_lod::{JobPool, SectionKey};
 
-/// Meshes taken from the workers and handed to the target in one [`LodView::update`] (V2-2; [`LEGACY_MAX_UPLOADS`] with `MC_LOD_V22=0`).
-pub const MAX_UPLOADS: usize = 32;
+/// Meshes taken from the workers and handed to the target in one [`LodView::update`] (V2-2; [`LEGACY_MAX_UPLOADS`] with `MC_LOD_V22=0`). LOD load-in: 128 (was 32):
+/// on a warm cache the count was the cap of the whole load-in (32 a tick = 640 sections a second with the mesh workers idle: 34 s to fill the view); the time
+/// ([`UPLOAD_TIME`]) and bytes ([`MAX_UPLOAD_BYTES`]) a tick are what protects the frame now.
+pub const MAX_UPLOADS: usize = 128;
 /// Quad bytes handed over in one update (one mesh may exceed it: at least one goes).
 pub const MAX_UPLOAD_BYTES: usize = 3 << 20;
 /// The frame thread spends at most this long in the hand-over of one update (at least one mesh goes): the target's `upload` copies the quads, and a
@@ -90,6 +92,14 @@ pub fn keep_detail() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("MC_LOD_KEEP").ok().as_deref() != Some("0"))
+}
+
+/// LOD load-in: the mesh queue orders the ancestors with the leaves by distance (the renderer's half, no stand-in two levels too coarse, is `render-vk`
+/// `CullPass::too_coarse` and has no switch). On unless `MC_LOD_LOADIN=0` (A/B measurements of the queue order).
+pub fn loadin_order() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_LOD_LOADIN").ok().as_deref() != Some("0"))
 }
 
 /// The horizon field (T7) is on with `MC_LOD_HORIZON=1`; V2-2's budgets and orders do not need it (see the decision note).
@@ -585,6 +595,12 @@ impl LodView {
             CONE_PRIO + (Self::priority(key, cam) >> 8).min(7)
         } else if self.leaves.contains(&node) || !self.wanted_set.contains(&node) {
             16 + Self::priority(key, cam)
+        } else if loadin_order() {
+            // (load-in: an ancestor is only what the walk needs for the leaves under it (the chain that splits down to them, and the stand-in one level up): it is
+            // queued with them, by its nearest point, 16 blocks ahead per level of coarseness and ahead of a leaf at the same distance. Before, every ancestor of the whole plan went first, a fifth of the
+            // work, and the near leaves waited for the far chains)
+            let near = node.distance(cam.0, cam.1) as u64;
+            15 + near.saturating_sub(16 * key.level() as u64)
         } else {
             (mc_lod::DEFAULT_TOP_LEVEL - key.level().min(mc_lod::DEFAULT_TOP_LEVEL)) as u64
         };
@@ -1296,6 +1312,33 @@ mod tests {
         let centre = SectionKey::new(0, 0, 0, 1, 0);
         assert!(view.is_resident(centre));
         assert!(!rec.uploads.contains(&centre), "an enclosed section draws nothing");
+    }
+
+    /// LOD load-in: the mesh queue puts an ancestor where its ground is, not before every leaf of the plan: the near leaves are not held back by the far chains.
+    #[test]
+    fn an_ancestor_is_queued_by_its_distance_with_the_leaves_and_not_before_all_of_them() {
+        assert!(loadin_order(), "the test runs with the load-in order (MC_LOD_LOADIN unset)");
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 15, 0, 15, 8);
+        put_ground(&ing, 1, 0, 7, 0, 7, 4);
+        put_ground(&ing, 2, 0, 3, 0, 3, 2);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let cam = (16.0, 16.0);
+        let p = params(1280.0, None);
+        drive(&mut view, &mut rec, cam, &p, &[], |v, _| v.stats.plans >= 1 && !v.plan_in_flight && !v.wanted.is_empty());
+        let key = |n: Node| SectionKey::new(0, n.level, n.x, 0, n.z);
+        let nodes: Vec<Node> = view.wanted.iter().map(|(n, _)| *n).collect();
+        let near_anc = nodes.iter().copied().filter(|n| !view.leaves.contains(n) && n.distance(cam.0, cam.1) < 100.0).max_by_key(|n| n.level).expect("a near ancestor");
+        let far_anc = nodes.iter().copied().filter(|n| !view.leaves.contains(n) && n.distance(cam.0, cam.1) > 500.0).max_by_key(|n| n.level).expect("a far ancestor");
+        let near_leaf = view.leaves.iter().copied().filter(|n| n.distance(cam.0, cam.1) < 100.0).min_by_key(|n| n.level).expect("a near leaf");
+        let far_leaf = view.leaves.iter().copied().filter(|n| n.distance(cam.0, cam.1) > 500.0).max_by_key(|n| n.level).expect("a far leaf");
+        let prio = |n: Node| view.prio_of(key(n), cam);
+        assert!(prio(near_anc) < prio(near_leaf), "the chain over the near ground goes before its leaves");
+        assert!(prio(near_anc) < prio(far_leaf), "and before the far leaves");
+        assert!(prio(near_leaf) < prio(far_anc), "a far ancestor waits for the near leaves ({near_leaf:?} {far_anc:?})");
+        assert!(prio(near_leaf) < prio(far_leaf));
     }
 
     #[test]
