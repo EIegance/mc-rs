@@ -263,9 +263,9 @@ mod tests {
     fn the_screen_fits_its_panel_without_overlaps() {
         let last = store_slot(STORE_SLOTS - 1);
         assert!(last.0 + 17 <= 8 + LEFT_W && last.1 + 17 < WORKER_Y, "the grid stays above the villager lines");
-        assert!(STORE_LABEL.1 + 9 < STORE_GRID.1 - 1);
-        assert!(8 + LEFT_W <= RIGHT_X - 4, "the columns keep a gap");
-        assert!(WORKER_Y + 4 * LINE <= ROWS_BOTTOM - 10, "four villager lines and the incomplete note");
+        const { assert!(STORE_LABEL.1 + 9 < STORE_GRID.1 - 1) };
+        const { assert!(8 + LEFT_W <= RIGHT_X - 4, "the columns keep a gap") };
+        const { assert!(WORKER_Y + 4 * LINE <= ROWS_BOTTOM - 10, "four villager lines and the incomplete note") };
         for code in 0..=req::LAST {
             assert!(LABEL_X + glyph6(req_name(code)) <= BAR_X - 3, "{}", req_name(code));
         }
