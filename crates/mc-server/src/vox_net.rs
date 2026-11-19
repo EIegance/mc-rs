@@ -573,12 +573,12 @@ impl Net {
 
     /// VOX-UI: whether a right-click on the block at (x, y, z) by player `idx` opens the workstation screen (the overhaul is on, the client listed the channel, the
     /// block is a station without a function of its own). Then the click is the block's use: nothing is placed.
-    pub(crate) fn vox_station_takes(&self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
+    pub fn vox_station_takes(&self, world: &mut World, idx: usize, x: i32, y: i32, z: i32) -> bool {
         self.players[idx].vox_station && world.vox.is_some() && mc_core::vox_ext::station::opens_screen(world.get_block(x, y, z))
     }
 
     /// VOX-UI: the workstation screen of the station at `pos` to player `idx`.
-    pub(crate) fn vox_open_station(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
+    pub fn vox_open_station(&mut self, world: &mut World, idx: usize, pos: (i32, i32, i32)) {
         if let Some(m) = station_message(world, pos) {
             self.vox_send(idx, &m);
         }

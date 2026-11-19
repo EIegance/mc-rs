@@ -513,7 +513,7 @@ impl World {
         r.adv = basic && adv;
         r.have = have;
         r.want = want;
-        debug_assert!(role_reqs(cfg, prof, &t, &a, claimants).is_none_or(|(b, ad)| (b.iter().all(|q| q.2 >= q.3), ad.iter().all(|q| q.2 >= q.3)) == (basic, adv)));
+        debug_assert!(role_reqs(cfg, prof, &t, &a, claimants).is_none_or(|(b, ad)| (b.iter().all(|q| q.1 >= q.2), ad.iter().all(|q| q.1 >= q.2)) == (basic, adv)));
         r
     }
 
