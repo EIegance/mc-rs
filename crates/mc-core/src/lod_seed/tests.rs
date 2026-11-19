@@ -811,3 +811,47 @@ fn level_one_has_no_snow_cube_on_leaves() {
     let total: usize = under.values().sum();
     assert!(total > 100 && on_leaves * 50 < total, "snow on leaves {on_leaves} of {total}; what the level-1 snow voxels stand on: {under:?}");
 }
+
+/// LOD load-in: the freeze reads the climate of the biome at the block (`World::biome_at`, a band biome's cell), as the population does: a warm column biome
+/// (extreme hills, 0.2) snows on its cold band (a frozen peak above y 100) and nowhere below it; with no band rule it snows nowhere.
+#[test]
+fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
+    let hills = |bands: bool| {
+        let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
+        g.layers.biome_table = vec![(biome::EXTREME_HILLS, 1.0)];
+        if bands {
+            g.band_biomes.push(mc_worldgen_config::BandBiome::frozen_peaks());
+            let mut rule = mc_worldgen_config::BandRule::frozen_peaks();
+            rule.above = Some(100);
+            rule.where_surface_above = None;
+            g.bands.push(rule);
+        }
+        info(81, g, WorldBounds::VANILLA)
+    };
+    let snow_rows = |i: &SeedInfo| {
+        let mut s = Sampler::new(i).unwrap();
+        let (mut snow, mut low, mut tops) = (0usize, 0usize, 0usize);
+        for (cx, cz) in [(0, 0), (3, 1), (-4, 2), (6, -5), (9, 9), (-8, -8), (12, 3), (2, 14)] {
+            let c = s.column(cx, cz);
+            for (si, slab) in c.slabs.iter().enumerate() {
+                let Some(v) = slab else { continue };
+                for (i, &vox) in v.iter().enumerate() {
+                    let y = (c.min_sy + si as i32) * 32 + (i >> 8) as i32;
+                    if voxel::block_id(vox) == 78 {
+                        snow += 1;
+                        low += usize::from(y < 100);
+                    } else if voxel::block_id(vox) != 0 && y >= 100 {
+                        tops += 1;
+                    }
+                }
+            }
+        }
+        (snow, low, tops)
+    };
+    let (warm, _, _) = snow_rows(&hills(false));
+    assert_eq!(warm, 0, "extreme hills at 0.2 never snow without a band");
+    let (banded, low, tops) = snow_rows(&hills(true));
+    assert!(tops > 200, "the test land reaches the band: {tops} blocks at y >= 100");
+    assert!(banded > 20, "the cold band snows: {banded}");
+    assert_eq!(low, 0, "nothing snows below the band");
+}
