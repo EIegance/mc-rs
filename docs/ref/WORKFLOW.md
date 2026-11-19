@@ -145,18 +145,24 @@ docs/QUEUE.md").
   The land has its own lane: `land.py` exports `MCR_HEAVY_CLASS=0`, `remote.py` forwards it into the VM job, and `testpar.heavy_slot` then
   takes `land-0.lock` (one land job at a time) instead of a `heavy-N.lock` slot, so agent jobs (any testpar version) cannot starve a land
   (2026-11-11: a land waited 4 h at "all 2 slots busy"); the land job still runs at its `CARGO_BUILD_JOBS` cap.
-- **PC game runs are serialized, below-normal, half the cores** (user 2026-11-17: the PC overheated when 3+ clients and local servers
+- **PC game runs are capped (3 sessions, benchmarks exclusive), below-normal, half the cores** (user 2026-11-17: the PC overheated when 3+ clients and local servers
   ran at once). Every game process an agent script starts on the PC (client window, local `mc_serve`, bot, bench probe) goes through
   `tools/scripts/bgproc.py` (`popen_background` / `run_background` / `call_background` for windows; `popen_game` / `run_game` /
   `call_game` for servers and probes; no bare `subprocess` launches; for a one-off shell command: `python -I tools/scripts/pc_gate.py
-  run -- <cmd>`). `tools/scripts/pc_gate.py` then (1) lets ONE agent game session run machine-wide (lock `U:/mcwt/locks/pc-game.lock`
-  with holder pid + command, FIFO queue, waiters log who holds it, stale / dead-pid lock taken over, 4 h wait limit; a script holds it
-  while any of its game processes lives, child scripts inherit it), (2) starts the process at BELOW_NORMAL priority (its local server
-  inherits it), (3) restricts it to half the logical cores (highest ones; affinity mask). Knobs: `MCR_PC_GAME_SLOTS` (default 1),
-  `MCR_PC_CPU_FRACTION` (0.5), `MCR_PC_FULL_CPU=1` (no mask, still one session and below-normal), `MCR_PC_GATE=0` (off; off Windows it is
-  off by default). **A/B benchmarks measure both arms under the SAME cap** (do not switch `MCR_PC_FULL_CPU` between A and B; the
-  `[pc-gate]` line logged at each launch shows the mask); a bench that needs the full CPU sets `MCR_PC_FULL_CPU=1` for both arms.
-  `python -I tools/scripts/pc_gate.py status` shows holder and queue. Only processes the scripts start are touched, never the user's
+  run -- <cmd>`). `tools/scripts/pc_gate.py` then (1) lets up to `MCR_PC_GAME_SLOTS` (default 3, user 2026-11-19) agent game sessions run machine-wide
+  (locks `U:/mcwt/locks/pc-game.lock`, `pc-game-1.lock`, `pc-game-2.lock` with holder pid + command, FIFO queue, waiters log who holds
+  one, stale / dead-pid lock taken over, 4 h wait limit; a script holds a slot while any of its game processes lives, child scripts
+  inherit it), (2) starts the process at BELOW_NORMAL priority (its local server inherits it), (3) restricts it to half the logical
+  cores (highest ones; affinity mask; the SAME cores for every session, so 3 screenshot runs together still use at most half the
+  machine). **Benchmarks are exclusive**: a bench script calls `bgproc.mark_bench()` first thing (or `bench=True` on one launch,
+  `MCR_PC_BENCH=1`, `pc_gate.py run --bench -- <cmd>`); it waits until no other session holds a slot, holds ALL slots while it runs and
+  normal sessions wait behind it (FIFO: a queued bench also blocks later normal takers). The existing `*_bench.py`, `rd80_*_ab.py`,
+  `gpu_gate.py`, `stress.py`, `perf_bench.py`, `chunk_load_probe.py`, `far_ring_probe.py`, `cull_farm_pc.py`, `studio_bench.py` are marked;
+  a new fps / GPU ms / CPU ms script must call it too. Knobs: `MCR_PC_CPU_FRACTION` (0.5), `MCR_PC_FULL_CPU=1` (no mask, still gated and
+  below-normal), `MCR_PC_GATE=0` (off; off Windows it is off by default). **A/B benchmarks measure both arms under the SAME cap** (do not
+  switch `MCR_PC_FULL_CPU` between A and B; the `[pc-gate]` line logged at each launch shows the mask); a bench that needs the full CPU
+  sets `MCR_PC_FULL_CPU=1` for both arms.
+  `python -I tools/scripts/pc_gate.py status` shows the slots in use (bench or not) and the queue. Only processes the scripts start are touched, never the user's
   launcher, their own game or their installed build's server.
 - Never push on top of a failed land; read the land's line first.
 - Phase 1 lessons (oracle captures, mutation campaigns, GCP): `docs/reports/workflow-lessons-phase1.md`.

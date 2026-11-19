@@ -3,12 +3,21 @@
 Every game process an agent script starts on the user's PC (client windows, local servers, bots, benches) goes through `bgproc`
 (`popen_background`, `run_background`, `call_background`, `popen_game`, `run_game`, `call_game`), which uses this module:
 
-  1. ONE agent game session at a time, machine-wide. The holder is a lock file `U:/mcwt/locks/pc-game.lock` ({pid, cmd, since}); the
-     others wait in a FIFO queue (`pc-game.q/`) and log who holds it. A lock whose pid is dead (or whose heartbeat is older than
+  1. At most MCR_PC_GAME_SLOTS (default 3, user 2026-11-19) agent game sessions at a time, machine-wide. A holder is a lock file
+     `U:/mcwt/locks/pc-game.lock` (slot 0) or `pc-game-1.lock`, `pc-game-2.lock` ... ({pid, cmd, since[, bench]}); the others wait in
+     a FIFO queue (`pc-game.q/`) and log who holds a slot. A lock whose pid is dead (or whose heartbeat is older than
      MCR_PC_STALE_SECS, default 600) is taken over. A session is the script process: the lock is held while any game process the
      script started is alive (refcounted, re-entrant: a client plus its server, `-j 4` scene runs and child scripts inherit it through
-     MCR_PC_GAME_HOLDER). MCR_PC_GAME_SLOTS (default 1) raises the number of simultaneous sessions; MCR_PC_GATE_TIMEOUT (default
-     14400 s) ends the wait with a TimeoutError.
+     MCR_PC_GAME_HOLDER). MCR_PC_GATE_TIMEOUT (default 14400 s) ends the wait with a TimeoutError.
+     The thermal rule is kept with 3 slots: every session is pinned to the SAME highest-half cores (item 3) at BELOW_NORMAL priority,
+     so all sessions TOGETHER stay inside half the machine; a third session only shares those cores, it never adds CPU.
+  1b. BENCHMARKS are EXCLUSIVE. A session marked as a benchmark (MCR_PC_BENCH=1 in its environment, `bench=True` on a bgproc / pc_gate
+     launch, `bgproc.mark_bench()` at the top of a bench script, or `pc_gate.py run --bench -- <cmd>`) waits until NO other session
+     holds a slot, then holds ALL the slots while it runs (so no screenshot run disturbs its numbers); normal sessions wait while it
+     runs. The queue is FIFO for both kinds: a queued bench blocks every normal taker that arrives after it (no starvation), and a
+     normal taker ahead of it is served first. Old gate code (default 1 slot = slot 0 only, other agents' worktrees) shares the
+     lock files safely: it sees a bench's slot 0 as held, it takes slot 0 when no bench waits ahead of it (the new code fills the
+     high slots first so slot 0 stays for it), and it honours the same queue positions.
   2. BELOW_NORMAL priority class for the game process (children inherit it: a client's local server too).
   3. CPU cap: an affinity mask of MCR_PC_CPU_FRACTION (default 0.5) of the allowed logical cores (the HIGHEST ones: core 0 keeps taking
      the OS interrupts and the user's own work). MCR_PC_FULL_CPU=1 opts out of the mask (priority and the lock stay). A benchmark that
@@ -32,6 +41,7 @@ BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS (also the CreateProcess
 HOLDER_ENV = "MCR_PC_GAME_HOLDER"
 DEFAULT_LOCK_DIR = "U:/mcwt/locks"
 DEFAULT_TIMEOUT = 4 * 3600
+DEFAULT_SLOTS = 3
 HEARTBEAT = 30.0
 
 _OWN = set()  # the pids this process launched through the gate (the only ones `apply` touches)
@@ -57,9 +67,15 @@ def lock_dir():
 
 def slots():
     try:
-        return max(1, int(os.environ.get("MCR_PC_GAME_SLOTS", "1")))
+        return max(1, int(os.environ.get("MCR_PC_GAME_SLOTS", str(DEFAULT_SLOTS))))
     except ValueError:
-        return 1
+        return DEFAULT_SLOTS
+
+
+def bench_env(env=None):
+    """True when `env` (default: this process's environment) marks a benchmark session (MCR_PC_BENCH=1)."""
+    v = (os.environ if env is None else env).get("MCR_PC_BENCH", "0")
+    return v not in ("", "0")
 
 
 def _float_env(name, default):
@@ -307,28 +323,49 @@ def _live_tickets():
     return out
 
 
+def _is_bench_ticket(name):
+    return name.endswith(".bench.q")
+
+
 def _describe(info):
     since = info.get("since")
     age = f"{time.time() - since:.0f} s" if isinstance(since, (int, float)) else "?"
-    return f"pid {info.get('pid')} for {age}: {info.get('cmd', '')}"
+    return f"{'BENCH ' if info.get('bench') else ''}pid {info.get('pid')} for {age}: {info.get('cmd', '')}"
 
 
 class _State:
     def __init__(self):
         self.lock = threading.RLock()
         self.count = 0
-        self.slot = None  # the slot file this process holds (None when it inherits the session)
+        self.slot = None  # the slot files (list) this process holds: one, or all of them for a bench (None when it inherits)
         self.stop = threading.Event()
 
 
 _S = _State()
 
 
-def _try_take(label, ticket):
-    """One attempt, under the guard: returns the taken slot path, or None with a dict of the holders seen."""
+def _write_slot(p, label, bench):
+    try:
+        fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        info = {"pid": os.getpid(), "cmd": label, "since": time.time()}
+        if bench:
+            info["bench"] = True
+        json.dump(info, f)
+    return True
+
+
+def _try_take(label, ticket, bench=False):
+    """One attempt, under the guard: returns (the taken slot files or None, the holders seen, the queue position).
+    A normal session takes one free slot (the highest free one: slot 0 stays for old one-slot code) when its queue position is
+    below the free count and no bench is queued ahead of it; a bench takes every slot, at the head of the queue and only when all
+    of them are free."""
     holders = []
     free = []
-    for i in range(slots()):
+    n = slots()
+    for i in range(n):
         p = _slot_path(i)
         if not p.exists():
             free.append(i)
@@ -345,16 +382,28 @@ def _try_take(label, ticket):
             holders.append(info)
     queue = _live_tickets()
     pos = queue.index(ticket) if ticket in queue else 0
-    if pos < len(free):
-        i = free[pos]
-        p = _slot_path(i)
-        try:
-            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
+    if bench:
+        if pos != 0 or len(free) < n:
             return None, holders, pos
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "cmd": label, "since": time.time()}, f)
-        return p, holders, pos
+        taken = []
+        for i in range(n):
+            p = _slot_path(i)
+            if not _write_slot(p, label, True):
+                for t in taken:  # somebody (old code) slipped in: give back and retry
+                    try:
+                        t.unlink()
+                    except OSError:
+                        pass
+                return None, holders, pos
+            taken.append(p)
+        return taken, holders, pos
+    if any(_is_bench_ticket(q) for q in queue[:pos]):
+        return None, holders, pos  # a bench queued ahead blocks the later takers
+    free.sort(reverse=True)
+    if pos < len(free):
+        p = _slot_path(free[pos])
+        if _write_slot(p, label, False):
+            return [p], holders, pos
     return None, holders, pos
 
 
@@ -373,15 +422,19 @@ def _inherited():
     return False
 
 
-def acquire(label, timeout=None, poll=None):
-    """Take (or re-enter) the PC game session. Blocks in the queue; False when the gate is off."""
+def acquire(label, timeout=None, poll=None, bench=None):
+    """Take (or re-enter) the PC game session. Blocks in the queue; False when the gate is off. `bench` (default: MCR_PC_BENCH=1 in
+    the environment) makes it an exclusive benchmark session (see the module docstring)."""
     if not enabled():
         return False
     with _S.lock:
+        bench = bench_env() if bench is None else bench
         if _S.count > 0:
             _S.count += 1
             return True
         if _inherited():
+            if bench:
+                log("WARNING: a bench started under a normal session's slot is not exclusive (the parent script holds one slot)")
             _S.count = 1
             _S.slot = None
             return True
@@ -393,20 +446,21 @@ def acquire(label, timeout=None, poll=None):
             return False
         timeout = _float_env("MCR_PC_GATE_TIMEOUT", DEFAULT_TIMEOUT) if timeout is None else timeout
         poll = _float_env("MCR_PC_GATE_POLL", 2.0) if poll is None else poll
-        ticket = f"{time.time_ns():020d}-{os.getpid()}.q"
+        ticket = f"{time.time_ns():020d}-{os.getpid()}{'.bench' if bench else ''}.q"
         (_queue_dir() / ticket).write_text(label, encoding="utf-8")
         start = last = time.monotonic()
         waited = False
         try:
             while True:
                 with _Guard():
-                    slot, holders, pos = _try_take(label, ticket)
+                    slot, holders, pos = _try_take(label, ticket, bench)
                 if slot is not None:
                     break
                 now = time.monotonic()
                 if not waited or now - last >= 60:
                     who = "; ".join(_describe(h) for h in holders) or "(the slot is being released)"
-                    log(f"waiting for the PC game slot (queue position {pos + 1}, held by {who}); new: {label}")
+                    log(f"waiting for the PC game slot{' (BENCH: needs ALL the slots)' if bench else ''} (queue position {pos + 1}, "
+                        f"held by {who}); new: {label}")
                     waited, last = True, now
                 if now - start > timeout:
                     raise TimeoutError(f"pc-gate: no PC game slot after {timeout:.0f} s (held by "
@@ -420,20 +474,21 @@ def acquire(label, timeout=None, poll=None):
         if waited:
             log(f"got the PC game slot after {time.monotonic() - start:.0f} s")
         else:
-            log(f"PC game slot taken: {label}")
+            log(f"PC game slot taken{' (bench, all slots)' if bench else ''}: {label}")
         _S.count, _S.slot = 1, slot
         os.environ[HOLDER_ENV] = str(os.getpid())
         _S.stop = threading.Event()
-        threading.Thread(target=_beat, args=(slot, _S.stop), daemon=True).start()
+        threading.Thread(target=_beat, args=(list(slot), _S.stop), daemon=True).start()
         return True
 
 
-def _beat(path, stop):
+def _beat(paths, stop):
     while not stop.wait(HEARTBEAT):
-        try:
-            os.utime(path)
-        except OSError:
-            return
+        for path in paths:
+            try:
+                os.utime(path)
+            except OSError:
+                return
 
 
 def release():
@@ -446,12 +501,13 @@ def release():
         slot, _S.slot = _S.slot, None
         _S.stop.set()
         if slot is not None:
-            info = _read(slot)
-            if info is None or info.get("pid") == os.getpid():
-                try:
-                    slot.unlink()
-                except OSError:
-                    pass
+            for path in slot:
+                info = _read(path)
+                if info is None or info.get("pid") == os.getpid():
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
             if os.environ.get(HOLDER_ENV) == str(os.getpid()):
                 del os.environ[HOLDER_ENV]
             log("PC game slot released")
@@ -469,11 +525,11 @@ atexit.register(_release_all)
 class session:
     """`with pc_gate.session("label"):` holds the slot for the block (re-entrant)."""
 
-    def __init__(self, label="session"):
-        self.label, self.held = label, False
+    def __init__(self, label="session", bench=None):
+        self.label, self.bench, self.held = label, bench, False
 
     def __enter__(self):
-        self.held = acquire(self.label)
+        self.held = acquire(self.label, bench=self.bench)
         return self
 
     def __exit__(self, *exc):
@@ -513,9 +569,12 @@ def with_holder(env):
 
 def popen(cmd, **kw):
     """subprocess.Popen under the gate: waits for the slot, below-normal priority, CPU mask, the slot is released when it exits."""
+    bench = kw.pop("bench", None)
     if not enabled():
         return subprocess.Popen(cmd, **kw)
-    held = acquire(label_of(cmd))
+    if bench is None and kw.get("env") is not None:
+        bench = bench_env(kw["env"]) or None
+    held = acquire(label_of(cmd), bench=bench)
     try:
         kw = dict(kw)
         kw["env"] = with_holder(kw.get("env"))
@@ -533,7 +592,7 @@ def popen(cmd, **kw):
 
 
 def run(cmd, input=None, capture_output=False, timeout=None, check=False, **kw):
-    """subprocess.run under the gate (the slot is held until the process ended)."""
+    """subprocess.run under the gate (the slot is held until the process ended). `bench=True`: an exclusive benchmark session."""
     if capture_output:
         kw["stdout"] = kw["stderr"] = subprocess.PIPE
     with popen(cmd, **kw) as p:
@@ -563,7 +622,14 @@ def status():
         info = _holder_live(p) if p.exists() else None
         lines.append(f"slot {i}: " + (_describe(info) if info else "free"))
     q = _live_tickets()
-    lines.append(f"queue: {len(q)} waiting" + "".join(f"\n  {n}" for n in q))
+    lines.append(f"slots in use: {sum(1 for l in lines if not l.endswith('free'))} of {slots()}")
+    lines.append(f"queue: {len(q)} waiting")
+    for n in q:
+        try:
+            label = (_queue_dir() / n).read_text(encoding="utf-8")
+        except OSError:
+            label = ""
+        lines.append(f"  {'BENCH ' if _is_bench_ticket(n) else ''}{n}: {label}")
     return f"lock dir {d}\n" + "\n".join(lines)
 
 
@@ -572,12 +638,16 @@ def main(argv):
         print(status())
         return 0
     if argv and argv[0] == "run":
-        cmd = argv[2:] if len(argv) > 1 and argv[1] == "--" else argv[1:]
+        rest = argv[1:]
+        bench = bool(rest) and rest[0] == "--bench"
+        if bench:
+            rest = rest[1:]
+        cmd = rest[1:] if rest and rest[0] == "--" else rest
         if not cmd:
-            print("usage: pc_gate.py run -- <command> | status", file=sys.stderr)
+            print("usage: pc_gate.py run [--bench] -- <command> | status", file=sys.stderr)
             return 2
-        return run(cmd).returncode
-    print("usage: pc_gate.py status | run -- <command>", file=sys.stderr)
+        return run(cmd, bench=True if bench else None).returncode
+    print("usage: pc_gate.py status | run [--bench] -- <command>", file=sys.stderr)
     return 2
 
 
