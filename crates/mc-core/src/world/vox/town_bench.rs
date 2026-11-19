@@ -454,3 +454,29 @@ fn town_bench_sizes() {
         std::mem::size_of::<GoalSelector>(),
     );
 }
+
+#[test]
+fn town_bench_sizes_more() {
+    if std::env::var_os("TOWN_SIZES").is_none() {
+        return;
+    }
+    use crate::entity::*;
+    use std::mem::size_of as z;
+    panic!(
+        "SIZES2 squid {} slime {} ender {} pigman {} ghast {} blaze {} tame {} witch {} dmd {} mv {} look {} path {} nav {} targets {}",
+        z::<SquidState>(),
+        z::<SlimeState>(),
+        z::<EnderState>(),
+        z::<PigmanState>(),
+        z::<GhastState>(),
+        z::<BlazeState>(),
+        z::<TameState>(),
+        z::<WitchState>(),
+        z::<Option<crate::dmd_ext::DmdMobState>>(),
+        z::<crate::world::ai::MoveControl>(),
+        z::<crate::world::ai::LookControl>(),
+        z::<Option<crate::world::ai::Path>>(),
+        z::<crate::world::ai::Navigation>(),
+        z::<TargetSelector>(),
+    );
+}

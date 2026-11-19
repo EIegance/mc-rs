@@ -1112,16 +1112,23 @@ impl World {
 
     /// `Entity.isInWall` for eyes at `eye_y`.
     pub(super) fn is_in_wall_eyes(&mut self, e: &EntityBase, eye_y: f64) -> bool {
+        // (SRV-ENT-PERF: the 8 points mostly fall into one or two cells; a cell asked before answered "not solid" (a solid one ended the loop), and a read
+        // changes nothing, so it is not asked again)
+        let mut seen = [(0i32, 0i32, 0i32); 8];
+        let mut n = 0;
         for k in 0..8 {
             let ox = ((k % 2) as f32 - 0.5f32) * e.width * 0.8f32;
             let oy = (((k >> 1) % 2) as f32 - 0.5f32) * 0.1f32;
             let oz = (((k >> 2) % 2) as f32 - 0.5f32) * e.width * 0.8f32;
-            let x = floor_d(e.x + ox as f64);
-            let y = floor_d(eye_y + oy as f64);
-            let z = floor_d(e.z + oz as f64);
-            if self.is_solid_block(x, y, z) {
+            let c = (floor_d(e.x + ox as f64), floor_d(eye_y + oy as f64), floor_d(e.z + oz as f64));
+            if seen[..n].contains(&c) {
+                continue;
+            }
+            if self.is_solid_block(c.0, c.1, c.2) {
                 return true;
             }
+            seen[n] = c;
+            n += 1;
         }
         false
     }
