@@ -168,11 +168,14 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
     return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
-// LOD load-in: the node is two or more levels coarser than its nearest point allows (the level below it would not be accepted there either): it is never drawn
-// as the stand-in of children that are not ready (cull.rs `too_coarse`). An accepted node is never too coarse.
+// LOD load-in (cull.rs `too_coarse`): a node that is not fine enough for its distance is hidden instead of standing in for children that are not ready, unless it
+// is the right size for the ground: at most one level coarser than the distance allows (the level below it is accepted at its nearest point) and level 3 or more.
 fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
-    if (level < 2u) {
+    if (level == 0u || accepted(level, nx, nz)) {
         return false;
+    }
+    if (level < 3u) {
+        return true;
     }
     let l1 = level - 1u;
     return !(f32(1u << l1) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (l1 - 1u)));
