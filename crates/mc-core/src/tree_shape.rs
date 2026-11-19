@@ -525,8 +525,10 @@ pub fn place_shape(world: &mut World, rnd: &JavaRandom, tree: &CustomTree, x: i3
     // ... then the leaves, whose no-decay bit counts only the logs that were placed (a cut branch holds no leaf up)
     let grows: BTreeSet<Cell> = plan.leaves.keys().copied().filter(|&(dx, dy, dz)| replaceable(world.get_block(x + dx, y + dy, z + dz), leaf.id)).collect();
     let leaf_bits = matches!(leaf.id, LEAVES | LEAVES2);
+    // oak-family leaves with a log the decay rule does not count (anything but LOG 17) would all decay at the first update
+    let keep_all = leaf.id == LEAVES && log.id != LOG;
     for ((dx, dy, dz), persistent) in far_leaves(placed, &grows) {
-        set(world, x + dx, y + dy, z + dz, leaf.id, if persistent && leaf_bits { leaf.meta | 4 } else { leaf.meta });
+        set(world, x + dx, y + dy, z + dz, leaf.id, if (persistent || keep_all) && leaf_bits { leaf.meta | 4 } else { leaf.meta });
     }
     true
 }

@@ -43,8 +43,10 @@ pub fn all_biomes_edit(cur: &Value, path: &str, v: &Value) -> Option<Op> {
     if NOT_BROADCAST.contains(&field) {
         return None;
     }
-    let n = get(cur, "decorators")?.as_array()?.len();
-    Some(Op::Many((0..n).map(|j| (format!("decorators[{j}].{field}"), v.clone())).collect(), format!("all-biomes:{field}")))
+    let rows = get(cur, "decorators")?.as_array()?;
+    // (a number on the water lake row would also allow lakes in the deserts, which vanilla keeps dry: they keep following the world value)
+    let desert = |j: usize| field == "water_lake_chance" && v.is_number() && v.as_f64() != Some(0.0) && matches!(rows[j].get("biome").and_then(Value::as_i64), Some(2 | 17));
+    Some(Op::Many((0..rows.len()).filter(|&j| !desert(j)).map(|j| (format!("decorators[{j}].{field}"), v.clone())).collect(), format!("all-biomes:{field}")))
 }
 
 impl Cx<'_> {
@@ -1305,5 +1307,26 @@ mod tests {
         assert_eq!(page_of_issue_in(&doc, "band_biomes[1].title"), Some(Page::Vertical));
         assert_eq!(page_of_issue_in(&doc, "band_biomes"), Some(Page::Vertical));
         assert_eq!(page_of_issue_in(&doc, "terrain.sea_level"), Some(Page::SeaLevel));
+    }
+}
+
+#[cfg(test)]
+mod fix_d_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apply_to_all_biomes_leaves_the_deserts_on_the_world_lake_value() {
+        let cur = json!({"decorators": [{"biome": 1}, {"biome": 2}, {"biome": 17}, {"biome": 4}]});
+        let targets = |v: Value| match all_biomes_edit(&cur, "decorators[0].water_lake_chance", &v) {
+            Some(Op::Many(m, _)) => m.into_iter().map(|(p, _)| p).collect::<Vec<_>>(),
+            _ => panic!("a Many"),
+        };
+        assert_eq!(targets(json!(3.0)), ["decorators[0].water_lake_chance", "decorators[3].water_lake_chance"]);
+        assert_eq!(targets(json!(0.0)).len(), 4, "no lakes anywhere is fine for deserts too");
+        assert_eq!(targets(Value::Null).len(), 4, "back to the world value everywhere");
+        // other fields reach every row
+        let Some(Op::Many(m, _)) = all_biomes_edit(&cur, "decorators[0].tree_attempts", &json!(3)) else { panic!() };
+        assert_eq!(m.len(), 4);
     }
 }

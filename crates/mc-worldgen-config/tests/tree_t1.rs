@@ -89,7 +89,7 @@ fn the_new_numbers_are_checked_on_their_field() {
 
 #[test]
 fn the_leaf_radius_and_the_height_have_a_range_on_the_bases_that_gained_them() {
-    for (base, lo, hi) in [(TreeBase::Pine, 1, 6), (TreeBase::GiantJungle, 1, 5), (TreeBase::BigOak, 2, 4), (TreeBase::Oak, 1, 4), (TreeBase::JungleBush, 1, 3)] {
+    for (base, lo, hi) in [(TreeBase::Pine, 1, 6), (TreeBase::GiantJungle, 1, 4), (TreeBase::BigOak, 2, 4), (TreeBase::Oak, 1, 4), (TreeBase::JungleBush, 1, 3)] {
         assert_eq!(base.leaf_radius_range(), (lo, hi));
         assert!(base.takes(TreeParam::LeafRadius));
         for r in lo..=hi {

@@ -766,7 +766,12 @@ impl Validator<'_> {
             }
             for (f, b) in [("log", t.log), ("leaves", t.leaves)] {
                 if let Some(b) = b {
-                    self.block(&format!("{q}.{f}.id"), b.id);
+                    let at = format!("{q}.{f}.id");
+                    self.block(&at, b.id);
+                    // (sand or gravel leaves fall, water leaves flood, a chest log has no tile entity)
+                    if is_unsafe_ground_block(b.id) {
+                        self.err(&at, format!("block {} cannot be a tree's {f}: it flows, falls, burns or needs a tile entity (use a solid block)", b.id));
+                    }
                 }
             }
             for (j, b) in t.soil.iter().enumerate() {
