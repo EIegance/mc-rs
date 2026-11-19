@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--snap-dir", required=True)
     ap.add_argument("--fetch", help="a test log: write its SNAP lines to --snap-dir first")
     ap.add_argument("--renderer", default="vulkan")
+    ap.add_argument("--names", default="a_on_pillar,b_finished", help="comma list of snapshot names (round 2: c_abandoned,d_cleaned,d_crumbled)")
     ap.add_argument("--jar", default=str(ROOT / "vendor-private" / "1.6.4" / "client.jar"))
     a = ap.parse_args()
     if a.fetch:
@@ -68,7 +69,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     dx, dz = TARGET[0] - CAM[0], TARGET[2] - CAM[2]
     yaw = -math.degrees(math.atan2(dx, dz))
-    for name in ("a_on_pillar", "b_finished"):
+    for name in a.names.split(","):
         snap = json.loads((Path(a.snap_dir) / f"{name}.json").read_text(encoding="utf-8"))
         game = out / f"game_{name}"
         if game.exists():
@@ -80,8 +81,11 @@ def main():
                 "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
                 "enableVsync": "false", "difficulty": "0", "skin": "Default", "lang": "en_US"}
         (game / "options.txt").write_text("".join(f"{k}:{v}\n" for k, v in opts.items()), encoding="utf-8")
-        mx, my, mz = snap["mason"]
-        mason = f"e1=villager {mx + DX:.3f} {my + DY:.3f} {mz + DZ:.3f} yaw=0 profession=0 vox=269\n"
+        # ("mason": null: nobody on the picture, an abandoned pillar)
+        mason = ""
+        if snap["mason"] is not None:
+            mx, my, mz = snap["mason"]
+            mason = f"e1=villager {mx + DX:.3f} {my + DY:.3f} {mz + DZ:.3f} yaw=0 profession=0 vox=269\n"
         (game / "scene.txt").write_text(
             f"seed=1\nx={CAM[0]}\ny={CAM[1]}\nz={CAM[2]}\nyaw={yaw:.2f}\npitch=0\ntime=6000\nweather=clear\nwait=60\nwidth=1920\nheight=1080\n{mason}", encoding="utf-8")
         png = out / f"{name}.png"

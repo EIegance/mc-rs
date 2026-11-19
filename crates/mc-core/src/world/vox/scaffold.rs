@@ -10,6 +10,8 @@
 //!  3. `schedule.rs` `vox_override_pick`: a mason up on its pillar stays on its job (`vox_scaffold_override`); `vox_goal_tick`: a goal that is not the
 //!     repair while a pillar job runs puts the mason safely on the ground (`vox_scaffold_rescue`).
 //!  4. `threat.rs` `vox_threat_block_changed`: a block somebody else wrote into a scaffold cell (`vox_scaffold_block_changed`).
+//!  5. `threat.rs` `vox_scaffold_prune` (every 20 ticks): `vox_scaffold_stale_tick`, the cleanup nobody is doing: a list in a village with no mason,
+//!     or a cell no pillar can be planned for, crumbles top-down (the dirt slumps away, sound and particles). Nothing is ever left behind.
 
 use super::super::ai::{LookControl, Navigation};
 use super::schedule::{dist2, PHASE_REPAIR};
@@ -60,6 +62,12 @@ pub struct ScafRt {
     pub stuck: HashMap<u64, i64>,
     /// The scaffold's own block write is running (the block-write hook does not take it for somebody else's).
     pub own: bool,
+    /// Per recorded cell: how many pillar plans failed for it (a failure counts once per `FAIL_GAP`) and the tick of the last one.
+    pub fails: HashMap<[i32; 3], (u8, i64)>,
+    /// Per village id: the tick its list was first seen with no adult mason in the loaded village (reset when one is seen).
+    pub unattended: HashMap<i32, i64>,
+    /// Per village id: the tick of its last crumbled block.
+    pub crumbled_at: HashMap<i32, i64>,
 }
 
 /// What the scaffold wants of the mason's tick.
@@ -100,10 +108,39 @@ impl World {
 
     fn scaf_forget(&mut self, p: [i32; 3]) {
         if let Some(v) = self.vox.as_deref_mut() {
+            v.rt.threat.scaf.fails.remove(&p);
             for r in v.villages.iter_mut() {
                 r.threat.scaffold.remove(p);
             }
         }
+    }
+
+    /// No pillar could be planned for this cell (twice): the masons leave it alone, it crumbles (`vox_scaffold_stale_tick`).
+    fn scaf_failed(&self, p: [i32; 3]) -> bool {
+        self.vox.as_ref().is_some_and(|v| v.rt.threat.scaf.fails.get(&p).is_some_and(|(n, _)| *n >= sc::FAIL_MAX))
+    }
+
+    /// A failed attempt at a recorded cell (a plan with no column, a walk given up): counted at most once per `FAIL_GAP`.
+    pub(in crate::world) fn vox_scaffold_note_fail(&mut self, p: [i32; 3]) {
+        let now = self.time;
+        if !self.scaf_listed(p) {
+            return;
+        }
+        if let Some(v) = self.vox.as_deref_mut() {
+            let f = v.rt.threat.scaf.fails.entry(p).or_insert((0, 0));
+            if f.0 == 0 || now - f.1 >= sc::FAIL_GAP {
+                *f = (f.0.saturating_add(1), now);
+            }
+        }
+    }
+
+    fn scaf_listed(&self, p: [i32; 3]) -> bool {
+        self.vox.as_ref().is_some_and(|v| v.villages.iter().any(|r| r.threat.scaffold.has(p)))
+    }
+
+    /// Hook 2: the village's list holds a cell the masons can still work on (one not given up).
+    pub(in crate::world) fn vox_scaffold_wanted(&self, ri: usize) -> bool {
+        self.vox.as_ref().and_then(|v| v.villages.get(ri)).is_some_and(|r| r.threat.scaffold.cells.iter().any(|c| !self.scaf_failed(*c)))
     }
 
     /// A block of the scaffold's own: written with the block-write hook told it is ours.
@@ -159,7 +196,7 @@ impl World {
         let vox = self.vox.as_ref()?;
         let claims = &vox.rt.threat.claims;
         let claimed = |p: [i32; 3]| claims.get(&p).is_some_and(|(m, until)| *m != e.id && *until > now);
-        let skip = |p: [i32; 3]| claimed(p) || cells.contains(&[p[0], p[1] + 1, p[2]]) || self.scaf_owned(p);
+        let skip = |p: [i32; 3]| claimed(p) || cells.contains(&[p[0], p[1] + 1, p[2]]) || self.scaf_owned(p) || self.scaf_failed(p);
         let pos = vox.villages[ri].threat.scaffold.top(&skip)?;
         let vox = self.vox.as_deref_mut()?;
         let rt = &mut vox.rt.threat;
@@ -178,7 +215,8 @@ impl World {
         }
         let ri = self.vox.as_ref()?.villages.iter().position(|r| r.threat.scaffold.has([j.col[0], j.col[1], j.col[2]]))?;
         let mut t = j.target;
-        if !self.scaf_target_valid(ri, t) {
+        // (a mason already on its way down goes on down: no new target from up here, or the work phase and the descent would take turns for ever)
+        if !self.scaf_target_valid(ri, t) && j.phase != Phase::Down && !self.scaf_hostile(e) {
             if let Some(alt) = self.scaf_alt_target(e, ri) {
                 t = alt;
                 if let Some(v) = self.vox.as_deref_mut() {
@@ -202,8 +240,22 @@ impl World {
     }
 
     /// Another recorded cell of the village within reach of a mason standing where it is, that no other mason holds and whose footing is not
-    /// waiting for a repair of its own.
+    /// waiting for a repair of its own; else (the repairs come first) a block of the village's scaffold list in reach: the old pillar's blocks
+    /// come away from up here, top-down, so an abandoned pillar costs one pillar of the mason's own, not one per block.
     fn scaf_alt_target(&mut self, e: &EntityBase, ri: usize) -> Option<[i32; 3]> {
+        if let Some(p) = self.scaf_alt_repair(e, ri) {
+            return Some(p);
+        }
+        let now = self.time;
+        let cells = self.vox.as_ref()?.villages.get(ri)?.threat.scaffold.cells.clone();
+        let claims = &self.vox.as_ref()?.rt.threat.claims;
+        let claimed = |p: [i32; 3]| claims.get(&p).is_some_and(|(m, until)| *m != e.id && *until > now);
+        let skip = |p: [i32; 3]| claimed(p) || cells.contains(&[p[0], p[1] + 1, p[2]]) || !in_reach(e, p) || self.scaf_owned(p);
+        let p = self.vox.as_ref()?.villages[ri].threat.scaffold.top(&skip)?;
+        sc::is_scaffold_block(self.vox_block(p[0], p[1], p[2])).then_some(p)
+    }
+
+    fn scaf_alt_repair(&mut self, e: &EntityBase, ri: usize) -> Option<[i32; 3]> {
         let now = self.time;
         let mut cells: Vec<[i32; 3]> = {
             let vox = self.vox.as_ref()?;
@@ -355,6 +407,7 @@ impl World {
                 if *timer <= 0 || nav.is_done() {
                     *timer = 40;
                     if !self.vox_walk_to(e, l, nav, p, self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                        self.vox_scaffold_note_fail(pos);
                         self.vox_scaffold_drop(e.id);
                         self.vox_unreach_set(e.id, unreach::JOB);
                         if let Some(v) = self.vox.as_mut() {
@@ -436,6 +489,10 @@ impl World {
             return Step::Normal;
         }
         let Some((col, want)) = self.scaf_plan(e, ri, pos) else {
+            // (no column anywhere: counted, after two such tries the masons leave the cell and it crumbles)
+            if cleanup {
+                self.vox_scaffold_note_fail(pos);
+            }
             return Step::Normal;
         };
         let j = Job { target: pos, col, want, placed: 0, phase: Phase::Walk, last_hop: 0, hopped: false, since: now, touched: now, exit: None };
@@ -462,6 +519,9 @@ impl World {
         match j.phase {
             Phase::Walk => {
                 if now - j.since > 600 || !self.scaf_target_valid(ri, j.target) {
+                    if now - j.since > 600 {
+                        self.vox_scaffold_note_fail(j.target);
+                    }
                     self.vox_scaffold_drop(id);
                     return Step::Normal;
                 }
@@ -655,8 +715,76 @@ impl World {
         }
     }
 
+    /// Hook 5 (every 20 ticks): the cleanup nobody is doing. In a loaded village a recorded block crumbles away (top-down, one per `CRUMBLE_GAP`, the
+    /// break sound and particles, no drop) when the village has had no adult mason for `NO_MASON_TICKS`, or when no mason could be planned a pillar
+    /// to it (`FAIL_MAX` tries). A block somebody built on is forgotten and kept, as everywhere. An unloaded village or chunk waits.
+    /// Cost with no scaffold anywhere: one empty check per village.
+    pub(in crate::world) fn vox_scaffold_stale_tick(&mut self) {
+        let now = self.time;
+        let Some(vox) = self.vox.as_ref() else { return };
+        if vox.villages.iter().all(|r| r.threat.scaffold.is_empty()) {
+            let s = &vox.rt.threat.scaf;
+            if !s.unattended.is_empty() || !s.fails.is_empty() || !s.crumbled_at.is_empty() {
+                if let Some(v) = self.vox.as_deref_mut() {
+                    v.rt.threat.scaf.unattended.clear();
+                    v.rt.threat.scaf.fails.clear();
+                    v.rt.threat.scaf.crumbled_at.clear();
+                }
+            }
+            return;
+        }
+        for vi in 0..vox.villages.len() {
+            let Some((vid, center, radius, cells)) = self.vox.as_ref().and_then(|v| v.villages.get(vi)).map(|r| (r.id, r.center, r.radius, r.threat.scaffold.cells.clone())) else { break };
+            if cells.is_empty() {
+                if let Some(v) = self.vox.as_deref_mut() {
+                    v.rt.threat.scaf.unattended.remove(&vid);
+                }
+                continue;
+            }
+            if !self.vox_threat_loaded(vi) {
+                continue;
+            }
+            let mut masons = 0;
+            self.vox_villagers_in(center, radius, |m| {
+                if m.age >= 0 && !m.base.removed && m.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Mason) {
+                    masons += 1;
+                }
+            });
+            let Some(vox) = self.vox.as_deref_mut() else { return };
+            let rt = &mut vox.rt.threat.scaf;
+            let since = if masons > 0 {
+                rt.unattended.remove(&vid);
+                now
+            } else {
+                *rt.unattended.entry(vid).or_insert(now)
+            };
+            let no_mason = masons == 0 && now - since >= sc::NO_MASON_TICKS;
+            if rt.crumbled_at.get(&vid).is_some_and(|t| now - *t < sc::CRUMBLE_GAP) {
+                continue;
+            }
+            let loaded: std::collections::HashSet<[i32; 3]> = cells.iter().copied().filter(|c| self.chunks.contains_key(&(c[0] >> 4, c[2] >> 4))).collect();
+            let skip = |p: [i32; 3]| cells.contains(&[p[0], p[1] + 1, p[2]]) || !loaded.contains(&p) || self.scaf_owned(p) || !(no_mason || self.scaf_failed(p));
+            let Some(p) = self.vox.as_ref().and_then(|v| v.villages[vi].threat.scaffold.top(&skip)) else { continue };
+            if let Some(v) = self.vox.as_deref_mut() {
+                v.rt.threat.scaf.crumbled_at.insert(vid, now);
+                v.rt.threat.claims.remove(&p);
+            }
+            let above = self.vox_block(p[0], p[1] + 1, p[2]);
+            if above < 0 {
+                continue;
+            }
+            if solid_wall(above) {
+                // (somebody built on top of it: the block stays, as a mason's own removal would leave it)
+                self.scaf_forget(p);
+            } else {
+                self.scaf_take(p);
+            }
+        }
+    }
+
     /// Dead jobs (the mason died or left for good) are forgotten; their blocks wait on the list.
     pub(in crate::world) fn vox_scaffold_prune(&mut self) {
+        self.vox_scaffold_stale_tick();
         let now = self.time;
         if let Some(v) = self.vox.as_deref_mut() {
             let s = &mut v.rt.threat.scaf;
@@ -1137,5 +1265,323 @@ mod tests {
         assert!(w.vox_scaffold_override(&e).is_none());
         let mut e = e;
         w.vox_scaffold_rescue(&mut e);
+    }
+
+    // ---------------------------------------------------------------- round 2: the cleanup of an abandoned pillar
+
+    /// The arena village of `world()` (the pick maps an arena to the record) and the context of a villager of it.
+    fn village_ctx(w: &mut World) -> AnimalCtx {
+        let a = w.villages.new_village();
+        w.villages.list.push(a);
+        w.villages.arena[a].center = (8, 64, 8);
+        w.villages.arena[a].radius = 16;
+        let m = w.new_villager(0, 5.5, 64.0, 4.5);
+        let mut vil = m.vil.clone();
+        vil.village = Some(a);
+        AnimalCtx { kind: MobKind::Villager, age: 0, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil, witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
+    }
+
+    /// A VOX mason villager standing at (x, 64, z) (an entity of the world: the stale tick counts masons).
+    fn mason_entity(w: &mut World, x: f64, z: f64) -> u64 {
+        let mut m = w.new_villager(0, x, 64.0, z);
+        let mut v = crate::vox_ext::VoxVillager::fresh(0);
+        v.prof = Prof::Mason;
+        m.vil.vox = Some(share(v));
+        w.add_loaded_entity(Entity::PathMob(m));
+        w.next_entity_id
+    }
+
+    /// The cleaner mason `e` as the schedule drives it: the override (up on a pillar), else its claimed cell, else the pick; the step machine; the
+    /// plain walk is a step to the ground stand when that brings the cell into reach. Returns the ticks used (`ticks`: the list is not empty yet).
+    fn drive(w: &mut World, e: &mut EntityBase, ax: &AnimalCtx, ticks: i64, most: &mut usize) -> i64 {
+        let mut goal: Option<[i32; 3]> = None;
+        let mut stand = None;
+        for i in 0..ticks {
+            if rec(w).threat.scaffold.is_empty() && !w.vox.as_ref().unwrap().rt.threat.scaf.jobs.contains_key(&e.id) {
+                return i;
+            }
+            w.time += 1;
+            goal = match w.vox_scaffold_override(e) {
+                Some((_, t)) => Some([t.0, t.1, t.2]),
+                None => match goal {
+                    Some(g) if w.scaf_listed(g) => Some(g),
+                    _ => w.vox_scaffold_pick(e, ax).map(|(_, t)| [t.0, t.1, t.2]),
+                },
+            };
+            if let Some(pos) = goal {
+                match w.vox_scaffold_step(e, Some(0), pos, &mut stand) {
+                    Step::Walk(p) => {
+                        e.set_position(p.0, p.1, p.2);
+                        e.on_ground = true;
+                    }
+                    Step::Normal if !w.vox.as_ref().unwrap().rt.threat.scaf.jobs.contains_key(&e.id) => {
+                        if let Some(s) = stand {
+                            let old = (e.x, e.y, e.z);
+                            e.set_position(f64::from(s.0) + 0.5, f64::from(s.1), f64::from(s.2) + 0.5);
+                            if !in_reach(e, pos) {
+                                e.set_position(old.0, old.1, old.2);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            phys(w, e);
+            *most = (*most).max(rec(w).threat.scaffold.cells.len());
+        }
+        ticks
+    }
+
+    /// The stage of the first mason's job when its job is abandoned.
+    #[derive(Clone, Copy, Debug)]
+    enum Stage {
+        Building,
+        Working,
+        Descending,
+    }
+
+    /// Mason 77 builds its pillar towards the hole at (5, 70, 0) up to `stage`; returns its body.
+    fn build_until(w: &mut World, stage: Stage) -> EntityBase {
+        tall_wall(w);
+        let mut e = mason(w, 5.5, 3.5);
+        let target = [5, 70, 0];
+        let mut stand = None;
+        for _ in 0..3_000 {
+            w.time += 1;
+            if let Step::Walk(p) = w.vox_scaffold_step(&mut e, Some(0), target, &mut stand) {
+                e.set_position(p.0, p.1, p.2);
+                e.on_ground = true;
+            }
+            phys(w, &mut e);
+            let j = w.vox.as_ref().unwrap().rt.threat.scaf.jobs.get(&e.id).copied();
+            let Some(j) = j else { continue };
+            match stage {
+                Stage::Building if j.placed >= 3 && j.phase == Phase::Build => break,
+                Stage::Working if j.phase == Phase::Work => break,
+                Stage::Descending if j.phase == Phase::Work => {
+                    // the work is given up (the cap): the descent starts and takes its first block
+                    w.time += WORK_CAP_TICKS + 1;
+                    for _ in 0..40 {
+                        w.time += 1;
+                        let _ = w.vox_scaffold_step(&mut e, Some(0), target, &mut stand);
+                        phys(w, &mut e);
+                        if rec(w).threat.scaffold.cells.len() < j.want as usize {
+                            return e;
+                        }
+                    }
+                    panic!("no descent");
+                }
+                _ => {}
+            }
+        }
+        assert!(e.y > 65.0, "up on the pillar ({stage:?}): {}", e.y);
+        e
+    }
+
+    /// How the first mason's job ends.
+    #[derive(Clone, Copy, Debug)]
+    enum Ending {
+        /// A goal that is not the repair (an alarm, the day's schedule, a flight): `vox_scaffold_rescue`. A siege's start is this too.
+        JobChange,
+        /// The world is saved and loaded: the runtime is gone, the mason is on the ground.
+        Reload,
+        /// The mason dies on the pillar: nobody drops its job, it is pruned when dead.
+        Death,
+    }
+
+    #[test]
+    fn an_abandoned_pillar_is_taken_away_by_another_mason_whatever_stage_and_ending() {
+        for stage in [Stage::Building, Stage::Working, Stage::Descending] {
+            for ending in [Ending::JobChange, Ending::Reload, Ending::Death] {
+                let mut w = world();
+                let mut e = build_until(&mut w, stage);
+                let listed = rec(&w).threat.scaffold.cells.len();
+                assert!(listed >= 2, "{stage:?}/{ending:?}: a pillar stands ({listed})");
+                match ending {
+                    Ending::JobChange => w.vox_scaffold_rescue(&mut e),
+                    Ending::Reload => {
+                        let saved = rec(&w).threat.encode();
+                        w.vox.as_mut().unwrap().villages[0].threat = crate::vox_ext::threat::ThreatState::decode(&saved);
+                        w.vox.as_mut().unwrap().rt.threat.scaf = ScafRt::default();
+                    }
+                    Ending::Death => {
+                        w.time += sc::JOB_DEAD_TICKS + 5;
+                        w.vox_scaffold_prune();
+                    }
+                }
+                // (the repair of the hole was done by somebody else)
+                put(&mut w, 5, 70, 0, 98);
+                assert!(rec(&w).threat.ledger.is_empty());
+                w.time += sc::JOB_DEAD_TICKS + 1;
+                w.vox_scaffold_prune();
+                assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty(), "{stage:?}/{ending:?}: no job left");
+                let ax = village_ctx(&mut w);
+                let mut m = mason(&mut w, 5.5, 4.5);
+                m.id = 99;
+                let used = drive(&mut w, &mut m, &ax, 6_000, &mut 0);
+                assert!(used < 6_000, "{stage:?}/{ending:?}: the pillar is gone in time: {:?}", rec(&w).threat.scaffold.cells);
+                assert_eq!(pillar_blocks(&mut w), 0, "{stage:?}/{ending:?}: no dirt in the world");
+                assert!(m.y < 64.5 && m.on_ground, "{stage:?}/{ending:?}: the cleaner is back on the ground: {}", m.y);
+                assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
+                assert_eq!(w.get_block(5, 70, 0), 98);
+            }
+        }
+    }
+
+    #[test]
+    fn the_cleaner_of_a_tall_pillar_builds_one_pillar_of_its_own_not_one_per_block() {
+        let mut w = world();
+        // a hand-made 8-high pillar on the list, the highest block above the ground reach
+        for y in 64..72 {
+            assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([5, y, 5]));
+            w.scaf_write([5, y, 5], 3);
+        }
+        let ax = village_ctx(&mut w);
+        let mut m = mason(&mut w, 8.5, 4.5);
+        m.id = 99;
+        let mut most = 0;
+        let used = drive(&mut w, &mut m, &ax, 6_000, &mut most);
+        assert!(used < 6_000);
+        assert!(rec(&w).threat.scaffold.is_empty(), "the pillar is gone: {:?}", rec(&w).threat.scaffold.cells);
+        // 8 old blocks plus at most one pillar of 6 of its own (a block per hop): never the O(h^2) dirt of a pillar per block
+        assert!(most <= 8 + 6, "the list never held more than the old pillar and one new one: {most}");
+        assert_eq!(pillar_blocks(&mut w), 0);
+    }
+
+    #[test]
+    fn a_village_without_a_mason_loses_its_scaffold_top_down_after_the_wait() {
+        let mut w = world();
+        for y in 64..68 {
+            assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([4, y, 4]));
+            w.scaf_write([4, y, 4], 3);
+        }
+        let t0 = w.time;
+        w.vox_scaffold_stale_tick();
+        w.time = t0 + sc::NO_MASON_TICKS - 1;
+        w.vox_scaffold_stale_tick();
+        assert_eq!(rec(&w).threat.scaffold.cells.len(), 4, "not before the wait is over");
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            w.time += sc::CRUMBLE_GAP;
+            let before = rec(&w).threat.scaffold.cells.clone();
+            w.vox_scaffold_stale_tick();
+            // (twice in the same tick: one block per gap)
+            w.vox_scaffold_stale_tick();
+            let after = &rec(&w).threat.scaffold.cells;
+            assert_eq!(after.len(), before.len() - 1, "one block per gap");
+            order.push(before.into_iter().find(|c| !after.contains(c)).unwrap()[1]);
+        }
+        assert_eq!(order, vec![67, 66, 65, 64], "top-down");
+        assert_eq!(pillar_blocks_at(&mut w, 4, 4), 0, "the dirt is gone from the world");
+        w.vox_scaffold_stale_tick();
+        let s = &w.vox.as_ref().unwrap().rt.threat.scaf;
+        assert!(s.unattended.is_empty() && s.fails.is_empty() && s.crumbled_at.is_empty(), "the runtime is cleared");
+    }
+
+    fn pillar_blocks_at(w: &mut World, x: i32, z: i32) -> usize {
+        (60..80).filter(|&y| w.get_block(x, y, z) == 3).count()
+    }
+
+    #[test]
+    fn a_village_with_a_mason_keeps_its_scaffold_for_him_and_the_wait_starts_when_he_is_gone() {
+        let mut w = world();
+        for y in 64..67 {
+            assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([4, y, 4]));
+            w.scaf_write([4, y, 4], 3);
+        }
+        let id = mason_entity(&mut w, 9.5, 9.5);
+        for _ in 0..10 {
+            w.time += 2 * sc::NO_MASON_TICKS;
+            w.vox_scaffold_stale_tick();
+        }
+        assert_eq!(rec(&w).threat.scaffold.cells.len(), 3, "a mason lives here: his to clean");
+        assert!(w.remove_entity_now(id).is_some());
+        w.vox_scaffold_stale_tick();
+        w.time += sc::NO_MASON_TICKS - 1;
+        w.vox_scaffold_stale_tick();
+        assert_eq!(rec(&w).threat.scaffold.cells.len(), 3, "the wait starts when the last mason is gone");
+        w.time += 1;
+        w.vox_scaffold_stale_tick();
+        assert_eq!(rec(&w).threat.scaffold.cells.len(), 2, "then it goes");
+    }
+
+    #[test]
+    fn the_crumble_never_takes_a_player_block_and_waits_for_an_unloaded_chunk() {
+        let mut w = world();
+        // a pillar of 3; the player puts planks on the top one, stone in the middle one
+        for y in 64..67 {
+            assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([4, y, 4]));
+            w.scaf_write([4, y, 4], 3);
+        }
+        put(&mut w, 4, 65, 4, 98);
+        put(&mut w, 4, 67, 4, 5);
+        assert_eq!(rec(&w).threat.scaffold.cells, vec![[4, 64, 4], [4, 66, 4]], "the player's stone is forgotten");
+        // an unloaded chunk (far away): its cell is not touched, nor forgotten
+        assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([200, 64, 200]));
+        w.vox_scaffold_stale_tick();
+        w.time += sc::NO_MASON_TICKS;
+        for _ in 0..6 {
+            w.time += sc::CRUMBLE_GAP;
+            w.vox_scaffold_stale_tick();
+        }
+        assert_eq!((w.get_block(4, 64, 4), w.get_block(4, 65, 4), w.get_block(4, 66, 4), w.get_block(4, 67, 4)), (3, 98, 3, 5), "a block the player built on stays");
+        assert_eq!(rec(&w).threat.scaffold.cells, vec![[200, 64, 200]], "both were let go (the player built on them), the far cell waits");
+    }
+
+    #[test]
+    fn a_cell_no_pillar_reaches_is_given_up_after_two_tries_and_crumbles_even_with_a_mason_in_town() {
+        let mut w = world();
+        mason_entity(&mut w, 9.5, 9.5);
+        // fields all round: no column can be planned for a floating block high above them
+        for x in -8..24 {
+            for z in -8..24 {
+                put(&mut w, x, 63, z, 60);
+            }
+        }
+        assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add([8, 70, 8]));
+        w.scaf_write([8, 70, 8], 3);
+        let ax = village_ctx(&mut w);
+        let mut m = mason(&mut w, 5.5, 4.5);
+        m.id = 99;
+        let e = w.new_animal(MobKind::Pig, 5.5, 64.0, 4.5).base;
+        assert!(w.vox_scaffold_wanted(0));
+        drive(&mut w, &mut m, &ax, 100, &mut 0);
+        assert!(!w.scaf_failed([8, 70, 8]), "one try is not enough");
+        w.vox_scaffold_stale_tick();
+        assert_eq!(w.get_block(8, 70, 8), 3, "a first failure crumbles nothing");
+        drive(&mut w, &mut m, &ax, 2 * sc::FAIL_GAP, &mut 0);
+        assert!(w.scaf_failed([8, 70, 8]), "two tries are");
+        assert!(!w.vox_scaffold_wanted(0), "no mason is called for it any more");
+        w.vox.as_deref_mut().unwrap().rt.threat.claims.clear();
+        assert!(w.vox_scaffold_pick(&e, &ax).is_none());
+        w.time += sc::CRUMBLE_GAP;
+        w.vox_scaffold_stale_tick();
+        assert_eq!(w.get_block(8, 70, 8), 0, "the dirt slumps away");
+        assert!(rec(&w).threat.scaffold.is_empty());
+    }
+
+    /// A mason up on its pillar with its target done, and a recorded block beside it in reach: what the override returns (with or without a zombie).
+    fn override_with_another_block(zombie: bool) -> (Option<[i32; 3]>, [i32; 3], [i32; 3]) {
+        let mut w = world();
+        let e = build_until(&mut w, Stage::Working);
+        put(&mut w, 5, 70, 0, 98);
+        let j = w.vox.as_ref().unwrap().rt.threat.scaf.jobs[&e.id];
+        let beside = [floor_d(e.x) + 1, floor_d(e.y + 1e-3), floor_d(e.z)];
+        assert!(w.vox.as_deref_mut().unwrap().villages[0].threat.scaffold.add(beside));
+        w.scaf_write(beside, 3);
+        if zombie {
+            let z = w.new_animal(MobKind::Zombie, 9.5, 64.0, 9.5);
+            w.entities_ticked = true;
+            w.add_entity_id(Entity::PathMob(z)).unwrap();
+        }
+        (w.vox_scaffold_override(&e).map(|(_, t)| [t.0, t.1, t.2]), j.target, beside)
+    }
+
+    #[test]
+    fn a_mason_on_its_pillar_goes_on_with_a_scaffold_block_in_reach_but_not_while_a_hostile_is_near() {
+        let (r, _, beside) = override_with_another_block(false);
+        assert_eq!(r, Some(beside), "the old pillar's block in reach is the next work");
+        let (r, old, _) = override_with_another_block(true);
+        assert_eq!(r, Some(old), "no new target with a monster near: it comes down");
     }
 }

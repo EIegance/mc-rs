@@ -281,7 +281,7 @@ impl World {
     }
 
     /// Runs `f` on every villager within the village (horizontal distance of the radius plus 16 from its centre).
-    fn vox_villagers_in(&mut self, center: (i32, i32, i32), radius: i32, mut f: impl FnMut(&mut crate::entity::PathMob)) {
+    pub(super) fn vox_villagers_in(&mut self, center: (i32, i32, i32), radius: i32, mut f: impl FnMut(&mut crate::entity::PathMob)) {
         let lim = ((radius + 16) as f64).powi(2);
         for e in self.entity_map.values_mut() {
             if let Entity::PathMob(m) = e {
