@@ -193,6 +193,8 @@ impl BuilderView {
                 self.set_mode(mode);
             }
         });
+        // (studio UX audit 4) the bed forces the biome in: its placement edits (weight, Size, odds) never show here
+        ui.weak("The biome is forced in here, so edits of its weight, Size or placement rows show on the Seed map (M) and its Rarity simulator, not in this view.");
         ui.horizontal_wrapped(|ui| {
             if self.mode == Mode::Bed {
                 ui.label("Radius");

@@ -58,6 +58,122 @@ pub fn rule_default() -> Value {
     json!({"top": 1, "filler": 1, "min_y": 100})
 }
 
+/// The keys of a surface rule that are conditions (a rule with none of them holds in every column the rules before it leave).
+const RULE_CONDITIONS: [&str; 9] = ["min_y", "max_y", "min_slope", "max_slope", "min_depth", "max_depth", "noise", "ocean_distance", "distance"];
+
+/// Whether a surface rule names no condition.
+fn is_plain_rule(rule: &Value) -> bool {
+    !RULE_CONDITIONS.iter().any(|k| rule.get(k).is_some())
+}
+
+/// The first surface rule of biome `sel` without a condition: what the biome's own top and filler blocks are, in the document (the biome itself has
+/// no block data; its metadata lives in such a rule, studio UX audit 8).
+pub fn plain_rule(cur: &Value, sel: usize) -> Option<usize> {
+    arr(cur, &format!("band_biomes[{sel}].surface_rules")).iter().position(is_plain_rule)
+}
+
+/// The block data of the biome's own top (`top`) or filler block: the `top_meta` / `filler_meta` of its [`plain_rule`] (0 without one).
+pub fn base_meta(cur: &Value, sel: usize, top: bool) -> i64 {
+    let key = if top { "top_meta" } else { "filler_meta" };
+    plain_rule(cur, sel).and_then(|i| get(cur, &format!("band_biomes[{sel}].surface_rules[{i}].{key}"))?.as_i64()).unwrap_or(0)
+}
+
+/// The edit that gives the biome's own top (`top`) or filler block the data `meta` (0..=15): the key of its plain rule is set (0 removes it), or
+/// such a rule is appended with the biome's two blocks (nothing for 0, nothing when the list is full).
+pub fn set_base_meta(cur: &Value, sel: usize, top: bool, meta: i64) -> Option<Op> {
+    let key = if top { "top_meta" } else { "filler_meta" };
+    let meta = meta.clamp(0, 15);
+    let b = format!("band_biomes[{sel}]");
+    if let Some(i) = plain_rule(cur, sel) {
+        return set_key(cur, &format!("{b}.surface_rules[{i}]"), key, (meta != 0).then(|| json!(meta)));
+    }
+    if meta == 0 {
+        return None;
+    }
+    let mut rules = get(cur, &format!("{b}.surface_rules")).and_then(Value::as_array).cloned().unwrap_or_default();
+    if rules.len() >= MAX_RULES {
+        return None;
+    }
+    let block = |k: &str| get(cur, &format!("{b}.{k}")).and_then(Value::as_i64).unwrap_or(0);
+    rules.push(json!({"top": block("top_block"), "filler": block("filler_block"), key: meta}));
+    let mut o = object_at(cur, &b)?;
+    o.insert("surface_rules".into(), Value::Array(rules));
+    Some(Op::Set(b, Value::Object(o)))
+}
+
+/// The data box after a block box: `data [0-15]` and, for a block with a named variant (3 with 1 = Coarse Dirt), its name. `Some(new)` when edited.
+fn meta_box(ui: &mut Ui, meta: i64, block: i64) -> Option<i64> {
+    let mut m = meta.clamp(0, 15) as i32;
+    ui.label("data");
+    let r = ui.add(egui::DragValue::new(&mut m).range(0..=15)).on_hover_text("Block data 0 to 15: the block's variant (dirt 3 with data 1 is Coarse Dirt; stained clay's data is its colour). 0 = none.");
+    let full = crate::schema::block_name_meta(block, i64::from(m));
+    if m != 0 && full != crate::schema::block_name(block) {
+        ui.weak(full);
+    }
+    r.changed().then_some(i64::from(m))
+}
+
+/// A surface rule's block field with its data box beside it (`top` + `top_meta`): no tick box to find first; 0 removes the key.
+fn rule_block_row(ui: &mut Ui, cx: &Cx, label: &str, tip: &str, rp: &str, key: &str, meta_key: &str, ops: &mut Vec<Op>) {
+    let path = format!("{rp}.{key}");
+    let meta_path = format!("{rp}.{meta_key}");
+    let Some(cur) = get(cx.cur, &path) else { return };
+    let bad: Vec<_> = cx.issues.iter().filter(|p| p.path == path || p.path == meta_path).collect();
+    ui.label(label).on_hover_text(tip);
+    ui.vertical(|ui| {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(v) = control(ui, &path, Kind::Block, cur, !bad.is_empty()) {
+                    ops.push(Op::Set(path.clone(), v));
+                }
+                let meta = get(cx.cur, &meta_path).and_then(Value::as_i64).unwrap_or(0);
+                if let Some(m) = meta_box(ui, meta, cur.as_i64().unwrap_or(0)) {
+                    ops.extend(set_key(cx.cur, rp, meta_key, (m != 0).then(|| json!(m))));
+                }
+            });
+        });
+        show_issues(ui, &bad);
+    });
+    ui.end_row();
+}
+
+/// A surface biome's own top (`top`) or filler block with its data box beside it, so coarse dirt (3 with 1) can be picked right there. The data is
+/// kept in a surface rule with no conditions (appended when there is none); the line under the row says so.
+pub(crate) fn own_block_row(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, top: bool, ops: &mut Vec<Op>) {
+    let (label, tip, field) = if top {
+        ("Top block", "The surface block where the terrain surface lies in the biome, unless a surface rule picks other blocks. The data box next to it picks a variant (3 with data 1 = Coarse Dirt).", "top_block")
+    } else {
+        ("Filler block", "The blocks under the top block, unless a surface rule picks other blocks. The data box next to it picks a variant.", "filler_block")
+    };
+    let path = format!("{p}.{field}");
+    let Some(cur) = get(cx.cur, &path) else { return };
+    let bad: Vec<_> = cx.issues.iter().filter(|i| i.path == path).collect();
+    let plain = plain_rule(cx.cur, sel);
+    ui.label(label).on_hover_text(tip);
+    ui.vertical(|ui| {
+        ui.add_enabled_ui(!cx.read_only, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(v) = control(ui, &path, Kind::Block, cur, !bad.is_empty()) {
+                    ops.push(Op::Set(path.clone(), v));
+                }
+                if let Some(m) = meta_box(ui, base_meta(cx.cur, sel, top), cur.as_i64().unwrap_or(0)) {
+                    ops.extend(set_base_meta(cx.cur, sel, top, m));
+                }
+            });
+        });
+        if let Some(i) = plain {
+            let rule_block = get(cx.cur, &format!("{p}.surface_rules[{i}].{}", if top { "top" } else { "filler" })).and_then(Value::as_i64);
+            if rule_block != cur.as_i64() {
+                ui.weak(format!("Surface rule {} (no conditions) sets these blocks and wins over this one.", i + 1));
+            } else if base_meta(cx.cur, sel, top) != 0 {
+                ui.weak(format!("The data is kept in surface rule {} (no conditions).", i + 1));
+            }
+        }
+        show_issues(ui, &bad);
+    });
+    ui.end_row();
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // building edits
 
@@ -441,8 +557,8 @@ pub(crate) fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value
                     });
                 });
                 egui::Grid::new(("rule-grid", sel, i)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-                    field_row(ui, cx, "Top block", "The surface block where the rule holds.", &format!("{rp}.top"), Kind::Block, ops);
-                    field_row(ui, cx, "Filler block", "The blocks under it.", &format!("{rp}.filler"), Kind::Block, ops);
+                    rule_block_row(ui, cx, "Top block", "The surface block where the rule holds. The data box next to it picks a variant (3 with data 1 = Coarse Dirt).", &rp, "top", "top_meta", ops);
+                    rule_block_row(ui, cx, "Filler block", "The blocks under it. The data box next to it picks a variant.", &rp, "filler", "filler_meta", ops);
                     opt_row(ui, cx, "From y", "The surface block is at or above this altitude.", &rp, "min_y", Kind::Int { lo: -2048, hi: 4096 }, json!(100), ops);
                     opt_row(ui, cx, "Up to y", "The surface block is at or below this altitude.", &rp, "max_y", Kind::Int { lo: -2048, hi: 4096 }, json!(120), ops);
                     opt_row(ui, cx, "Slope from", "Blocks of height per block of distance (the larger difference to the neighbouring columns); at least.", &rp, "min_slope", Kind::Float { lo: 0.0, hi: 16.0, open_lo: false }, json!(1.0), ops);
@@ -465,8 +581,6 @@ pub(crate) fn rule_rows(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value
                         field_row(ui, cx, "   Amplitude (blocks)", "How far the lines move, up or down.", &format!("{rp}.y_jitter.amplitude"), Kind::Float { lo: -512.0, hi: 512.0, open_lo: false }, ops);
                         field_row(ui, cx, "   Octaves", "1 to 6.", &format!("{rp}.y_jitter.octaves"), OCTAVES, ops);
                     }
-                    opt_row(ui, cx, "Top metadata", "Block data of the top block (0 to 15, e.g. the colour of stained clay).", &rp, "top_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
-                    opt_row(ui, cx, "Filler metadata", "Block data of the filler blocks (0 to 15).", &rp, "filler_meta", Kind::Int { lo: 0, hi: 15 }, json!(0), ops);
                     {
                         // (the names of the pair, with the metadata: top block 3 with metadata 1 is coarse dirt)
                         let n = |k: &str| rule.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
@@ -742,5 +856,48 @@ mod tests {
                 assert!(ops.is_empty(), "{n}: {ops:?}");
             }
         }
+    }
+
+    /// Studio UX audit 8: a biome's own top / filler block has block data (coarse dirt 3:1), kept in a surface rule without conditions.
+    #[test]
+    fn the_biomes_own_block_data_lives_in_a_rule_without_conditions() {
+        let mut e = editor();
+        assert_eq!(base_meta(e.doc(), 0, true), 0);
+        assert!(set_base_meta(e.doc(), 0, true, 0).is_none(), "nothing to remove, nothing to add");
+        apply(&mut e, |d| set_base_meta(d, 0, true, 1), 1.0);
+        valid(&e);
+        let b = e.doc()["band_biomes"][0].clone();
+        assert_eq!(b["surface_rules"].as_array().unwrap().len(), 1);
+        assert_eq!(b["surface_rules"][0]["top_meta"], json!(1));
+        assert!(b["surface_rules"][0].get("filler_meta").is_none());
+        assert_eq!((&b["surface_rules"][0]["top"], &b["surface_rules"][0]["filler"]), (&b["top_block"], &b["filler_block"]));
+        assert_eq!(base_meta(e.doc(), 0, true), 1);
+        // the filler goes into the same rule; 99 stops at 15; 0 takes the key out again
+        apply(&mut e, |d| set_base_meta(d, 0, false, 99), 20.0);
+        assert_eq!(e.doc()["band_biomes"][0]["surface_rules"].as_array().unwrap().len(), 1);
+        assert_eq!(base_meta(e.doc(), 0, false), 15);
+        apply(&mut e, |d| set_base_meta(d, 0, true, 0), 40.0);
+        assert!(e.doc()["band_biomes"][0]["surface_rules"][0].get("top_meta").is_none());
+        // the generator reads it
+        assert_eq!(e.cfg().gen.band_biomes[0].surface_rules[0].filler_meta, Some(15));
+    }
+
+    #[test]
+    fn a_rule_with_a_condition_does_not_hold_the_biomes_block_data() {
+        let mut e = editor();
+        apply(&mut e, |d| add_rule(d, 0), 1.0);
+        assert!(plain_rule(e.doc(), 0).is_none(), "the default rule has a min_y");
+        apply(&mut e, |d| set_base_meta(d, 0, true, 3), 10.0);
+        let rules = e.doc()["band_biomes"][0]["surface_rules"].as_array().unwrap().clone();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[1]["top_meta"], json!(3));
+        assert!(rules[0].get("top_meta").is_none());
+        assert_eq!(plain_rule(e.doc(), 0), Some(1));
+        valid(&e);
+        // a full list takes no further rule
+        let mut doc = e.doc().clone();
+        let full: Vec<Value> = (0..MAX_RULES).map(|_| rule_default()).collect();
+        crate::model::set(&mut doc, "band_biomes[0].surface_rules", Value::Array(full)).unwrap();
+        assert!(set_base_meta(&doc, 0, true, 2).is_none());
     }
 }

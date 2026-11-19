@@ -327,6 +327,11 @@ fn number(ui: &mut Ui, cx: &Cx, path: &str, kind: Kind, ops: &mut Vec<Op>) {
     if let Some(cur) = get(cx.cur, path) {
         let bad = cx.issues.iter().any(|p| p.path == path);
         if let Some(v) = control(ui, path, kind, cur, bad) {
+            // (a whole-number box stops at its range: a patch Size dragged past 9 would pause the previews)
+            let v = match (kind, v.as_i64()) {
+                (Kind::Int { lo, hi }, Some(n)) => json!(n.clamp(i64::from(lo), i64::from(hi))),
+                _ => v,
+            };
             ops.push(Op::Set(path.to_string(), v));
         }
     }
@@ -431,13 +436,8 @@ fn rules(ui: &mut Ui, cx: &Cx, sel: usize, ops: &mut Vec<Op>) {
                         ui.end_row();
                     }
                     if kind.is_some_and(FeatureKind::takes_size) {
-                        let default = match kind {
-                            Some(FeatureKind::Ore) => 8,
-                            Some(FeatureKind::ClayPatch) => 4,
-                            Some(FeatureKind::GravelPatch) => 6,
-                            _ => 7,
-                        };
-                        opt_number(ui, cx, &rp, sel, i, rule, set_rule_key, "size", "Size", "Vein or patch size; off = the vanilla size", default, Kind::Int { lo: 1, hi: 64 }, ops);
+                        let (default, range, tip) = patch_size_default(cx.cur, kind);
+                        opt_number(ui, cx, &rp, sel, i, rule, set_rule_key, "size", "Size", tip, default, range, ops);
                     }
                 });
                 show_issues(ui, &issues_under(cx, &rp));
@@ -499,6 +499,21 @@ fn toggle_key(set: SetKey, cur: &Value, sel: usize, i: usize, key: &str, on: boo
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The default and the range of a rule's Size for a feature kind (studio UX audit 9): an ore 1..64 (vanilla 8); a sand / clay / gravel patch 3..9
+/// (the validator's range: a bigger patch can reach a chunk that is not loaded yet) starting at the size the generator uses without the tick, the
+/// document's `decoration.sand_size` / `clay_size` / `gravel_size`.
+fn patch_size_default(cur: &Value, kind: Option<FeatureKind>) -> (i64, Kind, &'static str) {
+    let top = i64::from(mc_worldgen_config::validate::MAX_SAFE_PATCH);
+    let doc = |k: &str, d: i64| crate::model::get(cur, &format!("decoration.{k}")).and_then(Value::as_i64).unwrap_or(d).clamp(3, top);
+    let patch = Kind::Int { lo: 3, hi: top as i32 };
+    match kind {
+        Some(FeatureKind::Ore) => (8, Kind::Int { lo: 1, hi: 64 }, "Vein size; off = the vanilla size"),
+        Some(FeatureKind::ClayPatch) => (doc("clay_size", 4), patch, "Patch size, 3 to 9 (a bigger patch can reach a chunk that is not loaded yet); off = the Decoration page's clay patch size"),
+        Some(FeatureKind::GravelPatch) => (doc("gravel_size", 7), patch, "Patch size, 3 to 9 (a bigger patch can reach a chunk that is not loaded yet); off = the Decoration page's gravel patch size"),
+        _ => (doc("sand_size", 7), patch, "Patch size, 3 to 9 (a bigger patch can reach a chunk that is not loaded yet); off = the Decoration page's sand patch size"),
+    }
+}
+
 fn opt_number(ui: &mut Ui, cx: &Cx, rp: &str, sel: usize, i: usize, rule: &Value, set: SetKey, key: &str, label: &str, tip: &str, default: i64, kind: Kind, ops: &mut Vec<Op>) {
     ui.label(label).on_hover_text(tip);
     ui.horizontal(|ui| {
@@ -1160,5 +1175,22 @@ mod tests {
         // undo walks back through the edits
         assert!(e.undo());
         assert_eq!(e.cfg().gen.band_biomes[0].colors.fog, Some(0x445566));
+    }
+
+    /// Studio UX audit 9: a patch rule's Size is 3..9 and starts from the document's own patch size; an ore's is 1..64 and starts at 8.
+    #[test]
+    fn a_patch_size_starts_from_the_documents_size_and_stays_in_the_validators_range() {
+        let mut doc = crate::model::gen_value(&mc_worldgen_config::GenConfig::default());
+        let (d, k, _) = patch_size_default(&doc, Some(FeatureKind::GravelPatch));
+        assert_eq!(d, doc["decoration"]["gravel_size"].as_i64().unwrap(), "the tick must not change the result");
+        assert!(matches!(k, Kind::Int { lo: 3, hi: 9 }));
+        assert_eq!(patch_size_default(&doc, Some(FeatureKind::ClayPatch)).0, 4);
+        assert_eq!(patch_size_default(&doc, Some(FeatureKind::SandPatch)).0, 7);
+        let (d, k, _) = patch_size_default(&doc, Some(FeatureKind::Ore));
+        assert_eq!(d, 8);
+        assert!(matches!(k, Kind::Int { lo: 1, hi: 64 }));
+        // a document size beyond the safe one (the Decoration page allows 128) still gives a valid default
+        crate::model::set(&mut doc, "decoration.sand_size", json!(60)).unwrap();
+        assert_eq!(patch_size_default(&doc, Some(FeatureKind::SandPatch)).0, 9);
     }
 }

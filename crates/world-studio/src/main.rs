@@ -1131,6 +1131,9 @@ impl App {
                 Op::Focus(path) => {
                     if let Some(page) = path.strip_prefix("goto:").and_then(|k| (k == "surface").then_some(Page::Surface)) {
                         self.goto(Dest::Page(page));
+                    } else if let Some(page) = path.strip_prefix("goto:page=").and_then(shell::page_by_name) {
+                        // (studio UX audit) the paused banner's and the biome editor's "Go to <page>"
+                        self.goto(Dest::Page(page));
                     } else if let Some(k) = path.strip_prefix("goto:").filter(|k| *k == "caves" || k.starts_with("carvers.extra[")) {
                         // (Studio audit C) the biome editor's links to the Caves page and to one of its extra carvers (its handles show in 3D
                         // as after an edit of it, without switching the preview)
@@ -1858,7 +1861,7 @@ impl App {
         // (ST-REGEN: the passes View > Preview detail leaves on)
         self.view3d.set_detail(self.shell.dock.layout.detail);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tools, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, ui, &cx, ops);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tools, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, self.page, ui, &cx, ops);
         });
         framelog::lap("viewport");
 
@@ -2369,9 +2372,25 @@ impl App {
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tools: &mut tools::Tools, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tools: &mut tools::Tools, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, page: Page, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
         // the tab strip stays put; the tab's content scrolls under it
         let p = theme::palette(ui.visuals().dark_mode);
+        // (studio UX audit 1) a problem anywhere in the draft pauses every preview: say so above them, with the problem and a way to it
+        if let Some((text, target)) = ui_pages::paused_banner(cx.cur, cx.issues) {
+            egui::Frame::NONE.fill(p.raised).stroke(egui::Stroke::new(1.0, p.warn)).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(t) = target.filter(|t| *t != page) {
+                        if ui.small_button(format!("Go to {}", t.title())).on_hover_text("Open the page of this problem; the previews update once it is fixed").clicked() {
+                            ops.push(Op::Focus(format!("goto:page={}", t.title())));
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("Preview paused: {text}")).color(p.warn)).truncate());
+                    });
+                });
+            });
+            ui.add_space(2.0);
+        }
         ui.horizontal(|ui| {
             for (t, label, tip) in [
                 (PreviewTab::Map, "Seed map", "The 2D map of the seed: biomes, rivers and the spot the other views look at (M)"),
