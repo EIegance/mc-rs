@@ -178,6 +178,10 @@ fn a_new_mason_takes_the_dirt_of_a_pillar_whose_mason_died() {
     let mut clean_at = None;
     for k in 0..8_000 {
         run(&mut w, now + k, 1);
+        if k % 400 == 0 {
+            let jobs: Vec<_> = w.vox.as_ref().unwrap().rt.threat.scaf.jobs.values().map(|j| (j.phase, j.placed, j.want, j.target)).collect();
+            eprintln!("k {k} tod {} list {} mason {:?} jobs {jobs:?} fails {:?}", w.day_time, rec(&w).threat.scaffold.cells.len(), at(&w, new), w.vox.as_ref().unwrap().rt.threat.scaf.fails);
+        }
         if rec(&w).threat.scaffold.is_empty() && dirt_anywhere(&mut w) == 0 && at(&w, new).1 < 61.5 {
             clean_at = Some(k);
             break;
