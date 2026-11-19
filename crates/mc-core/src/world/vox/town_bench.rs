@@ -86,7 +86,7 @@ fn perf_stop(h: Option<(std::process::Child, String)>, t0: i64) {
     let _ = c.wait();
     let cg = cg();
     let r = std::process::Command::new("sudo")
-        .args(["-n", "perf", "report", "-i", &file, if cg { "--children" } else { "--no-children" }, "--stdio", "--sort", "symbol", "-g", "none", "--percent-limit", if cg { "1.5" } else { "0.8" }])
+        .args(["-n", "perf", "report", "-i", &file, if cg { "--children" } else { "--no-children" }, "--stdio", "--sort", "dso,symbol", "-g", "none", "--percent-limit", if cg { "1.5" } else { "0.8" }])
         .output();
     let txt = r.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).take(60).collect::<Vec<_>>().join("
 ")).unwrap_or_default();
@@ -421,3 +421,36 @@ fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
 }
 
 const EXPECTED_STATE: [u64; 3] = [0x86d0_b3c7_c766_921f, 0x52e3_c767_e5f5_8bdb, 0x21be_72a0_ba5e_70c7];
+
+/// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`), not on villagers; a column with a zombie has it, one without does not.
+#[test]
+fn only_the_flee_mobs_carry_the_flee_class_bit() {
+    use super::super::entities::section_class as sc;
+    let mut w = build_with(1, 6, 6, 28, true);
+    let flee = |w: &World| w.entity_sections.values().any(|s| s.has_any(sc::FLEE));
+    assert!(!flee(&w), "a village of villagers has no flee entry");
+    zombies(&mut w, 2);
+    assert!(flee(&w), "a zombie is one");
+    let z = w.entity_map.values().find(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Zombie)).expect("a zombie");
+    assert_eq!(sc::of(z), sc::MOB | sc::FLEE);
+    let v = w.entity_map.values().find(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager)).expect("a villager");
+    assert_eq!(sc::of(v), sc::MOB);
+}
+
+#[test]
+fn town_bench_sizes() {
+    if std::env::var_os("TOWN_SIZES").is_none() {
+        return;
+    }
+    use crate::entity::*;
+    panic!(
+        "SIZES Entity {} PathMob {} EntityBase {} LivingBase {} MobBase {} VillagerState {} GoalSelector {}",
+        std::mem::size_of::<Entity>(),
+        std::mem::size_of::<PathMob>(),
+        std::mem::size_of::<EntityBase>(),
+        std::mem::size_of::<LivingBase>(),
+        std::mem::size_of::<MobBase>(),
+        std::mem::size_of::<crate::village::VillagerState>(),
+        std::mem::size_of::<GoalSelector>(),
+    );
+}

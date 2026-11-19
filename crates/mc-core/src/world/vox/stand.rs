@@ -279,25 +279,27 @@ impl World {
         let now = self.time;
         let vox = self.vox.as_ref()?;
         let mut best: Option<(f64, Blocker)> = None;
-        for id in self.vox_villagers_near(e.x, e.y, e.z, CONTACT, 1.0) {
-            if id == e.id {
-                continue;
+        // (`vox_villagers_near` without the list: the same villagers in the same order)
+        let b = Aabb::new(e.x - CONTACT, e.y - 1.0, e.z - CONTACT, e.x + CONTACT, e.y + 1.0, e.z + CONTACT);
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
+            let Entity::PathMob(m) = en else { return };
+            if m.kind != MobKind::Villager || id == e.id {
+                return;
             }
-            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
             let (ox, oz) = (m.base.x - e.x, m.base.z - e.z);
             let d = ox * ox + oz * oz;
             if d > CONTACT * CONTACT || ox * fx + oz * fz <= 0.0 {
-                continue;
+                return;
             }
             if best.as_ref().is_some_and(|b| b.0 <= d) {
-                continue;
+                return;
             }
             let running = m.vil.vox.is_some() && m.goals.active.iter().any(|&i| matches!(m.goals.goals.get(i), Some((_, crate::entity::Goal::VoxSchedule { .. }))));
             let moving_aside = vox.rt.stand.aside.contains_key(&id) || vox.rt.walks.get(&id).is_some_and(|w| w.yield_until > now);
             // (walking: a path of its own, or a VOX walk asked for on its last beat - a walker whose path the vanilla stuck check just dropped is no stander)
             let walk = vox.rt.walks.get(&id).is_some_and(|w| now - w.seen <= WALK_SEEN && !w.gave_up);
             best = Some((d, Blocker { id, x: m.base.x, z: m.base.z, hash: rank_of(&m.base), walking: !m.nav.is_done() || walk, vox: running, moving_aside }));
-        }
+        });
         best.map(|b| b.1)
     }
 
