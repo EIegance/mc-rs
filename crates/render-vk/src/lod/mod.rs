@@ -491,7 +491,7 @@ pub fn uniform_bytes_lanes(
     for v in [window[0], window[1], MASK_EDGE as i32, i32::from(ring)] {
         b.extend_from_slice(&v.to_le_bytes());
     }
-    // the look lane (LK-2): x the terrain's mip levels, y the noise intensity, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
+    // the look lane (LK-2): x the terrain's mip levels, y the far levels' variation amplitude, z the point tier's limit (texels a pixel), w the gradient bias of the filtered tier
     for v in [p.mip_levels as f32, k[0], k[1], k[2]] {
         b.extend_from_slice(&v.to_le_bytes());
     }
@@ -549,12 +549,12 @@ fn ao_disabled() -> bool {
     *V.get_or_init(|| std::env::var("MC_LOD_AO").is_ok_and(|v| v == "0"))
 }
 
-/// The tuning knobs of the look (`MC_LOD_NOISE`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
+/// The tuning knobs of the look (`MC_LOD_VARIATION`, `MC_LOD_TIER_A`, `MC_LOD_BIAS`: development only, read once; the defaults are the shipped look).
 fn look_knobs() -> [f32; 5] {
     static K: std::sync::OnceLock<[f32; 5]> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
         let get = |n: &str, d: f32| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        [get("MC_LOD_NOISE", tiles::NOISE_INTENSITY), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS), get("MC_LOD_LEAF_K", tiles::LEAF_K), get("MC_LOD_LEAF_DARK", tiles::LEAF_DARK)]
+        [get("MC_LOD_VARIATION", tiles::VARIATION), get("MC_LOD_TIER_A", tiles::TIER_A_RATE), get("MC_LOD_BIAS", tiles::GRAD_BIAS), get("MC_LOD_LEAF_K", tiles::LEAF_K), get("MC_LOD_LEAF_DARK", tiles::LEAF_DARK)]
     })
 }
 

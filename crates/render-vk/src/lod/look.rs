@@ -412,6 +412,58 @@ pub fn dither_keep(role: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &Dither
     keep
 }
 
+/// Far-look slice (user 2026-11-18): a voxel of more than this many blocks (level >= 1) draws its block texture once over each voxel face; level 0 keeps the
+/// per-block tiling and has no grain at all. The shader's `FAR_SCALE`.
+pub const FAR_SCALE: f32 = 1.5;
+/// A voxel under [`VAR_PX0`] pixels shows no variation, from [`VAR_PX1`] pixels the full amplitude (a smoothstep between): the shader's `VAR_PX0` / `VAR_PX1`.
+pub const VAR_PX0: f32 = 1.0;
+pub const VAR_PX1: f32 = 4.0;
+/// The darkening a fill quartile of a coarse leaf voxel adds to its opaque far face: the shader's `FAR_LEAF_FILL_DARK`.
+pub const FAR_LEAF_FILL_DARK: f32 = 0.05;
+/// How far the hole shade of a far leaf face is eased toward 1 (the holes show the bright ground behind): the shader's `FAR_LEAF_HOLE_EASE`.
+pub const FAR_LEAF_HOLE_EASE: f32 = 0.5;
+
+/// Whether a voxel of `scale` blocks is on a far level (one stretched texture per face).
+pub fn is_far(scale: f32) -> bool {
+    scale > FAR_SCALE
+}
+
+/// The factor the shader applies to the face's block-unit UV and to its gradients: 1 / voxel size on a far level, 1 at level 0.
+pub fn face_uv_scale(scale: f32) -> f32 {
+    if is_far(scale) {
+        1.0 / scale
+    } else {
+        1.0
+    }
+}
+
+/// The shader's `smoothstep`.
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The weight of the far variation of a voxel face: 0 on level 0, else the smoothstep of the voxel's size in pixels (`scale / blocks a pixel spans`).
+pub fn variation_weight(scale: f32, blocks_per_pixel: f32) -> f32 {
+    if !is_far(scale) {
+        return 0.0;
+    }
+    smoothstep(VAR_PX0, VAR_PX1, scale / blocks_per_pixel.max(1e-6))
+}
+
+/// The shader's `far_variation`: the luminance factor of a voxel face, one of 1 + amp * w * (-1, -1/3, 1/3, 1) drawn per voxel (`vox` its world coordinates
+/// shifted by `lvl`).
+pub fn far_variation(vox: [i32; 3], face: u32, lvl: u32, amp: f32, w: f32) -> f32 {
+    let h = hash4(vox, face | 0x400 | (lvl << 12));
+    1.0 + amp * w * ((h >> 30) as f32 * (2.0 / 3.0) - 1.0)
+}
+
+/// The opaque shade of a far leaf face: the filtered colour times what the holes show (`dark` = frame.cam.w, 1 = none) mixed by the coverage, times the fill darkening.
+pub fn far_leaf_shade(dark: f32, coverage: f32, fill_code: u32) -> f32 {
+    let dark = dark + (1.0 - dark) * FAR_LEAF_HOLE_EASE;
+    (dark + (1.0 - dark) * coverage) * (1.0 - FAR_LEAF_FILL_DARK * fill_code as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,5 +1087,97 @@ mod dither_tests {
         assert_eq!(dither_cell_of(Some("2")), Some(2.0));
         assert_eq!(dither_cell_of(Some(" 1.5 ")), Some(1.5));
         assert_eq!(dither_cell_of(Some("on")), Some(DITHER_CELL_PX));
+    }
+}
+
+#[cfg(test)]
+mod far_tests {
+    use super::*;
+
+    fn shader() -> String {
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/lod.wgsl")).unwrap().replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn the_far_constants_are_the_shaders() {
+        let s = shader();
+        assert!(s.contains(&format!("const FAR_SCALE: f32 = {FAR_SCALE:?};")));
+        assert!(s.contains(&format!("const VAR_PX0: f32 = {VAR_PX0:?};")) && s.contains(&format!("const VAR_PX1: f32 = {VAR_PX1:?};")));
+        assert!(s.contains(&format!("const FAR_LEAF_FILL_DARK: f32 = {FAR_LEAF_FILL_DARK:?};")));
+        assert!(s.contains(&format!("const FAR_LEAF_HOLE_EASE: f32 = {FAR_LEAF_HOLE_EASE:?};")));
+        // the noise grain is gone from the shader, whatever the level
+        assert!(!s.contains("noise_delta") && !s.contains("NOISE_P0") && !s.contains("NOISE_CELL_PX"));
+        // the variation is gated by the far test and drawn per voxel (the world block shifted by the level)
+        assert!(s.contains("in.qd.z > FAR_SCALE && frame.look.y > 0.0"));
+        assert!(s.contains("world_block(in) >> vec3<u32>(lvl)") && s.contains("face | 0x400u | (lvl << 12u)"));
+        assert!(s.contains("let vs = select(1.0, 1.0 / in.qd.z, far);"));
+        assert_eq!(crate::lod::tiles::VARIATION, 0.05);
+    }
+
+    #[test]
+    fn a_far_face_stretches_its_texture_once_over_the_voxel_and_level_0_keeps_the_block_tiling() {
+        // an 8-block voxel (level 3): a quad of 2 x 1 voxels is 16 x 8 blocks; its far corner reads the tile at (2, 1): the tile repeats once per VOXEL
+        let s = face_uv_scale(8.0);
+        assert_eq!(s, 0.125);
+        assert_eq!([16.0 * s, 8.0 * s], [2.0, 1.0]);
+        // a voxel's own edge is one tile
+        assert_eq!(8.0 * s, 1.0);
+        // the gradients scale with it, so the mip matches the screen size: a pixel of 4 blocks is 0.5 tile
+        assert_eq!(4.0 * s, 0.5);
+        // level 1 (2 blocks) likewise
+        assert_eq!(face_uv_scale(2.0), 0.5);
+        // level 0 (and a plant card, scale 1): world blocks, one tile a block, unchanged
+        assert_eq!(face_uv_scale(1.0), 1.0);
+        assert!(!is_far(1.0) && is_far(2.0) && is_far(16.0));
+    }
+
+    #[test]
+    fn the_variation_is_off_on_level_0_whatever_the_distance() {
+        for bpp in [0.001, 0.05, 0.5, 4.0] {
+            assert_eq!(variation_weight(1.0, bpp), 0.0);
+        }
+        // (and with the amplitude at zero it is the identity on every level)
+        assert_eq!(far_variation([3, 4, 5], 1, 2, 0.0, 1.0), 1.0);
+        assert_eq!(far_variation([3, 4, 5], 1, 2, 0.05, 0.0), 1.0);
+    }
+
+    #[test]
+    fn the_variation_has_four_steps_within_5_percent_and_fades_with_the_voxel_size() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sum = 0.0f64;
+        let n = 4096;
+        for i in 0..n {
+            let v = far_variation([i % 64 - 20, i / 64, i * 7 - 300], (i % 6) as u32, 1 + (i % 3) as u32, 0.05, 1.0);
+            assert!((0.95 - 1e-6..=1.05 + 1e-6).contains(&v), "{v}");
+            seen.insert((v * 10000.0).round() as i32);
+            sum += f64::from(v);
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!((sum / f64::from(n) - 1.0).abs() < 0.003, "the mean stays put: {}", sum / f64::from(n));
+        // deterministic: the same voxel and face have the same factor every frame
+        assert_eq!(far_variation([9, -3, 1], 2, 3, 0.05, 1.0), far_variation([9, -3, 1], 2, 3, 0.05, 1.0));
+        // a voxel under 1 pixel: nothing; from 4 pixels: full; monotone between
+        assert_eq!(variation_weight(2.0, 4.0), 0.0);
+        assert_eq!(variation_weight(8.0, 1.0), 1.0);
+        let mut last = 0.0;
+        for i in 1..=64 {
+            let w = variation_weight(4.0, 4.0 / (i as f32 * 0.1));
+            assert!(w >= last - 1e-6);
+            last = w;
+        }
+    }
+
+    #[test]
+    fn a_far_leaf_face_is_opaque_and_darker_for_a_sparser_voxel() {
+        // full coverage: no shade from the holes; a quartile of fill takes 5 % each
+        assert!((far_leaf_shade(0.6, 1.0, 0) - 1.0).abs() < 1e-6);
+        assert!((far_leaf_shade(0.6, 1.0, 3) - 0.85).abs() < 1e-6);
+        // no coverage: the shade of what the holes show, eased halfway to 1
+        assert!((far_leaf_shade(0.6, 0.0, 0) - 0.8).abs() < 1e-6);
+        // the far leaf path cuts nothing: it sets alpha to 1 and never reaches the hashed threshold
+        let s = shader();
+        let a = s.find("if (foliage && far) {").expect("far leaf branch");
+        let b = s.find("} else if (foliage) {").expect("level 0 branch");
+        assert!(a < b && !s[a..b].contains("discard") && !s[a..b].contains("hashed_threshold"));
     }
 }

@@ -947,6 +947,8 @@ pub fn biomes_titled(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, title: &str, id: &
             ui.add_space(4.0);
             caves_section(ui, cx, sel, &p, &list[sel], ops);
             ui.add_space(4.0);
+            lakes_section(ui, cx, sel, &p, ops);
+            ui.add_space(4.0);
         }
         let surface = list[sel].get("base_height").is_some();
         let deco_title = if surface { "Decoration (attempts per chunk)" } else { "Decoration (attempts per chunk in the band)" };
@@ -1066,6 +1068,23 @@ fn caves_section(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, biome: &Value, ops: 
                 ops.push(Op::Focus(format!("goto:carvers.extra[{i}]")));
             }
         }
+    });
+}
+
+/// "Lakes here" of a surface biome: its own water and lava pool chances (the generator reads `decorator.water_lake_chance` of a custom
+/// biome like a vanilla row's). Empty = the world's value (Lakes & dungeons page); 0 = none.
+fn lakes_section(ui: &mut Ui, cx: &Cx, sel: usize, p: &str, ops: &mut Vec<Op>) {
+    let own = crate::schema::BIOME_LAKE_ROWS.iter().any(|s| get(cx.cur, &format!("{p}.decorator.{}", s.pat.rsplit('.').next().unwrap_or(""))).is_some_and(Value::is_number));
+    egui::CollapsingHeader::new(RichText::new("Lakes here").strong()).id_salt(("band-lakes", sel)).default_open(own || crate::decoration_ui::hook_open()).show(ui, |ui| {
+        ui.weak("Water and lava pools in this biome's chunks. Tick a row to give this biome its own number (0 = none); off = the world's (Lakes & dungeons page).");
+        egui::Grid::new(("band-lakes-grid", sel)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            for spec in &crate::schema::BIOME_LAKE_ROWS {
+                let field = spec.pat.rsplit('.').next().unwrap_or(spec.pat);
+                // (the world value is the natural start)
+                let start = get(cx.cur, &format!("features.{field}")).and_then(Value::as_f64).unwrap_or(4.0);
+                crate::ui_pages::opt_dec_row(ui, cx, &format!("{p}.decorator.{field}"), spec, start, ops, false);
+            }
+        });
     });
 }
 
@@ -1511,6 +1530,29 @@ mod tests {
         let before = crate::gen3d::Keys::of(1, &e.cfg().gen).carve;
         e.set("band_biomes[0].decorator.cave_amount", json!(2), 14.0).unwrap();
         assert_ne!(crate::gen3d::Keys::of(1, &e.cfg().gen).carve, before);
+    }
+
+    #[test]
+    fn a_custom_biome_takes_its_own_lake_chances_and_an_empty_one_is_absent() {
+        let mut e = Editor::new(WorldgenConfig::vanilla());
+        let (op, _) = crate::surface::add_surface_biome(e.doc(), &[]).unwrap();
+        apply(&mut e, |_| vec![op], 0.0);
+        for s in &crate::schema::BIOME_LAKE_ROWS {
+            let field = s.pat.rsplit('.').next().unwrap();
+            let path = format!("band_biomes[0].decorator.{field}");
+            assert!(get(e.doc(), &path).is_none(), "unset = no key");
+            e.set(&path, json!(0), 1.0).unwrap();
+            assert!(e.issues().is_empty(), "{:?}", e.issues());
+            e.set(&path, json!(2.5), 2.0).unwrap();
+            assert!(e.issues().is_empty(), "{:?}", e.issues());
+            e.set(&path, json!(2_000_000), 3.0).unwrap();
+            assert!(!e.issues().is_empty(), "out of range is refused: {field}");
+            e.set(&path, Value::Null, 4.0).unwrap();
+            assert!(e.issues().is_empty(), "{:?}", e.issues());
+            assert!(get(e.doc(), &path).is_none());
+        }
+        e.set("band_biomes[0].decorator.water_lake_chance", json!(0), 5.0).unwrap();
+        assert_eq!(e.cfg().gen.band_biomes[0].decorator.water_lake_chance, Some(0.0));
     }
 
     #[test]

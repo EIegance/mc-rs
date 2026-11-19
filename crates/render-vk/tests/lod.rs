@@ -1143,14 +1143,14 @@ fn solid_chain(rgba: [u8; 4]) -> Vec<Vec<u8>> {
 }
 
 #[test]
-fn a_far_stone_field_is_not_flat_and_a_block_of_sixteen_pixels_is_point_sampled() {
+fn a_far_stone_field_has_no_grain_and_a_block_of_sixteen_pixels_is_point_sampled() {
     let Some(e) = env() else { return };
     let mut r = rig(&e);
     let lm = [0xFFFF_FFFFu32; 256];
     let s = ground_section(SectionKey::new(0, 0, 0, 0, 0), 8, 8);
     upload(&r, &s);
-    // far: about one pixel a block (the camera 100 blocks off, looking down at the slab's middle): the tile's own noise, red and blue cells of the checker, not the
-    // flat purple mean
+    // far: about one pixel a block (the camera 100 blocks off, looking down at the slab's middle): level 0 has NO grain (far-look slice, user 2026-11-18): the
+    // filtered purple mean of the checker, flat, whatever the distance
     let p = params((16.0, 70.0, -60.0), [0.0, -62.0, 76.0], &lm);
     let (f, _) = r.render(SKY, &p).unwrap();
     save("lk2_far.png", &f);
@@ -1168,8 +1168,8 @@ fn a_far_stone_field_is_not_flat_and_a_block_of_sixteen_pixels_is_point_sampled(
     let n = lumas.len() as f64;
     let mean = lumas.iter().sum::<f64>() / n;
     let std = (lumas.iter().map(|l| (l - mean) * (l - mean)).sum::<f64>() / n).sqrt();
-    assert!(std > 8.0, "the far ground is not flat: luminance std {std:.1}");
-    assert!(sr / n > 50.0 && sb / n > 50.0, "both colours of the tile are in the noise: r {:.0} b {:.0}", sr / n, sb / n);
+    assert!(std < 4.0, "level 0 carries no grain: luminance std {std:.1}");
+    assert!(sr / n > 50.0 && sb / n > 50.0, "both colours of the tile are in the mean: r {:.0} b {:.0}", sr / n, sb / n);
 
     // near: a block is 16 pixels (the camera 5.4 blocks up), a texel one pixel (rate 1): tier A, the level-0 texels point sampled, no blended pixel
     let near = params((16.0, 13.36, 16.0), [0.0, -1.0, 0.001], &lm);
@@ -1191,6 +1191,88 @@ fn a_far_stone_field_is_not_flat_and_a_block_of_sixteen_pixels_is_point_sampled(
     assert_eq!(other, 0, "every pixel is a texel of the tile (point sampled): {other} others of {} (red {red}, blue {blue})", W * H);
     assert!(red > 4000 && blue > 4000, "red {red} blue {blue}");
     drop(r);
+    e.finish();
+}
+
+/// The classes of the checker tile's pixels: red, blue, or neither.
+fn checker_class(c: [u8; 4]) -> u8 {
+    if c[0] > 150 && c[2] < 100 {
+        1
+    } else if c[2] > 150 && c[0] < 100 {
+        2
+    } else {
+        0
+    }
+}
+
+/// The run lengths (pixels) of the checker's cells along row `y` between `x0` and `x1`, the first and the last run dropped (they are cut by the window).
+fn checker_runs(f: &render_vk::Frame, y: u32, x0: u32, x1: u32) -> Vec<u32> {
+    let mut runs = Vec::new();
+    let (mut cur, mut len) = (checker_class(px(f, x0, y)), 0u32);
+    for x in x0..x1 {
+        let c = checker_class(px(f, x, y));
+        if c == cur {
+            len += 1;
+        } else {
+            runs.push(len);
+            cur = c;
+            len = 1;
+        }
+    }
+    runs.remove(0);
+    runs
+}
+
+/// Far-look slice (user 2026-11-18): a voxel of a far level shows its block texture ONCE over the face (the checker's two cells a side, not one per block), and the
+/// voxels differ by the subtle fixed variation (at most 5 %, so the red stays red). Level 0 keeps the tile per block and has no variation.
+#[test]
+fn a_far_level_stretches_the_tile_once_per_voxel_with_a_subtle_variation_and_level_0_keeps_it_per_block() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // level 2: voxels of 4 blocks, the slab's top 8 voxels = 32 blocks up; the camera 12 blocks above it looking straight down: about 7.1 pixels a block
+    upload(&r, &ground_section(SectionKey::new(0, 2, 0, 0, 0), 8, 8));
+    let p = params((64.0, 44.0, 64.0), [0.0, -1.0, 0.001], &lm);
+    let (f, _) = r.render(SKY, &p).unwrap();
+    save("far_look_l2.png", &f);
+    // one cell of the checker is 8 of the tile's 16 texels = half a voxel = 2 blocks = about 14 pixels (a tile per BLOCK would give 3.6 pixel cells)
+    let px_per_block = (H as f64 / 2.0) / (12.0 * (35.0f64).to_radians().tan());
+    let want = 2.0 * px_per_block;
+    let runs = checker_runs(&f, H / 2, 20, W - 20);
+    assert!(runs.len() >= 3, "{runs:?}");
+    for &run in &runs {
+        assert!((run as f64 - want).abs() < want * 0.2, "a cell is {want:.1} px wide, got the runs {runs:?}");
+    }
+    // the variation: the reds are not one value (the 4 steps of at most 5 %), and stay near the tile's colour
+    let mut reds = std::collections::BTreeSet::new();
+    for y in 0..H {
+        for x in 0..W {
+            let c = px(&f, x, y);
+            if checker_class(c) == 1 {
+                assert!(c[0] >= 236 && c[1] <= 8 && c[2] <= 8, "{c:?}");
+                reds.insert(c[0]);
+            }
+        }
+    }
+    assert!(reds.len() >= 2, "the voxels differ: {reds:?}");
+
+    // level 0 from the same relative height: a cell is half a block, and every red pixel is exactly the tile's red (no variation, no grain)
+    drop(r);
+    let mut r0 = rig(&e);
+    upload(&r0, &ground_section(SectionKey::new(0, 0, 0, 0, 0), 8, 8));
+    let near = params((16.0, 13.36, 16.0), [0.0, -1.0, 0.001], &lm);
+    let (g, _) = r0.render(SKY, &near).unwrap();
+    let mut reds0 = std::collections::BTreeSet::new();
+    for y in 0..H {
+        for x in 0..W {
+            let c = px(&g, x, y);
+            if checker_class(c) == 1 {
+                reds0.insert(c);
+            }
+        }
+    }
+    assert_eq!(reds0.len(), 1, "level 0 has no variation: {reds0:?}");
+    drop(r0);
     e.finish();
 }
 
@@ -1399,15 +1481,15 @@ fn fnv64(bytes: &[u8]) -> u64 {
 /// The pictures of one fixed scene (levels 0 and 1, ground and water, eight poses from tier A to tier C) as hashes taken on the code before LG-1 (4-vertex quad strips
 /// instead of 6-vertex lists) and LG-3 (device-local arenas): neither changes a pixel, so they must stay (the VMs' software rasteriser made these numbers).
 const PINNED: [u64; 8] = [
-    // (re-pinned with LOD v2 T4, the far grain draws real texels of the tile instead of its 4 x 4 mip: every pose but 4 has tier C pixels; checked on the pictures, 2026-11-17)
-    0xdace_9caa_d4a4_106c,
-    0xc929_2cd4_a108_44c3,
-    0x6ba8_d63d_eeae_b1b1, // (was 0x8331_499b_ad6e_9379 before the RD-80 depth fix: far 4000 takes the precise reverse-Z path; the far pose 2 differs, the others do not)
-    0x83c6_04bd_9319_d366,
-    0xae2d_f8cc_84b4_3af3,
-    0x7f9f_1ff2_e32c_0467,
-    0xabd2_89ca_6933_21dc,
-    0x2281_1980_fd16_7c4a,
+    // (re-pinned by the far-look slice, 2026-11-18: no grain at level 0, so the far ground of every pose is the filtered texture; was LOD v2 T4's real-texel grain)
+    0x04a1_bb4c_2e49_6ec7,
+    0x3066_1961_e1d5_1dfb,
+    0x9592_16b3_f3dd_c833,
+    0x5c7a_3c4c_b700_ef09,
+    0x8196_5d98_b0df_14f9,
+    0x2f23_9ee8_c813_3744,
+    0xf249_f471_3cc9_dc1a,
+    0xe559_45c1_cb96_1c50,
 ];
 
 fn pinned_scene_hashes(e: &Env, mode: lod::ArenaMode) -> [u64; 8] {

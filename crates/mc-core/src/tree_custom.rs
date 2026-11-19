@@ -92,7 +92,9 @@ impl<'a> P<'a> {
                 return;
             }
         }
-        set(world, x, y, z, self.leaves[0], self.leaves[1]);
+        // oak-family leaves next to a log the decay rule does not count (anything but LOG 17) would all decay: no-decay bit
+        let meta = if self.leaves[0] == LEAVES && self.log[0] != LOG { self.leaves[1] | 4 } else { self.leaves[1] };
+        set(world, x, y, z, self.leaves[0], meta);
     }
 
     fn put_log(&self, world: &mut World, x: i32, y: i32, z: i32, meta_or: i32) {

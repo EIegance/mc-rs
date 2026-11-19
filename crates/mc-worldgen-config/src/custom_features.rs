@@ -488,6 +488,10 @@ pub struct CustomFeature {
     /// A hidden feature stays in the document and the hash but is not generated.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// What seeds the feature's points (with the world seed), so removing another feature does not move them. Absent = the feature's position
+    /// in the list (a world made before the salt keeps its points); the Studio writes a free one when it adds or copies a feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<u64>,
     #[serde(default)]
     pub variants: Vec<FeatureVariant>,
     #[serde(default, skip_serializing_if = "Variation::is_default")]
@@ -506,7 +510,12 @@ fn is_v1(v: &u32) -> bool {
 impl CustomFeature {
     /// A feature with one variant of one sphere.
     pub fn new() -> Self {
-        Self { version: 1, name: String::new(), hidden: false, variants: vec![FeatureVariant::new(vec![Primitive::new(PrimKind::Sphere)])], variation: Variation::default(), placement: Placement::default() }
+        Self { version: 1, name: String::new(), hidden: false, salt: None, variants: vec![FeatureVariant::new(vec![Primitive::new(PrimKind::Sphere)])], variation: Variation::default(), placement: Placement::default() }
+    }
+
+    /// The number that seeds the points of the feature at `idx` in the list: its own salt, else the position.
+    pub fn point_salt(&self, idx: usize) -> u64 {
+        self.salt.unwrap_or(idx as u64)
     }
 
     /// The total weight of the variants (0 = none can be picked).
@@ -712,7 +721,7 @@ fn dot(x: f32, y: f32, z: f32, material: Vec<MixEntry>, chance: f32) -> Primitiv
 }
 
 fn named(name: &str, variants: Vec<FeatureVariant>, variation: Variation, placement: Placement) -> CustomFeature {
-    CustomFeature { version: 1, name: name.into(), hidden: false, variants, variation, placement }
+    CustomFeature { version: 1, name: name.into(), hidden: false, salt: None, variants, variation, placement }
 }
 
 fn variant(name: &str, weight: f32, primitives: Vec<Primitive>) -> FeatureVariant {

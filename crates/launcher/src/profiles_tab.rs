@@ -38,6 +38,9 @@ pub struct ProfilesTab {
     icons: HashMap<String, TextureHandle>,
     /// The profile's combined statistics, read when asked (and the profile they are for).
     stats: Option<(String, Result<crate::profile_stats::View, String>)>,
+    /// The terrain cache folders (read when the section first shows and after each change), and the armed "delete all".
+    cache: Option<Vec<mc_core::lod_cache_admin::CacheEntry>>,
+    confirm_delete_cache: bool,
 }
 
 impl ProfilesTab {
@@ -201,6 +204,61 @@ impl ProfilesTab {
 
         self.show_stats(ui, run, &current.name);
         self.show_packs(ui, run, settings);
+        self.show_cache(ui, run, settings);
+    }
+
+    /// The terrain cache the Rust client keeps on disk (`<game folder>/lodcache/<server>/<world>`): sizes, delete one or all, and the age after which the launcher
+    /// deletes the ones not opened any more when it starts.
+    fn show_cache(&mut self, ui: &mut egui::Ui, run: &Path, settings: &mut Settings) {
+        use mc_core::lod_cache_admin as cache;
+        let root = cache::cache_root(&run.join("client-rust"));
+        theme::heading(ui, "Terrain cache");
+        ui.label("The distant terrain the game keeps on disk for each single-player world and server. It is built again when it is needed.");
+        if self.cache.is_none() {
+            self.cache = Some(cache::list(&root));
+        }
+        let entries = self.cache.clone().unwrap_or_default();
+        let now = std::time::SystemTime::now();
+        let mut deleted: Option<Result<String, String>> = None;
+        egui::Grid::new("terrain-cache").striped(true).show(ui, |ui| {
+            for e in &entries {
+                ui.label(if e.server == "local" { "Single player" } else { e.server.as_str() });
+                ui.label(&e.world);
+                ui.label(cache::human(e.bytes));
+                ui.label(ago(now, e.used));
+                if ui.button("Delete").clicked() {
+                    deleted = Some(cache::delete_entry(&root, e).map(|_| format!("Deleted {}", e.world)).map_err(|err| err.to_string()));
+                }
+                ui.end_row();
+            }
+        });
+        if entries.is_empty() {
+            ui.weak("Nothing is cached.");
+        }
+        ui.horizontal(|ui| {
+            ui.label(format!("Total: {}", cache::human(entries.iter().map(|e| e.bytes).sum())));
+            let label = if self.confirm_delete_cache { "Really delete all?" } else { "Delete all" };
+            if ui.add_enabled(!entries.is_empty(), egui::Button::new(RichText::new(label).color(theme::err(ui)))).clicked() {
+                if self.confirm_delete_cache {
+                    self.confirm_delete_cache = false;
+                    deleted = Some(cache::delete_all(&root).map(|n| format!("Deleted {n} cached worlds")).map_err(|err| err.to_string()));
+                } else {
+                    self.confirm_delete_cache = true;
+                }
+            }
+            if ui.button("Refresh").clicked() {
+                self.cache = None;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Delete cache not used for");
+            ui.add(egui::DragValue::new(&mut settings.lod_cache_prune_days).range(0..=3650).custom_formatter(|v, _| if v == 0.0 { "never".to_string() } else { format!("{v:.0} days") }));
+            ui.label("when the launcher starts");
+        });
+        if let Some(r) = deleted {
+            self.message = Some(r);
+            self.cache = None;
+        }
     }
 
     /// The profile's statistics over every world and server, creative mode left out.
@@ -383,4 +441,14 @@ impl ProfilesTab {
 fn select(settings: &mut Settings, name: &str) {
     settings.profile = name.to_string();
     settings.username = name.to_string();
+}
+
+/// "today", "1 day ago", "12 days ago".
+fn ago(now: std::time::SystemTime, then: std::time::SystemTime) -> String {
+    let days = now.duration_since(then).map_or(0, |d| d.as_secs() / 86_400);
+    match days {
+        0 => "today".to_string(),
+        1 => "1 day ago".to_string(),
+        n => format!("{n} days ago"),
+    }
 }
