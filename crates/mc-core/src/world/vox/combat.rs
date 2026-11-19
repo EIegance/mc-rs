@@ -15,6 +15,7 @@
 //!   leader goes first), at most [`DOOR_WAIT_MAX`] ticks.
 
 use super::super::ai::Navigation;
+use crate::entity::MobBase;
 use super::*;
 use std::collections::HashMap;
 
@@ -64,11 +65,10 @@ pub fn detect_vertical(range: f64) -> f64 {
     (range / 4.0).max(4.0)
 }
 
-/// How many guards one monster is worth: 1 for the common ones, 2 for a witch or a zombie villager's big cousins, 3 for a giant.
+/// How many guards one monster is worth: 2 for a witch or a blaze, 1 for the common ones.
 pub fn threat_of(kind: MobKind) -> u32 {
     match kind {
         MobKind::Witch | MobKind::Blaze => 2,
-        MobKind::Giant => 3,
         _ => 1,
     }
 }

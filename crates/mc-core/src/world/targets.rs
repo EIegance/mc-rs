@@ -343,7 +343,7 @@ impl World {
             TargetGoal::ActiveMonster { check_visibility, check_can_navigate, target, nav_flag, nav_cooldown, .. } => {
                 if self.vox.is_some() && super::vox::combat::is_guard(ax) {
                     // VOX-COMBAT (items 20, 21): a guard's choice - its detection range by level, sight beyond 8 blocks, the monsters with room and near villagers first
-                    *target = self.vox_guard_target_pick(e, l, m, nav, ax, nav_flag, nav_cooldown, None);
+                    *target = self.vox_guard_target_pick(e, l, m, nav, ax, nav_flag, nav_cooldown);
                     return target.is_some();
                 }
                 // ActiveTargetGoal(chance 0): getEntitiesOfType(MobEntity.class, box grown by the follow range) filtered by
