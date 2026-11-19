@@ -1414,49 +1414,6 @@ fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
     e.finish();
 }
 
-/// lod-look-2: a far leaf voxel (level 1) carries a luminance step per block of its face, so a canopy near enough to show its blocks is not a smooth blob; the steps fade
-/// out when a block is under a pixel or two (no shimmer).
-#[test]
-fn a_far_leaf_face_has_block_cells_that_fade_out_with_distance() {
-    let Some(e) = env() else { return };
-    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
-    for z in 0..32 {
-        for x in 0..32 {
-            v[voxel::index(x, 7, z)] = voxel::pack(LEAVES << 4, 1, 0xF0);
-        }
-    }
-    let key = SectionKey::new(0, 1, 0, 0, 0);
-    let s = Section::from_voxels(key, Source::Real, 1, v, &leaf_table());
-    let m = mesh_section(&s, &Neighbors::default(), &leaf_table(), &|_, _| false);
-    let mut r = LodReplay::new(&e.device, W, H).unwrap();
-    let (rgba, w, h) = atlas();
-    r.set_atlas(w, h, &rgba).unwrap();
-    let mut t = tables();
-    for face in 0..6 {
-        t.faces[((LEAVES as usize) << 4) * 6 + face] = 3;
-    }
-    t.tiles.push([3, 16, 0xFF28_C828, 1 | 4]);
-    t.images.push(solid_chain([40, 200, 40, 255]));
-    r.lod.set_tables(&t).unwrap();
-    assert!(r.lod.upload(key.raw(), key.origin(), 1, &m.solid, &m.water));
-    // (the clipmap starts all ones: every column cold, the tops snow-white; a cleared one is a warm biome)
-    r.lod.set_tint_clip(Some([0; 12]), &[(0, vec![0u32; 18 * 65536])]);
-    let lm = [0xFFFF_FFFFu32; 256];
-    let spread = |r: &mut LodReplay, height: f64, half: u32| {
-        let p = params((32.0, 16.0 + height, 32.0), [0.0, -1.0, 0.001], &lm);
-        let (f, _) = r.render(SKY, &p).unwrap();
-        let vals: Vec<f64> = (H / 2 - half..H / 2 + half).flat_map(|y| (W / 2 - half..W / 2 + half).map(move |x| (x, y))).map(|(x, y)| px(&f, x, y)[1] as f64).collect();
-        let mean = vals.iter().sum::<f64>() / vals.len() as f64;
-        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
-    };
-    let near = spread(&mut r, 21.0, 24);
-    let far = spread(&mut r, 120.0, 10);
-    assert!(near > 4.0, "block cells show on a face with four pixels a block: spread {near:.2}");
-    assert!(far < 1.5, "and are gone when a block is under a pixel: spread {far:.2}");
-    drop(r);
-    e.finish();
-}
-
 #[test]
 fn a_near_leaf_face_fills_a_hole_with_the_leaves_behind_it_and_the_holes_sit_still() {
     let Some(e) = env() else { return };

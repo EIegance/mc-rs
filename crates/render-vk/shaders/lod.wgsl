@@ -101,27 +101,15 @@ const VAR_PX1: f32 = 4.0;
 const FAR_LEAF_FILL_DARK: f32 = 0.05;
 // far leaves: how far the hole shade (frame.cam.w) is eased toward 1: the holes of a far canopy show the bright ground and snow behind, not a dark void (tuned on the taiga shots)
 const FAR_LEAF_HOLE_EASE: f32 = 0.5;
-// lod-look-2: the block cells of a far leaf face (see `frag`): the luminance step, its bias (the gap cells darken, the rest brightens a little to keep the mean), the share of
-// gap cells a fill quartile adds, their shade, and the blocks-a-pixel span where the cells fade out
-const LEAF_CELL_VAR: f32 = 0.18;
-const LEAF_CELL_BIAS: f32 = 0.05;
-const LEAF_GAP_P: f32 = 0.16;
-const LEAF_GAP_DARK: f32 = 0.5;
-const LEAF_CELL_PX0: f32 = 0.5;
-const LEAF_CELL_PX1: f32 = 1.2;
 // LK-3: the shade of the leaves seen through a hole of a point-sampled leaf face, the most layers of foliage a face counts
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
-const SNOW_CAP: f32 = 0.97;
-// lod-look-2: how far the lower part of the SIDES of a cold far leaf voxel goes toward a snowy green (SNOW_SIDE_TINT plus half their own luminance), at the full far px ramp
+const SNOW_CAP: f32 = 0.9;
+// lod-look-2: the SIDES of a cold far leaf voxel keep SNOW_SIDE_KEEP of their own colour plus SNOW_SIDE_TINT, SNOW_SIDE_MIX of the way, at the full far px ramp
 const SNOW_SIDE_MIX: f32 = 0.5;
-const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.22, 0.30, 0.25);
-// ... and the light snowy green the sides come up to between SNOW_SIDE_FAR0 and SNOW_SIDE_FAR1 blocks a pixel (about 190 to 700 blocks away), with its mix
-const SNOW_SIDE_FAR: vec3<f32> = vec3<f32>(0.80, 0.85, 0.83);
-const SNOW_SIDE_MIX_FAR: f32 = 0.9;
-const SNOW_SIDE_FAR0: f32 = 0.25;
-const SNOW_SIDE_FAR1: f32 = 0.9;
+const SNOW_SIDE_KEEP: f32 = 0.8;
+const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.05, 0.07, 0.06);
 // ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
 const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
@@ -876,23 +864,6 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
             }
         }
-        // lod-look-2 (forests lose their gaps and light / dark variety at levels 1..2): a far leaf voxel (opaque, one stretched texture) is a smooth blob, the real trees are not:
-        // per BLOCK of its face a fixed luminance step (LEAF_CELL_VAR) and, by the voxel's fill quartile (0 full .. 3 a quarter or less), a share of dark cells (LEAF_GAP_P a
-        // quartile) that stand for the gaps of the leaves, where the real canopy shows its dark inside. The cells fade out as a block shrinks under a pixel or two (no shimmer), and
-        // on a face seen at a grazing angle (a canopy from above, far away) they are weighted by 1 / sqrt(the footprint's aspect): the pixel averages the cells along its long side.
-        if (foliage && in.qd.z > FAR_SCALE && in.card == 0u) {
-            // (the footprint of a pixel on a face seen at a grazing angle is long: the cells fade by its short side, and by the share of its long side they average away)
-            let px_min = max(min(length(dx), length(dy)), 1e-6);
-            let px_max = max(length(dx), length(dy));
-            let cw = (1.0 - smoothstep(LEAF_CELL_PX0, LEAF_CELL_PX1, px_min)) * inverseSqrt(max(px_max / px_min, 1.0));
-            if (cw > 0.0) {
-                let cell = world_block(in);
-                let hc = hash4(cell, in.face | 0x500u);
-                let lum_step = (u01(hc) * 2.0 - 1.0) * LEAF_CELL_VAR + LEAF_CELL_BIAS;
-                let gap = u01(lowbias32(hc ^ 0x9e3779b9u)) < LEAF_GAP_P * f32((in.word1 >> 2u) & 3u);
-                col = vec4<f32>(col.rgb * (1.0 + cw * (lum_step + select(0.0, LEAF_GAP_DARK - 1.0, gap))), col.a);
-            }
-        }
         // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
         // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
         // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
@@ -910,16 +881,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
             } else {
-                // a side: the leaf's dark green lightened toward a snowy green, lighter the farther it is (a far tier is a few pixels: its dark side against a one-pixel white top
-                // read as streaks, so with the distance the sides come up toward the tops' tone); the upper part of a small voxel (the top block of a 2-block one, the top half of a
-                // 4-block one) goes white too, so a thin top face seen edge-on is a band of white over a dark tier
-                let lvl = u32(round(log2(in.qd.z)));
-                let far_lift = smoothstep(SNOW_SIDE_FAR0, SNOW_SIDE_FAR1, px_blocks);
-                let yin = (f32(world_block(in).y & (i32(1u << lvl) - 1)) + 0.5) / in.qd.z;
-                let upper = select(0.0, smoothstep(0.5, 1.0, yin), lvl <= 2u) * (1.0 - far_lift);
-                let low = mix(vec3<f32>(lum * 0.5) + SNOW_SIDE_TINT, SNOW_SIDE_FAR, far_lift);
-                let frost = mix(low, SNOW_COLOR, upper);
-                col = vec4<f32>(mix(col.rgb, frost, mix(mix(SNOW_SIDE_MIX, SNOW_SIDE_MIX_FAR, far_lift), SNOW_CAP, upper) * ramp * cold), col.a);
+                // a side: the real canopy's side is the leaf's dark green (the snow lies on the tops only; compared on the jungle / taiga cameras with the real chunks at the same
+                // spot), so the side keeps its colour, a little lightened toward a snowy green, whatever the distance: the white tops then read against it as the tiers
+                col = vec4<f32>(mix(col.rgb, col.rgb * SNOW_SIDE_KEEP + SNOW_SIDE_TINT, SNOW_SIDE_MIX * ramp * cold), col.a);
             }
         }
     }
