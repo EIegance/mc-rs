@@ -1,6 +1,6 @@
 //! VOX-LIFE-2 (playtest 0717 item 18) tests: the meeting area grows with the crowd, and in a big village nobody targets, looks at or stands in the bell.
 
-use super::super::schedule::{PHASE_CHEST, PHASE_PLAZA};
+use super::super::schedule::PHASE_CHEST;
 use super::super::walk_tests::{at, flat, put, run, spawn, with_bed};
 use super::*;
 use crate::block_entity::BlockEntity;
