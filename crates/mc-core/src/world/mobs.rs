@@ -1350,6 +1350,7 @@ impl World {
         let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
         let b = e.shape.grown(g, 0.0, g);
         let e_id = e.id;
+        let (map_len, map_cap) = (self.entity_map.len(), self.entity_map.capacity());
         let (x0, x1, z0, z1, y0, y1) = Self::box_section_range(&b);
         for cx in x0..=x1 {
             for cz in z0..=z1 {
@@ -1365,33 +1366,29 @@ impl World {
                     // (`Entity::PathMob(Box<PathMob>)`) and a lookup done where the entry is used is a dependent chain of misses)
                     let list = &s[cy];
                     let mut ring: [(u64, *mut Entity); 8] = [(0, std::ptr::null_mut()); 8];
-                    let mut lookup = |j: usize, ring: &mut [(u64, *mut Entity); 8]| {
-                        let en = list[j];
-                        ring[j & 7] = (0, std::ptr::null_mut());
-                        if en.class & pushable == 0 || en.id == e_id {
-                            return;
-                        }
-                        if let Some(other) = self.entity_map.get_mut(&en.id) {
-                            if let Entity::PathMob(o) = &*other {
-                                prefetch_read(&o.base.shape);
-                            }
-                            ring[j & 7] = (en.id, other as *mut Entity);
-                        }
-                    };
                     for j in 0..list.len().min(4) {
-                        lookup(j, &mut ring);
+                        ring[j & 7] = Self::push_lookup(&mut self.entity_map, list[j], pushable, e_id);
                     }
                     for i in 0..list.len() {
                         if i + 4 < list.len() {
-                            lookup(i + 4, &mut ring);
+                            ring[(i + 4) & 7] = Self::push_lookup(&mut self.entity_map, list[i + 4], pushable, e_id);
                         }
                         let (id, ptr) = ring[i & 7];
                         if ptr.is_null() {
                             continue;
                         }
-                        // SAFETY: `ptr` is the map's slot of `id`, taken from `get_mut` a few entries ago; nothing since inserts into or
-                        // removes from `entity_map` (the visits change velocities in place: `push_apart`; the lookups only probe), and the
-                        // pusher's own entry is skipped. Only one `&mut` to a slot is live at a time.
+                        // (checked builds: the slot is still where `get_mut` put it, and the table did not grow, shrink or move)
+                        debug_assert!(
+                            self.entity_map.len() == map_len && self.entity_map.capacity() == map_cap && self.entity_map.get(&id).is_some_and(|x| std::ptr::eq(x, ptr)),
+                            "the crowd push: the entity table changed between a lookup and its visit"
+                        );
+                        // SAFETY: `ptr` is the map's slot of `id` from `push_lookup`'s `get_mut`, at most 4 entries ago. (1) The table cannot move or
+                        // reallocate in between: the only code that runs is more lookups (`get_mut` probes, it never inserts or removes), the
+                        // visits (`push_apart` changes velocities in place, `is_monster_kind` is pure) and the pusher's Random; nothing here has
+                        // `&mut self.entity_map` but the lookup call itself. (2) No aliasing: no `&` / `&mut` into the table is live across
+                        // iterations (the lookups return the raw pointer only, and each visit makes its one `&mut` here and ends with it),
+                        // and the pusher's own entry is never looked up. A repeated id in a list would only revisit the same slot, one `&mut` at a
+                        // time. The `debug_assert` above checks the slot, the length and the capacity on every visit of a checked build.
                         let other = unsafe { &mut *ptr };
                         // (the mob, by far the commonest entry: its box, `isPushable` and the push without the generic matches)
                         if let Entity::PathMob(o) = other {
@@ -1429,6 +1426,25 @@ impl World {
             }
         }
         pushed
+    }
+
+    /// [`World::push_away_fused`]'s lookup of one list entry: the map's slot of an entry the push visits (a pushable class that is not the pusher and is in
+    /// the map), else null; the mob's box is prefetched. The slot is a raw pointer so that the lookup can run a few entries ahead of the visit (a `&mut` per
+    /// outstanding entry cannot be held); the caller visits it before anything changes the table (see the SAFETY note there).
+    #[inline(always)]
+    fn push_lookup(map: &mut crate::pos_hash::PosMap<u64, Entity>, en: super::entities::SectionEntry, pushable: u8, e_id: u64) -> (u64, *mut Entity) {
+        if en.class & pushable == 0 || en.id == e_id {
+            return (0, std::ptr::null_mut());
+        }
+        match map.get_mut(&en.id) {
+            Some(other) => {
+                if let Entity::PathMob(o) = &*other {
+                    prefetch_read(&o.base.shape);
+                }
+                (en.id, other as *mut Entity)
+            }
+            None => (0, std::ptr::null_mut()),
+        }
     }
 
     /// `Entity.updateVelocity(sideways, forwards, scale)`.

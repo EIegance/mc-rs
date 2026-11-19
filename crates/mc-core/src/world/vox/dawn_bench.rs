@@ -19,7 +19,7 @@ pub(super) mod hw {
     fn open() -> i32 {
         let mut attr = [0u64; 14];
         attr[0] = 112u64 << 32; // type 0 = HARDWARE, size 112
-        attr[1] = 1; // INSTRUCTIONS
+        attr[1] = if std::env::var_os("TOWN_CYCLES").is_some() { 0 } else { 1 }; // 1 = INSTRUCTIONS, 0 = CPU_CYCLES (TOWN_CYCLES set)
         attr[5] = (1 << 5) | (1 << 6); // exclude_kernel, exclude_hv
         unsafe { syscall(298, attr.as_ptr(), 0i32, -1i32, -1i32, 8u64) as i32 }
     }

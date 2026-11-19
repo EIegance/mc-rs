@@ -152,6 +152,24 @@ fn the_fused_push_equals_the_plain_push_on_random_crowds() {
     assert!(pushed > 400, "the crowds pushed ({pushed})");
 }
 
+/// The push scan looks its entries up 4 ahead of the visits (a ring of 8 raw slot pointers): every list length from 1 to 45 (the ring's start, wrap-around and
+/// end, class filters and removed mobs in the lists) gives the plain path's answer, in one cell so that every entry is a neighbour. In a checked build the scan's
+/// `debug_assert` also verifies each slot pointer against the table.
+#[test]
+fn the_lookahead_gives_the_plain_answer_for_every_list_length() {
+    let mut checked = 0;
+    for n in 2..=45usize {
+        for seed in 0..3u64 {
+            if mob_ids(&crowd(&mut Lcg(700 + seed + 10 * n as u64), n, 1.0, false, false, true)).is_empty() {
+                continue;
+            }
+            fuzz(700 + seed + 10 * n as u64, n, 1.0, false, false, true);
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "lengths checked ({checked})");
+}
+
 #[test]
 fn a_crammed_cell_pushes_every_pair_both_ways() {
     // 9 mobs on one block: each push gives every other mob a velocity, `n - 1` times over a round of pushes
