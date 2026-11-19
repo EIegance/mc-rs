@@ -849,6 +849,12 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
                 }
             }
         }
+        let (ids, _) = s.raw(0, 0);
+        let mut hist = std::collections::BTreeMap::new();
+        for b in ids {
+            *hist.entry(b).or_insert(0usize) += 1;
+        }
+        eprintln!("band diag: bands {} band_biomes {} chunk(0,0) biomes {hist:?} cells {:?}", i.config.bands.len(), i.config.band_biomes.len(), s.cells.as_ref().map(|c| c.is_empty()));
         (snow, low, tops, max_y, with_cells)
     };
     let (warm, _, _, max_y, _) = sample(&hills(None), 0);
