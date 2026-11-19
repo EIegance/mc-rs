@@ -1767,8 +1767,8 @@ fn draw_main(r: &mut Renderers, k: &Kind, a: &Anim) {
         Kind::Chicken { .. } => r.chicken.render(a, SCALE),
         Kind::Zombie { .. } | Kind::ZombiePigman { .. } => r.zombie.render(a, SCALE),
         Kind::ZombieVillager { .. } => r.zombie_villager.render(a, SCALE),
-        Kind::Villager { vox, .. } if vox.guard && crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0) != crate::vox_show::ArmsMode::Folded => {
-            let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0);
+        Kind::Villager { vox, .. } if vox.guard && crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0 || vox.fighting) != crate::vox_show::ArmsMode::Folded => {
+            let mode = crate::vox_show::swing_arms(&vox.gear, a.attack > 0.0 || vox.fighting);
             r.villager.render_guard(a, SCALE, &crate::vox_show::pose_of(vox), mode, vox.gear.tunic())
         }
         Kind::Villager { vox, .. } if crate::vox_show::has_pose(vox) => r.villager.render_posed(a, SCALE, &crate::vox_show::pose_of(vox)),

@@ -209,6 +209,12 @@ pub struct VoxRuntime {
     pub threat: crate::world::vox::threat::ThreatRt,
     /// VOX-MOMENTS: the due village-life moments, the rain and harvest marks (`world/vox/moments.rs`; never saved).
     pub life: moments::LifeRt,
+    /// Playtest 0.7.16 item 5: the one post each patrol (village id, patrol id) puts its gear on at, picked at the muster (`world/vox/patrols.rs`); runtime, never saved
+    /// (a guard without an entry gears up at its own post).
+    pub patrol_post: std::collections::HashMap<(i32, u8), [i32; 3]>,
+    /// Playtest 0.7.16 item 6: the guards' alert of a village (village id -> (ends at, the cell of the attack)): an attack on a villager, a siege, a monster inside
+    /// the village wake and arm the guards (`world/vox/guards.rs`); runtime, never saved.
+    pub guard_alert: std::collections::HashMap<i32, (i64, (i32, i32, i32))>,
     /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
     pub stand: crate::world::vox::stand::StandRt,
 }

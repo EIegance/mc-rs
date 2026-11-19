@@ -30,6 +30,8 @@ pub struct VoxLook {
     pub prof: Option<Prof>,
     /// A guard or a bandit (A5-2): drawn as the normal villager model with the [`GuardGear`] below instead of the folded arms when it is geared.
     pub guard: bool,
+    /// A guard with an attack target (metadata 17 bit 17): drawn with the attacking arms whatever it holds (playtest 0.7.16 item 9).
+    pub fighting: bool,
     /// What a guard holds and wears now (set by the renderer from the mob's equipment, [`guard_gear`]); the default for everybody else.
     pub gear: GuardGear,
     /// The villager's level 1..=5 (`vox_looks`: picks its badge).
@@ -53,6 +55,7 @@ impl VoxLook {
             stir: is_stirring(v.prof),
             prof: Some(v.prof),
             guard: is_guard(v),
+            fighting: v.flags & mc_core::vox_ext::types::flag::FIGHTING_NOW != 0,
             gear: GuardGear::default(),
             level: v.level.clamp(1, 5) as u8,
             hook: mc_core::vox_ext::fishing::unpack(v.hook),
@@ -550,6 +553,19 @@ mod tests {
         assert_eq!(swing_arms(&bare, true), ArmsMode::Hang);
         let armed = guard_gear(SWORD, [false; 4], false);
         assert_eq!(swing_arms(&armed, true), ArmsMode::Weapon);
+    }
+
+    /// Playtest 0.7.16 item 9: a guard in combat (the fight bit) is drawn with the attacking arms even bare-handed and unarmoured, outside any swing.
+    #[test]
+    fn a_fighting_guard_opens_its_arms_whatever_it_holds() {
+        let mut v = VoxVillager::fresh(-1);
+        v.prof = Prof::Guard;
+        assert!(!VoxLook::of(&v, 0, 0.0, 0).fighting);
+        v.flags |= mc_core::vox_ext::types::flag::FIGHTING_NOW;
+        let look = VoxLook::of(&v, 0, 0.0, 0);
+        assert!(look.fighting);
+        let bare = GuardGear::default();
+        assert_eq!(swing_arms(&bare, look.fighting), ArmsMode::Hang, "not the folded arms");
     }
 
     #[test]

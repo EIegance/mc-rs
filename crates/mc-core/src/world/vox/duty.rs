@@ -14,9 +14,8 @@ use crate::world::ai::Navigation;
 /// The duty state a guard has with no rota or no `vox-guards`: what every save starts with.
 pub const DEFAULT_DUTY: u8 = duty::OFF;
 
-/// The target range (the follow range) of a guard off duty; on duty it is `ON_DUTY_RANGE` (the vanilla 16).
-pub const OFF_DUTY_RANGE: f64 = 8.0;
-pub const ON_DUTY_RANGE: f64 = 16.0;
+/// The target range (the follow range) of a guard off duty / on duty (`guards.rs`: 10 / 20, the playtest of 0.7.16 asked for a slight increase over 8 / 16).
+pub use super::guards::{OFF_DUTY_RANGE, ON_DUTY_RANGE};
 
 /// Whether the guard `v` is under the duty system: the work switch, the guards, and a post to gear up at.
 pub fn duty_applies(cfg: &VoxConfig, v: &VoxVillager) -> bool {
@@ -35,6 +34,10 @@ impl World {
     /// (a handful), run by the schedule pick every 10 ticks.
     pub(in crate::world) fn vox_duty_wanted(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> bool {
         let Some(post) = v.job else { return true };
+        // item 6: an attack on the village wants every guard armed, wherever its post is
+        if self.vox_guard_alerted(ax).is_some() {
+            return true;
+        }
         if self.vox_alarm_here(ax) {
             if v.duty == duty::ON {
                 return true;
@@ -65,9 +68,19 @@ impl World {
         let want = self.vox_duty_wanted(cfg, e, v, ax, tod);
         if matches!(v.duty, duty::GEARING | duty::UNGEARING) || (v.duty == duty::ON) != want {
             // (a post that cannot be reached: the visit is done where the guard stands, `vox_duty_gave_up`)
-            return Some((PHASE_GEAR, (post[0], post[1], post[2])));
+            let spot = self.vox_gear_spot(v, ax).unwrap_or(post);
+            return Some((PHASE_GEAR, (spot[0], spot[1], spot[2])));
         }
         None
+    }
+
+    /// Playtest 0.7.16 item 5: where the gear visit is made: the one post of the guard's patrol (picked at the muster, `rt.patrol_post`), so the patrol gears up together;
+    /// `None` for a guard in no patrol or after a reload (its own post). The gear itself stays in the guard's own post's store.
+    pub(in crate::world) fn vox_gear_spot(&self, v: &VoxVillager, ax: &AnimalCtx) -> Option<[i32; 3]> {
+        let g = v.guard.as_ref().filter(|g| g.patrol != 0)?;
+        let vox = self.vox.as_ref().filter(|x| !x.rt.patrol_post.is_empty())?;
+        let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
+        vox.rt.patrol_post.get(&(vox.villages[ri].id, g.patrol)).copied()
     }
 
     /// The day watch's round: every `duty.round-ticks` ticks a new waypoint among the heart (the bell, else the village centre) and the village doors, chosen by a hash of the
@@ -97,12 +110,15 @@ impl World {
         match d {
             duty::OFF | duty::ON => {
                 vox_mut(ax).duty = if d == duty::ON { duty::UNGEARING } else { duty::GEARING };
-                *timer = cfg.duty_gear_ticks;
+                // (item 6: a guard woken by an attack puts its gear on quickly)
+                *timer = if d == duty::OFF && self.vox_guard_alerted(ax).is_some() { super::guards::ALERT_GEAR_TICKS.min(cfg.duty_gear_ticks) } else { cfg.duty_gear_ticks };
             }
             _ => {
                 *timer -= 1;
                 if *timer <= 0 {
-                    self.vox_gear_finish(cfg, e, l, ax, [post.0, post.1, post.2]);
+                    // (the gear is kept in the guard's own post's store; the visit may have been made at the patrol's post)
+                    let own = ax.vil.vox.as_deref().and_then(|v| v.job).unwrap_or([post.0, post.1, post.2]);
+                    self.vox_gear_finish(cfg, e, l, ax, own);
                     return true;
                 }
             }

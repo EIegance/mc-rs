@@ -283,6 +283,8 @@ pub mod flag {
     pub const ARCHER: i32 = 1 << 12;
     /// H2 (F7): the guard was on duty in the night that ends at the next dawn (saved; the dawn applies the night's wear and clears it).
     pub const NIGHT_DUTY: i32 = 1 << 13;
+    /// VOX-GUARD fix (playtest 0.7.16 item 9): a guard that has an attack target now (a runtime bit for the clients, metadata index 17 bit 17: the attacking arms; never saved).
+    pub const FIGHTING_NOW: i32 = 1 << 14;
 }
 
 /// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).
