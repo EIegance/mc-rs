@@ -1445,6 +1445,7 @@ fn a_far_leaf_face_has_block_cells_that_fade_out_with_distance() {
         let (f, _) = r.render(SKY, &p).unwrap();
         let vals: Vec<f64> = (H / 2 - half..H / 2 + half).flat_map(|y| (W / 2 - half..W / 2 + half).map(move |x| (x, y))).map(|(x, y)| px(&f, x, y)[1] as f64).collect();
         let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+        eprintln!("height {height}: mean {mean:.1}, first {:?}", &vals[..6]);
         (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64).sqrt()
     };
     let near = spread(&mut r, 21.0, 24);
