@@ -230,7 +230,7 @@ impl World {
             let r = self.vox.as_ref()?.villages.get(ri)?;
             (r.center, r.radius)
         };
-        type Pick = (([i32; 3], i32), (u8, i32, i64));
+        type Pick = (([i32; 3], i32), (u8, i32, i32, i64));
         let mut best: Option<Pick> = None;
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1), (2, 0), (-2, 0), (0, 2), (0, -2)] {
             let (cx, cz) = (t[0] + dx, t[2] + dz);
@@ -275,7 +275,7 @@ impl World {
             }
             let Some(want) = want else { continue };
             let inside = (cx - center.0).pow(2) + (cz - center.2).pow(2) <= radius * radius;
-            let key = (u8::from(!inside), want, (dist2(e, f64::from(cx) + 0.5, e.y, f64::from(cz) + 0.5) * 16.0) as i64);
+            let key = (u8::from(!inside), want, dx.abs() + dz.abs(), (dist2(e, f64::from(cx) + 0.5, e.y, f64::from(cz) + 0.5) * 16.0) as i64);
             if best.as_ref().is_none_or(|(_, k)| key < *k) {
                 best = Some((([cx, gy, cz], want), key));
             }
@@ -831,7 +831,7 @@ mod tests {
         // a door at the foot of every candidate column
         for x in 2..9 {
             for z in [-2, -1, 1, 2] {
-                put(&mut w, x, 64, z, 64);
+                put(&mut w, x, 64, z, 107);
             }
         }
         assert!(w.scaf_plan(&e, 0, [5, 70, 0]).is_none(), "doors in the way");
@@ -1054,6 +1054,35 @@ mod tests {
         clean(&mut w, 99);
         assert!(rec(&w).threat.scaffold.is_empty());
         assert_eq!(pillar_blocks(&mut w), 0);
+    }
+
+    #[test]
+    fn a_mason_up_on_its_pillar_stays_on_its_goal_and_goes_on_with_another_cell_in_reach() {
+        let mut w = world();
+        tall_wall(&mut w);
+        assert!(w.vox_threat_break(0, 6, 70, 0, damage::Cause::Beaten));
+        let mut e = mason(&mut w, 5.5, 3.5);
+        let target = [5, 70, 0];
+        let mut stand = None;
+        for _ in 0..2_000 {
+            w.time += 1;
+            if let Step::Walk(p) = w.vox_scaffold_step(&mut e, Some(0), target, &mut stand) {
+                e.set_position(p.0, p.1, p.2);
+                e.on_ground = true;
+            }
+            phys(&mut w, &mut e);
+            if w.vox.as_ref().unwrap().rt.threat.scaf.jobs.get(&e.id).is_some_and(|j| j.phase == Phase::Work) {
+                break;
+            }
+        }
+        assert_eq!(w.vox_scaffold_override(&e), Some((PHASE_REPAIR, (5, 70, 0))), "up on the pillar: the job goes on");
+        let en = rec(&w).threat.ledger.entries.iter().find(|en| en.pos == target).copied().unwrap();
+        assert!(w.vox_threat_repair_do(0, en));
+        assert_eq!(w.vox_scaffold_override(&e), Some((PHASE_REPAIR, (6, 70, 0))), "the next hole is in reach from up here");
+        assert_eq!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs[&e.id].target, [6, 70, 0]);
+        // the other mason (id 5) is not given a job it does not have
+        let other = w.new_animal(MobKind::Pig, 5.5, 64.0, 3.5).base;
+        assert!(w.vox_scaffold_override(&other).is_none());
     }
 
     #[test]
