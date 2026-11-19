@@ -126,7 +126,7 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
     assert_eq!(vox_of(&w, g).duty, duty::ON, "geared for the night");
     assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0);
     let mut trace = vec![];
-    for k in 0..118usize {
+    for k in 0..118 {
         run(&mut w, D2 + 14990 + k * 100, 100);
         let v = vox_of(&w, g);
         let dbg = match &w.entity_map[&g] {
@@ -134,7 +134,7 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
             _ => String::new(),
         };
         let line = format!("ph{:?} duty{} flags{:x} ({:.0},{:.0}) {dbg}", phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2);
-        if trace.last().is_none_or(|l: &String| l.split_once(": ").map(|x| x.1) != Some(line.as_str())) && trace.len() < 60 {
+        if k % 6 == 0 || k == 117 {
             trace.push(format!("t{}: {line}", D2 + 14990 + k * 100 + 100));
         }
     }
