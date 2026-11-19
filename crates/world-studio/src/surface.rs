@@ -249,7 +249,7 @@ pub fn size_control(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
         .on_hover_text(&tip)
         .on_disabled_hover_text(&tip);
         if let Some(r) = reason {
-            ui.label(RichText::new(r).small().weak());
+            ui.label(RichText::new(r).small().weak()).on_hover_text(&tip);
         }
         show_issues(ui, &own);
     });
@@ -288,7 +288,7 @@ pub fn placed_by_row(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
                 let climate = CLIMATES.iter().find(|c| c.0 == e.get("climate").and_then(Value::as_str).unwrap_or("temperate")).map_or("Temperate regions", |c| c.1);
                 ui.weak(format!("Weighted pick: {climate}"));
                 ui.horizontal(|ui| {
-                    ui.label("Weight");
+                    ui.label("Weight").on_hover_text(WEIGHT_TIP);
                     num(ui, cx, &format!("layers.placements[{i}].weight"), WEIGHT, WEIGHT_TIP, ops);
                     if in_temperate(e) {
                         ui.weak(format!("= {} of temperate land", share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0))));
@@ -300,7 +300,7 @@ pub fn placed_by_row(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Size");
+            size_label(ui);
             size_control(ui, cx, id, ops);
         });
         if rows.len() > 1 {
@@ -315,6 +315,11 @@ pub fn placed_by_row(ui: &mut Ui, cx: &Cx, id: i64, ops: &mut Vec<Op>) {
         }
     });
     ui.end_row();
+}
+
+/// The "Size" label of a row; hovering it shows the tip (the number box's own hover does not reach the tip through the drag box).
+pub fn size_label(ui: &mut Ui) -> egui::Response {
+    ui.label("Size").on_hover_text(SIZE_TIP)
 }
 
 /// The range of a size factor (`mc_worldgen_config::BIOME_SIZE_MIN` .. `BIOME_SIZE_MAX`).
@@ -418,7 +423,7 @@ pub fn placements(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                         ui.weak(share_text(cx.cur, e.get("weight").and_then(Value::as_f64).unwrap_or(0.0)));
                     }
                 });
-                ui.label("Size");
+                size_label(ui);
                 size_control(ui, cx, id, ops);
                 if ui.add_enabled(!cx.read_only, egui::Button::new("Remove").small()).clicked() {
                     ops.push(remove_entry(cx.cur, "layers.placements", i));

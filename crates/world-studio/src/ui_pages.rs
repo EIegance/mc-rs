@@ -733,7 +733,7 @@ fn biome_table(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>) {
                 .response
                 .on_hover_text(spec.tip);
                 // (WG-BS) the size of this biome's patches
-                ui.label("Size");
+                crate::surface::size_label(ui);
                 crate::surface::size_control(ui, cx, id.as_i64().unwrap_or(-1), ops);
                 let w = weight.as_f64().unwrap_or(0.0).max(0.0);
                 let share = if total > 0.0 { w * 100.0 / total } else { 0.0 };
