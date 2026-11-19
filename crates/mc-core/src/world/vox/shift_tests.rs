@@ -130,7 +130,7 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
         run(&mut w, D2 + 14990 + k * 100, 100);
         let v = vox_of(&w, g);
         let dbg = match &w.entity_map[&g] {
-            Entity::PathMob(m) => format!("hp{} act{:?} task{:?} path{}", m.living.health, m.goals.active, m.goals.active.iter().find_map(|&i| if let Goal::VoxSchedule { task, target, .. } = &m.goals.goals[i].1 { Some((*task, *target)) } else { None }), m.nav.path.is_some()) + &format!(" loaded{} chunk{:?}", w.is_area_loaded_box(m.base.x as i32 - 32, 0, m.base.z as i32 - 32, m.base.x as i32 + 32, 0, m.base.z as i32 + 32), w.chunks.contains_key(&((m.base.x as i32) >> 4, (m.base.z as i32) >> 4))),
+            Entity::PathMob(m) => format!("hp{} act{:?} task{:?} path{}", m.living.health, m.goals.active, m.goals.active.iter().find_map(|&i| if let Goal::VoxSchedule { task, target, .. } = &m.goals.goals[i].1 { Some((*task, *target)) } else { None }), m.nav.path.is_some()) + &format!(" inchunk{} ticks{} removed{} loaded{} chunk{:?}", m.base.in_chunk, m.base.ticks, m.base.removed, w.is_area_loaded_box(m.base.x as i32 - 32, 0, m.base.z as i32 - 32, m.base.x as i32 + 32, 0, m.base.z as i32 + 32), w.chunks.contains_key(&((m.base.x as i32) >> 4, (m.base.z as i32) >> 4))),
             _ => String::new(),
         };
         let line = format!("ph{:?} duty{} flags{:x} ({:.0},{:.0}) {dbg}", phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2);
