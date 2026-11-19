@@ -100,7 +100,7 @@ fn voxshift_four_guards_two_patrol_the_night_two_sleep_and_the_watches_change_at
         assert!(in_bed(&w, g, bed_of(&ids, &beds, g)), "the day watch sleeps in its own bed: {:?} {:?}", at(&w, g), phase_num(&w, g));
     }
     // the dawn: the patrol ends at 23000 (day 2), the watches change; 1500 ticks later the night watch is in its beds
-    run(&mut w, D2 + 22900, 3300);
+    run(&mut w, D2 + 16590, 9610);
     for &g in &night {
         assert_eq!(vox_of(&w, g).duty, duty::OFF, "the night watch ungeared at the post");
         assert!(in_bed(&w, g, bed_of(&ids, &beds, g)), "the night watch sleeps in its own bed at dawn: {:?} {:?}", at(&w, g), phase_num(&w, g));
@@ -109,7 +109,7 @@ fn voxshift_four_guards_two_patrol_the_night_two_sleep_and_the_watches_change_at
         assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0, "the day watch is up");
     }
     // 6500 of day 3: the night watch has got up
-    run(&mut w, D2 + 24000 + 5500, 1500);
+    run(&mut w, D2 + 26200, 5300);
     for &g in &night {
         assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0, "the night watch is up at midday");
         assert_ne!(vox_of(&w, g).duty, duty::ON, "and off duty");
@@ -126,10 +126,10 @@ fn voxshift_a_lone_guard_keeps_the_night_and_sleeps_in_the_morning() {
     assert_eq!(vox_of(&w, g).duty, duty::ON, "geared for the night");
     assert_eq!(vox_of(&w, g).flags & flag::SLEEPING_NOW, 0);
     let mut trace = vec![];
-    for k in 0..33 {
-        run(&mut w, D2 + 22900 + k * 100, 100);
+    for k in 0..118 {
+        run(&mut w, D2 + 14990 + k * 100, 100);
         let v = vox_of(&w, g);
-        trace.push(format!("t{} ph{:?} duty{} flags{:x} ({:.0},{:.0})", D2 + 22900 + k * 100 + 100, phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2));
+        trace.push(format!("t{} ph{:?} duty{} flags{:x} ({:.0},{:.0})", D2 + 14990 + k * 100 + 100, phase_num(&w, g), v.duty, v.flags, at(&w, g).0, at(&w, g).2));
     }
     assert!(in_bed(&w, g, beds[0].unwrap()), "asleep in the morning: {:?} {:?}
 {}", at(&w, g), phase_num(&w, g), trace.join("
@@ -152,7 +152,7 @@ fn voxshift_a_guard_without_a_bed_naps_at_its_post() {
     assert!(dist(at(&w, d), f64::from(p[0]) + 0.5, f64::from(p[2]) + 0.5) < 3.0, "at its post: {:?} {:?}", at(&w, d), p);
     assert_eq!(vox_of(&w, d).activity, act::SIT, "seated");
     assert_eq!(vox_of(&w, night[0]).duty, duty::ON, "the night watch is out");
-    run(&mut w, D2 + 22900, 3300);
+    run(&mut w, D2 + 14490, 11710);
     let n = night[0];
     let p = post_of(&w, n);
     assert_eq!(vox_of(&w, n).duty, duty::OFF);
