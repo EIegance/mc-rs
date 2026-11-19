@@ -234,12 +234,23 @@ impl World {
             v.rt.path_budget.searches += 1;
         }
         let so = (to.0 - e.x, to.1 - e.y, to.2 - e.z);
+        // balcony: a walker stuck in a dead end (the nearest cell to the target that its steps found) is led to the real way out: the route of `detour.rs`
+        if stage > 0 {
+            self.vox_detour_plan(e, to, d2);
+        }
+        if let Some(c) = self.vox_route_leg(e) {
+            if self.nav_move_to(e, l, nav, f64::from(c.0) + 0.5, f64::from(c.1), f64::from(c.2) + 0.5, speed, safe_fall) {
+                return true;
+            }
+            self.vox_route_drop(e.id);
+        }
+        let dead = self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).map(|w| w.dead.clone()).unwrap_or_default();
         if stage > 0 && !sidestepped {
             // (stage 1: the side the uuid says, stage 2: the other one; the half plane towards the target turned by a quarter)
             let key = super::rules::vox_key(e);
             let s = if (key.0 ^ key.1) & 1 == 0 { 1.0 } else { -1.0 } * if stage == 1 { 1.0 } else { -1.0 };
             let turned = (-s * so.2, so.1, s * so.0);
-            let found = self.target_finder_ext(e, l, None, SIDESTEP, 3, Some(turned), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed));
+            let found = self.target_finder_ext(e, l, None, SIDESTEP, 3, Some(turned), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed, &dead));
             if let Some((x, y, z)) = found {
                 if self.nav_move_to(e, l, nav, x as f64 + 0.5, y as f64, z as f64 + 0.5, speed, safe_fall) {
                     if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
@@ -254,7 +265,7 @@ impl World {
             return self.nav_move_to(e, l, nav, to.0, to.1, to.2, speed, safe_fall);
         }
         // a step: the best of the target finder's candidates in the half plane towards the target
-        let found = self.target_finder_ext(e, l, None, 14, 3, Some(so), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed));
+        let found = self.target_finder_ext(e, l, None, 14, 3, Some(so), |w, x, y, z| Self::vox_step_score(w, to, e.y, x, y, z, &failed, &dead));
         let Some(cell) = found else { return false };
         let ok = self.nav_move_to(e, l, nav, cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5, speed, safe_fall);
         // (a path that ends more than 3 blocks short of its cell is a dead end: the same cell is not picked again)
@@ -275,11 +286,12 @@ impl World {
 
     /// AI-1: the score of a step cell towards `to` (the best wins): closer to the target, on a road (gravel, cobble, planks, stone brick below), on the walker's
     /// level, not a cell a path already failed to reach, standable.
-    fn vox_step_score(w: &mut World, to: (f64, f64, f64), feet_y: f64, x: i32, y: i32, z: i32, failed: &[(i32, i32, i32); 4]) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn vox_step_score(w: &mut World, to: (f64, f64, f64), feet_y: f64, x: i32, y: i32, z: i32, failed: &[(i32, i32, i32); 4], dead: &[(i32, i32, i32)]) -> f32 {
         let d = (to.0 - (x as f64 + 0.5)).powi(2) + (to.1 - y as f64).powi(2) + (to.2 - (z as f64 + 0.5)).powi(2);
         let road = matches!(w.vox_block(x, y - 1, z), 13 | 4 | 5 | 98);
         let level = (y - floor_d(feet_y)).abs() <= 1;
-        -(d as f32) + if road { ROAD_BONUS } else { 0.0 } - if level { 0.0 } else { OFF_LEVEL } - if failed.contains(&(x, y, z)) { NOT_STANDABLE } else { 0.0 }
+        -(d as f32) + if road { ROAD_BONUS } else { 0.0 } - if level { 0.0 } else { OFF_LEVEL } - if failed.contains(&(x, y, z)) || super::detour::in_dead(dead, (x, y, z)) { NOT_STANDABLE } else { 0.0 }
             - if w.vox_step_cell_ok(x, y, z) { 0.0 } else { NOT_STANDABLE }
     }
 
@@ -386,7 +398,10 @@ impl World {
             *w = fresh;
         }
         w.seen = now;
-        if d2 + PROGRESS < w.best {
+        // (balcony: a walker on the detour route walks away from the target on purpose; the route expires on its own)
+        if !w.route.is_empty() && now < w.route_until {
+            w.since = now;
+        } else if d2 + PROGRESS < w.best {
             w.best = d2;
             w.since = now;
         } else if now - w.since >= giveup {

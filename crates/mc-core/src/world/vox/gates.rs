@@ -230,13 +230,13 @@ impl World {
     }
 
     /// A cell a villager can stand in: feet and head free, something under it.
-    fn vox_cell_stand(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn vox_cell_stand(&mut self, x: i32, y: i32, z: i32) -> bool {
         // (a fence, a wall or a gate is 1.5 high: nobody steps up onto it)
         self.vox_cell_pass(x, y, z) && self.vox_cell_pass(x, y + 1, z) && !self.vox_cell_pass(x, y - 1, z) && !matches!(self.get_block(x, y - 1, z), 85 | 107 | 113 | 139)
     }
 
     /// A cell a villager passes through (air, a door, an open gate, plants...); a fence, a wall, a closed gate and anything solid does not let it.
-    fn vox_cell_pass(&mut self, x: i32, y: i32, z: i32) -> bool {
+    pub(super) fn vox_cell_pass(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
         if id <= 0 || id == 64 {
             return true;

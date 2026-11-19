@@ -106,6 +106,12 @@ pub struct VoxWalk {
     /// AI-5 (M6): the walker gives way (steps aside, waits) until this world time (0: it does not); the villager it nudged at its last stuck check.
     pub yield_until: i64,
     pub nudged: u64,
+    /// Balcony: the dead ends the walker was stuck in (the cells it stood in at a detour; no step is taken to a cell near one), the detour route (the waypoints
+    /// of the walkable way to the cell nearest the target, in order) with the world time it expires, and the detours of this walk so far (`vox/detour.rs`).
+    pub dead: Vec<(i32, i32, i32)>,
+    pub route: Vec<(i32, i32, i32)>,
+    pub route_until: i64,
+    pub detours: u8,
 }
 
 /// H4 (F8): what a patrol remembers of itself (runtime; `VoxRuntime::squads`, by (the vanilla village arena index of its guards, patrol id)): its leader

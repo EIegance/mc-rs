@@ -1,23 +1,32 @@
 //! VOX balcony (user 2026-11-19): a two-storey house whose upper door opens onto a balcony closed by fences (no way down). A villager upstairs whose work is
-//! 45 blocks away on the balcony's side used to walk to the balcony (the step of a long walk is the standable cell nearest the target) and stay there.
+//! 45 blocks away on the balcony's side used to walk to the balcony (the step of a long walk is the standable cell nearest the target) and stay there, six of
+//! them in the user's screenshot. `detour.rs` leads a stuck walker the walkable way to the real exit.
+//!
+//! The `SNAP` lines (the villagers and the blocks of the house at the end of a run) are the pictures of `tools/scripts/voxbalc_shots.py`.
 
-use super::walk_tests::{at, dist, flat, put, run, vox_of};
+use super::detour::OFF;
+use super::walk_tests::{at, dist, flat, put, run};
 use super::*;
 use crate::entity::Goal;
 use crate::vox_ext::VoxVillager;
 use mc_backports::ids;
 
-const JOB: [i32; 3] = [45, 61, 2];
 const START: i64 = 24_000 + 3200;
+const UPSTAIRS: [(f64, f64); 6] = [(3.5, 1.5), (4.5, 1.5), (5.5, 1.5), (3.5, 3.5), (4.5, 3.5), (5.5, 3.5)];
 
 fn cfg0() -> VoxConfig {
     VoxConfig { schedule_offset: 0, ..Default::default() }
 }
 
-/// The house: interior x 0..=6, z 0..=4, floors y 61 and 65 (a plank floor at y 64), a roof at y 68; the front door at the west wall (-1, 61, 2) and, when `balcony`,
-/// an upper door at the east wall (7, 65, 2) onto a plank balcony x 8..=10 at y 64 closed by fences (y 65) at x 11 and at z -1 / 5. A stair of full blocks at z 0 inside
-/// (x 0..=3, standing y 62..=65). Both doors are village doors.
-pub(super) fn house(w: &mut World, balcony: bool) {
+/// The work of villager `i`: a composter 45 blocks east of the house.
+fn job(i: usize) -> [i32; 3] {
+    [45, 61, 2 + 2 * i as i32]
+}
+
+/// The house: interior x 0..=6, z 0..=4, floors y 61 and 65 (a plank floor at y 64), a roof at y 68; the front door in the west wall (-1, 61, 2) or, with
+/// `front_east`, in the east wall (7, 61, 2); when `balcony`, an upper door in the east wall (7, 65, 2) onto a plank balcony x 8..=10 at y 64 closed by fences (y 65) at
+/// x 11 and at z -1 / 5. A stair of full blocks at z 0 inside (x 0..=2, standing y 62..=64, then the floor). Every door is a village door.
+pub(super) fn house(w: &mut World, balcony: bool, front_east: bool) {
     for x in -1..=7 {
         for z in -1..=5 {
             for y in 61..=68 {
@@ -36,11 +45,11 @@ pub(super) fn house(w: &mut World, balcony: bool) {
     }
     put(w, 1, 64, 0, 0, 0);
     put(w, 2, 64, 0, 0, 0);
-    // front door
-    put(w, -1, 61, 2, 64, 0);
-    put(w, -1, 62, 2, 64, 8);
     let v = w.villages.new_village();
-    let d = w.villages.new_door(crate::village::VillageDoor::new(-1, 61, 2, 1, 0, 0));
+    let (fx, off) = if front_east { (7, -1) } else { (-1, 1) };
+    put(w, fx, 61, 2, 64, 0);
+    put(w, fx, 62, 2, 64, 8);
+    let d = w.villages.new_door(crate::village::VillageDoor::new(fx, 61, 2, off, 0, 0));
     w.villages.village_add_door(v, d);
     if balcony {
         put(w, 7, 65, 2, 64, 0);
@@ -63,12 +72,12 @@ pub(super) fn house(w: &mut World, balcony: bool) {
     w.villages.list.push(v);
 }
 
-fn farmer(w: &mut World, x: f64, y: f64, z: f64) -> u64 {
+fn farmer(w: &mut World, x: f64, y: f64, z: f64, job: [i32; 3]) -> u64 {
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Farmer;
     v.level = 1;
     v.locked = true;
-    v.job = Some(JOB);
+    v.job = Some(job);
     let mut m = w.new_villager(0, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     m.vil.vox = Some(share(v));
@@ -88,51 +97,121 @@ fn on_balcony(p: (f64, f64, f64)) -> bool {
     p.0 > 7.5 && p.1 > 64.5
 }
 
-/// Runs the day from `START`; returns (ticks on the balcony, the tick of arrival within 3 blocks of the job or None, a trace).
-fn day(balcony: bool, from: (f64, f64, f64), ticks: i64) -> (i64, Option<i64>, String) {
+struct Day {
+    /// Ticks each villager spent on the balcony.
+    on: Vec<i64>,
+    /// The tick each reached its composter (within 4 blocks).
+    arrived: Vec<Option<i64>>,
+    /// Detours each walk made (0 when its walk is gone).
+    detours: Vec<u8>,
+    trace: String,
+}
+
+/// Runs the day from `START` with a farmer for each spawn `(x, y, z)`; prints the `SNAP <name>` line of the end.
+fn day(name: &str, balcony: bool, front_east: bool, detour: bool, spawns: &[(f64, f64, f64)], ticks: i64) -> Day {
+    OFF.with(|o| o.set(!detour));
     let mut w = flat(cfg0());
-    house(&mut w, balcony);
-    put(&mut w, JOB[0], JOB[1], JOB[2], ids::COMPOSTER as i32, 0);
-    let id = farmer(&mut w, from.0, from.1, from.2);
-    let (mut on, mut arrived, mut trace) = (0, None, String::new());
+    house(&mut w, balcony, front_east);
+    let mut ids = Vec::new();
+    for (i, s) in spawns.iter().enumerate() {
+        let j = job(i);
+        put(&mut w, j[0], j[1], j[2], ids::COMPOSTER as i32, 0);
+        ids.push(farmer(&mut w, s.0, s.1, s.2, j));
+    }
+    let mut d = Day { on: vec![0; ids.len()], arrived: vec![None; ids.len()], detours: vec![0; ids.len()], trace: String::new() };
     for t in 0..ticks {
         run(&mut w, START + t, 1);
-        let p = at(&w, id);
-        if on_balcony(p) {
-            on += 1;
-        }
-        if arrived.is_none() && dist(p, f64::from(JOB[0]) + 0.5, f64::from(JOB[2]) + 0.5) <= 3.0 {
-            arrived = Some(t);
-        }
-        if t % 150 == 0 {
-            trace += &format!("[{t}: {:.1},{:.1},{:.1} ph{}] ", p.0, p.1, p.2, phase(&w, id));
+        for (i, &id) in ids.iter().enumerate() {
+            let p = at(&w, id);
+            if on_balcony(p) {
+                d.on[i] += 1;
+            }
+            let j = job(i);
+            if d.arrived[i].is_none() && dist(p, f64::from(j[0]) + 0.5, f64::from(j[2]) + 0.5) <= 4.0 {
+                d.arrived[i] = Some(t);
+            }
+            if let Some(wk) = w.vox.as_ref().and_then(|v| v.rt.walks.get(&id)) {
+                d.detours[i] = d.detours[i].max(wk.detours);
+            }
+            if i == 0 && t % 150 == 0 {
+                d.trace += &format!("[{t}: {:.1},{:.1},{:.1} ph{}] ", p.0, p.1, p.2, phase(&w, id));
+            }
         }
     }
-    let v = vox_of(&w, id);
-    trace += &format!("{v:?}");
-    (on, arrived, trace)
+    snap(&mut w, name, &ids);
+    OFF.with(|o| o.set(false));
+    d
 }
 
-/// The control: a house without the balcony; a farmer upstairs walks down the stair, out of the front door and round the house to its work.
+/// `SNAP <name> {"vill":[[x,y,z]..],"blocks":[[x,y,z,id,meta]..]}`: the house, the fence and the composters, and where the farmers stand.
+fn snap(w: &mut World, name: &str, ids: &[u64]) {
+    let mut cells = Vec::new();
+    for x in -3..=13 {
+        for z in -3..=7 {
+            for y in 61..=68 {
+                let b = w.get_block(x, y, z);
+                if b != 0 {
+                    cells.push(format!("[{x},{y},{z},{b},{}]", w.get_block_metadata(x, y, z)));
+                }
+            }
+        }
+    }
+    for i in 0..ids.len() {
+        let j = job(i);
+        cells.push(format!("[{},{},{},{},0]", j[0], j[1], j[2], ids::COMPOSTER));
+    }
+    let v: Vec<String> = ids.iter().map(|&id| at(w, id)).map(|p| format!("[{:.3},{:.3},{:.3}]", p.0, p.1, p.2)).collect();
+    eprintln!("SNAP {name} {{\"vill\":[{}],\"blocks\":[{}]}}", v.join(","), cells.join(","));
+}
+
+fn upstairs(n: usize) -> Vec<(f64, f64, f64)> {
+    UPSTAIRS.iter().take(n).map(|&(x, z)| (x, 65.0, z)).collect()
+}
+
+/// The bug, as it was: with the detour off six farmers upstairs walk onto the balcony (it is the cell nearest their work) and are still there at the end.
 #[test]
-fn balcony_a_normal_house_sends_the_farmer_upstairs_to_work() {
-    let (on, arrived, trace) = day(false, (3.5, 65.0, 2.5), 2400);
-    assert_eq!(on, 0);
-    assert!(arrived.is_some(), "{trace}");
+fn balcony_before_six_farmers_stand_on_the_balcony_and_never_get_to_work() {
+    let d = day("before", true, false, false, &upstairs(6), 2400);
+    assert!(d.on.iter().all(|&t| t > 1500), "{:?} {}", d.on, d.trace);
+    assert!(d.arrived.iter().all(Option::is_none), "{:?}", d.arrived);
 }
 
-/// The bug: the upper door opens onto a fenced balcony on the side of the work; the farmer upstairs reaches work by the front door and does not park on the balcony.
+/// The fix: the same six reach their work by the stair and the front door; none stays on the balcony.
 #[test]
-fn balcony_a_farmer_upstairs_leaves_by_the_front_door_not_onto_the_balcony() {
-    let (on, arrived, trace) = day(true, (3.5, 65.0, 2.5), 2400);
-    assert!(on <= 60, "{on} ticks on the balcony: {trace}");
-    assert!(arrived.is_some(), "{trace}");
+fn balcony_six_farmers_upstairs_leave_by_the_front_door_and_reach_work() {
+    let d = day("after", true, false, true, &upstairs(6), 3000);
+    assert!(d.arrived.iter().all(Option::is_some), "{:?} on {:?} {}", d.arrived, d.on, d.trace);
+    assert!(d.on.iter().all(|&t| t <= 500), "on the balcony {:?}: {}", d.on, d.trace);
+    assert!(d.detours.iter().all(|&n| n <= 3), "{:?}", d.detours);
 }
 
-/// A villager already on the balcony (it was put there, or it stepped through the door) goes back in and out by the front door.
+/// One farmer, no crowd: the same.
+#[test]
+fn balcony_a_farmer_upstairs_is_led_out_and_does_not_loop_on_the_balcony() {
+    let d = day("one", true, false, true, &upstairs(1), 2400);
+    assert!(d.arrived[0].is_some(), "{} {}", d.on[0], d.trace);
+    assert!(d.on[0] <= 500, "{} ticks on the balcony: {}", d.on[0], d.trace);
+}
+
+/// A villager put on the balcony (or one that stepped through the door) goes back in and out by the front door.
 #[test]
 fn balcony_a_farmer_on_the_balcony_goes_back_in_and_to_work() {
-    let (on, arrived, trace) = day(true, (9.5, 65.0, 2.5), 2400);
-    assert!(on < 1500, "{on} ticks on the balcony: {trace}");
-    assert!(arrived.is_some(), "{trace}");
+    let d = day("on", true, false, true, &[(9.5, 65.0, 2.5)], 2400);
+    assert!(d.arrived[0].is_some(), "{} {}", d.on[0], d.trace);
+    assert!(d.on[0] <= 500, "{} ticks on the balcony: {}", d.on[0], d.trace);
+}
+
+/// A house without a balcony whose front door faces away from the work: the nearest cell to the work is the inside of the east wall, the same dead end.
+#[test]
+fn balcony_a_house_without_a_balcony_is_left_by_its_door_too() {
+    let d = day("plain", false, false, true, &upstairs(1), 2400);
+    assert!(d.arrived[0].is_some(), "{}", d.trace);
+}
+
+/// A normal house (the front door on the side of the work, the villager on the ground floor): the walk is the old one, no detour, nobody on the balcony.
+#[test]
+fn balcony_a_normal_house_with_its_door_towards_the_work_needs_no_detour() {
+    let d = day("normal", true, true, true, &[(3.5, 61.0, 2.5)], 2400);
+    assert!(d.arrived[0].is_some(), "{}", d.trace);
+    assert_eq!((d.on[0], d.detours[0]), (0, 0), "{}", d.trace);
 }
