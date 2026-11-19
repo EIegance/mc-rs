@@ -420,7 +420,8 @@ impl World {
         };
         let (sx, sy, sz) = (f64::from(s.0) + 0.5, f64::from(s.1), f64::from(s.2) + 0.5);
         let d2 = (sx - f64::from(pos[0]) - 0.5).powi(2) + (sy - f64::from(pos[1]) - 0.5).powi(2) + (sz - f64::from(pos[2]) - 0.5).powi(2);
-        if self.vox_step_cell_ok(s.0, s.1, s.2) && d2 <= repair_reach2(sy, pos[1]) {
+        // (the stand rule's last resort is the target cell itself: a two-high hole is "standable" and is no stand at all)
+        if s != (pos[0], pos[1], pos[2]) && self.vox_step_cell_ok(s.0, s.1, s.2) && d2 <= repair_reach2(sy, pos[1]) {
             #[cfg(test)]
             dbg_reason(format!("ground stand {s:?} ok d2 {d2:.1}"));
             return Step::Normal;
