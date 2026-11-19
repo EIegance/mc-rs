@@ -54,13 +54,6 @@ fn hp(w: &World, id: u64) -> f32 {
     }
 }
 
-fn attacker_of(w: &World, id: u64) -> Option<u64> {
-    match w.entity_map.get(&id) {
-        Some(Entity::PathMob(m)) => m.living.attacker,
-        _ => None,
-    }
-}
-
 fn living(w: &World, id: u64) -> &LivingBase {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => &m.living,
@@ -210,7 +203,7 @@ fn voxguard_an_attack_on_the_village_wakes_the_sleeping_guards_who_arm_and_defen
     run(&mut w, 2000, 100);
     assert!(vox_of(&w, g).flags & flag::SLEEPING_NOW != 0, "asleep first");
     assert_eq!(vox_of(&w, g).duty, duty::OFF);
-    let z = zombie_next_to(&mut w, -19.5, -20.5);
+    zombie_next_to(&mut w, -19.5, -20.5);
     let mut geared_at = None;
     let mut nearest = f64::MAX;
     for t in 0..400 {
