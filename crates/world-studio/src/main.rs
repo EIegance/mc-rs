@@ -563,6 +563,12 @@ impl App {
                 self.apply_env_sets(&sets);
             }
         }
+        // (screenshots) MC_STUDIO_NEW_SURFACE=1: the "New surface biome" button pressed once
+        if var("MC_STUDIO_NEW_SURFACE").is_some() {
+            if let Some((op, _)) = surface::add_surface_biome(self.editor.doc(), &self.reg_names) {
+                self.apply(vec![op], 0.0);
+            }
+        }
         self.live_hook = var("MC_STUDIO_LIVE").map(|v| v.eq_ignore_ascii_case("activate"));
         if let Some(name) = var("MC_STUDIO_PAGE") {
             if let Some(p) = shell::page_by_name(&name) {
