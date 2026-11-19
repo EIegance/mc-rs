@@ -105,12 +105,16 @@ pub mod section_class {
     pub const MINECART: u8 = 8;
     pub const ITEM: u8 = 16;
     pub const OTHER: u8 = 32;
+    /// A second bit of the mobs a villager (or a creeper) flees from: zombies, zombie pigmen and ocelots (their kind never changes). Such an entry is `MOB | FLEE`, so every
+    /// `MOB` query sees it as before; the flee goals scan with this bit alone and skip the sections that hold none (a village without a zombie: no scan).
+    pub const FLEE: u8 = 64;
     pub const ALL: u8 = 0xFF;
 
     /// The group of an entity.
     pub fn of(e: &Entity) -> u8 {
         match e {
             Entity::Player(_) => PLAYER,
+            Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman | crate::entity::MobKind::Ocelot) => MOB | FLEE,
             Entity::PathMob(_) | Entity::Bat(_) => MOB,
             Entity::Boat(_) => BOAT,
             Entity::Minecart(_) => MINECART,
@@ -936,7 +940,7 @@ impl World {
         }
         if e.base().in_chunk {
             e.base_mut().ticks += 1;
-            let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut e {
+            let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut *e {
                 Entity::Player(p) if p.base.vehicle.is_some() => {
                     // Entity.rideTick: the vehicle moves the rider
                     let mut tick = |w: &mut World, pl: &mut PlayerEntity| w.player_server_tick(pl, &mut player_tick);
@@ -980,7 +984,7 @@ impl World {
             if bad(b.z) {
                 b.z = b.prev_z;
             }
-            match &mut e {
+            match &mut *e {
                 Entity::Arrow(a) => {
                     if bad(a.pitch as f64) {
                         a.pitch = a.last_pitch;
@@ -1049,13 +1053,13 @@ impl World {
         // tick's scratch copy as before; an entity that left the map during its tick is put back)
         match self.entity_map.get_mut(&id) {
             Some(slot) => {
-                std::mem::swap(slot, &mut e);
+                std::mem::swap(slot, &mut *e);
                 if self.entity_scratch.len() < 32 {
                     self.entity_scratch.push(e);
                 }
             }
             None => {
-                self.entity_map.insert(id, e);
+                self.entity_map.insert(id, *e);
             }
         }
         // the vehicle ticks its rider (`World.tickEntity(entity.rider)`), or lets it go
@@ -1077,22 +1081,22 @@ impl World {
     /// same kind that an earlier tick replaced is overwritten (`Clone::clone_from` reuses its buffers), else a fresh clone. A mob's heavy
     /// fields (goals, navigation, attribute modifiers: [`Held`](crate::entity::Held)) are not copied but handed over: the working copy
     /// owns the real ones and the map's entity keeps hollow husks until the tick puts the working copy back.
-    fn entity_working_copy(&mut self, id: u64) -> Entity {
+    fn entity_working_copy(&mut self, id: u64) -> Box<Entity> {
         let src = self.entity_map.get_mut(&id).expect("the entity to tick");
         let d = std::mem::discriminant(&*src);
-        let mut w = match self.entity_scratch.iter().rposition(|s| std::mem::discriminant(s) == d) {
+        let mut w = match self.entity_scratch.iter().rposition(|s| std::mem::discriminant(&**s) == d) {
             Some(i) => {
                 let mut e = self.entity_scratch.swap_remove(i);
-                if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut e, &mut *src) {
+                if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut *e, &mut *src) {
                     a.clone_light(b);
                 } else {
-                    e.clone_from(src);
+                    (*e).clone_from(src);
                 }
                 e
             }
-            None => src.clone(),
+            None => Box::new(src.clone()),
         };
-        if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut w, src) {
+        if let (Entity::PathMob(a), Entity::PathMob(b)) = (&mut *w, src) {
             a.exchange_heavy(b);
         }
         w
