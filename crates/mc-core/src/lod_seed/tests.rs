@@ -831,9 +831,10 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
     // (the highest non-snow block of the sample, the snow layers and how many lie under `above`, the solid blocks at or over it)
     let sample = |i: &SeedInfo, above: i32| {
         let mut s = Sampler::new(i).unwrap();
-        let (mut snow, mut low, mut tops, mut max_y) = (0usize, 0usize, 0usize, 0i32);
+        let (mut snow, mut low, mut tops, mut max_y, mut with_cells) = (0usize, 0usize, 0usize, 0i32, 0usize);
         for (cx, cz) in [(0, 0), (3, 1), (-4, 2), (6, -5), (9, 9), (-8, -8), (12, 3), (2, 14)] {
             let c = s.column(cx, cz);
+            with_cells += usize::from(s.cells.is_some());
             for (si, slab) in c.slabs.iter().enumerate() {
                 let Some(v) = slab else { continue };
                 for (i, &vox) in v.iter().enumerate() {
@@ -848,14 +849,14 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
                 }
             }
         }
-        (snow, low, tops, max_y)
+        (snow, low, tops, max_y, with_cells)
     };
-    let (warm, _, _, max_y) = sample(&hills(None), 0);
+    let (warm, _, _, max_y, _) = sample(&hills(None), 0);
     assert_eq!(warm, 0, "extreme hills at 0.2 never snow without a band");
     // (the band starts a few blocks under the highest ground of the sample: only the peaks are cold)
     let above = max_y - 6;
-    let (banded, low, tops, _) = sample(&hills(Some(above)), above);
+    let (banded, low, tops, _, with_cells) = sample(&hills(Some(above)), above);
     assert!(tops > 20, "the test land reaches the band: {tops} blocks at y >= {above} (highest {max_y})");
-    assert!(banded > 0, "the cold band snows: {banded}");
+    assert!(banded > 0, "the cold band snows: {banded} (chunks with band cells: {with_cells} of 8, band from y {above})");
     assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
