@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// The volume of the door sound of a door or gate a villager moves with the overhaul on (playtest 0.7.16 item 10: about half of vanilla's 1.0; a constant, no setting).
-pub(crate) const VILLAGER_DOOR_VOLUME: f32 = 0.5;
+/// The volume of the door sound of a door or gate a villager moves with the overhaul on: vanilla's 1.0. The sound is tagged as a villager's door and the client's
+/// Villager Sounds > Doors slider (VOX-SND, 25 % by default: playtest 0.7.16 item 10 found half of vanilla's too loud) sets its loudness.
+pub(crate) const VILLAGER_DOOR_VOLUME: f32 = 1.0;
 
 impl World {
     /// `DoorItem.place(world, x, y, z, metadata, block)`: the hinge side from solid blocks and doors beside it, both
@@ -113,7 +114,7 @@ impl World {
             return;
         }
         let pitch = 0.9 + 0.025 * ((x.wrapping_mul(31) ^ z.wrapping_mul(17) ^ y).rem_euclid(5)) as f32;
-        let name = if open { "random.door_open" } else { "random.door_close" };
+        let name = crate::villager_sound::tagged(crate::villager_sound::Kind::Doors, if open { "random.door_open" } else { "random.door_close" });
         self.entity_notify(EntityEvent::Sound { name, x: f64::from(x) + 0.5, y: f64::from(y) + 0.5, z: f64::from(z) + 0.5, volume: VILLAGER_DOOR_VOLUME, pitch, except: None });
     }
 

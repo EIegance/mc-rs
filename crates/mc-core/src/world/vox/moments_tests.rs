@@ -30,7 +30,7 @@ fn statuses(w: &World, status: i8) -> usize {
 }
 
 fn sounds(w: &World, name: &str) -> usize {
-    w.entity_events.iter().filter(|e| matches!(e, EntityEvent::Sound { name: n, .. } if *n == name)).count()
+    w.entity_events.iter().filter(|e| matches!(e, EntityEvent::Sound { name: n, .. } if crate::villager_sound::split(n).1 == name)).count()
 }
 
 #[test]

@@ -314,6 +314,9 @@ impl SettingsScreen {
         if model::parse_page(&n) == Some(mc_settings::PageId::Sounds) {
             return Some(Box::new(crate::sound_screen::SoundScreen::open()));
         }
+        if model::parse_page(&n) == Some(mc_settings::PageId::VillagerSounds) {
+            return Some(Box::new(crate::sound_screen::SoundScreen::villagers()));
+        }
         crate::inv_sort_screen::named(&n).or_else(|| model::parse_page(&n).and_then(model::place_of).map(|(p, c)| Box::new(Self::at(p, c)) as Box<dyn Screen>))
     }
 

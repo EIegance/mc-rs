@@ -16,6 +16,8 @@
 //! where 1.6.4 uses one name for several sources (`random.bow` for a player and a skeleton, `random.fuse` for TNT and a creeper) the
 //! commoner source of the modern game decides. The table is [`category_of`].
 
+use mc_core::villager_sound;
+
 /// A volume slider of the "Music & Sounds" screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -132,11 +134,13 @@ pub fn factor(percent: u8) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mix {
     levels: [f32; 10],
+    /// VOX-SND: the shares of the villagers' sounds, on top of their category and Master (see `mc_core::villager_sound`); 1.0 each unless set.
+    villagers: [f32; 6],
 }
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix { levels: [1.0; 10] }
+        Mix { levels: [1.0; 10], villagers: [1.0; 6] }
     }
 }
 
@@ -146,7 +150,31 @@ impl Mix {
         for (f, p) in levels.iter_mut().zip(l) {
             *f = factor(*p);
         }
-        Mix { levels }
+        Mix { levels, villagers: [1.0; 6] }
+    }
+
+    /// The same with the levels of the Villager Sounds screen.
+    pub fn with_villagers(mut self, l: &villager_sound::Levels) -> Mix {
+        for (f, p) in self.villagers.iter_mut().zip(l) {
+            *f = factor(*p);
+        }
+        self
+    }
+
+    /// The share of a kind of villager sound (1.0 at 100 %).
+    pub fn villager(&self, k: villager_sound::Kind) -> f32 {
+        self.villagers[k.index()]
+    }
+
+    /// The factor for the sound `name` as it comes off the wire: the category of its plain name times Master, times the share of the villager kind it is
+    /// tagged with or its name tells (`None`: not a villager's, the factor is the category's alone, bit for bit).
+    pub fn sound_gain(&self, name: &str) -> f32 {
+        let plain = villager_sound::split(name).1;
+        let g = self.gain(category_of(plain));
+        match villager_sound::kind_of(name) {
+            Some(k) => g * self.villager(k),
+            None => g,
+        }
     }
 
     /// The factor for a sound of `c`: its level times Master's (Master itself: only its own level).
@@ -156,6 +184,19 @@ impl Mix {
             _ => self.levels[c.index()] * self.levels[0],
         }
     }
+}
+
+/// The levels of the Villager Sounds screen now (VOX-SND): the store's words of the `sound_villager_*` keys, the default for a key without a valid one.
+pub fn villager_levels() -> villager_sound::Levels {
+    crate::settings_store::with(|st| {
+        let mut l = villager_sound::DEFAULTS;
+        for (k, slot) in villager_sound::ALL.into_iter().zip(l.iter_mut()) {
+            if let Some(p) = st.get(k.key()).and_then(|w| w.trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
+                *slot = p;
+            }
+        }
+        l
+    })
 }
 
 /// The category of the sound `name` (a 1.6.4 sound name as `SoundEngine.play` gets it). The first rule that matches wins; a name no rule
@@ -337,6 +378,71 @@ mod tests {
         ] {
             assert_eq!(category_of(name), want, "{name}");
         }
+    }
+
+    #[test]
+    fn each_kind_of_villager_sound_has_its_own_slider() {
+        use villager_sound::{tagged, Kind};
+        for k in villager_sound::ALL {
+            // one slider at 50 %, the rest at 100 %: only the sounds of that kind are halved
+            let mut l = [100u8; 6];
+            l[k.index()] = 50;
+            let m = Mix::from_levels(&VANILLA).with_villagers(&l);
+            for other in villager_sound::ALL {
+                let want = if other == k { 0.5 } else { 1.0 };
+                assert_eq!(m.sound_gain(tagged(other, "random.pop")), want * m.gain(Category::Players), "{k:?} slider, {other:?} sound");
+            }
+            assert_eq!(m.sound_gain("random.pop"), m.gain(Category::Players), "an untagged pop is no villager's");
+        }
+    }
+
+    #[test]
+    fn a_villager_sound_keeps_its_category_and_master_and_a_players_door_is_untouched() {
+        let mut l = VANILLA;
+        l[Category::Master.index()] = 80;
+        l[Category::Blocks.index()] = 50;
+        let m = Mix::from_levels(&l).with_villagers(&villager_sound::DEFAULTS);
+        // the villager's door: Blocks x Master x the Doors slider (25 %)
+        assert_eq!(m.sound_gain(tagged_door()), 0.5f32 * 0.8 * 0.25);
+        // the player's door (and redstone's): the category and Master alone
+        assert_eq!(m.sound_gain("random.door_open"), 0.5f32 * 0.8);
+        assert_eq!(m.sound_gain("random.door_close"), 0.5f32 * 0.8);
+        // the voices follow Friendly, the bell Blocks, by name
+        assert_eq!(m.sound_gain("mob.villager.haggle"), 0.8);
+        assert_eq!(m.sound_gain("bp.bell.ring"), 0.5f32 * 0.8);
+        // 0 % silences the kind alone
+        let m = Mix::from_levels(&VANILLA).with_villagers(&[100, 0, 100, 100, 100, 100]);
+        assert_eq!(m.sound_gain(tagged_door()), 0.0);
+        assert_eq!(m.sound_gain("random.door_open"), 1.0);
+    }
+
+    fn tagged_door() -> &'static str {
+        villager_sound::tagged(villager_sound::Kind::Doors, "random.door_open")
+    }
+
+    #[test]
+    fn at_100_percent_a_villager_sound_has_the_vanilla_gain_bit_for_bit() {
+        let m = Mix::from_levels(&VANILLA).with_villagers(&[100; 6]);
+        for name in ["mob.villager.idle", "bp.bell.ring", "random.door_open"] {
+            assert_eq!(m.sound_gain(name).to_bits(), Mix::from_levels(&VANILLA).gain(category_of(name)).to_bits(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_villager_levels_default_to_100_and_the_doors_to_25_without_a_file() {
+        crate::settings_store::install(crate::settings_store::Store::new(std::collections::HashMap::new(), None));
+        assert_eq!(villager_levels(), [100, 25, 100, 100, 100, 100]);
+        // the registry rows say the same (the key, the default and the range)
+        for k in villager_sound::ALL {
+            let row = mc_settings::setting(k.key()).expect("a registry row");
+            assert_eq!(row.default_value(false, false), Some(if k == villager_sound::Kind::Doors { "25" } else { "100" }), "{}", k.key());
+            assert!(row.accepts("0") && row.accepts("100") && !row.accepts("101"), "{}", k.key());
+        }
+        // a file's words are the levels; a word out of range or no number is the default
+        let file: std::collections::HashMap<String, String> =
+            [("sound_villager_doors", "60"), ("sound_villager_work", "0"), ("sound_villager_bell", "250"), ("sound_villager_voices", "loud")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        crate::settings_store::install(crate::settings_store::Store::new(file, None));
+        assert_eq!(villager_levels(), [100, 60, 100, 0, 100, 100]);
     }
 
     #[test]

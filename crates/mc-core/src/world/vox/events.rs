@@ -166,7 +166,7 @@ impl World {
             return;
         }
         super::schedule::vox_mut(ax).flags &= !(flag::LEVEL_UP_SHOW | flag::LEVEL_DOWN_SHOW);
-        let (status, sound, volume) = if up { (14, "random.orb", 0.5) } else { (13, "mob.villager.no", 1.0) };
+        let (status, sound, volume) = if up { (14, crate::villager_sound::tagged(crate::villager_sound::Kind::Voices, "random.orb"), 0.5) } else { (13, "mob.villager.no", 1.0) };
         for _ in 0..3 {
             self.entity_notify(EntityEvent::Status { entity: e.network_id, status });
         }
@@ -579,7 +579,7 @@ impl World {
                 if tod >= from {
                     if let Some(i) = self.vox_step(steps_key, now, 40, n) {
                         if kind == show_kind::PROMOTION {
-                            self.vox_sound_at(target, "random.levelup", 1.0, 1.0);
+                            self.vox_sound_at(target, crate::villager_sound::tagged(crate::villager_sound::Kind::Bell, "random.levelup"), 1.0, 1.0);
                         }
                         self.vox_launch_rocket(target, i as usize);
                     }

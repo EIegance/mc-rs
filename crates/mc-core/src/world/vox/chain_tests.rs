@@ -153,7 +153,7 @@ fn vox_a53_an_armorer_makes_pieces_for_the_lacking_post_and_walks_one_over() {
     let sv = super::walk_tests::vox_of(&w, id);
     assert_eq!(store_ids(&w, KILN), Vec::<(i32, i32)>::new(), "post {:?}, flags {:#x}, carry {:?}, to {:?}, t {t}", store_ids(&w, POST), sv.flags, sv.carry, sv.to);
     assert!(vox_of_carry(&w, id).is_none(), "nothing left in the hands");
-    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name: "random.pop", .. })), "the drop-off is heard");
+    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if crate::villager_sound::kind_of(name) == Some(crate::villager_sound::Kind::Work) && crate::villager_sound::split(name).1 == "random.pop")), "the drop-off is heard");
 }
 
 fn vox_of_carry(w: &World, id: u64) -> Option<ItemStack> {

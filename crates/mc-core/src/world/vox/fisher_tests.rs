@@ -147,8 +147,11 @@ fn vox_fisher_walks_to_the_bank_casts_into_the_water_and_brings_in_the_days_catc
     assert!((quota..=quota + 1).contains(&fish_today(&v, 0)), "the day's catch (a big one lands one more): {}", fish_today(&v, 0));
     assert!(count_item(&v.inventory, 350) >= quota, "the catch is in the pocket as cooked fish: {:?}", v.inventory);
     assert_eq!(v.hook, 0, "the line is wound up");
-    let sound = |n: &str| w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if *name == n));
+    let sound = |n: &str| w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if crate::villager_sound::split(name).1 == n));
     assert!(sound("random.bow") && sound("liquid.splash") && sound("random.splash"), "the cast, the bobber landing and the bite are heard");
+    // (VOX-SND: the fisher's sounds are the Work slider's, never heard under a plain name)
+    assert!(w.heard.iter().all(|e| !matches!(e, EntityEvent::Sound { name: "random.bow" | "liquid.splash" | "random.splash", .. })), "{:?}", w.heard);
+    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if crate::villager_sound::kind_of(name) == Some(crate::villager_sound::Kind::Work))));
     // the catch is in: no more fishing today, it works at its station (where the store takes the catch on)
     let back = run_until(&mut w, done.unwrap() + 1, 600, |w| dist(at(w, id), 2.5, 0.5) <= 4.5 && vox_of(w, id).activity == act::WORK);
     assert!(back.is_some(), "back at the station");

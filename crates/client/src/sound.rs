@@ -697,6 +697,9 @@ impl SoundEngine {
         if self.sound_volume == 0.0 {
             return;
         }
+        // (VOX-SND: a name the server tagged as a villager's sound plays as its plain name; the villager's slider joins the gain below)
+        let tagged = id;
+        let id = mc_core::villager_sound::split(id).1;
         let file = match self.sounds.get_random(id).map(str::to_string) {
             Some(f) => f,
             // (BP-1: a name 1.6.4 has no file for; nothing is drawn when there is none)
@@ -709,7 +712,7 @@ impl SoundEngine {
             return;
         }
         // (EXT-SND: a category at 0 plays nothing, and does not take a channel)
-        let cat = self.mix.gain(category_of(id));
+        let cat = self.mix.sound_gain(tagged);
         if cat == 0.0 {
             return;
         }
@@ -1787,6 +1790,24 @@ mod tests {
         e.play("dig.stone", 0.0, 0.0, 0.0, 1.0, 1.0);
         e.play_gui("random.click", 1.0, 1.0);
         assert_eq!(seen.lock().unwrap().voices.len(), 1, "Master 0 silences even the click of a button");
+    }
+
+    #[test]
+    fn the_villager_sliders_scale_only_the_sounds_a_villager_caused() {
+        use mc_core::villager_sound::{tagged, Kind};
+        let (mut e, seen) = spy_engine(&["sound/random/door_open.ogg", "sound/random/bow.ogg", "sound/random/pop.ogg", "sound/mob/villager/idle1.ogg"]);
+        // voices 50 %, doors 25 %, bell 100 %, work 10 %, guards 0 %, children 100 %
+        e.mix = Mix::default().with_villagers(&[50, 25, 100, 10, 0, 100]);
+        e.play("random.door_open", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play(tagged(Kind::Doors, "random.door_open"), 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play("mob.villager.idle", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play(tagged(Kind::Work, "random.pop"), 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play(tagged(Kind::Guards, "random.bow"), 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play("random.bow", 0.0, 0.0, 0.0, 1.0, 1.0);
+        let g: Vec<f32> = seen.lock().unwrap().voices.iter().map(|v| v.gain).collect();
+        // a player's door and bow are untouched; the guard's bow at 0 % plays nothing and takes no channel
+        assert_eq!(g, [1.0, 0.25, 0.5, 0.1, 1.0]);
+        assert_eq!(e.log.len(), 5, "the tag never reaches the log: the sound plays under its plain name");
     }
 
     #[test]

@@ -663,7 +663,7 @@ impl World {
                 let pitch = Self::living_sound_pitch(l);
                 if let (Some(name), true) = (horse_name.or(l.death_sound), l.sends_sounds) {
                     let v = l.sound_volume;
-                    w.living_sound(e, name, v, pitch);
+                    w.living_sound(e, crate::villager_sound::child_voice(name, l.baby), v, pitch);
                 }
             }
             if w.backports.is(mc_backports::Feature::PetDeath) {
@@ -675,7 +675,7 @@ impl World {
             let pitch = Self::living_sound_pitch(l);
             if let (Some(name), true) = (horse_name.or(l.hurt_sound), l.sends_sounds) {
                 let v = l.sound_volume;
-                w.living_sound(e, name, v, pitch);
+                w.living_sound(e, crate::villager_sound::child_voice(name, l.baby), v, pitch);
             }
         }
         true
@@ -2133,7 +2133,8 @@ impl World {
             // silent on a client (`playLivingSound` -> `World.playSound(entity, ...)`: its listener is empty); the draws above are made
             return;
         }
-        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
+        // (VOX-SND: a baby villager's voice is the Children slider's)
+        self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::child_voice(name, c.living.baby), x, y, z, volume, pitch, except: None });
     }
 
     /// `new <Kind>Entity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73); the

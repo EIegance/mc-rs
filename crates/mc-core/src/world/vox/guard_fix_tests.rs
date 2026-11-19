@@ -293,12 +293,16 @@ fn voxguard_a_villagers_door_is_half_as_loud() {
     door(&mut w);
     w.log_sounds = true;
     w.door_update_open_state_by(0, 61, 0, true, true);
-    let vol: Vec<f32> = w.heard.iter().filter_map(|e| if let EntityEvent::Sound { name: "random.door_open", volume, .. } = e { Some(*volume) } else { None }).collect();
+    // (VOX-SND: the sound is tagged as a villager's door at vanilla's volume; the client's Doors slider (25 % by default) makes it quieter)
+    use crate::villager_sound::{kind_of, split, Kind};
+    let vol: Vec<f32> = w.heard.iter().filter_map(|e| if let EntityEvent::Sound { name, volume, .. } = e { (split(name).1 == "random.door_open").then_some(*volume) } else { None }).collect();
     assert_eq!(vol, [super::super::village_blocks::VILLAGER_DOOR_VOLUME]);
-    assert!((0.4..=0.6).contains(&vol[0]));
+    assert_eq!(vol[0], 1.0);
+    assert!(w.heard.iter().all(|e| !matches!(e, EntityEvent::Sound { name: "random.door_open", .. })), "never under the plain name");
+    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if kind_of(name) == Some(Kind::Doors))));
     w.heard.clear();
     w.door_update_open_state_by(0, 61, 0, false, true);
-    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name: "random.door_close", .. })));
+    assert!(w.heard.iter().any(|e| matches!(e, EntityEvent::Sound { name, .. } if split(name) == (Some(Kind::Doors), "random.door_close"))));
     // a player's door (and redstone's): the vanilla event, full volume
     w.heard.clear();
     w.door_update_open_state(0, 61, 0, true);

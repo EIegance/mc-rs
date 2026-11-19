@@ -195,7 +195,7 @@ impl World {
                 let star = self.vox.as_ref().is_some_and(|w| w.rt.life.star.get(&vid) == Some(&e.id));
                 super::show::set_event_activity(ax, if star { act::WORK } else { act::CELEBRATE });
                 if let Some(i) = self.vox_moment_step(vid, 60, 1) {
-                    self.vox_sound_at(target, "random.levelup", 1.0, 1.0);
+                    self.vox_sound_at(target, crate::villager_sound::tagged(crate::villager_sound::Kind::Bell, "random.levelup"), 1.0, 1.0);
                     self.vox_launch_rocket(target, i as usize);
                 }
             }
