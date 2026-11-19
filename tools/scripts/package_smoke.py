@@ -9,7 +9,8 @@ before they are packed, because no gate ever runs that build.
 
 A failure is a crash / panic in a log, a crash report, a non-zero exit, a client that never printed the quit step or the Vulkan line, a
 world without level.dat, a validation error count above 0 (only when the layer is switched on: `validation=True`, the user's PC has none),
-or the time budget (`BUDGET` seconds for everything). Only the processes started here are killed (their pids), never by name.
+or the time budget (`BUDGET` seconds of running time for everything; the time spent waiting for the PC game slot (pc_gate: popen blocks
+until a slot is free, e.g. behind an exclusive benchmark) is not part of it, but one wait is capped by `GATE_WAIT_CAP`). Only the processes started here are killed (their pids), never by name.
 The window never takes focus (bgproc: MC_NO_FOCUS=1, SW_SHOWNOACTIVATE). Nothing here runs in land / preland.
 """
 import os
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bgproc  # noqa: E402
 
 BUDGET = 120.0
+GATE_WAIT_CAP = 1800.0  # one wait for a PC game slot (30 min); longer is a problem, not a smoke timeout
 SEED = 3
 # ~120 frames, the inventory (survival / creative screen) opens and closes, then the client quits (and saves)
 WORLD_STEPS = "wait:120|inv|untilscreen|wait:20|esc|wait:20|quit"
@@ -107,7 +109,27 @@ def _client(popen, exe, jar, game, log, args, validation):
         return popen(cmd, cwd=str(game), env=env, stdout=f, stderr=subprocess.STDOUT)
 
 
-def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgproc.popen_background, free_port=free_port):
+class _Clock:
+    """The shared deadline; the time `popen` spends waiting for a PC gate slot pushes it back (the budget counts running time only)."""
+
+    def __init__(self, budget, cap):
+        self.deadline = time.monotonic() + budget
+        self.cap = cap
+        self.too_long = None
+
+    def gated(self, popen):
+        def start(*a, **kw):
+            t0 = time.monotonic()
+            proc = popen(*a, **kw)
+            waited = time.monotonic() - t0
+            if waited > self.cap and self.too_long is None:
+                self.too_long = waited
+            self.deadline += waited
+            return proc
+        return start
+
+
+def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgproc.popen_background, free_port=free_port, gate_cap=GATE_WAIT_CAP):
     """Runs both smoke steps; returns the list of problems. `popen` starts a process (tests pass a fake)."""
     work = Path(work)
     shutil.rmtree(work, ignore_errors=True)
@@ -115,7 +137,8 @@ def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgpr
     for f in (client, server, jar):
         if not Path(f).is_file():
             return [f"smoke: missing {f}"]
-    deadline = time.monotonic() + budget
+    clock = _Clock(budget, gate_cap)
+    popen = clock.gated(popen)
     started = []
     problems = []
     try:
@@ -123,7 +146,9 @@ def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgpr
         game = work / "game-sp"
         p = _client(popen, client, jar, game, work / "client-sp.log", ["--open", f"new:{SEED}:creative", "--do", WORLD_STEPS], validation)
         started.append(p)
-        ended = _wait(p, deadline)
+        if clock.too_long:
+            return [f"smoke: waited {clock.too_long:.0f} s for a PC game slot (cap {gate_cap:.0f} s)"]
+        ended = _wait(p, clock.deadline)
         if not ended:
             _kill(p)
         problems += client_problems("client (new world)", p.returncode, not ended, _read(work / "client-sp.log"), game, "quit",
@@ -140,14 +165,18 @@ def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgpr
                          "--jar", str(jar), "--seed", str(SEED), "--view", "4"],
                         cwd=str(sdir), stdin=subprocess.PIPE, stdout=f, stderr=subprocess.STDOUT, text=True)
         started.append(srv)
+        if clock.too_long:
+            return [f"smoke: waited {clock.too_long:.0f} s for a PC game slot (cap {gate_cap:.0f} s)"]
         while "Listening on" not in _read(slog):
-            if srv.poll() is not None or time.monotonic() > deadline:
+            if srv.poll() is not None or time.monotonic() > clock.deadline:
                 return [f"mc_serve: did not start listening ({'exited ' + str(srv.returncode) if srv.poll() is not None else 'timed out'})"] + log_problems("mc_serve", _read(slog))
             time.sleep(0.2)
         game = work / "game-mp"
         c = _client(popen, client, jar, game, work / "client-mp.log", ["--connect", f"127.0.0.1:{port}", "--do", CONNECT_STEPS], validation)
         started.append(c)
-        ended = _wait(c, deadline)
+        if clock.too_long:
+            return [f"smoke: waited {clock.too_long:.0f} s for a PC game slot (cap {gate_cap:.0f} s)"]
+        ended = _wait(c, clock.deadline)
         if not ended:
             _kill(c)
         problems += client_problems("client (join)", c.returncode, not ended, _read(work / "client-mp.log"), game, "quit", validation=validation)
@@ -157,7 +186,7 @@ def smoke(client, server, jar, work, validation=False, budget=BUDGET, popen=bgpr
             srv.stdin.flush()
         except OSError:
             pass
-        if not _wait(srv, deadline):
+        if not _wait(srv, clock.deadline):
             problems.append("mc_serve: did not stop on 'stop'")
             _kill(srv)
         elif srv.returncode != 0:

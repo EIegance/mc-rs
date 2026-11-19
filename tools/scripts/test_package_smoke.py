@@ -2,6 +2,7 @@
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -66,6 +67,18 @@ class Rig:
         return FakeProc(self.client_code, hang=self.client_hang)
 
 
+class Waiting(Rig):
+    """pc_gate.popen blocks until a PC game slot is free: every start waits `delay` seconds first."""
+
+    def __init__(self, work, delay, **kw):
+        super().__init__(work, **kw)
+        self.delay = delay
+
+    def __call__(self, *a, **kw):
+        time.sleep(self.delay)
+        return super().__call__(*a, **kw)
+
+
 class Smoke(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -111,6 +124,19 @@ class Smoke(unittest.TestCase):
         p = self.run_smoke(rig, budget=0.3)
         self.assertEqual(len(p), 1)
         self.assertIn("timed out", p[0])
+
+    def test_the_gate_wait_is_not_part_of_the_budget(self):
+        self.assertEqual(self.run_smoke(Waiting(self.dir, delay=0.4), budget=0.3, gate_cap=5.0), [])
+
+    def test_a_hang_after_a_gate_wait_still_times_out(self):
+        p = self.run_smoke(Waiting(self.dir, delay=0.3, client_hang=True), budget=0.3, gate_cap=5.0)
+        self.assertEqual(len(p), 1)
+        self.assertIn("timed out", p[0])
+
+    def test_a_gate_wait_over_the_cap_is_a_problem(self):
+        p = self.run_smoke(Waiting(self.dir, delay=0.3), budget=5.0, gate_cap=0.1)
+        self.assertEqual(len(p), 1)
+        self.assertIn("PC game slot", p[0])
 
     def test_no_vulkan_line_no_quit_step_and_no_saved_world_fail(self):
         p = self.run_smoke(Rig(self.dir, client_log="[client] step: wait:120\n", saves=False))
