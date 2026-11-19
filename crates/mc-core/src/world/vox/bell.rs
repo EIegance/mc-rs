@@ -352,12 +352,13 @@ mod tests {
         assert_eq!((w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (85, 85), "the arm over the bell and the post's top");
         w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         w.set_block_with_metadata(11, 65, 10, 0, 0, 3);
-        // a fence post beside it with no room above: stands free
+        // a fence post beside it whose top holds another block (review: the post's top is cosmetic): the arm is placed all the same, it hangs
         w.set_block_with_metadata(11, 65, 10, 4, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
-        assert!(!w.bell_functions(10, 64, 10));
-        assert_eq!(w.get_block_metadata(10, 64, 10), vb::BELL_FREE);
+        assert!(w.bell_functions(10, 64, 10));
+        assert_eq!((w.get_block_metadata(10, 64, 10), w.get_block(10, 65, 10), w.get_block(11, 65, 10)), (vb::BELL_CEILING, 85, 4));
         w.set_block_with_metadata(11, 65, 10, 0, 0, 3);
+        w.set_block_with_metadata(10, 65, 10, 0, 0, 3);
         // free-standing: marked inert, and stays so (no migration again)
         w.set_block_with_metadata(11, 64, 10, 0, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 0, 3);
@@ -497,9 +498,9 @@ mod tests {
         w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
         assert!(w.bell_functions(10, 64, 10));
         assert_eq!((w.get_block(10, 65, 10), w.get_block_metadata(10, 64, 10)), (85, vb::BELL_CEILING));
-        // a torch above the bell cannot take the arm: the wall bell stays as it is and works (its side fence is there)
+        // water (not air, not replaceable, not solid) above the bell cannot take the arm: the wall bell stays as it is and works (its side fence is there)
         let mut w = village_with_bell(true);
-        w.set_block_with_metadata(10, 65, 10, 50, 0, 3);
+        w.set_block_with_metadata(10, 65, 10, 9, 0, 3);
         w.set_block_with_metadata(11, 64, 10, 85, 0, 3);
         w.set_block_with_metadata(10, 64, 10, BELL, 4, 3);
         assert!(w.bell_functions(10, 64, 10), "the legacy wall bell is kept");

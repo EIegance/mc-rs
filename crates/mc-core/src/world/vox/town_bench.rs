@@ -420,8 +420,8 @@ fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
     assert_eq!(got, EXPECTED_STATE, "a village decided differently after the rewrite");
 }
 
-// (VOX-GUARD fix, playtest 0.7.16: re-recorded on purpose: the guards' night rounds, the alert and the combat speed change what a village decides)
-const EXPECTED_STATE: [u64; 3] = [0x3a8a_ca97_59ef_612d, 0xff15_6776_ce90_5b36, 0x1701_9c27_d956_2d1e];
+// (VOX-GUARD fix, playtest 0.7.16: re-recorded on purpose: the guards' night rounds, the alert and the combat speed change what a village decides; integ-b23: re-recorded again on the merge with life-fix, scaffold and the review fixes, on purpose)
+const EXPECTED_STATE: [u64; 3] = [0x3a8a_ca97_59ef_612d, 0xa019_aadd_e70e_bdae, 0x35d2_1a36_44a5_b27b];
 
 /// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`), not on villagers; a column with a zombie has it, one without does not.
 #[test]
