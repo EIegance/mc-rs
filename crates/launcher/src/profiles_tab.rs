@@ -45,7 +45,7 @@ pub struct ProfilesTab {
 
 impl ProfilesTab {
     /// Draws the tab. Selecting a profile or a pack changes `settings`; the app saves them.
-    pub fn show(&mut self, ui: &mut egui::Ui, run: &Path, store: &mut ProfileStore, settings: &mut Settings) {
+    pub fn show(&mut self, ui: &mut egui::Ui, run: &Path, store: &mut ProfileStore, settings: &mut Settings, client_running: bool) {
         let ctx = ui.ctx().clone();
         if self.packs.is_none() {
             self.reload_packs(run);
@@ -204,12 +204,13 @@ impl ProfilesTab {
 
         self.show_stats(ui, run, &current.name);
         self.show_packs(ui, run, settings);
-        self.show_cache(ui, run, settings);
+        self.show_cache(ui, run, settings, client_running);
     }
 
     /// The terrain cache the Rust client keeps on disk (`<game folder>/lodcache/<server>/<world>`): sizes, delete one or all, and the age after which the launcher
     /// deletes the ones not opened any more when it starts.
-    fn show_cache(&mut self, ui: &mut egui::Ui, run: &Path, settings: &mut Settings) {
+    /// While the Rust client runs the delete buttons are greyed (deleting the open cache leaves holes in the distant terrain until the next join).
+    fn show_cache(&mut self, ui: &mut egui::Ui, run: &Path, settings: &mut Settings, client_running: bool) {
         use mc_core::lod_cache_admin as cache;
         let root = cache::cache_root(&run.join("client-rust"));
         theme::heading(ui, "Terrain cache");
@@ -226,7 +227,7 @@ impl ProfilesTab {
                 ui.label(&e.world);
                 ui.label(cache::human(e.bytes));
                 ui.label(ago(now, e.used));
-                if ui.button("Delete").clicked() {
+                if ui.add_enabled(!client_running, egui::Button::new("Delete")).on_disabled_hover_text("Close the game first").clicked() {
                     deleted = Some(cache::delete_entry(&root, e).map(|_| format!("Deleted {}", e.world)).map_err(|err| err.to_string()));
                 }
                 ui.end_row();
@@ -238,7 +239,7 @@ impl ProfilesTab {
         ui.horizontal(|ui| {
             ui.label(format!("Total: {}", cache::human(entries.iter().map(|e| e.bytes).sum())));
             let label = if self.confirm_delete_cache { "Really delete all?" } else { "Delete all" };
-            if ui.add_enabled(!entries.is_empty(), egui::Button::new(RichText::new(label).color(theme::err(ui)))).clicked() {
+            if ui.add_enabled(!entries.is_empty() && !client_running, egui::Button::new(RichText::new(label).color(theme::err(ui)))).on_disabled_hover_text(if client_running { "Close the game first" } else { "Nothing is cached." }).clicked() {
                 if self.confirm_delete_cache {
                     self.confirm_delete_cache = false;
                     deleted = Some(cache::delete_all(&root).map(|n| format!("Deleted {n} cached worlds")).map_err(|err| err.to_string()));

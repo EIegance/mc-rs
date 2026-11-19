@@ -135,7 +135,8 @@ impl App {
             }
             sync_profile(&mut settings, &store);
         }
-        // (the terrain cache folders the game has not opened for a while: pruned at start, off the UI thread)
+        // (the terrain cache folders the game has not opened for a while: pruned at start, off the UI thread. No client of this launcher runs yet, and a
+        // client of another instance has touched `used.txt` when it opened its cache, so its folder is never old: the prune cannot hit an open cache.)
         if let Ok(l) = &layout {
             let (dir, days) = (mc_core::lod_cache_admin::cache_root(&l.run_dir().join("client-rust")), settings.lod_cache_prune_days);
             std::thread::spawn(move || {
@@ -593,7 +594,7 @@ impl eframe::App for App {
             let run = layout.run_dir();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Profiles => {
-                    self.profiles_tab.show(ui, &run, &mut self.store, &mut self.settings);
+                    self.profiles_tab.show(ui, &run, &mut self.store, &mut self.settings, client_running);
                     sync_profile(&mut self.settings, &self.store);
                 }
                 Tab::Worlds => {
