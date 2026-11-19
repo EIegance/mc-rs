@@ -1483,6 +1483,19 @@ fn render_badge(ctx: &mut crate::entity_par::Ec, r: &Renderers, b: &crate::vox_s
 const TOOL_HAND: (f32, f32) = (0.25, -0.125);
 const TOOL_TILT: (f32, f32) = (-100.0, 45.0);
 
+// VOXLOOK-TEMP: knobs for the look iteration (removed before the land)
+fn tool_knobs() -> [f32; 8] {
+    let mut k = [TOOL_HAND.0, TOOL_HAND.1, TOOL_TILT.0, TOOL_TILT.1, 0.0, 0.5, -0.125, 0.0];
+    if let Ok(v) = std::env::var("MC_VOXLOOK_TOOL") {
+        for (i, p) in v.split(',').enumerate().take(8) {
+            if let Ok(f) = p.trim().parse() {
+                k[i] = f;
+            }
+        }
+    }
+    k
+}
+
 /// VOX alpha 2: the item a villager holds (its main hand) in front of the folded arms.
 /// (Playtest 1115 V3: a work item is held down and forward in the hands, 5 pixels below and 1.5 in front of the place at the top of the folded arms, which is
 /// where a meal's food stays: at the mouth.)
@@ -1499,7 +1512,7 @@ fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, it
             gl::Scalef(s, s, s);
         }
     }
-    if in_hands {
+    if in_hands && !crate::vox_show::is_held_tool(item.id) {
         // (in the body's frame, before the arms' own turn: 5 pixels down and 1.5 forward; model y is down, the front is -z)
         unsafe { gl::Translatef(0.0, 5.0 / 16.0, -1.5 / 16.0) };
     }
@@ -1509,16 +1522,18 @@ fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, it
             // (playtest 0.7.16 item 13) a tool is gripped like a player's: at the front of the folded arms, pointing out and up with the arms (the player's wielded
             // transform of `render_held_at`; a flat sprite in front of the body made the hoe look like a sign)
             let (_, flipped) = crate::equipment_render::wielded(item.id);
-            gl::Translatef(0.0, TOOL_HAND.0, TOOL_HAND.1);
+            let k = tool_knobs();
+            gl::Translatef(0.0, k[0], k[1]);
             if flipped {
                 gl::Rotatef(180.0, 0.0, 0.0, 1.0);
-                gl::Translatef(0.0, -0.125, 0.0);
+                gl::Translatef(0.0, k[6], 0.0);
             }
-            gl::Translatef(0.0, 0.1875, 0.0);
-            let s = 0.625f32;
+            gl::Translatef(0.0, k[4], 0.0);
+            let s = k[5];
             gl::Scalef(s, -s, s);
-            gl::Rotatef(TOOL_TILT.0, 1.0, 0.0, 0.0);
-            gl::Rotatef(TOOL_TILT.1, 0.0, 1.0, 0.0);
+            gl::Rotatef(k[2], 1.0, 0.0, 0.0);
+            gl::Rotatef(k[3], 0.0, 1.0, 0.0);
+            gl::Rotatef(k[7], 0.0, 0.0, 1.0);
         } else if item.id < 256 && crate::equipment_render::is_3d_block(item) {
             let s = 0.3f32;
             gl::Translatef(0.0, 0.25, -0.22);
