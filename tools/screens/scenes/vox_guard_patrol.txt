@@ -1,0 +1,22 @@
+# VOX guard fix (playtest 0.7.16 item 5): a night patrol out in the field in its wedge, geared, in the march activity (voxact 8), walking pose. A static frame:
+# it shows the look of the patrol that has left the post; the behaviour is proved by the tests (`voxguard_the_night_patrol_leaves_the_post_after_the_gear_up`).
+# `vox` = profession 15 | level 2 << 8 | rank << 14 (Centurion 3 = 49679, Legionary 1 = 16911). `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.4
+z=22.5
+yaw=0
+pitch=8
+time=14500
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 16.5 4 28.5 yaw=180 profession=3 vox=49679 voxact=8 held=267 helmet=306 chest=307 legs=308 boots=309 swing=0.8 amount=0.9
+e2=villager 15.0 4 30.0 yaw=180 profession=3 vox=16911 voxact=8 held=272 helmet=298 chest=299 swing=2.2 amount=0.9
+e3=villager 18.0 4 30.0 yaw=180 profession=3 vox=16911 voxact=8 held=272 helmet=298 chest=299 swing=3.8 amount=0.9
+e4=villager 13.5 4 31.5 yaw=180 profession=3 vox=16911 voxact=8 held=272 helmet=298 chest=299 swing=1.5 amount=0.9
+e5=villager 19.5 4 31.5 yaw=180 profession=3 vox=16911 voxact=8 held=272 helmet=298 chest=299 swing=3.0 amount=0.9

@@ -6,7 +6,7 @@ use super::*;
 use crate::entity::Goal;
 use crate::vox_ext::types::{duty, flag};
 
-fn phase_of(w: &World, id: u64) -> String {
+pub(super) fn phase_of(w: &World, id: u64) -> String {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => m
             .goals
@@ -22,14 +22,14 @@ fn phase_of(w: &World, id: u64) -> String {
     }
 }
 
-fn phase_num(w: &World, id: u64) -> Option<u8> {
+pub(super) fn phase_num(w: &World, id: u64) -> Option<u8> {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => m.goals.active.iter().find_map(|&i| if let Goal::VoxSchedule { phase, .. } = &m.goals.goals[i].1 { Some(*phase) } else { None }),
         _ => None,
     }
 }
 
-fn gear_target(w: &World, id: u64) -> Option<(i32, i32, i32)> {
+pub(super) fn gear_target(w: &World, id: u64) -> Option<(i32, i32, i32)> {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => m.goals.active.iter().find_map(|&i| match &m.goals.goals[i].1 {
             Goal::VoxSchedule { phase, target, .. } if *phase == super::schedule::PHASE_GEAR => Some(*target),
@@ -39,7 +39,7 @@ fn gear_target(w: &World, id: u64) -> Option<(i32, i32, i32)> {
     }
 }
 
-fn zombie_next_to(w: &mut World, x: f64, z: f64) -> u64 {
+pub(super) fn zombie_next_to(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
@@ -47,21 +47,21 @@ fn zombie_next_to(w: &mut World, x: f64, z: f64) -> u64 {
     w.next_entity_id
 }
 
-fn hp(w: &World, id: u64) -> f32 {
+pub(super) fn hp(w: &World, id: u64) -> f32 {
     match w.entity_map.get(&id) {
         Some(Entity::PathMob(m)) if !m.base.removed => m.living.health,
         _ => -1.0,
     }
 }
 
-fn attacker_of(w: &World, id: u64) -> Option<u64> {
+pub(super) fn attacker_of(w: &World, id: u64) -> Option<u64> {
     match w.entity_map.get(&id) {
         Some(Entity::PathMob(m)) => m.living.attacker,
         _ => None,
     }
 }
 
-fn living(w: &World, id: u64) -> &LivingBase {
+pub(super) fn living(w: &World, id: u64) -> &LivingBase {
     match &w.entity_map[&id] {
         Entity::PathMob(m) => &m.living,
         _ => panic!("a mob"),
@@ -69,21 +69,21 @@ fn living(w: &World, id: u64) -> &LivingBase {
 }
 
 /// A vanilla village record around the origin (the villagers' `village` is found from it), beside the VOX one.
-fn arena_village(w: &mut World) {
+pub(super) fn arena_village(w: &mut World) {
     let a = w.villages.new_village();
     w.villages.list.push(a);
     w.villages.arena[a].center = (0, 61, 0);
     w.villages.arena[a].radius = 30;
 }
 
-fn village_world() -> World {
+pub(super) fn village_world() -> World {
     let mut w = flat(VoxConfig::default());
     w.vox.as_mut().unwrap().villages.push(crate::vox_ext::VoxVillage { id: 1, center: (0, 61, 0), radius: 30, ..Default::default() });
     arena_village(&mut w);
     w
 }
 
-fn post_guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, on: bool, bed_at: Option<[i32; 3]>) -> u64 {
+pub(super) fn post_guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, on: bool, bed_at: Option<[i32; 3]>) -> u64 {
     let cfg = w.vox.as_ref().unwrap().cfg.clone();
     put(w, post[0], post[1], post[2], crate::bp_ext::vox_blocks::GUARD_POST, 0);
     let mut v = VoxVillager::fresh(0);
@@ -110,13 +110,13 @@ fn post_guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, on: bool, bed_at
     id
 }
 
-fn six_guards(w: &mut World) -> Vec<u64> {
+pub(super) fn six_guards(w: &mut World) -> Vec<u64> {
     (0..6).map(|i| post_guard_at(w, [-10 + 4 * i, 61, -12], 8.5 + f64::from(i), 8.5, false, None)).collect()
 }
 
 /// Item 5: at night the patrol leaves the gear-up post: after the gear and the muster no guard works at (stands at) its post, none is near it.
 #[test]
-fn voxguard_the_night_patrol_leaves_the_post_after_the_gear_up() {
+pub(super) fn voxguard_the_night_patrol_leaves_the_post_after_the_gear_up() {
     let mut w = village_world();
     let ids = six_guards(&mut w);
     let posts: Vec<[i32; 3]> = ids.iter().map(|&g| vox_of(&w, g).job.unwrap()).collect();
@@ -138,7 +138,7 @@ fn voxguard_the_night_patrol_leaves_the_post_after_the_gear_up() {
 
 /// Item 5: one post per patrol: the guards of a patrol gear up at the same post (the best-ranked member's), each patrol at its own.
 #[test]
-fn voxguard_a_patrol_gears_up_together_at_one_post() {
+pub(super) fn voxguard_a_patrol_gears_up_together_at_one_post() {
     let mut w = village_world();
     let ids = six_guards(&mut w);
     let mut seen: std::collections::HashMap<u64, std::collections::HashSet<(i32, i32, i32)>> = Default::default();
@@ -172,7 +172,7 @@ fn voxguard_a_patrol_gears_up_together_at_one_post() {
 
 /// Item 6: a guard at its workstation (the alpha-1 way: it works at its post by day) fights back, and the one asleep in its bed.
 #[test]
-fn voxguard_a_guard_at_its_workstation_or_asleep_fights_back() {
+pub(super) fn voxguard_a_guard_at_its_workstation_or_asleep_fights_back() {
     let mut cfg = VoxConfig::default();
     cfg.parts.work = false;
     let mut w = flat(cfg);
@@ -197,7 +197,7 @@ fn voxguard_a_guard_at_its_workstation_or_asleep_fights_back() {
 
 /// Item 6: an attack on a villager wakes the guards asleep in their beds: they arm quickly (where they stand) and go to the place.
 #[test]
-fn voxguard_an_attack_on_the_village_wakes_the_sleeping_guards_who_arm_and_defend() {
+pub(super) fn voxguard_an_attack_on_the_village_wakes_the_sleeping_guards_who_arm_and_defend() {
     let mut w = village_world();
     let g = post_guard_at(&mut w, [0, 61, 0], 6.5, 6.5, false, Some([6, 61, 6]));
     let mut vv = VoxVillager::fresh(0);
@@ -230,7 +230,7 @@ fn voxguard_an_attack_on_the_village_wakes_the_sleeping_guards_who_arm_and_defen
 /// Items 7 and 8: the detection range and the combat speed. An on-duty guard sees a monster 17 blocks away (the old 16 did not) and walks at it at about 5 blocks a
 /// second: quicker than a zombie (2.3), not above a sprinting player (5.6).
 #[test]
-fn voxguard_range_and_combat_speed() {
+pub(super) fn voxguard_range_and_combat_speed() {
     assert_eq!((super::guards::ON_DUTY_RANGE, super::guards::OFF_DUTY_RANGE), (20.0, 10.0));
     // 44 * (0.5 * factor)^2 blocks a second (see `COMBAT_SPEED`)
     let bps = |f: f64| 44.0 * (0.5 * f) * (0.5 * f);
@@ -252,7 +252,7 @@ fn voxguard_range_and_combat_speed() {
     let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
     assert_eq!(m.mob.attack_target, Some(z), "a monster 17 blocks away is in range: {samples:?}");
     assert!(vox_of(&w, g).flags & flag::FIGHTING_NOW != 0, "fighting: the clients draw the attacking arms");
-    let pace = samples[45] - samples[25];
+    let pace = samples[59] - samples[39];
     assert!(pace <= 5.7, "{pace} blocks per second is above a sprint");
     assert!(pace >= 3.5, "{pace} blocks per second is slower than a zombie: {samples:?}");
     // off duty (asleep window, no gear): the shorter range
@@ -264,7 +264,7 @@ fn voxguard_range_and_combat_speed() {
 
 /// Item 9: the fight bit of the villager metadata round-trips, and clears with the target.
 #[test]
-fn voxguard_the_fight_bit_of_the_metadata() {
+pub(super) fn voxguard_the_fight_bit_of_the_metadata() {
     use crate::vox_ext::view::{pack_meta_full, unpack_meta_ex};
     let m = unpack_meta_ex(pack_meta_full(Prof::Guard, 2, false, false, 1, false, true));
     assert!(m.fighting && m.prof == Prof::Guard.id() && m.rank == 1);
@@ -290,7 +290,7 @@ fn voxguard_the_fight_bit_of_the_metadata() {
 
 /// Item 10: a door a villager opens or closes makes the quiet sound with the overhaul on, and vanilla's event 1003 with it off.
 #[test]
-fn voxguard_a_villagers_door_is_half_as_loud() {
+pub(super) fn voxguard_a_villagers_door_is_half_as_loud() {
     let door = |w: &mut World| {
         put(w, 0, 61, 0, 64, 0);
         put(w, 0, 62, 0, 64, 8);

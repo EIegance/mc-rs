@@ -1,0 +1,23 @@
+# VOX guard fix (playtest 0.7.16 item 9): guards by day, left to right: a bare-handed guard off duty at rest (arms folded), the same guard in combat (vox bit 17 = fighting:
+# arms open, not folded), a guard with sword and iron armour in combat. A zombie beside each. `vox` = profession 15 | level 2 << 8 | rank 1 << 14 | fighting << 17.
+# `rustonly=1` keeps it out of the oracle/diff runs of screens.py.
+golden=occl_glass
+rustonly=1
+seed=1
+x=16.5
+y=5.4
+z=24.5
+yaw=0
+pitch=6
+time=6000
+weather=clear
+wait=200
+width=1280
+height=720
+opt.clouds=false
+e1=villager 13.0 4 28.5 yaw=180 profession=3 vox=16911
+e2=villager 16.5 4 28.5 yaw=180 profession=3 vox=147983
+e3=villager 20.0 4 28.5 yaw=180 profession=3 vox=147983 held=267 helmet=306 chest=307 legs=308 boots=309
+e4=zombie 14.2 4 28.5 yaw=90 helmet=298
+e5=zombie 17.7 4 28.5 yaw=90 helmet=298
+e6=zombie 21.2 4 28.5 yaw=90 helmet=298
