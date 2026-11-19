@@ -22,3 +22,6 @@ Decisions I made: dead-end radius 4 / 2; 3 detours per walk; a leg whose path se
 the usual 20-tick back-off, one search can fail in mid-jump); no new setting (it is part of the VOX walk, which is the overhaul's; off with the overhaul).
 Not done: a villager standing idle on the balcony without a walk (wandering) is not moved until its next walk gets stuck (up to 100 ticks); building a
 "door is a way out only if its outside connects" flag into the village door list (the walk's search covers it).
+A walker within 8 blocks of its target gets no detour (last approach, not a dead end of a long walk). The town bench's `EXPECTED_STATE` is re-recorded on
+purpose (a stuck far walk now remembers its dead end). Tests: `world/vox/balcony_tests.rs` (before = detour off, six farmers; after; one farmer; on the balcony; a
+plain house; a normal house no slower). Shots: `U:/mcwt/reports/vox-balcony-shots/`.
