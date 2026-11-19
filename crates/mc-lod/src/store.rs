@@ -349,6 +349,11 @@ impl LodStore {
         }
     }
 
+    /// Whether the budget deletes this region file last (see [`LodStore::protect_around`]).
+    pub fn is_protected(&self, id: RegionId) -> bool {
+        self.lock().protected.contains(&id)
+    }
+
     /// Regions loaded now (a file handle and the section index each).
     pub fn open_region_count(&self) -> usize {
         self.lock().regions.len()

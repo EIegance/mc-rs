@@ -121,6 +121,8 @@ struct Core {
     purge_gen: AtomicU64,
     /// Set by such a purge: the next tick plans the import of the last plan again (the import state files are gone).
     reimport: AtomicBool,
+    /// The cache has a save to import from (single player): the real part of a mixed section can be rebuilt from it, so a new sampler version drops them (see [`SeedSink::purge_stale`]).
+    has_save: AtomicBool,
     /// The plan of the last [`LodIngest::plan_import`].
     last_plan: Mutex<Option<ImportPlan>>,
     /// Serializes the read-modify-write of the `import-d<dim>.txt` files.
@@ -334,6 +336,10 @@ impl SeedSink {
     /// seed sections keep their stamp, stay drawn, and the workers replace each one when its node is asked for ([`SeedSink::coverage`] says `Missing` for a stamp
     /// that is not the current one); the mixed sections keep the seed fill they have (real voxels are never regenerated, and a mixed section no longer knows where
     /// its open air was). A cache from before the lineage marker is taken as the same world.
+    pub fn set_has_save(&self, has_save: bool) {
+        self.0.has_save.store(has_save, Ordering::Release);
+    }
+
     pub fn purge_stale(&self, current: u32, lineage: u32) -> Vec<SectionKey> {
         let core = &self.0;
         let _g = lock(&core.commit);
@@ -343,7 +349,10 @@ impl SeedSink {
         let have_lineage = std::fs::read_to_string(&lineage_marker).unwrap_or_default();
         let have_lineage = have_lineage.trim();
         let other_world = !have_lineage.is_empty() && have_lineage != want_lineage;
-        if !other_world {
+        // (single player: a save is there to rebuild the real part of a mixed section from, so a new sampler version drops them as before and the import redoes
+        // them with the new seed fill; a cache without a save (a server's client-built one) keeps them: that real data cannot be rebuilt)
+        let sampler_bump = !other_world && std::fs::read_to_string(&stamp_marker).is_ok_and(|t| t.trim() != want) && core.has_save.load(Ordering::Acquire);
+        if !other_world && !sampler_bump {
             if std::fs::read_to_string(&stamp_marker).unwrap_or_default().trim() != want {
                 let _ = std::fs::write(&stamp_marker, format!("{want}\n"));
             }
@@ -352,7 +361,8 @@ impl SeedSink {
             }
             return Vec::new();
         }
-        let mut keys = match core.store.purge_stale_seed(current) {
+        // (a sampler bump keeps the older seed sections: the workers replace them one by one; another world drops them)
+        let mut keys = match if other_world { core.store.purge_stale_seed(current) } else { Ok(Vec::new()) } {
             Ok(keys) => keys,
             Err(e) => {
                 core.fail("seed purge", &e);
@@ -616,6 +626,7 @@ impl LodIngest {
             root: root.to_path_buf(),
             purge_gen: AtomicU64::new(0),
             reimport: AtomicBool::new(false),
+            has_save: AtomicBool::new(false),
             last_plan: Mutex::new(None),
             state_lock: Mutex::new(()),
         };
@@ -1637,6 +1648,36 @@ mod tests {
         assert!(sink.purge_stale(2, 10).is_empty() && ing.store().contains(mixed));
         let gone = sink.purge_stale(3, 99);
         assert!(gone.contains(&mixed) && !ing.store().contains(mixed) && !ing.store().contains(seed_key));
+    }
+
+    /// LOD keep-cache: a cache with a save to import from (single player) still drops the mixed sections on a sampler bump (the import rebuilds their real part with the
+    /// new seed fill), and still keeps the older seed sections drawn; a cache without a save keeps the mixed ones.
+    #[test]
+    fn a_sampler_bump_with_a_save_drops_the_mixed_sections_and_reimports_but_keeps_the_seed_ones() {
+        for has_save in [true, false] {
+            let cache = tempfile::tempdir().unwrap();
+            let ing = open(cache.path());
+            let sink = ing.seed_sink();
+            sink.set_has_save(has_save);
+            assert!(sink.purge_stale(1, 10).is_empty());
+            let t = lod_vox::class_table();
+            let seed_key = SectionKey::new(0, 3, 4, 0, 5);
+            let mut seed = Section::empty(seed_key, Source::Seed, 1);
+            seed.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+            seed.refresh(t);
+            ing.store().put(&seed).unwrap();
+            let mixed = SectionKey::new(0, 0, 40, 2, 40);
+            let mut m = Section::empty(mixed, Source::Mixed, 5);
+            m.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+            m.refresh(t);
+            ing.store().put(&m).unwrap();
+            let gone = sink.purge_stale(2, 10);
+            assert!(ing.store().contains(seed_key), "the older seed section stays drawn (has_save {has_save})");
+            assert_eq!(!ing.store().contains(mixed), has_save, "has_save {has_save}");
+            assert_eq!(gone.contains(&mixed), has_save);
+            assert_eq!(ing.core.reimport.load(Ordering::Acquire), has_save);
+            assert_eq!(std::fs::read_to_string(cache.path().join("seed-stamp.txt")).unwrap().trim(), "2");
+        }
     }
 
     /// LOD data audit M4: a region file the budget deleted is no longer "imported".

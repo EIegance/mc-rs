@@ -23,3 +23,14 @@ Decisions
   `tools/scripts/lodcache_probe.py`.
 - Not done: storing meshes next to sections (S1's stats did not show meshing as the warm bottleneck; see the numbers in U:/mcwt/reports/lod-s2-shots/README.md).
 - No COMPAT bump: no packet, id or world format change (a new marker file and folder names only; old folders are left alone).
+
+Review fixes (lod-keep-review.md)
+- (1) `LodView::redo`: a section changed while its mesh job was queued/running is meshed again when that result arrives (also for a non-resident key).
+- (2) Single player (`SeedSink::set_has_save`) still drops Mixed sections on a sampler bump and re-imports; seed sections stay. Server client-built caches keep Mixed.
+- (3) Protection region is `chunk >> 5` (a region file = 32 chunks); `>> 4` was wrong.
+- (4) `KEEP_CLIENT_BUILT` = 2; `prune_server_caches` keeps the other folders of a server (any world) within `lod_cache_mb` bytes, oldest `used.txt` first; also on unnamed/server-fed opens.
+- (5) `column_ready` requires the leaf in `full_nodes` (all sections resident, none stale); ancestors may be sticky.
+- (7) A `MCRS|Gen` naming another world while the keyed cache is open: `LodClient::needs_reopen` -> the game reopens at the new world's folder.
+- (8) A changed quality/distance sets `requeue_pending`: the next plan re-prioritises the queue.
+- (6) NOT done: a world reset with the same seed/config on a server keeps old builds in unvisited land. Needs a world identity in `MCRS|Gen` (server `world-uid` plumbing into
+  `gen_net`, a wire change, a COMPAT bump); `lineage64` is the place to fold it in.

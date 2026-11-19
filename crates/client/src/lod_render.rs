@@ -273,6 +273,9 @@ pub struct LodView {
     layers: Layers,
     /// Mesh jobs submitted and not yet taken.
     queued: FxSet<SectionKey>,
+    /// LOD keep-cache: sections whose data changed while a mesh job of them was queued or running (it may have read the old version): meshed again when that job's
+    /// result arrives.
+    redo: FxSet<SectionKey>,
     /// The sections the mesh jobs read lately.
     sections: Arc<SectionCache>,
     /// Resident sections whose data changed after their mesh was made.
@@ -286,6 +289,8 @@ pub struct LodView {
     leaves: FxSet<Node>,
     /// The nodes the target was told are ready.
     ready_nodes: FxSet<Node>,
+    /// LOD keep-cache: the nodes of the plan with every section resident and none stale (`ready_nodes` also holds sticky nodes: ready with some sections missing).
+    full_nodes: FxSet<Node>,
     /// Nodes that lost a resident section for good: they are ready again only when all their sections are resident (no keeping of the old picture).
     ready_strict: FxSet<Node>,
     /// Index of each wanted node in `wanted`.
@@ -293,6 +298,8 @@ pub struct LodView {
     epoch: u64,
     plan_in_flight: bool,
     last_plan: Option<(Instant, f64, f64, FullKey)>,
+    /// The plan's numbers (distance, quality, cover size) changed since the last plan: the queued jobs are put in order again for the next one.
+    requeue_pending: bool,
     dirty: bool,
     /// Wanted nodes that got a new resident section since they were last checked for readiness, and whether all of them are to be checked.
     touched: FxSet<Node>,
@@ -335,6 +342,7 @@ impl LodView {
             meshes: JobPool::new("lod-mesh", mesh_workers(std::thread::available_parallelism().map_or(2, |n| n.get()))),
             layers: Layers::default(),
             queued: FxSet::default(),
+            redo: FxSet::default(),
             sections: Arc::new(SectionCache::default()),
             stale: FxSet::default(),
             versions: FxMap::default(),
@@ -343,11 +351,13 @@ impl LodView {
             wanted_set: FxSet::default(),
             leaves: FxSet::default(),
             ready_nodes: FxSet::default(),
+            full_nodes: FxSet::default(),
             ready_strict: FxSet::default(),
             node_index: FxMap::default(),
             epoch: 0,
             plan_in_flight: false,
             last_plan: None,
+            requeue_pending: false,
             dirty: true,
             touched: FxSet::default(),
             check_all: false,
@@ -506,7 +516,8 @@ impl LodView {
                 // (a leaf with no section at all has no data yet, for instance a chunk that just arrived and is not voxelized: it is "ready" to the GPU walk
                 // but draws nothing, so the real mesh stays)
                 let has_data = self.node_index.get(&node).is_some_and(|&i| !self.wanted[i].1.is_empty());
-                return has_data && (level..=top).all(|l| self.ready_nodes.contains(&Node { level: l, x: cx >> (1 + l), z: cz >> (1 + l) }));
+                // (LOD keep-cache: the leaf must be complete, not just sticky: a real chunk ingested over seed land can add sections the old picture lacks)
+                return has_data && self.full_nodes.contains(&node) && (level..=top).all(|l| self.ready_nodes.contains(&Node { level: l, x: cx >> (1 + l), z: cz >> (1 + l) }));
             }
         }
         false
@@ -534,6 +545,8 @@ impl LodView {
             target.ready(n, false);
         }
         self.ready_strict.clear();
+        self.full_nodes.clear();
+        self.redo.clear();
         self.leaves.clear();
         self.layers = Layers::default();
         self.meshes.cancel_queued();
@@ -595,6 +608,16 @@ impl LodView {
         prio
     }
 
+    /// [`LodView::request`] for a section whose data changed: a job of it that is queued or running may have read the old version, so the section is meshed
+    /// again when that job's result is in (LOD keep-cache; without it the old picture stayed for the session).
+    fn request_changed(&mut self, key: SectionKey, cam: (f64, f64)) {
+        if self.queued.contains(&key) {
+            self.redo.insert(key);
+        } else {
+            self.request(key, cam);
+        }
+    }
+
     fn request(&mut self, key: SectionKey, cam: (f64, f64)) {
         if !self.queued.insert(key) {
             return;
@@ -620,6 +643,7 @@ impl LodView {
         });
         for k in gone {
             self.queued.remove(&k);
+            self.redo.remove(&k);
         }
         self.stats.queue_reprio += kept as u64;
     }
@@ -644,15 +668,23 @@ impl LodView {
             let faces = self.reach.get(&k).copied().unwrap_or(mc_lod::mesh::ALL_FACES);
             if self.layers.contains(k) {
                 self.stale.insert(k);
+                self.touched.insert(Node::of_key(k));
                 self.request_with_neighbors(k, cam, true, faces);
             } else {
-                // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present)
+                // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present; a job of it that
+                // started before this change is repeated when it is done)
+                if self.queued.contains(&k) {
+                    self.redo.insert(k);
+                }
                 self.request_with_neighbors(k, cam, false, faces);
             }
         }
         self.reach.clear();
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
         let key = (p.plan_key(), self.zoom);
+        if self.last_plan.as_ref().is_some_and(|(_, _, _, k)| k.0 != key.0) {
+            self.requeue_pending = true;
+        }
         let due = match &self.last_plan {
             None => true,
             Some((at, x, z, k)) => {
@@ -697,6 +729,10 @@ impl LodView {
             self.stats.mesh_ns += r.ns;
             self.mesh_threads.insert(r.thread);
             let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
+            // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
+            if self.redo.remove(&r.key) && relevant {
+                self.request(r.key, cam);
+            }
             if !relevant {
                 continue;
             }
@@ -705,6 +741,7 @@ impl LodView {
                     bytes += m.quads() * 8;
                     self.stale.remove(&r.key);
                     if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
+                        self.touched.insert(Node::of_key(r.key));
                         continue; // (the same content: nothing to send)
                     }
                     self.versions.insert(r.key, r.version);
@@ -752,7 +789,7 @@ impl LodView {
     /// `faces`: the neighbours (bit per face, the order of `NEIGHBORS`) the change can reach; the others keep their meshes.
     fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool, faces: u8) {
         if itself {
-            self.request(k, cam);
+            self.request_changed(k, cam);
         }
         for (i, d) in NEIGHBORS.into_iter().enumerate() {
             if faces >> i & 1 == 0 {
@@ -765,7 +802,8 @@ impl LodView {
             let n = SectionKey::new(k.dim(), k.level(), x, y, z);
             if self.layers.contains(n) {
                 self.stale.insert(n);
-                self.request(n, cam);
+                self.touched.insert(Node::of_key(n));
+                self.request_changed(n, cam);
             }
         }
     }
@@ -780,7 +818,7 @@ impl LodView {
         let cone_changed = zoom_class(self.plan_zoom) != zoom_class(r.zoom);
         self.plan_zoom = r.zoom;
         self.cone = r.zoomed.iter().copied().collect();
-        let requeue = moved || cone_changed || !v22();
+        let requeue = moved || cone_changed || std::mem::take(&mut self.requeue_pending) || !v22();
         if requeue {
             if !keep_detail() {
                 self.stats.queue_cancelled += self.meshes.cancel_queued() as u64;
@@ -824,6 +862,7 @@ impl LodView {
             self.ready_strict.remove(&n);
             target.ready(n, false);
         }
+        self.full_nodes.retain(|n| self.wanted_set.contains(n));
         self.ready_gen += 1;
         self.check_all = true;
     }
@@ -882,6 +921,15 @@ impl LodView {
             let ready = full || sticky;
             if full {
                 self.ready_strict.remove(n);
+            }
+            // (LOD keep-cache: complete = every section resident and none stale; the full-detail ring hides real chunk meshes only over complete leaves)
+            let complete = full && !keys.iter().any(|k| self.stale.contains(k));
+            if complete {
+                if self.full_nodes.insert(*n) {
+                    self.ready_gen += 1;
+                }
+            } else if self.full_nodes.remove(n) {
+                self.ready_gen += 1;
             }
             if ready && self.ready_nodes.insert(*n) {
                 self.ready_gen += 1;
@@ -2203,5 +2251,88 @@ mod tests {
         release.store(true, Ordering::SeqCst);
         // the kept job still runs and its result is handed over
         drive(&mut view, &mut rec, (100.0, 100.0), &p, &[], |v, _| v.stats().queued == 0 && v.stats().waiting_nodes == 0);
+    }
+
+    /// LOD keep-cache: a section that changes while a mesh job of it is queued or running (the seed workers rewrite what the view is meshing) is meshed again
+    /// when that job's result is in: the old picture does not stay for the session.
+    #[test]
+    fn a_section_changed_while_its_mesh_job_runs_is_meshed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -3, 3, -3, 3, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let k = SectionKey::new(0, 0, 1, 0, 1);
+        assert!(view.is_resident(k));
+        // a job that read the old data and is still "running" when the data changes
+        let old = mesh_job(&ing.store_handle(), &SectionCache::default(), k);
+        ing.store().put(&ground(k, 12)).unwrap();
+        let new_version = ing.store().meta(k).unwrap().version;
+        assert_ne!(old.version, new_version);
+        view.queued.insert(k);
+        view.meshes.submit(0, move || old);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |v, _| v.versions.get(&k) == Some(&new_version) && v.stats().queued == 0);
+        assert_eq!(view.versions[&k], new_version, "the section shows the new data");
+        assert!(view.redo.is_empty());
+        // a change that does not meet a job asks for nothing twice
+        let jobs = view.stats().mesh_jobs;
+        ing.store().put(&ground(k, 14)).unwrap();
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |v, _| v.versions.get(&k) == Some(&ing.store().meta(k).unwrap().version) && v.stats().queued == 0);
+        assert!(view.stats().mesh_jobs - jobs <= 7, "the section and its neighbours: {} jobs", view.stats().mesh_jobs - jobs);
+    }
+
+    /// LOD keep-cache: a sticky node (ready with sections still missing) draws its old picture but is not complete: the full-detail ring keeps the real chunk
+    /// meshes over it until all its sections are there.
+    #[test]
+    fn the_ring_hides_real_chunks_only_over_complete_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let leaf = *view.leaves.iter().find(|n| view.node_index.get(n).is_some_and(|&i| !view.wanted[i].1.is_empty())).expect("a leaf with data");
+        let (cx, cz) = (leaf.x << (1 + leaf.level), leaf.z << (1 + leaf.level));
+        assert!(view.column_ready(cx, cz), "a settled view hides the real chunks of its complete leaves");
+        // a section of the leaf is listed that is not resident yet (a real chunk added a tall tree): the node stays ready (sticky), but it is not complete
+        let missing = SectionKey::new(0, leaf.level, leaf.x, 5, leaf.z);
+        let i = view.node_index[&leaf];
+        view.wanted[i].1.push(missing);
+        view.check_all = true;
+        view.update_ready(&mut rec);
+        assert!(rec.ready.contains(&leaf), "the node keeps drawing");
+        assert!(!view.column_ready(cx, cz), "the real chunk meshes stay while the node is incomplete");
+        // a stale section (its data changed, the new mesh is not in) is incomplete as well
+        view.wanted[i].1.pop();
+        let first = view.wanted[i].1[0];
+        view.stale.insert(first);
+        view.check_all = true;
+        view.update_ready(&mut rec);
+        assert!(!view.column_ready(cx, cz));
+        view.stale.clear();
+        view.check_all = true;
+        view.update_ready(&mut rec);
+        assert!(view.column_ready(cx, cz), "complete again");
+    }
+
+    /// LOD keep-cache: a live change of the quality or the distance puts the queued jobs in order for the new plan.
+    #[test]
+    fn a_changed_quality_or_distance_requeues_for_the_next_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -3, 3, -3, 3, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        assert!(!view.requeue_pending);
+        let p2 = ViewParams { quality_px: 3.0, ..params(200.0, None) };
+        view.update(Instant::now(), (0.0, 0.0), &p2, &[], &mut rec);
+        assert!(view.requeue_pending, "the numbers changed");
+        let plans = view.stats().plans;
+        drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| v.stats().plans > plans && !v.requeue_pending);
     }
 }

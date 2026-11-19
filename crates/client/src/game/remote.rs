@@ -1469,12 +1469,15 @@ impl Game {
             let p = crate::lod_cfg::params();
             let covered = dimension == 0 || dimension == 1;
             if p.enabled && covered && crate::gfx_options::vulkan_running() {
+                let mut reopen_lod = false;
                 match (self.lod.as_mut(), self.lod_site.as_ref(), server.as_ref()) {
                     (None, _, _) if self.lod_opening.is_some() => {}
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
                         l.apply_seed(p.seed, p.seed_threads);
+                        // (the server's generator names another world than the one this client-built cache is kept for: the next check opens the new world's cache)
+                        reopen_lod = l.needs_reopen();
                         // (the distance changed: the server is told, it may serve less)
                         if l.is_server_fed() && self.lod_hello.map(|h| h.1) != Some(p.distance_chunks) {
                             net.send_lod(crate::lod_remote::Session::hello(p.distance_chunks));
@@ -1535,6 +1538,10 @@ impl Game {
                         }
                     }
                     (None, None, None) => {}
+                }
+                if reopen_lod {
+                    self.lod = None;
+                    self.lod_opening = None;
                 }
             } else {
                 self.lod = None;
