@@ -143,6 +143,8 @@ impl World {
             dead.push(start);
         }
         let route = self.vox_detour_route(start, to, d2, &dead);
+        #[cfg(test)]
+        eprintln!("DETOUR t={} id={} start={start:?} d2={d2:.0} dead={dead:?} route={route:?}", now, e.id);
         let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) else { return false };
         w.detours += 1;
         w.dead = dead;

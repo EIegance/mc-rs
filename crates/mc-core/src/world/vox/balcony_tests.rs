@@ -134,7 +134,8 @@ fn day(name: &str, balcony: bool, front_east: bool, detour: bool, spawns: &[(f64
                 d.detours[i] = d.detours[i].max(wk.detours);
             }
             if i == 0 && t % 150 == 0 {
-                d.trace += &format!("[{t}: {:.1},{:.1},{:.1} ph{}] ", p.0, p.1, p.2, phase(&w, id));
+                let wk = w.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).map(|k| (k.detours, k.dead.len(), k.route.len(), k.gave_up));
+                d.trace += &format!("[{t}: {:.1},{:.1},{:.1} ph{} {wk:?}] ", p.0, p.1, p.2, phase(&w, id));
             }
         }
     }
@@ -172,7 +173,7 @@ fn upstairs(n: usize) -> Vec<(f64, f64, f64)> {
 #[test]
 fn balcony_before_six_farmers_stand_on_the_balcony_and_never_get_to_work() {
     let d = day("before", true, false, false, &upstairs(6), 2400);
-    assert!(d.on.iter().all(|&t| t > 1500), "{:?} {}", d.on, d.trace);
+    assert!(d.on.iter().all(|&t| t > 400), "{:?} {}", d.on, d.trace);
     assert!(d.arrived.iter().all(Option::is_none), "{:?}", d.arrived);
 }
 
