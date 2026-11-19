@@ -504,7 +504,8 @@ struct WSortCache {
     cam: (f64, f64, f64),
     pre: Vec<SectionDraw>,
     post: Vec<SectionDraw>,
-    keyed: Vec<(f64, SectionDraw)>,
+    keyed: Vec<(i64, u32)>,
+    unsorted: Vec<SectionDraw>,
     /// RD80-MOVE: set by the colour pass when `post` is the order it drew (the frame's translucent list and its sort): the depth-only twin that follows takes
     /// `post` as its list instead of walking the translucent slots and sorting again. Cleared by the frame's other passes and by a re-sort of the window.
     twin: Option<TwinList>,
@@ -522,16 +523,23 @@ struct TwinList {
 /// The translucent pass' order: the sections far to near from the camera (the squared distance of the section's centre, ties in the list's order:
 /// the sort is stable). The keys are made once per section into `keyed` (a buffer kept from call to call); the result is the order that
 /// `draws.sort_by(|a, b| dist(b).total_cmp(&dist(a)))` gives.
-fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(f64, SectionDraw)>, cam: (f64, f64, f64)) {
+fn sort_far_to_near(draws: &mut Vec<SectionDraw>, keyed: &mut Vec<(i64, u32)>, unsorted: &mut Vec<SectionDraw>, cam: (f64, f64, f64)) {
     let dist = |o: (i32, i32, i32)| {
         let d = [f64::from(o.0) + 8.0 - cam.0, f64::from(o.1) + 8.0 - cam.1, f64::from(o.2) + 8.0 - cam.2];
         d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
     };
+    // (RD80-MOVE: the sort moves 12-byte keys (the integer that orders like `f64::total_cmp`, the place in the list: ties keep the list's order, as the stable sort did),
+    // not 32-byte records; the records are then gathered once)
     keyed.clear();
-    keyed.extend(draws.iter().map(|d| (dist(d.origin), *d)));
-    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    keyed.extend(draws.iter().enumerate().map(|(i, d)| {
+        let b = dist(d.origin).to_bits() as i64;
+        (b ^ (((b >> 63) as u64) >> 1) as i64, i as u32)
+    }));
+    keyed.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    unsorted.clear();
+    unsorted.extend_from_slice(draws);
     draws.clear();
-    draws.extend(keyed.iter().map(|&(_, d)| d));
+    draws.extend(keyed.iter().map(|&(_, i)| unsorted[i as usize]));
 }
 
 /// What the visible bitmap was made for: (cull epoch, origins' epoch, lowest section row, rows, window width, window depth).
@@ -2460,7 +2468,7 @@ impl WorldRenderer {
                         cache.pre.clear();
                         cache.pre.extend_from_slice(&draws);
                     }
-                    sort_far_to_near(&mut draws, &mut cache.keyed, cam);
+                    sort_far_to_near(&mut draws, &mut cache.keyed, &mut cache.unsorted, cam);
                     if !self.depth_only {
                         cache.post.clear();
                         cache.post.extend_from_slice(&draws);
@@ -3509,7 +3517,7 @@ mod tests {
             state ^= state << 17;
             state % m
         };
-        let mut keyed = Vec::new();
+        let (mut keyed, mut unsorted) = (Vec::new(), Vec::new());
         for n in [0usize, 1, 2, 7, 100, 1500] {
             for case in 0..4 {
                 // (few distinct origins: many ties; the handle tells equal origins apart, so a wrong tie order shows)
@@ -3525,7 +3533,7 @@ mod tests {
                 let mut want = draws.clone();
                 want.sort_by(|a, b| dist(b.origin).total_cmp(&dist(a.origin)));
                 let mut got = draws;
-                sort_far_to_near(&mut got, &mut keyed, cam);
+                sort_far_to_near(&mut got, &mut keyed, &mut unsorted, cam);
                 assert_eq!(got, want, "n {n} case {case}");
             }
         }
