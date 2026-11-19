@@ -9,3 +9,4 @@
   `SLEEPING_NOW`; the sleeper does not push others either (`living.pushes` false while asleep); the client ignores velocity packets for a sleeper and pins its own tick
   (the server pinned the position already, but the pushed velocity was sent to clients, which moved their copy and never got a correction). Hit/damage still wakes it.
 - No packet or format change, no COMPAT bump.
+- integ-b22: town_bench EXPECTED_STATE hashes 2 and 3 recaptured (sleeping villagers now lie on the bed top, a position in the state hash); hash 1 (day) unchanged.
