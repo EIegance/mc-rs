@@ -508,6 +508,9 @@ struct WSortCache {
     unsorted: Vec<SectionDraw>,
     /// The list's slots' ranks in the window's order (the tie-break of the sort when the list is made in slot order).
     ties: Vec<u32>,
+    /// How many translucent lists were made from the bitmaps, and how many depth-only passes took the colour pass' list (the tests read them).
+    made_from_bits: u64,
+    twins_taken: u64,
     /// RD80-MOVE: set by the colour pass when `post` is the order it drew (the frame's translucent list and its sort): the depth-only twin that follows takes
     /// `post` as its list instead of walking the translucent slots and sorting again. Cleared by the frame's other passes and by a re-sort of the window.
     twin: Option<TwinList>,
@@ -2404,6 +2407,7 @@ impl WorldRenderer {
             && self.listed.rank.len() == self.slots.len();
         let mut ties = std::mem::take(&mut self.wsort_cache.ties);
         ties.clear();
+        self.wsort_cache.made_from_bits += u64::from(by_slot);
         crate::frame_log::span("t_list", || {
         if by_slot {
             for w in 0..self.vis.bits.len() {
@@ -2476,6 +2480,7 @@ impl WorldRenderer {
             draws.clear();
             draws.extend_from_slice(&self.wsort_cache.post);
             (dropped, graph_culled, fog_culled) = (t.dropped, t.graph_culled, t.fog_culled);
+            self.wsort_cache.twins_taken += 1;
             crate::cp3_switch::hit();
         }
         if use_graph {
@@ -4478,6 +4483,7 @@ mod tests {
         assert_eq!(walk.len(), 2);
         assert!(walk[0].1.len() > 6, "a list with ties in it: {:?}", walk[0].1);
         assert_eq!(walk, bits, "the list from the bitmaps and its depth-only twin are the walk's");
+        assert_eq!((r.wsort_cache.made_from_bits, r.wsort_cache.twins_taken), (1, 2), "the bitmap run made one list and took it for the twin (the walk's twin too)");
         assert_eq!(walk[0].1, walk[1].1);
         assert!(!walk[0].1.contains(&(hidden.0 << 4, hidden.1 << 4, hidden.2 << 4)));
     }
