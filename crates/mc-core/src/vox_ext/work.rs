@@ -411,6 +411,16 @@ pub fn in_plaza_radius(cfg: &VoxConfig, radius: i32, heart: (i32, i32, i32), cel
     dx * dx + dz * dz <= r * r && (cell.1 - heart.1).abs() <= cfg.plaza_vertical
 }
 
+/// How many blocks round the bell nobody stands in the meeting area (VOX-LIFE-2): 2 in an area of the settings' radius (alpha 5), growing with a crowd's wider area,
+/// so the crowd keeps a clear ring round the bell (3 to 6 blocks, a third of the radius).
+pub fn plaza_keep_out(cfg: &VoxConfig, radius: i32) -> i32 {
+    if radius <= cfg.plaza_radius {
+        2
+    } else {
+        (radius / 3).clamp(3, 6)
+    }
+}
+
 /// Open cells a gatherer gets in the meeting area (a group of 3 on a spot with 3 blocks of air round it is about 10 cells; the houses take the rest of the disc).
 pub const CELLS_PER_GATHERER: f64 = 12.0;
 

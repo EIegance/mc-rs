@@ -11,7 +11,7 @@ use super::schedule::{add_item, dist2, take_item, vox_mut, PHASE_PLAZA};
 use super::*;
 use crate::vox_ext::beats as b;
 use crate::vox_ext::types::{act, flag};
-use crate::vox_ext::work::{in_plaza_radius, plaza_scale};
+use crate::vox_ext::work::{in_plaza_radius, plaza_keep_out, plaza_scale};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -36,6 +36,8 @@ pub struct Plaza {
     pub heart: [i32; 3],
     /// The radius the area was flooded with (VOX-LIFE-2: `plaza.radius` at least, more for a crowd, see `plaza_scale`).
     pub radius: i32,
+    /// Nobody stands within this many blocks of the heart block (`plaza_keep_out`).
+    pub keep: i32,
     /// How many walkable cells the flood found.
     pub cells: u32,
     /// The standing spots (at most `plaza.max-spots`), picked by distance to the heart block, then x, then z.
@@ -196,7 +198,9 @@ impl World {
         // to the next spot beside them. 4 blocks and more from the heart block (3 when the ground is tight), inside the range's last block, `plaza.spot-spacing` apart.
         let (cap, gap) = (cap.max(1) as usize, i64::from(gap.max(1)));
         let reach = i64::from((radius - 1).max(1));
-        let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 16 && d2xz(*c, heart) <= reach * reach).collect();
+        let keep = plaza_keep_out(cfg, radius);
+        let from = i64::from(keep + 2).max(4);
+        let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= from * from && d2xz(*c, heart) <= reach * reach).collect();
         if order.len() < 6 {
             order = cells.iter().copied().filter(|c| d2xz(*c, heart) >= 9).collect();
         }
@@ -230,7 +234,7 @@ impl World {
             gatherers = 0;
         }
         let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
-        Plaza { day, heart, radius, cells: cells.len() as u32, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new() }
+        Plaza { day, heart, radius, keep, cells: cells.len() as u32, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new() }
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
@@ -322,13 +326,14 @@ impl World {
         // (AI-5, `stand.rs`: a cell another villager holds - two groups on one spot, a stall's role - is passed over for the next one round the circle, then
         // the circle one block further out)
         let r0 = 1 + i32::from(idx) / 4;
+        let keep = self.vox.as_ref()?.rt.plazas.get(&key).map_or(2, |p| p.keep.max(2));
         let mut cell = spot;
         'pick: for k in 0..12usize {
             let (ox, oz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(idx as usize + k) % 4];
             let r = r0 + (k / 4) as i32;
             for dy in [0, -1, 1] {
                 let c = [spot[0] + ox * r, spot[1] + dy, spot[2] + oz * r];
-                if self.plaza_cell_ok(c[0], c[1], c[2]) && d2xz([c[0], 0, c[2]], bell) >= 4 {
+                if self.plaza_cell_ok(c[0], c[1], c[2]) && d2xz([c[0], 0, c[2]], bell) >= i64::from(keep * keep) {
                     if self.vox_stand_free(e.id, tup(c)) {
                         cell = c;
                         break 'pick;
