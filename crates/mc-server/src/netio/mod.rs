@@ -523,6 +523,12 @@ impl Listener {
         self.conns.get(idx).and_then(|c| c.th.as_ref()).map_or(0, |t| t.sh.read_total.load(Acquire))
     }
 
+    /// Test hook (threaded transport): every connection's writer has written all the bytes the tick handed it (a test that reads the clients' side
+    /// after a poll waits for this, instead of for a sleep that a loaded machine stretches). Inline: true (the poll wrote them itself).
+    pub fn writers_drained(&self) -> bool {
+        self.conns.iter().all(|c| c.th.as_ref().is_none_or(|t| t.sh.pending.load(Acquire) == 0))
+    }
+
     /// Test hook (threaded transport): the writer's view of connection `idx`: bytes handed and not written, the state it reported, whether its
     /// reader is idle.
     pub fn debug_state(&self, idx: usize) -> String {
