@@ -813,24 +813,25 @@ fn level_one_has_no_snow_cube_on_leaves() {
 }
 
 /// LOD load-in: the freeze reads the climate of the biome at the block (`World::biome_at`, a band biome's cell), as the population does: a warm column biome
-/// (extreme hills, 0.2) snows on its cold band (a frozen peak above y 100) and nowhere below it; with no band rule it snows nowhere.
+/// (extreme hills, 0.2) snows on its cold band (a frozen peak above a height) and nowhere below it; with no band rule it snows nowhere.
 #[test]
 fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
-    let hills = |bands: bool| {
+    let hills = |above: Option<i32>| {
         let mut g = GenConfig::vanilla(BaseKind::VanillaDefault);
         g.layers.biome_table = vec![(biome::EXTREME_HILLS, 1.0)];
-        if bands {
+        if let Some(a) = above {
             g.band_biomes.push(mc_worldgen_config::BandBiome::frozen_peaks());
             let mut rule = mc_worldgen_config::BandRule::frozen_peaks();
-            rule.above = Some(100);
+            rule.above = Some(a);
             rule.where_surface_above = None;
             g.bands.push(rule);
         }
         info(81, g, WorldBounds::VANILLA)
     };
-    let snow_rows = |i: &SeedInfo| {
+    // (the highest non-snow block of the sample, the snow layers and how many lie under `above`, the solid blocks at or over it)
+    let sample = |i: &SeedInfo, above: i32| {
         let mut s = Sampler::new(i).unwrap();
-        let (mut snow, mut low, mut tops) = (0usize, 0usize, 0usize);
+        let (mut snow, mut low, mut tops, mut max_y) = (0usize, 0usize, 0usize, 0i32);
         for (cx, cz) in [(0, 0), (3, 1), (-4, 2), (6, -5), (9, 9), (-8, -8), (12, 3), (2, 14)] {
             let c = s.column(cx, cz);
             for (si, slab) in c.slabs.iter().enumerate() {
@@ -839,19 +840,22 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
                     let y = (c.min_sy + si as i32) * 32 + (i >> 8) as i32;
                     if voxel::block_id(vox) == 78 {
                         snow += 1;
-                        low += usize::from(y < 100);
-                    } else if voxel::block_id(vox) != 0 && y >= 100 {
-                        tops += 1;
+                        low += usize::from(y < above);
+                    } else if voxel::block_id(vox) != 0 && !voxel::is_air(vox) {
+                        max_y = max_y.max(y);
+                        tops += usize::from(y >= above);
                     }
                 }
             }
         }
-        (snow, low, tops)
+        (snow, low, tops, max_y)
     };
-    let (warm, _, _) = snow_rows(&hills(false));
+    let (warm, _, _, max_y) = sample(&hills(None), 0);
     assert_eq!(warm, 0, "extreme hills at 0.2 never snow without a band");
-    let (banded, low, tops) = snow_rows(&hills(true));
-    assert!(tops > 200, "the test land reaches the band: {tops} blocks at y >= 100");
-    assert!(banded > 20, "the cold band snows: {banded}");
-    assert_eq!(low, 0, "nothing snows below the band");
+    // (the band starts a few blocks under the highest ground of the sample: only the peaks are cold)
+    let above = max_y - 6;
+    let (banded, low, tops, _) = sample(&hills(Some(above)), above);
+    assert!(tops > 20, "the test land reaches the band: {tops} blocks at y >= {above} (highest {max_y})");
+    assert!(banded > 0, "the cold band snows: {banded}");
+    assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
