@@ -2243,6 +2243,8 @@ impl Game {
                     static COLS_ALL: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                     /// RD80-1: the chunk-set generation `COLS_ALL` lists the columns of (0: none): a walk over the 46 MB table only when a chunk came or went.
                     static COLS_ALL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+                    /// RD80-MOVE-2: the loaded columns by region and which regions are settled.
+                    static REGIONS: std::cell::RefCell<crate::cull_regions::RegionSet> = std::cell::RefCell::new(crate::cull_regions::RegionSet::default());
                 }
                 // (below this many loaded columns the hand-over to a worker costs more than half the work)
                 const PAR_MIN_COLUMNS: usize = 1500;
@@ -2255,7 +2257,52 @@ impl Game {
                     let mut visible = visible;
                     // CLIENT-PERF-6 A: with many columns, half of them are looked at on a worker thread (read only: which have nothing to do), the rest by this one
                     let par = chunks.len() >= PAR_MIN_COLUMNS && !crate::cp3_switch::off("cullpar");
-                    if par {
+                    // RD80-MOVE-2: the columns by region of 8 x 8; a region the last cull found settled (all its columns left alone, the same class, the same flags, the
+                    // same columns) is not planned at all, so a moving camera plans the regions that the frustum's planes cut and those whose flags changed
+                    let by_region = par && !crate::cp3_switch::off("regsettle");
+                    let mut regions_done = false;
+                    if by_region {
+                        let mut set = REGIONS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+                        let set_gen = w.chunk_set_generation();
+                        if !set.current(set_gen, chunks.len()) {
+                            set.rebuild(chunks.keys().copied(), set_gen);
+                        }
+                        if set.usable() {
+                            let (view, fr) = (self.mesh.cull_view(), &frustum);
+                            let rc0 = crate::region_cull::RegionCuller::new(fr, cam).with_span(smin, scount);
+                            let mesh = &self.mesh;
+                            let check = crate::cull_regions::check_on();
+                            let items = set.select(|rx, rz| rc0.region_class(rx, rz), |rx, rz| mesh.region_stamp(rx, rz), (smin, scount), check);
+                            crate::frame_log::count("#cull_regions", set.region_count() as u64);
+                            crate::frame_log::count("#cull_regions_planned", items.len() as u64);
+                            let vis_in = |key| {
+                                let (lo, hi) = mesh_queue::bounds(key);
+                                fr.is_visible(cam, lo, hi)
+                            };
+                            let (items_a, items_b) = items.split_at(set.split(&items));
+                            let plan = |part: &[crate::cull_regions::Item]| {
+                                let mut rc = crate::region_cull::RegionCuller::new(fr, cam).with_span(smin, scount);
+                                let mut out = Vec::new();
+                                let mut results = Vec::with_capacity(part.len());
+                                for it in part {
+                                    let before = out.len();
+                                    let worked = view.plan(set.columns(it), |x, z, y0, y1| rc.class(x, z, y0, y1), &vis_in, &mut out);
+                                    results.push((worked, out.len() - before));
+                                }
+                                (out, results)
+                            };
+                            let ((pa, ra), (pb, rb)) = crate::frame_log::span("cull_filter", || crate::fork_join::join(|| plan(items_a), || plan(items_b)));
+                            crate::frame_log::span("cull_apply", || self.mesh.apply_cull_plans(pa.into_iter().chain(pb)));
+                            for (it, (worked, planned)) in items_a.iter().chain(items_b.iter()).zip(ra.into_iter().chain(rb)) {
+                                set.finish(it, worked, planned, (smin, scount));
+                            }
+                            regions_done = true;
+                        }
+                        REGIONS.with(|c| *c.borrow_mut() = set);
+                    }
+                    if regions_done {
+                        // (planned and written above)
+                    } else if par {
                         let mut all = COLS_ALL.with(|c| std::mem::take(&mut *c.borrow_mut()));
                         let set_gen = w.chunk_set_generation();
                         if COLS_ALL_GEN.get() != set_gen || all.len() != chunks.len() {

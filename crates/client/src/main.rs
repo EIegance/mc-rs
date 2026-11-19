@@ -179,6 +179,7 @@ mod name_target;
 mod occlusion;
 mod cull_async;
 mod cull_memo;
+mod cull_regions;
 mod fork_join;
 mod section_graph;
 mod occlusion_audit;
