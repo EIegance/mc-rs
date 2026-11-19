@@ -364,6 +364,12 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     let boxes = w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 65.0, 13.0));
     assert_eq!((boxes.len(), boxes[0].min_y, boxes[0].max_y), (1, 64.0 + 5.0 / 16.0, 65.0));
     assert!(w.get_block_collisions(&crate::entity::Aabb::new(12.0, 64.0, 12.0, 13.0, 64.25, 13.0)).is_empty(), "under a hanging bell it is open");
+    // (0.7.16: the dropped wall form's metadata has the hanging box until the bell is converted)
+    for meta in vox::BELL_LEGACY_WALL {
+        assert_eq!(vox::bell_shape(meta), vox::bell_shape(vox::BELL_CEILING));
+    }
+    assert_eq!(vox::bell_shape(vox::BELL_FREE), vox::BELL_SHAPE);
+    assert_eq!(vox::bell_shape(vox::BELL_GROUND), vox::BELL_SHAPE);
     w.set_block_with_metadata(12, 64, 12, vox::BELL, 0, 3);
     // a right-click rings it, and so does the start of a dig; nothing else is heard
     w.log_sounds = true;
@@ -386,7 +392,7 @@ fn the_bell_places_breaks_has_a_small_box_and_rings_on_a_click_and_on_a_hit() {
     assert!(sounds(&mut w).is_empty());
 }
 
-/// Playtest 1115 V1: the bell is placed hanging under a block or a fence or on a fence's side; on the ground (or beside a plain block) it stands and is inert; a
+/// Playtest 1115 V1: the bell is placed hanging under a block or a fence (0.7.16: no wall form any more); on the floor (or beside a plain block) it stands and is inert; a
 /// hanging bell whose support goes drops, and only an attached bell is a bell for the village.
 #[test]
 fn a_bell_hangs_under_a_block_or_a_fence_or_on_a_fence_and_the_ground_one_is_inert() {
@@ -405,16 +411,20 @@ fn a_bell_hangs_under_a_block_or_a_fence_or_on_a_fence_and_the_ground_one_is_ine
     w.set_block_with_metadata(12, 65, 12, 85, 0, 3);
     assert_eq!(click(&mut w, &mut p, (12, 65, 12), 0), (vox::BELL, vox::BELL_CEILING), "under a fence");
     assert!(w.bell_functions(12, 64, 12));
-    // on the side of a fence: the number is the face clicked, the fence is on the other side
+    // on the side of a fence (the dropped wall form, 0.7.16): no wall bell; with nothing above it stands on the floor, inert
     w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
     for (face, fence) in [(2, (12, 64, 13)), (3, (12, 64, 11)), (4, (13, 64, 12)), (5, (11, 64, 12))] {
         w.set_block_with_metadata(fence.0, fence.1, fence.2, 85, 0, 3);
-        assert_eq!(click(&mut w, &mut p, fence, face), (vox::BELL, face), "face {face}");
-        assert!(w.bell_functions(12, 64, 12), "face {face}");
+        assert_eq!(click(&mut w, &mut p, fence, face), (vox::BELL, vox::BELL_FREE), "face {face}");
+        assert!(!w.bell_functions(12, 64, 12), "face {face}");
         w.set_block_with_metadata(fence.0, fence.1, fence.2, 0, 0, 3);
-        w.neighbor_changed(12, 64, 12, 0);
-        assert_eq!(w.get_block(12, 64, 12), 0, "the fence is gone: the bell drops (face {face})");
     }
+    // ... and with a block above it hangs under that
+    w.set_block_with_metadata(12, 65, 12, 1, 0, 3);
+    w.set_block_with_metadata(13, 64, 12, 85, 0, 3);
+    assert_eq!(click(&mut w, &mut p, (13, 64, 12), 4), (vox::BELL, vox::BELL_CEILING));
+    w.set_block_with_metadata(13, 64, 12, 0, 0, 3);
+    w.set_block_with_metadata(12, 65, 12, 0, 0, 3);
     // the side of a plain block, with nothing above: stands, inert
     w.set_block_with_metadata(13, 64, 12, 1, 0, 3);
     assert_eq!(click(&mut w, &mut p, (13, 64, 12), 4), (vox::BELL, vox::BELL_FREE));

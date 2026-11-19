@@ -32,8 +32,8 @@ pub struct Villager {
     pub arms: Part,
     pub right_leg: Part,
     pub left_leg: Part,
-    /// A5-2, a geared guard: the body without the robe (so the chestplate and leggings show), and the two separate arms (the biped's pivots, the villager's
-    /// 4 x 8 x 4 arm of the same texture patch as the folded ones).
+    /// A5-2, a geared guard: the body without the robe (so the chestplate and leggings show), and the two separate arms (the biped's pivots; 0.7.16 item 11: 12 pixels
+    /// long like a player's arm: the sleeve patch of the folded arms (4 x 8 x 4) and a 4 x 4 x 4 forearm of the same patch under it).
     pub tunic: Part,
     pub guard_right: Part,
     pub guard_left: Part,
@@ -94,10 +94,12 @@ impl Villager {
         tunic.tex(16, 20).add_box(-4.0, 0.0, -3.0, 8, 12, 6, r);
         let mut guard_right = Part::new(t, 44, 22);
         guard_right.add_box(-3.0, -2.0, -2.0, 4, 8, 4, r);
+        guard_right.tex(44, 26).add_box(-3.0, 6.0, -2.0, 4, 4, 4, r);
         guard_right.set_pos(-5.0, 2.0 + pivot, 0.0);
         let mut guard_left = Part::new(t, 44, 22);
         guard_left.flipped = true;
         guard_left.add_box(-1.0, -2.0, -2.0, 4, 8, 4, r);
+        guard_left.tex(44, 26).add_box(-1.0, 6.0, -2.0, 4, 4, 4, r);
         guard_left.set_pos(5.0, 2.0 + pivot, 0.0);
         Self { head, body, arms, right_leg, left_leg, tunic, guard_right, guard_left, looks: VillagerLooks::new(pivot, t) }
     }
@@ -231,7 +233,8 @@ impl Villager {
         self.left_leg.y += p.drop;
         self.head.rotation_x += p.head_x;
         if let Some(x) = p.arms_x {
-            self.arms.rotation_x = x;
+            // (playtest 0.7.16 item 12: a pose never turns the arms up into the head, whatever way the head is turned)
+            self.arms.rotation_x = crate::vox_show::clamp_arms_x(x, self.head.rotation_x);
         }
         if let Some(x) = p.legs_x {
             self.right_leg.rotation_x = x;
@@ -270,18 +273,18 @@ impl Villager {
 // ZombieVillagerModel
 
 /// A5-2: the armour model of a geared guard on the villager model: the zombie villager's armour (its 6-tall helmet fits the 10-tall head) but with the biped's
-/// arm pose (the zombie's raised arms would not match the guard's) and 8-pixel arms (the top 8 rows of the sleeve's texture patch) to fit the villager's.
+/// arm pose (the zombie's raised arms would not match the guard's) and the biped's 12-pixel arms (0.7.16 item 11: the guard's arms are as long as a player's).
 /// `r` is the inflation (the chestplate must stand clear of the tunic's 6-deep body: pass 1.2 for the 1.0 pair).
 pub fn guard_armor(r: f32) -> Humanoid {
     let mut m = zombie_villager(r, 0.0, true);
     m.kind = HumanoidKind::Biped;
     let t = T64X32;
     m.right_arm = Part::new(t, 40, 16);
-    m.right_arm.add_box(-3.0, -2.0, -2.0, 4, 8, 4, r);
+    m.right_arm.add_box(-3.0, -2.0, -2.0, 4, 12, 4, r);
     m.right_arm.set_pos(-5.0, 2.0, 0.0);
     m.left_arm = Part::new(t, 40, 16);
     m.left_arm.flipped = true;
-    m.left_arm.add_box(-1.0, -2.0, -2.0, 4, 8, 4, r);
+    m.left_arm.add_box(-1.0, -2.0, -2.0, 4, 12, 4, r);
     m.left_arm.set_pos(5.0, 2.0, 0.0);
     m
 }
@@ -1071,8 +1074,8 @@ mod tests {
         (a - b).abs() < 1e-5
     }
 
-    /// A5-2: a geared guard's parts: separate 4 x 8 x 4 arms at the biped's pivots, a tunic without the robe (the body has the robe as its second box), and
-    /// armour of the biped's pose with arms cut to the villager's length.
+    /// A5-2: a geared guard's parts: separate arms at the biped's pivots (0.7.16 item 11: 12 pixels long, a player's arm: the 4 x 8 x 4 sleeve and a 4 x 4 x 4 forearm
+    /// under it), a tunic without the robe (the body has the robe as its second box), and armour of the biped's pose with the biped's 12-pixel arms.
     #[test]
     fn guard_parts() {
         let v = Villager::new(0.0);
@@ -1081,14 +1084,19 @@ mod tests {
         assert_eq!(v.tunic.boxes[0].max, v.body.boxes[0].max);
         for (arm, x) in [(&v.guard_right, -5.0), (&v.guard_left, 5.0)] {
             assert_eq!((arm.x, arm.y, arm.z), (x, 2.0, 0.0));
-            assert_eq!(arm.boxes.len(), 1);
+            assert_eq!(arm.boxes.len(), 2);
             let (lo, hi) = (arm.boxes[0].min, arm.boxes[0].max);
             assert_eq!([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], [4.0, 8.0, 4.0]);
+            // the forearm continues the sleeve down to 12 pixels in all, from the shoulder (-2) to the hand (10)
+            let (lo2, hi2) = (arm.boxes[1].min, arm.boxes[1].max);
+            assert_eq!([hi2[0] - lo2[0], hi2[1] - lo2[1], hi2[2] - lo2[2]], [4.0, 4.0, 4.0]);
+            assert!(near(lo2[1], hi[1]) && near(hi2[1] - lo[1], 12.0));
         }
         let armor = guard_armor(1.2);
         assert_eq!(armor.kind, HumanoidKind::Biped);
         let (lo, hi) = (armor.right_arm.boxes[0].min, armor.right_arm.boxes[0].max);
-        assert!(near(hi[1] - lo[1], 8.0));
+        assert!(near(hi[1] - lo[1], 12.0), "the armour's arms are a player's");
+        assert!(near(armor.left_arm.boxes[0].max[1] - armor.left_arm.boxes[0].min[1], 12.0));
         // the helmet is the zombie villager's 6-tall one over the 10-tall head
         assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0));
     }
