@@ -56,16 +56,30 @@ def stop_server(p, out):
     out.close()
 
 
-def session(exe, game, out, tag, name, bump, rd, lod_distance, hold, hold_after_join=100):
+def session(exe, game, out, tag, name, bump, rd, lod_distance, hold, prep=False):
     game.mkdir(parents=True, exist_ok=True)
     (game / "options.txt").write_text("".join(f"{k}:{v}\n" for k, v in {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "difficulty": "1", "fpsLimit": "0"}.items()), encoding="utf-8")
     # (the clock of the shots starts when the script does: `wait:100` = the 5 s the join takes; the first shot is 5 s after that)
-    steps = ["wait:100", "say:/gamemode 1", "say:/gamerule doDaylightCycle false", "say:/time set 6000", "say:/tp Bench 8.5 110 8.5", "look:270,6", "wait:4"]
+    steps = ["wait:100", "say:/gamemode 1", "say:/gamerule doDaylightCycle false", "say:/time set 6000", "say:/tp Bench 8.5 200 8.5", "look:270,14", "wait:4"]
     t = 0
-    for s in SHOTS:
-        steps += [f"wait:{(s - t) * 20}", f"shot:{(out / f'{tag}-{name}-t{s}.png').as_posix()}"]
-        t = s
-    steps += [f"wait:{max(0, hold - t) * 20}", "quit"]
+
+    def hover(ticks):
+        # (the player hangs over the jungle canopy: a teleport back every 1.5 s keeps it up there; creative does not fly by itself)
+        out_steps = []
+        while ticks > 0:
+            n = min(30, ticks)
+            out_steps += ["say:/tp Bench 8.5 200 8.5", f"wait:{n}"]
+            ticks -= n
+        return out_steps
+
+    if prep:
+        # (a throwaway client: the server saves the spot, so every measured session joins where it stands and fills the same ring)
+        steps += ["wait:60", "quit"]
+    else:
+        for s in SHOTS:
+            steps += hover((s - t) * 20) + [f"shot:{(out / f'{tag}-{name}-t{s}.png').as_posix()}"]
+            t = s
+        steps += hover(max(0, hold - t) * 20) + ["quit"]
     sc = game.parent / f"script-{tag}-{name}.txt"
     sc.write_text("|".join(steps))
     jar = HERE.parents[1] / "vendor-private" / "1.6.4" / "client.jar"
@@ -103,6 +117,7 @@ def trial(a):
     p, so = start_server(exe, files, a.lod_distance, a.rd)
     try:
         time.sleep(25)
+        session(exe, game.parent / "game-prep", out, a.tag, "prep", 0, a.rd, a.lod_distance, 0, prep=True)
         for name, bump in SESSIONS:
             session(exe, game, out, a.tag, name, bump, a.rd, a.lod_distance, a.hold)
     finally:
@@ -110,8 +125,36 @@ def trial(a):
     table(argparse.Namespace(tags=[a.tag], out=a.out))
 
 
+def sharp(text, settle=3, hz=20.0):
+    """From the `[lod-ttd]` lines (one a second; `age` in ticks): the seconds from the first line to the first line from which nothing waits (waiting 0, queued 0, at
+    least 90 % of the final resident count) and the resident count stays put for `settle` lines; and what was resident 5, 15 and 40 s after the first line (share of the
+    final count). (`ttd_from_log` counts the empty first lines of a plan that has not listed its sections yet as settled.)"""
+    rows = []
+    for line in text.splitlines():
+        if line.startswith("[lod-ttd] "):
+            f = line.split()
+            try:
+                rows.append({f[i]: int(f[i + 1]) for i in range(1, len(f) - 1, 2)})
+            except ValueError:
+                pass
+    out = {"sharp_s": None, "sharp_view_s": None, "samples": len(rows), "last_waiting": rows[-1]["waiting"] if rows else None, "resident": []}
+    if not rows:
+        return out
+    t0 = rows[0]["age"]
+    final = max(1, rows[-1]["resident"])
+    for key, field in (("sharp_s", "waiting"), ("sharp_view_s", "view_waiting")):
+        for i in range(len(rows) - settle + 1):
+            win = rows[i:i + settle]
+            if all(r[field] == 0 and r["queued"] == 0 and r["resident"] >= 0.9 * final and r["wanted"] > 0 for r in win) and win[0]["resident"] == win[-1]["resident"]:
+                out[key] = (win[0]["age"] - t0) / hz
+                break
+    for s in SHOTS:
+        r = next((r for r in rows if (r["age"] - t0) / hz >= s), None)
+        out["resident"].append(f"{s}s:{100 * r['resident'] / final:.0f}%" if r else f"{s}s:-")
+    return out
+
+
 def table(a):
-    import lod_look_metrics as m
     out = Path(a.out)
     rows = []
     for tag in a.tags:
@@ -120,9 +163,9 @@ def table(a):
             if not log.exists():
                 continue
             text = log.read_text(errors="replace")
-            r = m.ttd_from_log(text)
+            r = sharp(text)
             seed = [l for l in text.splitlines() if l.startswith("[lod-seed] filled")]
-            rows.append(f"{tag:<10} {name:<6} sharp_s {r['sharp_s']}  sharp_view_s {r['sharp_view_s']}  samples {r['samples']}  last_waiting {r['last_waiting']}  {seed[-1][:110] if seed else ''}")
+            rows.append(f"{tag:<10} {name:<6} sharp_s {r['sharp_s']}  sharp_view_s {r['sharp_view_s']}  resident {' '.join(r['resident'])}  last_waiting {r['last_waiting']}  {seed[-1][:110] if seed else ''}")
     txt = "\n".join(rows)
     print(txt)
     with open(out / "numbers.txt", "a", encoding="utf-8") as f:
