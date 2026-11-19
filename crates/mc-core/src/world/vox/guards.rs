@@ -83,7 +83,8 @@ impl World {
         if v.prof != Prof::Guard || v.bandit {
             return;
         }
-        let want = if super::duty::duty_applies(&vox.cfg, v) && v.duty != crate::vox_ext::types::duty::ON { OFF_DUTY_RANGE } else { ON_DUTY_RANGE };
+        // (VOX-COMBAT item 20: on duty the detection range grows with the level, 24 to 64 blocks)
+        let want = if super::duty::duty_applies(&vox.cfg, v) && v.duty != crate::vox_ext::types::duty::ON { OFF_DUTY_RANGE } else { super::combat::detect_range(v.level) };
         if (l.follow_base - want).abs() > f64::EPSILON {
             l.follow_base = want;
         }
@@ -149,12 +150,14 @@ impl World {
         let Some(vox) = self.vox.as_mut() else { return };
         let vid = vox.villages[ri].id;
         vox.rt.guard_alert.insert(vid, (now + ALERT_TICKS, cell));
+        // VOX-COMBAT: the alert keeps each side it was attacked from
+        self.vox_alert_cell_add(vid, now + ALERT_TICKS, cell);
     }
 
     /// The cell of the attack the guards of `ax`'s village answer now: the alert's, or (a ringing alarm) the village's heart. `None`: all quiet.
     pub(in crate::world) fn vox_guard_alerted(&self, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
         let vox = self.vox.as_ref().filter(|v| v.cfg.parts.guards && (!v.rt.guard_alert.is_empty() || !v.rt.alarm.is_empty()))?;
-        let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a))?;
+        let ri = self.vox_guard_rec(ax)?;
         let rec = &vox.villages[ri];
         if let Some(&(until, cell)) = vox.rt.guard_alert.get(&rec.id) {
             if self.time < until {
@@ -177,6 +180,12 @@ impl World {
         if matches!(phase, super::schedule::PHASE_PATROL | super::schedule::PHASE_MUSTER) {
             return Some((phase, target));
         }
+        // VOX-COMBAT: attacked from several sides, the guards split over them (each keeps the side it chose)
+        let vid = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().map(|w| w.villages[ri].id));
+        let cell = match vid {
+            Some(vid) => self.vox_alert_cell_for(e, vid, cell),
+            None => cell,
+        };
         Some((super::schedule::PHASE_ALERT, cell))
     }
 

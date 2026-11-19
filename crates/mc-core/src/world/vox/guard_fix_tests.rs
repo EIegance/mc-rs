@@ -238,7 +238,7 @@ fn voxguard_range_and_combat_speed() {
     }
     // (at night: the lone guard of the village is the night watch and rests by day, `shifts.rs`)
     run(&mut w, 14000, 10);
-    assert_eq!(living(&w, g).follow_base, super::guards::ON_DUTY_RANGE);
+    assert_eq!(living(&w, g).follow_base, super::combat::detect_range(vox_of(&w, g).level), "on duty: the detection range of its level (VOX-COMBAT)");
     let mut samples = vec![];
     for t in 0..60 {
         run(&mut w, 14010 + t, 1);

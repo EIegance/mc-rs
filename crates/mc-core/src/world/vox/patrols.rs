@@ -857,6 +857,8 @@ impl World {
         if let Some(t) = m.attack_target {
             if at(self, t).is_some_and(|p| !ranks::within_leash(sq.leader, p, cfg.patrol_leash)) {
                 m.attack_target = None;
+                // (VOX-COMBAT item 22: not picked again at once, the selector takes another: no target flicker at the leash)
+                self.vox_guard_shun(e.id, t);
                 if assigned == Some(t) {
                     forget(self);
                 }

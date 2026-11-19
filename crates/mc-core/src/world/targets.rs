@@ -224,7 +224,14 @@ impl World {
         !ts.goals.iter().enumerate().any(|(j, (pj, _))| j != i && p >= *pj && ts.active.contains(&j))
     }
 
-    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool, guard: bool) -> bool {
+        if guard {
+            // VOX-COMBAT (items 20-22): a guard's monster goal keeps a target out of sight only close by, and hands over a monster that has too many guards
+            if let TargetGoal::ActiveMonster { time_without_visibility, .. } = goal {
+                return self.track_should_continue(e, l, m, false, &mut 0, dmd, hunter) && self.vox_guard_target_keep(e, l, m, time_without_visibility);
+            }
+        }
         match goal {
             TargetGoal::Revenge { time_without_visibility, .. }
             | TargetGoal::AttackWithOwner { time_without_visibility, .. }
@@ -246,6 +253,10 @@ impl World {
         match goal {
             TargetGoal::Revenge { last_attacked_time, .. } => {
                 let attacker = l.attacker;
+                // VOX-COMBAT (item 22): a guard striking one monster is not turned round by a second one's blow (it answers it when the first is dead)
+                if l.last_attacked_time != *last_attacked_time && self.vox.is_some() && super::vox::combat::is_guard(ax) && self.vox_guard_keeps_focus(e, m, attacker) {
+                    return false;
+                }
                 l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, m, nav, ax, attacker, false, None)
             }
             TargetGoal::TrackIronGolem { target, nav_flag, nav_cooldown, .. } => {
@@ -330,6 +341,11 @@ impl World {
                 }
             }
             TargetGoal::ActiveMonster { check_visibility, check_can_navigate, target, nav_flag, nav_cooldown, .. } => {
+                if self.vox.is_some() && super::vox::combat::is_guard(ax) {
+                    // VOX-COMBAT (items 20, 21): a guard's choice - its detection range by level, sight beyond 8 blocks, the monsters with room and near villagers first
+                    *target = self.vox_guard_target_pick(e, l, m, nav, ax, nav_flag, nav_cooldown, None);
+                    return target.is_some();
+                }
                 // ActiveTargetGoal(chance 0): getEntitiesOfType(MobEntity.class, box grown by the follow range) filtered by
                 // Monster.FILTER and canTarget, sorted by distance (stable)
                 let range = l.follow_range();
@@ -495,13 +511,15 @@ impl World {
             return;
         }
         let kind = ax.kind;
+        // (VOX-COMBAT: a guard of the overhaul keeps its monster target by its own rules)
+        let guard = self.vox.is_some() && super::vox::combat::is_guard(ax);
         let mut to_start = Vec::new();
         let t = ts.ticks;
         ts.ticks += 1;
         if t % 3 == 0 {
             for i in 0..ts.goals.len() {
                 if let Some(pos) = ts.active.iter().position(|&a| a == i) {
-                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter) {
+                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
                         continue;
                     }
                     // TrackTargetGoal.stop
@@ -519,7 +537,7 @@ impl World {
             let mut k = 0;
             while k < ts.active.len() {
                 let i = ts.active[k];
-                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter) {
+                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {

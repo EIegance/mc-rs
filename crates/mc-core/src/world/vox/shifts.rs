@@ -45,7 +45,8 @@ pub fn resting(cfg: &VoxConfig, night_watch: bool, tod: i32, sleep_in: bool) -> 
 impl World {
     /// The guards of the villager's village (sorted uuid hashes, counted at the last dawn); empty when it has no village record.
     fn vox_shift_list(&self, ax: &AnimalCtx) -> &[u64] {
-        let ri = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
+        // (VOX-COMBAT item 17: the guard's own village even where the vanilla lookup lost it, at the edge or out on its rounds)
+        let ri = self.vox_guard_rec(ax);
         match (ri, self.vox.as_ref()) {
             (Some(ri), Some(w)) => &w.villages[ri].guard_watch,
             _ => &[],

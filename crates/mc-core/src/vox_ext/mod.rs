@@ -218,6 +218,8 @@ pub struct VoxRuntime {
     pub guard_alert: std::collections::HashMap<i32, (i64, (i32, i32, i32))>,
     /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
     pub stand: crate::world::vox::stand::StandRt,
+    /// VOX-COMBAT (playtest 0.7.17): the gear commitment, the alert's sides, the door queue, the leash's shunned targets (`world/vox/combat.rs`; never saved).
+    pub combat: crate::world::vox::combat::CombatRt,
 }
 
 impl VoxRuntime {

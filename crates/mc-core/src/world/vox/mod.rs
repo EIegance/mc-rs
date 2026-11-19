@@ -13,6 +13,7 @@ pub mod beats;
 pub mod bell;
 pub mod clerics;
 pub mod clothing;
+pub mod combat; // VOX-COMBAT
 pub mod day;
 pub mod archers;
 pub mod deliver;

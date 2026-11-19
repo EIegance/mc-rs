@@ -70,6 +70,24 @@ fn zombies(w: &World) -> Vec<u64> {
     v
 }
 
+/// One line per mob for the screenshot scene (`tools/scripts/voxcombat_shots.py`): kind, x, y, z, body yaw, head yaw, fighting, child.
+fn scene_dump(w: &World, ids: &[u64]) -> String {
+    ids.iter()
+        .filter_map(|&id| match w.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => {
+                let kind = match (m.kind, m.vil.vox.as_deref().map(|v| v.prof)) {
+                    (MobKind::Zombie, _) => "zombie",
+                    (_, Some(Prof::Guard)) => "guard",
+                    _ => "villager",
+                };
+                Some(format!("{kind} {:.2} {:.2} {:.2} {:.0} {:.0} {} {}", m.base.x, m.base.y, m.base.z, m.base.yaw, m.living.head_yaw, u8::from(m.mob.attack_target.is_some()), u8::from(m.age < 0)))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Siege {
     pub villagers_dead: usize,
@@ -85,6 +103,8 @@ pub(super) struct Siege {
     pub look_aways_per_s: f64,
     /// The most duty changes (gear on / gear off) of one guard during the siege.
     pub gear_toggles_max: u32,
+    /// The scene of the moment the guards fought on both sides at once (the most guards fighting east and west both).
+    pub scene: String,
 }
 
 /// The siege: `guards` guards (levels 1-3) round the bell of a flat village, 8 adults and 3 children in their beds near the heart, `zombies` zombies coming
@@ -104,6 +124,7 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
         let (bx, bz) = ((a.cos() * 5.0).round() as i32, (a.sin() * 5.0).round() as i32);
         vids.push(villager_at(&mut w, f64::from(bx) + 0.5, f64::from(bz) - 1.5, i >= 8, [bx, 61, bz]));
     }
+    w.ambient_darkness = 11;
     // the evening: the muster, the gear, the watches
     run(&mut w, 11990, 1500);
     let start = 13490;
@@ -118,6 +139,7 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
     let mut toggles: std::collections::HashMap<u64, u32> = Default::default();
     let (mut fight_ticks, mut switches, mut aways) = (0u64, 0u64, 0u64);
     let (mut samples, mut max_sum, mut eng_sum) = (0u32, 0.0, 0.0);
+    let mut best_both = 0;
     for t in 0..limit {
         run(&mut w, start + t, 1);
         let zs = zombies(&w);
@@ -156,6 +178,14 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
             last_target.insert(g, tg);
         }
         if t % 20 == 0 && !zs.is_empty() {
+            // (the frame for the screenshot: guards fighting on both sides, the most of them)
+            let side = |east: bool| gids.iter().filter(|&&g| matches!(w.entity_map.get(&g), Some(Entity::PathMob(m)) if m.mob.attack_target.is_some() && (m.base.x > 0.0) == east)).count();
+            let both = side(true).min(side(false));
+            if both > best_both {
+                best_both = both;
+                let all: Vec<u64> = gids.iter().chain(vids.iter()).chain(zs.iter()).copied().collect();
+                s.scene = format!("t{} {}", start + t, scene_dump(&w, &all));
+            }
             samples += 1;
             max_sum += f64::from(on.values().copied().max().unwrap_or(0));
             eng_sum += on.len() as f64 / zs.len() as f64;
@@ -184,4 +214,78 @@ fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
         let s = siege(g, z, 3600);
         eprintln!("SIEGE guards {g} zombies {z}: {s:?}");
     }
+}
+
+/// A closed plank house, interior x 20..=26, z -3..=3, with one door in its west wall at (19, 61..=62, 0).
+fn house(w: &mut World) {
+    for x in 19..=27 {
+        for z in -4..=4 {
+            for y in 61..=64 {
+                if y == 64 || x == 19 || x == 27 || z == -4 || z == 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, 19, 61, 0, 64, 0);
+    put(w, 19, 62, 0, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(19, 61, 0, 1, 0, 0));
+    w.villages.village_add_door(a, d);
+}
+
+/// Item 19, the door: two zombies inside a house with one door, four armed guards outside. They go in one at a time (never two in the door cell at once, a guard
+/// waits behind the one passing), the monsters die, and nobody is jammed.
+#[test]
+fn voxcombat_guards_pass_a_door_in_single_file() {
+    let mut w = village_world();
+    house(&mut w);
+    w.ambient_darkness = 11;
+    let mut gids = vec![];
+    for i in 0..4 {
+        let g = guard_at(&mut w, [6, 61, -6 + 4 * i], 10.5, -3.5 + 2.0 * f64::from(i), 3, None);
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+            let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
+            v.duty = duty::ON;
+            v.guard.as_mut().unwrap().weapon_tier = 1;
+            m.living.equipment = [Some(ItemStack::new(272, 1, 0)), Some(ItemStack::new(301, 1, 0)), Some(ItemStack::new(300, 1, 0)), Some(ItemStack::new(299, 1, 0)), Some(ItemStack::new(298, 1, 0))];
+            m.living.attack_damage = None;
+        }
+        gids.push(g);
+    }
+    let zs = [zombie_at(&mut w, 24.5, -2.5), zombie_at(&mut w, 24.5, 2.5)];
+    let mut most_in_door = 0;
+    let mut waited = 0;
+    let mut cleared = None;
+    let mut trace = vec![];
+    let mut scene = (0, String::new());
+    for t in 0..1200 {
+        run(&mut w, 14000 + t, 1);
+        let queue = w.vox.as_ref().unwrap().rt.combat.door_wait.len();
+        if queue > scene.0 {
+            let all: Vec<u64> = gids.iter().chain(zs.iter()).copied().collect();
+            scene = (queue, format!("t{} {}", 14000 + t, scene_dump(&w, &all)));
+        }
+        let in_door = gids.iter().filter(|&&g| alive(&w, g) && { let p = at(&w, g); p.0.floor() as i32 == 19 && p.2.floor() as i32 == 0 }).count();
+        most_in_door = most_in_door.max(in_door);
+        waited += w.vox.as_ref().unwrap().rt.combat.door_wait.len();
+        if t % 20 == 0 {
+            trace.push(format!("t{t} {}", gids.iter().map(|&g| { let p = at(&w, g); format!("({:.1},{:.1})", p.0, p.2) }).collect::<Vec<_>>().join(" ")));
+        }
+        if zs.iter().all(|&z| !alive(&w, z)) {
+            cleared = Some(t);
+            break;
+        }
+    }
+    eprintln!("DOOR most in the door cell {most_in_door}, guard-ticks waiting {waited}, cleared {cleared:?}
+DOORSCENE {}", scene.1);
+    assert!(most_in_door <= 1, "two guards in the 1-wide door cell at once
+{}", trace.join("
+"));
+    assert!(waited > 0, "nobody queued at the door
+{}", trace.join("
+"));
+    assert!(cleared.is_some(), "the guards got in and killed both zombies
+{}", trace.join("
+"));
 }
