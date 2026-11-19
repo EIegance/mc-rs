@@ -659,10 +659,11 @@ pub struct Net {
     pub backports: mc_backports::Backports,
     /// `mob-difficulty` (DMD-1, extension, default off = None): the Dynamic Mob Difficulty parameters (the commands of DMD-3 read it).
     pub dmd_config: Option<std::sync::Arc<mc_core::dmd_ext::DmdConfig>>,
-    /// The extension `villager-overhaul` is on (set by [`Server::set_villager_overhaul`]): `/village` exists.
     /// The parameter file `mob-difficulty.properties` (DMD-3: the exemption commands rewrite its `exempt.players` line, `reload` reads it).
     /// Set by the host together with `dmd_config`.
     pub dmd_file: Option<std::path::PathBuf>,
+    /// The extension `villager-overhaul` is on (set by [`Server::set_villager_overhaul`]): `/village` exists.
+    pub villager_overhaul: bool,
     /// The world folder, when the `worldgen` extension is on (WG-UPG: `/worldgen upgrade` works on it); `None` = off. Set by the host.
     pub worldgen_dir: Option<std::path::PathBuf>,
     /// What joining Rust clients are offered over `MCRS|Content` (ST-3): the active packs of the world; `None` = nothing (no packs, or the extension is off).
