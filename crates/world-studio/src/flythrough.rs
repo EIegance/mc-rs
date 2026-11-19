@@ -85,6 +85,64 @@ pub struct Draft<'a> {
     pub spawn: (i32, i32),
     /// The 3D preview shows the deep layer: the world reaches down to -128, as the server's would with deep bounds.
     pub deep: bool,
+    /// The server's `view-distance` for this world (the client's render distance cannot pass it): [`MIN_VIEW_DISTANCE`]..=[`MAX_VIEW_DISTANCE`].
+    pub view_distance: i32,
+}
+
+/// The least `view-distance` the server runs with (`ChunkMap` refuses less).
+pub const MIN_VIEW_DISTANCE: i32 = 3;
+/// The most: the server's own limit (`mc_server::settings::MAX_VIEW_DISTANCE`, the render distance slider's end). Real chunks all the way: the far ring
+/// (`max-lod-render-distance`) only sends chunks a save already holds, and a throw-away world holds none, so it would add nothing here.
+pub const MAX_VIEW_DISTANCE: i32 = 80;
+/// The fly-through's view distance when nothing else is known (vanilla's server default is 10, which capped the client's render distance).
+pub const DEFAULT_VIEW_DISTANCE: i32 = 16;
+
+/// `v` limited to what the server accepts.
+pub fn clamp_view_distance(v: i32) -> i32 {
+    v.clamp(MIN_VIEW_DISTANCE, MAX_VIEW_DISTANCE)
+}
+
+/// `render_distance=N` of a game folder's `rust-extensions.txt` (the client's saved render distance), if the file has the key.
+pub fn saved_render_distance(game_dir: &Path) -> Option<i32> {
+    let text = std::fs::read_to_string(game_dir.join("rust-extensions.txt")).ok()?;
+    text.lines().filter(|l| !l.trim_start().starts_with('#')).find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim() == "render_distance").then(|| v.trim().parse::<i32>().ok()).flatten()
+    })
+}
+
+/// The view distance a fly-through starts with: 16, or the client's saved render distance when that is larger, limited to what the server accepts.
+pub fn default_view_distance(saved_render_distance: Option<i32>) -> i32 {
+    clamp_view_distance(saved_render_distance.unwrap_or(0).max(DEFAULT_VIEW_DISTANCE))
+}
+
+/// The game folder the fly-through's client runs in, so its options (render distance, keys, video settings) are kept from one fly-through to the next:
+/// the launcher's Rust client folder (`<data>/client-rust`: `<install>/data` in an installed suite, else `run/` in the project) when it exists, else a
+/// persistent folder of the studio (`studio_data/flythrough-client`), else one in the temp folder. Never a folder of the throw-away world.
+pub fn pick_game_dir(root: Option<&Path>, studio_data: Option<&Path>, temp: &Path) -> PathBuf {
+    if let Some(r) = root {
+        let data = mc_update::suite::installed_data_dir(r).unwrap_or_else(|| r.join("run"));
+        let launcher = data.join("client-rust");
+        if launcher.is_dir() {
+            return launcher;
+        }
+    }
+    match studio_data {
+        Some(d) => d.join("flythrough-client"),
+        None => temp.join("mc-world-studio-flythrough-client"),
+    }
+}
+
+/// [`pick_game_dir`] for this machine.
+pub fn game_dir_for(root: Option<&Path>) -> PathBuf {
+    let studio = crate::vkhost::Storage::path().and_then(|p| p.parent().map(Path::to_path_buf));
+    pick_game_dir(root, studio.as_deref(), &std::env::temp_dir())
+}
+
+/// The view distance to start a fly-through with when the studio has no saved choice: [`default_view_distance`] of the client's saved render distance.
+pub fn initial_view_distance() -> i32 {
+    let root = crate::atlas3d::find_jar().as_deref().and_then(project_root);
+    default_view_distance(saved_render_distance(&game_dir_for(root.as_deref())))
 }
 
 impl TempWorld {
@@ -130,12 +188,12 @@ impl TempWorld {
         let dat = self.world.join("level.dat");
         std::fs::write(&dat, level.to_bytes()).map_err(|e| io(&dat, e))?;
         let props = self.files.join("server.properties");
-        std::fs::write(&props, self.properties(draft.seed, name)).map_err(|e| io(&props, e))?;
+        std::fs::write(&props, self.properties(draft.seed, name, draft.view_distance)).map_err(|e| io(&props, e))?;
         Ok(())
     }
 
     /// `server.properties`: the worldgen extension on, creative, loopback, no monsters, a spawn area without protection.
-    fn properties(&self, seed: i64, generator: &str) -> String {
+    fn properties(&self, seed: i64, generator: &str, view_distance: i32) -> String {
         let level_type = generator.to_ascii_uppercase();
         format!(
             "# written by World Studio for a throw-away fly-through world\n\
@@ -152,11 +210,13 @@ impl TempWorld {
              spawn-protection=0\n\
              allow-flight=true\n\
              max-players=2\n\
+             view-distance={view_distance}\n\
              enable-query=false\n\
              enable-rcon=false\n\
              worldgen=true\n\
              worldgen-preset=vanilla\n",
-            self.port
+            self.port,
+            view_distance = clamp_view_distance(view_distance)
         )
     }
 
@@ -454,8 +514,8 @@ pub struct Tools {
     pub server: PathBuf,
     pub client: PathBuf,
     pub jar: PathBuf,
-    /// The user's game folder (`run/client-rust`: its options and `rust-extensions.txt`), or a folder of the throw-away world.
-    pub game_dir: Option<PathBuf>,
+    /// The game folder the client runs in ([`pick_game_dir`]): the launcher's Rust client folder or a persistent one of the studio, never the world's.
+    pub game_dir: PathBuf,
     /// The launcher profile's offline name.
     pub username: String,
     /// `Some(png)`: a background test window that saves a picture and ends (no focus, no `--user`). `None`: the normal game window.
@@ -529,7 +589,7 @@ impl Tools {
         let (server, client, jar) = (server?, client?, jar?);
         let root = project_root(&jar);
         let username = root.as_deref().and_then(launcher_username).unwrap_or_else(|| "Player".into());
-        let game_dir = root.map(|r| r.join("run").join("client-rust")).filter(|d| d.is_dir());
+        let game_dir = game_dir_for(root.as_deref());
         Ok(Tools { server, client, jar, game_dir, username, screenshot: None })
     }
 }
@@ -555,7 +615,7 @@ impl Spawner for RealSpawner {
 
     fn client(&mut self, w: &TempWorld) -> Result<Box<dyn Proc>, String> {
         let t = &self.tools;
-        let game_dir = t.game_dir.clone().unwrap_or_else(|| w.root.join("game"));
+        let game_dir = t.game_dir.clone();
         std::fs::create_dir_all(&game_dir).map_err(|e| format!("{}: {e}", game_dir.display()))?;
         let mut cmd = Command::new(&t.client);
         cmd.arg("--jar")
@@ -605,10 +665,10 @@ mod tests {
     fn the_temp_world_is_as_tall_and_deep_as_the_config() {
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = draft_cfg();
-        let flat = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap();
+        let flat = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, 1).unwrap();
         assert_eq!(mc_worldgen_config::WorldBounds::load(&flat.world).unwrap(), mc_worldgen_config::WorldBounds::VANILLA);
         cfg.gen.terrain.max_height = 384;
-        let tall = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: true }, 2).unwrap();
+        let tall = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: true, view_distance: DEFAULT_VIEW_DISTANCE }, 2).unwrap();
         let setup = WorldGenSetup::open(&tall.world).unwrap().expect("a worldgen folder");
         assert_eq!(setup.bounds, mc_worldgen_config::WorldBounds { min_y: -128, max_y: 384 });
     }
@@ -617,7 +677,7 @@ mod tests {
     fn the_temp_world_has_the_draft_active_the_seed_and_the_spawn() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = draft_cfg();
-        let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: -987654321, spawn: (-1200, 345), deep: false }, 25599).unwrap();
+        let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: -987654321, spawn: (-1200, 345), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, 25599).unwrap();
         // the worldgen folder: the draft is the one version and the active one
         let setup = WorldGenSetup::open(&w.world).unwrap().expect("a worldgen folder");
         assert_eq!(setup.store.versions().len(), 1);
@@ -644,7 +704,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for (base, key) in [(BaseKind::VanillaDefault, "default"), (BaseKind::VanillaLargeBiomes, "largeBiomes"), (BaseKind::Vanilla11, "default_1_1")] {
             let cfg = WorldgenConfig::new("b", base, GenConfig::vanilla(base));
-            let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap();
+            let w = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, 1).unwrap();
             let bytes = std::fs::read(w.world.join("level.dat")).unwrap();
             let LevelLoad::Loaded { data, .. } = load_level(Some(&bytes), None) else { panic!() };
             assert_eq!(data.generator_key(), key);
@@ -658,7 +718,7 @@ mod tests {
         let mut cfg = draft_cfg();
         cfg.gen.terrain.sea_level = 100_000;
         assert!(!cfg.validate().is_empty(), "the test needs an invalid config");
-        let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, 1).unwrap_err();
+        let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, 1).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "the half-written folder is removed");
     }
@@ -753,7 +813,7 @@ mod tests {
         let cfg = draft_cfg();
         let log = stubs.log.clone();
         let seen = stubs.world_seen.clone();
-        let session = Session::start(Box::new(stubs), tmp.path(), &Draft { cfg: &cfg, seed: 5, spawn: (10, 20), deep: false }, keep, quick()).unwrap();
+        let session = Session::start(Box::new(stubs), tmp.path(), &Draft { cfg: &cfg, seed: 5, spawn: (10, 20), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, keep, quick()).unwrap();
         if let Some(ms) = cancel_after_ms {
             std::thread::sleep(Duration::from_millis(ms));
             session.stop();
@@ -852,7 +912,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let cfg = draft_cfg();
-        let session = Session::start(Box::new(Missing), tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false }, false, quick()).unwrap();
+        let session = Session::start(Box::new(Missing), tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, false, quick()).unwrap();
         while !session.finished() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -885,5 +945,68 @@ mod tests {
     fn a_free_port_is_a_loopback_port() {
         let p = free_port().unwrap();
         assert!(p > 0);
+    }
+
+    fn view_distance_line(props: &str) -> Option<i32> {
+        props.lines().find_map(|l| l.strip_prefix("view-distance=")).and_then(|v| v.parse().ok())
+    }
+
+    #[test]
+    fn the_server_properties_carry_the_chosen_view_distance_limited_to_what_the_server_accepts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = draft_cfg();
+        for (asked, written) in [(16, 16), (32, 32), (80, 80), (500, 80), (1, 3), (-5, 3)] {
+            let draft = Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: asked };
+            let w = TempWorld::create(tmp.path(), &draft, 1).unwrap();
+            let props = std::fs::read_to_string(w.files.join("server.properties")).unwrap();
+            assert_eq!(view_distance_line(&props), Some(written), "asked {asked}");
+            assert_eq!(props.matches("view-distance=").count(), 1);
+            w.remove();
+        }
+    }
+
+    #[test]
+    fn the_default_view_distance_is_16_or_the_saved_render_distance_when_larger() {
+        assert_eq!(default_view_distance(None), 16);
+        assert_eq!(default_view_distance(Some(12)), 16);
+        assert_eq!(default_view_distance(Some(24)), 24);
+        assert_eq!(default_view_distance(Some(200)), MAX_VIEW_DISTANCE);
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(saved_render_distance(tmp.path()), None);
+        std::fs::write(tmp.path().join("rust-extensions.txt"), "# Rust client extensions (format 2)\n# render_distance=5\nfoo=1\nrender_distance = 40\n").unwrap();
+        assert_eq!(saved_render_distance(tmp.path()), Some(40));
+        std::fs::write(tmp.path().join("rust-extensions.txt"), "render_distance=abc\n").unwrap();
+        assert_eq!(saved_render_distance(tmp.path()), None);
+    }
+
+    #[test]
+    fn the_game_folder_is_the_launchers_or_the_studios_persistent_one_never_the_temp_world() {
+        let tmp = tempfile::tempdir().unwrap();
+        let temp = tmp.path().join("temp");
+        let studio = tmp.path().join("appdata").join("mc-world-studio");
+        // project layout: run/client-rust exists -> it
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join("run").join("client-rust")).unwrap();
+        assert_eq!(pick_game_dir(Some(&project), Some(&studio), &temp), project.join("run").join("client-rust"));
+        // installed suite: the data folder's client-rust, not run/
+        let suite = tmp.path().join("suite");
+        std::fs::create_dir_all(suite.join("data").join("client-rust")).unwrap();
+        std::fs::create_dir_all(suite.join("run").join("client-rust")).unwrap();
+        std::fs::write(suite.join(mc_update::suite::INSTALL_INFO), "{}").unwrap();
+        assert_eq!(pick_game_dir(Some(&suite), Some(&studio), &temp), suite.join("data").join("client-rust"));
+        // the launcher folder is not there (yet): the studio's persistent folder, in both layouts
+        let bare = tmp.path().join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(pick_game_dir(Some(&bare), Some(&studio), &temp), studio.join("flythrough-client"));
+        std::fs::write(bare.join(mc_update::suite::INSTALL_INFO), "{}").unwrap();
+        assert_eq!(pick_game_dir(Some(&bare), Some(&studio), &temp), studio.join("flythrough-client"));
+        assert_eq!(pick_game_dir(None, Some(&studio), &temp), studio.join("flythrough-client"));
+        // no studio data folder either: a fixed folder in temp, still not the throw-away world's
+        let last = pick_game_dir(None, None, &temp);
+        assert_eq!(last, temp.join("mc-world-studio-flythrough-client"));
+        let w = TempWorld::create(&temp, &Draft { cfg: &draft_cfg(), seed: 1, spawn: (0, 0), deep: false, view_distance: 16 }, 3).unwrap();
+        for d in [&last, &studio.join("flythrough-client")] {
+            assert!(!d.starts_with(&w.root));
+        }
     }
 }

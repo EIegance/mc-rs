@@ -882,12 +882,12 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
+    // SMOOTH-SKIES (not vanilla): works with or without the distant terrain; the launcher lists it with the distant terrain (the Fog page is full), the game under Fog
     tog("smooth_skies", DistantTerrain, "Smooth Skies", "on", Live)
         .store()
         .vk()
-        .needs("lod")
-        .hint("A soft fog fall-off at the far edge of distant terrain instead of a hard cut.")
-        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+        .hint("Eases the fog at the far edge and widens the sky to meet it, so high render distances blend into the sky.")
+        .at(U::Graphics, "Fog").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()
         .vk()
@@ -1219,58 +1219,64 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("villager-overhaul")
         .hint("Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties.")
         .at(U::Gameplay, "Villagers"),
+    Setting::new("villager_editor", Villagers, "Customize Villagers...", Control::Editor("villagers"), Fixed(""), Live)
+        .absent()
+        .needs("villager_overhaul")
+        .hint("Turn single parts of the overhaul on or off: needs, economy, guards, clerics, village life and more.")
+        .at(U::Gameplay, "Villagers"),
     tog("vox_levels", Villagers, "Needs & Levels", "on", NextWorld)
         .ext()
         .integrated("vox-levels")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_economy", Villagers, "Village Economy", "on", NextWorld)
         .ext()
         .integrated("vox-economy")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Offers re-roll every two days with a stock; village size and happiness change the prices.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_happiness", Villagers, "Village Happiness", "on", NextWorld)
         .ext()
         .integrated("vox-happiness")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_guards", Villagers, "Guards", "on", NextWorld)
         .ext()
         .integrated("vox-guards")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("The guard profession and the guard post; the smiths of the village arm the guards.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_patrols", Villagers, "Guard Patrols", "on", NextWorld)
         .ext()
         .integrated("vox-patrols")
+        .parent("villager_overhaul")
         .needs("vox_guards")
         .hint("Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_cleric_magic", Villagers, "Cleric Magic", "on", NextWorld)
         .ext()
         .integrated("vox-cleric-magic")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Clerics splash potions to defend the village by day; high-level clerics support a patrol at night.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
         .ext()
         .integrated("vox-village-life")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_hostile", Villagers, "Hostile Villages", "on", NextWorld)
         .ext()
         .integrated("vox-hostile-villages")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_work", Villagers, "Village Work", "on", NextWorld)
         .ext()
         .integrated("vox-village-work")
-        .needs("villager_overhaul")
+        .parent("villager_overhaul")
         .hint("Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14.")
         .at(U::Gameplay, "Villagers"),
     // ---- Gameplay > World Rules (the Gameplay page keeps room; the rows stay in this order, which is the page's) ----

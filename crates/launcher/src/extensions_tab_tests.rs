@@ -161,3 +161,17 @@ fn every_page_draws() {
         assert!(!dir.path().join("rust-extensions.txt").exists(), "and writes nothing");
     }
 }
+
+/// VOX one switch (user 2026-11-18): the Villagers page lists the overhaul once; its nine parts fold out under it.
+#[test]
+fn the_villagers_page_lists_one_switch_and_the_parts_fold_out_under_it() {
+    let rows = page_rows(PageId::Villagers, &vulkan_build());
+    let listed: Vec<&str> = rows.iter().filter(|s| listed_on_page(s)).map(|s| s.key).collect();
+    // (Villager Looks is the client's own switch, not a part of the overhaul)
+    assert_eq!(listed, ["vox_looks", "villager_overhaul"]);
+    assert_eq!(rows.iter().filter(|s| s.parent == Some("villager_overhaul")).count(), 9);
+    // no other page loses a row
+    for (id, _) in page_list(&vulkan_build()).into_iter().filter(|(id, _)| *id != PageId::Villagers) {
+        assert!(page_rows(id, &vulkan_build()).iter().all(|s| listed_on_page(s)), "{id:?}");
+    }
+}

@@ -66,6 +66,20 @@ fn deep_void_floor(t: &mut render_gl::Tesselator, radius: f32, below: f32, sky: 
     }
 }
 
+/// Calls a sky plane's list, widened by `scale` round the eye (SMOOTH-SKIES: the planes are flat, so only x and z grow; 1 is the plain call).
+fn call_plane(list: u32, scale: f32) {
+    unsafe {
+        if scale > 1.0 {
+            gl::PushMatrix();
+            gl::Scalef(scale, 1.0, scale);
+            gl::CallList(list);
+            gl::PopMatrix();
+        } else {
+            gl::CallList(list);
+        }
+    }
+}
+
 impl SkyRenderer {
     /// The three lists of the `WorldRenderer` constructor.
     pub fn new() -> Self {
@@ -181,6 +195,8 @@ impl SkyRenderer {
         // (VK-D, not vanilla: the Details toggles; each one skips its part of the sky, the GL state round it stays vanilla's)
         let (show_sky, show_stars, show_sun_moon) = (crate::gfx_options::sky(), crate::gfx_options::stars(), crate::gfx_options::sun_moon());
         let [var3, var4, var5] = env.sky_color(partial);
+        // (SMOOTH-SKIES, not vanilla: the planes reach the sky fog's end at a high render distance; 1 = vanilla's)
+        let plane_scale = env.sky_far.map_or(1.0, crate::smooth_sky::sky_scale);
         unsafe {
             gl::Disable(gl::TEXTURE_2D);
             gl::Color3f(var3, var4, var5);
@@ -188,7 +204,7 @@ impl SkyRenderer {
             gl::Enable(gl::FOG);
             gl::Color3f(var3, var4, var5);
             if show_sky {
-                gl::CallList(self.light_sky);
+                call_plane(self.light_sky, plane_scale);
             }
             gl::Disable(gl::FOG);
             gl::Disable(gl::ALPHA_TEST);
@@ -281,7 +297,7 @@ impl SkyRenderer {
             unsafe {
                 gl::PushMatrix();
                 gl::Translatef(0.0, 12.0, 0.0);
-                gl::CallList(self.dark_sky);
+                call_plane(self.dark_sky, plane_scale);
                 gl::PopMatrix();
             }
             let var29 = 1.0f32;
@@ -318,7 +334,7 @@ impl SkyRenderer {
             if show_sky {
                 gl::PushMatrix();
                 gl::Translatef(0.0, -((var27 - 16.0) as f32), 0.0);
-                gl::CallList(self.dark_sky);
+                call_plane(self.dark_sky, plane_scale);
                 gl::PopMatrix();
             }
         }

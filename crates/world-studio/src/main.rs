@@ -231,6 +231,8 @@ struct App {
     fly: Option<flythrough::Session>,
     fly_status: flythrough::Status,
     fly_keep: bool,
+    /// The fly-through server's `view-distance` (the control of the Generate menu; saved in the studio's state): the client's render distance cannot pass it.
+    fly_view_distance: i32,
     /// MC_STUDIO_FLY_SHOT=png: start a background fly-through at once (a test window that saves a picture), close when it is over.
     fly_shot: Option<PathBuf>,
     /// The connection to a running server (WG-B5), if any.
@@ -372,6 +374,7 @@ impl App {
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
+            fly_view_distance: flythrough::DEFAULT_VIEW_DISTANCE,
             fly_shot: None,
             live: None,
             deferred_sets: None,
@@ -435,7 +438,7 @@ impl App {
         tools.screenshot = self.fly_shot.clone();
         // the preview's seed and the picked spot of the map (else its centre)
         let (x, z) = self.map.picked().unwrap_or_else(|| self.map.centre_block());
-        let draft = flythrough::Draft { cfg: self.editor.cfg(), seed: self.map.seed(), spawn: (x, z), deep: self.view3d.deep() };
+        let draft = flythrough::Draft { cfg: self.editor.cfg(), seed: self.map.seed(), spawn: (x, z), deep: self.view3d.deep(), view_distance: flythrough::clamp_view_distance(self.fly_view_distance) };
         let spawner = Box::new(flythrough::RealSpawner { tools });
         match flythrough::Session::start(spawner, &std::env::temp_dir(), &draft, self.fly_keep, flythrough::Timing::default()) {
             Ok(s) => {
@@ -1406,6 +1409,11 @@ impl App {
         if let Some(text) = storage.get_string(RECENT_KEY) {
             self.shell.recent = start::RecentList::from_text(&text);
         }
+        // the fly-through's view distance: the saved choice, else 16 or the client's saved render distance when that is larger
+        self.fly_view_distance = match storage.get_string(FLY_VIEW_KEY).and_then(|t| t.trim().parse::<i32>().ok()) {
+            Some(v) => flythrough::clamp_view_distance(v),
+            None => flythrough::initial_view_distance(),
+        };
         // ST-ONBOARD: a first start (nothing saved) opens the guided tour, but only when the studio was started by hand
         match storage.get_string(TOUR_KEY) {
             Some(text) => self.tour = tour::Tour::from_text(&text),
@@ -1433,6 +1441,7 @@ impl App {
 const DOCK_KEY: &str = "studio-dock";
 const RECENT_KEY: &str = "studio-recent";
 const TOUR_KEY: &str = "studio-tour";
+const FLY_VIEW_KEY: &str = "studio-fly-view-distance";
 
 impl vkhost::StudioApp for App {
     fn save(&mut self, storage: &mut vkhost::Storage) {
@@ -1440,6 +1449,7 @@ impl vkhost::StudioApp for App {
         storage.set_string(DOCK_KEY, self.shell.dock.to_text());
         storage.set_string(RECENT_KEY, self.shell.recent.to_text());
         storage.set_string(TOUR_KEY, self.tour.to_text());
+        storage.set_string(FLY_VIEW_KEY, self.fly_view_distance.to_string());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -2235,6 +2245,11 @@ impl App {
                         ui.close();
                     }
                 }
+                ui.horizontal(|ui| {
+                    ui.label("Fly-through view distance");
+                    ui.add(egui::DragValue::new(&mut self.fly_view_distance).range(flythrough::MIN_VIEW_DISTANCE..=flythrough::MAX_VIEW_DISTANCE).suffix(" chunks"))
+                        .on_hover_text("The throw-away server's view-distance: the render distance in the game cannot go past it (the server's own default is 10). Real chunks are generated out to this distance, so a high value takes longer and needs more memory. 3 to 80; the game's own render distance and other options are kept between fly-throughs");
+                });
                 ui.checkbox(&mut self.fly_keep, "Keep the fly-through world").on_hover_text("Keep the throw-away world's folder when the fly-through ends (its path is shown)");
                 ui.separator();
                 let can = self.can_apply();
@@ -2882,6 +2897,7 @@ mod tests {
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
+            fly_view_distance: flythrough::DEFAULT_VIEW_DISTANCE,
             fly_shot: None,
             live: None,
             deferred_sets: None,
@@ -2950,6 +2966,7 @@ mod tests {
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
+            fly_view_distance: flythrough::DEFAULT_VIEW_DISTANCE,
             fly_shot: None,
             live: None,
             deferred_sets: None,
@@ -3120,6 +3137,7 @@ mod tests {
             fly: None,
             fly_status: flythrough::Status::Idle,
             fly_keep: false,
+            fly_view_distance: flythrough::DEFAULT_VIEW_DISTANCE,
             fly_shot: None,
             live: None,
             deferred_sets: None,
