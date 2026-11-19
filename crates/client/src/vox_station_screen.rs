@@ -50,8 +50,38 @@ pub fn title(info: &StationInfo, block: Option<&str>) -> String {
 pub enum Line {
     /// A level's header: its name, whether every requirement is met, whether the villager has reached it.
     Level { level: u8, met: bool, reached: bool },
-    /// A requirement: its name, have, want.
-    Req { kind: u8, have: i32, want: i32 },
+    /// A requirement: its name, have, want, and whether its level is already reached (then it is shown as done or neutral, never red).
+    Req { kind: u8, have: i32, want: i32, reached: bool },
+}
+
+/// The header's box: a tick for a level the villager has reached or whose rows are all met, else a cross.
+pub fn header_box(met: bool, reached: bool) -> Box9 {
+    if met || reached {
+        Box9::Met
+    } else {
+        Box9::Unmet
+    }
+}
+
+/// A requirement row's colour: green when met; red when unmet for a level still to reach; neutral grey when unmet for a level already reached (the screen
+/// never contradicts a "reached").
+pub fn req_colour(ok: bool, reached: bool) -> i32 {
+    if ok {
+        vp::GOOD
+    } else if reached {
+        vp::SUB
+    } else {
+        vp::BAD
+    }
+}
+
+/// The right-hand note of a level's header: "reached", else "needs all" (every row of a level is needed; no level takes just any one of them).
+pub fn header_note(reached: bool) -> (&'static str, i32) {
+    if reached {
+        ("reached", vp::GOOD)
+    } else {
+        ("needs all", vp::DIM)
+    }
 }
 
 /// The levels' column as lines (2 to 5, each a header and its rows), in the order the server sent the rows.
@@ -63,8 +93,9 @@ pub fn lines(info: &StationInfo) -> Vec<Line> {
             continue;
         }
         let met = rows.iter().all(|r| r.have >= r.want);
-        out.push(Line::Level { level, met, reached: info.worker.is_some_and(|(l, _)| l >= level) });
-        out.extend(rows.iter().map(|r| Line::Req { kind: r.kind, have: i32::from(r.have), want: i32::from(r.want) }));
+        let reached = info.worker.is_some_and(|(l, _)| l >= level);
+        out.push(Line::Level { level, met, reached });
+        out.extend(rows.iter().map(|r| Line::Req { kind: r.kind, have: i32::from(r.have), want: i32::from(r.want), reached }));
     }
     out
 }
@@ -163,25 +194,32 @@ impl Screen for VoxStationScreen {
             let y = py + ROWS_Y + k as i32 * LINE;
             match line {
                 Line::Level { level, met, reached } => {
-                    vp::need_box(ctx, px + RIGHT_X, y - 1, if *met { Box9::Met } else { Box9::Unmet });
+                    vp::need_box(ctx, px + RIGHT_X, y - 1, header_box(*met, *reached));
                     let name = LEVEL_NAMES[usize::from(*level - 1)];
                     vp::text(ctx, name, px + RIGHT_X + 12, y, vp::TEXT);
-                    if *reached {
-                        vp::text_right(ctx, "reached", px + RIGHT_END, y, vp::GOOD);
-                    }
+                    let (note, colour) = header_note(*reached);
+                    vp::text_right(ctx, note, px + RIGHT_END, y, colour);
                     if (px + RIGHT_X..px + RIGHT_END).contains(&mouse_x) && (y - 1..y + LINE - 1).contains(&mouse_y) {
-                        tip = vec![format!("\u{a7}7Level {level}: {name}"), if *met { "\u{a7}aEverything is there".to_string() } else { "\u{a7}cSomething is missing".to_string() }];
+                        let state = if *reached {
+                            "\u{a7}aReached by the villager working here"
+                        } else if *met {
+                            "\u{a7}aEvery row below is met"
+                        } else {
+                            "\u{a7}cEvery row below is needed"
+                        };
+                        tip = vec![format!("\u{a7}7Level {level}: {name}"), state.to_string()];
                     }
                 }
-                Line::Req { kind, have, want } => {
+                Line::Req { kind, have, want, reached } => {
                     let ok = have >= want;
                     let label = vp::fit(&ctx.font, req_name(*kind), BAR_X - LABEL_X - 3);
-                    vp::text(ctx, &label, px + LABEL_X, y, if ok { vp::GOOD } else { vp::BAD });
+                    vp::text(ctx, &label, px + LABEL_X, y, req_colour(ok, *reached));
                     let frac = if *want > 0 { *have as f32 / *want as f32 } else { 1.0 };
-                    vp::bar(ctx, px + BAR_X, y + 1, BAR_W, 6, frac, crate::vox_ledger_screen::bar_colour(*have, (*want).max(1)));
+                    let bar = if !ok && *reached { 0x8B8B8B } else { crate::vox_ledger_screen::bar_colour(*have, (*want).max(1)) };
+                    vp::bar(ctx, px + BAR_X, y + 1, BAR_W, 6, frac, bar);
                     vp::text_right(ctx, &value(*have, *want), px + RIGHT_END, y, vp::SUB);
                     if (px + LABEL_X..px + RIGHT_END).contains(&mouse_x) && (y - 1..y + LINE - 1).contains(&mouse_y) {
-                        tip = vec![format!("{}{}: {} of {}", if ok { "\u{a7}a" } else { "\u{a7}c" }, req_name(*kind), have, want)];
+                        tip = vec![format!("{}{}: {} of {}", if ok { "\u{a7}a" } else if *reached { "\u{a7}7" } else { "\u{a7}c" }, req_name(*kind), have, want)];
                         if *kind == req::XP {
                             tip.push("\u{a7}7Every trade adds to it".to_string());
                         }
@@ -251,10 +289,11 @@ mod tests {
         assert_eq!(l[0], Line::Level { level: 2, met: false, reached: true });
         assert_eq!(l[4], Line::Level { level: 3, met: false, reached: false });
         assert_eq!(l[11], Line::Level { level: 5, met: false, reached: false });
-        assert_eq!(l[13], Line::Req { kind: req::HAPPINESS, have: 64, want: 60 });
+        assert_eq!(l[13], Line::Req { kind: req::HAPPINESS, have: 64, want: 60, reached: false });
+        assert_eq!(l[1], Line::Req { kind: req::FARMLAND, have: 12, want: 16, reached: true }, "a reached level's rows know it");
         // a level without rows has no header; no worker reaches nothing
         let l = lines(&info(vec![r(4, req::CHEST, 1, 1)], None));
-        assert_eq!(l, vec![Line::Level { level: 4, met: true, reached: false }, Line::Req { kind: req::CHEST, have: 1, want: 1 }]);
+        assert_eq!(l, vec![Line::Level { level: 4, met: true, reached: false }, Line::Req { kind: req::CHEST, have: 1, want: 1, reached: false }]);
         assert!(lines(&info(Vec::new(), None)).is_empty());
     }
 
@@ -275,9 +314,23 @@ mod tests {
             assert!(glyph6(s) <= LEFT_W, "{s}");
         }
         for name in LEVEL_NAMES {
-            assert!(RIGHT_X + 12 + glyph6(name) + 4 + glyph6("reached") <= RIGHT_END, "{name}");
+            for reached in [false, true] {
+                assert!(RIGHT_X + 12 + glyph6(name) + 4 + glyph6(header_note(reached).0) <= RIGHT_END, "{name}");
+            }
         }
         assert_eq!(value(-3, 120_000), "0/999");
+    }
+
+    /// A reached level never shows red: a tick box, "reached", its rows green (met) or grey (unmet); a level still to reach says "needs all" and shows red rows.
+    #[test]
+    fn a_reached_level_never_contradicts_itself() {
+        assert_eq!(header_box(false, true), Box9::Met);
+        assert_eq!(header_box(true, false), Box9::Met);
+        assert_eq!(header_box(false, false), Box9::Unmet);
+        assert_eq!((req_colour(false, true), req_colour(true, true)), (vp::SUB, vp::GOOD));
+        assert_eq!(req_colour(false, false), vp::BAD);
+        assert_eq!(header_note(true), ("reached", vp::GOOD));
+        assert_eq!(header_note(false).0, "needs all");
     }
 
     #[test]
