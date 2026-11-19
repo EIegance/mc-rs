@@ -44,6 +44,9 @@ pub const PHASE_GEAR: u8 = 17;
 pub const PHASE_FISH: u8 = 19;
 /// VOX-THREATS: a mason's repair of a threat's damage (`threat.rs`): the walk to the damaged cell, then the work pose for `damage::PLACE_TICKS`.
 pub const PHASE_REPAIR: u8 = 18;
+/// Playtest 0.7.16 item 6: a guard answering an attack on its village (`guards.rs` `vox_alert_pick`): it walks at combat speed to the cell of the attack and stands there
+/// (its target goals do the rest); the target is the alert's cell.
+pub const PHASE_ALERT: u8 = 20;
 
 /// AI-5 (M6): a walker within this many blocks of its stand cell has arrived (work); one stuck short of it for `WORK_STUCK` ticks within the old reach of
 /// the station works from where it stands; a gatherer at its cell steps to another free cell of the ring about once in `20 * SHUFFLE` ticks.
@@ -263,7 +266,7 @@ impl World {
                 self.vox_stand_cell(e.id, t);
                 t
             }
-            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR => t,
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => t,
             PHASE_SLEEP => self.vox_approach(t),
             // (a beat's place that is itself a cell to stand on - the cell inside the own door, a seat by the bell, a friend's doorstep - is stood on, its own)
             PHASE_BEAT if self.vox_step_cell_ok(t.0, t.1, t.2) && self.vox_stand_cell(e.id, t) => t,
@@ -432,6 +435,7 @@ impl World {
             PHASE_GEAR => 2.5,
             PHASE_CLAIM => cfg.jobs_final_distance as f64 + 0.5,
             PHASE_POST => 1.5,
+            PHASE_ALERT => 3.0,
             _ => 5.0,
         };
         // (a sleeper walks up to its bed: within 1.5 blocks of the head it lies down)
@@ -442,6 +446,9 @@ impl World {
             // reach works from there once its walk has made no progress for `WORK_STUCK` ticks
             dist2(e, cx_of(*goto), goto.1 as f64, cz_of(*goto)) <= STAND_REACH * STAND_REACH
                 || (dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach && nav.is_done() && self.vox_walk_idle(e.id) >= WORK_STUCK)
+        } else if *phase == PHASE_GEAR && self.vox_guard_alerted(ax).is_some() {
+            // (item 6: a guard woken by an attack puts its gear on where it stands: the gear is a record in the post's store, not a place)
+            true
         } else {
             dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach
         };
@@ -456,7 +463,7 @@ impl World {
                 *repath = 40;
                 let (gx, gy, gz) = *goto;
                 // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
-                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), if *phase == PHASE_ALERT { super::guards::COMBAT_SPEED } else { self.vox_pace(e, ax) }, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
                     // (the flag is the dawn report's hint; the pick reads the expiring per-kind table)
                     let (bit, kind) = match *phase {
                         PHASE_SLEEP => (flag::UNREACH_BED, unreach::BED),

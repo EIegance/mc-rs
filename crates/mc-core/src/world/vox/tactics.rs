@@ -67,9 +67,9 @@ pub const WATCH_EXTRA: u64 = 60;
 /// A record without a target is forgotten after this many ticks (a new fight then has its fall-back again); the map is pruned this often.
 pub const FORGET: i64 = 200;
 pub const PRUNE: i64 = 1200;
-/// Speed factors of the walks (the attack goal's is 1.0).
-pub const SPEED_RUN: f64 = 1.2;
-pub const SPEED_HOLD: f64 = 1.0;
+/// Speed factors of the walks (the attack goal's is `guards::COMBAT_SPEED`; the playtest of 0.7.16 found 1.0 and 1.2 far too fast).
+pub const SPEED_RUN: f64 = super::guards::COMBAT_SPEED;
+pub const SPEED_HOLD: f64 = super::guards::COMBAT_SPEED;
 /// A guard this close (horizontal) to its hold cell stands still.
 pub const ARRIVE: f64 = 1.2;
 
