@@ -70,7 +70,7 @@ fn perf_start(t0: i64) -> Option<(std::process::Child, String)> {
 
 fn perf_stop(h: Option<(std::process::Child, String)>, t0: i64) {
     let Some((mut c, file)) = h else { return };
-    let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &file]).status();
+    let _ = std::process::Command::new("sudo").args(["-n", "pkill", "-INT", "-f", &file.replacen("voxperf", "[v]oxperf", 1)]).status();
     let _ = c.wait();
     let r = std::process::Command::new("sudo")
         .args(["-n", "perf", "report", "-i", &file, "--no-children", "--stdio", "--sort", "symbol", "--percent-limit", "0.8"])
