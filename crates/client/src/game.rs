@@ -2243,6 +2243,9 @@ impl Game {
                     static COLS_ALL: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
                     /// RD80-1: the chunk-set generation `COLS_ALL` lists the columns of (0: none): a walk over the 46 MB table only when a chunk came or went.
                     static COLS_ALL_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+                    /// RD80-MOVE-2: the columns with flags and no chunk, and what the list was made for (flag columns' generation, chunk set generation, loaded columns).
+                    static EXTRA: std::cell::RefCell<Vec<(i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+                    static EXTRA_KEY: std::cell::Cell<Option<(u64, u64, usize)>> = const { std::cell::Cell::new(None) };
                     /// RD80-MOVE-2: the loaded columns by region and which regions are settled.
                     static REGIONS: std::cell::RefCell<crate::cull_regions::RegionSet> = std::cell::RefCell::new(crate::cull_regions::RegionSet::default());
                 }
@@ -2260,6 +2263,8 @@ impl Game {
                     // RD80-MOVE-2: the columns by region of 8 x 8; a region the last cull found settled (all its columns left alone, the same class, the same flags, the
                     // same columns) is not planned at all, so a moving camera plans the regions that the frustum's planes cut and those whose flags changed
                     let by_region = par && !crate::cp3_switch::off("regsettle");
+                    crate::frame_log::count("#cull_cols", chunks.len() as u64);
+                    crate::frame_log::count("#cull_flagged", self.mesh.flagged_columns() as u64);
                     let mut regions_done = false;
                     if by_region {
                         let mut set = REGIONS.with(|c| std::mem::take(&mut *c.borrow_mut()));
@@ -2331,8 +2336,25 @@ impl Game {
                     crate::frame_log::span("cull_apply", || self.mesh.cull_classified_part(chunks.keys().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible));
                     }
                     if self.mesh.flagged_columns() > chunks.len() {
-                        self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
-                        self.mesh.cull_classified_part(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                        // RD80-MOVE-2: the columns that have flags but no chunk are listed again only when a column came or went in either set (the list is a walk over the
+                        // flags' map with a lookup of each column in the chunk table)
+                        let key = (self.mesh.state_keys_generation(), w.chunk_set_generation(), chunks.len());
+                        crate::frame_log::span("cull_extra", || {
+                            let reuse = !crate::cp3_switch::off("regsettle") && EXTRA_KEY.get() == Some(key);
+                            if reuse {
+                                cols.extend(EXTRA.with(|c| c.borrow().iter().copied()));
+                            } else {
+                                self.mesh.extend_columns_without(|x, z| chunks.contains_key(&(x, z)), &mut cols);
+                                EXTRA.with(|c| {
+                                    let mut c = c.borrow_mut();
+                                    c.clear();
+                                    c.extend(cols.iter().copied());
+                                });
+                                EXTRA_KEY.set(Some(key));
+                            }
+                            crate::frame_log::count("#cull_extra", cols.len() as u64);
+                            self.mesh.cull_classified_part(cols.iter().copied(), |x, z, y0, y1| rc.class(x, z, y0, y1), &mut visible);
+                        });
                     }
                     self.mesh.end_cull();
                 } else {

@@ -447,6 +447,8 @@ pub struct MeshQueue {
     scan_only: bool,
     /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
     state: HashMap<(i32, i32), ColStates>,
+    /// RD80-MOVE-2: moves whenever a column is added to `state` or columns are dropped from it (which columns have flags, not what the flags are).
+    state_keys: u64,
     /// PERF-GEN-2: the dense mirror of `state`'s `visible` / empty flags (`VisTable`); every write of `state` stores its column here.
     vis: VisTable,
     /// `cullStep`.
@@ -567,6 +569,7 @@ impl MeshQueue {
             #[cfg(test)]
             scan_only: false,
             state: HashMap::default(),
+            state_keys: 0,
             vis: VisTable::new(chunk_count),
             cull_step: 0,
             state_rev: 0,
@@ -807,6 +810,7 @@ impl MeshQueue {
         self.col_index.clear();
         self.dirty_count = 0;
         self.state.clear();
+        self.state_keys += 1;
         self.state_rev += 1;
         self.vis.resize(chunk_count);
         if let Some(g) = self.gate.as_mut() {
@@ -1080,7 +1084,7 @@ impl MeshQueue {
             changed |= g.settle.remove(&key).is_some();
             changed |= g.parked.remove(&key).is_some();
         }
-        let st = &mut self.state.entry((key.0, key.2)).or_default()[sy];
+        let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[sy];
         changed |= !(st.compiled && st.layers_empty);
         st.compiled = true;
         st.layers_empty = true;
@@ -1460,6 +1464,7 @@ impl MeshQueue {
             }
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
+        self.state_keys += 1;
         self.state_rev += 1;
         self.ringed.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
@@ -1691,7 +1696,7 @@ impl MeshQueue {
                     if let Some((c, s)) = prev {
                         vis.store(c.0, c.1, s, rows as usize);
                     }
-                    self.state.entry(col).or_default()
+                    Self::col_entry(&mut self.state, &mut self.state_keys, col)
                 }
             };
             let st = &mut states[y as usize];
@@ -1740,7 +1745,7 @@ impl MeshQueue {
                     whole = Some(c);
                 }
             }
-            let states = self.state.entry((x, z)).or_default();
+            let states = Self::col_entry(&mut self.state, &mut self.state_keys, (x, z));
             // the sections `cull` tests: not empty, and not visible or in this frame's 1/16
             let (sx, sz) = (x.rem_euclid(count), z.rem_euclid(count));
             let mut need = 0u64;
@@ -1787,7 +1792,7 @@ impl MeshQueue {
     pub fn apply_cull_plans(&mut self, plans: impl Iterator<Item = CullPlan>) {
         let rows = self.sy_count;
         for p in plans {
-            let states = self.state.entry((p.x, p.z)).or_default();
+            let states = Self::col_entry(&mut self.state, &mut self.state_keys, (p.x, p.z));
             for sy in 0..rows {
                 if p.need >> sy & 1 != 0 {
                     states[sy as usize].visible = p.show >> sy & 1 != 0;
@@ -1800,6 +1805,21 @@ impl MeshQueue {
     /// `cullStep++`: the end of a cull made of [`MeshQueue::cull_classified_part`]s.
     pub fn end_cull(&mut self) {
         self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    /// RD80-MOVE-2: see `state_keys`.
+    pub fn state_keys_generation(&self) -> u64 {
+        self.state_keys
+    }
+
+    /// The column's flags, made (the defaults) when it has none: `state.entry(k).or_default()` that notes the new column.
+    fn col_entry<'a>(state: &'a mut HashMap<(i32, i32), ColStates>, keys: &mut u64, k: (i32, i32)) -> &'a mut ColStates {
+        let n = state.len();
+        let c = state.entry(k).or_default();
+        if state.len() != n {
+            *keys += 1;
+        }
+        c
     }
 
     /// The number of columns with flags (after a cull of every loaded column: the loaded ones plus those whose chunk is gone).
@@ -1825,7 +1845,7 @@ impl MeshQueue {
     pub fn recycle_section(&mut self, key: Key, loaded: bool) {
         if loaded || self.state.contains_key(&(key.0, key.2)) {
             let iy = self.iy(key.1);
-            self.state.entry((key.0, key.2)).or_default()[iy] = State { visible: false, compiled: false, layers_empty: true };
+            Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy] = State { visible: false, compiled: false, layers_empty: true };
             self.sync_col(key.0, key.2);
         }
         if loaded {
@@ -1866,7 +1886,7 @@ impl MeshQueue {
     /// A section was compiled: `RenderChunk.compile` sets `compiled` and the layers' emptiness.
     pub fn compiled(&mut self, key: Key, layers_empty: bool) {
         let iy = self.iy(key.1);
-        let st = &mut self.state.entry((key.0, key.2)).or_default()[iy];
+        let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
         self.stats.empty += layers_empty as u64;

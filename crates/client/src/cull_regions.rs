@@ -324,4 +324,23 @@ mod tests {
         }
         assert!(skipped > 2000, "regions are settled and skipped often enough to test it ({skipped} skipped, {planned_regions} planned)");
     }
+
+    /// The flags' column generation moves when a column gets flags or the flags are dropped, not when flags change.
+    #[test]
+    fn the_flag_columns_generation_notes_new_columns_only() {
+        use crate::mesh_queue::MeshQueue;
+        let mut m = MeshQueue::new(8);
+        let g0 = m.state_keys_generation();
+        m.compiled((1, 2, 3), false);
+        let g1 = m.state_keys_generation();
+        assert_ne!(g0, g1);
+        m.compiled((1, 5, 3), true);
+        m.recycle_section((1, 2, 3), true);
+        assert_eq!(m.state_keys_generation(), g1, "the same column again");
+        m.compiled((2, 2, 3), true);
+        assert_ne!(m.state_keys_generation(), g1);
+        let g2 = m.state_keys_generation();
+        m.reload(8);
+        assert_ne!(m.state_keys_generation(), g2);
+    }
 }
