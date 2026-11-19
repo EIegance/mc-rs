@@ -83,6 +83,8 @@ fn solid_wall(id: i32) -> bool {
     id > 0 && !super::scan::is_door_like(id) && crate::block::by_id(id).is_some_and(|b| b.is_solid)
 }
 
+/// A repair from the top of the pillar is given up after this many ticks of the job (the mason comes down: it must sleep at night).
+const WORK_CAP_TICKS: i64 = 1200;
 const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 impl World {
@@ -524,7 +526,8 @@ impl World {
                 Step::Busy
             }
             Phase::Work => {
-                if !self.scaf_target_valid(ri, j.target) || !in_reach(e, j.target) || self.scaf_hostile(e) {
+                // (review: the repair from the top cannot take for ever: after 1200 ticks of the job the mason comes down, so it can sleep)
+                if !self.scaf_target_valid(ri, j.target) || !in_reach(e, j.target) || self.scaf_hostile(e) || now - j.since > WORK_CAP_TICKS {
                     j.phase = Phase::Down;
                     return Step::Busy;
                 }
@@ -958,6 +961,34 @@ mod tests {
         clean(&mut w, 78);
         assert!(rec(&w).threat.scaffold.is_empty());
         assert_eq!(pillar_blocks(&mut w), 0);
+    }
+
+    /// Review (LOW): a repair from the top that never finishes ends after `WORK_CAP_TICKS` of the job: the mason comes down (and can sleep).
+    #[test]
+    fn a_repair_from_the_top_is_given_up_after_the_cap() {
+        let mut w = world();
+        tall_wall(&mut w);
+        let mut e = mason(&mut w, 5.5, 3.5);
+        let target = [5, 70, 0];
+        let mut stand = None;
+        let mut up = false;
+        for _ in 0..2_000 {
+            w.time += 1;
+            if let Step::Walk(p) = w.vox_scaffold_step(&mut e, Some(0), target, &mut stand) {
+                e.set_position(p.0, p.1, p.2);
+                e.on_ground = true;
+            }
+            phys(&mut w, &mut e);
+            if w.vox.as_ref().unwrap().rt.threat.scaf.jobs.get(&e.id).is_some_and(|j| j.phase == Phase::Work) {
+                up = true;
+                break;
+            }
+        }
+        assert!(up, "the pillar stands");
+        w.time += WORK_CAP_TICKS + 1;
+        let _ = w.vox_scaffold_step(&mut e, Some(0), target, &mut stand);
+        let ph = w.vox.as_ref().unwrap().rt.threat.scaf.jobs.get(&e.id).map(|j| j.phase);
+        assert!(matches!(ph, Some(Phase::Down) | None), "down after the cap: {ph:?}");
     }
 
     /// A mason `id` takes the village's whole scaffold away: the highest free block, its work (a pillar of its own if it is out of reach).

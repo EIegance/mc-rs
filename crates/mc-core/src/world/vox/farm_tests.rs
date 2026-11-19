@@ -448,3 +448,35 @@ fn voxlife_a_cell_behind_walls_is_given_up_fast_and_the_rest_of_the_field_goes_o
     let claims = &w.vox.as_ref().unwrap().rt.field_claims;
     assert!(claims.values().filter(|(o, _)| *o == id).count() <= 1, "{claims:?}");
 }
+
+/// Playtest review (MED): a field behind a wall with one gap far off needs a detour (the straight-line distance grows for a while). The farmer walks round
+/// and harvests; the detour is no reason to drop the cell from today's list.
+#[test]
+fn voxlife_a_detour_round_a_fence_does_not_empty_the_field() {
+    let (mut w, id) = field9(cfg0());
+    for x in 4..=12 {
+        for z in -4..=4 {
+            if (x, z) != (8, 0) {
+                put(&mut w, x, 61, z, 59, 1);
+            }
+        }
+    }
+    // a wall across the field at x = 9 from z -4 to 3 (gap at z = 4), the ripe stalk east of it, beside the composter's row
+    for z in -4..=3 {
+        for y in 61..=63 {
+            put(&mut w, 9, y, z, 1, 0);
+        }
+    }
+    put(&mut w, 11, 61, 0, 59, 7);
+    let mut done_at = None;
+    for k in 0..1800 {
+        run(&mut w, 2500 + k, 1);
+        if w.get_block_metadata(11, 61, 0) == 0 {
+            done_at = Some(k);
+            break;
+        }
+    }
+    let at = done_at.expect("the stalk behind the wall is harvested after the detour");
+    assert!(at <= 1500, "{at}");
+    let _ = id;
+}

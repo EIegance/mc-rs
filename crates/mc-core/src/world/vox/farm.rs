@@ -257,10 +257,14 @@ impl World {
             } else {
                 // (a cell it cannot reach, makes no headway towards, or has been after for too long, comes off today's list)
                 let stuck = now - f.since > CELL_TICKS
-                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id))
-                    || (now - f.since > STUCK_TICKS && self.vox_walk_idle(e.id) > STUCK_TICKS);
-                if stuck {
-                    self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                    || ((nav.is_done() || timer % 40 == 1) && !self.vox_walk_to(e, l, nav, (cx as f64 + 0.5, cy as f64, cz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id));
+                // (review: no straight-line progress is a detour round a fence or a channel while a path is running: it is only a reason when no path runs, and then
+                // the cell only leaves this pass's queue (it was taken off it already), not today's list)
+                let idle = !stuck && now - f.since > STUCK_TICKS && nav.is_done() && self.vox_walk_idle(e.id) > STUCK_TICKS;
+                if stuck || idle {
+                    if stuck {
+                        self.farm_drop_cell(f, [cx, cy - 1, cz]);
+                    }
                     self.farm_release([cx, cy - 1, cz], e.id);
                     *spot = None;
                 } else {

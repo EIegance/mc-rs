@@ -418,8 +418,8 @@ impl ThreatState {
             b8(self.lost_villagers) | b8(self.lost_guards) << 8 | b8(self.lost_livestock) << 16,
             // (reserved: the off-screen results of an unloaded village were dropped, user 2026-11-17; nothing is saved here)
             0,
-            // VOX-SCAFFOLD: how many scaffold cells follow the ledger (an older save has 0 here: no scaffold)
-            self.scaffold.cells.len() as i32,
+            // VOX-SCAFFOLD: how many scaffold cells follow the ledger, tagged (an older save has 0 or the old slot's other meaning here: no scaffold)
+            scaffold::Scaffold::tag(self.scaffold.cells.len()),
             a[0],
             a[1],
             a[2],
@@ -465,8 +465,8 @@ impl ThreatState {
             livestock: (a[25] >> 8) & 0xFF,
             wealth: ((a[25] >> 16) & 0xFF).min(100) as u8,
             ledger: damage::Ledger::decode(&a[HEAD..]),
-            scaffold: scaffold::Scaffold::decode(a[16], a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..])..).unwrap_or(&[])),
-            works: siege::Works::decode(a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..]) + scaffold::Scaffold::saved_ints(a[16])..).unwrap_or(&[])),
+            scaffold: scaffold::Scaffold::decode(scaffold::Scaffold::untag(a[16]), a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..])..).unwrap_or(&[])),
+            works: siege::Works::decode(a.get(HEAD + damage::Ledger::saved_ints(&a[HEAD..]) + scaffold::Scaffold::saved_ints(scaffold::Scaffold::untag(a[16]))..).unwrap_or(&[])),
         }
     }
 }

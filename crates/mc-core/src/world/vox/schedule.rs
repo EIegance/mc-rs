@@ -205,6 +205,10 @@ impl World {
     pub(super) fn vox_meet_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, phase: u8, heart: (i32, i32, i32), blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
         if cfg.parts.work && v.bell.is_some() {
             if blocked & unreach::bit(unreach::SPOT) != 0 {
+                // (review: a villager that gave up its spot still has its dinner, at home: the meal takes the pocket and the station store; only the gather is skipped)
+                if phase == PHASE_MEAL {
+                    return v.bed.map_or((phase, heart), |b| (PHASE_MEAL, (b[0], b[1], b[2])));
+                }
                 return none;
             }
             if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
@@ -496,7 +500,9 @@ impl World {
                         PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => (flag::UNREACH_JOB, unreach::JOB),
                         PHASE_MEAL => (flag::UNREACH_BELL, unreach::MEAL),
                         PHASE_GATHER => (flag::UNREACH_BELL, unreach::GATHER),
-                        _ => (flag::UNREACH_BELL, unreach::OTHER),
+                        // (review: a guard giving up an alert walk is no "cannot reach the bell" in the dawn report)
+                        PHASE_ALERT => (0, unreach::OTHER),
+                        _ =>(flag::UNREACH_BELL, unreach::OTHER),
                     };
                     vox_mut(ax).flags |= bit;
                     self.vox_unreach_set(e.id, kind);

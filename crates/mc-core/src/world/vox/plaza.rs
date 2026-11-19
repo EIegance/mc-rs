@@ -898,7 +898,11 @@ mod tests {
         let e = EntityBase::new();
         let none = (super::super::schedule::PHASE_NONE, (0, 0, 0));
         let blocked = super::super::walk::unreach::bit(super::super::walk::unreach::SPOT);
-        assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), blocked, none), none);
+        // (the meal still happens, at home: the bed; the gather is the one skipped)
+        assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_MEAL, (0, 61, 0), blocked, none), (super::super::schedule::PHASE_MEAL, (24, 61, 10)));
+        let mut nobed = v.clone();
+        nobed.bed = None;
+        assert_eq!(w.vox_meet_pick(&cfg, &e, &nobed, super::super::schedule::PHASE_MEAL, (0, 61, 0), blocked, none), (super::super::schedule::PHASE_MEAL, (0, 61, 0)));
         assert_eq!(w.vox_meet_pick(&cfg, &e, &v, super::super::schedule::PHASE_GATHER, (0, 61, 0), blocked, none), none);
         // (a village without an area keeps the alpha-4 walk to the heart block)
         let mut w2 = flat(cfg0());
