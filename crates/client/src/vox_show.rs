@@ -901,8 +901,8 @@ mod tests {
                     raised += usize::from(c < x - 1e-3);
                     assert!(c >= x, "the limit only lowers the arms ({x} -> {c})");
                     assert!(c <= FOLDED_X || (c - x).abs() < 1e-6, "a clamped pose is never above the folded one");
-                    // clear of the head, unless the folded pose itself touches it at this head pitch (the vanilla look)
-                    assert!(!arms_hit_head(c, total_head) || c == FOLDED_X, "arms {x} -> {c} with the head at {total_head} are in the head");
+                    // clear of the head, unless the pose is not raised past the vanilla fold (which touches the chin of a head bowed this far: the vanilla look)
+                    assert!(!arms_hit_head(c, total_head) || c >= FOLDED_X, "arms {x} -> {c} with the head at {total_head} are in the head");
                 }
             }
         }
