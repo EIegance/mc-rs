@@ -782,35 +782,6 @@ mod tests {
         assert_eq!(biome_for_new_entry(&custom, None, &[40, 41, 42]), Some(40));
         assert_eq!(biome_for_new_entry(&[], Some(40), &[]), None);
     }
-}
-
-#[cfg(test)]
-mod column_tests {
-    use super::*;
-
-    #[test]
-    fn only_biomes_a_layer_row_places_are_column_biomes() {
-        let mut e = crate::model::Editor::new(mc_worldgen_config::WorldgenConfig::vanilla());
-        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
-        let Op::Many(m, k) = op else { panic!("a Many") };
-        e.set_many(&m, &k, 0.0).unwrap();
-        let id = e.cfg().gen.band_biomes[0].id as i64;
-        // a vertical band biome that no row places
-        let mut cur = e.doc().clone();
-        let mut v = cur["band_biomes"].as_array().cloned().unwrap();
-        let mut cave = v[0].clone();
-        cave["id"] = json!(id + 1);
-        cave["name"] = json!("cave_band");
-        v.push(cave);
-        crate::model::set(&mut cur, "band_biomes", Value::Array(v)).unwrap();
-        let ids: Vec<i64> = column_biomes(&cur).into_iter().map(|(i, _)| i).collect();
-        assert!(ids.contains(&1) && ids.contains(&id), "{ids:?}");
-        assert!(!ids.contains(&(id + 1)), "a band biome no row places is never a column biome: {ids:?}");
-        assert_eq!(all_biomes(&cur).len(), ids.len() + 1);
-        // a placement row makes it one
-        crate::model::set(&mut cur, "layers.placements", json!([{"biome": id + 1, "climate": "temperate", "weight": 1}])).unwrap();
-        assert!(column_biomes(&cur).iter().any(|(i, _)| *i == id + 1));
-    }
 
     /// Studio UX audit 2: the size box stops at the validator's range, and a draft that is out of it pauses the previews with a banner that names the
     /// entry and sends the user to the Surface page when the biome is the user's own.
@@ -895,5 +866,34 @@ mod column_tests {
         crate::model::set(&mut cur, "layers.biome_table", json!([])).unwrap();
         crate::model::set(&mut cur, "layers.placements", json!([])).unwrap();
         assert_eq!(share_text(&cur, 1.0), "0.0 %");
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn only_biomes_a_layer_row_places_are_column_biomes() {
+        let mut e = crate::model::Editor::new(mc_worldgen_config::WorldgenConfig::vanilla());
+        let (op, _) = add_surface_biome(e.doc(), &[]).unwrap();
+        let Op::Many(m, k) = op else { panic!("a Many") };
+        e.set_many(&m, &k, 0.0).unwrap();
+        let id = e.cfg().gen.band_biomes[0].id as i64;
+        // a vertical band biome that no row places
+        let mut cur = e.doc().clone();
+        let mut v = cur["band_biomes"].as_array().cloned().unwrap();
+        let mut cave = v[0].clone();
+        cave["id"] = json!(id + 1);
+        cave["name"] = json!("cave_band");
+        v.push(cave);
+        crate::model::set(&mut cur, "band_biomes", Value::Array(v)).unwrap();
+        let ids: Vec<i64> = column_biomes(&cur).into_iter().map(|(i, _)| i).collect();
+        assert!(ids.contains(&1) && ids.contains(&id), "{ids:?}");
+        assert!(!ids.contains(&(id + 1)), "a band biome no row places is never a column biome: {ids:?}");
+        assert_eq!(all_biomes(&cur).len(), ids.len() + 1);
+        // a placement row makes it one
+        crate::model::set(&mut cur, "layers.placements", json!([{"biome": id + 1, "climate": "temperate", "weight": 1}])).unwrap();
+        assert!(column_biomes(&cur).iter().any(|(i, _)| *i == id + 1));
     }
 }
