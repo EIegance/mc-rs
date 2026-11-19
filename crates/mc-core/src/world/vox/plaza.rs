@@ -815,7 +815,9 @@ mod tests {
 
     // ---- VOX-LIFE (playtest 0716 item 15): the bell is only the centre of the area ----
 
-    fn goal_cells(w: &World, id: u64) -> Option<((i32, i32, i32), (i32, i32, i32))> {
+    type Cell3 = (i32, i32, i32);
+
+    fn goal_cells(w: &World, id: u64) -> Option<(Cell3, Cell3)> {
         match &w.entity_map[&id] {
             Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let Goal::VoxSchedule { target, goto, phase, .. } = g { (*phase != 0).then_some((*target, *goto)) } else { None }),
             _ => None,

@@ -198,6 +198,7 @@ impl World {
 
     /// The pick of the gather and of the meal (`phase` is the alpha-4 phase, `heart` its target): the villager's place in the meeting area, or the alpha-4 walk to the
     /// heart block when the village has no area.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn vox_meet_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, phase: u8, heart: (i32, i32, i32), blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
         if cfg.parts.work && v.bell.is_some() {
             if blocked & unreach::bit(unreach::SPOT) != 0 {
