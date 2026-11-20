@@ -72,7 +72,7 @@ fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     // (a helmet: the test world's sky would not burn them anyway, the night is the scenario)
     m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 
