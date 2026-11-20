@@ -1,5 +1,7 @@
 # LOD v2: level morph, "gradual tiers" (branch `lod-next`, on `lod-forest`)
 
+> **V2-4 note (2026-11-20):** superseded for sections that carry a fill plane: the coarse tops now lie at the mean ground and the morph is off unless `MC_LOD_MORPH=1` (`docs/decisions/pending/lod-v2-4.md`).
+
 Playtest notes L6 ("gradual tiers between near and far LODs") and the geometry half of L11 ("sudden steps"). User answer, V2-PLAN round 2:
 "Level transitions: morphing columns (T1) + thin dither for walls/trees only". Written 2026-11-17 as code only: **nothing here was compiled or run.**
 
