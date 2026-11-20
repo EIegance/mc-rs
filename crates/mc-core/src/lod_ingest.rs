@@ -127,6 +127,9 @@ struct Core {
     last_plan: Mutex<Option<ImportPlan>>,
     /// Serializes the read-modify-write of the `import-d<dim>.txt` files.
     state_lock: Mutex<()>,
+    /// LOD cache fix M3: the lock on the store's folder (`lod_cache_admin::LOCK_FILE`), held until the last handle on the store is gone: no other process appends to
+    /// the same region files, and the launcher does not delete them under it. `None` when the file system would not give one. Last: dropped after the store.
+    _dir_lock: Option<std::fs::File>,
 }
 
 impl Core {
@@ -410,12 +413,25 @@ impl SeedSink {
     pub fn coverage(&self, level: u8, x: i32, z: i32, stamp: u32) -> Coverage {
         let key = SectionKey::new(0, level, x, 0, z);
         let Some(m) = self.0.store.meta(key) else { return Coverage::Missing };
+        // (LOD cache fix L5: a row above the bottom one that still holds seed terrain of another stamp makes the column stale whatever its bottom row is: the workers
+        // make it again, and `put_node` drops the rows the new sampler no longer makes)
+        let stale_row = |s: &Self| {
+            mc_lod::select::column_y_range(level).any(|y| s.0.store.meta(SectionKey::new(0, level, x, y, z)).is_some_and(|m| m.source == Source::Seed && m.stamp != stamp))
+        };
         if m.source == Source::Seed {
-            return if m.stamp == stamp { Coverage::Full } else { Coverage::Missing };
+            return if m.stamp != stamp {
+                Coverage::Missing
+            } else if stale_row(self) {
+                Coverage::Partial
+            } else {
+                Coverage::Full
+            };
         }
         match self.0.store.get(key) {
             Ok(Some(s)) => {
-                if (0..32).all(|z| (0..32).all(|x| !voxel::is_air(s.get(x, 0, z)))) {
+                if stale_row(self) {
+                    Coverage::Partial
+                } else if (0..32).all(|z| (0..32).all(|x| !voxel::is_air(s.get(x, 0, z)))) {
                     Coverage::Full
                 } else {
                     Coverage::Partial
@@ -426,7 +442,8 @@ impl SeedSink {
     }
 
     /// Puts the node's sections (by row) in the store and reports the node as answered (`take_remote_done`). With `prune` (the whole node was made) rows the
-    /// store holds as seed that the node no longer has are removed; real rows are never removed.
+    /// store holds as seed that the node no longer has are removed; without it only the seed rows of another stamp than `stamp` (a sampler the new one replaced:
+    /// LOD cache fix L5); real rows are never removed.
     pub fn put_node(&self, level: u8, x: i32, z: i32, stamp: u32, sections: std::collections::BTreeMap<i32, Section>, prune: bool) {
         let core = &self.0;
         let t0 = Instant::now();
@@ -463,9 +480,9 @@ impl SeedSink {
                 }
             }
         }
-        for y in mc_lod::select::column_y_range(level).filter(|_| prune) {
+        for y in mc_lod::select::column_y_range(level) {
             let key = SectionKey::new(0, level, x, y, z);
-            if !sections.contains_key(&y) && core.store.meta(key).is_some_and(|m| m.source == Source::Seed) {
+            if !sections.contains_key(&y) && core.store.meta(key).is_some_and(|m| m.source == Source::Seed && (prune || m.stamp != stamp)) {
                 match core.store.remove(key) {
                     Ok(true) => changed.push(key),
                     Ok(false) => {}
@@ -504,6 +521,21 @@ pub struct LodIngest {
 /// THREADS-AUDIT 6: the store roots whose [`LodIngest`] is being closed on its background thread (the mips are written to the files in place). A
 /// second ingest on the same root must not open the files while that goes on.
 static CLOSING: (Mutex<BTreeSet<PathBuf>>, std::sync::Condvar) = (Mutex::new(BTreeSet::new()), std::sync::Condvar::new());
+
+/// How many other folders `<root>-2` ... a second game on the same cache may use (M3).
+const FALLBACK_SLOTS: u32 = 3;
+/// How long an open waits for a locked folder before it takes the next slot: the close of this process's own previous ingest may still hold it.
+const LOCK_GRACE: Duration = Duration::from_secs(2);
+
+/// The folder of slot `n` of `root`: the root itself, then `<root>-2`, `<root>-3` ...
+fn slot_root(root: &Path, n: u32) -> PathBuf {
+    if n == 0 {
+        return root.to_path_buf();
+    }
+    let mut name = root.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    name.push(format!("-{}", n + 1));
+    root.with_file_name(name)
+}
 
 /// Waits (at most `limit`) until no background close of `root` is running, then marks the root busy (the caller removes the mark).
 fn claim_root(root: &Path, limit: Duration) {
@@ -563,9 +595,10 @@ impl LodIngest {
     }
 
     /// Opens the store under `root` (`<game dir>/lodcache/<server>/<world>`; `budget_bytes` 0 = unlimited) and starts the two worker threads.
+    /// `ErrorKind::WouldBlock` when another process holds the folder (M3).
     pub fn open(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
         wait_closed(root, Duration::from_secs(20));
-        Self::open_unwaited(root, budget_bytes, top_level)
+        Self::open_unwaited(root, budget_bytes, top_level, false)
     }
 
     /// SESSION-AUDIT 1115: [`LodIngest::open`] on a thread of its own, for the game thread, which must not wait for the close of the previous ingest of the
@@ -577,23 +610,66 @@ impl LodIngest {
         std::thread::Builder::new()
             .name("lod-open".into())
             .spawn(move || {
-                claim_root(&root, Duration::from_secs(60));
-                if wipe {
-                    let _ = std::fs::remove_dir_all(&root);
+                // (M3: a folder another process holds is left alone: the next slot `<root>-2`, `-3`, `-4` is opened instead, empty the first time and kept after that)
+                let mut claimed: Vec<PathBuf> = Vec::new();
+                let mut r = Err(std::io::Error::other("no cache folder"));
+                for slot in 0..=FALLBACK_SLOTS {
+                    let cand = slot_root(&root, slot);
+                    claim_root(&cand, Duration::from_secs(if slot == 0 { 60 } else { 20 }));
+                    claimed.push(cand.clone());
+                    r = Self::open_retrying(&cand, budget_bytes, top_level, wipe, LOCK_GRACE);
+                    if !r.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+                        if slot > 0 && r.is_ok() {
+                            eprintln!("[lod] the terrain cache {} is in use by another game: using {}", root.display(), cand.display());
+                        }
+                        break;
+                    }
                 }
-                let r = Self::open_unwaited(&root, budget_bytes, top_level);
                 // (nobody wants it any more: it ends here, with the root still claimed)
                 if let Err(std::sync::mpsc::SendError(r)) = tx.send(r) {
                     drop(r);
                 }
-                lock(&CLOSING.0).remove(&root);
+                let mut g = lock(&CLOSING.0);
+                for c in &claimed {
+                    g.remove(c);
+                }
+                drop(g);
                 CLOSING.1.notify_all();
             })
             .ok()?;
         Some(rx)
     }
 
-    fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
+    /// [`LodIngest::open_unwaited`], trying again for `grace` while the folder is locked: the previous ingest of this very process may still be closing its last
+    /// handle on the store (the renderer's mesh jobs); only a lock that stays is another process's.
+    fn open_retrying(root: &Path, budget_bytes: u64, top_level: u8, wipe: bool, grace: Duration) -> std::io::Result<LodIngest> {
+        let t0 = Instant::now();
+        loop {
+            match Self::open_unwaited(root, budget_bytes, top_level, wipe) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && t0.elapsed() < grace => std::thread::sleep(Duration::from_millis(50)),
+                r => return r,
+            }
+        }
+    }
+
+    /// `wipe`: empties the folder first, under the lock (a folder another process holds is never wiped).
+    fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8, wipe: bool) -> std::io::Result<LodIngest> {
+        let dir_lock = match crate::lod_cache_admin::try_lock_dir(root) {
+            Ok(f) => Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(e),
+            Err(_) => None,
+        };
+        if wipe {
+            if let Ok(rd) = std::fs::read_dir(root) {
+                for e in rd.flatten() {
+                    if e.file_name() == crate::lod_cache_admin::LOCK_FILE {
+                        continue;
+                    }
+                    let p = e.path();
+                    let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                }
+            }
+        }
         // (a store of another codec format reads as empty: what the import state files say was imported is not in it any more)
         let want = format!("{}
 ", mc_lod::codec::FORMAT);
@@ -633,6 +709,7 @@ impl LodIngest {
             has_save: AtomicBool::new(false),
             last_plan: Mutex::new(None),
             state_lock: Mutex::new(()),
+            _dir_lock: dir_lock,
         };
         Ok(LodIngest {
             core: Arc::new(core),
@@ -1126,6 +1203,31 @@ mod tests {
     }
 
     #[test]
+    fn a_second_open_of_a_folder_in_use_is_refused_and_falls_back_to_another_slot() {
+        // LOD cache fix M3: two processes on one folder would overwrite each other's records
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("client-built-ab12");
+        let first = LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).unwrap();
+        assert!(crate::lod_cache_admin::is_locked(&root));
+        assert_eq!(LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).err().unwrap().kind(), std::io::ErrorKind::WouldBlock);
+        // (the wipe of the second does not touch the files of the first)
+        std::fs::write(root.join("marker.txt"), b"x").unwrap();
+        assert!(LodIngest::open_retrying(&root, 0, DEFAULT_TOP_LEVEL, true, Duration::ZERO).is_err());
+        assert!(root.join("marker.txt").is_file());
+        // the background open takes the next slot (`LOCK_GRACE` is the wait of a real one: the test waits it out)
+        let rx = LodIngest::open_in_background(root.clone(), 0, DEFAULT_TOP_LEVEL, false).unwrap();
+        let second = rx.recv().unwrap().expect("a fallback folder");
+        assert_eq!(second.root, d.path().join("client-built-ab12-2"));
+        assert!(second.root.is_dir());
+        // a third one goes to the slot after it; with the primary free again it is the primary
+        drop(second);
+        drop(first);
+        let again = LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).unwrap();
+        assert_eq!(again.root, root);
+        assert_eq!(slot_root(&root, 2), d.path().join("client-built-ab12-3"));
+    }
+
+    #[test]
     fn the_work_runs_on_the_workers_not_on_the_caller() {
         let d = tempfile::tempdir().unwrap();
         let ing = open(d.path());
@@ -1616,6 +1718,50 @@ mod tests {
         assert!(ing.stats().imported_regions > first, "the regions are imported again");
         assert!(ing.take_changed().contains(&mixed));
         assert!(ing.store().get(real).unwrap().is_some());
+    }
+
+    /// LOD cache fix L5: a column whose bottom row is real (or mixed) but whose upper rows are old seed terrain is stale after a sampler bump: `coverage` says
+    /// `Partial` and the regeneration (without `prune`) removes the old seed rows the new sampler no longer makes, and only those.
+    #[test]
+    fn a_sampler_bump_replaces_old_seed_rows_above_a_real_bottom_row() {
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let sink = ing.seed_sink();
+        let t = lod_vox::class_table();
+        let (level, x, z) = (3u8, 4, 5);
+        assert!(mc_lod::select::column_y_range(level).contains(&1), "a row above the bottom one");
+        let put = |y: i32, source: Source, stamp: u32| {
+            let key = SectionKey::new(0, level, x, y, z);
+            let mut sec = Section::empty(key, source, stamp);
+            sec.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+            sec.refresh(t);
+            ing.store().put(&sec).unwrap();
+            key
+        };
+        let bottom = put(0, Source::Real, 7);
+        let old_row = put(1, Source::Seed, 1);
+        assert_eq!(sink.coverage(level, x, z, 1), Coverage::Partial, "the real bottom row with air (one voxel): partial as before");
+        assert_eq!(sink.coverage(level, x, z, 2), Coverage::Partial);
+        // the new sampler makes no row at all here: the old seed row goes, the real bottom row stays
+        sink.put_node(level, x, z, 2, std::collections::BTreeMap::new(), false);
+        assert!(!ing.store().contains(old_row), "the old seed row is removed even without prune");
+        assert!(ing.store().contains(bottom), "the real row is never removed");
+        // a seed row of the current stamp stays without prune
+        let fresh = put(1, Source::Seed, 2);
+        sink.put_node(level, x, z, 2, std::collections::BTreeMap::new(), false);
+        assert!(ing.store().contains(fresh));
+        // a pure seed column of the current stamp with a stale upper row is not Full
+        let seed_bottom_key = SectionKey::new(0, level, x + 1, 0, z);
+        let mut sb = Section::empty(seed_bottom_key, Source::Seed, 2);
+        sb.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        sb.refresh(t);
+        ing.store().put(&sb).unwrap();
+        assert_eq!(sink.coverage(level, x + 1, z, 2), Coverage::Full);
+        let mut su = Section::empty(SectionKey::new(0, level, x + 1, 1, z), Source::Seed, 1);
+        su.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        su.refresh(t);
+        ing.store().put(&su).unwrap();
+        assert_eq!(sink.coverage(level, x + 1, z, 2), Coverage::Partial);
     }
 
     /// LOD keep-cache: a new sampler version (same world, another stamp) removes nothing: the old seed sections and the mixed ones stay readable, the

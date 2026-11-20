@@ -942,10 +942,15 @@ impl Inner {
     /// distances, the morph bands and the dither bands follow a zoom glide frame by frame; a finer node is drawn only where the plan made it ready.
     fn frame_select(&self, proj: &[f32; 16]) -> Selection {
         let mut s = self.select;
+        s.too_coarse_focal_px = 0.0;
         if mc_lod::zoom::enabled() {
             let f = mc_lod::zoom::factor_of_proj(f64::from(proj[5]));
             if f > 1.0 {
-                s.focal_px = (f64::from(s.focal_px) * f) as f32;
+                let base = f64::from(s.focal_px);
+                s.focal_px = (base * f) as f32;
+                // (H1: the load-in `too_coarse` test judges by the zoom the applied plan was made for, if that is smaller than the frame's: a node the plan
+                // keeps as a leaf is never hidden, and a plan whose cone was cut to its node budget does not hide what it could not refine)
+                s.too_coarse_focal_px = (base * f.min(f64::from(s.plan_factor).max(1.0))) as f32;
             }
         }
         s

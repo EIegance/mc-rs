@@ -176,6 +176,8 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
         }
         Ok(())
     })();
+    // (M2: the restored world is another world to the clients' caches: a new identity at its next start)
+    let result = result.and_then(|()| drop_identity(&dest));
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&dest);
         // the world that was moved away comes back: `level-name` must not point at nothing (the next start would generate a new world there)
@@ -186,6 +188,24 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
         return Err(format!("{e}{back}"));
     }
     Ok(world)
+}
+
+/// The identity files of a world's distant-terrain caches: the world id the clients key their client-built LOD folder by (`mc_core::lod_seed::WORLD_ID_FILE`) and
+/// the uid of the server-fed store (`<world>/lod/uid.txt`, mc-server `lod_service`). A copy of a world must not carry them (LOD cache fix M2): two worlds, or a world
+/// and its restored backup, with one id would share (and mix) the clients' cached far terrain. The server makes new ones at its next start.
+const IDENTITY_FILES: [&str; 2] = ["mcrs-world-id.txt", "lod/uid.txt"];
+
+/// Removes the identity files of the world folder `dir` (a missing one is fine).
+pub fn drop_identity(dir: &Path) -> Result<(), String> {
+    for f in IDENTITY_FILES {
+        let p = dir.join(f);
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    Ok(())
 }
 
 pub fn delete(profile_dir: &Path, world: &str) -> Result<(), String> {
@@ -203,7 +223,9 @@ pub fn duplicate(profile_dir: &Path, world: &str, new_name: &str) -> Result<(), 
     if dest.exists() {
         return Err(format!("'{new_name}' exists already."));
     }
-    copy_tree(&profile_dir.join(world), &dest, &["session.lock"]).map(|_| ())
+    copy_tree(&profile_dir.join(world), &dest, &["session.lock"])?;
+    // (M2: the copy is another world: it gets its own identity at its first start, the clients' cached far terrain of the original is not shown for it)
+    drop_identity(&dest)
 }
 
 #[cfg(test)]
@@ -284,5 +306,32 @@ mod tests {
         duplicate(&profile, "world", "world copy").unwrap();
         assert!(profile.join("world copy/DIM-1/region/r.0.0.mca").is_file());
         assert!(duplicate(&profile, "world", "world copy").is_err());
+    }
+
+    #[test]
+    fn a_duplicate_and_a_restored_world_do_not_keep_the_cache_identity() {
+        // LOD cache fix M2
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        let w = profile.join("world");
+        write(&w.join("level.dat"), "L1");
+        write(&w.join("mcrs-world-id.txt"), "00000000000000ab\n");
+        write(&w.join("lod/uid.txt"), "00000000000000cd\n");
+        write(&w.join("lod/version.txt"), "5\n");
+        duplicate(&profile, "world", "copy").unwrap();
+        let c = profile.join("copy");
+        assert!(c.join("level.dat").is_file() && c.join("lod/version.txt").is_file(), "the rest is copied");
+        assert!(!c.join("mcrs-world-id.txt").exists() && !c.join("lod/uid.txt").exists(), "the identity is not");
+        assert!(w.join("mcrs-world-id.txt").is_file() && w.join("lod/uid.txt").is_file(), "the original keeps its own");
+        // a backup holds the ids (a copy of the folder); the restore drops them
+        let zip = backup(&profile, "world", &tmp.path().join("b"), "20261120-100000").unwrap();
+        let restored = restore(&profile, &zip, "20261120-110000").unwrap();
+        let r = profile.join(restored);
+        assert_eq!(std::fs::read_to_string(r.join("level.dat")).unwrap(), "L1");
+        assert!(!r.join("mcrs-world-id.txt").exists() && !r.join("lod/uid.txt").exists());
+        // the world that was moved away keeps its own
+        assert!(profile.join("world.before-restore-20261120-110000/mcrs-world-id.txt").is_file());
+        // an old world without the files: nothing to remove
+        drop_identity(&r).unwrap();
     }
 }
