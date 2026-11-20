@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-ROOT = Path(os.environ.get("GPUCOST_DIR", "D:/mc-offload/scratch/agent-ad17e4edccceef087"))
+ROOT = Path(os.environ.get("GPUCOST_DIR", "D:/mc-offload/scratch/agent-af48934f113f30dd2"))
 os.environ.setdefault("MC_CI_DIR", str(ROOT / "ci"))
 os.environ.setdefault("MC_SEAM_DIR", str(ROOT / "ci"))
 import chunk_insert_bench as cb  # noqa: E402
