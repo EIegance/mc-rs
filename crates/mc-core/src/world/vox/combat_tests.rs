@@ -408,7 +408,10 @@ fn voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear() {
 /// A guard's live state for the single-rule tests: its body, living and mob parts, navigation and context.
 fn parts(w: &World, id: u64) -> (EntityBase, LivingBase, MobBase, Navigation, AnimalCtx) {
     let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("a mob") };
-    (m.base.clone(), m.living.clone(), m.mob.clone(), (*m.nav).clone(), ctx(m))
+    // (on the ground: a path search from a guard that has not landed yet finds nothing)
+    let mut base = m.base.clone();
+    base.on_ground = true;
+    (base, m.living.clone(), m.mob.clone(), (*m.nav).clone(), ctx(m))
 }
 
 fn kill(w: &mut World, id: u64) {
