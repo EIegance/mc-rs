@@ -114,11 +114,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp",)  # the candidates of `--vm auto`. oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
+AUTO_VMS = ("gcp", "civo")  # the candidates of `--vm auto`. civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("gcp", "oracle")  # goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
+GOLDENS_VMS = ("gcp", "oracle", "civo")  # civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)

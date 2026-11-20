@@ -704,8 +704,9 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp",))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo"))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo"))
+        self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
@@ -722,7 +723,7 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 500 * GB if vm == "ibm" else 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
         self.assertEqual(seen, ["gcp"])
 
