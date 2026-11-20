@@ -57,7 +57,7 @@ fn the_command_is_unknown_to_the_popup_and_answers_off_while_the_overhaul_is_off
     s.net().op_level = 4;
     assert!(!texts(&ask(&mut s, &p, "/vil")).contains(&"village"));
     let out = console(&mut s, "/village info");
-    assert!(out.iter().any(|l| l.contains("not found") || l.contains("Unknown") || l.contains("unknown") || l.contains("off")), "{out:?}");
+    assert!(out.iter().any(|l| l.contains("notFound")), "an unknown command: {out:?}");
 }
 
 #[test]
