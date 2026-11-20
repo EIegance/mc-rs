@@ -788,6 +788,9 @@ impl Net {
         let mut p8 = (pitch * 63.0f32) as i32;
         p8 = p8.clamp(0, 255);
         let pkt = mc_net::packets_gen::SoundEvent { name: js(name), x: (x * 8.0) as i32, y: (y * 8.0) as i32, z: (z * 8.0) as i32, volume, pitch: p8 };
+        // a villager sound tagged `vox:<kind>|name` (COMPAT 46): a client below that finds no such sound and plays nothing, so it is sent the plain name
+        let plain = mc_core::villager_sound::split(name).1;
+        let old = (plain.len() != name.len()).then(|| mc_net::packets_gen::SoundEvent { name: js(plain), ..pkt.clone() });
         let tick = self.ticks;
         for i in 0..self.players.len() {
             if Some(self.players[i].network_id) == except || !self.in_world(world, i) {
@@ -799,7 +802,11 @@ impl Net {
             };
             let (dx, dy, dz) = (x - px, y - py, z - pz);
             if dx * dx + dy * dy + dz * dz < range * range {
-                self.send(i, tick, &pkt);
+                let p = match &old {
+                    Some(o) if self.players[i].fb_level < mc_core::villager_sound::TAG_LEVEL => o,
+                    _ => &pkt,
+                };
+                self.send(i, tick, p);
             }
         }
     }
@@ -2391,5 +2398,45 @@ mod send_once_tests {
         // an empty list
         net.players.clear();
         assert_eq!(net.player_index_of(nids[0]), None);
+    }
+    /// A tagged villager sound (`vox:bell|random.levelup`, COMPAT 46) reaches a client below that as the plain name (it finds no sound called by the tag and plays
+    /// nothing), a client at or above it with the tag; a sound without a tag is the same packet for both.
+    #[test]
+    fn a_tagged_villager_sound_is_sent_plain_to_a_client_below_the_tag() {
+        let (mut server, idx) = server_with(&["old", "new"]);
+        let (old, new) = (idx[0], idx[1]);
+        let tag_level = mc_core::villager_sound::TAG_LEVEL;
+        assert!(tag_level <= mc_update::COMPAT);
+        let tagged = mc_core::villager_sound::tagged(mc_core::villager_sound::Kind::Bell, "random.levelup");
+        {
+            let net = server.net();
+            net.keep_bytes_up_to = 1 << 20;
+            net.players[old].fb_level = tag_level - 1;
+            net.players[new].fb_level = tag_level;
+        }
+        // (a string goes out as UTF-16BE)
+        let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect() };
+        let has = |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        let last_sound = |net: &crate::Net, i: usize| -> Vec<u8> {
+            let s = net.players[i].sent.iter().rev().find(|s| s.id == 62).expect("a sound packet");
+            s.bytes.clone().expect("the bytes are kept")
+        };
+        let play = |server: &mut Server, name: &'static str| {
+            server.with_net(|net, world| {
+                let Some(Entity::Player(p)) = world.entity_map.get(&net.players[old].eid) else { panic!("the player is in the world") };
+                let (x, y, z) = (p.base.x, p.base.y, p.base.z);
+                net.play_sound(world, name, x, y, z, 1.0, 1.0, None);
+            });
+        };
+        play(&mut server, tagged);
+        let net = server.net();
+        let (o, n) = (last_sound(net, old), last_sound(net, new));
+        assert!(has(&o, &utf16("random.levelup")) && !has(&o, &utf16("vox:")), "the old client gets the plain name");
+        assert!(has(&n, &utf16(tagged)), "the new client gets the tag");
+        // an untagged name is one packet for both
+        play(&mut server, "random.click");
+        let net = server.net();
+        assert_eq!(last_sound(net, old), last_sound(net, new));
+        assert!(has(&last_sound(net, old), &utf16("random.click")));
     }
 }
