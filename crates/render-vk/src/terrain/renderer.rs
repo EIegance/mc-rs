@@ -480,6 +480,10 @@ struct Inner {
     pipeline_layout: vk::PipelineLayout,
     pool: vk::DescriptorPool,
     shader: vk::ShaderModule,
+    /// GPUCOST2: the lean module (`terrain_lean.spv`), used while [`Terrain::lean_ok`] (no fade-in, seam ramp, glow or mip levels).
+    shader_lean: vk::ShaderModule,
+    /// GPUCOST2: the lean module may be used (default on; `MC_CP3_OFF=lean` or [`Terrain::set_lean`] off keeps the full one).
+    lean: bool,
     atlas_sampler: vk::Sampler,
     light_sampler: vk::Sampler,
     /// The atlas filter asked for (F5; [`Terrain::set_filter`] changes it, the sampler follows at the next frame's begin).
@@ -791,6 +795,16 @@ impl Terrain {
     /// SHINE: the glow in per cent: how far a texel of the emissive mask leaves the lightmap (100 = fully lit, 0 = off: the terrain is drawn as it was without Shine).
     pub fn set_glow(&self, percent: u8) {
         self.lock().glow = percent.min(100);
+    }
+
+    /// GPUCOST2: allow (default) or forbid the lean shader module (the tests compare the two; `MC_CP3_OFF=lean` is the run-time switch).
+    pub fn set_lean(&self, on: bool) {
+        self.lock().lean = on;
+    }
+
+    /// GPUCOST2: whether the next draw uses the lean shader module.
+    pub fn lean_in_use(&self) -> bool {
+        self.lock().lean_ok()
     }
 
     /// A rectangle of the atlas changed (an animated sprite's next frame).
@@ -1317,6 +1331,8 @@ impl Inner {
             pipeline_layout: vk::PipelineLayout::null(),
             pool: vk::DescriptorPool::null(),
             shader: vk::ShaderModule::null(),
+            shader_lean: vk::ShaderModule::null(),
+            lean: !std::env::var("MC_CP3_OFF").is_ok_and(|v| v.split(',').any(|t| t.trim() == "lean")),
             atlas_sampler,
             light_sampler,
             filter,
@@ -1371,6 +1387,8 @@ impl Inner {
         self.set_emissive_mask(1, 1, vec![vec![0u8]]);
         let words = crate::shaders::terrain_spirv();
         self.shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ctx("vkCreateShaderModule")?;
+        let words = crate::shaders::terrain_lean_spirv();
+        self.shader_lean = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ctx("vkCreateShaderModule")?;
         self.init_set_layouts()
     }
 
@@ -2584,6 +2602,16 @@ impl Inner {
         unsafe { self.dev.raw().update_descriptor_sets(&writes, &[]) };
     }
 
+    /// GPUCOST2: whether the lean shader module draws the same picture as the full one: no chunk fade-in, no glow, no LOD seam ramp, no mip levels
+    /// (`MC_CP3_OFF=lean` keeps the full module, the A/B switch of the measurements).
+    fn lean_ok(&self) -> bool {
+        self.lean
+            && self.fade_seconds <= 0.0
+            && self.glow == 0
+            && self.seam_rect.is_none()
+            && self.atlas.as_ref().is_none_or(|a| a.mips == 0)
+    }
+
     /// The pipeline of a pass variant for `target`'s format and sample count; the opaque / cut-out variant of a multisampled world outputs
     /// alpha-to-coverage (F2).
     fn pipeline(&mut self, variant: u8, target: &PassTarget) -> Result<vk::Pipeline, VkError> {
@@ -2594,13 +2622,16 @@ impl Inner {
         let palette = self.palette;
         // (the solid quads' pass has its own fragment entry point while a section fades: the dither's `discard` would cost the other its early-Z)
         let fade_solid = variant == VARIANT_SOLID && self.fade_seconds > 0.0;
-        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 }, format, target.samples.as_raw(), a2c);
+        // (GPUCOST2: the lean module while none of the features that need the four extra varyings is on; the same picture, bit for bit)
+        let lean = self.lean_ok() && !a2c;
+        let key = (variant | if palette { 0x80 } else { 0 } | if fade_solid { 0x40 } else { 0 } | if lean { 0x20 } else { 0 }, format, target.samples.as_raw(), a2c);
         if let Some(p) = self.pipelines.get(&key) {
             return Ok(*p);
         }
+        let module = if lean { self.shader_lean } else { self.shader };
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(self.shader).name(if palette { c"vs_pal" } else { c"vs_main" }),
-            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(self.shader).name(match (fade_solid, variant == VARIANT_SOLID, a2c) {
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(module).name(if palette { c"vs_pal" } else { c"vs_main" }),
+            vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(module).name(match (fade_solid, variant == VARIANT_SOLID, a2c) {
                 (true, _, _) => c"fs_solid_fade",
                 (false, true, _) => c"fs_solid",
                 (false, false, true) => c"fs_ms",
@@ -3500,6 +3531,9 @@ impl Drop for Inner {
             }
             if self.shader != vk::ShaderModule::null() {
                 d.destroy_shader_module(self.shader, None);
+            }
+            if self.shader_lean != vk::ShaderModule::null() {
+                d.destroy_shader_module(self.shader_lean, None);
             }
             d.destroy_sampler(self.atlas_sampler, None);
             d.destroy_sampler(self.light_sampler, None);

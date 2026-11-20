@@ -36,6 +36,12 @@ fn main() {
             src = format!("{depth_part}\n{src}");
         }
         // (the terrain shader replays the original's matrix chain with separate rounding steps: no fused multiply-adds, see `no_contraction`)
+        if name == "terrain" {
+            // GPUCOST2: the full module and the lean one (no fade-in / seam ramp / glow / mip levels: fewer varyings), see the header of terrain.wgsl
+            compile(&path.display().to_string(), &split_variant(&src, false), &Path::new(&out).join("terrain.spv"), true);
+            compile(&path.display().to_string(), &split_variant(&src, true), &Path::new(&out).join("terrain_lean.spv"), true);
+            continue;
+        }
         compile(&path.display().to_string(), &src, &Path::new(&out).join(format!("{name}.spv")), name == "terrain" || name == "entity_pose");
     }
     assert!(found > 0, "no shaders found in {}", dir.display());
@@ -72,6 +78,31 @@ fn include_parts(dir: &Path, src: &str) -> String {
             out.push_str(line);
             out.push('\n');
         }
+    }
+    out
+}
+
+/// The `//@full` / `//@lean` markers of `terrain.wgsl`: a line ending in `//@full` (or `//@lean`) is kept only by that module, the lines from `//@full-begin` to `//@full-end`
+/// (`//@lean-begin` .. `//@lean-end`) likewise; the marker lines themselves are dropped.
+fn split_variant(src: &str, lean: bool) -> String {
+    let (drop_tag, drop_begin, drop_end) = if lean { ("//@full", "//@full-begin", "//@full-end") } else { ("//@lean", "//@lean-begin", "//@lean-end") };
+    let mut out = String::with_capacity(src.len());
+    let mut skipping = false;
+    for line in src.lines() {
+        let t = line.trim();
+        if t == drop_begin {
+            skipping = true;
+            continue;
+        }
+        if t == drop_end {
+            skipping = false;
+            continue;
+        }
+        if skipping || t.starts_with("//@") || line.trim_end().ends_with(drop_tag) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
     }
     out
 }

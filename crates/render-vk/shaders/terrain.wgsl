@@ -3,6 +3,11 @@
 //
 // Clip space is Vulkan's with reverse-Z depth (the CPU builds the matrix, terrain/pass.rs); the viewport has a negative height, so
 // y is GL's. build.rs writes the SPIR-V without naga's y flip.
+//
+// GPUCOST2: build.rs makes two modules of this file. The FULL one is everything below without the `//@lean` lines and blocks. The LEAN one (terrain_lean.spv) drops the
+// `//@full` lines and blocks: no chunk fade-in, no LOD seam light ramp, no SHINE glow, no mip levels (the renderer picks it when all four are off, which is the default
+// look; `MC_CP3_OFF=lean` keeps the full one). Its output is bit-for-bit the full module's with those features off, but the four varyings they need (fade, uv_px, ramp,
+// light_flat: 6 floats of the 15) are not made, passed or interpolated, and the fragment code that reads them is not there.
 
 struct SectionEntry {
     ox: i32,
@@ -100,13 +105,13 @@ struct VertexOut {
     // the fog distance: |z| of the eye position, or its length with radial fog, made per vertex and interpolated (the fixed function's fog coordinate)
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
     // FADE-IN: the section's opacity, 0 = see-through, 1 = shown (flat: the section's); 1 while the fade is off
-    @location(4) @interpolate(flat) fade: f32,
+    @location(4) @interpolate(flat) fade: f32, //@full
     // the uv at the pixel centre (not the centroid): the screen-space gradients of the atlas lookups come from it. In a multisampled target the centroid
     // uv of a pixel that is only partly covered jumps to the covered samples, and its derivatives with it (a different level and footprint along the edges of a face).
-    @location(5) @interpolate(perspective) uv_px: vec2<f32>,
+    @location(5) @interpolate(perspective) uv_px: vec2<f32>, //@full
     // LOD seam: the weight of the light ramp (0 = the vertex light as it is; always 0 with no seam) and the flat light it ramps to (the provoking vertex's)
-    @location(6) @interpolate(perspective, centroid) ramp: f32,
-    @location(7) @interpolate(flat) light_flat: vec2<f32>,
+    @location(6) @interpolate(perspective, centroid) ramp: f32, //@full
+    @location(7) @interpolate(flat) light_flat: vec2<f32>, //@full
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -167,6 +172,7 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
     let origin = vec3<i32>(e.ox, e.oy, e.oz);
     var out: VertexOut;
     var local = local_in;
+    //@full-begin
     out.fade = 1.0;
     if pass_u.aa.y > 0.0 {
         // FADE-IN: a smoothstep of the time since the section was first made drawable; the slide lowers the section by what is left of it
@@ -177,6 +183,7 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         }
         out.fade = p * p * (3.0 - 2.0 * p);
     }
+    //@full-end
     if pass_u.cam_floor.w == 1 {
         // The original's chain of f32 operations (VKDIFF), the same sums in the same order as the GL matrix stack: the render origin's translation
         // (ChunkRenderer.render), the section's (RenderChunk.glTranslate: origin & 1023), the display list's scale by 1.000001 about the centre
@@ -234,12 +241,13 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
     }
     out.uv = uv;
-    out.uv_px = uv;
+    out.uv_px = uv; //@full
     out.color = color;
     out.light = vec2<f32>(light);
     if pass_u.dyn_count.x != 0u {
         out.light.x = dyn_block_light(section, origin, local, out.light.x);
     }
+    //@full-begin
     out.light_flat = out.light;
     out.ramp = 0.0;
     if pass_u.seam.z > pass_u.seam.x {
@@ -247,6 +255,7 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         let d = min(min(wp.x - pass_u.seam.x, pass_u.seam.z - wp.x), min(wp.y - pass_u.seam.y, pass_u.seam.w - wp.y));
         out.ramp = seam_weight(d);
     }
+    //@full-end
     return out;
 }
 
@@ -517,6 +526,7 @@ fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f3
     return vec4<f32>(mix(lm.rgb, vec3<f32>(1.0), m), lm.a);
 }
 
+//@full-begin
 // the light the lightmap is read at: the vertex light, ramped to the flat one in the last chunk of real terrain (`ramp` is 0 everywhere with no seam)
 fn seam_light(f: VertexOut) -> vec2<f32> {
     if f.ramp > 0.0 {
@@ -524,9 +534,21 @@ fn seam_light(f: VertexOut) -> vec2<f32> {
     }
     return f.light;
 }
+//@full-end
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+    //@lean-begin
+    // (lean: no mip levels, so the atlas is read at level 0 as `atlas_color_g` does then; no seam ramp, no glow, no fade)
+    let t = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    let c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
+    if (c.a <= pass_u.misc.x) {
+        discard;
+    }
+    return shade(f, c);
+    //@lean-end
+    //@full-begin
     let t = atlas_color(f.uv, f.uv_px, true);
     // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
     var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
@@ -541,6 +563,7 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     return shade(f, c);
+    //@full-end
 }
 
 struct MsOut {
@@ -574,6 +597,7 @@ fn sample_offset(n: u32, i: u32) -> vec2<f32> {
 // texel edge (a leaf's, a pane's, a flower's) gets the same partial pixels a polygon edge gets, with no dithering and no change of the colours. The
 // pixel's colour is the centre's where it passes, else that of the first sample that does, so the colour of a transparent texel never shows. A quad
 // whose alpha is 1 all over (most terrain) skips the extra lookups. `aa.x` is the sample count (2, 4 or 8).
+//@full-begin
 @fragment
 fn fs_ms(f: VertexOut) -> MsOut {
     // (the gradients are taken here, where every fragment of the quad is still running: the lookups below are in a branch)
@@ -625,19 +649,27 @@ fn fs_ms(f: VertexOut) -> MsOut {
     return MsOut(shade(f, pick), mask);
 }
 
+//@full-end
 // The same without the alpha test (SOD-10): the solid quads' pass. The meshing workers only send a quad here when its texels, its vertex colours and
 // the lightmap make `c.a` 1.0 at every sample (terrain/solid.rs), so `discard` could never run; without it a GPU may test and write depth before
 // the shader (early-Z).
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
+    //@lean-begin
+    let t = textureSampleLevel(atlas, atlas_sampler, f.uv, 0.0);
+    let lm = textureSampleLevel(light_tex, light_sampler, (f.light + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    return shade(f, t * f.color * lm);
+    //@lean-end
+    //@full-begin
     let t = atlas_color(f.uv, f.uv_px, false);
     var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
     return shade(f, t * f.color * lm);
+    //@full-end
 }
-
+//@full-begin
 // The solid quads' pass while a section fades (FADE-IN): the same with the dither's `discard`, a separate entry point so the pass without the fade keeps
 // the early-Z of `fs_solid`.
 @fragment
@@ -653,6 +685,7 @@ fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
     return shade(f, t * f.color * lm);
 }
 
+//@full-end
 fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     let mode = pass_u.fog.w;
     let dist = f.fog_dist;
@@ -671,9 +704,11 @@ fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     if (mode < 0.5) {
         k = 1.0;
     }
+    //@full-begin
     if pass_u.aa.y > 0.0 && pass_u.aa.w > 0.5 {
         // FADE-IN: the blended pass: the new section is as see-through as its fade says (the colour is untouched)
         return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a * f.fade);
     }
+    //@full-end
     return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
 }
