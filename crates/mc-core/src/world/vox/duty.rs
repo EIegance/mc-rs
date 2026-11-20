@@ -157,7 +157,7 @@ impl World {
             l.follow_base = OFF_DUTY_RANGE;
         }
         self.vox_gear_changed(e.id);
-        self.living_sound(e, "mob.horse.armor", 0.5, 1.0);
+        self.living_sound(e, crate::villager_sound::tagged(crate::villager_sound::Kind::Guards, "mob.horse.armor"), 0.5, 1.0);
     }
 
     /// The post cannot be reached (`walk.giveup`): the guard takes or leaves its gear where it stands (the store is a record, not a place).

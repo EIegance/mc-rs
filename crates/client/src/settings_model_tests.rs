@@ -379,6 +379,8 @@ fn page_names_for_open() {
         ("sounds", PageId::Sounds),
         ("Music & Sounds", PageId::Sounds),
         ("music", PageId::Sounds),
+        ("villager sounds", PageId::VillagerSounds),
+        ("villagersounds", PageId::VillagerSounds),
         ("qol", PageId::QualityOfLife),
         ("quality of life", PageId::QualityOfLife),
         ("zoom", PageId::Zoom),

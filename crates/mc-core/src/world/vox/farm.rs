@@ -394,7 +394,7 @@ impl World {
                 let wheat = id == 59;
                 self.vox_swing(e, l);
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
-                self.do_event(None, 2001, x, y, z, id | (meta << 12));
+                self.do_event(None, 2001, x, y, z, id | (meta << 12) | crate::villager_sound::BREAK_BY_VILLAGER);
                 // H1 (F5): wheat 1-2 and 0-2 spare seeds; a root 2-4 (1.6.4 drops 1-4). Two draws for every crop, as before.
                 let n = if wheat { 1 + l.random.next_int_bounded(2) } else { 2 + l.random.next_int_bounded(3) };
                 let extra = l.random.next_int_bounded(3);

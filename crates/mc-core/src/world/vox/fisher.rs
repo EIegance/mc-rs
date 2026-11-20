@@ -505,7 +505,7 @@ impl World {
                     l.equipment[0] = Some(held);
                     l.drop_chances[0] = 0.0;
                     let pitch = ((l.random.next_float() - l.random.next_float()) * 0.7 + 1.0) * 2.0;
-                    self.living_sound(e, "random.pop", 0.2, pitch);
+                    self.living_sound(e, crate::villager_sound::tagged(crate::villager_sound::Kind::Work, "random.pop"), 0.2, pitch);
                     set_hook(ax, fx::pack(state::LANDED, true, (0.0, 0.0, 0.0)));
                     f.stage = Stage::Landed;
                     f.until = now + i64::from(fx::LANDED_TICKS);
@@ -569,7 +569,7 @@ impl World {
         f.target = (f64::from(c[0]) + 0.5 + jx, f64::from(c[1]) + fx::SURFACE, f64::from(c[2]) + 0.5 + jz);
         self.vox_swing(e, l);
         let pitch = 0.4 / (l.random.next_float() * 0.4 + 0.8);
-        self.living_sound(e, "random.bow", 0.5, pitch);
+        self.living_sound(e, crate::villager_sound::tagged(crate::villager_sound::Kind::Work, "random.bow"), 0.5, pitch);
         set_hook(ax, fx::pack(state::CAST, true, rel(e, f.target)));
         f.stage = Stage::Cast;
         f.until = now + i64::from(fx::CAST_TICKS);
@@ -644,6 +644,6 @@ impl World {
 
     /// A sound at a place on the water (heard by the players near it).
     fn fish_sound(&mut self, at: (f64, f64, f64), name: &'static str, volume: f32, pitch: f32) {
-        self.entity_notify(EntityEvent::Sound { name, x: at.0, y: at.1, z: at.2, volume, pitch, except: None });
+        self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::tagged(crate::villager_sound::Kind::Work, name), x: at.0, y: at.1, z: at.2, volume, pitch, except: None });
     }
 }

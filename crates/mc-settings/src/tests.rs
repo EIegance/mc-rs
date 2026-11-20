@@ -338,7 +338,9 @@ fn every_row_has_a_ui_page_and_a_category_of_that_page() {
 #[test]
 fn music_and_sounds_is_its_own_window_with_only_its_page_rows() {
     let window: Vec<&str> = ui_page_settings(UiPage::Sounds).iter().map(|s| s.key).collect();
-    let sounds: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Sounds && s.has_ui_row()).map(|s| s.key).collect();
+    // (the Villager Sounds page's rows (VOX-SND) are listed on the window after the others: its second category)
+    let sounds: Vec<&str> =
+        [PageId::Sounds, PageId::VillagerSounds].into_iter().flat_map(|p| SETTINGS.iter().filter(move |s| s.page == p && s.has_ui_row())).map(|s| s.key).collect();
     assert!(!sounds.is_empty());
     assert_eq!(window, sounds);
     for page in SEARCH_PAGES {
