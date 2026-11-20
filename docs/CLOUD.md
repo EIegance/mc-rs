@@ -265,3 +265,21 @@ and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64
 | Caution | a STOP from the console wipes the NVMe (a reboot keeps it): redo mkfs + mounts, the set-up and the goldens |
 
 Set-up, as done: the Azure recipe (apt list + clang lld), `remote.py sync HEAD --vm ibm`, `cloud_setup.sh -j 16` (71 s); goldens rsync GCP -> IBM with a temporary key (removed from both sides afterwards), 1120 entries / 49 GB in 49 min. First runs: clippy cold OK; `-p mc-server -k oracle_cmds3` 2 passed (cold build 1883 s).
+
+## Civo build VM `civo` (2026-11-19): second auto VM
+
+| | |
+|---|---|
+| Machine | Civo instance `mcrs-build`, 16 vCPU, 29 GB RAM, Ubuntu 24.04, 73 GB root (`/dev/vda1`) + 296 GB data volume (`/dev/sda`, label `mcrsdata`, ext4, fstab `/data` `nofail,noatime`) |
+| Login | `ssh -i ~/.ssh/civo_build ubuntu@212.2.243.132` (passwordless sudo, password SSH off); `remote.py` name `civo`: 1 heavy slot x 14 jobs, floor 40 GB, in `AUTO_VMS` and `GOLDENS_VMS` |
+| Why 1 slot | 29 GB RAM: testpar keeps `RESERVE_MB` = 3 GB free, and two slots of cargo builds (2 x 8 rustc at 1.5-2 GB each, plus linkers) would come close to that. One slot of 14 jobs keeps all 16 vCPU busy |
+
+Set-up, as done (every step on the VM unless noted):
+
+1. `sudo apt-get install` the Azure list (build-essential cmake pkg-config libssl-dev git python3 unzip xvfb mesa-utils libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libasound2-dev libudev-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev linux-tools-common linux-tools-generic zstd rsync curl jq) + clang lld.
+2. **Big dirs on `/data` by bind mounts, not symlinks** (remote.py measures free disk with `df "$HOME"` and keeps sccache in `/tmp/mcwt-sccache`; with symlinks the 73 GB root would be read as the VM's disk): `rsync -aH /home/ /data/home/` (keeps `~/.ssh`), `mkdir /data/tmp; chmod 1777`, fstab `/data/home /home none bind,nofail,x-systemd.requires-mounts-for=/data 0 0` and the same for `/data/tmp /tmp`, `mount --bind` both, and a second ssh session checked before the first was closed. So `~/mc-rs`, `~/mcwt` (targets, snapshots, jobs) and the sccache dir all live on `/data` (same layout as the IBM VM).
+3. `git config --global --add safe.directory '*'`, `git init ~/mc-rs`, `remote.py sync HEAD --vm civo`, `git checkout -f` the synced rev, `tools/scripts/cloud_setup.sh -j 16` (rustup + clippy in `tools/rust`, sccache 0.18, Azul Zulu 8 + 17 in `tools/jdk`, reference jars and mappings fetched from Mojang). `mkdir -p ~/mcwt/reports` (testpar's report file: `remote.py test` fails at its very end without it).
+4. Goldens (1165 entries, 52.6 GB, all identical in name and size to GCP): streamed through the PC so no key is copied anywhere: `ssh gcp 'tar -C ~/mc-rs/oracle/golden --exclude=region.tmp -cf - .' | ssh civo 'tar -C ~/mc-rs/oracle/golden -xf -'` (about 28 MB/s). The set is GCP's (Linux captures; see the x87 note under Azure).
+5. remote.py: `VMS["civo"]`, `AUTO_VMS = ("gcp", "civo")`, `GOLDENS_VMS` + civo, a `golden_diff.py` VMS row; `docs/ref/COMMANDS.md` VM list.
+
+Caution: the root disk is small; keep nothing big outside `/data`. Never rebuild the instance without redoing steps 2-4.
