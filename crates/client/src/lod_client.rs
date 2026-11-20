@@ -105,10 +105,25 @@ pub fn cache_root(site: &LodSite) -> PathBuf {
     });
     let id = known.unwrap_or_else(|| {
         let id = format!("{:016x}", rand::random::<u64>());
-        let _ = std::fs::write(&file, format!("{folder}\n{id}\n"));
+        if std::fs::write(&file, format!("{folder}\n{id}\n")).is_err() {
+            // (L7: a save the game cannot write to would get a new random folder on every open: a full rebuild each time; the id comes from the save's place and seed instead)
+            return stable_id(site);
+        }
         id
     });
     mc_lod::key::client_cache_dir(&site.game_dir, "local", &format!("{folder}-{id}"))
+}
+
+/// L7: an id for a save whose `lod-world-id.txt` cannot be written: the same on every open (the canonical folder of the save and its seed stand for "this world"; a copy
+/// elsewhere differs).
+fn stable_id(site: &LodSite) -> String {
+    let path = std::fs::canonicalize(&site.save_dir).unwrap_or_else(|_| site.save_dir.clone());
+    let seed = SeedInfo::from_save(&site.save_dir).map_or(0, |i| i.seed);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{}|{seed}", path.display()).bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// The region folder of a dimension in a save (`None`: LOD does not cover the dimension; the Nether has a ceiling and thick fog).
@@ -189,6 +204,9 @@ impl LodOpening {
 }
 
 type Build = Box<dyn FnOnce(LodIngest) -> LodClient + Send>;
+
+/// The world64 of the wire a keyed cache was opened for (set by the opening thread before the cache is handed over; LOD cache fix L6).
+type Lineage = std::sync::Arc<std::sync::Mutex<Option<u64>>>;
 
 /// LOD-SERVER-CACHE: a server fills the cache over `MCRS|Lod` (see `lod_remote`).
 struct RemoteLink {
@@ -356,7 +374,7 @@ impl LodClient {
     /// without a save to import. `None` when the dimension is not covered or the cache cannot be opened.
     #[cfg(test)]
     pub fn start_remote(a: RemoteStart<'_>) -> Option<LodClient> {
-        let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
+        let (root, cache_mb, wipe, build, _) = Self::remote_plan(a)?;
         if wipe {
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -374,9 +392,9 @@ impl LodClient {
     pub fn open_remote(a: RemoteStart<'_>) -> Option<LodOpening> {
         let dimension = a.dimension;
         let wire = a.seed_wire.clone().filter(|_| a.caps.is_none());
-        let (root, cache_mb, wipe, build) = Self::remote_plan(a)?;
+        let (root, cache_mb, wipe, build, lineage) = Self::remote_plan(a)?;
         match wire {
-            Some(w) => Self::spawn_open_keyed(root, w, cache_mb, dimension, wipe, build),
+            Some(w) => Self::spawn_open_keyed(root, w, cache_mb, dimension, wipe, build, lineage),
             None => Self::spawn_open(root, cache_mb, dimension, wipe, build),
         }
     }
@@ -384,21 +402,30 @@ impl LodClient {
     /// The root of the client-built cache of the world `wire` describes (and `false`: no wipe), made from `default_root` (`lodcache/<server>/client-built`); the
     /// default root and `wipe` when the message does not decode. The folder is marked as used now (the launcher prunes the ones not used for a while).
     pub fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool) {
-        let (Some(key), Some(server_dir)) = (client_built_world_key(wire), default_root.parent()) else { return (default_root.to_path_buf(), wipe) };
-        let root = server_dir.join(&key);
+        let (root, wipe, _) = Self::keyed_root_of(default_root, wire, wipe);
+        (root, wipe)
+    }
+
+    /// [`LodClient::keyed_root`] and the world64 the folder was named by (`None` with the default root): the lineage of the opening wire (LOD cache fix L6).
+    fn keyed_root_of(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool, Option<u64>) {
+        let (Some(info), Some(server_dir)) = (SeedInfo::from_wire(wire), default_root.parent()) else { return (default_root.to_path_buf(), wipe, None) };
+        let world64 = info.world64();
+        let root = server_dir.join(format!("client-built-{world64:016x}"));
         mc_core::lod_cache_admin::touch_used(&root);
-        (root, false)
+        (root, false, Some(world64))
     }
 
     /// [`LodClient::spawn_open`] for a cache named by the server's world: the message is decoded (a config is parsed) and the folder chosen on a thread of its own.
-    fn spawn_open_keyed(default_root: PathBuf, wire: std::sync::Arc<Vec<u8>>, cache_mb: u32, dimension: i32, wipe: bool, build: Build) -> Option<LodOpening> {
+    fn spawn_open_keyed(default_root: PathBuf, wire: std::sync::Arc<Vec<u8>>, cache_mb: u32, dimension: i32, wipe: bool, build: Build, lineage: Lineage) -> Option<LodOpening> {
         crate::net_client::chunks::tap_clear();
         let (tx, rx) = std::sync::mpsc::channel();
         let shown = default_root.clone();
         std::thread::Builder::new()
             .name("lod-cache-key".into())
             .spawn(move || {
-                let (root, wipe) = Self::keyed_root(&default_root, &wire, wipe);
+                let (root, wipe, world64) = Self::keyed_root_of(&default_root, &wire, wipe);
+                // (L6: the folder belongs to the world of THIS wire, whatever message the game reads while the cache opens)
+                *lineage.lock().unwrap_or_else(|e| e.into_inner()) = world64;
                 let r = match LodIngest::open_in_background(root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe) {
                     Some(rx) => rx.recv().unwrap_or_else(|_| Err(std::io::Error::other("the cache thread ended"))),
                     None => Err(std::io::Error::other("no thread for the cache")),
@@ -409,11 +436,13 @@ impl LodClient {
         Some(LodOpening { rx, root: shown, dimension, build: Some(build) })
     }
 
-    fn remote_plan(a: RemoteStart<'_>) -> Option<(PathBuf, u32, bool, Build)> {
+    fn remote_plan(a: RemoteStart<'_>) -> Option<(PathBuf, u32, bool, Build, Lineage)> {
         let RemoteStart { game_dir, server_key, world_key, dimension, has_sky, distance_chunks, cache_mb, caps, wipe, seed_wire } = a;
         let keyed = caps.is_none() && seed_wire.is_some();
         region_dir(Path::new(""), dimension)?;
         let root = mc_lod::key::client_cache_dir(game_dir, server_key, world_key);
+        let lineage: Lineage = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let lineage_in = lineage.clone();
         let build: Build = Box::new(move |ingest| {
             #[cfg_attr(not(feature = "vulkan"), allow(unused_mut))]
             let mut c = LodClient {
@@ -444,7 +473,7 @@ impl LodClient {
                 center: (0, 0),
                 protected_at: None,
                 keyed,
-                keyed_lineage: None,
+                keyed_lineage: *lineage_in.lock().unwrap_or_else(|e| e.into_inner()),
                 reopen: false,
                 submitted: 0,
             };
@@ -454,7 +483,7 @@ impl LodClient {
             }
             c
         });
-        Some((root, cache_mb, wipe && caps.is_none(), build))
+        Some((root, cache_mb, wipe && caps.is_none(), build, lineage))
     }
 
     /// SEEDGEN-LOD: reads the save's seed and generator config (single player) on a thread of its own: it opens the save and the worldgen store, which must not hold a frame.
@@ -1409,6 +1438,47 @@ mod tests {
         assert!(!plain.needs_reopen());
         drop(lod.ingest.take());
         drop(plain.ingest.take());
+    }
+
+    /// LOD cache fix L6: the folder of an opening belongs to the world of the wire it was opened for: the first message the client reads after the open (a new
+    /// `MCRS|Gen` that arrived while the open waited) is not taken as the cache's world.
+    #[test]
+    fn the_keyed_cache_belongs_to_the_wire_it_was_opened_for_not_the_first_message_read_after() {
+        let game = tempfile::tempdir().unwrap();
+        let wire = |seed: i64| std::sync::Arc::new(SeedInfo::vanilla(seed).to_wire());
+        let opening = LodClient::open_remote(RemoteStart { game_dir: game.path(), server_key: "host_1", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: Some(wire(7)) }).expect("the overworld is covered");
+        let mut lod = wait_open(opening);
+        assert_eq!(lod.keyed_lineage, Some(SeedInfo::vanilla(7).world64()));
+        lod.offer_seed_wire(1, &wire(8));
+        let t = Instant::now();
+        while lod.seed_gen < 1 {
+            lod.apply_seed(false, 1);
+            assert!(t.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(lod.needs_reopen(), "the world of the next message is not the folder's: reopen");
+        drop(lod.ingest.take());
+    }
+
+    /// LOD cache fix L7: a save whose `lod-world-id.txt` cannot be written keeps one cache folder across opens.
+    #[test]
+    fn an_unwritable_world_id_file_still_gives_the_same_cache_folder_every_time() {
+        let game = tempfile::tempdir().unwrap();
+        let save = game.path().join("saves").join("World");
+        std::fs::create_dir_all(save.join("lod-world-id.txt")).unwrap(); // (a folder there: the write fails)
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: save.clone() };
+        let (a, b) = (cache_root(&site), cache_root(&site));
+        assert_eq!(a, b);
+        // another save folder is another cache
+        let other = game.path().join("saves").join("Other");
+        std::fs::create_dir_all(other.join("lod-world-id.txt")).unwrap();
+        assert_ne!(cache_root(&LodSite { game_dir: game.path().to_path_buf(), save_dir: other }), a);
+        // a writable save keeps its random id file
+        let ok = game.path().join("saves").join("Fine");
+        std::fs::create_dir_all(&ok).unwrap();
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: ok.clone() };
+        assert_eq!(cache_root(&site), cache_root(&site));
+        assert!(ok.join("lod-world-id.txt").is_file());
     }
 
     #[test]
