@@ -1,0 +1,13 @@
+# GPU-TWIN-SKIP: seen from above y 128 (the clouds are drawn after the water, tested against the twin's depth), looking down at the shore water
+golden=glorder_outline_dry
+rustonly=1
+world=water_shore
+seed=1
+x=16.5
+y=150.6
+z=6.5
+yaw=0
+pitch=70
+time=6000
+weather=clear
+wait=200

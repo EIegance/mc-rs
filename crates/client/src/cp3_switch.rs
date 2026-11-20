@@ -3,6 +3,7 @@
 //! back should one of them ever misbehave). Read once.
 //!
 //! `notify` NOTIFY-DEDUP (`Game::collect_dirty`), `integ` INTEG-SCAN (`Game::integrate`).
+//! `twinskip` GPU-TWIN-SKIP (`Game::water_depth_need`: the sorted water's depth-only twin drawn whole every frame, as before).
 
 use std::sync::OnceLock;
 
@@ -13,6 +14,13 @@ pub static SLICE3_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 /// RD80-MOVE's switches (`twinlist`, `animfast`, `tsortdue`) put back at run time (`MC_GFX_DIFF=rd80_move`, the A/B of `rd80mv_ab.py`).
 static MOVE_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// GPU-TWIN-SKIP's switch (`twinskip`) put back at run time (`MC_GFX_DIFF=twinskip`, the picture gate of `front_to_back_diff.py --key twinskip`).
+static TWINSKIP_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_twinskip_off(off: bool) {
+    TWINSKIP_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn set_move_off(off: bool) {
     MOVE_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
@@ -29,6 +37,9 @@ pub fn off(name: &str) -> bool {
         return true;
     }
     if matches!(name, "twinlist" | "animfast" | "tsortdue" | "tlistbits" | "spawnclean" | "regsettle" | "regextra") && MOVE_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    if name == "twinskip" && TWINSKIP_OFF.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     let list = LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default());

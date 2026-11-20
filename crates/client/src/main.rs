@@ -173,6 +173,7 @@ mod tall_tests;
 mod mesh_order_log;
 mod mesh_queue;
 mod cp3_switch;
+mod twin_skip;
 mod menu_scene;
 mod mob_models;
 mod name_target;
@@ -4440,6 +4441,17 @@ fn gfx_toggle(key: &str) -> Option<GfxToggle> {
             verb: "skipped",
             set: |on| cp3_switch::set_move_off(!on),
             counts: || (0, cp3_switch::SLICE3_HITS.load(Ordering::Relaxed)),
+            exact: true,
+        }),
+        // GPU-TWIN-SKIP: `MC_GFX_DIFF=twinskip:600:1` draws random cameras with the sorted water's depth-only twin whole (as before) and cut down to
+        // what the draws after the water need (or left out). The counts are (frames with sorted water, of them cut down or without a twin)
+        "twinskip" => Some(GfxToggle {
+            key: key.into(),
+            tag: "gfx",
+            what: "water frames",
+            verb: "cut down or left out",
+            set: |on| cp3_switch::set_twinskip_off(!on),
+            counts: || (twin_skip::ASKED.load(Ordering::Relaxed), twin_skip::CUT.load(Ordering::Relaxed) + twin_skip::SKIPPED.load(Ordering::Relaxed)),
             exact: true,
         }),
         // SOD-16: `MC_GFX_DIFF=entity_indirect:2000:1` draws random cameras with one draw per mesh and with one indirect call per batch. The switch goes

@@ -511,6 +511,8 @@ struct WSortCache {
     /// How many translucent lists were made from the bitmaps, and how many depth-only passes took the colour pass' list (the tests read them).
     made_from_bits: u64,
     twins_taken: u64,
+    /// GPU-TWIN-SKIP: the sections the cut-down twins left out (the tests read it).
+    twin_trimmed: u64,
     /// RD80-MOVE: set by the colour pass when `post` is the order it drew (the frame's translucent list and its sort): the depth-only twin that follows takes
     /// `post` as its list instead of walking the translucent slots and sorting again. Cleared by the frame's other passes and by a re-sort of the window.
     twin: Option<TwinList>,
@@ -985,6 +987,8 @@ pub struct WorldRenderer {
     view: Option<ViewState>,
     /// The colour mask of the water's depth pass is off (`set_depth_only`).
     depth_only: bool,
+    /// GPU-TWIN-SKIP: the boxes the sorted depth-only twin is cut down to (`set_twin_boxes`; None: the whole twin).
+    twin_boxes: Option<Vec<crate::twin_skip::Aabb>>,
     view_distance: i32,
     count_x: i32,
     count_z: i32,
@@ -1101,6 +1105,7 @@ impl WorldRenderer {
             ring_test: None,
             view: None,
             depth_only: false,
+            twin_boxes: None,
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -1457,6 +1462,12 @@ impl WorldRenderer {
     /// The colour mask is off for the passes that follow (fancy water's depth-only pass).
     pub fn set_depth_only(&mut self, depth_only: bool) {
         self.depth_only = depth_only;
+    }
+
+    /// GPU-TWIN-SKIP: the translucent sort's depth-only twin draws only the sections that touch one of `boxes` (`twin_skip::section_needed`), in the
+    /// colour pass' order; None draws all of them. Only the sorted depth-only pass reads it (fancy water's depth pass before its colour is never cut).
+    pub fn set_twin_boxes(&mut self, boxes: Option<Vec<crate::twin_skip::Aabb>>) {
+        self.twin_boxes = boxes;
     }
 
     /// The translucent sort (`translucent_sort`, read by the game each frame): the translucent passes draw far to near (see [`PassDraw::sorted`]) and
@@ -2528,8 +2539,19 @@ impl WorldRenderer {
             });
         }
         self.wsort_cache.ties = ties;
+        // GPU-TWIN-SKIP: the sorted depth-only twin keeps the sections a later draw can be hidden by (the order stays the colour pass'); a twin cut
+        // down to nothing is not handed to the sink
+        let mut trimmed_away = false;
+        if self.depth_only && sorted {
+            if let Some(boxes) = self.twin_boxes.as_deref() {
+                let before = draws.len();
+                draws.retain(|d| crate::twin_skip::section_needed(boxes, d.origin));
+                self.wsort_cache.twin_trimmed += (before - draws.len()) as u64;
+                trimmed_away = draws.is_empty();
+            }
+        }
         let glass = watch_glass && (ghost_glass || draws.iter().any(|d| self.tint_glass.contains(&(d.origin.0 >> 4, d.origin.1 >> 4, d.origin.2 >> 4))));
-        let leave_out = glass && self.depth_only;
+        let leave_out = (glass && self.depth_only) || trimmed_away;
         if !leave_out {
             crate::frame_log::span("t_sink", || {
                 self.sink.draw_pass(&PassDraw {
@@ -3741,6 +3763,7 @@ mod tests {
             ring_test: None,
             view: None,
             depth_only: false,
+            twin_boxes: None,
             view_distance: -1,
             count_x: 0,
             count_z: 0,
@@ -4429,6 +4452,65 @@ mod tests {
         assert_eq!(ev[1], "layer 0 depth_only false view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[2], "layer 1 depth_only true view Some((171, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
         assert_eq!(ev[3], "layer 1 depth_only false view Some((205, 64.0, 2.0)) cam (1.0, 70.0, 2.0)");
+    }
+
+    /// GPU-TWIN-SKIP: the sorted depth-only twin with boxes keeps the sections that touch them, in the colour pass' order; boxes that touch nothing hand
+    /// the sink no pass; without boxes the twin is whole again, and the colour pass never reads them.
+    #[test]
+    fn the_twin_cut_down_to_boxes_keeps_the_touching_sections_in_order() {
+        #[derive(Clone, Default)]
+        #[allow(clippy::type_complexity)]
+        struct Seen(std::rc::Rc<std::cell::RefCell<Vec<(bool, Vec<(i32, i32, i32)>)>>>);
+        impl TerrainSink for Seen {
+            fn upload_section(&mut self, _: &SectionUpload) -> SectionHandle {
+                unreachable!()
+            }
+            fn remove_section(&mut self, _: (i32, i32, i32), _: SectionHandle) {}
+            fn draw_pass(&mut self, pass: &PassDraw) {
+                self.0.borrow_mut().push((pass.depth_only, pass.sections.iter().map(|s| s.origin).collect()));
+            }
+        }
+        let rec = Seen::default();
+        let mut r = headless_with(0, Box::new(rec.clone()));
+        r.set_translucent_sorted(true);
+        for key in [(0, 4, 0), (1, 4, 0), (-1, 4, 0), (2, 4, 0)] {
+            r.sections.insert(key, SectionHandle([0, 9]));
+        }
+        r.sort_chunks(8, 70, 8);
+        for i in 0..r.slots.len() {
+            r.refresh_slot(i);
+        }
+        let all = |_: (i32, i32, i32)| true;
+        let cam = (20.0, 70.0, 8.0);
+        // (the centres at x -8, 40, 8, 24: 28, 20, 12 and 4 blocks from the eye)
+        let far_to_near = vec![(-16, 64, 0), (32, 64, 0), (0, 64, 0), (16, 64, 0)];
+        let frame = |r: &mut WorldRenderer, boxes: Option<Vec<crate::twin_skip::Aabb>>| {
+            rec.0.borrow_mut().clear();
+            // (the boxes are set before the colour pass too: it must not read them)
+            r.set_twin_boxes(boxes.clone());
+            r.render_pass(cam, cam, 0, 1, &all);
+            r.set_depth_only(true);
+            r.render_pass(cam, cam, 0, 1, &all);
+            r.set_depth_only(false);
+            r.set_twin_boxes(None);
+            rec.0.borrow().clone()
+        };
+        // the whole twin
+        let seen = frame(&mut r, None);
+        assert_eq!(seen, vec![(false, far_to_near.clone()), (true, far_to_near.clone())]);
+        // a box over x 14..30: the sections at x 0 (its edge at 16 touches 14..) and 16, not -16 nor 32 (from 32 up is past 30)
+        let seen = frame(&mut r, Some(vec![[14.0, 60.0, 0.0, 30.0, 80.0, 10.0]]));
+        assert_eq!(seen, vec![(false, far_to_near.clone()), (true, vec![(0, 64, 0), (16, 64, 0)])]);
+        assert_eq!(r.wsort_cache.twin_trimmed, 2);
+        // two boxes: their union, still far to near
+        let seen = frame(&mut r, Some(vec![[40.0, 60.0, 0.0, 41.0, 70.0, 1.0], [-10.0, 60.0, 0.0, -9.0, 70.0, 1.0]]));
+        assert_eq!(seen, vec![(false, far_to_near.clone()), (true, vec![(-16, 64, 0), (32, 64, 0)])]);
+        // boxes that touch no section: no depth-only pass reaches the sink
+        let seen = frame(&mut r, Some(vec![[500.0, 0.0, 500.0, 501.0, 1.0, 501.0]]));
+        assert_eq!(seen, vec![(false, far_to_near.clone())]);
+        // the boxes are gone: whole again
+        let seen = frame(&mut r, None);
+        assert_eq!(seen, vec![(false, far_to_near.clone()), (true, far_to_near)]);
     }
 
     /// RD80-MOVE: the sorted translucent list made from the bitmaps (slot order, the window's rank as the tie-break) is the list the walk over the window's order
