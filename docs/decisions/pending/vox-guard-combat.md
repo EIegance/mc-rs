@@ -21,3 +21,5 @@ Code: `crates/mc-core/src/world/vox/combat.rs` (consts, no settings); tests `com
 7. **The patrol answers the alert** (was: it went on with its round, playtest 0.7.16 item 6). The siege test showed the cause of "villages fall to a few
    zombies": the night patrol out at the ring never came back. Under an alert the patrol leash and the leader's assignments are off.
 8. The siege test keeps the entities ticking with no player (`idle_timeout` held at 0): vanilla stops after 1200 player-less ticks.
+9. **Sides by the target choice, not only the alert cells**: a monster at the villagers that no guard fights is 16 blocks cheaper, and a guard whose
+   target is shared peels off to it (checked every 20 ticks, not while striking): from the muster all 6 guards ran east before, now they split.

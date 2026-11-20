@@ -333,7 +333,8 @@ impl World {
 
     /// Item 20-22: whether a guard keeps its monster target (`targets.rs`, `ActiveMonster.shouldContinue` for a guard; the vanilla checks ran before and passed):
     /// beyond `SENSE_THROUGH_WALLS` a target out of sight is kept `BLIND_KEEP` ticks; every `SPREAD_EVERY` ticks a guard not striking its target, on a monster
-    /// over its share, lets it go when a monster with room is in range (the selector then picks that one in the same pass).
+    /// over its share (and not striking it), lets it go when a monster with room is in range, and a guard that shares its target with another lets it go for a
+    /// monster at the villagers that nobody fights (the selector then picks that one in the same pass).
     pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, blind: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
@@ -350,7 +351,7 @@ impl World {
         } else {
             *blind = 0;
         }
-        if d <= FOCUS_REACH || (self.time + e.id as i64) % SPREAD_EVERY != 0 {
+        if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
             return true;
         }
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
@@ -372,7 +373,8 @@ impl World {
                 }
             }
         }
-        if !over {
+        // (striking its own target, a guard does not hand it over for a free one elsewhere)
+        if !over || d <= FOCUS_REACH {
             return true;
         }
         for c in cands.iter().filter(|c| c.id != t && (if archer { c.archers < c.caps.1 } else { c.melee < c.caps.0 })) {
