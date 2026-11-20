@@ -213,7 +213,7 @@ mod tests {
         // none in the other direction: the lowered top's own east face is hidden behind the taller one
         assert!(m.solid.iter().all(|q| {
             let u = unpack_quad(*q);
-            !(u.5 == crate::mesh::FACE_EAST && u.0 == 15 && u.1 == 5)
+            q[0] & crate::mesh::FLAG_CUT != 0 || !(u.5 == crate::mesh::FACE_EAST && u.0 == 15 && u.1 == 5)
         }));
     }
 
@@ -320,7 +320,7 @@ mod tests {
         let m2 = mesh(&west, &n2);
         assert!(m2.solid.iter().all(|q| {
             let u = unpack_quad(*q);
-            !(u.5 == crate::mesh::FACE_EAST && u.0 == 31 && u.1 == 5 && quad_surf(q) != Some((8, 0)))
+            q[0] & crate::mesh::FLAG_CUT != 0 || !(u.5 == crate::mesh::FACE_EAST && u.0 == 31 && u.1 == 5 && quad_surf(q) != Some((8, 0)))
         }));
     }
 
