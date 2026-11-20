@@ -208,7 +208,9 @@ impl SeedInfo {
         // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
         // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
         let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
-        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{}|{}", self.bounds.min_y, self.bounds.max_y, stamp_sampler_version(), self.seed);
+        // (LOD load-in: from sampler 5 on, a world with band biomes freezes by the cell's climate: its seed sections are another version; a vanilla world's are unchanged)
+        let sampler = stamp_sampler_version() + u32::from(!self.config.bands.is_empty());
+        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{sampler}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
         let h = fnv64(&text);
         (h ^ (h >> 32)) as u32
     }
@@ -276,6 +278,9 @@ pub struct Sampler {
     pub forests: bool,
     /// The forest biome (the biome of the middle column) of the chunks the trees of a neighbour reach, by chunk.
     forest_biomes: HashMap<(i32, i32), u8>,
+    /// LOD load-in: the 3D biome cells (band biomes, WG-E1) of the chunk `raw` made last, for the freeze: the population asks `biome_at(x, y, z)`, so a cold band
+    /// (a snowy peak) freezes at its height and a warm one under a cold column does not. `None` for a chunk without cells (every vanilla chunk) and for Beta land.
+    cells: Option<Box<crate::band_cells::BiomeCells>>,
 }
 
 impl Sampler {
@@ -287,7 +292,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new() })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new(), cells: None })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -301,6 +306,7 @@ impl Sampler {
     /// The generator's raw chunk without caves and population: blocks `(x * 16 + z) * H + y`, the column biomes (`x | z << 4`) and the metadata plane.
     fn raw(&mut self, cx: i32, cz: i32) -> ([u8; 256], Option<Box<[u8]>>) {
         self.stats.chunks += 1;
+        self.cells = None;
         if let Some(b) = self.beta.as_ref() {
             // (a Beta world: `ChunkSource.getChunk`'s Beta branch without the caves; its climate biomes are the config's `beta_*` band biomes, ids 40..=50)
             let raw = b.generate_surface(cx, cz);
@@ -323,7 +329,7 @@ impl Sampler {
         self.buf.clear();
         self.buf.resize(256 * self.height, 0);
         let biomes = self.gen.generate_base(cx, cz, &mut self.buf, &mut |_, _| {});
-        let _ = self.gen.take_band_cells();
+        self.cells = self.gen.take_band_cells();
         let mut ids = [0u8; 256];
         for (o, b) in ids.iter_mut().zip(biomes.iter()) {
             *o = *b as u8;
@@ -542,32 +548,46 @@ impl Sampler {
         (can.top_vy >= can.vy0).then_some(can)
     }
 
+    /// The temperature the population reads at block (x, y, z) of the chunk: the band biome of the cell holding it (`World::biome_at`), else the column's.
+    fn temperature_at(&self, column: f32, x: usize, y: usize, z: usize) -> f32 {
+        if let Some(id) = self.cells.as_ref().and_then(|c| c.get(x as i32, y as i32, z as i32)) {
+            if let Some(def) = self.info.config.band_biome(i32::from(id)) {
+                return crate::biome::Biome::custom(def).temperature;
+            }
+        }
+        column
+    }
+
     /// The population's ice and snow: where the biome is cold, the water under the precipitation height freezes and a snow layer falls on the block
-    /// that blocks movement there (no leaves or trees are made, so the precipitation height is the terrain's).
+    /// that blocks movement there (no leaves or trees are made, so the precipitation height is the terrain's). The cold is the temperature of the biome at the
+    /// block (`biome_at`: a band biome's cell where there is one, else the column biome; 1.6.4 has no other height rule), as in `populate::snow_and_ice`.
     fn freeze(&mut self, biomes: &[u8; 256], meta: &mut Option<Box<[u8]>>) {
         let h = self.height;
-        let blocks = &mut self.buf;
         for x in 0..16usize {
             for z in 0..16usize {
-                let biome = self.gen.biome_source.biome(biomes[z << 4 | x] as i32);
-                if biome.temperature > FREEZE_TEMPERATURE {
+                let column_temp = self.gen.biome_source.biome(biomes[z << 4 | x] as i32).temperature;
+                // (without cells a warm column stays bare, as before)
+                if column_temp > FREEZE_TEMPERATURE && self.cells.is_none() {
                     continue;
                 }
                 let col = (x * 16 + z) * h;
                 // getPrecipitationHeight: one above the highest block that blocks movement or is a liquid
-                let Some(top) = (0..h).rev().find(|&y| blocks[col + y] != 0 && stops_precipitation(blocks[col + y])).map(|y| y + 1) else { continue };
+                let Some(top) = (0..h).rev().find(|&y| self.buf[col + y] != 0 && stops_precipitation(self.buf[col + y])).map(|y| y + 1) else { continue };
                 if top == 0 {
                     continue;
                 }
-                let mut below = blocks[col + top - 1];
+                let mut below = self.buf[col + top - 1];
                 if below == WATER_STILL || below == WATER_FLOWING {
-                    // (the metadata of a world's water is 0: a source)
-                    blocks[col + top - 1] = ICE;
-                    clear_meta(meta, col + top - 1);
-                    below = ICE;
+                    // (the metadata of a world's water is 0: a source; `canFreeze` reads the biome at the water block)
+                    if self.temperature_at(column_temp, x, top - 1, z) <= FREEZE_TEMPERATURE {
+                        self.buf[col + top - 1] = ICE;
+                        clear_meta(meta, col + top - 1);
+                        below = ICE;
+                    }
                 }
-                if top < h && blocks[col + top] == 0 && below != 0 && below != ICE && snow_stays_on(below) {
-                    blocks[col + top] = SNOW_LAYER;
+                // (`canSnowFall` reads the biome at the block the layer would fill)
+                if top < h && self.buf[col + top] == 0 && below != 0 && below != ICE && snow_stays_on(below) && self.temperature_at(column_temp, x, top, z) <= FREEZE_TEMPERATURE {
+                    self.buf[col + top] = SNOW_LAYER;
                     clear_meta(meta, col + top);
                 }
             }

@@ -46,12 +46,16 @@ impl World {
             let r = f64::from(cfg.duty_gear_range);
             return dx * dx + dz * dz <= r * r;
         }
-        let asleep = self.vox_guard_asleep(cfg, tod);
-        if cfg.parts.patrols_on() && asleep && v.guard.as_ref().and_then(|g| g.billet).or(v.bed).is_some() {
-            return false;
-        }
         let day = self.day_time / 24000;
         let night = tod >= cfg.patrol_muster_start && tod < cfg.guard_patrol_end;
+        if cfg.parts.patrols_on() {
+            // the guard shifts (`shifts.rs`): a resting guard is ungeared (in its bed, or napping at its post); the night watch is on duty through the night, the day watch
+            // holds the day (its rota); the night watch is off duty by day
+            if self.vox_guard_resting(cfg, e.uuid, ax, tod) {
+                return false;
+            }
+            return if night { self.vox_guard_night_watch(cfg, e.uuid, ax, tod) } else { self.vox_day_watch_duty(cfg, e.uuid, ax, tod) };
+        }
         let list = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)).and_then(|ri| self.vox.as_ref().map(|w| &w.villages[ri].guard_watch));
         let mine = beats::uuid_hash(e.uuid);
         match list.and_then(|l| l.iter().position(|h| *h == mine).map(|i| (l, i))) {
@@ -136,7 +140,8 @@ impl World {
         let village = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a));
         let v = vox_mut(ax);
         // H2 (F7): a guard that gears up in the night, or takes its gear off after the muster began, was on duty this night (the dawn takes the wear)
-        if night || (!up && (self.day_time % 24000) as i32 >= cfg.patrol_muster_start) {
+        // (the day watch ungears when the muster begins, before any patrol: no night's wear for it)
+        if (up && night) || (!up && (self.day_time % 24000) as i32 >= cfg.guard_patrol_start) {
             v.flags |= crate::vox_ext::types::flag::NIGHT_DUTY;
         }
         if up {

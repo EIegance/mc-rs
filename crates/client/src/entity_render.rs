@@ -1486,6 +1486,9 @@ const TOOL_HAND: (f32, f32) = (0.25, -0.1);
 const TOOL_TILT: (f32, f32) = (-110.0, 30.0);
 const TOOL_SCALE: f32 = 0.5;
 const TOOL_FLIP_DROP: f32 = -0.125;
+/// How far every work item is lowered (body frame, before the arms' own turn, so babies scale it and the arms' strokes carry it): 1.75 model pixels, so the grip sits in
+/// the middle of the folded forearms and not at their top near the chin (user 2026-11-19).
+const HELD_LOWER: f32 = 1.75 / 16.0;
 
 /// VOX alpha 2: the item a villager holds (its main hand) in front of the folded arms.
 /// (Playtest 1115 V3: a work item is held down and forward in the hands, 5 pixels below and 1.5 in front of the place at the top of the folded arms, which is
@@ -1505,7 +1508,9 @@ fn render_villager_item(ctx: &mut crate::entity_par::Ec, villager: &Villager, it
     }
     if in_hands && !crate::vox_show::is_held_tool(item.id) {
         // (in the body's frame, before the arms' own turn: 5 pixels down and 1.5 forward; model y is down, the front is -z)
-        unsafe { gl::Translatef(0.0, 5.0 / 16.0, -1.5 / 16.0) };
+        unsafe { gl::Translatef(0.0, 5.0 / 16.0 + HELD_LOWER, -1.5 / 16.0) };
+    } else if in_hands {
+        unsafe { gl::Translatef(0.0, HELD_LOWER, 0.0) };
     }
     villager.arms.transform(0.0625);
     unsafe {

@@ -168,6 +168,19 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
     return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));
 }
 
+// LOD load-in (cull.rs `too_coarse`): a node that is not fine enough for its distance is hidden instead of standing in for children that are not ready, unless it
+// is the right size for the ground: at most one level coarser than the distance allows (the level below it is accepted at its nearest point) and level 3 or more.
+fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
+    if (level == 0u || accepted(level, nx, nz)) {
+        return false;
+    }
+    if (level < 3u) {
+        return true;
+    }
+    let l1 = level - 1u;
+    return !(f32(1u << l1) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (l1 - 1u)));
+}
+
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range
 fn exempt(level: u32, nx: i32, nz: i32) -> bool {
     if (u.selu.z != 0u) {
@@ -201,9 +214,14 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         let here = ok && (m == 0u || l <= u.selu.y);
         // the node splits on its own account: it has children and its voxels are too big
         var splits = l != 0u && !accepted(l, x, z);
+        // (LOD load-in: a node that would never stand in splits without asking for its children, cull.rs `refines`)
+        var tc = false;
+        if (here && splits) {
+            tc = too_coarse(l, x, z);
+        }
         var own = true;
         for (var q = 0u; q < 5u; q++) {
-            if (here && ((q < 4u && splits) || (q == 4u && m == 0u))) {
+            if (here && ((q < 4u && splits && (!tc || m == 0u)) || (q == 4u && m == 0u))) {
                 var ql = l - 1u;
                 var qx = x * 2 + i32(q & 1u);
                 var qz = z * 2 + i32(q >> 1u);
@@ -222,14 +240,15 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         }
         if (here) {
             if (m == 0u) {
-                ok = own;
+                // (a node that stands in for children that are not ready, and is too coarse for its distance, draws nothing)
+                ok = own && (splits || !tc);
                 split0 = splits;
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
                 if (splits && u.sel.z <= 0.0) {
                     return 0u;
                 }
             } else {
-                ok = splits;
+                ok = splits || tc;
             }
         }
     }
