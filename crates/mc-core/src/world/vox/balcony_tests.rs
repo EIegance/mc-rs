@@ -84,7 +84,7 @@ fn farmer(w: &mut World, x: f64, y: f64, z: f64, job: [i32; 3]) -> u64 {
     let mut m = w.new_villager(0, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     m.vil.vox = Some(share(v));
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 
