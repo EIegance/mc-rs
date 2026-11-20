@@ -14,6 +14,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod day;
+pub mod detour;
 pub mod archers;
 pub mod deliver;
 pub mod duty;
@@ -92,6 +93,8 @@ mod shift_tests;
 mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
+#[cfg(test)]
+mod balcony_tests;
 #[cfg(test)]
 mod intent_tests;
 #[cfg(test)]
