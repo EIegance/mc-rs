@@ -187,3 +187,6 @@ Cache (lod-keep-cache), details of answer 5:
 - **Seed-made sections and worldgen changes:** "cache of purely seed-generated chunks should be wiped when a server makes any world gen changes, like a content pack; this keeps it
   accurate and trims space." A changed generator config (content pack, worldgen version, seed or bounds) detected on connect wipes the seed-made sections of the cache; sections
   ingested from real chunks are kept (and only marked stale as for a sampler bump).
+
+## User answers 2026-11-19
+- **Far snowy forests match the real trees:** leaf-coloured sides, white-flecked tops (supersedes "full white far" of the 2026-11-10 / 2026-11-18 answers). Built in `lod.wgsl` (lod-look-2): a cold far leaf top is a flat white (cap 0.65), its sides keep the leaf's own dark green. The grey-white mass seen in far snow crops is seed-frozen ground (item 3), not leaves.
