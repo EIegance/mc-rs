@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_villager_sound_has_its_own_slider() {
-        use villager_sound::{tagged, Kind};
+        use villager_sound::tagged;
         for k in villager_sound::ALL {
             // one slider at 50 %, the rest at 100 %: only the sounds of that kind are halved
             let mut l = [100u8; 6];

@@ -10,7 +10,7 @@ Decisions (the spec did not settle them):
    only attenuation, so 100 % = vanilla's door. With the overhaul off, villagers' doors are vanilla's event 1003 (untagged, full volume), as before.
 3. **Kinds.** Work: drop-off pop, fisher's cast / splash / bite, mason's scaffold gravel, farmer's harvest (world event 2001 carries bit 20 = villager).
    Guards: armour on / off (`mob.horse.armor`), the guard's bow. Bell: the bell and the celebrations' level-up chime. Voices: all `mob.villager.*`
-   incl. chatter and the level-up show orb. Children: a baby villager's idle / hurt / death (no other child play sound exists in the overhaul).
+   incl. chatter and the level-up show orb. Children: a baby villager's idle / hurt / death, tagged only with the overhaul on (the oracle compares the vanilla names; no other child play sound exists in the overhaul).
    A guard's weapon swing makes no sound in the game, so nothing is routed for it.
 4. **Storage.** Six store keys `sound_villager_{voices,doors,bell,work,guards,children}` (View::Store, registry page `VillagerSounds`, parent Sounds,
    shown on Music & Sounds under "Villager Sounds..."); defaults 100, doors 25. Read every tick into the mix, so a move applies live.
