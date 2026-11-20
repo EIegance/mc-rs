@@ -105,10 +105,12 @@ const FAR_LEAF_HOLE_EASE: f32 = 0.5;
 const LEAF_BEHIND_SHADE: f32 = 0.8;
 // snow on far canopies: the snow's colour and how much of it covers the leaf top (the cold flag is the alpha of the clipmap's foliage layer)
 const SNOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.97, 1.0);
-const SNOW_CAP: f32 = 0.92;
-// far-look slice: the whitening of the SIDES of a cold far leaf voxel (the opaque far canopy no longer shows the white behind its holes), at the full far px ramp
-const SNOW_CAP_SIDE: f32 = 0.8;
-// ... and how far the snow takes the directional face shade toward 1 (a lit snow side is not grey): the share of the cap
+const SNOW_CAP: f32 = 0.65;
+// lod-look-2: the SIDES of a cold far leaf voxel keep SNOW_SIDE_KEEP of their own colour plus SNOW_SIDE_TINT, SNOW_SIDE_MIX of the way, at the full far px ramp
+const SNOW_SIDE_MIX: f32 = 0.5;
+const SNOW_SIDE_KEEP: f32 = 0.8;
+const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.05, 0.07, 0.06);
+// ... and how far the snow takes the directional face shade of a TOP toward 1: the share of the cap
 const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
 const SNOW_PX_NEAR: f32 = 0.08;
@@ -626,12 +628,31 @@ fn column_cut(pos: vec2<f32>) -> bool {
     return o.x == 0.0 || o.y == 0.0 || column_masked(pos + o);
 }
 
+// lod-look-2 (the black dashes on open water at the real / LOD ring): the real renderer's water at the outer edge of the loaded chunks sits up to 0.19 block under the
+// LOD's 62.889 at the chunk corners (its corner heights count the missing chunk's air, `getLiquidHeight`). A ray that enters the cut LOD water above that low edge and
+// leaves the covered area under the LOD's surface sees the LOD sea floor through the open cut: one black pixel at each chunk corner of the ring. The LOD water top
+// therefore stays over the last stretch of covered columns beside an uncovered one, as far in as the step needs at the ray's angle (the step over tan(elevation), at most
+// WATER_BAND_MAX blocks): that is a band of about WATER_STEP blocks of height on screen at any distance (a fraction of a pixel), not a visible line.
+const WATER_STEP: f32 = 0.25;
+const WATER_BAND_MAX: f32 = 8.0;
+fn water_overlap(pos: vec2<f32>, rel: vec3<f32>) -> bool {
+    let w = clamp(WATER_STEP * length(rel.xz) / max(abs(rel.y), 0.25), 0.1, WATER_BAND_MAX);
+    let f = pos - 16.0 * floor(pos / 16.0);
+    // (only within w of a chunk plane can the neighbouring column be another one)
+    let near_x = f.x < w || f.x > 16.0 - w;
+    let near_z = f.y < w || f.y > 16.0 - w;
+    if (near_x && (!column_masked(pos + vec2<f32>(w, 0.0)) || !column_masked(pos - vec2<f32>(w, 0.0)))) {
+        return true;
+    }
+    return near_z && (!column_masked(pos + vec2<f32>(0.0, w)) || !column_masked(pos - vec2<f32>(0.0, w)));
+}
+
 fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     // (derivatives first: the discards below make the flow non-uniform)
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    if (column_cut(in.cpos)) {
+    if (column_cut(in.cpos) && !(frame.misc.w >= 0.5 && in.face == 1u && water_overlap(in.cpos, in.rel))) {
         discard;
     }
     // V2 thin dither: the pixels of the level band that the other level of the pair owns
@@ -843,18 +864,27 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
             }
         }
-        // snow on far canopies: the top of a leaf voxel of two blocks or more in a cold biome wears the snow layer the near chunks lay on their leaves (the mips
-        // drop it with the plants); the sides of a far (opaque) leaf voxel are whitened too (SNOW_CAP_SIDE), level 0 keeps its own look. The quads carry no biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the
-        // foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind (the spruce and birch leaves have a fixed colour)
+        // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
+        // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
+        // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
+        // the leaf texture (SNOW_CAP_NEAR); the SIDES stay the leaf's own dark green, only lightened toward a snowy green (SNOW_SIDE_MIX) with no lift of their face shade, so the
+        // white tops read against dark sides and the tiers of a spruce keep their shape.
         if (foliage && in.qd.z > 1.5) {
             let cold = smoothstep(0.2, 0.8, clip_tint(world_block(in).xz, in.rel.xz, 2u, u32(round(log2(in.qd.z)))).a);
             // (near, where a voxel is many pixels wide, a frost that keeps the leaf texture; far, where it is a few pixels, the full white: the blend runs on the blocks a pixel spans)
             let px_blocks = max(length(dx), length(dy));
-            // (far-look slice: the far leaf voxels are opaque, so the white that showed through their holes is laid on them: the top as before, the sides whitened too, up to SNOW_CAP_SIDE)
             let ramp = smoothstep(SNOW_PX_NEAR, SNOW_PX_FAR, px_blocks);
-            let cap = select(SNOW_CAP_SIDE * ramp, mix(SNOW_CAP_NEAR, SNOW_CAP, ramp), in.face == 1u) * cold;
-            col = vec4<f32>(mix(col.rgb, SNOW_COLOR * (0.8 + 0.5 * dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11))), cap), col.a);
-            snow_amt = cap;
+            let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
+            if (in.face == 1u) {
+                let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
+                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold;
+                col = vec4<f32>(mix(col.rgb, white, cap), col.a);
+                snow_amt = cap;
+            } else {
+                // a side: the real canopy's side is the leaf's dark green (the snow lies on the tops only; compared on the jungle / taiga cameras with the real chunks at the same
+                // spot), so the side keeps its colour, a little lightened toward a snowy green, whatever the distance: the white tops then read against it as the tiers
+                col = vec4<f32>(mix(col.rgb, col.rgb * SNOW_SIDE_KEEP + SNOW_SIDE_TINT, SNOW_SIDE_MIX * ramp * cold), col.a);
+            }
         }
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
