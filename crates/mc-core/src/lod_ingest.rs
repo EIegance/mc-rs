@@ -1729,8 +1729,7 @@ mod tests {
         let sink = ing.seed_sink();
         let t = lod_vox::class_table();
         let (level, x, z) = (3u8, 4, 5);
-        let ys: Vec<i32> = mc_lod::select::column_y_range(level).collect();
-        assert!(ys.len() >= 2, "a column has more than one row");
+        assert!(mc_lod::select::column_y_range(level).contains(&1), "a row above the bottom one");
         let put = |y: i32, source: Source, stamp: u32| {
             let key = SectionKey::new(0, level, x, y, z);
             let mut sec = Section::empty(key, source, stamp);
@@ -1739,8 +1738,8 @@ mod tests {
             ing.store().put(&sec).unwrap();
             key
         };
-        let bottom = put(ys[0], Source::Real, 7);
-        let old_row = put(ys[1], Source::Seed, 1);
+        let bottom = put(0, Source::Real, 7);
+        let old_row = put(1, Source::Seed, 1);
         assert_eq!(sink.coverage(level, x, z, 1), Coverage::Partial, "the real bottom row with air (one voxel): partial as before");
         assert_eq!(sink.coverage(level, x, z, 2), Coverage::Partial);
         // the new sampler makes no row at all here: the old seed row goes, the real bottom row stays
@@ -1748,17 +1747,17 @@ mod tests {
         assert!(!ing.store().contains(old_row), "the old seed row is removed even without prune");
         assert!(ing.store().contains(bottom), "the real row is never removed");
         // a seed row of the current stamp stays without prune
-        let fresh = put(ys[1], Source::Seed, 2);
+        let fresh = put(1, Source::Seed, 2);
         sink.put_node(level, x, z, 2, std::collections::BTreeMap::new(), false);
         assert!(ing.store().contains(fresh));
         // a pure seed column of the current stamp with a stale upper row is not Full
-        let seed_bottom_key = SectionKey::new(0, level, x + 1, ys[0], z);
+        let seed_bottom_key = SectionKey::new(0, level, x + 1, 0, z);
         let mut sb = Section::empty(seed_bottom_key, Source::Seed, 2);
         sb.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
         sb.refresh(t);
         ing.store().put(&sb).unwrap();
         assert_eq!(sink.coverage(level, x + 1, z, 2), Coverage::Full);
-        let mut su = Section::empty(SectionKey::new(0, level, x + 1, ys[1], z), Source::Seed, 1);
+        let mut su = Section::empty(SectionKey::new(0, level, x + 1, 1, z), Source::Seed, 1);
         su.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
         su.refresh(t);
         ing.store().put(&su).unwrap();
