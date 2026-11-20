@@ -195,6 +195,12 @@ Every key of the settings registry: 346 rows on 9 pages, in registry order, one 
 | `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
 | `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
 | `sound_voice` | Voice Chat | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
+| `sound_villager_voices` | Villager Voices | `100` | 0..100% step 1 | - | Live | - | Idle, trade, hurt and death sounds of the villagers, on top of Friendly Creatures. |
+| `sound_villager_doors` | Doors | `25` | 0..100% step 1 | - | Live | - | Doors and gates the villagers open and close; a player's doors keep their sound. |
+| `sound_villager_bell` | Village Bell | `100` | 0..100% step 1 | - | Live | - | The village bell and the chimes that go with it, on top of Blocks. |
+| `sound_villager_work` | Work Sounds | `100` | 0..100% step 1 | - | Live | - | The farmer's harvest, the fisher's rod, drop-offs in a store and the mason's scaffold. |
+| `sound_villager_guards` | Guards | `100` | 0..100% step 1 | - | Live | - | A guard putting its armour on and off, and its bow. |
+| `sound_villager_children` | Children | `100` | 0..100% step 1 | - | Live | - | The voices of the villager children and their play. |
 | `directional_music` | Directional Music | `off` | on / off | - | Live | - | Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's. |
 
 ## Gameplay
