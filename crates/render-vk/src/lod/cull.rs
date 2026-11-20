@@ -610,6 +610,11 @@ impl CullPass {
         if self.too_coarse(level, nx, nz) {
             return true;
         }
+        self.children_ready(nodes, level, nx, nz)
+    }
+
+    /// Every child of the node is ready or not needed (the node is not accepted and has level >= 1).
+    fn children_ready(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
         (0..4).all(|c| {
             let (cx, cz) = (nx * 2 + (c & 1), nz * 2 + (c >> 1));
             nodes.contains(level - 1, cx, cz) || self.exempt(level - 1, cx, cz)
@@ -664,7 +669,8 @@ impl CullPass {
 
     /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band.
     pub fn fades_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
-        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || !self.refines(nodes, level, nx, nz) || self.too_coarse(level, nx, nz) {
+        // (the fade partner needs its children really drawn: the children's readiness, not the `too_coarse` shortcut of `refines`)
+        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || self.accepted(level, nx, nz) || !self.children_ready(nodes, level, nx, nz) {
             return false;
         }
         let (mut l, mut x, mut z) = (level, nx, nz);

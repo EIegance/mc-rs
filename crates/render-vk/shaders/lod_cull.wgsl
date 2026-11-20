@@ -221,7 +221,7 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         }
         var own = true;
         for (var q = 0u; q < 5u; q++) {
-            if (here && ((q < 4u && splits && !tc) || (q == 4u && m == 0u))) {
+            if (here && ((q < 4u && splits && (!tc || m == 0u)) || (q == 4u && m == 0u))) {
                 var ql = l - 1u;
                 var qx = x * 2 + i32(q & 1u);
                 var qz = z * 2 + i32(q >> 1u);
@@ -241,14 +241,14 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         if (here) {
             if (m == 0u) {
                 // (a node that stands in for children that are not ready, and is too coarse for its distance, draws nothing)
-                ok = own && !tc;
+                ok = own && (splits || !tc);
                 split0 = splits;
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
                 if (splits && u.sel.z <= 0.0) {
                     return 0u;
                 }
             } else {
-                ok = splits;
+                ok = splits || tc;
             }
         }
     }
