@@ -483,8 +483,11 @@ impl World {
             dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= reach * reach
         };
         let was_idle = ax.vil.vox.as_deref().is_some_and(|v| v.activity == crate::vox_ext::types::act::IDLE);
-        super::show::set_activity(ax, if near { super::show::phase_activity(*phase) } else { crate::vox_ext::types::act::IDLE });
-        if near && was_idle && super::show::phase_activity(*phase) != crate::vox_ext::types::act::IDLE {
+        // (guard shifts, `shifts.rs`: an ungeared guard at its post in the rest window naps there, seated)
+        let nap = near && *phase == PHASE_POST && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && v.duty == crate::vox_ext::types::duty::OFF);
+        let shown = if nap { crate::vox_ext::types::act::SIT } else { super::show::phase_activity(*phase) };
+        super::show::set_activity(ax, if near { shown } else { crate::vox_ext::types::act::IDLE });
+        if near && was_idle && shown != crate::vox_ext::types::act::IDLE {
             Self::vox_intent_arrived(ax);
         }
         if !near {

@@ -217,16 +217,23 @@ impl World {
             }
         }
         if off {
-            // off duty: a billeted guard sleeps in its barracks bed in the sleep window, otherwise the plain day
-            let g = v.guard.as_ref();
-            if cfg.parts.patrols_on() && self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
-                    return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
+            // off duty: in its watch's rest window (`shifts.rs`) a guard sleeps in its billet or its own bed, without one it naps at its post (seated); otherwise the plain day
+            if self.vox_guard_resting(cfg, e.uuid, ax, tod) {
+                if let Some(r) = Self::vox_rest_pick(v, self.vox_unreach_mask(e.id)) {
+                    return Some(r);
                 }
             }
             return None;
         }
         Some(self.vox_guard_pick_on(cfg, e, v, ax, tod, duty, false))
+    }
+
+    /// The rest of a guard in its watch's rest window: asleep in its billet or its own bed, else napping at its post (the seated pose); none of the two: `None`.
+    fn vox_rest_pick(v: &VoxVillager, blocked: u8) -> Option<(u8, (i32, i32, i32))> {
+        if let Some(b) = guard_bed(v.guard.as_ref().and_then(|g| g.billet), v.bed, blocked) {
+            return Some((super::schedule::PHASE_SLEEP, (b[0], b[1], b[2])));
+        }
+        v.job.map(|p| (super::schedule::PHASE_POST, (p[0], p[1], p[2])))
     }
 
     /// The pick of a guard that is on duty (or not under the duty system): the alpha-1/2 day.
@@ -240,10 +247,17 @@ impl World {
         let centre = if ax.vil.home_radius >= 0.0 { Some(ax.vil.home) } else { v.bell.map(pos) };
         let patrols = cfg.parts.patrols_on();
         if patrols {
-            // (an alert: the guard is up, it does not go back to bed)
-            if !alert && self.vox_guard_asleep(cfg, tod) {
-                if let Some(b) = guard_bed(g.and_then(|g| g.billet), v.bed, self.vox_unreach_mask(e.id)) {
-                    return (super::schedule::PHASE_SLEEP, pos(b));
+            // (an alert: the guard is up, it does not go back to bed; it answers the alert, not its watch: the caller sends it to the cell)
+            if self.vox_guard_resting(cfg, e.uuid, ax, tod) {
+                if alert {
+                    return none;
+                }
+                if let Some(r) = Self::vox_rest_pick(v, self.vox_unreach_mask(e.id)) {
+                    return r;
+                }
+                // (no bed and no post, a watch that rests: it neither patrols nor musters now)
+                if !self.vox_guard_night_watch(cfg, e.uuid, ax, tod) {
+                    return none;
                 }
             }
             let member = g.is_some_and(|g| g.patrol != 0 && super::patrols::eligible(cfg, g));

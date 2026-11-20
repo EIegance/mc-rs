@@ -38,6 +38,7 @@ impl World {
 
     /// Whether a guard's sleep window runs at `tod`: the plain window (`patrol.sleep-start` to `patrol.sleep-end`) and, the morning after a full moon, until
     /// `moon.full-sleep-until`.
+    #[cfg(test)]
     pub(in crate::world) fn vox_guard_asleep(&self, cfg: &VoxConfig, tod: i32) -> bool {
         tod >= cfg.patrol_sleep_start || tod < cfg.patrol_sleep_end || (cfg.parts.work && frame::guards_sleep_in(cfg, self.day_time / 24000, tod))
     }
