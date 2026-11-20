@@ -34,7 +34,7 @@ fn setup() -> Option<(Renderer, Arc<Terrain>)> {
         .flat_map(|_| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let b = seed.to_le_bytes();
-            [b[3], b[2], b[1], if b[0] % 3 == 0 { 0 } else { 255 }]
+            [b[3], b[2], b[1], if b[0].is_multiple_of(3) { 0 } else { 255 }]
         })
         .collect();
     terrain.set_atlas(ATLAS, ATLAS, rgba);
