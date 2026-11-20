@@ -1,4 +1,4 @@
-# VOX-SND: a Rust-only scene (no oracle capture): Music & Sounds > Villager Sounds (the six sliders) at the GUI scale 2, 854x480. The mouse is pinned.
+# VOX-SND: a Rust-only scene (no oracle capture): Music & Sounds > Villager Sounds (the six sliders) at the GUI scale 2, 1280x720. The mouse is pinned.
 golden=menu_options
 rustonly=1
 world=packs
@@ -12,7 +12,7 @@ time=6000
 weather=clear
 wait=200
 anim=0
-width=854
-height=480
+width=1280
+height=720
 opt.guiScale=2
 optgui=ext:villagersounds:20:215
