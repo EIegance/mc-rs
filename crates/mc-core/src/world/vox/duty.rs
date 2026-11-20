@@ -26,7 +26,7 @@ impl World {
     /// Whether the alarm of the guard's village rings now.
     pub(in crate::world) fn vox_alarm_here(&self, ax: &AnimalCtx) -> bool {
         let Some(vox) = self.vox.as_ref().filter(|v| !v.rt.alarm.is_empty()) else { return false };
-        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return false };
+        let Some(ri) = self.vox_guard_rec(ax) else { return false };
         crate::vox_ext::events::alarm_active(vox.rt.alarm.get(&vox.villages[ri].id).copied(), self.time)
     }
 
@@ -56,7 +56,7 @@ impl World {
             }
             return if night { self.vox_guard_night_watch(cfg, e.uuid, ax, tod) } else { self.vox_day_watch_duty(cfg, e.uuid, ax, tod) };
         }
-        let list = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)).and_then(|ri| self.vox.as_ref().map(|w| &w.villages[ri].guard_watch));
+        let list = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().map(|w| &w.villages[ri].guard_watch));
         let mine = beats::uuid_hash(e.uuid);
         match list.and_then(|l| l.iter().position(|h| *h == mine).map(|i| (l, i))) {
             Some((l, i)) => work::on_watch(cfg, l, i, day, night, work::day_kind(cfg, day)),
@@ -70,7 +70,9 @@ impl World {
     pub(in crate::world) fn vox_duty_pick(&self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
         let post = v.job?;
         let want = self.vox_duty_wanted(cfg, e, v, ax, tod);
-        if matches!(v.duty, duty::GEARING | duty::UNGEARING) || (v.duty == duty::ON) != want {
+        // VOX-COMBAT (item 17): a change of the gear is committed for a while (an alert arms at once; no gear comes off in a fight)
+        let change = (v.duty == duty::ON) != want && self.vox_gear_change_allowed(e, ax, v.duty == duty::ON, want, self.vox_guard_alerted(ax).is_some());
+        if matches!(v.duty, duty::GEARING | duty::UNGEARING) || change {
             // (a post that cannot be reached: the visit is done where the guard stands, `vox_duty_gave_up`)
             let spot = self.vox_gear_spot(v, ax).unwrap_or(post);
             return Some((PHASE_GEAR, (spot[0], spot[1], spot[2])));
@@ -147,13 +149,15 @@ impl World {
         if up {
             self.vox_gear_up(cfg, l, v, post, village, night);
             v.duty = duty::ON;
-            l.follow_base = ON_DUTY_RANGE;
+            // (VOX-COMBAT item 20: the detection range by level)
+            l.follow_base = super::combat::detect_range(v.level);
         } else {
             self.vox_gear_down(cfg, l, v, post);
             v.duty = duty::OFF;
             l.follow_base = OFF_DUTY_RANGE;
         }
-        self.living_sound(e, "mob.horse.armor", 0.5, 1.0);
+        self.vox_gear_changed(e.id);
+        self.living_sound(e, crate::villager_sound::tagged(crate::villager_sound::Kind::Guards, "mob.horse.armor"), 0.5, 1.0);
     }
 
     /// The post cannot be reached (`walk.giveup`): the guard takes or leaves its gear where it stands (the store is a record, not a place).

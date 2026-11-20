@@ -20,6 +20,7 @@ mod spread;
 mod suggest;
 mod summon;
 pub mod text;
+pub mod village;
 
 use crate::Net;
 use mc_core::world::World;
@@ -165,6 +166,8 @@ const EXTENSION_COMMANDS: &[CmdDef] = &[
     CmdDef { name: "setblock", aliases: &[], level: 2, usage: "commands.setblock.usage" },
     CmdDef { name: "fill", aliases: &[], level: 2, usage: "commands.fill.usage" },
     CmdDef { name: "clone", aliases: &[], level: 2, usage: "commands.clone.usage" },
+    // VOX debug commands (the `villager-overhaul` extension): operators only (level 2, like /time); answers that the overhaul is off when it is
+    CmdDef { name: "village", aliases: &[], level: 2, usage: "commands.village.usage" },
 ];
 
 /// `CommandRegistry.commandsByName` (a `HashMap`: its iteration order is the tab-completion order of command names).
@@ -222,6 +225,7 @@ impl Net {
             "mobdifficulty" => self.dmd_config.is_some(),
             "art" => self.art.enabled(),
             "worldgen" => self.worldgen_dir.is_some(),
+            "village" => self.villager_overhaul,
             _ => false,
         }
     }
@@ -553,6 +557,7 @@ impl Net {
             "setworldspawn" => self.cmd_setworldspawn(world, src, args),
             "mobdifficulty" => self.cmd_mobdifficulty(world, src, args),
             "art" => self.cmd_art(world, src, args),
+            "village" => self.cmd_village(world, src, args),
             "worldgen" => self.cmd_worldgen(world, src, args),
             "summon" => self.cmd_summon(world, src, args),
             "locate" => self.cmd_locate(world, src, args),

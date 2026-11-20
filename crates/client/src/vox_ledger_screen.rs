@@ -15,6 +15,7 @@ use crate::vox_panel::{self as vp, Box9, Frame, Icons, ScrollList, PH, PW};
 use crate::vox_ui::{self, HappyInfo, VillageInfo};
 use crate::widgets::TextField;
 use crate::Ctx;
+use render_gl::gl;
 use mc_core::vox_ext::types::Prof;
 use mc_net::vox_channel as ch;
 
@@ -395,10 +396,19 @@ pub fn villager_order(rows: &[ch::VillagerRow]) -> Vec<usize> {
     idx
 }
 
-/// A vanilla-styled tooltip box (the container tooltip's frame) for a screen without a container: `lines` at the mouse, kept inside the screen.
+/// The depth of a tooltip box (vanilla's `zLevel` of a hovering text): above the item icons the screens queue ([`vp::ICON_Z`], a glint moves them 50 more).
+pub const TOOLTIP_Z: f32 = 300.0;
+
+/// A vanilla-styled tooltip box (the container tooltip's frame) for a screen without a container: `lines` at the mouse, kept inside the screen. Draw it LAST
+/// (after `Icons::flush`): the box is at [`TOOLTIP_Z`] with the depth test off, as vanilla's hovering text is, so no icon, text or button covers it (playtest
+/// 0.7.17: the Economy tab's tooltip was drawn under the tab icons).
 pub fn draw_tooltip(ctx: &mut Ctx, lines: &[String], x: i32, y: i32, sw: i32, sh: i32) {
     if lines.is_empty() {
         return;
+    }
+    unsafe {
+        gl::Disable(gl::LIGHTING);
+        gl::Disable(gl::DEPTH_TEST);
     }
     let w = lines.iter().map(|l| ctx.font.width(l)).max().unwrap_or(0);
     let h = if lines.len() > 1 { 8 + 2 + (lines.len() as i32 - 1) * 10 } else { 8 };
@@ -418,16 +428,16 @@ pub fn draw_tooltip(ctx: &mut Ctx, lines: &[String], x: i32, y: i32, sw: i32, sh
     }
     let bg = -267386864;
     let (b1, b2) = (1347420415, (1347420415 & 16711422) >> 1 | 1347420415 & 0xFF000000u32 as i32);
-    let t = &mut ctx.tess;
-    gui::fill_gradient(t, 0.0, tx - 3, ty - 4, tx + w + 3, ty - 3, bg, bg);
-    gui::fill_gradient(t, 0.0, tx - 3, ty + h + 3, tx + w + 3, ty + h + 4, bg, bg);
-    gui::fill_gradient(t, 0.0, tx - 3, ty - 3, tx + w + 3, ty + h + 3, bg, bg);
-    gui::fill_gradient(t, 0.0, tx - 4, ty - 3, tx - 3, ty + h + 3, bg, bg);
-    gui::fill_gradient(t, 0.0, tx + w + 3, ty - 3, tx + w + 4, ty + h + 3, bg, bg);
-    gui::fill_gradient(t, 0.0, tx - 3, ty - 2, tx - 2, ty + h + 2, b1, b2);
-    gui::fill_gradient(t, 0.0, tx + w + 2, ty - 2, tx + w + 3, ty + h + 2, b1, b2);
-    gui::fill_gradient(t, 0.0, tx - 3, ty - 3, tx + w + 3, ty - 2, b1, b1);
-    gui::fill_gradient(t, 0.0, tx - 3, ty + h + 2, tx + w + 3, ty + h + 3, b2, b2);
+    let (t, z) = (&mut ctx.tess, TOOLTIP_Z);
+    gui::fill_gradient(t, z, tx - 3, ty - 4, tx + w + 3, ty - 3, bg, bg);
+    gui::fill_gradient(t, z, tx - 3, ty + h + 3, tx + w + 3, ty + h + 4, bg, bg);
+    gui::fill_gradient(t, z, tx - 3, ty - 3, tx + w + 3, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, z, tx - 4, ty - 3, tx - 3, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, z, tx + w + 3, ty - 3, tx + w + 4, ty + h + 3, bg, bg);
+    gui::fill_gradient(t, z, tx - 3, ty - 2, tx - 2, ty + h + 2, b1, b2);
+    gui::fill_gradient(t, z, tx + w + 2, ty - 2, tx + w + 3, ty + h + 2, b1, b2);
+    gui::fill_gradient(t, z, tx - 3, ty - 3, tx + w + 3, ty - 2, b1, b1);
+    gui::fill_gradient(t, z, tx - 3, ty + h + 2, tx + w + 3, ty + h + 3, b2, b2);
     let mut ly = ty;
     for (i, l) in lines.iter().enumerate() {
         ctx.font.draw_with_shadow(&mut ctx.res, &mut ctx.tess, l, tx, ly, -1);
@@ -435,6 +445,9 @@ pub fn draw_tooltip(ctx: &mut Ctx, lines: &[String], x: i32, y: i32, sw: i32, sh
             ly += 2;
         }
         ly += 10;
+    }
+    unsafe {
+        gl::Enable(gl::DEPTH_TEST);
     }
 }
 
@@ -1105,6 +1118,22 @@ mod tests {
         assert!(villager_order(&[]).is_empty());
         let guard = ch::VillagerRow { prof: 15, ..rows[1] };
         assert_eq!(unmet_count(&guard), 11 - 2, "a guard's morale and patrol way count");
+    }
+
+    /// Playtest 0.7.17: the Economy tab's tooltip was drawn under the tab icons (the icons are queued and drawn at `ICON_Z` with the depth test on; the tooltip
+    /// box was at depth 0). The box is above every icon, and each VOX screen that queues icons draws its tooltip after the icons' flush, with nothing drawn after.
+    #[test]
+    fn a_tooltip_is_drawn_above_the_icons_and_after_them() {
+        const { assert!(TOOLTIP_Z > vp::ICON_Z + 50.0, "above the icons, even with the glint's shift") };
+        for (name, src) in [("ledger", include_str!("vox_ledger_screen.rs")), ("station", include_str!("vox_station_screen.rs"))] {
+            let src = src.split("\nmod tests {").next().unwrap();
+            let flush = src.rfind("icons.flush(ctx)").unwrap_or_else(|| panic!("{name}: queues icons"));
+            let tip = src.rfind("draw_tooltip(ctx,").unwrap_or_else(|| panic!("{name}: draws a tooltip"));
+            assert!(tip > flush, "{name}: the tooltip comes after the icons are flushed");
+            // (the screens' own draw_tooltip body disables the depth test before it draws)
+        }
+        let body = include_str!("vox_ledger_screen.rs").split("pub fn draw_tooltip").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(body.find("gl::Disable(gl::DEPTH_TEST)").unwrap() < body.find("fill_gradient").unwrap(), "depth test off before the box is drawn");
     }
 
     #[test]

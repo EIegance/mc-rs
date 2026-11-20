@@ -370,7 +370,7 @@ impl World {
             rest.size = left;
             self.vox_deliver_keep(cfg, e, ax, rest, Some(to));
         }
-        self.entity_notify(EntityEvent::Sound { name: "random.pop", x: e.x, y: e.y, z: e.z, volume: 0.3, pitch: 1.0, except: None });
+        self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::tagged(crate::villager_sound::Kind::Work, "random.pop"), x: e.x, y: e.y, z: e.z, volume: 0.3, pitch: 1.0, except: None });
         let v = vox_mut(ax);
         match back {
             Some((st, o)) => (v.carry, v.to) = (Some(o), Some(st)),

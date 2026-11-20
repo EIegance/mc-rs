@@ -74,6 +74,8 @@ pub enum PageId {
     Sounds,
     /// Music & Sounds > Voice Chat (VOICE): the microphone, the talk mode and the voice quality.
     VoiceChat,
+    /// Music & Sounds > "Villager Sounds..." (VOX-SND): one volume slider per kind of sound the villagers cause (a client sound option, not an overhaul switch).
+    VillagerSounds,
     QualityOfLife,
     /// Quality of Life > Camera (shown as "Camera", was Zoom): the zoom key and what the zoom does (EXT-ZOOM, EXT-ZOOM2) and the orbit camera (ORBIT-CAM).
     Zoom,
@@ -191,7 +193,7 @@ impl UiPage {
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Mouse Tweaks"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
             UiPage::World => &["World Generation", "Rules", "Simulation"],
-            UiPage::Sounds => &["Sound"],
+            UiPage::Sounds => &["Sound", "Villager Sounds"],
             UiPage::Server => &["Server", "World Generation", "Client Updates", "Voice Chat", "Custom Art"],
         }
     }

@@ -53,6 +53,7 @@ pub mod ench_ext;
 pub mod dmd_ext;
 pub mod bedrock_ext;
 pub mod vox_ext;
+pub mod villager_sound;
 pub mod game_rules;
 pub mod gen_timing;
 pub mod item_display_names;

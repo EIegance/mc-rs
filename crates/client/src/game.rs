@@ -73,6 +73,8 @@ fn reach(creative: bool) -> f64 {
 const MESH_GROUP_MS: f64 = 4.0;
 /// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
+/// GPU-COST-1: the vignette quad changes no pixel while its brightness is under this (a quarter of an 8-bit step at most: `render_vignette`).
+const VIGNETTE_NOOP_BELOW: f32 = 1.0 / 1024.0;
 /// RD80-1: it runs only when a chunk was removed or the window moved since its last run, or after this many looks regardless (a compile that finished for a column that
 /// had gone while it ran: the window and the loaded set did not change again, so nothing else would send it).
 const PRUNE_LOOKS_MAX: u32 = 30;
@@ -5097,6 +5099,18 @@ impl Game {
         let b = self.vignette_brightness.get();
         let b = (b as f64 + (v - b) as f64 * 0.01) as f32;
         self.vignette_brightness.set(b);
+        // GPU-COST-1 (same picture): the quad blends `dst * (1 - texel * b)`; with `b` this small no 8-bit channel changes (the shift is under half a step, so the
+        // rounding gives `dst` back) and the full-screen pass (a read and a write of the whole frame: 4 % of a 4K frame, more on a shared-memory GPU) draws nothing.
+        // Outdoors by day the brightness eases to 0 within about ten seconds. `MC_CP3_OFF=vigskip` puts the old draw back.
+        if b < VIGNETTE_NOOP_BELOW && !crate::cp3_switch::off("vigskip") {
+            unsafe {
+                gl::DepthMask(gl::TRUE);
+                gl::Enable(gl::DEPTH_TEST);
+                gl::Color4f(1.0, 1.0, 1.0, 1.0);
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            }
+            return;
+        }
         unsafe {
             gl::Disable(gl::DEPTH_TEST);
             gl::DepthMask(gl::FALSE);
@@ -6137,6 +6151,27 @@ pub fn portal_overlay_alpha(mut portal_time: f32) -> f32 {
 #[cfg(test)]
 mod overlay_tests {
     use super::hsb_to_rgb;
+
+    /// GPU-COST-1: below `VIGNETTE_NOOP_BELOW` the vignette blend (`dst * (1 - texel * b)`, texel at most 1) gives every 8-bit value back after rounding to nearest.
+    #[test]
+    fn vignette_below_the_threshold_changes_no_8_bit_value() {
+        let b = super::VIGNETTE_NOOP_BELOW;
+        for k in 0..=255u32 {
+            let dst = k as f64 / 255.0;
+            for texel in [0.0f64, 0.25, 0.5, 1.0] {
+                let out = dst * (1.0 - texel * f64::from(b));
+                assert_eq!((out * 255.0).round() as u32, k, "dst {k} texel {texel}");
+            }
+        }
+        // (the brightness starts at 1 and eases to the target by a hundredth a frame: a lit scene gets under the threshold, a dark one never does)
+        let mut v = 1.0f32;
+        let mut frames = 0;
+        while v >= b {
+            v = (f64::from(v) + (0.0 - f64::from(v)) * 0.01) as f32;
+            frames += 1;
+        }
+        assert!(frames < 1000, "{frames} frames to the threshold");
+    }
 
     #[test]
     fn hsb_matches_the_jdk() {

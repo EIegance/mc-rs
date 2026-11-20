@@ -89,6 +89,8 @@ const GAMEMODES: &[&str] = &["survival", "creative", "adventure"];
 const GAMEMODES_SPECTATOR: &[&str] = &["survival", "creative", "adventure", "spectator"];
 const TRUE_FALSE: &[&str] = &["true", "false"];
 const SET_MODES: &[&str] = &["replace", "destroy", "keep"];
+/// `/village siege start <kind>` (`mc_core::world::vox::threat::debug::Variant::NAMES`).
+const VILLAGE_KINDS: [&str; 4] = mc_core::world::vox::threat::debug::Variant::NAMES;
 
 /// `looks_like_coordinate`: `~`, `~3`, `12`, `-4.5`.
 fn is_coord(w: &str) -> bool {
@@ -292,6 +294,19 @@ impl Net {
                 f(&[Lit("fallback"), Lit("disc"), Lit("record"), Text("name")], 4),
                 f(&[Lit("reload")], 1),
                 f(&[Lit("mine")], 1),
+            ],
+            "village" => vec![
+                f(&[Lit("list")], 1),
+                fr(&[Lit("info"), Text("village")], 1),
+                fr(&[Lit("siege"), Lit("start"), Opts("kind", &VILLAGE_KINDS), Text("village")], 2),
+                fa(&[Lit("siege"), Lit("start"), Text("village")], 2),
+                fr(&[Lit("siege"), Lit("stop"), Text("village")], 2),
+                fr(&[Lit("threat"), Opts("kind", &["wolves", "siege"]), Text("village")], 2),
+                fr(&[Lit("alarm"), Opts("mode", &["off"]), Text("village")], 1),
+                fa(&[Lit("alarm"), Text("village")], 1),
+                fr(&[Lit("time"), Num("days"), Text("village")], 2),
+                fr(&[Lit("rebuild"), Text("village")], 1),
+                fr(&[Lit("reset-threats"), Text("village")], 1),
             ],
             "worldgen" => vec![f(&[Lit("status")], 1), f(&[Lit("upgrade"), Lit("confirm"), Text("preset")], 2), f(&[Lit("upgrade"), Text("preset")], 1)],
             "summon" => vec![f(&cat(&[&[Name("entity", Set::Entity)], &xyz(""), &[Text("nbt")]]), 1)],
