@@ -214,9 +214,14 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         let here = ok && (m == 0u || l <= u.selu.y);
         // the node splits on its own account: it has children and its voxels are too big
         var splits = l != 0u && !accepted(l, x, z);
+        // (LOD load-in: a node that would never stand in splits without asking for its children, cull.rs `refines`)
+        var tc = false;
+        if (here && splits) {
+            tc = too_coarse(l, x, z);
+        }
         var own = true;
         for (var q = 0u; q < 5u; q++) {
-            if (here && ((q < 4u && splits) || (q == 4u && m == 0u))) {
+            if (here && ((q < 4u && splits && !tc) || (q == 4u && m == 0u))) {
                 var ql = l - 1u;
                 var qx = x * 2 + i32(q & 1u);
                 var qz = z * 2 + i32(q >> 1u);
@@ -236,7 +241,7 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
         if (here) {
             if (m == 0u) {
                 // (a node that stands in for children that are not ready, and is too coarse for its distance, draws nothing)
-                ok = own && (splits || !too_coarse(l, x, z));
+                ok = own && !tc;
                 split0 = splits;
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
                 if (splits && u.sel.z <= 0.0) {

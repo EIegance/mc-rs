@@ -605,6 +605,11 @@ impl CullPass {
         if level == 0 || self.accepted(level, nx, nz) {
             return false;
         }
+        // (LOD load-in: a node that would never stand in (`too_coarse`) splits whether its children are ready or not: the children that are ready draw at once,
+        // the others draw nothing yet. Before, a near leaf waited for every sibling of every ancestor up to the top node: the whole 1024-block tile)
+        if self.too_coarse(level, nx, nz) {
+            return true;
+        }
         (0..4).all(|c| {
             let (cx, cz) = (nx * 2 + (c & 1), nz * 2 + (c >> 1));
             nodes.contains(level - 1, cx, cz) || self.exempt(level - 1, cx, cz)
@@ -659,7 +664,7 @@ impl CullPass {
 
     /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band.
     pub fn fades_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
-        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || !self.refines(nodes, level, nx, nz) {
+        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || !self.refines(nodes, level, nx, nz) || self.too_coarse(level, nx, nz) {
             return false;
         }
         let (mut l, mut x, mut z) = (level, nx, nz);
@@ -1206,6 +1211,28 @@ mod tests {
     }
 
     #[test]
+    fn a_ready_near_leaf_draws_at_once_without_its_siblings_or_the_rest_of_the_tile() {
+        // load-in: the chain of one level-0 node is ready (the node and its ancestors), none of its siblings: it draws. Before, every ancestor waited for all four
+        // children, so the first near ground appeared only when the whole 1024-block tile was in, and the cut-away of the real chunks showed through the hole
+        let p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        let all = all_nodes(0, 0, 5);
+        let mut set = NodeSet::default();
+        for lv in 0..=5u32 {
+            set.insert(lv, 0, 0);
+        }
+        let k = kept(&p, &set, &all);
+        assert_eq!(k, vec![(0, 0, 0)], "only the ready leaf draws, nothing stands in over its neighbours");
+        // a stand-in that is allowed (level 3, one level coarse) still waits for its children
+        let q = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        let mut coarse = NodeSet::default();
+        for &(l, x, z) in &all_nodes(0, 0, 2) {
+            coarse.insert(l, x, z);
+        }
+        coarse.insert(2, 4, 4);
+        assert!(!q.too_coarse(3, 2, 2) && !q.refines(&coarse, 3, 2, 2), "the allowed stand-in decides by its children: one of four is not enough");
+    }
+
+    #[test]
     fn the_seam_rule_keeps_level_zero_beside_the_cover_and_the_staircase_up_to_the_distance_rule() {
         // a camera far away, so the distance rule accepts every level: only the cover rule is left
         let p = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
@@ -1233,7 +1260,7 @@ mod tests {
             set.insert(l, x, z);
         }
         // far away and fast (8 px): level 5 voxels (32 blocks) are fine from 32 * 771 / 8 = 3084 blocks; the camera is 1000 blocks away so it splits
-        let p = walk_pass([1500.5, 700.5], 8.0, 4000.0, cover);
+        let p = walk_pass([1500.5, 700.5], 30.0, 4000.0, cover);
         assert!(p.refines(&set, 5, 0, 0), "three children ready, the fourth under the cover");
         let mut without_cover = p.clone();
         without_cover.select.cover = None;
