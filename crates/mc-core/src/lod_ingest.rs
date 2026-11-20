@@ -127,6 +127,9 @@ struct Core {
     last_plan: Mutex<Option<ImportPlan>>,
     /// Serializes the read-modify-write of the `import-d<dim>.txt` files.
     state_lock: Mutex<()>,
+    /// LOD cache fix M3: the lock on the store's folder (`lod_cache_admin::LOCK_FILE`), held until the last handle on the store is gone: no other process appends to
+    /// the same region files, and the launcher does not delete them under it. `None` when the file system would not give one. Last: dropped after the store.
+    _dir_lock: Option<std::fs::File>,
 }
 
 impl Core {
@@ -505,6 +508,21 @@ pub struct LodIngest {
 /// second ingest on the same root must not open the files while that goes on.
 static CLOSING: (Mutex<BTreeSet<PathBuf>>, std::sync::Condvar) = (Mutex::new(BTreeSet::new()), std::sync::Condvar::new());
 
+/// How many other folders `<root>-2` ... a second game on the same cache may use (M3).
+const FALLBACK_SLOTS: u32 = 3;
+/// How long an open waits for a locked folder before it takes the next slot: the close of this process's own previous ingest may still hold it.
+const LOCK_GRACE: Duration = Duration::from_secs(2);
+
+/// The folder of slot `n` of `root`: the root itself, then `<root>-2`, `<root>-3` ...
+fn slot_root(root: &Path, n: u32) -> PathBuf {
+    if n == 0 {
+        return root.to_path_buf();
+    }
+    let mut name = root.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    name.push(format!("-{}", n + 1));
+    root.with_file_name(name)
+}
+
 /// Waits (at most `limit`) until no background close of `root` is running, then marks the root busy (the caller removes the mark).
 fn claim_root(root: &Path, limit: Duration) {
     let t0 = Instant::now();
@@ -563,9 +581,10 @@ impl LodIngest {
     }
 
     /// Opens the store under `root` (`<game dir>/lodcache/<server>/<world>`; `budget_bytes` 0 = unlimited) and starts the two worker threads.
+    /// `ErrorKind::WouldBlock` when another process holds the folder (M3).
     pub fn open(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
         wait_closed(root, Duration::from_secs(20));
-        Self::open_unwaited(root, budget_bytes, top_level)
+        Self::open_unwaited(root, budget_bytes, top_level, false)
     }
 
     /// SESSION-AUDIT 1115: [`LodIngest::open`] on a thread of its own, for the game thread, which must not wait for the close of the previous ingest of the
@@ -577,23 +596,66 @@ impl LodIngest {
         std::thread::Builder::new()
             .name("lod-open".into())
             .spawn(move || {
-                claim_root(&root, Duration::from_secs(60));
-                if wipe {
-                    let _ = std::fs::remove_dir_all(&root);
+                // (M3: a folder another process holds is left alone: the next slot `<root>-2`, `-3`, `-4` is opened instead, empty the first time and kept after that)
+                let mut claimed: Vec<PathBuf> = Vec::new();
+                let mut r = Err(std::io::Error::other("no cache folder"));
+                for slot in 0..=FALLBACK_SLOTS {
+                    let cand = slot_root(&root, slot);
+                    claim_root(&cand, Duration::from_secs(if slot == 0 { 60 } else { 20 }));
+                    claimed.push(cand.clone());
+                    r = Self::open_retrying(&cand, budget_bytes, top_level, wipe, LOCK_GRACE);
+                    if !r.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+                        if slot > 0 && r.is_ok() {
+                            eprintln!("[lod] the terrain cache {} is in use by another game: using {}", root.display(), cand.display());
+                        }
+                        break;
+                    }
                 }
-                let r = Self::open_unwaited(&root, budget_bytes, top_level);
                 // (nobody wants it any more: it ends here, with the root still claimed)
                 if let Err(std::sync::mpsc::SendError(r)) = tx.send(r) {
                     drop(r);
                 }
-                lock(&CLOSING.0).remove(&root);
+                let mut g = lock(&CLOSING.0);
+                for c in &claimed {
+                    g.remove(c);
+                }
+                drop(g);
                 CLOSING.1.notify_all();
             })
             .ok()?;
         Some(rx)
     }
 
-    fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8) -> std::io::Result<LodIngest> {
+    /// [`LodIngest::open_unwaited`], trying again for `grace` while the folder is locked: the previous ingest of this very process may still be closing its last
+    /// handle on the store (the renderer's mesh jobs); only a lock that stays is another process's.
+    fn open_retrying(root: &Path, budget_bytes: u64, top_level: u8, wipe: bool, grace: Duration) -> std::io::Result<LodIngest> {
+        let t0 = Instant::now();
+        loop {
+            match Self::open_unwaited(root, budget_bytes, top_level, wipe) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && t0.elapsed() < grace => std::thread::sleep(Duration::from_millis(50)),
+                r => return r,
+            }
+        }
+    }
+
+    /// `wipe`: empties the folder first, under the lock (a folder another process holds is never wiped).
+    fn open_unwaited(root: &Path, budget_bytes: u64, top_level: u8, wipe: bool) -> std::io::Result<LodIngest> {
+        let dir_lock = match crate::lod_cache_admin::try_lock_dir(root) {
+            Ok(f) => Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(e),
+            Err(_) => None,
+        };
+        if wipe {
+            if let Ok(rd) = std::fs::read_dir(root) {
+                for e in rd.flatten() {
+                    if e.file_name() == crate::lod_cache_admin::LOCK_FILE {
+                        continue;
+                    }
+                    let p = e.path();
+                    let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                }
+            }
+        }
         // (a store of another codec format reads as empty: what the import state files say was imported is not in it any more)
         let want = format!("{}
 ", mc_lod::codec::FORMAT);
@@ -633,6 +695,7 @@ impl LodIngest {
             has_save: AtomicBool::new(false),
             last_plan: Mutex::new(None),
             state_lock: Mutex::new(()),
+            _dir_lock: dir_lock,
         };
         Ok(LodIngest {
             core: Arc::new(core),
@@ -1123,6 +1186,31 @@ mod tests {
 
     fn open(dir: &Path) -> LodIngest {
         LodIngest::open(dir, 0, DEFAULT_TOP_LEVEL).unwrap()
+    }
+
+    #[test]
+    fn a_second_open_of_a_folder_in_use_is_refused_and_falls_back_to_another_slot() {
+        // LOD cache fix M3: two processes on one folder would overwrite each other's records
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("client-built-ab12");
+        let first = LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).unwrap();
+        assert!(crate::lod_cache_admin::is_locked(&root));
+        assert_eq!(LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).err().unwrap().kind(), std::io::ErrorKind::WouldBlock);
+        // (the wipe of the second does not touch the files of the first)
+        std::fs::write(root.join("marker.txt"), b"x").unwrap();
+        assert!(LodIngest::open_retrying(&root, 0, DEFAULT_TOP_LEVEL, true, Duration::ZERO).is_err());
+        assert!(root.join("marker.txt").is_file());
+        // the background open takes the next slot (`LOCK_GRACE` is the wait of a real one: the test waits it out)
+        let rx = LodIngest::open_in_background(root.clone(), 0, DEFAULT_TOP_LEVEL, false).unwrap();
+        let second = rx.recv().unwrap().expect("a fallback folder");
+        assert_eq!(second.root, d.path().join("client-built-ab12-2"));
+        assert!(second.root.is_dir());
+        // a third one goes to the slot after it; with the primary free again it is the primary
+        drop(second);
+        drop(first);
+        let again = LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).unwrap();
+        assert_eq!(again.root, root);
+        assert_eq!(slot_root(&root, 2), d.path().join("client-built-ab12-3"));
     }
 
     #[test]
