@@ -40,7 +40,7 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/flat.rs:111` | guard | S1 | Double.parseDouble of a hexadecimal literal is not ported | java_parse_double |
 | `crates/mc-core/src/structure/mod.rs:674` | guard | S1 | Skipping Piece with id {id}: a piece without a class is not ported (vanilla keeps a null in the list) | from_nbt |
 | `crates/mc-core/src/structure/mod.rs:796` | guard | S1 | Skipping Structure with id {id}: a start without a class is not ported | from_nbt |
-| `crates/mc-core/src/world/entities.rs:1363` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_finish |
+| `crates/mc-core/src/world/entities.rs:1367` | guard | S1 | a piston-moved entity of a kind with no portal path (falling block, arrow, ...) touching a nether portal is not ported | move_entity_finish |
 | `crates/mc-core/src/world/maps.rs:371` | guard | D? | FilledMapItem.onResult of a map the client has no data of (NullPointerException) is not ported | map_on_result |
 | `crates/mc-jvm/src/java_math.rs:69` | guard | S1 | Math.pow with a base other than 2.0 is not ported | pow |
 | `crates/mc-net/src/packets.rs:285` | guard | S1 | a synced id outside 0..31 is not ported | put |
@@ -83,8 +83,8 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/combat.rs:539` | a {kind:?} attacking is not ported | callers are the melee goals and the old AI kinds that have melee | np3-damage-matrix |
 | `crates/mc-core/src/world/combat.rs:675` | a monster attacking {other:?} is not ported | a target is a goal's target (living) or the walk target = getAttacker() (alive) | np3-damage-matrix |
 | `crates/mc-core/src/world/drops.rs:226` | dropItems of block {other} not ported yet | the arms cover every registered id except 0 (air has no Block object) and 160-169 (unregistered); 36 is answered before `drop_rule` (`moving_block_drop_items`) | np9-open-sites |
-| `crates/mc-core/src/world/entities.rs:1302` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
-| `crates/mc-core/src/world/entities.rs:1990` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1306` | step sounds / onSteppedOn not ported | every move_entity caller passes makes_steps = false | np1-block-arms |
+| `crates/mc-core/src/world/entities.rs:1994` | collision box of block {other} ({}) not ported | the blocks without an arm are dispatched or DEFAULT_COLLISION | np1-block-arms |
 | `crates/mc-core/src/world/explosion.rs:1111` | ray tracing through block {id} ({}) is not ported | `ray_bounds_for` has an arm (explicit, `RAY_DEFAULT_SHAPE` or `ray_shapes.rs`) for every registered id except stairs (the StairsBlock path), the liquids 8-11 (answered before) and the moving block 36 (`moving_ray_bounds`); 160-169 are unregistered; a piston moves neither a liquid nor a moving block | np9-open-sites |
 | `crates/mc-core/src/world/fishing.rs:636` | a fishing bobber that could not be added is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/golems.rs:300` | a mob hurting {other:?} is not ported | golem callers pass living targets or entities with a collision box | np3-damage-matrix |
@@ -108,9 +108,9 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/mining.rs:888` | a beacon over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1586` | a command block over {other:?} is not ported | same | np1-block-arms |
 | `crates/mc-core/src/world/mining.rs:1926` | placing item {block} is not ported | every block and item below 256 is in PLACEABLE_ITEMS | np4-item-vehicle-rider-arms |
-| `crates/mc-core/src/world/mobs.rs:1816` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1911` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
-| `crates/mc-core/src/world/mobs.rs:1914` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1859` | bodyMovement without a mob is not ported | the only None caller is a player (ai_enabled false) | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1954` | a mob's movement control is not ported | mob_server_tick_ai runs only for bats: no navigation, no movement control | np6-mob-ai-states |
+| `crates/mc-core/src/world/mobs.rs:1957` | a mob's look control (looking at a target) is not ported | same | np6-mob-ai-states |
 | `crates/mc-core/src/world/monsters.rs:125` | an enchantment entry that is not a compound is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:129` | an enchantment tag of another type is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-core/src/world/monsters.rs:835` | initializing a {other:?} is not ported | game callers pass only the 13 kinds of initialize_kind | np2-closed-sets |
