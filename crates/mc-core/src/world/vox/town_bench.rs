@@ -90,10 +90,19 @@ fn perf_stop(h: Option<(std::process::Child, String)>, t0: i64) {
         .output();
     let txt = r.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).take(60).collect::<Vec<_>>().join("
 ")).unwrap_or_default();
+    // `TOWN_PERF_CALLERS=sym1,sym2` (with `TOWN_PERF=cg`): the callers of each symbol (perf's `-G` inverted tree, 36 lines each)
+    let mut callers = String::new();
+    for sym in std::env::var("TOWN_PERF_CALLERS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        let o = std::process::Command::new("sudo")
+            .args(["-n", "perf", "report", "-i", &file, "--no-children", "--stdio", "--symbol-filter", sym, "-G", "--percent-limit", "0.3"])
+            .output();
+        let t = o.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).take(36).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        callers.push_str(&format!("\nCALLERS of {sym}\n{t}"));
+    }
     let mut p = PROFS.lock().unwrap();
     let n = p.len();
     p[n - 1] = format!("PROFILE run from t0={t0}
-{txt}");
+{txt}{callers}");
 }
 
 fn run(w: &mut World, t0: i64, t1: i64) -> Rows {
