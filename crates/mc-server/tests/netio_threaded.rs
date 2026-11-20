@@ -171,6 +171,12 @@ fn new_server_sized(mode: IoMode, view: i32, max_players: i32) -> (Server, Liste
     (server, listener)
 }
 
+thread_local! {
+    /// Set by [`scenario`]: its set-up waits (accept, a bot's answer) take no tick, so the inline and the threaded run spend the same number of ticks
+    /// (a tag is a tick number) however the OS schedules the I/O threads.
+    static LOCK_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Lock step: the server's readers have read what the bots wrote (threaded; nothing to wait for inline), then one tick with a poll on each side.
 fn pump(server: &mut Server, l: &mut Listener, bots: &mut [Bot]) {
     sync(l, bots);
@@ -178,6 +184,15 @@ fn pump(server: &mut Server, l: &mut Listener, bots: &mut [Bot]) {
     server.tick();
     sync(l, bots);
     l.poll(server);
+    if LOCK_STEP.with(|f| f.get()) {
+        // (what the tick answered is on the wire before the bots look: otherwise a writer thread that a loaded machine delayed leaves the answer for
+        // the next pump, and the threaded run spends one tick more than the inline one on the same script, which shifts every later tag)
+        let started = Instant::now();
+        while !l.writers_drained() {
+            assert!(started.elapsed() < Duration::from_secs(20), "the writers did not drain");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
     std::thread::sleep(Duration::from_millis(3));
     for b in bots.iter_mut() {
         b.read_available();
@@ -202,6 +217,22 @@ fn sync(l: &mut Listener, bots: &[Bot]) {
     }
     assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
     let started = Instant::now();
+    if LOCK_STEP.with(|f| f.get()) {
+        // (the bots are numbered in accept order: bot k is the connection with accept number k, wherever it stands in the list. The list-order walk
+        // below is cut short as soon as one connection is reaped, a ping's that closes 2 s after its answer for one, and from then on a burst the bots
+        // just wrote can still be on its way to the reader thread when the poll looks: the threaded run applies it one tick later than the inline one)
+        for (seq, b) in bots.iter().enumerate() {
+            while let Some(n) = l.bytes_read_by_seq(seq) {
+                if n >= b.sent || b.closed {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "reader {seq} read {n} of {} bytes", b.sent);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
+        return;
+    }
     for (i, b) in bots.iter().filter(|b| !b.gone).enumerate() {
         if l.connection_count() < bots.iter().filter(|b| !b.gone).count() {
             return;
@@ -226,6 +257,16 @@ fn pump_until(server: &mut Server, l: &mut Listener, bots: &mut [Bot], what: &st
 fn connect(server: &mut Server, l: &mut Listener, bots: &mut Vec<Bot>) {
     bots.push(Bot::connect(l.local_port()));
     let n = bots.len();
+    if LOCK_STEP.with(|f| f.get()) {
+        // (the accept thread takes the connection when it is scheduled: wait for it without a tick, or the threaded run ticks more than the inline one)
+        let started = Instant::now();
+        while l.connection_count() < n {
+            assert!(l.settle(Duration::from_secs(20)), "the readers did not settle");
+            l.poll(server);
+            assert!(started.elapsed() < Duration::from_secs(20), "the connection was not accepted");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
     pump_until(server, l, bots, "accepted", |_, l, _| l.connection_count() >= n);
 }
 
@@ -278,6 +319,7 @@ fn rows(t: &[TraceRow]) -> Vec<Row> {
 /// Four scripted bots: A logs in, plays 300 mixed packets in bursts and leaves with a 255; B writes its chat lines one byte at a time; C sends a
 /// ping in two pieces; D logs in and then sends a bad packet id. Returns the applied trace and the names in the game at the end.
 fn scenario(mode: IoMode) -> (Vec<Row>, Vec<String>) {
+    LOCK_STEP.with(|f| f.set(true));
     let (mut server, mut l) = new_server(mode);
     l.trace = Some(Vec::new());
     let mut bots = Vec::new();
