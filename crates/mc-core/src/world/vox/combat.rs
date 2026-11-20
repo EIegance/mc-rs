@@ -361,10 +361,10 @@ impl World {
         let Some(cands) = self.vox_guard_cands(e, l) else { return true };
         let archer = is_archer(l);
         let Some(mine) = cands.iter().find(|c| c.id == t) else { return true };
-        // (the guard itself is counted on its target: over the share means more than the share)
-        let over = if archer { mine.archers > mine.caps.1 } else { mine.melee > mine.caps.0 };
+        // (the counts are the other guards': the guard itself is not in the query. Over the share: the others fill it already)
+        let over = if archer { mine.archers >= mine.caps.1 } else { mine.melee >= mine.caps.0 };
         // a monster at the villagers that nobody fights, while another guard has this one: one guard peels off to it
-        let shared = mine.melee + mine.archers > 1;
+        let shared = mine.melee + mine.archers >= 1;
         let seen = |w: &mut World, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
         if shared {
             for c in cands.iter().filter(|c| c.id != t && c.melee + c.archers == 0 && (c.near_villager || c.near_child)) {
