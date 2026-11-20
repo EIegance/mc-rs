@@ -34,6 +34,8 @@ pub const FOCUS_REACH: f64 = 3.0;
 pub const NEAR_VILLAGER_BONUS: f64 = 8.0;
 pub const NEAR_CHILD_BONUS: f64 = 12.0;
 pub const GUARD_RADIUS: f64 = 6.0;
+/// The blocks a monster near a villager gains when no guard fights it yet.
+pub const UNGUARDED_BONUS: f64 = 16.0;
 /// The cost (blocks) of a monster that already has its share of guards.
 pub const FULL_COST: f64 = 1000.0;
 /// A guard on a monster over its share looks for a free one this often (ticks), unless it is striking it.
@@ -123,7 +125,9 @@ pub fn cost(c: &Cand, archer: bool) -> f64 {
     } else {
         0.0
     };
-    c.dist - bonus + if full { FULL_COST } else { 0.0 }
+    // (a monster at the villagers that no guard fights yet comes first: the guards spread over the sides of the village)
+    let alone = if bonus > 0.0 && c.melee + c.archers == 0 { UNGUARDED_BONUS } else { 0.0 };
+    c.dist - bonus - alone + if full { FULL_COST } else { 0.0 }
 }
 
 /// The order a guard tries its candidates in: cheapest first, ties by id.
@@ -277,9 +281,9 @@ impl World {
         let ids = self.entities_in_box_of(None, &b, section_class::MOB);
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
-        let mut mons: Vec<(u64, (f64, f64, f64), MobKind)> = Vec::new();
+        let mut mons: Vec<(u64, (f64, f64, f64), MobKind, Option<u64>)> = Vec::new();
         let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
-        let mut folk: Vec<((f64, f64, f64), bool)> = Vec::new();
+        let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
         for id in ids {
             if id == e.id {
                 continue;
@@ -292,7 +296,7 @@ impl World {
                 if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) {
                     continue;
                 }
-                mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind));
+                mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
             } else if o.kind == MobKind::Villager {
                 match o.vil.vox.as_deref() {
                     Some(v) if v.prof == Prof::Guard && !v.bandit => {
@@ -306,7 +310,7 @@ impl World {
                         }
                     }
                     Some(v) if v.bandit => {}
-                    _ => folk.push(((o.base.x, o.base.y, o.base.z), o.age < 0)),
+                    _ => folk.push((id, (o.base.x, o.base.y, o.base.z), o.age < 0)),
                 }
             }
         }
@@ -316,9 +320,10 @@ impl World {
         let r2 = GUARD_RADIUS * GUARD_RADIUS;
         Some(
             mons.into_iter()
-                .map(|(id, p, kind)| {
+                .map(|(id, p, kind, hunts)| {
                     let (dx, dy, dz) = (p.0 - e.x, p.1 - e.y, p.2 - e.z);
-                    let near = |child: bool| folk.iter().any(|(q, c)| (!child || *c) && (q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0);
+                    // (near a villager, or after one: its target)
+                    let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
                     let (melee, archers) = on.get(&id).copied().unwrap_or_default();
                     Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false), near_child: near(true) }
                 })
@@ -357,11 +362,25 @@ impl World {
         let Some(mine) = cands.iter().find(|c| c.id == t) else { return true };
         // (the guard itself is counted on its target: over the share means more than the share)
         let over = if archer { mine.archers > mine.caps.1 } else { mine.melee > mine.caps.0 };
+        // a monster at the villagers that nobody fights, while another guard has this one: one guard peels off to it
+        let shared = mine.melee + mine.archers > 1;
+        let seen = |w: &mut World, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
+        if shared {
+            for c in cands.iter().filter(|c| c.id != t && c.melee + c.archers == 0 && (c.near_villager || c.near_child)) {
+                if seen(self, c) {
+                    return false;
+                }
+            }
+        }
         if !over {
             return true;
         }
-        let free = cands.iter().any(|c| c.id != t && (if archer { c.archers < c.caps.1 } else { c.melee < c.caps.0 }) && (c.dist <= SENSE_THROUGH_WALLS || self.mob_can_see_cached(e, l, c.id)));
-        !free
+        for c in cands.iter().filter(|c| c.id != t && (if archer { c.archers < c.caps.1 } else { c.melee < c.caps.0 })) {
+            if seen(self, c) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Item 22: a guard hit by `attacker` while it strikes another monster within `FOCUS_REACH` keeps that one (the revenge waits until it is dead).
@@ -520,6 +539,14 @@ mod tests {
         let mut c = vec![cand(1, 9.0, 2, 1), cand(2, 4.0, 3, 1)];
         order(&mut c, false);
         assert_eq!(c[0].id, 2);
+        // the other side: a zombie at the villagers 15 blocks away that nobody fights before one 3 blocks away that a guard already has
+        let mut far = cand(5, 15.0, 0, 0);
+        far.near_villager = true;
+        let mut near = cand(6, 3.0, 1, 0);
+        near.near_villager = true;
+        let mut c = vec![near, far];
+        order(&mut c, false);
+        assert_eq!(c[0].id, 5);
         // a witch is worth two zombies
         assert_eq!(caps(MobKind::Witch), (4, 2));
     }
