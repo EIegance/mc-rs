@@ -1212,7 +1212,7 @@ mod tests {
             set.insert(l, x, z);
         }
         let k = kept(&p, &set, &nodes);
-        assert!(!p.accepted(1, 0, 0) && p.too_coarse(2, 0, 0) && p.too_coarse(3, 1, 1));
+        assert!(!p.accepted(1, 0, 0) && p.too_coarse(2, 0, 0) && p.too_coarse(3, 0, 1));
         assert!(!k.iter().any(|&(l, nx, nz)| (10 >> (5 + l)) == nx && (10 >> (5 + l)) == nz), "no giant voxel over the camera: {k:?}");
         // far away the same nodes are accepted and drawn
         assert!(k.iter().any(|&(l, nx, nz)| (1000 >> (5 + l)) == nx && (1000 >> (5 + l)) == nz), "the far ground is still drawn: {k:?}");
