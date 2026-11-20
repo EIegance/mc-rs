@@ -107,6 +107,9 @@ pub struct CombatRt {
     pub checks: u64,
 }
 
+/// A monster in a guard's box: (id, position, kind, its own target).
+type Mon = (u64, (f64, f64, f64), MobKind, Option<u64>);
+
 /// One candidate of a guard's choice.
 #[derive(Clone, Copy, Debug)]
 pub struct Cand {
@@ -285,7 +288,7 @@ impl World {
         let ids = self.entities_in_box_of(None, &b, section_class::MOB);
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
-        let mut mons: Vec<(u64, (f64, f64, f64), MobKind, Option<u64>)> = Vec::new();
+        let mut mons: Vec<Mon> = Vec::new();
         let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
         let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
         for id in ids {
