@@ -1074,9 +1074,10 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
         sides[i] = o.as_deref();
     }
     let nb = Neighbors { sides };
-    // (V2 level morph: the column tops carry their rise toward the parent level's top; `MC_LOD_MORPH=0` builds the plain meshes, the renderer reads the same variable)
+    // (V2 level morph, `MC_LOD_MORPH=1` only since V2-4 put the coarse tops at the mean ground: the column tops carry their rise toward the parent level's top; the
+    // renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let mut mesh = if *MORPH.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0")) && morphs_toward_mip(key.level(), section.source) {
+    let mut mesh = if *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))

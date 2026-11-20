@@ -25,6 +25,7 @@ pub mod pool;
 pub mod section;
 pub mod select;
 pub mod store;
+pub mod surf;
 pub mod voxel;
 pub mod zoom;
 

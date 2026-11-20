@@ -771,8 +771,8 @@ mod morph_tests {
         assert!(s.contains("let ds = 2.0 * scale / frame.morph.x;"));
         assert!(s.contains("return min(band, guard);"));
         // the bytes are mc-lod's
-        assert_eq!((mc_lod::morph::MORPH_TOP, mc_lod::morph::MORPH_WALL, mc_lod::mesh::SKIRT_BIOME), (0xF0, 0xE0, 0xFE));
-        assert!(s.contains("(mb & 0xFCu) == 0xF0u") && s.contains("(mb & 0xF0u) == 0xE0u") && s.contains("mb != 0xFEu"));
+        assert_eq!((mc_lod::morph::MORPH_TOP, mc_lod::morph::MORPH_WALL, mc_lod::mesh::SKIRT_BIOME), (0xF0, 0xE0, 0xF8));
+        assert!(s.contains("(mb & 0xFCu) == 0xF0u") && s.contains("(mb & 0xF0u) == 0xE0u") && s.contains("mb < 0xF8u"));
     }
 
     #[test]

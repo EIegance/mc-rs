@@ -523,11 +523,11 @@ pub fn uniform_bytes_lanes(
     b
 }
 
-/// `MC_LOD_MORPH=0` switches the level morph off (development: the A/B of the look rig on one build; the client's mesh job reads the same variable and builds the
-/// plain meshes).
+/// The level morph is off unless `MC_LOD_MORPH=1` (V2-4: the coarse tops lie at the mean ground now, the morph aimed at the mip's rounded-up top; development: the A/B of
+/// the look rig on one build; the client's mesh job reads the same variable and builds the plain meshes otherwise).
 fn morph_disabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "0"))
+    *V.get_or_init(|| !std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1"))
 }
 
 /// V2 thin dither: the pattern's cell in pixels, `None` = off. `MC_LOD_DITHER=0` switches the dither off (the A/B of the look rig on one build: the hard switch at

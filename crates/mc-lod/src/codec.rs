@@ -3,7 +3,9 @@
 //!
 //! ```text
 //! byte 0      format version (1)
-//! byte 1      flags: bits 0-1 source, bit 2 payload is deflated (zlib), bit 3 payload is a zstd frame (ZSTD-WIRE; bits 2 and 3 never both)
+//! byte 1      flags: bits 0-1 source, bit 2 payload is deflated (zlib), bit 3 payload is a zstd frame (ZSTD-WIRE; bits 2 and 3 never both), bit 4 (V2-4) the
+//!             payload ends with the fill plane: 32768 bytes, one per voxel, [`crate::voxel::index`] order (levels >= 1 only, and only a section whose fill is
+//!             not the derived one: [`crate::Section::fill`])
 //! bytes 2-5   stamp (u32 LE)
 //! bytes 6-9   version (u32 LE, the content hash)
 //! byte 10     edge mask
@@ -25,12 +27,15 @@ use crate::SECTION_VOLUME;
 /// 3: LK-3 stores a leaf voxel's fill quartile in meta bits 2..3 at levels >= 1;
 /// 4: LOD data audit 1115: "no data" air has biome 255 and real air a chunk reported is stored as known air, all-air sections of it are stored; import state
 /// mtimes are nanoseconds;
-/// 5: seam fix: a coarse water voxel takes its sky light from the bottom layer of its water children, so the old mips are rebuilt)
-pub const FORMAT: u8 = 5;
+/// 5: seam fix: a coarse water voxel takes its sky light from the bottom layer of its water children, so the old mips are rebuilt;
+/// 6: V2-4: the fill plane (flag bit 4) and the mean-light mip, so every cache and server store of format 5 is rebuilt)
+pub const FORMAT: u8 = 6;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;
 const FLAG_ZSTD: u8 = 8;
+/// V2-4: the payload ends with the fill plane.
+const FLAG_FILL: u8 = 16;
 /// zstd level of the stored sections (written once, read many times).
 const ZSTD_LEVEL: i32 = 3;
 
@@ -44,7 +49,7 @@ pub fn set_zstd_write(on: bool) {
 /// Payloads shorter than this are not worth deflating.
 const DEFLATE_MIN: usize = 96;
 /// The largest payload a valid section can have (full 32768-entry palette + 15-bit indices), plus slack: bounds a corrupt deflate stream.
-const MAX_PAYLOAD: usize = 2 + SECTION_VOLUME * 4 + SECTION_VOLUME * 15 / 8 + 16;
+const MAX_PAYLOAD: usize = 2 + SECTION_VOLUME * 4 + SECTION_VOLUME * 15 / 8 + 16 + SECTION_VOLUME;
 
 #[derive(Debug)]
 pub enum CodecError {
@@ -129,6 +134,10 @@ pub fn encode_with(s: &Section, zstd: bool) -> Vec<u8> {
         }
     }
     let mut flags = s.source as u8;
+    if let Some(f) = s.fill() {
+        payload.extend_from_slice(f);
+        flags |= FLAG_FILL;
+    }
     if payload.len() >= DEFLATE_MIN {
         if zstd {
             if let Ok(z) = zstd::bulk::compress(&payload, ZSTD_LEVEL) {
@@ -198,6 +207,16 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
     } else {
         &bytes[HEADER_LEN..]
     };
+    // (V2-4: the fill plane at the end)
+    let (payload, fill) = if bytes[1] & FLAG_FILL != 0 {
+        if payload.len() < 2 + SECTION_VOLUME {
+            return Err(CodecError::Truncated);
+        }
+        let (a, f) = payload.split_at(payload.len() - SECTION_VOLUME);
+        (a, Some(f.to_vec().into_boxed_slice()))
+    } else {
+        (payload, None)
+    };
     if payload.len() < 2 {
         return Err(CodecError::Truncated);
     }
@@ -215,7 +234,7 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
         if payload.len() != pal_end {
             return Err(CodecError::BadLength);
         }
-        return Ok(Section::from_parts(key, meta, Voxels::Uniform(palette[0])));
+        return Ok(Section::from_parts(key, meta, Voxels::Uniform(palette[0]), fill));
     }
     let data = &payload[pal_end..];
     if data.len() != (SECTION_VOLUME * bits as usize).div_ceil(8) {
@@ -235,7 +254,7 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
         have -= bits;
         out.push(*palette.get(i).ok_or(CodecError::BadPalette)?);
     }
-    Ok(Section::from_parts(key, meta, Voxels::Dense(out.into_boxed_slice())))
+    Ok(Section::from_parts(key, meta, Voxels::Dense(out.into_boxed_slice()), fill))
 }
 
 #[cfg(test)]
@@ -416,6 +435,78 @@ mod tests {
                 g[1] &= !3;
             }
             let _ = decode(key(), &g);
+        }
+    }
+
+    /// A level-1 surface section: hills of stone whose top voxel is partly full (V2-4).
+    fn surface_section() -> Section {
+        let t = table();
+        let mut s = Section::empty(key(), Source::Real, 5);
+        let mut fill = vec![0u8; SECTION_VOLUME];
+        for x in 0..32usize {
+            for z in 0..32usize {
+                let h = 8 + (x * 3 + z * 5) % 6;
+                for y in 0..h {
+                    s.set(x, y, z, v(STONE));
+                    fill[crate::voxel::index(x, y, z)] = if y + 1 == h { ((x * 7 + z * 13) % 255) as u8 } else { 255 };
+                }
+            }
+        }
+        s.refresh(&t);
+        s.with_fill(fill, &t)
+    }
+
+    #[test]
+    fn a_fill_plane_round_trips_in_both_codecs_and_changes_the_version() {
+        let s = surface_section();
+        assert!(s.fill().is_some());
+        let plain = {
+            let mut p = s.clone();
+            // the same voxels without the plane: another content version
+            p = Section::from_voxels(p.key, p.source, p.stamp, p.to_dense(), &table());
+            p
+        };
+        assert_ne!(plain.version(), s.version(), "the plane is part of the version");
+        for z in [false, true] {
+            let b = encode_with(&s, z);
+            assert_eq!(b[0], FORMAT);
+            assert_ne!(b[1] & FLAG_FILL, 0);
+            let d = decode(key(), &b).unwrap();
+            assert!(d.same_content(&s));
+            assert_eq!(d.fill(), s.fill());
+            assert_eq!((d.version(), d.edges()), (s.version(), s.edges()));
+        }
+        assert!(encode_with(&s, true).len() < 6000, "a surface section with a plane stays small");
+        // no plane: no flag, and a plane equal to the derived one is dropped
+        let u = Section::from_voxels(key(), Source::Seed, 77, vec![v(STONE); SECTION_VOLUME], &table());
+        assert_eq!(encode_with(&u, true)[1] & FLAG_FILL, 0);
+        let same = u.clone().with_fill(vec![255; SECTION_VOLUME], &table());
+        assert!(same.fill().is_none());
+        // level 0 holds no plane
+        let l0 = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vec![v(STONE); SECTION_VOLUME], &table());
+        assert!(l0.with_fill(vec![7; SECTION_VOLUME], &table()).fill().is_none());
+    }
+
+    #[test]
+    fn a_truncated_or_forged_fill_plane_is_an_error_not_a_panic() {
+        let s = surface_section();
+        let b = encode_with(&s, false);
+        assert!(decode(key(), &b[..b.len() - 7]).is_err());
+        // the flag over a payload too short to hold the plane
+        let mut f = vec![FORMAT, FLAG_FILL, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        f.extend_from_slice(&[1, 0, 0, 0, 0, 0]);
+        assert!(matches!(decode(key(), &f), Err(CodecError::Truncated)));
+    }
+
+    /// V2-4: the sections of every older format are refused (the store rebuilds them: mips of the old rule hold no fill plane and take the old light).
+    #[test]
+    fn blobs_of_the_old_formats_are_refused_so_the_caches_rebuild() {
+        let s = surface_section();
+        let mut b = encode(&s);
+        for old in 1..FORMAT {
+            b[0] = old;
+            assert!(matches!(decode(key(), &b), Err(CodecError::BadFormat(f)) if f == old));
+            assert!(matches!(decode_meta(&b), Err(CodecError::BadFormat(_))));
         }
     }
 }

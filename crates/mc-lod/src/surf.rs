@@ -1,0 +1,353 @@
+//! V2-4, surface-true coarse geometry (docs/extensions/lod/V2-PLAN.md D3, "fill plane"): where a section of level >= 1 carries a fill plane ([`Section::fill`]), the
+//! top face of a column's topmost opaque voxel is drawn at the voxel's fill height instead of at the voxel's top, so the coarse ground lies where the mean ground is
+//! (the mip rounds the ground *up* by up to a whole voxel otherwise, and the land jumps at every level border).
+//!
+//! - **Top height** ([`top16`]): in 16ths of the voxel (1..=16), `round(fill * 16 / 255)`, at least 1. Only a *top* (an opaque voxel with nothing opaque above it) is
+//!   lowered; any other voxel is full.
+//! - **On the quad** (opaque faces only): [`FLAG_SURF`] (word 0 bit 30, the leaf depth's bit, which an opaque face never uses) says the biome byte of word 1 holds
+//!   `drop << 4 | lift` (both in 16ths of a voxel): the face's *top* edge is `drop` lower than the voxel's top (the up face, the top edge of the side faces) and its
+//!   *bottom* edge `lift` higher than the voxel's floor (a step wall). Quads merge only with the same byte. Faces of a skirt carry their drop in the low three bits of their marker
+//!   byte instead ([`crate::mesh::SKIRT_BIOME`], eighths of a voxel).
+//! - **Step walls** (`mesh.rs` `step_wall`): two opaque voxels side by side have no face between them. When the voxel beside a lowered top is full (or lower),
+//!   the face of the taller one between the two tops is the wall that closes the slit, from the lower top (`lift`) to its own top.
+//!
+//! A section gets all of this when it, or a neighbour it meshes against, holds a plane ([`enabled`]); without any plane the mesh is the old one, bit for bit.
+
+use crate::mesh::Neighbors;
+use crate::section::Section;
+use crate::voxel::ClassTable;
+use crate::SECTION_DIM;
+
+/// Word 0 bit 30 of an opaque quad: the biome byte is `drop << 4 | lift` (see the module docs).
+pub const FLAG_SURF: u32 = 1 << 30;
+
+/// The height, in 16ths of a voxel (1..=16), a fill byte stands for.
+#[inline]
+pub const fn quant16(fill: u8) -> u8 {
+    let h = (fill as u32 * 16 + 127) / 255;
+    if h < 1 {
+        1
+    } else if h > 16 {
+        16
+    } else {
+        h as u8
+    }
+}
+
+/// The biome byte of a surface quad: its top edge `drop` and its bottom edge `lift` (16ths of a voxel, 0..=15 each).
+#[inline]
+pub const fn surf_byte(drop: u8, lift: u8) -> u8 {
+    (drop << 4) | (lift & 15)
+}
+
+/// `(drop, lift)` of a surface quad ([`FLAG_SURF`] set), `None` for any other. Only meaningful for an opaque quad (a quad of leaves keeps its depth in the same bit).
+pub fn quad_surf(q: &[u32; 2]) -> Option<(u8, u8)> {
+    if q[0] & FLAG_SURF == 0 {
+        return None;
+    }
+    let b = (q[1] >> 24) as u8;
+    Some((b >> 4, b & 15))
+}
+
+/// The marker byte of a skirt whose top edge is lowered to the owner's fill height `h16` (16ths): `SKIRT_BIOME | drop`, the drop in eighths of a voxel, rounded so the
+/// skirt reaches at least the ground (`ceil(h / 2) / 8`).
+#[inline]
+pub const fn skirt_byte(h16: u8) -> u8 {
+    crate::mesh::SKIRT_BIOME | (8 - h16.div_ceil(2))
+}
+
+/// The drop, in voxels, of a skirt byte (0 for the plain marker).
+#[inline]
+pub fn skirt_drop(byte: u8) -> f32 {
+    (byte & 7) as f32 / 8.0
+}
+
+/// Whether sections of this mesh get surface-true tops and step walls: level >= 1 and the section or one of its neighbours holds a fill plane.
+pub fn enabled(s: &Section, n: &Neighbors<'_>) -> bool {
+    s.key.level() >= 1 && (s.fill().is_some() || n.sides.iter().flatten().any(|o| o.fill().is_some()))
+}
+
+/// The section and index of the voxel at section-local `(x, y, z)`; one coordinate may leave the section by up to a section (the neighbour on that side). `None`: that
+/// neighbour is absent, or two coordinates leave (a diagonal section, which the mesher does not have).
+pub fn locate<'a>(s: &'a Section, n: &Neighbors<'a>, x: i32, y: i32, z: i32) -> Option<(&'a Section, usize)> {
+    const D: i32 = SECTION_DIM as i32;
+    let c = [x, y, z];
+    let mut axis = usize::MAX;
+    for (i, v) in c.iter().enumerate() {
+        if !(0..D).contains(v) {
+            if axis != usize::MAX || !(-D..2 * D).contains(v) {
+                return None;
+            }
+            axis = i;
+        }
+    }
+    if axis == usize::MAX {
+        return Some((s, crate::voxel::index(x as usize, y as usize, z as usize)));
+    }
+    // (faces: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X)
+    let face = [[4usize, 5], [0, 1], [2, 3]][axis][usize::from(c[axis] >= D)];
+    let mut q = c;
+    q[axis] = c[axis].rem_euclid(D);
+    n.sides[face].map(|o| (o, crate::voxel::index(q[0] as usize, q[1] as usize, q[2] as usize)))
+}
+
+/// The top height (16ths of a voxel, 1..=16) of the opaque voxel at `(x, y, z)` (see [`locate`] for the reach): its fill when it is a top (nothing opaque above it; a
+/// voxel above that is in a section the mesher does not have counts as open), else 16. A voxel that is not there is full.
+pub fn top16(s: &Section, n: &Neighbors<'_>, table: &ClassTable, x: i32, y: i32, z: i32) -> u8 {
+    let Some((sec, i)) = locate(s, n, x, y, z) else { return 16 };
+    let h = quant16(sec.fill_at(i, table));
+    if h >= 16 {
+        return 16;
+    }
+    let up_opaque = locate(s, n, x, y + 1, z).is_some_and(|(s2, j)| table.is_opaque(s2.get_index(j)));
+    if up_opaque {
+        16
+    } else {
+        h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heights_quantize_to_sixteenths_and_never_vanish() {
+        assert_eq!(quant16(255), 16);
+        assert_eq!(quant16(248), 16, "within a 32nd of full");
+        assert_eq!(quant16(247), 15);
+        assert_eq!(quant16(128), 8);
+        assert_eq!(quant16(0), 1, "a top is never thinner than 1/16");
+        assert_eq!(quant16(1), 1);
+        for f in 0..=255u8 {
+            let h = quant16(f) as f32 / 16.0;
+            let t = f as f32 / 255.0;
+            assert!(((h - t).abs() <= 1.0 / 32.0 + 1e-6) || f < 8, "fill {f}: {h} vs {t}");
+        }
+    }
+
+    #[test]
+    fn the_byte_holds_both_edges() {
+        for d in 0..16u8 {
+            for l in 0..16u8 {
+                let q = [FLAG_SURF, (surf_byte(d, l) as u32) << 24];
+                assert_eq!(quad_surf(&q), Some((d, l)));
+            }
+        }
+        assert_eq!(quad_surf(&[0, 0xF3 << 24]), None);
+        assert_eq!(skirt_byte(16), crate::mesh::SKIRT_BIOME);
+        assert_eq!(skirt_byte(1), crate::mesh::SKIRT_BIOME | 7);
+        assert_eq!(skirt_byte(8) & 7, 4);
+        // the skirt reaches at least the ground
+        for h in 1..=16u8 {
+            assert!(1.0 - skirt_drop(skirt_byte(h)) >= h as f32 / 16.0 - 1e-6, "h {h}");
+        }
+    }
+
+    use crate::key::SectionKey;
+    use crate::mesh::{is_skirt, mesh_section_cut, unpack_quad, SectionMesh, FACE_UP, FACE_WEST};
+    use crate::section::Source;
+    use crate::testutil::{table, v, STONE};
+    use crate::voxel::{index, pack};
+
+    /// A level-1 section whose column `(x, z)` has `top(x, z)` = (voxel row of the top voxel, its fill byte): stone up to and including it, open sky above.
+    fn hills(key: SectionKey, top: impl Fn(usize, usize) -> (usize, u8)) -> Section {
+        let t = table();
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        let mut fill = vec![0u8; crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                let (ty, f) = top(x, z);
+                for y in 0..=ty {
+                    vox[index(x, y, z)] = v(STONE);
+                    fill[index(x, y, z)] = if y == ty { f } else { 255 };
+                }
+            }
+        }
+        Section::from_voxels_fill(key, Source::Real, 1, vox, fill, &t)
+    }
+
+    fn mesh(s: &Section, n: &Neighbors<'_>) -> SectionMesh {
+        mesh_section_cut(s, n, &table(), &|_, _| false)
+    }
+
+    fn key() -> SectionKey {
+        SectionKey::new(0, 1, 0, 0, 0)
+    }
+
+    /// The height of the top face drawn over column `(x, z)`, in voxels of the section.
+    fn drawn_top(m: &SectionMesh, x: u32, z: u32) -> Option<f32> {
+        m.solid.iter().find_map(|q| {
+            let (qx, qy, qz, w, h, face, ..) = unpack_quad(*q);
+            (face == FACE_UP && (qx..qx + w).contains(&x) && (qz..qz + h).contains(&z)).then(|| {
+                let drop = quad_surf(q).map_or(0, |d| d.0);
+                qy as f32 + 1.0 - drop as f32 / 16.0
+            })
+        })
+    }
+
+    #[test]
+    fn a_partly_full_top_is_drawn_at_its_fill_and_a_full_one_where_it_was() {
+        // column x < 16: the top voxel (row 5) is half full; x >= 16: full
+        let s = hills(key(), |x, _| (5, if x < 16 { 128 } else { 255 }));
+        let m = mesh(&s, &Neighbors::default());
+        assert_eq!(drawn_top(&m, 3, 4), Some(5.0 + 8.0 / 16.0));
+        assert_eq!(drawn_top(&m, 20, 4), Some(6.0));
+        let ups: Vec<_> = m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_UP).collect();
+        assert_eq!(ups.len(), 2, "each half is one merged quad");
+        assert!(ups.iter().any(|q| quad_surf(q) == Some((8, 0))));
+        assert!(ups.iter().any(|q| quad_surf(q).is_none()), "a full top carries no byte: the old quad");
+    }
+
+    #[test]
+    fn a_wall_closes_the_step_between_a_lowered_top_and_a_full_one() {
+        let s = hills(key(), |x, _| (5, if x < 16 { 128 } else { 255 }));
+        let m = mesh(&s, &Neighbors::default());
+        // the full column at x = 16 shows its west face against the lowered top at x = 15, from its fill (8/16) up to the voxel top
+        let w: Vec<_> = m.solid.iter().filter(|q| {
+            let u = unpack_quad(**q);
+            u.5 == FACE_WEST && u.0 == 16 && u.1 == 5
+        }).collect();
+        assert_eq!(w.len(), 1);
+        assert_eq!(quad_surf(w[0]), Some((0, 8)));
+        // none in the other direction: the lowered top's own east face is hidden behind the taller one
+        assert!(m.solid.iter().all(|q| {
+            let u = unpack_quad(*q);
+            !(u.5 == crate::mesh::FACE_EAST && u.0 == 15 && u.1 == 5)
+        }));
+    }
+
+    #[test]
+    fn two_tops_of_the_same_height_have_no_wall() {
+        let s = hills(key(), |_, _| (5, 128));
+        let m = mesh(&s, &Neighbors::default());
+        // the section's border sides are open (no neighbour): their faces are the lowered side faces of the top voxel; inside, nothing
+        for q in &m.solid {
+            if q[0] & crate::mesh::FLAG_CUT != 0 {
+                continue;
+            }
+            let u = unpack_quad(*q);
+            if u.5 != FACE_UP && u.5 != crate::mesh::FACE_DOWN {
+                assert!(u.0 == 0 || u.0 == 31 || u.2 == 0 || u.2 == 31 || u.1 < 5, "no inner wall at {u:?}");
+            }
+        }
+        assert!(m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_UP).all(|q| quad_surf(q) == Some((8, 0))));
+    }
+
+    #[test]
+    fn the_side_faces_of_a_lowered_top_lose_the_same_height() {
+        let s = hills(key(), |_, _| (5, 128));
+        let m = mesh(&s, &Neighbors::default());
+        let sides: Vec<_> = m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_WEST && unpack_quad(**q).1 == 5).collect();
+        assert!(!sides.is_empty());
+        assert!(sides.iter().all(|q| quad_surf(q) == Some((8, 0))), "the row of the top voxel is lowered");
+        // the rows below are plain voxels
+        assert!(m.solid.iter().filter(|q| unpack_quad(**q).5 == FACE_WEST && unpack_quad(**q).1 < 5).all(|q| quad_surf(q).is_none()));
+    }
+
+    /// V2-4 test of the row: on a slope the top face lies within 1/16 voxel of the mean ground.
+    #[test]
+    fn the_top_of_a_mipped_slope_is_within_a_sixteenth_of_the_mean_ground() {
+        let t = table();
+        let p = key();
+        // level 0 ground: each 2 x 2 group of columns has heights between 2k and 2k + 2 (the mean lies inside the voxel row k), a rolling pattern of k
+        let mut seed = 99u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let mut groups = vec![(0usize, [0usize; 4]); 16 * 16];
+        for g in groups.iter_mut() {
+            let k = 3 + rnd() % 6;
+            *g = (k, [2 * k + rnd() % 3, 2 * k + rnd() % 3, 2 * k + rnd() % 3, 2 * k + rnd() % 3]);
+        }
+        let height = |x: usize, z: usize| groups[(z / 2) * 16 + x / 2].1[(x & 1) | (z & 1) << 1];
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                for y in 0..height(x, z) {
+                    vox[index(x, y, z)] = v(STONE);
+                }
+            }
+        }
+        let child = Section::from_voxels(p.child(0), Source::Real, 1, vox, &t);
+        let parent = crate::mip::downsample(p, &[Some(&child), None, None, None, None, None, None, None], &t);
+        assert!(parent.fill().is_some());
+        let m = mesh(&parent, &Neighbors::default());
+        for gz in 0..8usize {
+            for gx in 0..8usize {
+                let (_, hs) = groups[gz * 16 + gx];
+                let mean = hs.iter().sum::<usize>() as f32 / 4.0; // in blocks
+                let top = drawn_top(&m, gx as u32, gz as u32).expect("a top face") * 2.0;
+                assert!((top - mean).abs() <= 2.0 / 16.0 + 1e-4, "group ({gx}, {gz}): drawn {top} vs mean ground {mean}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_plane_in_reach_the_mesh_is_the_plain_one() {
+        let t = table();
+        let vox: Vec<_> = (0..crate::SECTION_VOLUME).map(|i| if (i >> 10) < 6 { v(STONE) } else { pack(0, 1, 0xF0) }).collect();
+        let s = Section::from_voxels(key(), Source::Real, 1, vox, &t);
+        assert!(!enabled(&s, &Neighbors::default()));
+        let m = mesh(&s, &Neighbors::default());
+        assert!(m.solid.iter().all(|q| q[0] & FLAG_SURF == 0));
+        assert_eq!(drawn_top(&m, 4, 4), Some(6.0));
+    }
+
+    #[test]
+    fn a_plane_next_door_turns_the_walls_on_in_a_section_without_one() {
+        let t = table();
+        // west: a section with lowered tops at its east edge; east: plain full ground of the same row
+        let west = hills(key(), |_, _| (5, 128));
+        let vox: Vec<_> = (0..crate::SECTION_VOLUME).map(|i| if (i >> 10) < 6 { v(STONE) } else { pack(0, 1, 0xF0) }).collect();
+        let east = Section::from_voxels(SectionKey::new(0, 1, 1, 0, 0), Source::Real, 1, vox, &t);
+        let mut n = Neighbors::default();
+        n.sides[crate::mesh::FACE_WEST as usize] = Some(&west);
+        assert!(enabled(&east, &n));
+        let m = mesh(&east, &n);
+        let w: Vec<_> = m.solid.iter().filter(|q| {
+            let u = unpack_quad(**q);
+            u.5 == FACE_WEST && u.0 == 0 && u.1 == 5
+        }).collect();
+        assert_eq!(w.len(), 1, "one merged wall along the border");
+        assert_eq!(quad_surf(w[0]), Some((0, 8)));
+        let u = unpack_quad(*w[0]);
+        assert_eq!((u.3, u.4), (32, 1), "32 columns, the one voxel row");
+        // and the other way round: the lowered section meets a taller neighbour on its east: nothing of its own to add
+        let mut n2 = Neighbors::default();
+        n2.sides[crate::mesh::FACE_EAST as usize] = Some(&east);
+        let m2 = mesh(&west, &n2);
+        assert!(m2.solid.iter().all(|q| {
+            let u = unpack_quad(*q);
+            !(u.5 == crate::mesh::FACE_EAST && u.0 == 31 && u.1 == 5 && quad_surf(q) != Some((8, 0)))
+        }));
+    }
+
+    #[test]
+    fn a_skirt_over_a_lowered_top_stops_at_the_ground() {
+        let west = hills(key(), |_, _| (5, 128));
+        let east = hills(SectionKey::new(0, 1, 1, 0, 0), |_, _| (5, 255));
+        let mut n = Neighbors::default();
+        n.sides[crate::mesh::FACE_EAST as usize] = Some(&east);
+        let m = mesh(&west, &n);
+        let skirts: Vec<_> = m.solid.iter().filter(|q| is_skirt(q)).collect();
+        assert!(!skirts.is_empty());
+        // (the east side: the owner voxels at x = 31 are lowered tops (fill 8/16): a skirt reaches 4/8 of the voxel)
+        assert!(skirts.iter().any(|q| unpack_quad(**q).1 == 5 && (q[1] >> 24) as u8 == skirt_byte(8)), "{skirts:?}");
+        // and a surface quad with a byte above 0xF8 is not taken for a skirt
+        assert!(!is_skirt(&[FLAG_SURF | (FACE_UP as u32) << 25, (surf_byte(15, 15) as u32) << 24]));
+    }
+
+    #[test]
+    fn an_empty_or_absent_neighbourhood_does_not_panic() {
+        let s = hills(key(), |_, _| (31, 100));
+        let m = mesh(&s, &Neighbors::default());
+        assert!(m.quads() > 0);
+        let empty = Section::empty(SectionKey::new(0, 1, 0, 1, 0), Source::Real, 0);
+        let mut n = Neighbors::default();
+        n.sides[crate::mesh::FACE_UP as usize] = Some(&empty);
+        assert!(mesh(&s, &n).quads() > 0);
+        assert!(mesh(&empty, &Neighbors::default()).is_empty());
+    }
+}
