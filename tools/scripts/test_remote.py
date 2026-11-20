@@ -317,6 +317,12 @@ class JobEnv(unittest.TestCase):
         with self.assertRaises(SystemExit):
             remote.cmd_clippy(argparse.Namespace(package=["mc-core"], one_pass=False))
 
+    def test_test_job_creates_the_reports_dir_before_testpar_writes_its_report(self):
+        import inspect
+        self.assertEqual(remote.REPORTS_DIR_SH, 'mkdir -p "$HOME/mcwt/reports"; ')
+        src = inspect.getsource(remote.cmd_test)
+        self.assertLess(src.index("{REPORTS_DIR_SH}"), src.index("testpar.py"))
+
     def test_test_job_caps_cargo_jobs_and_the_probe_counts_sccache(self):
         import inspect
         self.assertIn("CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}", inspect.getsource(remote.cmd_test))
@@ -704,8 +710,9 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp",))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo"))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo"))
+        self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
@@ -722,7 +729,7 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 500 * GB if vm == "ibm" else 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
         self.assertEqual(seen, ["gcp"])
 

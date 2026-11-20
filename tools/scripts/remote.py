@@ -89,6 +89,7 @@ ROOT = worktree.ROOT
 VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
+    "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 14, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04, 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
@@ -113,11 +114,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp",)  # the candidates of `--vm auto`. oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
+AUTO_VMS = ("gcp", "civo")  # the candidates of `--vm auto`. civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("gcp", "oracle")  # goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
+GOLDENS_VMS = ("gcp", "oracle", "civo")  # civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
@@ -1805,6 +1806,7 @@ def job_env(a):
     return env
 
 
+REPORTS_DIR_SH = 'mkdir -p "$HOME/mcwt/reports"; '  # testpar writes its --report there: a fresh VM (civo, 2026-11-19) has no such dir until the first perf job
 JOB_JOBS = DEFAULT_JOBS  # CARGO_BUILD_JOBS of a VM cargo job without a VMS "jobs" row: slots x jobs = the vCPU (2026-11-10: -j16 per job gave load 50-95)
 CLIPPY_LOCK = "/tmp/mcwt-locks/heavy-clippy.lock"  # one clippy job at a time on a VM (flock); the wait is bounded
 CLIPPY_LOCK_WAIT_S = 7200
@@ -1890,7 +1892,7 @@ def cmd_test(a):
     jflag = '-j "$J" ' if wsh else ""
     job, rc = run(vm, "test", name, sha,
                   target_prep(target_dirs(name, "test"), "test", job_env(a)) +
-                  f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"{REPORTS_DIR_SH}export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
