@@ -227,8 +227,8 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool, guard: bool) -> bool {
         if guard {
-            // VOX-COMBAT (items 20-22): a guard's monster goal keeps a target out of sight only close by, and hands over a monster that has too many guards
-            if let TargetGoal::ActiveMonster { time_without_visibility, .. } = goal {
+            // VOX-COMBAT (items 20-22): a guard's monster and revenge goals keep a target out of sight only close by, and hands over a monster that has too many guards
+            if let TargetGoal::ActiveMonster { time_without_visibility, .. } | TargetGoal::Revenge { time_without_visibility, .. } = goal {
                 return self.track_should_continue(e, l, m, false, &mut 0, dmd, hunter) && self.vox_guard_target_keep(e, l, m, time_without_visibility);
             }
         }
