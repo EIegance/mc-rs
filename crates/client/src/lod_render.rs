@@ -1328,16 +1328,19 @@ mod tests {
         let cam = (16.0, 16.0);
         let p = params(1280.0, None);
         drive(&mut view, &mut rec, cam, &p, &[], |v, _| v.stats.plans >= 1 && !v.plan_in_flight && !v.wanted.is_empty());
-        let key = |n: Node| SectionKey::new(0, n.level, n.x, 0, n.z);
-        let nodes: Vec<Node> = view.wanted.iter().map(|(n, _)| *n).collect();
-        let near_anc = nodes.iter().copied().filter(|n| !view.leaves.contains(n) && n.distance(cam.0, cam.1) < 100.0).max_by_key(|n| n.level).expect("a near ancestor");
-        let far_anc = nodes.iter().copied().filter(|n| !view.leaves.contains(n) && n.distance(cam.0, cam.1) > 500.0).max_by_key(|n| n.level).expect("a far ancestor");
-        let near_leaf = view.leaves.iter().copied().filter(|n| n.distance(cam.0, cam.1) < 100.0).min_by_key(|n| n.level).expect("a near leaf");
-        let far_leaf = view.leaves.iter().copied().filter(|n| n.distance(cam.0, cam.1) > 500.0).max_by_key(|n| n.level).expect("a far leaf");
-        let prio = |n: Node| view.prio_of(key(n), cam);
+        // (only nodes that have sections: the keys of the plan)
+        let with_keys: Vec<(Node, SectionKey)> = view.wanted.iter().filter_map(|(n, keys)| keys.first().map(|k| (*n, *k))).collect();
+        let pick = |want: &dyn Fn(Node) -> bool, by: &dyn Fn(Node) -> u8| with_keys.iter().copied().filter(|(n, _)| want(*n)).max_by_key(|(n, _)| by(*n)).expect("a node of that kind");
+        let near = |n: Node| n.distance(cam.0, cam.1) < 64.0;
+        let far = |n: Node| n.distance(cam.0, cam.1) > 300.0;
+        let (_, near_anc) = pick(&|n| !view.leaves.contains(&n) && near(n), &|n| n.level);
+        let (_, far_anc) = pick(&|n| !view.leaves.contains(&n) && far(n), &|n| n.level);
+        let (_, near_leaf) = pick(&|n| view.leaves.contains(&n) && near(n), &|n| 255 - n.level);
+        let (_, far_leaf) = pick(&|n| view.leaves.contains(&n) && far(n), &|n| n.level);
+        let prio = |k: SectionKey| view.prio_of(k, cam);
         assert!(prio(near_anc) < prio(near_leaf), "the chain over the near ground goes before its leaves");
         assert!(prio(near_anc) < prio(far_leaf), "and before the far leaves");
-        assert!(prio(near_leaf) < prio(far_anc), "a far ancestor waits for the near leaves ({near_leaf:?} {far_anc:?})");
+        assert!(prio(near_leaf) < prio(far_anc), "a far ancestor waits for the near leaves");
         assert!(prio(near_leaf) < prio(far_leaf));
     }
 
