@@ -20,15 +20,16 @@ import screens  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 
-def shot(name, exe, size, off, out_dir):
+def shot(name, exe, size, off, out_dir, tag=None):
     path, keys, opts = screens.load_scene(name)
     gold = screens.gold_dir(name)
-    game = out_dir / f"game-{name}-{'A' if off else 'B'}"
+    tag = tag or ("A" if off else "B")
+    game = out_dir / f"game-{name}-{tag}"
     shutil.rmtree(game, ignore_errors=True)
     screens.write_options(game, opts)
     shutil.copytree(gold / "world", game / "saves" / keys.get("save", "scene"))
     shutil.copy(gold / "chunks.txt", game / "chunks.txt")
-    out = out_dir / f"{name}-{'A' if off else 'B'}.png"
+    out = out_dir / f"{name}-{tag}.png"
     out.unlink(missing_ok=True)
     w, h = size
     cmd = [str(exe), "--jar", str(s.GAME / "client.jar"), "--gameDir", str(game), "--scene", str(path), "--screenshot", str(out), "--frames", "240", "--width", str(w), "--height", str(h)]
@@ -47,6 +48,7 @@ def main():
     ap.add_argument("--exe", required=True)
     ap.add_argument("--scenes", default="gui_hud_1280,gui_f3,gui_chat,anim_hud,forest,plains,ents_night")
     ap.add_argument("--size", default="1280x720")
+    ap.add_argument("--noise", action="store_true", help="both pictures with the skip off: the run-to-run noise floor of the scene")
     ap.add_argument("--out", default="D:/mc-offload/scratch/agent-ad17e4edccceef087/diff")
     a = ap.parse_args()
     size = tuple(int(v) for v in a.size.split("x"))
@@ -55,7 +57,7 @@ def main():
     bad = 0
     for name in a.scenes.split(","):
         pa = shot(name, a.exe, size, True, out_dir)
-        pb = shot(name, a.exe, size, False, out_dir)
+        pb = shot(name, a.exe, size, a.noise, out_dir, "B")
         if not (pa.exists() and pb.exists()):
             print(f"{name}: no picture")
             bad += 1
