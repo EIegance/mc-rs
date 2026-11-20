@@ -1806,6 +1806,7 @@ def job_env(a):
     return env
 
 
+REPORTS_DIR_SH = 'mkdir -p "$HOME/mcwt/reports"; '  # testpar writes its --report there: a fresh VM (civo, 2026-11-19) has no such dir until the first perf job
 JOB_JOBS = DEFAULT_JOBS  # CARGO_BUILD_JOBS of a VM cargo job without a VMS "jobs" row: slots x jobs = the vCPU (2026-11-10: -j16 per job gave load 50-95)
 CLIPPY_LOCK = "/tmp/mcwt-locks/heavy-clippy.lock"  # one clippy job at a time on a VM (flock); the wait is bounded
 CLIPPY_LOCK_WAIT_S = 7200
@@ -1891,7 +1892,7 @@ def cmd_test(a):
     jflag = '-j "$J" ' if wsh else ""
     job, rc = run(vm, "test", name, sha,
                   target_prep(target_dirs(name, "test"), "test", job_env(a)) +
-                  f"export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"{REPORTS_DIR_SH}export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")

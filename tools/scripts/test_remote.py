@@ -317,6 +317,12 @@ class JobEnv(unittest.TestCase):
         with self.assertRaises(SystemExit):
             remote.cmd_clippy(argparse.Namespace(package=["mc-core"], one_pass=False))
 
+    def test_test_job_creates_the_reports_dir_before_testpar_writes_its_report(self):
+        import inspect
+        self.assertEqual(remote.REPORTS_DIR_SH, 'mkdir -p "$HOME/mcwt/reports"; ')
+        src = inspect.getsource(remote.cmd_test)
+        self.assertLess(src.index("{REPORTS_DIR_SH}"), src.index("testpar.py"))
+
     def test_test_job_caps_cargo_jobs_and_the_probe_counts_sccache(self):
         import inspect
         self.assertIn("CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}", inspect.getsource(remote.cmd_test))
