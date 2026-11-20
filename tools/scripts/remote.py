@@ -89,6 +89,7 @@ ROOT = worktree.ROOT
 VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
+    "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 14, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04, 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
     "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
