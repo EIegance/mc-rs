@@ -1000,7 +1000,7 @@ mod tests {
         let t = table();
         let p = SectionKey::new(0, 1, 0, 0, 0);
         // a slope: the 2 x 2 columns of the group at (0, 0) are 10, 10, 12, 12 blocks high (x, z order of the group: dx | dz << 1)
-        let h = |x: usize, z: usize| 10 + 2 * (z & 1) + (x >> 1) * 0;
+        let h = |_x: usize, z: usize| 10 + 2 * (z & 1);
         let child = ground_section(p.child(0), h, &t);
         let m = downsample(p, &[Some(&child), None, None, None, None, None, None, None], &t);
         // the voxels (blocks 8..9, 10..11, 12..13) of the group at (0, 5, 0): full below, half in the top one, none above
