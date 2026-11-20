@@ -30,6 +30,11 @@ pub fn terrain_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain.spv")))
 }
 
+/// The lean terrain module (GPUCOST2): `terrain.wgsl` without the fade-in, the seam ramp, the glow and the mip levels, entry points `vs_main`, `vs_pal`, `fs_main`, `fs_solid`.
+pub fn terrain_lean_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/terrain_lean.spv")))
+}
+
 /// The World Studio's egui painter: entry points `vs_main` and `fs_main` (`studio_ui.wgsl`).
 pub fn studio_ui_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/studio_ui.spv")))

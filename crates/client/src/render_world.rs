@@ -3267,6 +3267,7 @@ impl WorldRenderer {
     }
 
     /// RD80-1: a number nobody else has had, made again whenever a window column gains its first or loses its last drawable mesh (`column_meshed` flips), or the window is made again.
+    #[cfg(any(feature = "vulkan", test))]
     pub fn meshed_generation(&self) -> u64 {
         self.meshed_gen
     }
