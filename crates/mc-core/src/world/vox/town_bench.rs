@@ -420,8 +420,8 @@ fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
     assert_eq!(got, EXPECTED_STATE, "a village decided differently after the rewrite");
 }
 
-// (VOX-GUARD fix, playtest 0.7.16: re-recorded on purpose: the guards' night rounds, the alert and the combat speed change what a village decides; integ-b23: re-recorded again on the merge with life-fix, scaffold and the review fixes, on purpose)
-const EXPECTED_STATE: [u64; 3] = [0x3a8a_ca97_59ef_612d, 0xa019_aadd_e70e_bdae, 0x35d2_1a36_44a5_b27b];
+// (VOX-GUARD fix, playtest 0.7.16: re-recorded on purpose: the guards' night rounds, the alert and the combat speed change what a village decides; integ-b23: re-recorded again on the merge with life-fix, scaffold and the review fixes, on purpose; vox-guard-shifts: the day states (the first two) re-recorded on purpose: the day watch alone stands the day, the night watch rests; vox-balcony: a walk stuck 100 ticks 8+ blocks from its target takes the detour of `detour.rs` and remembers the dead end, on purpose; integ-b27: on the merge the day states are vox-guard-shifts' and the night-raid state is vox-balcony's)
+const EXPECTED_STATE: [u64; 3] = [0x48ad_87b2_a277_3d84, 0xedb5_9d15_1346_8d01, 0x5862_db38_55c3_a447];
 
 /// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`), not on villagers; a column with a zombie has it, one without does not.
 #[test]

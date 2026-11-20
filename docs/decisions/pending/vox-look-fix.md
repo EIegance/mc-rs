@@ -20,3 +20,5 @@ Decisions made without the user (closest to the brief):
   so it hangs, else it stands on the floor; the metadata value itself is the version (2..=5 = old). Until converted it is drawn and boxed as hanging. The conversion is
   lazy, like the earlier floor-bell migration (no chunk-load scan). Hit box: the client's selection box did not know the bell (it used the floor bell's box under a
   lifted model); it now uses `bell_shape(meta)`, as the server's ray trace and collision already did. `mc_update::COMPAT` 43 -> 44.
+
+Round 3 (user 2026-11-19): every work item a villager holds is lowered 1.75 model px (`HELD_LOWER`, body frame before the arms' turn, so babies scale it and strokes carry it); meals at the mouth (`in_hands` false) are untouched.

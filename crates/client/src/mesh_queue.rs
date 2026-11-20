@@ -194,6 +194,13 @@ struct VisTable {
     overflow: bool,
     /// The most columns the log keeps (`log_max_for`).
     log_max: usize,
+    /// RD80-MOVE-2: a stamp per region of 8 x 8 columns (direct-mapped, `region_mask`): a new number from `region_clock` whenever any mirrored column of the
+    /// region (or a column that hashes to the same stamp) is stored with other flags, released, or the table is made again. The same stamp again means the
+    /// region's mirrored flags are what they were (`MeshQueue::region_stamp`; the cull skips a region that was settled at that stamp).
+    region_rev: Vec<u64>,
+    region_mask: i32,
+    region_shift: u32,
+    region_clock: u64,
 }
 
 /// CLIENT-PERF-6 A: the read-only part of a cull (`MeshQueue::cull_view`): what [`MeshQueue::cull_classified_part`] decides per column, made without writing,
@@ -219,8 +226,11 @@ pub struct CullPlan {
 impl CullView<'_> {
     /// The plan of each of `columns` that the cull does something for, in `out`: exactly the tests and flags of `cull_classified_part` (a column it leaves
     /// alone has no plan; a column that has no mirror entry gets one even when no section is tested, for the mirror's store).
-    pub fn plan(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, visible_in: &(impl Fn(Key) -> bool + ?Sized), out: &mut Vec<CullPlan>) {
+    /// Returns how many of the columns it did not leave alone by the first test (a mirrored column whose class matches what it shows): 0 means that the same
+    /// flags, class and columns again leave all of them alone (RD80-MOVE-2).
+    pub fn plan(&self, columns: &[(i32, i32)], mut class_of: impl FnMut(i32, i32, i32, i32) -> Class, visible_in: &(impl Fn(Key) -> bool + ?Sized), out: &mut Vec<CullPlan>) -> usize {
         let (min, rows) = (self.min, self.rows);
+        let mut worked = 0usize;
         let all = (1u64 << rows) - 1;
         let default = ColStates::default();
         for &(x, z) in columns {
@@ -237,6 +247,7 @@ impl CullView<'_> {
                     whole = Some(c);
                 }
             }
+            worked += 1;
             let states = self.state.get(&(x, z)).unwrap_or(&default);
             let (sx, sz) = (x.rem_euclid(self.count), z.rem_euclid(self.count));
             let mut need = 0u64;
@@ -273,6 +284,7 @@ impl CullView<'_> {
             }
             out.push(CullPlan { x, z, need, show });
         }
+        worked
     }
 }
 
@@ -287,7 +299,7 @@ fn log_max_for(count: i32) -> usize {
 
 impl VisTable {
     fn new(count: i32) -> Self {
-        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0, log: Vec::new(), log_epoch: 0, overflow: true, log_max: LOG_MAX };
+        let mut t = Self { cols: Vec::new(), mask: 0, shift: 0, epoch: 0, log: Vec::new(), log_epoch: 0, overflow: true, log_max: LOG_MAX, region_rev: Vec::new(), region_mask: 0, region_shift: 0, region_clock: 0 };
         t.resize(count);
         t
     }
@@ -302,6 +314,33 @@ impl VisTable {
         self.epoch += 1;
         self.overflow = true;
         self.log_max = log_max_for(count);
+        // (regions of 8 columns: a side of count / 8 + 2 regions, rounded up to a power of two; a window's regions never share a stamp unless it is larger than this)
+        let rside = ((count.max(1) as u32) / 8 + 2).next_power_of_two();
+        self.region_shift = rside.trailing_zeros();
+        self.region_mask = rside as i32 - 1;
+        self.region_clock += 1;
+        let stamp = self.region_clock;
+        self.region_rev.clear();
+        self.region_rev.resize((rside as usize) * (rside as usize), stamp);
+    }
+
+    #[inline]
+    fn region_index(&self, rx: i32, rz: i32) -> usize {
+        (((rx & self.region_mask) << self.region_shift) | (rz & self.region_mask)) as usize
+    }
+
+    /// The stamp of the region `(rx, rz)` (columns `rx * 8 ..` / `rz * 8 ..`).
+    fn region_stamp(&self, rx: i32, rz: i32) -> u64 {
+        self.region_rev.get(self.region_index(rx, rz)).copied().unwrap_or(0)
+    }
+
+    /// Something about column `(x, z)`'s mirrored entry changed: its region gets a new stamp.
+    fn bump_region(&mut self, x: i32, z: i32) {
+        self.region_clock += 1;
+        let (i, c) = (self.region_index(x >> 3, z >> 3), self.region_clock);
+        if let Some(r) = self.region_rev.get_mut(i) {
+            *r = c;
+        }
     }
 
     /// Notes that column `(x, z)`'s mirrored `hidden` mask changed (or the entry now holds another column / none).
@@ -330,11 +369,13 @@ impl VisTable {
         let i = self.index(x, z);
         let Some(e) = self.cols.get_mut(i) else {
             self.changed(x, z);
+            self.bump_region(x, z);
             return;
         };
         if e.z != VIS_NONE && (e.x, e.z) != (x, z) {
             // (a column the mirror cannot hold: the map answers for it, and whatever it was written to must reach the bitmap too)
             self.changed(x, z);
+            self.bump_region(x, z);
             return;
         }
         let (mut hidden, mut ne) = (0u64, 0u64);
@@ -343,9 +384,13 @@ impl VisTable {
             ne |= u64::from(!st.is_empty()) << sy;
         }
         let moved = (e.x, e.z, e.hidden) != (x, z, hidden);
+        let other = (e.x, e.z, e.hidden, e.ne) != (x, z, hidden, ne);
         *e = VisCol { x, z, hidden, ne };
         if moved {
             self.changed(x, z);
+        }
+        if other {
+            self.bump_region(x, z);
         }
     }
 
@@ -356,6 +401,7 @@ impl VisTable {
             *e = VIS_FREE;
         }
         self.changed(x, z);
+        self.bump_region(x, z);
     }
 }
 
@@ -401,6 +447,8 @@ pub struct MeshQueue {
     scan_only: bool,
     /// The flags by column, one per section y (a column's entry holds the defaults until a section is touched: the same as absent).
     state: HashMap<(i32, i32), ColStates>,
+    /// RD80-MOVE-2: moves whenever a column is added to `state` or columns are dropped from it (which columns have flags, not what the flags are).
+    state_keys: u64,
     /// PERF-GEN-2: the dense mirror of `state`'s `visible` / empty flags (`VisTable`); every write of `state` stores its column here.
     vis: VisTable,
     /// `cullStep`.
@@ -521,6 +569,7 @@ impl MeshQueue {
             #[cfg(test)]
             scan_only: false,
             state: HashMap::default(),
+            state_keys: 0,
             vis: VisTable::new(chunk_count),
             cull_step: 0,
             state_rev: 0,
@@ -761,6 +810,7 @@ impl MeshQueue {
         self.col_index.clear();
         self.dirty_count = 0;
         self.state.clear();
+        self.state_keys += 1;
         self.state_rev += 1;
         self.vis.resize(chunk_count);
         if let Some(g) = self.gate.as_mut() {
@@ -811,6 +861,11 @@ impl MeshQueue {
         };
         debug_assert_eq!(seen, slow(), "the visible mirror differs at {key:?}");
         seen
+    }
+
+    /// RD80-MOVE-2: the stamp of the region of 8 x 8 columns `(rx, rz)` (see `VisTable::region_rev`).
+    pub fn region_stamp(&self, rx: i32, rz: i32) -> u64 {
+        self.vis.region_stamp(rx, rz)
     }
 
     /// PERF-GEN-3: moves when any section's `visible` flag may have changed (see `VisTable::epoch`).
@@ -1029,7 +1084,7 @@ impl MeshQueue {
             changed |= g.settle.remove(&key).is_some();
             changed |= g.parked.remove(&key).is_some();
         }
-        let st = &mut self.state.entry((key.0, key.2)).or_default()[sy];
+        let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[sy];
         changed |= !(st.compiled && st.layers_empty);
         st.compiled = true;
         st.layers_empty = true;
@@ -1409,6 +1464,7 @@ impl MeshQueue {
             }
         }
         self.state.retain(|&(x, z), _| !gone(x, z));
+        self.state_keys += 1;
         self.state_rev += 1;
         self.ringed.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
@@ -1640,7 +1696,7 @@ impl MeshQueue {
                     if let Some((c, s)) = prev {
                         vis.store(c.0, c.1, s, rows as usize);
                     }
-                    self.state.entry(col).or_default()
+                    Self::col_entry(&mut self.state, &mut self.state_keys, col)
                 }
             };
             let st = &mut states[y as usize];
@@ -1689,7 +1745,7 @@ impl MeshQueue {
                     whole = Some(c);
                 }
             }
-            let states = self.state.entry((x, z)).or_default();
+            let states = Self::col_entry(&mut self.state, &mut self.state_keys, (x, z));
             // the sections `cull` tests: not empty, and not visible or in this frame's 1/16
             let (sx, sz) = (x.rem_euclid(count), z.rem_euclid(count));
             let mut need = 0u64;
@@ -1736,7 +1792,7 @@ impl MeshQueue {
     pub fn apply_cull_plans(&mut self, plans: impl Iterator<Item = CullPlan>) {
         let rows = self.sy_count;
         for p in plans {
-            let states = self.state.entry((p.x, p.z)).or_default();
+            let states = Self::col_entry(&mut self.state, &mut self.state_keys, (p.x, p.z));
             for sy in 0..rows {
                 if p.need >> sy & 1 != 0 {
                     states[sy as usize].visible = p.show >> sy & 1 != 0;
@@ -1749,6 +1805,22 @@ impl MeshQueue {
     /// `cullStep++`: the end of a cull made of [`MeshQueue::cull_classified_part`]s.
     pub fn end_cull(&mut self) {
         self.cull_step = self.cull_step.wrapping_add(1);
+    }
+
+    /// RD80-MOVE-2: see `state_keys`.
+    pub fn state_keys_generation(&self) -> u64 {
+        self.state_keys
+    }
+
+    /// The column's flags, made (the defaults) when it has none: `state.entry(k).or_default()` that notes the new column.
+    fn col_entry<'a>(state: &'a mut HashMap<(i32, i32), ColStates>, keys: &mut u64, k: (i32, i32)) -> &'a mut ColStates {
+        match state.entry(k) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                *keys += 1;
+                v.insert(ColStates::default())
+            }
+        }
     }
 
     /// The number of columns with flags (after a cull of every loaded column: the loaded ones plus those whose chunk is gone).
@@ -1774,7 +1846,7 @@ impl MeshQueue {
     pub fn recycle_section(&mut self, key: Key, loaded: bool) {
         if loaded || self.state.contains_key(&(key.0, key.2)) {
             let iy = self.iy(key.1);
-            self.state.entry((key.0, key.2)).or_default()[iy] = State { visible: false, compiled: false, layers_empty: true };
+            Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy] = State { visible: false, compiled: false, layers_empty: true };
             self.sync_col(key.0, key.2);
         }
         if loaded {
@@ -1815,7 +1887,7 @@ impl MeshQueue {
     /// A section was compiled: `RenderChunk.compile` sets `compiled` and the layers' emptiness.
     pub fn compiled(&mut self, key: Key, layers_empty: bool) {
         let iy = self.iy(key.1);
-        let st = &mut self.state.entry((key.0, key.2)).or_default()[iy];
+        let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
         self.stats.empty += layers_empty as u64;

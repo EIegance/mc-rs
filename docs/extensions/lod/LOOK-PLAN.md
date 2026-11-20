@@ -175,6 +175,11 @@ and spawn as the LK-0..LK-4 truth at 32, so a view is comparable with `truth/<sc
 3. **Level 0 (next to the real chunks, one voxel per block): real block textures (per block, as before), NO noise / grain at all.**
 4. **Coarse leaves: opaque far leaves** instead of the hashed-alpha speckle, if it looks right.
 5. (cache slice) **Client-built LOD on servers without the LOD service: keep on disk per server + seed stamp, regenerate only stale.**
+6. **(2026-11-19, load-in) Nearby LODs are invisible until they are resolved to more detail than the big blocks; the big blocks are for further away.** User:
+   "otherwise the illusion is broken." While the fine meshes of a near node load, nothing is drawn there (sky / fog; the real chunks or the far ring still draw). A coarse
+   ancestor may stand in for missing children only where it is the right size for the ground: at most ONE level coarser than the distance allows and itself level 3 or
+   more (`render-vk` `CullPass::too_coarse`, mirrored in `lod_cull.wgsl`); levels 0 to 2 never stand in. Loading order: the near ground first (the mesh queue orders the
+   ancestors with the leaves by distance; 128 uploads a tick), so the hidden area fills in fast. (`docs/decisions/pending/lod-loadin.md`)
 
 Cache (lod-keep-cache), details of answer 5:
 
@@ -187,3 +192,6 @@ Cache (lod-keep-cache), details of answer 5:
 - **Seed-made sections and worldgen changes:** "cache of purely seed-generated chunks should be wiped when a server makes any world gen changes, like a content pack; this keeps it
   accurate and trims space." A changed generator config (content pack, worldgen version, seed or bounds) detected on connect wipes the seed-made sections of the cache; sections
   ingested from real chunks are kept (and only marked stale as for a sampler bump).
+
+## User answers 2026-11-19
+- **Far snowy forests match the real trees:** leaf-coloured sides, white-flecked tops (supersedes "full white far" of the 2026-11-10 / 2026-11-18 answers). Built in `lod.wgsl` (lod-look-2): a cold far leaf top is a flat white (cap 0.65), its sides keep the leaf's own dark green. The grey-white mass seen in far snow crops is seed-frozen ground (item 3), not leaves.

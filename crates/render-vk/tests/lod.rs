@@ -367,6 +367,50 @@ fn the_lod_overlaps_the_covered_chunks_by_a_band_on_all_four_edges() {
     e.finish();
 }
 
+/// lod-look-2: the black dashes on open water at the ring. The real water at the outer edge of the loaded chunks can sit under the LOD's surface, so the LOD water top
+/// stays over the last stretch of covered columns beside an uncovered one (as far in as the step needs at the ray's angle); beside another covered column, and
+/// further in, it is cut as before. A slab of water 2 voxels thick, the exact chunk (1, 1) = blocks 16..31 covered, a camera 2 blocks over the surface and 10 away.
+#[test]
+fn the_water_top_stays_over_the_last_covered_columns_beside_an_uncovered_one() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    // (a slab of water with nothing under it: a cut leaves the sky, so what is drawn is only the water top)
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 16..18 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = voxel::pack(WATER << 4, 1, 0xF0);
+            }
+        }
+    }
+    let s = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, v, &table());
+    upload(&r, &s);
+    let window = [-128, -128];
+    let surface = 18.0 - 1.0 / 9.0;
+    let shoot = |r: &mut LodReplay, tx: f64, tz: f64| {
+        let (cx, cz) = (tx + 10.0, tz - 0.37);
+        let p = params((cx, surface + 2.0, cz), [((tx - cx) / 2.0) as f32, -1.0, ((tz - cz) / 2.0) as f32], &lm);
+        let (f, _) = r.render(SKY, &p).unwrap();
+        px(&f, W / 2, H / 2)
+    };
+    // chunk (1, 1) covered, (0, 1) not: the plane x = 16 is a cover edge; the band is w = 0.25 * 10 / 2 = 1.25 blocks
+    let mut covered = lod::new_mask();
+    lod::mask_set(&mut covered, window, 1, 1);
+    r.lod.set_cover(window, &covered);
+    let near = shoot(&mut r, 16.5, 24.3);
+    assert!(!is_sky(near), "the water top is drawn 0.5 blocks inside the edge: {near:?}");
+    let inside = shoot(&mut r, 22.0, 24.3);
+    assert!(is_sky(inside), "and cut 6 blocks inside it: {inside:?}");
+    // the same plane between two covered chunks: cut up to the plane
+    lod::mask_set(&mut covered, window, 0, 1);
+    r.lod.set_cover(window, &covered);
+    let between = shoot(&mut r, 16.5, 24.3);
+    assert!(is_sky(between), "the water between two covered chunks is cut: {between:?}");
+    drop(r);
+    e.finish();
+}
+
 /// Seam fix: a cut wall (`FLAG_CUT`) closes the open cut of the cover mask. The ground is 16 high, the chunk column x 0..15 is covered by the exact renderer, the camera
 /// stands over it looking down at the plane x = 16: the ground's face there is hidden inside the LOD (stone against stone) and the ray enters the open LOD volume, where
 /// every face is a back face: the sky. With the cut wall it ends on the stone; with nothing covered the wall is discarded and the picture is the plain one's.
@@ -638,7 +682,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
                 assert!(over <= 1, "overlap at ({x}, {z})");
             }
         }
-        // the camera moved 13 blocks and a fifth of the leaves is not ready: still no overlap, and ground that had a ready chain still shows
+        // the camera moved 13 blocks and a fifth of the leaves is not ready: still no overlap, and ground that had a ready chain still shows unless its stand-in is too coarse
         let (cf2, fr2) = split_camera((cam.0 + 13.0, 64.0, cam.1 - 7.0));
         let moved = CullPass { cam_floor: cf2, cam_frac: fr2, ..pass.clone() };
         let mut partial = NodeSet::default();
@@ -652,7 +696,15 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
             let (x0, z0, x1, z1) = l.rect();
             for (x, z) in [(x0, z0), (x1 - 1, z1 - 1), ((x0 + x1) / 2, (z0 + z1) / 2)] {
                 let over = kept.iter().filter(|k| (k.rect().0..k.rect().2).contains(&x) && (k.rect().1..k.rect().3).contains(&z)).count();
-                assert_eq!(over, 1, "q {q}: ({x}, {z}) is covered {over} times after the camera moved with unready leaves");
+                assert!(over <= 1, "q {q}: ({x}, {z}) is covered {over} times after the camera moved with unready leaves");
+                // (user rule 2026-11-19: a stand-in that is too coarse for its distance draws nothing: a hole is allowed only where the ground's chain holds such a node)
+                if over == 0 {
+                    let chain_too_coarse = (l.level..=sp.top_level).any(|lv| {
+                        let (cx, cz) = (x >> (5 + lv), z >> (5 + lv));
+                        moved.too_coarse(lv as u32, cx as i32, cz as i32)
+                    });
+                    assert!(chain_too_coarse, "q {q}: ({x}, {z}) is a hole although no stand-in over it is too coarse");
+                }
             }
         }
     }

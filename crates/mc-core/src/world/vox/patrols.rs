@@ -224,9 +224,12 @@ impl World {
         if guards.is_empty() {
             return;
         }
+        // the guard shifts (`shifts.rs`): only the night watch goes out in a patrol; the day watch rests tonight (a full-moon night has no shifts)
+        let (day, tod) = (self.day_time / 24000, (self.day_time % 24000) as i32);
+        let watch: Vec<u64> = self.vox.as_ref().map_or_else(Vec::new, |v| v.villages[vi].guard_watch.clone());
         let members: Vec<Member> = guards
             .iter()
-            .filter(|g| eligible(cfg, &g.g))
+            .filter(|g| eligible(cfg, &g.g) && super::shifts::is_night_watch(cfg, day, tod, &watch, crate::vox_ext::beats::uuid_hash(g.uuid)))
             .map(|g| Member { key: g.eid, patrol: g.g.patrol, rank: g.g.rank, merit: g.g.merit, hired: g.g.hired, uuid: g.uuid })
             .collect();
         let assigns = ranks::form(cfg, &members);

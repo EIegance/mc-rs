@@ -14,6 +14,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod day;
+pub mod detour;
 pub mod archers;
 pub mod deliver;
 pub mod duty;
@@ -44,6 +45,7 @@ pub mod rules;
 pub mod scaffold;
 pub mod scan;
 pub mod schedule;
+pub mod shifts;
 pub mod show;
 pub mod sleep;
 pub mod stand;
@@ -86,9 +88,13 @@ mod fletcher_tests;
 #[cfg(test)]
 mod guard_fix_tests;
 #[cfg(test)]
+mod shift_tests;
+#[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
+#[cfg(test)]
+mod balcony_tests;
 #[cfg(test)]
 mod intent_tests;
 #[cfg(test)]

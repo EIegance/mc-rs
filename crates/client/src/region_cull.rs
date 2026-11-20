@@ -60,6 +60,13 @@ impl<'a> RegionCuller<'a> {
         self.frustum.classify_at(self.cam, lo, hi)
     }
 
+    /// RD80-MOVE-2: the class of the whole region `(rx, rz)` (every section of its 8 x 8 columns), the one `class` gives a full column of the region when
+    /// it is not `Straddle`.
+    pub fn region_class(&self, rx: i32, rz: i32) -> Class {
+        let (min, count) = self.span;
+        self.class_of_box(rx * REGION, rx * REGION + REGION - 1, rz * REGION, rz * REGION + REGION - 1, min, min + count)
+    }
+
     /// `class_of` of [`crate::mesh_queue::MeshQueue::cull_classified`]: the sections `y0..y1` of column `(x, z)`.
     pub fn class(&mut self, x: i32, z: i32, y0: i32, y1: i32) -> Class {
         let class = self.class_unchecked(x, z, y0, y1);
