@@ -231,13 +231,19 @@ impl World {
         let (rh, rv) = (view.rh, view.rv);
         let rows = view.rows.get_or_insert_with(|| {
             // (a villager's box within 64 x 24 of a position within `rh` x `rv` of `at` meets this box)
-            self.vox_villagers_near(f64::from(at.0), f64::from(at.1), f64::from(at.2), f64::from(rh + 64), f64::from(rv + 24))
-                .into_iter()
-                .filter_map(|id| match self.entity_map.get(&id) {
-                    Some(Entity::PathMob(m)) => m.vil.vox.as_deref().map(|v| ClaimRow { id, shape: m.base.shape, job: v.job, bed: v.bed }),
-                    _ => None,
-                })
-                .collect()
+            // (`vox_villagers_near` without the list of ids and the second lookup of each: the same villagers in the same order)
+            let (x, y, z, rh, rv) = (f64::from(at.0), f64::from(at.1), f64::from(at.2), f64::from(rh + 64), f64::from(rv + 24));
+            let mut rows = Vec::new();
+            self.for_each_in_box_of(&Aabb::new(x - rh, y - rv, z - rh, x + rh, y + rv, z + rh), section_class::MOB, |id, en| {
+                if let Entity::PathMob(m) = en {
+                    if m.kind == MobKind::Villager {
+                        if let Some(v) = m.vil.vox.as_deref() {
+                            rows.push(ClaimRow { id, shape: m.base.shape, job: v.job, bed: v.bed });
+                        }
+                    }
+                }
+            });
+            rows
         });
         let (x, y, z) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
         let b = Aabb::new(x - 64.0, y - 24.0, z - 64.0, x + 64.0, y + 24.0, z + 64.0);
