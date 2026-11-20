@@ -350,4 +350,98 @@ mod tests {
         assert!(mesh(&s, &n).quads() > 0);
         assert!(mesh(&empty, &Neighbors::default()).is_empty());
     }
+
+    /// V2-4 metric: the step at a level border in blocks, `mean |top(level L) - top(level L + 1)|` over every column, where `top` is the height the mesher draws the top
+    /// face at (the voxel's top before V2-4, `y + fill` now). Hills of 128 x 128 blocks through three levels (level 0 -> 1 -> 2 by the mip). Prints the numbers
+    /// (`--nocapture`); the new rule must at least halve the old step at both borders.
+    #[test]
+    fn the_level_border_step_halves_with_the_fill_plane() {
+        use crate::mip::downsample;
+        use std::collections::HashMap;
+        let t = table();
+        let ground = |x: i64, z: i64| -> i64 {
+            let (xf, zf) = (x as f64, z as f64);
+            (30.0 + 10.0 * (xf / 17.0).sin() * (zf / 23.0).cos() + 5.0 * (xf / 5.0 + zf / 7.0).sin() + 4.0 * (xf / 9.0).cos()).round() as i64
+        };
+        let mut l0: HashMap<SectionKey, Section> = HashMap::new();
+        for sx in 0..4 {
+            for sz in 0..4 {
+                for sy in 0..2 {
+                    let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+                    for z in 0..32usize {
+                        for x in 0..32usize {
+                            let h = ground(sx as i64 * 32 + x as i64, sz as i64 * 32 + z as i64);
+                            for y in 0..32usize {
+                                if (sy as i64 * 32 + y as i64) < h {
+                                    vox[index(x, y, z)] = v(STONE);
+                                }
+                            }
+                        }
+                    }
+                    let k = SectionKey::new(0, 0, sx, sy, sz);
+                    l0.insert(k, Section::from_voxels(k, Source::Real, 1, vox, &t));
+                }
+            }
+        }
+        let mut l1: HashMap<SectionKey, Section> = HashMap::new();
+        for px in 0..2 {
+            for pz in 0..2 {
+                let k = SectionKey::new(0, 1, px, 0, pz);
+                let kids: [Option<&Section>; 8] = std::array::from_fn(|i| l0.get(&k.child(i)));
+                l1.insert(k, downsample(k, &kids, &t));
+            }
+        }
+        let k2 = SectionKey::new(0, 2, 0, 0, 0);
+        let kids: [Option<&Section>; 8] = std::array::from_fn(|i| l1.get(&k2.child(i)));
+        let l2 = downsample(k2, &kids, &t);
+        // the drawn top of voxel column (x, z) of a section stack (one row), in blocks, with the voxel size `size`; `fill` false = the voxel's top
+        let top = |sec: &Section, x: usize, z: usize, size: f64, fill: bool| -> f64 {
+            for y in (0..32usize).rev() {
+                if t.is_opaque(sec.get(x, y, z)) {
+                    let f = if fill { quant16(sec.fill_at(index(x, y, z), &t)) as f64 / 16.0 } else { 1.0 };
+                    // (a lowered top only when nothing opaque is above, which the scan from above guarantees)
+                    return (y as f64 + f) * size;
+                }
+            }
+            0.0
+        };
+        let mut report = String::new();
+        let mut ratios = vec![];
+        for fill in [false, true] {
+            // level 1 -> 2: every level-1 column under its level-2 column
+            let (mut s12, mut n12) = (0.0, 0.0);
+            for c in l1.values() {
+                let (px, pz) = (c.key.x() as usize, c.key.z() as usize);
+                for z in 0..32usize {
+                    for x in 0..32usize {
+                        let (gx, gz) = (px * 32 + x, pz * 32 + z);
+                        let a = top(c, x, z, 2.0, fill);
+                        let b = top(&l2, gx / 2, gz / 2, 4.0, fill);
+                        s12 += (a - b).abs();
+                        n12 += 1.0;
+                    }
+                }
+            }
+            // level 0 -> 1
+            let (mut s01, mut n01) = (0.0, 0.0);
+            for (k, c) in l0.iter().filter(|(k, _)| k.y() == 0) {
+                for z in 0..32usize {
+                    for x in 0..32usize {
+                        let (gx, gz) = (k.x() as usize * 32 + x, k.z() as usize * 32 + z);
+                        let p = &l1[&SectionKey::new(0, 1, (gx / 64) as i32, 0, (gz / 64) as i32)];
+                        // (the level-0 stack of two rows: the top is in row 1 where the ground reaches it)
+                        let a = if let Some(up) = l0.get(&SectionKey::new(0, 0, k.x(), 1, k.z())).filter(|u| t.is_opaque(u.get(x, 0, z))) { 32.0 + top(up, x, z, 1.0, false) } else { top(c, x, z, 1.0, false) };
+                        let b = top(p, (gx % 64) / 2, (gz % 64) / 2, 2.0, fill);
+                        s01 += (a - b).abs();
+                        n01 += 1.0;
+                    }
+                }
+            }
+            report += &format!("fill {fill}: step L0|L1 {:.3} blocks, L1|L2 {:.3} blocks\n", s01 / n01, s12 / n12);
+            ratios.push((s01 / n01, s12 / n12));
+        }
+        println!("{report}");
+        assert!(ratios[1].0 < ratios[0].0 * 0.5, "L0|L1: {report}");
+        assert!(ratios[1].1 < ratios[0].1 * 0.5, "L1|L2: {report}");
+    }
 }
