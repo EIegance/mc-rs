@@ -210,9 +210,9 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64, start: i64) 
         }
         if t % 20 == 0 && !zs.is_empty() {
             // (the frame for the screenshot: guards fighting on both sides, the most of them)
-            // (a guard fights on a side when it and its target are 6+ blocks east or west of the heart)
+            // (a guard fights on a side when it and its target are 2.5+ blocks east or west of the heart)
             let side = |east: bool| {
-                let on = |x: f64| if east { x > 6.0 } else { x < -6.0 };
+                let on = |x: f64| if east { x > 2.5 } else { x < -2.5 };
                 gids.iter()
                     .filter(|&&g| match w.entity_map.get(&g) {
                         Some(Entity::PathMob(m)) => on(m.base.x) && m.mob.attack_target.filter(|t| zs.contains(t)).is_some_and(|t| on(at(&w, t).0)),
