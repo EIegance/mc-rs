@@ -101,7 +101,7 @@ pub(super) fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, std
             let streak = if (px - qx).hypot(pz - qz) < 0.2 && (px - 0.5).hypot(pz - 0.5) < 3.0 { streak + 1 } else { 0 };
             prev.insert(*id, (px, pz, streak));
             if streak >= 3 && ph != PHASE_CHEST {
-                tag("idles at the bell");
+                tag(&format!("idles at the bell at ({px:.1},{pz:.1}) goal {:?} t{t}", goal_cells(&w, *id)));
             }
         }
     }
