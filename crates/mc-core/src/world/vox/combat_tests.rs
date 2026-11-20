@@ -242,22 +242,29 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
 /// The end-to-end siege (the numbers are in the report and GUARDS-DESIGN.md section 10).
 #[test]
 fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
-    let (mut lines, mut head) = (vec![], vec![]);
+    let report = std::env::var("VOXCOMBAT_REPORT").ok();
+    let (mut lines, mut tail) = (vec![], vec![]);
     for (g, z) in [(6, 6), (6, 10), (4, 8)] {
         let s = siege(g, z, 3600);
-        if g == 4 {
-            head.push(s.timeline.join("\n"));
-        }
-        if z == 6 {
-            head.push(format!("SCENE {}", s.scene));
-        }
         lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
             s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max));
+        if report.as_deref() == Some("2") && g == 4 {
+            tail.push(s.timeline.join("\n"));
+        }
+        if z == 10 {
+            tail.push(format!("SCENE {}", s.scene));
+        }
+        if report.is_none() {
+            let l = lines.last().expect("a line");
+            assert_eq!(s.villagers_dead, 0, "no villager dies: {l}");
+            assert!(s.cleared_at.is_some(), "the guards clear the village: {l}");
+            assert!(s.gear_toggles_max <= 2, "no gear loop: {l}");
+            assert!(s.switches_per_s < 0.1 && s.look_aways_per_s < 0.15, "the guards keep their focus: {l}");
+        }
     }
-    head.append(&mut lines);
-    let lines = head;
-    // (the numbers of the report: `--env VOXCOMBAT_REPORT=1` prints them as the failure, the test harness hides a passing test's output)
-    if std::env::var_os("VOXCOMBAT_REPORT").is_some() {
+    // (the numbers of the report: `--env VOXCOMBAT_REPORT=1` prints them as the failure, the test harness hides a passing test's output; 2 adds a timeline)
+    if report.is_some() {
+        lines.append(&mut tail);
         panic!("REPORT\n{}", lines.join("\n"));
     }
 }
