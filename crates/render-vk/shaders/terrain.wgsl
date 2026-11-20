@@ -527,9 +527,12 @@ fn seam_light(f: VertexOut) -> vec2<f32> {
 
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv, f.uv_px, true);
-    // the lightmap: the texture matrix of GameRenderer.enableLightMap, (coordinate + 8) / 256
-    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    let abl = u32(pass_u.dyn_cones[31].w);
+    var t = vec4<f32>(0.6, 0.7, 0.5, 1.0);
+    if (abl & 2u) == 0u { t = atlas_color(f.uv, f.uv_px, true); }
+    var lm = vec4<f32>(0.8, 0.8, 0.8, 1.0);
+    if (abl & 4u) == 0u { lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0); }
+    if (abl & 1u) != 0u { return vec4<f32>(0.5, 0.6, 0.4, 1.0); }
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
@@ -630,8 +633,12 @@ fn fs_ms(f: VertexOut) -> MsOut {
 // the shader (early-Z).
 @fragment
 fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
-    let t = atlas_color(f.uv, f.uv_px, false);
-    var lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0);
+    let abl = u32(pass_u.dyn_cones[31].w);
+    var t = vec4<f32>(0.6, 0.7, 0.5, 1.0);
+    if (abl & 2u) == 0u { t = atlas_color(f.uv, f.uv_px, false); }
+    var lm = vec4<f32>(0.8, 0.8, 0.8, 1.0);
+    if (abl & 4u) == 0u { lm = textureSampleLevel(light_tex, light_sampler, (seam_light(f) + vec2<f32>(8.0)) * (1.0 / 256.0), 0.0); }
+    if (abl & 1u) != 0u { return vec4<f32>(0.5, 0.6, 0.4, 1.0); }
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
@@ -654,6 +661,7 @@ fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
 }
 
 fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
+    if (u32(pass_u.dyn_cones[31].w) & 8u) != 0u { return c; }
     let mode = pass_u.fog.w;
     let dist = f.fog_dist;
     var k = 1.0;

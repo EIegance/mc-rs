@@ -385,6 +385,13 @@ pub fn uniform_bytes_mode(p: &PassParams, curve: &crate::fog_curve::Curve, water
             }
         }
     }
+    {
+        // GPUCOST2 EXPERIMENT (not for landing): MC_GC2_ABL bitmask into the last cone's w
+        static ABL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let abl = *ABL.get_or_init(|| std::env::var("MC_GC2_ABL").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+        let at = UNIFORM_SIZE - 16 - 4;
+        out[at..at + 4].copy_from_slice(&(abl as f32).to_le_bytes());
+    }
     out
 }
 
