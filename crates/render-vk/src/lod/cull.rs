@@ -320,13 +320,35 @@ pub struct Selection {
     pub max_distance: f32,
     /// V2 thin dither: the level hand-over cross-fades over [`DITHER_START`]..1 of the switch distance (opaque layer). The renderer clears it for `MC_LOD_DITHER=0`.
     pub dither: bool,
+    /// LOD cache fix H1: the zoom factor the applied plan was selected with (1: no view cone). The frame's own factor is in `focal_px`; the load-in `too_coarse`
+    /// test judges by the smaller of the two ([`Selection::too_coarse_focal_px`]), so a zoom press (or a plan whose cone was cut to its budget) never hides a leaf
+    /// the plan keeps.
+    pub plan_factor: f32,
+    /// LOD cache fix H1: the focal length the `too_coarse` test runs with (0 = `focal_px`). Set by the renderer's frame selection.
+    pub too_coarse_focal_px: f32,
+}
+
+impl Selection {
+    /// The focal length `too_coarse` judges with: the frame's own when the frame selection did not set one.
+    pub fn coarse_focal(&self) -> f32 {
+        if self.too_coarse_focal_px > 0.0 {
+            self.too_coarse_focal_px
+        } else {
+            self.focal_px
+        }
+    }
 }
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, plan_factor: 1.0, too_coarse_focal_px: 0.0 }
     }
 }
+
+/// LOD cache fix M1: the slack (blocks) the `too_coarse` test gives the distance and the cover gap: the plan is made at the player's position of up to
+/// 2 x `REPLAN_BLOCKS` ago (the client replans every 16 blocks; one more for a late plan), so a node the player just walked into the switch distance of is still
+/// the plan's leaf. Mirrored by `COARSE_SLACK` in `lod_cull.wgsl`.
+pub const COARSE_SLACK: f32 = 32.0;
 
 impl CullPass {
     pub fn to_bytes(&self) -> [u8; CULL_UNIFORM_BYTES] {
@@ -359,7 +381,8 @@ impl CullPass {
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
         let dither = if sel.dither && self.layer == 0 { DITHER_START } else { 0.0 };
-        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, 0.0] {
+        // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's)
+        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, sel.quality_px / sel.coarse_focal().max(1.0)] {
             put(v.to_bits());
         }
         for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), u32::from(self.face_cull)] {
@@ -627,15 +650,21 @@ impl CullPass {
     /// its nearest point) and itself level 3 or more (a voxel of 8 blocks or more: the levels 0 to 2 of the near range never stand in, whatever the quality).
     /// Mirrored by `lod_cull.wgsl` `too_coarse`; an accepted node, and level 0, is never hidden.
     pub fn too_coarse(&self, level: u32, nx: i32, nz: i32) -> bool {
-        if level == 0 || self.accepted(level, nx, nz) {
+        if level == 0 {
+            return false;
+        }
+        // (the plan's own zoom factor and a slack for the plan's age: LOD cache fix H1 / M1; a node the frame accepts is accepted here too, the focal is smaller)
+        let ratio = self.select.quality_px / self.select.coarse_focal().max(1.0);
+        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac) + COARSE_SLACK;
+        let gap = self.cover_gap(level, nx, nz) + COARSE_SLACK;
+        let fine = |l: u32| (1u32 << l) as f32 <= ratio * d && gap > SEAM_L0 * (1u32 << (l - 1)) as f32;
+        if fine(level) {
             return false;
         }
         if level < 3 {
             return true;
         }
-        let l1 = level - 1;
-        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac);
-        !((1u32 << l1) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (l1 - 1)) as f32)
+        !fine(level - 1)
     }
 
     /// Whether the node of level `level` at (nx, nz) is the one drawn over its ground: ready, not refined, and every ancestor refined.
@@ -1075,7 +1104,7 @@ mod tests {
             layer: 0,
             arenas: 1,
             max_distance: 1e9,
-            select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max, dither: false },
+            select: Selection { enabled: true, quality_px: quality, focal_px: 771.0, top_level: 5, cover, max_distance: max, dither: false, ..Selection::default() },
             segs: [[0; 2]; MAX_LAYER_ARENAS],
             face_cull: true,
             hiz: HizPass::default(),
@@ -1183,7 +1212,7 @@ mod tests {
             set.insert(l, x, z);
         }
         let k = kept(&p, &set, &nodes);
-        assert!(!p.accepted(1, 0, 0) && p.too_coarse(2, 0, 0) && p.too_coarse(3, 1, 1));
+        assert!(!p.accepted(1, 0, 0) && p.too_coarse(2, 0, 0) && p.too_coarse(3, 0, 1));
         assert!(!k.iter().any(|&(l, nx, nz)| (10 >> (5 + l)) == nx && (10 >> (5 + l)) == nz), "no giant voxel over the camera: {k:?}");
         // far away the same nodes are accepted and drawn
         assert!(k.iter().any(|&(l, nx, nz)| (1000 >> (5 + l)) == nx && (1000 >> (5 + l)) == nz), "the far ground is still drawn: {k:?}");
@@ -1207,13 +1236,55 @@ mod tests {
         for &(l, x, z) in &all_nodes(0, 0, 2) {
             coarse.insert(l, x, z);
         }
-        assert!(!p.accepted(3, 2, 2) && !p.too_coarse(3, 2, 2) && p.too_coarse(3, 1, 1));
+        assert!(!p.accepted(3, 2, 2) && !p.too_coarse(3, 2, 2) && p.too_coarse(3, 0, 1));
         let k3 = kept(&p, &coarse, &all_nodes(0, 0, 2));
         assert!(k3.contains(&(3, 2, 2)), "one level too coarse stands in: {k3:?}");
-        assert!(!k3.contains(&(3, 1, 1)), "{k3:?}");
+        assert!(!k3.contains(&(3, 0, 1)), "{k3:?}");
         // the seam: level 2 touching the cover is hidden whatever the distance, level 1 touching the cover is not accepted either
         let q = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
         assert!(q.too_coarse(2, 4, 0) && q.too_coarse(1, 8, 0) && !q.too_coarse(1, 9, 0));
+    }
+
+    #[test]
+    fn a_zoomed_frame_keeps_the_leaves_of_the_plan_it_applies() {
+        // LOD cache fix H1: zoom 4 on the frame; the plan was made without a cone (or its cone was cut to the node budget): factor 1. A level-2 leaf of the base
+        // plan (accepted from 1542 blocks) is not accepted by the frame's focal, but it is the plan's leaf: it must stay drawn, not hide for the whole zoom.
+        let mut p = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
+        let nodes = all_nodes(1, 0, 3);
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        assert!(p.accepted(2, 13, 0) && !p.too_coarse(2, 13, 0), "not zoomed: accepted");
+        p.select.focal_px = 771.0 * 4.0;
+        assert!(!p.accepted(2, 13, 0), "the frame's focal does not accept it");
+        // (the frame selection before the fix judged by the frame's own focal)
+        assert!(p.too_coarse(2, 13, 0), "without the plan's factor the leaf is hidden");
+        p.select.too_coarse_focal_px = 771.0 * 4.0f32.min(p.select.plan_factor);
+        assert!(!p.too_coarse(2, 13, 0), "with the plan's factor 1 it is not");
+        assert!(kept(&p, &set, &nodes).iter().any(|&(l, x, z)| (l, x, z) == (2, 13, 0)), "the plan's leaf stays drawn under the zoom");
+        // a plan that did refine to factor 4 there: the coarse node is hidden again (its children are the plan's leaves)
+        p.select.plan_factor = 4.0;
+        p.select.too_coarse_focal_px = 771.0 * 4.0f32.min(p.select.plan_factor);
+        assert!(p.too_coarse(2, 13, 0));
+        // the lanes the shader reads: sel.x the frame's ratio, sel.w the plan's
+        let w = |p: &CullPass, i: usize| f32::from_bits(u32::from_le_bytes(p.to_bytes()[4 * i..4 * (i + 1)].try_into().unwrap()));
+        assert!((w(&p, 40) - 2.0 / (771.0 * 4.0)).abs() < 1e-9 && (w(&p, 43) - 2.0 / (771.0 * 4.0)).abs() < 1e-9);
+        p.select.plan_factor = 1.0;
+        p.select.too_coarse_focal_px = 771.0;
+        assert!((w(&p, 40) - 2.0 / (771.0 * 4.0)).abs() < 1e-9 && (w(&p, 43) - 2.0 / 771.0).abs() < 1e-9, "sel.w = quality / the plan's focal");
+    }
+
+    #[test]
+    fn a_node_just_inside_its_switch_distance_stays_drawn_until_the_replan() {
+        // LOD cache fix M1: the level-1 switch at quality 2 / focal 771 is 771 blocks. A leaf at 762 blocks (the player walked 9 blocks since the plan) is still
+        // the plan's leaf; one 130 blocks inside the switch is not (the replan would have refined it long ago)
+        let p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        assert!(!p.accepted(1, 12, 0), "768 - 5.5: inside the switch");
+        assert!(!p.too_coarse(1, 12, 0), "within the slack");
+        assert!(p.too_coarse(1, 10, 0), "634 blocks: refined by any recent plan");
+        // the level-2 switch (1542) the same way
+        assert!(!p.too_coarse(2, 12, 0) && p.too_coarse(2, 9, 0));
     }
 
     #[test]
@@ -1436,7 +1507,7 @@ mod tests {
     fn the_neighbour_rule_opens_a_side_for_a_missing_coarser_or_finer_neighbour_only() {
         // a camera at the origin, quality 2 px at focal 771: accepted(l, d) = 2^l <= d / 385.5 (level 1 from 771 blocks, level 2 from 1542)
         let mut p = pass(0);
-        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0, dither: false };
+        p.select = Selection { enabled: true, quality_px: 2.0, focal_px: 771.0, top_level: 3, cover: None, max_distance: 100_000.0, dither: false, ..Selection::default() };
         let mut nodes = NodeSet::default();
         for x in 12..=16 {
             for z in -1..=1 {

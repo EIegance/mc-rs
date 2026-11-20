@@ -112,6 +112,8 @@ mod real {
             // (V2 thin dither: SHELVED, off unless `MC_LOD_DITHER` is set to something but `0` (look check integ-b18: no visible gain at the normal view, a stipple
             // on the silhouettes under a zoom); the renderer reads the same variable for the cell size)
             dither: dither_wanted(),
+            plan_factor: p.zoom_factor as f32,
+            too_coarse_focal_px: 0.0,
         }
     }
 

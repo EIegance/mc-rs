@@ -7,22 +7,16 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
-## TOP OF QUEUE (2026-11-19; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
-State: main 75ab38e20 (COMPAT 45 on main). Build 0.7.17 (895fa212, verify OK + screens 422/422) is on the user's PC; VERSION 0.7.18. Ledger: `U:/mcwt/reports/coord-night-notes-1111.md`.
+## TOP OF QUEUE (2026-11-20; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
+State: main cb8975d0c (COMPAT 46 on main). Build 0.7.18 (c4c23f68e, verify OK + screens 422/422) shipped 2026-11-20; VERSION 0.7.19. Ledger: `U:/mcwt/reports/coord-night-notes-1111.md`.
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
 | USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water (not applied) | S | user | open |
 | WORLDGEN-0005-RENAME | When the user installs 0.7.12+ and stops the server: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json back to 0005-206971192855eddd.json before its first start (user asked) | S | coordinator | open (user install; check if done) |
-| IBM-VM-DELETE | Delete the IBM VM `ibm` ~2026-11-20 ($200 credit); never STOP it (NVMe wiped); move running agents' work off first | S | coordinator | todo (11-20) |
 | ORACLE-DISK | Oracle VM (193 GB) can't hold a full preland (~96 GB a target) - prelands there die ENOSPC; grow it or use it only for oracle captures (user call) | S | user | open |
-| SMOOTH-SKIES-ALWAYS | Smooth Skies always on, no setting (user 11-19): row and UI removed; MC_SMOOTH_SKIES=0 debug off | S | Haiku | prelanding (8be99e61b; netio flake, merge main + re-preland) |
-| VOX-GUARD-SHIFTS | Guards: night / day watch shifts with own beds, no-bed nap at post, alarm wakes (user 11-19) | M | Sonnet | running (shots) |
-| RD80-MOVE-2 | Adaptive translucent sort + region cull while moving (RD80 walk/fly main thread) | M | Sonnet | running |
-| SRV-PERF-ENT2 | Entity working-copy clone (~14 % of town tick); farm cycles +3 % fixed by lookahead prefetch (a2bf7d83d) | M | Sonnet | needs town cycles over 5 interleaved runs + soundness note (safe lookahead preferred) |
-| NETIO-FLAKE | netio_threaded inline_vs_threaded flakes under VM load (3rd time): make deterministic | S | Sonnet | running |
-| LOD-LOADIN | Near LODs invisible until detailed; coarse blocks ~35 s after join; LOD snow where real chunks have none | M | Sonnet | running |
-| LOD-LOOK-2 | Far snowy forest grey noise + streaks; black dashes on water at the ring; mid forests lose gaps / trunks | M | Sonnet | running |
 | HDR | HDR highlights (user 11-18): not worth it unless doable well in one evening | L | user | parked (later, low) |
+| GPU-COST-2 | Lossless GPU: terrain fragment cost at 4K + one-pass fancy clouds | M | Sonnet | running |
+| LOD-CACHE-AUDIT | Read-only bug audit of the new LOD cache / load-in code -> U:/mcwt/reports/lod-cache-audit-1120.md | S | Opus | running |
 
 ## LOD V2 (docs/extensions/lod/V2-PLAN.md + answers rounds 1-3; tech: BEST-LOD-TECH.md, LOD-TECH-2-HORIZON.md, LOD-TECH-HARDENED.md; discrete GPUs only)
 Build order (HARDENED): rig -> seams + skirts -> fast refine + T7 -> format 4 bump -> T1 morph -> T4 -> T3 -> T2 GPU mesher -> zoom / population / T5 / gate. V2-0 rig landed (batch 12).

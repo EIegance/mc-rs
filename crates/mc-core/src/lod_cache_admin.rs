@@ -31,6 +31,29 @@ pub fn touch_used(dir: &Path) {
     let _ = std::fs::write(dir.join("used.txt"), b"");
 }
 
+/// The file in a cache folder a running game holds a lock on (LOD cache fix M3): two game processes appending to one store would overwrite each other's records.
+pub const LOCK_FILE: &str = "lock";
+
+/// Locks the cache folder `dir` (created when missing) for this process: the returned file holds the lock until it is dropped (or the process ends, however it
+/// ends). `ErrorKind::WouldBlock` when another process (or another open in this one) holds it. Any other error is the file system's.
+pub fn try_lock_dir(dir: &Path) -> io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join(LOCK_FILE))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "the cache folder is in use by a running game")),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Whether a running game holds the lock of the cache folder `dir` (false when it has none).
+pub fn is_locked(dir: &Path) -> bool {
+    match std::fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) {
+        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Err(_) => false,
+    }
+}
+
 /// True for a symlink and, on Windows, for any reparse point (junction, mount point, cloud placeholder): such an entry is never followed.
 fn is_link_meta(m: &std::fs::Metadata) -> bool {
     if m.file_type().is_symlink() {
@@ -65,8 +88,17 @@ fn remove_link(path: &Path) -> io::Result<()> {
 
 /// Deletes a directory tree without ever following a link: a link inside is removed as a link only.
 fn remove_tree(dir: &Path) -> io::Result<()> {
+    remove_tree_keeping(dir, None)
+}
+
+/// [`remove_tree`] leaving the entry `keep` (a file of the top folder) in place; the folder itself then stays.
+fn remove_tree_keeping(dir: &Path, keep: Option<&str>) -> io::Result<()> {
     for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
+        let e = e?;
+        if keep.is_some_and(|k| e.file_name() == k) {
+            continue;
+        }
+        let p = e.path();
         let m = std::fs::symlink_metadata(&p)?;
         if is_link_meta(&m) {
             remove_link(&p)?;
@@ -75,6 +107,9 @@ fn remove_tree(dir: &Path) -> io::Result<()> {
         } else {
             std::fs::remove_file(&p)?;
         }
+    }
+    if keep.is_some() {
+        return Ok(());
     }
     std::fs::remove_dir(dir)
 }
@@ -141,6 +176,12 @@ pub fn delete_entry(root: &Path, entry: &CacheEntry) -> io::Result<()> {
     if is_link_meta(&m) {
         remove_link(&target)?;
     } else if m.is_dir() {
+        // (M3: a folder a running game holds the lock of is not deleted: its store would lose the files under it; the lock is held while the files go)
+        let guard = try_lock_dir(&target)?;
+        let r = remove_tree_keeping(&target, Some(LOCK_FILE));
+        drop(guard);
+        r?;
+        let _ = std::fs::remove_file(target.join(LOCK_FILE));
         remove_tree(&target)?;
     } else {
         return Err(bad());
@@ -150,13 +191,16 @@ pub fn delete_entry(root: &Path, entry: &CacheEntry) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes every cache folder under `root`; returns how many.
+/// Deletes every cache folder under `root`; returns how many. A folder a running game holds the lock of stays (M3).
 pub fn delete_all(root: &Path) -> io::Result<usize> {
     let all = list(root);
     let mut n = 0;
     for e in &all {
-        delete_entry(root, e)?;
-        n += 1;
+        match delete_entry(root, e) {
+            Ok(()) => n += 1,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+            Err(err) => return Err(err),
+        }
     }
     Ok(n)
 }
@@ -211,6 +255,31 @@ mod tests {
             let t = SystemTime::now() - Duration::from_secs(days * 86_400);
             std::fs::OpenOptions::new().write(true).open(d.join("used.txt")).unwrap().set_modified(t).unwrap();
         }
+    }
+
+    #[test]
+    fn a_folder_a_running_game_holds_the_lock_of_is_not_deleted() {
+        // LOD cache fix M3
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        make(&root, "host_25565", "client-built-aa", 10, Some(1));
+        make(&root, "host_25565", "client-built-bb", 10, Some(2));
+        let held = try_lock_dir(&root.join("host_25565").join("client-built-aa")).unwrap();
+        assert!(is_locked(&root.join("host_25565").join("client-built-aa")) && !is_locked(&root.join("host_25565").join("client-built-bb")));
+        assert_eq!(try_lock_dir(&root.join("host_25565").join("client-built-aa")).unwrap_err().kind(), io::ErrorKind::WouldBlock, "a second writer is refused");
+        let l = list(&root);
+        let aa = l.iter().find(|e| e.world == "client-built-aa").unwrap().clone();
+        assert_eq!(delete_entry(&root, &aa).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(aa.path.join("d0").join("r.0.0.lod").is_file(), "nothing of it was deleted");
+        assert!(prune_older_than(&root, days(1), SystemTime::now() + Duration::from_secs(30 * 86_400)).iter().all(|e| e.world != "client-built-aa"));
+        // (the prune took the free one with it: made again)
+        make(&root, "host_25565", "client-built-bb", 10, Some(2));
+        assert_eq!(delete_all(&root).unwrap(), 1, "the other one goes");
+        assert!(aa.path.is_dir());
+        drop(held);
+        assert!(!is_locked(&aa.path));
+        delete_entry(&root, &aa).unwrap();
+        assert!(!aa.path.exists(), "the lock file goes with the folder once it is free");
     }
 
     #[test]

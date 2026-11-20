@@ -35,7 +35,7 @@ struct CullU {
     misc: vec4<u32>,
     // range squared, range, z: the plant cards' Chebyshev range in blocks (slice 5; 0 = the cards are not drawn)
     range: vec4<f32>,
-    // the level selection: x = quality / focal, y = the plan's range, z = the thin dither's start (a fraction of the switch distance; 0 = off)
+    // the level selection: x = quality / focal, y = the plan's range, z = the thin dither's start (a fraction of the switch distance; 0 = off), w = quality / the load-in test's focal
     sel: vec4<f32>,
     // x = selection enabled, y = top level, z = the plan has a cover, w = face culling (LOD-G6)
     selu: vec4<u32>,
@@ -170,15 +170,24 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
 
 // LOD load-in (cull.rs `too_coarse`): a node that is not fine enough for its distance is hidden instead of standing in for children that are not ready, unless it
 // is the right size for the ground: at most one level coarser than the distance allows (the level below it is accepted at its nearest point) and level 3 or more.
+// u.sel.w = quality / the focal of the plan's zoom factor (not the frame's: a zoom press keeps what the plan keeps); the distance and the cover gap get a slack
+// for the plan's age (cull.rs COARSE_SLACK).
+const COARSE_SLACK: f32 = 32.0;
+
 fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
-    if (level == 0u || accepted(level, nx, nz)) {
+    if (level == 0u) {
+        return false;
+    }
+    let d = node_dist(level, nx, nz) + COARSE_SLACK;
+    let gap = cover_gap(level, nx, nz) + COARSE_SLACK;
+    if (f32(1u << level) <= u.sel.w * d && gap > 32.0 * f32(1u << (level - 1u))) {
         return false;
     }
     if (level < 3u) {
         return true;
     }
     let l1 = level - 1u;
-    return !(f32(1u << l1) <= u.sel.x * node_dist(level, nx, nz) && cover_gap(level, nx, nz) > 32.0 * f32(1u << (l1 - 1u)));
+    return !(f32(1u << l1) <= u.sel.w * d && gap > 32.0 * f32(1u << (l1 - 1u)));
 }
 
 // a node that needs no drawing: wholly under the real chunks of the plan, or out of its range

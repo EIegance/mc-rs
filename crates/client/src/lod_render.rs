@@ -142,6 +142,8 @@ pub struct PlanInfo {
     pub max_distance: f64,
     /// The cover of the plan (blocks, end exclusive).
     pub cover: Option<(i64, i64, i64, i64)>,
+    /// L5: the zoom factor the plan's view cone was selected with (1: no cone; the budget may have cut it below the frame's).
+    pub zoom_factor: f64,
 }
 
 /// What the view is asked to show.
@@ -966,6 +968,7 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
     // listed first among the leaves, so the server is asked for them first)
     let planned = select_planned(sp, mc_lod::zoom::EXTRA_NODES);
     let zoomed = planned.zoomed;
+    let zoom_factor = planned.factor;
     let leaves = if zoomed.is_empty() {
         planned.leaves
     } else {
@@ -990,7 +993,7 @@ fn plan_job(store: &StoreHandle, epoch: u64, dim: i8, sp: &SelectParams, quality
         have.push(mc_lod::column::column_version(&parts));
         nodes.push((n, keys));
     }
-    let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover };
+    let info = PlanInfo { quality_px, focal_px: sp.focal_px, top_level: sp.top_level.min(mc_lod::MAX_LEVEL), max_distance: sp.max_distance, cover: sp.cover, zoom_factor };
     PlanResult { epoch, seq, have, nodes, leaves, info, zoom: sp.zoom, zoomed }
 }
 

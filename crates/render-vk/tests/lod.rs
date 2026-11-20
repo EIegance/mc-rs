@@ -663,6 +663,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
                 cover: Some([cover.0 as i32, cover.1 as i32, cover.2 as i32, cover.3 as i32]),
                 max_distance: 1280.0,
                 dither: false,
+                ..Selection::default()
             },
             segs: [[0; 2]; cull::MAX_LAYER_ARENAS],
             face_cull: true,
@@ -758,7 +759,7 @@ fn the_gpu_selection_keeps_what_the_reference_keeps_in_the_order_it_says_and_the
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
         r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
-    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false };
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, ..Selection::default() };
     r.lod.set_selection(sel);
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     p.max_distance = 700.0;
@@ -846,7 +847,7 @@ fn the_gpu_walk_draws_the_references_fade_copies_and_child_roles() {
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
         r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
-    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: true };
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: true, ..Selection::default() };
     r.lod.set_selection(sel);
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     p.max_distance = 700.0;
