@@ -162,6 +162,7 @@ pub const PROTECT_REGIONS: i32 = 2;
 /// The folder name of the client-built cache of the world a server's `MCRS|Gen` message describes: `client-built-<world>` (the seed and the bounds; not the generator
 /// config or the sampler version: a changed config wipes the seed-made sections inside the folder, a newer sampler replaces them lazily, and the real sections stay).
 /// `None` for a message that does not decode.
+#[cfg(test)]
 pub fn client_built_world_key(wire: &[u8]) -> Option<String> {
     SeedInfo::from_wire(wire).map(|i| format!("client-built-{:016x}", i.world64()))
 }
@@ -401,13 +402,8 @@ impl LodClient {
 
     /// The root of the client-built cache of the world `wire` describes (and `false`: no wipe), made from `default_root` (`lodcache/<server>/client-built`); the
     /// default root and `wipe` when the message does not decode. The folder is marked as used now (the launcher prunes the ones not used for a while).
-    pub fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool) {
-        let (root, wipe, _) = Self::keyed_root_of(default_root, wire, wipe);
-        (root, wipe)
-    }
-
-    /// [`LodClient::keyed_root`] and the world64 the folder was named by (`None` with the default root): the lineage of the opening wire (LOD cache fix L6).
-    fn keyed_root_of(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool, Option<u64>) {
+    /// Also the world64 the folder was named by (`None` with the default root): the lineage of the opening wire (LOD cache fix L6).
+    fn keyed_root(default_root: &Path, wire: &[u8], wipe: bool) -> (PathBuf, bool, Option<u64>) {
         let (Some(info), Some(server_dir)) = (SeedInfo::from_wire(wire), default_root.parent()) else { return (default_root.to_path_buf(), wipe, None) };
         let world64 = info.world64();
         let root = server_dir.join(format!("client-built-{world64:016x}"));
@@ -423,7 +419,7 @@ impl LodClient {
         std::thread::Builder::new()
             .name("lod-cache-key".into())
             .spawn(move || {
-                let (root, wipe, world64) = Self::keyed_root_of(&default_root, &wire, wipe);
+                let (root, wipe, world64) = Self::keyed_root(&default_root, &wire, wipe);
                 // (L6: the folder belongs to the world of THIS wire, whatever message the game reads while the cache opens)
                 *lineage.lock().unwrap_or_else(|e| e.into_inner()) = world64;
                 let r = match LodIngest::open_in_background(root, cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe) {
