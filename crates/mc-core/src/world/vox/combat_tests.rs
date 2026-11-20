@@ -127,7 +127,7 @@ pub(super) struct Siege {
 
 /// The siege: `guards` guards (levels 1-3) round the bell of a flat village, 8 adults and 3 children in their beds near the heart, `zombies` zombies coming
 /// from the east and the west at night (half each side). Runs until the last zombie dies or `limit` ticks.
-pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
+pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64, start: i64) -> Siege {
     let mut w = village_world();
     let mut gids = vec![];
     for i in 0..guards {
@@ -144,8 +144,7 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
     }
     w.ambient_darkness = 11;
     // the evening: the muster, the gear, the watches
-    run(&mut w, 11990, 1500);
-    let start = 13490;
+    run(&mut w, 11990, start - 11990);
     for k in 0..zombie_count {
         let side = if k % 2 == 0 { 1.0 } else { -1.0 };
         zombie_at(&mut w, side * 27.5, -6.5 + (k / 2) as f64 * 4.0);
@@ -254,14 +253,15 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
 fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
     let report = std::env::var("VOXCOMBAT_REPORT").ok();
     let (mut lines, mut tail) = (vec![], vec![]);
-    for (g, z) in [(6, 6), (6, 10), (4, 8)] {
-        let s = siege(g, z, 3600);
-        lines.push(format!("SIEGE guards {g} zombies {z}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
+    // (13490: the night patrol is out at the ring; 12290: the guards are at the muster by the bell, in the heart of the village)
+    for (g, z, start) in [(6, 6, 13490), (6, 10, 13490), (4, 8, 13490), (6, 10, 12290)] {
+        let s = siege(g, z, 3600, start);
+        lines.push(format!("SIEGE guards {g} zombies {z} at {start}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
             s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max));
-        if report.as_deref() == Some("2") && g == 4 {
+        if report.as_deref() == Some("2") && start == 12290 {
             tail.push(s.timeline.join("\n"));
         }
-        if z == 10 {
+        if start == 12290 {
             tail.push(format!("SCENE {}", s.scene));
         }
         if report.is_none() {
