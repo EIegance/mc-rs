@@ -85,7 +85,7 @@ def run(a):
     spec = SCR / "work" / f"spec-{a.tag}-{a.spot}-{a.view}.txt"
     spec.parent.mkdir(parents=True, exist_ok=True)
     # (warm = the stand; the run ends warm ticks after the join: it must cover the last picture and the ttd window)
-    spec.write_text(ls.spec_text(x, y, z, a.ticks, yaw, a.pitch, fly=0, speed=0.0, flyyaw=yaw, extra={"daytime": 6000, "clear": 1, "tail": 0}))
+    spec.write_text(ls.spec_text(x, y, z, a.ticks, yaw, a.pitch, fly=a.fly, speed=a.speed, flyyaw=yaw, extra={"daytime": 6000, "clear": 1, "tail": 0}))
     OUT.mkdir(parents=True, exist_ok=True)
     plan = [(t, OUT / f"{a.tag}-{a.spot}-rd{a.view}-t{t:04d}.png") for t in shots]
     for _, f in plan:
@@ -125,6 +125,8 @@ def main():
     p.add_argument("--x", type=float)
     p.add_argument("--z", type=float)
     p.add_argument("--cold", action="store_true")
+    p.add_argument("--fly", type=int, default=0)  # (ticks of flight after the --ticks stand; the pictures are taken at game ticks as in --shots)
+    p.add_argument("--speed", type=float, default=1.2)
     p.add_argument("--shots", default="100,240,440")
     p.add_argument("--ticks", type=int, default=1200)
     p.add_argument("--env", action="append", default=[])
