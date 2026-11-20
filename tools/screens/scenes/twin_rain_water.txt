@@ -1,0 +1,13 @@
+# GPU-TWIN-SKIP: rain over the water of the shore (the streaks are tested against the twin's depth)
+golden=glorder_outline_dry
+rustonly=1
+world=water_shore
+seed=1
+x=16.5
+y=8.6
+z=6.5
+yaw=0
+pitch=25
+time=6000
+weather=rain
+wait=200

@@ -55,3 +55,12 @@ lean fragment shader (the cost is geometry, not pixels; could still be stacked l
 ## Decisions (change freely)
 - No settings row: lossless, follows the `cp3_switch` precedent (like `vigskip`).
 - Margins (1 block each) are conservative; tightening them gains little (sections are 16 blocks).
+
+## Built and measured (2026-11-20, builder)
+Compiled first time, 12 twin tests pass. `screens.py` forces `translucent_sort` off, so `front_to_back_diff.py` alone never asks for the twin ("0 of 0 water frames");
+`tools/scripts/twin_gate.py` runs it with the sort on (scenes `twin_crack_water`, `twin_rain_water`, `twin_clouds_water` added). `gpucost_diff.py --switch` added.
+- Picture gate, CPU lists, 600 cameras: 11 scenes identical (the only differing camera, perf_rain_snow #6, also differs with the no-op `particle_culling` toggle: scene noise).
+  GPU culling on: 6-7 differing cameras per rain scene, floor 7-8. Screens A/B (same exe, switch on/off, 1280x720): 0 differing pixels in glorder_outline_dry, twin_rain_water, twin_clouds_water, twin_crack_water, mv_water0, water, rain, perf_rain_snow.
+- GPU ms, 2560x1440, 3 rounds interleaved, medians (A = `MC_CP3_OFF=twinskip`): RD32 river 0.810 -> 0.679 (-16 %), village 0.927 -> 0.699 (-25 %), forest 1.217 -> 1.091 (-10 %), plains 1.148 -> 1.000 (-13 %);
+  RD12 river 0.551 -> 0.534, village 0.372 -> 0.339, forest 0.610 -> 0.594, plains 0.566 -> 0.527 (-3 to -9 %). Nothing worse. Water pass 0.21 -> 0.09 ms at RD32.
+- Not measured: a real ocean coast (lod_spots.py needs `zstandard`, not installed); spinning camera without an outline target (the Skip case; the Boxes case draws 1-8 sections).
