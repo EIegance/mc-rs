@@ -638,7 +638,7 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
                 assert!(over <= 1, "overlap at ({x}, {z})");
             }
         }
-        // the camera moved 13 blocks and a fifth of the leaves is not ready: still no overlap, and ground that had a ready chain still shows
+        // the camera moved 13 blocks and a fifth of the leaves is not ready: still no overlap, and ground that had a ready chain still shows unless its stand-in is too coarse
         let (cf2, fr2) = split_camera((cam.0 + 13.0, 64.0, cam.1 - 7.0));
         let moved = CullPass { cam_floor: cf2, cam_frac: fr2, ..pass.clone() };
         let mut partial = NodeSet::default();
@@ -652,7 +652,15 @@ fn the_walk_draws_the_selections_leaves_when_everything_is_ready_and_never_leave
             let (x0, z0, x1, z1) = l.rect();
             for (x, z) in [(x0, z0), (x1 - 1, z1 - 1), ((x0 + x1) / 2, (z0 + z1) / 2)] {
                 let over = kept.iter().filter(|k| (k.rect().0..k.rect().2).contains(&x) && (k.rect().1..k.rect().3).contains(&z)).count();
-                assert_eq!(over, 1, "q {q}: ({x}, {z}) is covered {over} times after the camera moved with unready leaves");
+                assert!(over <= 1, "q {q}: ({x}, {z}) is covered {over} times after the camera moved with unready leaves");
+                // (user rule 2026-11-19: a stand-in that is too coarse for its distance draws nothing: a hole is allowed only where the ground's chain holds such a node)
+                if over == 0 {
+                    let chain_too_coarse = (l.level..=sp.top_level).any(|lv| {
+                        let (cx, cz) = (x >> (5 + lv), z >> (5 + lv));
+                        moved.too_coarse(lv as u32, cx as i32, cz as i32)
+                    });
+                    assert!(chain_too_coarse, "q {q}: ({x}, {z}) is a hole although no stand-in over it is too coarse");
+                }
             }
         }
     }
