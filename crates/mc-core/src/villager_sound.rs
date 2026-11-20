@@ -73,6 +73,9 @@ impl Kind {
 
 const PREFIX: &str = "vox:";
 
+/// The first client build (`mc_update::COMPAT`) that understands the tag; a client below it is sent the plain name.
+pub const TAG_LEVEL: u32 = 46;
+
 static INTERNED: Mutex<Vec<(Kind, &'static str, &'static str)>> = Mutex::new(Vec::new());
 
 /// `name` marked as a sound of `kind` (`vox:doors|random.door_open`). The same pair always gives the same string.
