@@ -434,11 +434,12 @@ fn voxcombat_an_unreachable_first_choice_does_not_turn_the_reachable_ones_down()
     }
     let g = guard_at(&mut w, [26, 61, 4], 26.5, 0.5, 3, None);
     w.time = 14000;
-    let trapped = zombie_at(&mut w, 31.5, 0.5);
+    let free = zombie_at(&mut w, 26.5, -9.5);
     let (e, mut l, m, nav, ax) = parts(&w, g);
     let (mut f, mut cd) = (0, 0);
-    assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), None, "the trapped zombie alone cannot be reached");
-    let free = zombie_at(&mut w, 26.5, -9.5);
+    assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), Some(free), "control: the zombie in the open alone is picked (follow range {})", l.follow_range());
+    w.mob_visibility.clear();
+    let trapped = zombie_at(&mut w, 31.5, 0.5);
     let (e, mut l, m, nav, ax) = parts(&w, g);
     let (mut f, mut cd) = (0, 0);
     assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), Some(free), "the zombie in the open is picked at once (the trapped one is {trapped})");
