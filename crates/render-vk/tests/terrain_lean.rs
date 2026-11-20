@@ -104,7 +104,7 @@ fn the_lean_module_draws_the_same_pixels_as_the_full_one_in_every_fog_mode() {
         t.set_lean(true);
         assert!(t.lean_in_use(), "the default look takes the lean module");
         let lean = frame(&mut r, &t, &[a[0]], params(fog, 0));
-        assert!(full.rgba.chunks(4).any(|p| p != full.rgba[0..4]), "{fog:?}: the frame is not blank");
+        assert!(full.rgba.chunks(4).any(|p| p != &full.rgba[0..4]), "{fog:?}: the frame is not blank");
         assert_eq!(lean.rgba, full.rgba, "{fog:?}: lean and full frames are byte for byte the same");
     }
     let counters = r.device().instance().counters();
