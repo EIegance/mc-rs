@@ -28,7 +28,8 @@ there); Mojang files (jars, goldens) are fetched / captured ON the VM and never 
                                                     ~/mc-rs/oracle/golden; from a worktree they land in the overlay
                                                     ~/mcwt/s-<name>/oracle/golden-overlay until land.py promotes them
   remote.py mutate FILE --test T... [-n N] [--vm]   sync + mutate.py on the VM; fetches the report dir back
-  remote.py status [--vm]                           free disk (first line), load, running jobs, goldens, golden overlays + size
+  remote.py status [--vm]                           free disk (first line), load, running jobs, goldens, golden overlays + size,
+                                                    the VM's rustc against the pin (rust-toolchain.toml; WARNING on a mismatch)
   remote.py clean [--vm] [--days N]                 remove old snapshot / mutation worktrees, targets and bundles
   remote.py disk JOB [COUNT] [--vm]                 dry-run of the disk guard: the estimate for JOB (mutate: COUNT workers,
                                                     capture: COUNT suites or "all"), the free space, the deletable dirs
@@ -84,6 +85,7 @@ import vm_disk  # noqa: E402  (leases, the lean profile exports, the budget: doc
 import verify  # noqa: E402  (CLIPPY_PASSES: one definition for the land's clippy and the agents')
 import worktree  # noqa: E402
 import perfbench  # noqa: E402  (SCENES / resolve_phases: the perf phase lists)
+import rust_pin  # noqa: E402  (the one Rust version: rust-toolchain.toml; status checks each VM against it)
 
 ROOT = worktree.ROOT
 VMS = {
@@ -2026,6 +2028,9 @@ def cmd_status(a):
     sys.stdout.write(out.decode())
     _, ov, _ = ssh(a.vm, "bash -s", stdin=OVERLAYS_SH.encode(), check=False)
     print("\n".join(format_overlays(parse_overlays(ov.decode()))))
+    # the Rust version of this VM against the pin (rust-toolchain.toml; tools/scripts/rust_pin.py)
+    rc, rv, _ = ssh(a.vm, f"cd ~/{REPO} 2>/dev/null && . tools/env.sh >/dev/null 2>&1; rustc -V", check=False)
+    print(rust_pin.check_line(a.vm, rv.decode() if rc == 0 else "", rust_pin.pinned_version()))
     return 0
 
 

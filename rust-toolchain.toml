@@ -1,0 +1,6 @@
+# The project Rust version (tools/scripts/rust_pin.py reads this file too). rustup uses it for every cargo / rustc run in the
+# repo; cloud_setup.sh installs exactly this version. Bump it here only (see docs/CLOUD.md "Rust version").
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy"]

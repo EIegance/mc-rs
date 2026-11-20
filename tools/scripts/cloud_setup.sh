@@ -4,7 +4,7 @@
 #   tools/scripts/cloud_setup.sh [-j N] [SUITE ...]
 #
 # Idempotent; every step is skipped when its output is already there:
-#   1. toolchains: Rust via rustup in tools/rust (the rust-toolchain file if there is one, else stable), Azul Zulu 8
+#   1. toolchains: Rust via rustup in tools/rust, the exact version of rust-toolchain.toml (the pin; never stable), Azul Zulu 8
 #      (D3: 8.0.504, SHA-256 from Azul's metadata API) in tools/jdk/zulu8, a Java 17+ for the build tools (PATH, else
 #      Zulu 17 in tools/jdk/zulu17), Python 3.10+;
 #   2. reference: setup_reference.py fetch mappings tools remap (each stage retried: the Ornithe maven sometimes stalls).
@@ -13,7 +13,7 @@
 #   3. with SUITE arguments: python3 -I tools/scripts/oracle.py -j N SUITE ... (each captured twice, determinism-checked).
 # Timings go to stdout and target/cloud-setup/timings.txt.
 #
-# Overrides: MCR_RUST_TOOLCHAIN (stable), MCR_ZULU8_VERSION (8.0.504), MCR_TOOL_JAVA (a java 17+ executable),
+# Overrides: MCR_ZULU8_VERSION (8.0.504), MCR_TOOL_JAVA (a java 17+ executable),
 # MCR_TOOL_JAVA_VERSION (17), MCR_RETRIES (5).
 # Afterwards:  . tools/env.sh   (sets RUSTUP_HOME / CARGO_HOME / JAVA_HOME / PATH / MCR_TOOL_JAVA for a shell)
 set -euo pipefail
@@ -75,17 +75,20 @@ done_step
 step rust
 export RUSTUP_HOME="$ROOT/tools/rust/rustup" CARGO_HOME="$ROOT/tools/rust/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
+# the pin: rust-toolchain.toml's channel (an exact version; tools/scripts/rust_pin.py reads the same file). Never `stable`.
+RUST_PIN="$(sed -n 's/^channel *= *"\([0-9][0-9.]*\)".*/\1/p' "$ROOT/rust-toolchain.toml" | head -1)"
+[ -n "$RUST_PIN" ] || die "rust-toolchain.toml has no exact channel = \"x.y.z\""
 if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
     tmp="$(mktemp -d)"
     retry "$RETRIES" curl --proto '=https' --tlsv1.2 -sSf -o "$tmp/rustup-init.sh" https://sh.rustup.rs
-    sh "$tmp/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain "${MCR_RUST_TOOLCHAIN:-stable}"
+    sh "$tmp/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain "$RUST_PIN"
     rm -rf "$tmp"
 fi
-if ls "$ROOT"/rust-toolchain* >/dev/null 2>&1; then
-    rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install   # installs the file's toolchain
-fi
-rustup component add clippy >/dev/null   # remote.py clippy / verify need it (the minimal profile has none); idempotent
-log "$(cargo --version), $(rustc --version)"
+# install the pin explicitly (idempotent), make it the default, clippy too (remote.py clippy / verify need it)
+rustup toolchain install "$RUST_PIN" --profile minimal -c clippy >/dev/null
+rustup default "$RUST_PIN" >/dev/null
+log "$(cargo --version), $(rustc --version) (pin $RUST_PIN)"
+[ "$(rustc --version | awk '{print $2}')" = "$RUST_PIN" ] || die "rustc $(rustc --version | awk '{print $2}') is not the pin $RUST_PIN"
 done_step
 
 # ------------------------------------------------------------------ 1a'. sccache (shared compile cache, D189 / D-pending sccache-vm)
