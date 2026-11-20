@@ -19,7 +19,7 @@ use mc_core::compression::{inflate_once, zlib_compress};
 use mc_core::fallback::{self, EntityFallback, ItemFor};
 use mc_net::packets::{AddEntity, BlockEntityUpdate, CustomPayload, EntityData, InventoryMenuContent, OpenInventoryMenu, RAW_CHUNK_MARKER};
 use mc_net::packets_gen::{BlockEvent, EntityEquipment, InventoryMenuSlotContent, WorldEvent};
-use mc_net::proto2::{BandSections, BlockChangeV2, BlocksChangeV2};
+use mc_net::proto2::{BandSections, BlockChangeV2, BlocksChangeV2, EffectV2};
 use mc_net::{In, NetItem, Out, Packet};
 use std::collections::HashSet;
 
@@ -39,7 +39,7 @@ pub(crate) enum Sub {
 /// Whether a packet of this id may carry something to rewrite (the cheap test before any decoding).
 #[inline]
 pub(crate) fn may_carry(id: u8) -> bool {
-    matches!(id, 5 | 20 | 23 | 24 | 40 | 51 | 52 | 53 | 54 | 56 | 61 | 100 | 103 | 104 | 132 | 240 | 242 | 243 | 250)
+    matches!(id, 5 | 20 | 23 | 24 | 40 | 51 | 52 | 53 | 54 | 56 | 61 | 100 | 103 | 104 | 132 | 240 | 242 | 243 | 247 | 250)
 }
 
 /// The entity a packet of this id talks about (its first field), for the packets that go on after a spawn (velocity, move, look, teleport, head, status, attach, metadata,
@@ -111,14 +111,8 @@ pub(crate) fn substitute_with(level: u32, id: u8, body: &[u8], mobs: &dyn Fn(i32
         5 => typed::<EntityEquipment>(body, |p| item(&mut p.item, level)),
         40 => typed::<EntityData>(body, |p| entries(&mut p.dataEntries, level)),
         20 => add_player(level, body),
-        61 => typed::<WorldEvent>(body, |p| {
-            if p.event != 2001 {
-                return false;
-            }
-            let Some((b, m)) = blk(p.data & 4095, p.data >> 12 & 255, level) else { return false };
-            p.data = b | m << 12;
-            true
-        }),
+        61 => typed::<WorldEvent>(body, |p| break_effect(p.event, &mut p.data, level)),
+        247 => typed::<EffectV2>(body, |p| break_effect(p.event, &mut p.data, level)),
         54 => typed::<BlockEvent>(body, |p| match blk(p.block & 4095, 0, level) {
             Some((b, _)) => {
                 p.block = b;
@@ -183,6 +177,16 @@ fn blk(id: i32, meta: i32, level: u32) -> Option<(i32, i32)> {
     }
     let (b, m) = fallback::block_for(id, meta, level);
     (b != id || m != meta).then_some((b, m))
+}
+
+/// The break effect (world event 2001, packets 61 and 247): its data holds the block id and metadata of the broken block.
+fn break_effect(event: i32, data: &mut i32, level: u32) -> bool {
+    if event != 2001 {
+        return false;
+    }
+    let Some((b, m)) = blk(*data & 4095, *data >> 12 & 255, level) else { return false };
+    *data = b | m << 12;
+    true
 }
 
 /// Whether an item id may have a row (the vanilla ranges 0..=173 and 256..2300 never do: the cheap test).
@@ -678,6 +682,15 @@ mod tests {
         assert!(sub(L, 40, &body(&EntityData { id: 4, dataEntries: Some(vec![Some(entry(None))]) })).is_none());
     }
 
+    /// Finding 1 (compat audit 1120): EffectV2 (247), the band form of the break effect, is rewritten like 61; a current client keeps the real id.
+    #[test]
+    fn the_effect_v2_break_of_a_sonar_shows_a_note_block_for_an_old_client_only() {
+        let e = EffectV2 { event: 2001, data: SONAR | 3 << 12, x: 1, y: 200, z: 3, global: false };
+        let p: EffectV2 = read(&sub(L, 247, &body(&e)).expect("rewritten"));
+        assert_eq!((p.y, p.data), (200, 25), "the Sonar's row zeroes the metadata, the band y stays");
+        assert!(sub(fallback::sub_ceiling(), 247, &body(&e)).is_none(), "a current client gets the real id");
+    }
+
     #[test]
     fn a_player_holding_a_sonar_is_a_player_holding_a_note_block() {
         let mut b = Vec::new();
@@ -731,7 +744,7 @@ mod tests {
 
     #[test]
     fn only_the_packets_that_can_hold_a_block_are_looked_at() {
-        for id in [5u8, 20, 23, 24, 40, 51, 52, 53, 54, 56, 61, 100, 103, 104, 132, 240, 242, 243, 250] {
+        for id in [5u8, 20, 23, 24, 40, 51, 52, 53, 54, 56, 61, 100, 103, 104, 132, 240, 242, 243, 247, 250] {
             assert!(may_carry(id), "{id}");
         }
         for id in [0u8, 3, 13, 34, 255] {
