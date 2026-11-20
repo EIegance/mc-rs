@@ -35,8 +35,8 @@ python3 -I tools/scripts/mutate.py tests/mutants/D203.py --test mc-server/oracle
 
 `cloud_setup.sh` is idempotent: a second run skips everything that is already in place. It does the following:
 1. **Rust:** rustup into `tools/rust/{rustup,cargo}` (the same layout as Windows, so `testpar.cargo_env` and
-   `tools/env.sh` find it). It uses the `rust-toolchain` file if there is one; today there is none, so it installs
-   `stable` (override with `MCR_RUST_TOOLCHAIN`).
+   `tools/env.sh` find it). It installs the exact version pinned in the repo's `rust-toolchain.toml` (`channel`) and
+   makes it the default; never `stable`, never `rustup update` (see "Rust version" below).
 2. **JDK 8 (D3):** Azul Zulu `8.0.504` (`MCR_ZULU8_VERSION`) for Linux on this architecture (glibc, not musl) goes
    into `tools/jdk/zulu8`. The archive is checked against the `sha256_hash` from
    `api.azul.com/metadata/v1/zulu/packages/<uuid>`.
@@ -55,7 +55,7 @@ Timings and sizes are from the first cloud run on Ubuntu (Oracle Cloud, 20 vCPU)
 
 | Step | Time | Disk |
 |---|---|---|
-| Rust (rustup, minimal profile, stable) | 8 s | 1.4 GB on the VM (`tools/rust`) |
+| Rust (rustup, minimal profile, the pinned version) | 8 s | 1.4 GB on the VM (`tools/rust`) |
 | Zulu 8 / Zulu 17 | 4 s / 6 s | 528 MB on the VM (`tools/jdk`, both) |
 | `fetch` (jars, libraries, legacy assets) | 17 s | 279 MB on the VM (`vendor-private`) |
 | `mappings`, `tools` | 8 s / 5 s | 48 MB on the VM (`reference`) |
@@ -133,7 +133,7 @@ decompiled sources are fetched or captured on the VM and never copied off it. On
 | `remote.py test [--vm] -- <testpar args>` | the working tree as it is now (HEAD, or a temporary commit holding uncommitted and new files, `.gitignore` respected; your index, branches and stash are untouched) in a per-checkout snapshot `~/mcwt/s-<checkout name>` with its own target dir, so repeat runs are incremental |
 | `remote.py capture SUITE... [-j N]` | `oracle.py` on the VM from the same snapshot (new Scenario / suite files included); goldens land in `~/mc-rs/oracle/golden` there |
 | `remote.py mutate FILE --test T... [-n N]` | `mutate.py` on the VM (worktrees `~/mcwt/w<N>`); the report directory comes back into `U:/mcwt/reports/` |
-| `remote.py status` / `clean [--days N] [--full]` / `sync [REV]` / `attach JOB` | load, running jobs, disk, goldens / remove snapshot, mutation and target dirs idle for N days (default 3; the verify / clippy targets stay unless `--full`), old jobs, bundles / only ship commits / follow a job again |
+| `remote.py status` (also the VM's rustc against the pin: a WARNING line on a mismatch) / `clean [--days N] [--full]` / `sync [REV]` / `attach JOB` | load, running jobs, disk, goldens / remove snapshot, mutation and target dirs idle for N days (default 3; the verify / clippy targets stay unless `--full`), old jobs, bundles / only ship commits / follow a job again |
 
 How it behaves:
 - Jobs run detached (`setsid nohup`, log + exit code under `~/mcwt/jobs/<id>/`). The client polls the log every 8 s, so a
@@ -211,7 +211,7 @@ The PC runs no cargo (user 2026-11-06). `tools/scripts/cross_build.py` (also run
 Set-up, as done (the AWS recipe above with `azureuser`; ~15 min plus the golden copy):
 1. `sudo apt-get install build-essential cmake pkg-config libssl-dev git python3 unzip xvfb mesa-utils libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libasound2-dev libudev-dev libx11-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev linux-tools-common linux-tools-generic zstd rsync curl jq` (a fresh Azure image has no `cc`; without `vulkan-validationlayers` the 68 `render-vk` tests fail with "VK_LAYER_KHRONOS_validation is not available"; llvmpipe is the Vulkan device).
 2. `git init ~/mc-rs; mkdir -p ~/mcwt/reports; git config --global user.name/user.email; git config --global --add safe.directory '*'`, then from the PC `remote.py sync HEAD --vm azure` (a 24 MB bundle) and `git checkout -f --detach <sha>` in `~/mc-rs`.
-3. `tools/scripts/cloud_setup.sh -j 8` in `~/mc-rs`: Rust (stable, clippy), sccache 0.18.0, Zulu 8 + 17, the reference jars (about 2 min).
+3. `tools/scripts/cloud_setup.sh -j 8` in `~/mc-rs`: Rust (the pinned version, clippy), sccache 0.18.0, Zulu 8 + 17, the reference jars (about 2 min).
 4. Goldens (1137 entries, 50 GB): first the PC's `oracle/golden` streamed with `tar -C oracle/golden --exclude=region.tmp -cf - . | ssh -i ~/.ssh/mcrs-build_key.pem azureuser@20.3.145.205 'tar -C ~/mc-rs/oracle/golden -xf -'` (987 entries, 17234 files, 41,283,061,760 tar bytes on both sides; the .gz kept as they are; about 90 MB/s). Then **Oracle's Linux-captured copies** (also x86_64 AMD EPYC, not ARM) on top, because the PC (Windows) set is not enough for a Linux VM: 13 plain goldens differ between the PC and Oracle (`javamath`, `javamath2`, `math`, `worldcmds3`, `worldcrashfix`, `worldintegrated*`, `worldnaturalocelot`, `worldnightspawn`, `worldspawning`, `worldsquidriver`, `worldstormsoak.golden.gz`: Linux `Math.sin/cos` x87 results, see the D220 notes above; `oracle_cmds3` fails by 1 ulp on the PC's), the PC lacks 177 suites Oracle has, and 27 suites the PC holds plain (`worldboatride`, `worldviewdist3`, ...) have a different `.golden.gz` on Oracle (plain wins in `golden_paths`, so the stale plain files were moved to `~/golden-pc-plain-superseded`). Streamed as `ssh oracle 'tar -C ~/mc-rs/oracle/golden -cf - -T list' | ssh azure 'tar -C ~/mc-rs/oracle/golden -xf -'` (190 files, 14 GB), sha256 compared with Oracle's. Six suites exist only on the PC (`worldnetherpop49`, `worldseed37s`, `worldseed57s`, `worldvillagepop3/36/60`) and stay. The Zen 4 CPUs of the two VMs (9V74 / 9J14) give the same x87 results; a golden recaptured on Azure itself is the safe fallback.
 5. Proof (2026-10-28, commit 06f024f6): `remote.py verify HEAD --vm azure` cold (empty sccache): **2104 s**: build 866 s, tests 1237 s wall, 8360 jobs both profiles; 8357 pass. The 3 failures are `world-studio` tests in the `checked` profile only (`builder::the_tab_draws_empty`, `curve_ui::the_graph_draws_and_changes_nothing_by_itself`, `profile::a_chart_draws_published_or_not_and_paused`: epaint "Dropped TexturesDelta with 1 unapplied deltas" panics under debug assertions; a test bug, not the VM). `remote.py test -k oracle_cmds3` 6 s warm; `remote.py clippy` OK; `preland.py --quick --vm azure` on a docs/tools-only change 59 s.
 
@@ -283,3 +283,12 @@ Set-up, as done (every step on the VM unless noted):
 5. remote.py: `VMS["civo"]`, `AUTO_VMS = ("gcp", "civo")`, `GOLDENS_VMS` + civo, a `golden_diff.py` VMS row; `docs/ref/COMMANDS.md` VM list.
 
 Caution: the root disk is small; keep nothing big outside `/data`. Never rebuild the instance without redoing steps 2-4.
+
+## Rust version (one pin, 2026-11-20)
+The project compiles with ONE Rust version: `channel` in the repo's `rust-toolchain.toml` (now 1.99.1, minimal profile +
+clippy). rustup honours that file for every cargo / rustc run in the repo, so `testpar`, `remote.py clippy` / `test`, the
+cross builds (`cross_build.py`, `det_check.py`) and the VMs all use it. `cloud_setup.sh` installs exactly that version
+(from the file, never `stable`, never `rustup update`); `tools/scripts/rust_pin.py` is the reader used by
+`remote.py status`, which prints `rust: <vm>: rustc X (pin Y) OK` or a WARNING. A VM on another version (a clippy of a
+newer Rust flags lints in untouched files and fails the preland) is fixed by `tools/scripts/cloud_setup.sh` on that VM.
+To move the project to a new Rust: change `channel` in `rust-toolchain.toml` (one commit), then `cloud_setup.sh` on each VM.
