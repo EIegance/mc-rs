@@ -35,7 +35,7 @@ pub const NEAR_VILLAGER_BONUS: f64 = 8.0;
 pub const NEAR_CHILD_BONUS: f64 = 12.0;
 pub const GUARD_RADIUS: f64 = 6.0;
 /// The blocks a monster near a villager gains when no guard fights it yet.
-pub const UNGUARDED_BONUS: f64 = 16.0;
+pub const UNGUARDED_BONUS: f64 = 32.0;
 /// The cost (blocks) of a monster that already has its share of guards.
 pub const FULL_COST: f64 = 1000.0;
 /// A guard on a monster over its share looks for a free one this often (ticks), unless it is striking it.
