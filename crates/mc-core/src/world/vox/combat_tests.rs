@@ -211,7 +211,15 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64) -> Siege {
         }
         if t % 20 == 0 && !zs.is_empty() {
             // (the frame for the screenshot: guards fighting on both sides, the most of them)
-            let side = |east: bool| gids.iter().filter(|&&g| matches!(w.entity_map.get(&g), Some(Entity::PathMob(m)) if m.mob.attack_target.is_some() && (m.base.x > 0.0) == east)).count();
+            // (a guard fights on a side when its target is 4+ blocks east or west of the heart)
+            let side = |east: bool| {
+                gids.iter()
+                    .filter(|&&g| match w.entity_map.get(&g) {
+                        Some(Entity::PathMob(m)) => m.mob.attack_target.filter(|t| zs.contains(t)).is_some_and(|t| if east { at(&w, t).0 > 4.0 } else { at(&w, t).0 < -4.0 }),
+                        _ => false,
+                    })
+                    .count()
+            };
             let both = side(true).min(side(false));
             if both > best_both {
                 best_both = both;
@@ -314,7 +322,9 @@ fn voxcombat_guards_pass_a_door_in_single_file() {
     let mut scene = (0, String::new());
     for t in 0..1200 {
         run(&mut w, 14000 + t, 1);
-        let queue = w.vox.as_ref().unwrap().rt.combat.door_wait.len();
+        // (the frame for the screenshot: a guard in the doorway with the most guards standing behind it)
+        let passing = gids.iter().any(|&g| alive(&w, g) && { let p = at(&w, g); (p.0 - 19.5).abs() < 1.2 && (p.2 - 0.5).abs() < 0.8 });
+        let queue = w.vox.as_ref().unwrap().rt.combat.door_wait.len() + if passing { 10 } else { 0 };
         if queue > scene.0 {
             let all: Vec<u64> = gids.iter().chain(zs.iter()).copied().collect();
             scene = (queue, format!("t{} {}", 14000 + t, scene_dump(&w, &all)));

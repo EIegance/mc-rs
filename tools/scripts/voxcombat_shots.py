@@ -6,7 +6,7 @@ through bgproc (a background window, MC_NO_FOCUS=1, one game session at a time).
 
 sides:     the siege at night, the guards split over the two sides it is attacked from (east and west), each fighting its own zombie.
 sides_top: the same moment from high above.
-door:      a plank house with one door (the roof left off so the inside shows), two zombies inside, the guards going in one at a time.
+door:      a plank house with one door (walls two high, no roof, so the inside shows), two zombies inside, the guards going in one at a time.
 """
 import argparse
 import os
@@ -72,7 +72,7 @@ def world(kind):
         for x in range(x0, x1 + 1):
             for z in range(z0, z1 + 1):
                 if x in (x0, x1) or z in (z0, z1):
-                    for y in (4, 5, 6):
+                    for y in (4, 5):
                         w.set(x + int(DX), y, z + int(DZ), 5)
         dx, dz = DOOR[0] + int(DX), DOOR[1] + int(DZ)
         # an open door (bit 4 of the lower half), hinge west wall
@@ -104,10 +104,10 @@ def main():
     door = parse(Path(a.door).read_text(encoding="utf-8"))
     cams = {
         # behind the west side looking east over the whole village, a little up
-        "sides": ("siege", f"x={DX - 30:.1f}\ny=13.0\nz={DZ + 14:.1f}\nyaw=245\npitch=22\n", 14800),
-        "sides_top": ("siege", f"x={DX:.1f}\ny=42.0\nz={DZ + 12:.1f}\nyaw=180\npitch=70\n", 14800),
+        "sides": ("siege", f"x={DX - 30:.1f}\ny=13.0\nz={DZ + 14:.1f}\nyaw=245\npitch=22\n", 12900),
+        "sides_top": ("siege", f"x={DX:.1f}\ny=30.0\nz={DZ + 6:.1f}\nyaw=180\npitch=78\n", 12900),
         # outside the door, up and to the side, looking at the doorway and into the open house
-        "door": ("door", f"x={DX + 10:.1f}\ny=13.0\nz={DZ + 12:.1f}\nyaw=160\npitch=40\n", 14800),
+        "door": ("door", f"x={DX + 11:.1f}\ny=15.0\nz={DZ + 9:.1f}\nyaw=235\npitch=48\n", 12900),
     }
     for name in a.scenes.split(","):
         kind, cam, tod = cams[name]
@@ -123,7 +123,7 @@ def main():
 
         w.write(str(game / "saves" / "scene"), (int(DX), 4, int(DZ)))
         (game / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(0, 6) for cz in range(0, 5)), encoding="utf-8")
-        opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "0.6", "viewDistance": "2",
+        opts = {"music": "0.0", "sound": "0.0", "pauseOnLostFocus": "false", "bobView": "false", "fov": "0.0", "gamma": "1.0", "viewDistance": "2",
                 "guiScale": "0", "particles": "2", "fancyGraphics": "true", "ao": "2", "clouds": "false", "fpsLimit": "1",
                 "enableVsync": "false", "difficulty": "0", "skin": "Default", "lang": "en_US"}
         (game / "options.txt").write_text("".join(f"{k}:{v}\n" for k, v in opts.items()), encoding="utf-8")
