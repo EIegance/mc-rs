@@ -457,7 +457,7 @@ impl Net {
     pub(crate) fn vox_send(&mut self, to: usize, m: &Message) {
         // (sync audit 1116 #7: a client below the ids level of an extension item is sent its stand-in here too, as in the vanilla `MC|TrList`)
         let owned;
-        let m = if matches!(m, Message::Offers { .. } | Message::Stores { .. }) && self.fallback_sub_for(to) {
+        let m = if matches!(m, Message::Offers { .. } | Message::Stores { .. } | Message::Station { .. }) && self.fallback_sub_for(to) {
             let mut c = m.clone();
             stand_ins(&mut c, self.players[to].fb_level);
             owned = c;
@@ -865,21 +865,29 @@ fn stand_ins(m: &mut Message, level: u32) {
                 slot(&mut o.r);
             }
         }
+        // Finding 2 (compat audit 1120): the Station's store is a store row too (the same rule as the Stores).
         Message::Stores { stores, .. } => {
             for st in stores {
-                st.items.retain_mut(|i| match sub(i32::from(i.item), i32::from(i.damage)) {
-                    ItemFor::Same => true,
-                    ItemFor::As { id, damage, .. } => {
-                        i.item = id as i16;
-                        i.damage = damage as i16;
-                        true
-                    }
-                    ItemFor::Hidden => false,
-                });
+                store_items(&mut st.items, &sub);
             }
         }
+        Message::Station { store, .. } => store_items(store, &sub),
         _ => {}
     }
+}
+
+/// The store items of a Stores row or a Station: a stand-in replaces the item, a hidden one leaves the row.
+fn store_items(items: &mut Vec<ch::StoreItem>, sub: &dyn Fn(i32, i32) -> mc_core::fallback::ItemFor) {
+    use mc_core::fallback::ItemFor;
+    items.retain_mut(|i| match sub(i32::from(i.item), i32::from(i.damage)) {
+        ItemFor::Same => true,
+        ItemFor::As { id, damage, .. } => {
+            i.item = id as i16;
+            i.damage = damage as i16;
+            true
+        }
+        ItemFor::Hidden => false,
+    });
 }
 
 #[cfg(test)]
@@ -909,6 +917,31 @@ mod tests {
         assert_eq!(read_saved_spawns(&dir), vec![(8, 61, 8)]);
         assert!(read_saved_spawns(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 2 (compat audit 1120): the Station's store gets the stand-ins as the Stores does; a current client keeps the real ids.
+    #[test]
+    fn the_station_store_comes_out_as_stand_ins_for_a_lower_level() {
+        let ledger: i16 = 218;
+        let station = || Message::Station { x: 0, y: 64, z: 0, prof: 1, worker_level: 1, worker_xp: 0, unknown: false, store: vec![ch::StoreItem { item: ledger, damage: 0, count: 3 }, ch::StoreItem { item: 388, damage: 0, count: 1 }], reqs: vec![] };
+        let ids = |m: &Message| -> Vec<i16> {
+            match m {
+                Message::Station { store, .. } => store.iter().map(|i| i.item).collect(),
+                _ => panic!(),
+            }
+        };
+        let stand_in = i16::try_from(match mc_core::fallback::item_for(i32::from(ledger), 0, mc_core::fallback::VANILLA_LEVEL) {
+            mc_core::fallback::ItemFor::As { id, .. } => id,
+            _ => panic!("the Ledger item has a stand-in"),
+        })
+        .unwrap();
+        assert_ne!(stand_in, ledger);
+        let mut a = station();
+        stand_ins(&mut a, mc_core::fallback::VANILLA_LEVEL);
+        assert_eq!(ids(&a), vec![stand_in, 388]);
+        let mut b = station();
+        stand_ins(&mut b, mc_core::fallback::sub_ceiling());
+        assert_eq!(ids(&b), vec![ledger, 388]);
     }
 
     /// Sync audit 1116 #7: a client below the level of an extension item is sent its stand-in in the Offers and the Stores; a current one, and vanilla ids, are not touched.
