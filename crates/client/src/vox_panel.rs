@@ -314,6 +314,9 @@ impl ScrollList {
     }
 }
 
+/// The depth the queued item icons are drawn at (and a screen's tooltip must be above it: `vox_ledger_screen::TOOLTIP_Z`).
+pub const ICON_Z: f32 = 100.0;
+
 /// The item icons of a frame, queued while the screen draws its fills and text, then drawn on top with the GUI lighting.
 #[derive(Default)]
 pub struct Icons {
@@ -339,7 +342,7 @@ impl Icons {
             gl::Enable(gl::COLOR_MATERIAL);
             gl::Enable(gl::LIGHTING);
         }
-        self.items.z_offset = 100.0;
+        self.items.z_offset = ICON_Z;
         for (stack, x, y) in std::mem::take(&mut self.queue) {
             self.items.render_gui_item_with_glint(ctx, Some(&stack), x, y);
             self.items.render_gui_item_decoration(ctx, Some(&stack), x, y, None);
