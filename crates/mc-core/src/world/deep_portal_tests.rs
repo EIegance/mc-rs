@@ -177,7 +177,7 @@ fn items_and_mobs_are_placed_at_the_new_portal_like_players() {
     let mut z = zombie(&mut w, 0.5, 61.0, 0.5);
     w.portal_on_dimension_changed(&mut z, 0.5, 61.0, 0.5, 0.0);
     assert!(z.base.y >= 60.0, "a mob (y {})", z.base.y);
-    let mut e = Entity::PathMob(zombie(&mut w, 0.5, 61.0, 0.5));
+    let mut e = Entity::PathMob(Box::new(zombie(&mut w, 0.5, 61.0, 0.5)));
     w.portal_on_dimension_changed(&mut e, 0.5, 61.0, 0.5, 0.0);
     assert!(e.base().y >= 60.0);
     // (one portal for all three)

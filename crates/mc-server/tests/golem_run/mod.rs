@@ -29,7 +29,7 @@ fn place_mob(run: &mut Run, t: i32, kind: i32, x: f64, y: f64, z: f64, yaw: f32)
         k => panic!("placed entity {k} is not known"),
     };
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
     *run.server.world.entity_order.last().expect("the new entity")
 }
 
@@ -107,7 +107,7 @@ pub fn run(file: &str, opts: Opts) {
                     let w = &mut run.server.world;
                     let mut m = w.new_villager(prof, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                     villagers.push(*run.server.world.entity_order.last().expect("the villager"));
                 }
                 "mkill" => {

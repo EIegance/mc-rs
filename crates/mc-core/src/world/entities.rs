@@ -1053,7 +1053,11 @@ impl World {
         // tick's scratch copy as before; an entity that left the map during its tick is put back)
         match self.entity_map.get_mut(&id) {
             Some(slot) => {
-                std::mem::swap(slot, &mut *e);
+                // (a mob is a `Box<PathMob>`: the swap is two pointers, not 3.7 KB)
+                match (&mut *slot, &mut *e) {
+                    (Entity::PathMob(a), Entity::PathMob(b)) => std::mem::swap(a, b),
+                    (a, b) => std::mem::swap(a, b),
+                }
                 if self.entity_scratch.len() < 32 {
                     self.entity_scratch.push(e);
                 }

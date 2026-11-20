@@ -341,11 +341,11 @@ mod tests {
         body.living.body_yaw = 12.0;
         let mut pig = w.new_animal(MobKind::Pig, 1.0, 64.0, 1.0);
         pig.living.body_yaw = 77.0;
-        rider_body_on(&mut body, &Entity::PathMob(pig.clone()));
+        rider_body_on(&mut body, &Entity::PathMob(Box::new(pig.clone())));
         assert_eq!(body.living.body_yaw, 77.0);
         body.living.body_yaw = 12.0;
         let cow = w.new_animal(MobKind::Cow, 1.0, 64.0, 1.0);
-        rider_body_on(&mut body, &Entity::PathMob(cow));
+        rider_body_on(&mut body, &Entity::PathMob(Box::new(cow)));
         assert_eq!(body.living.body_yaw, 12.0);
     }
 
@@ -467,7 +467,7 @@ mod tests {
         for (flags, z) in [(2, 8.5), (0, 11.5)] {
             let mut m = w.new_animal(MobKind::Horse, 7.0, 64.0, z);
             m.living.horse = Some(HorseState { flags, ..HorseState::default() });
-            ids.push(w.add_entity_id(Entity::PathMob(m)).expect("the horse is added"));
+            ids.push(w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the horse is added"));
         }
         World::player_set_sneaking(&mut body, true);
         for (i, &h) in ids.iter().enumerate() {

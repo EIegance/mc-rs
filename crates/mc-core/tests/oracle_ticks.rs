@@ -1318,7 +1318,7 @@ fn check_impl(file: &str, seed: i64, n: usize, fire: bool, player: bool, plants:
         use mc_core::entity::MobKind as K;
         let kind = [K::Chicken, K::Pig, K::Cow, K::Sheep, K::Zombie, K::Skeleton, K::Creeper, K::Spider, K::Squid][c[4] as usize];
         let e = w.new_animal(kind, c[1] as f64 + 0.5, c[2] as f64, c[3] as f64 + 0.5);
-        w.add_entity(mc_core::entity::Entity::PathMob(e));
+        w.add_entity(mc_core::entity::Entity::PathMob(Box::new(e)));
     };
     // item entities of the hopper areas: (tick, x, y, z, item, count), dropped at (x + 0.5, y + 1.25, z + 0.5)
     let circuit_entities: Vec<[i32; 6]> = records

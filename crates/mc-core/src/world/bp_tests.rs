@@ -103,7 +103,7 @@ fn pet(w: &mut World, kind: MobKind, name: &str, owner: &str, tamed: bool) -> u6
     m.living.health = 3.0;
     // (a baby drops nothing: the test world has no loot state)
     m.living.baby = true;
-    w.entity_map.insert(7000, Entity::PathMob(m));
+    w.entity_map.insert(7000, Entity::PathMob(Box::new(m)));
     7000
 }
 

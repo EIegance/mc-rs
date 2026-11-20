@@ -136,7 +136,7 @@ mod tests {
     fn mob(w: &mut World, kind: MobKind, y: f64) -> u64 {
         let mut m = w.new_animal(kind, 1.5, y, 1.5);
         World::set_position_and_angles(&mut m.base, &mut m.living, 1.5, y, 1.5, 0.0, 0.0);
-        w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
     }
 
     fn living(w: &World, id: u64) -> &LivingBase {

@@ -48,7 +48,7 @@ fn spawn(w: &mut World, x: f64, z: f64, make: impl FnOnce(&mut PathMob)) -> u64 
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     make(&mut m);
-    w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded")
+    w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded")
 }
 
 fn vox_of(w: &World, id: u64) -> VoxVillager {

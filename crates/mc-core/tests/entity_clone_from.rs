@@ -32,7 +32,7 @@ fn clone_from_equals_clone_on_ticking_mobs() {
         for k in 0..(i % 4) {
             m.living.speed_mods.push(AttrMod { name: mc_jvm::JString(format!("mod {i} {k} with a longer name").encode_utf16().collect()), amount: 0.25, operation: (k % 3) as i32, id: (i as i64, k as i64) });
         }
-        world.add_entity_id(Entity::PathMob(m)).expect("the mob is added");
+        world.add_entity_id(Entity::PathMob(Box::new(m))).expect("the mob is added");
     }
     // older states and other mobs as scratch copies
     let mut stale: Vec<Entity> = Vec::new();

@@ -61,7 +61,7 @@ fn pen(n: usize, px: f64, perf: MobPerf) -> (World, u64) {
         let (x, z) = spot(i);
         let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     }
     let mut p = w.new_server_player("p", (0, 61, 0), 0, 0);
     World::set_position_and_angles(&mut p.base, &mut p.living, px, 61.0, 1.5, -90.0, 0.0);
@@ -348,7 +348,7 @@ fn switched_off_is_the_vanilla_world_tick_for_tick() {
             let (x, z) = spot(i);
             let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
             World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-            w.add_loaded_entity(Entity::PathMob(m));
+            w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         }
         let mut p = w.new_server_player("p", (0, 61, 0), 0, 0);
         World::set_position_and_angles(&mut p.base, &mut p.living, -14.0, 61.0, 1.5, -90.0, 0.0);

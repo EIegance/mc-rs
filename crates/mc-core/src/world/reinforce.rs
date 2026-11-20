@@ -80,7 +80,7 @@ impl World {
     /// `world.addEntity(mob)` and then what the caller does to it (`initialize`, a target): the changes are made at once, but
     /// the server's tracker, which vanilla runs inside `addEntity`, sees the mob as it was added (see `add_snapshots`).
     pub(super) fn add_mob_then(&mut self, m: PathMob, f: impl FnOnce(&mut World, &mut PathMob)) -> Option<u64> {
-        let id = self.add_entity_id(Entity::PathMob(m))?;
+        let id = self.add_entity_id(Entity::PathMob(Box::new(m)))?;
         if self.entity_events.contains(&EntityEvent::Added(id)) {
             let snapshot = self.entity_map[&id].clone();
             self.add_snapshots.insert(id, snapshot);

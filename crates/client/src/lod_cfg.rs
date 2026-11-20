@@ -9,7 +9,7 @@ use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
 pub const KEYS: &[&str] =
-    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "smooth_skies", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants"];
+    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +47,6 @@ pub struct Params {
     pub quality: Quality,
     pub fade: bool,
     pub fog: Fog,
-    pub smooth_skies: bool,
     pub cache_mb: u32,
     /// GP-1 R1: real chunk meshes only out to `ring_chunks` chunks, the distant terrain's finest level beyond (needs `enabled`).
     pub ring: bool,
@@ -81,7 +80,6 @@ impl Params {
                 "off" => Fog::Off,
                 _ => Fog::Far,
             },
-            smooth_skies: on("smooth_skies"),
             cache_mb: word("lod_cache_mb").parse().unwrap_or(2048),
             ring: on("lod") && on("lod_ring"),
             ring_chunks: word("lod_ring_chunks").parse().unwrap_or(8),
@@ -133,9 +131,9 @@ mod tests {
 
     #[test]
     fn defaults_are_the_users_answers() {
-        // user 2026-11-04: LOD off by default (it overrides the 2026-11-03 answer); distance 80, Smooth Skies on with it
+        // user 2026-11-04: LOD off by default (it overrides the 2026-11-03 answer); distance 80
         let p = Params::from_words(&|_| None);
-        assert!(!p.enabled && p.fade && p.smooth_skies);
+        assert!(!p.enabled && p.fade);
         assert_eq!((p.distance_chunks, p.quality, p.fog, p.cache_mb), (80, Quality::Balanced, Fog::Far, 2048));
         // GP-1 R1 (user 2026-11-06): the ring is off until the seam pictures are accepted
         assert!(!p.ring);

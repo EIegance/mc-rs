@@ -740,13 +740,13 @@ mod target_gone_tests {
         let mut target = w.new_animal(MobKind::Zombie, 30.0, 64.0, 40.0);
         target.base.set_position(30.0, 64.0, 40.0);
         let tid = 1_000_000u64;
-        w.bury(tid, &Entity::PathMob(target.clone()));
+        w.bury(tid, &Entity::PathMob(Box::new(target.clone())));
         dragon.living.dragon.as_mut().unwrap().target = Some(tid);
         w.dragon_mob_tick(&mut dragon);
         let d = dragon.living.dragon.as_ref().unwrap();
         assert_eq!(d.target_last, Some((30.0, 40.0, target.base.shape.min_y)));
         for i in 0..2100u64 {
-            w.bury(2_000_000 + i, &Entity::PathMob(target.clone()));
+            w.bury(2_000_000 + i, &Entity::PathMob(Box::new(target.clone())));
         }
         assert!(w.entity_or_ghost(tid).is_none(), "the ghost is evicted");
         let last = dragon.living.dragon.as_ref().unwrap().target_last;

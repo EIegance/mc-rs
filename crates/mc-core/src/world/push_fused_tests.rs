@@ -48,7 +48,7 @@ fn crowd(rng: &mut Lcg, n: usize, side: f64, boats: bool, carts: bool, players: 
                 World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
                 // (a mob that is removed but still listed is not pushable)
                 m.base.removed = rng.next(12) == 0;
-                Entity::PathMob(m)
+                Entity::PathMob(Box::new(m))
             }
         };
         w.add_loaded_entity(e);
@@ -152,6 +152,24 @@ fn the_fused_push_equals_the_plain_push_on_random_crowds() {
     assert!(pushed > 400, "the crowds pushed ({pushed})");
 }
 
+/// The push scan looks its entries up 4 ahead of the visits (a ring of 8 raw slot pointers): every list length from 1 to 45 (the ring's start, wrap-around and
+/// end, class filters and removed mobs in the lists) gives the plain path's answer, in one cell so that every entry is a neighbour. In a checked build the scan's
+/// `debug_assert` also verifies each slot pointer against the table.
+#[test]
+fn the_lookahead_gives_the_plain_answer_for_every_list_length() {
+    let mut checked = 0;
+    for n in 2..=45usize {
+        for seed in 0..3u64 {
+            if mob_ids(&crowd(&mut Lcg(700 + seed + 10 * n as u64), n, 1.0, false, false, true)).is_empty() {
+                continue;
+            }
+            fuzz(700 + seed + 10 * n as u64, n, 1.0, false, false, true);
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "lengths checked ({checked})");
+}
+
 #[test]
 fn a_crammed_cell_pushes_every_pair_both_ways() {
     // 9 mobs on one block: each push gives every other mob a velocity, `n - 1` times over a round of pushes
@@ -160,7 +178,7 @@ fn a_crammed_cell_pushes_every_pair_both_ways() {
         let (x, z) = (0.2 + 0.1 * (i % 3) as f64, 0.2 + 0.1 * (i / 3) as f64);
         let mut m = w.new_animal(MobKind::Zombie, x, 20.0, z);
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 20.0, z, 0.0, 0.0);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     }
     let ids = mob_ids(&w);
     let before = snapshot(&w);
@@ -202,14 +220,14 @@ fn a_lonely_mob_and_an_unloaded_chunk_push_nothing_and_do_not_crash() {
     let mut w = empty_world();
     let mut m = w.new_animal(MobKind::Zombie, 0.5, 20.0, 0.5);
     World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 20.0, 0.5, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     let id = mob_ids(&w)[0];
     let before = snapshot(&w);
     assert_eq!(run(&mut w, &Pusher { id, golem: false, rider: None, vehicle: None }, true).0, before);
     // a mob in a chunk that is not loaded (a box over the edge of the loaded square)
     let mut far = w.new_animal(MobKind::Zombie, 40.5, 20.0, 40.5);
     World::set_position_and_angles(&mut far.base, &mut far.living, 40.5, 20.0, 40.5, 0.0, 0.0);
-    w.add_loaded_entity(Entity::PathMob(far));
+    w.add_loaded_entity(Entity::PathMob(Box::new(far)));
     let id2 = mob_ids(&w).into_iter().find(|i| *i != id).unwrap();
     let before = snapshot(&w);
     assert_eq!(run(&mut w, &Pusher { id: id2, golem: false, rider: None, vehicle: None }, true).0, before);

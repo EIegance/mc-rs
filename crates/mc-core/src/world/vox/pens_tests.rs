@@ -37,7 +37,7 @@ fn rig(cfg: VoxConfig, cows: usize) -> (World, u64, Vec<u64>) {
         let mut a = w.new_animal(MobKind::Cow, x, 61.0, z);
         World::set_position_and_angles(&mut a.base, &mut a.living, x, 61.0, z, 0.0, 0.0);
         a.vil.vox_bred = true;
-        w.add_loaded_entity(Entity::PathMob(a));
+        w.add_loaded_entity(Entity::PathMob(Box::new(a)));
         ids.push(w.next_entity_id);
     }
     (w, id, ids)

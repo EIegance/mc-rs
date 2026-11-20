@@ -307,7 +307,7 @@ impl World {
     /// a villager with a customer is never dropped): the callers then do nothing, as the orphaned object's changes cannot be seen.
     fn take_villager(&self, vid: u64) -> Option<crate::entity::PathMob> {
         match self.entity_or_ghost(vid) {
-            Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => Some(v.clone()),
+            Some(Entity::PathMob(v)) if v.kind == crate::entity::MobKind::Villager => Some((**v).clone()),
             _ => None,
         }
     }
@@ -315,10 +315,10 @@ impl World {
     fn put_villager(&mut self, vid: u64, v: crate::entity::PathMob) {
         match self.entity_map.entry(vid) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
-                e.insert(Entity::PathMob(v));
+                e.insert(Entity::PathMob(Box::new(v)));
             }
             std::collections::hash_map::Entry::Vacant(_) => {
-                self.ghosts.insert(vid, Entity::PathMob(v));
+                self.ghosts.insert(vid, Entity::PathMob(Box::new(v)));
             }
         }
     }
@@ -580,7 +580,7 @@ mod vox_tests {
         s.prof = prof;
         s.level = level;
         m.vil.vox = Some(crate::world::vox::share(s));
-        w.entity_map.insert(VID, Entity::PathMob(m));
+        w.entity_map.insert(VID, Entity::PathMob(Box::new(m)));
     }
 
     fn state(w: &World) -> VoxVillager {

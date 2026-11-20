@@ -984,7 +984,7 @@ mod tests {
         let mut e = mason(&mut w, 5.5, 3.5);
         w.entities_ticked = true;
         let z = w.new_animal(MobKind::Zombie, 9.5, 64.0, 9.5);
-        w.add_entity_id(Entity::PathMob(z)).unwrap();
+        w.add_entity_id(Entity::PathMob(Box::new(z))).unwrap();
         let mut stand = None;
         assert_eq!(w.vox_scaffold_step(&mut e, Some(0), [5, 70, 0], &mut stand), Step::Normal, "no job: the plain repair gives up as before");
         assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
@@ -1287,7 +1287,7 @@ mod tests {
         let mut v = crate::vox_ext::VoxVillager::fresh(0);
         v.prof = Prof::Mason;
         m.vil.vox = Some(share(v));
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         w.next_entity_id
     }
 
@@ -1572,7 +1572,7 @@ mod tests {
         if zombie {
             let z = w.new_animal(MobKind::Zombie, 9.5, 64.0, 9.5);
             w.entities_ticked = true;
-            w.add_entity_id(Entity::PathMob(z)).unwrap();
+            w.add_entity_id(Entity::PathMob(Box::new(z))).unwrap();
         }
         (w.vox_scaffold_override(&e).map(|(_, t)| [t.0, t.1, t.2]), j.target, beside)
     }

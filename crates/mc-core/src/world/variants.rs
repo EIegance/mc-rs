@@ -108,7 +108,7 @@ fn prepare(e: &mut EntityBase, l: &mut LivingBase, targets: Option<&mut TargetSe
 pub(super) fn prepare_entity(e: &mut Entity, v: &Variant) {
     match e {
         Entity::PathMob(m) => {
-            let PathMob { base, living, targets, .. } = m;
+            let PathMob { base, living, targets, .. } = &mut **m;
             prepare(base, living, Some(&mut **targets), v);
         }
         Entity::Bat(b) => prepare(&mut b.base, &mut b.living, None, v),
@@ -228,7 +228,7 @@ impl World {
                 m.living.head_yaw = m.base.yaw;
                 m.living.body_yaw = m.base.yaw;
                 self.initialize_kind(&mut m);
-                Entity::PathMob(m)
+                Entity::PathMob(Box::new(m))
             }
             None => {
                 let mut b: BatEntity = self.new_bat(0.0, 0.0, 0.0);

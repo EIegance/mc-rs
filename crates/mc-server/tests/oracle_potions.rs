@@ -66,7 +66,7 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str, night: bool) {
             let w = &mut run.server.world;
             let mut m = w.new_animal(mk, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
         }
         // item entities the probe dropped into the world
         for r in run.records.iter().filter(|r| r.op == "itemat" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {

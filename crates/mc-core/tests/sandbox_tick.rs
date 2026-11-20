@@ -9,7 +9,7 @@ use mc_core::world::{ChunkSource, World};
 fn squid_at(w: &mut World, x: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Squid, x, 50.0, 0.0);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 50.0, 0.0, 0.0, 0.0);
-    assert!(w.add_entity(Entity::PathMob(m)));
+    assert!(w.add_entity(Entity::PathMob(Box::new(m))));
     *w.entity_order.last().expect("added")
 }
 

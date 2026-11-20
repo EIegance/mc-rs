@@ -65,7 +65,7 @@ fn a_sleeper_is_not_pushed_by_an_entity() {
     // a plain villager (no overhaul state) standing against it, and another one far away of the pair as a control
     let mk = |w: &mut World, x: f64, y: f64, z: f64| {
         let m = w.new_villager(0, x, y, z);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         w.next_entity_id
     };
     let pusher = mk(&mut w, lie.0 + 0.3, lie.1, lie.2);

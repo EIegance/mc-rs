@@ -26,7 +26,7 @@ fn lovehurt_matches_oracle() {
                 if fire > 0 && m.base.on_fire_timer < fire * 20 {
                     m.base.on_fire_timer = fire * 20;
                 }
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
         }),
         after: Box::new(|_, _| {}),

@@ -25,7 +25,7 @@ pub fn apply(run: &mut Run, t: i32) {
                 }
                 // setCanPickupLoot(true)
                 m.living.pickup_loot = true;
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
             _ => {
                 let mut st = ItemStack::new(r.v(1).i(), 1, r.v(2).i());

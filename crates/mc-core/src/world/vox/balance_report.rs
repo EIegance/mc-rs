@@ -109,7 +109,7 @@ fn build() -> World {
         World::set_position_and_angles(&mut m.base, &mut m.living, f64::from(ox) + 2.5, 61.0, f64::from(oz) + 1.5, 0.0, 0.0);
         m.base.uuid = (i64::from(i) + 1, 7);
         m.vil.vox = Some(share(vv));
-        w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
     }
     // (the entity tick idles without a player position: a player that cannot die stands on the plaza)
     let mut p = w.new_server_player("report", (0, 60, 0), 0, 0);
@@ -252,7 +252,7 @@ fn balance_report() {
                 let (x, z) = (-1.5 + f64::from(i), -3.5);
                 let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
                 World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
-                let _ = w.add_entity_id(Entity::PathMob(m));
+                let _ = w.add_entity_id(Entity::PathMob(Box::new(m)));
             }
         }
         w.vox_tick();

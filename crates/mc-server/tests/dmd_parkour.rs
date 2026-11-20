@@ -143,7 +143,7 @@ impl Fix {
         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, mx, my, mz, -90.0, 0.0);
         let before: std::collections::HashSet<u64> = self.host.server.world.entity_map.keys().copied().collect();
         let t = self.tick_no();
-        assert!(self.host.server.add_entity_at(Entity::PathMob(m), t));
+        assert!(self.host.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
         *self
             .host
             .server

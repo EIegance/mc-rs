@@ -34,7 +34,7 @@ pub fn apply(run: &mut Run, t: i32) {
                     k => panic!("placed entity {k} is not known"),
                 };
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 assert_eq!(run.server.world.entity_map[&find_by_network_id(run, nid)].base().network_id, nid);
             }
             "nfmove" => {

@@ -382,7 +382,7 @@ impl World {
         }
         Self::set_position_and_angles(&mut child.base, &mut child.living, x, y, z, 0.0, 0.0);
         child.vil.vox = Some(Arc::new(vox));
-        self.add_entity_id(Entity::PathMob(child))
+        self.add_entity_id(Entity::PathMob(Box::new(child)))
     }
 
     /// Whether another villager (not the one with `me`) holds a claim on a bed or a job block.

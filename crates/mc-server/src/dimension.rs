@@ -410,7 +410,7 @@ impl Net {
         }
         if alive {
             match &mut old {
-                Entity::PathMob(m) => world.portal_on_dimension_changed(m, ox, oy, oz, oyaw),
+                Entity::PathMob(m) => world.portal_on_dimension_changed(&mut **m, ox, oy, oz, oyaw),
                 Entity::Item(i) => world.portal_on_dimension_changed(i, ox, oy, oz, oyaw),
                 other => world.portal_on_dimension_changed(other, ox, oy, oz, oyaw),
             }

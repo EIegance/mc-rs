@@ -18,7 +18,7 @@ fn world() -> World {
 fn spawn(w: &mut World, kind: MobKind, id: u64) {
     let mut m = w.new_animal(kind, 1.5, 70.0, 1.5);
     m.base.id = id;
-    w.entity_map.insert(id, Entity::PathMob(m));
+    w.entity_map.insert(id, Entity::PathMob(Box::new(m)));
 }
 
 /// Mobs that left the world after the one under test: enough to push the oldest ghosts out.
@@ -26,7 +26,7 @@ fn bury_many(w: &mut World) {
     for i in 0..3000u64 {
         let mut m = w.new_animal(MobKind::Pig, 1.5, 70.0, 1.5);
         m.base.id = 100_000 + i;
-        let e = Entity::PathMob(m);
+        let e = Entity::PathMob(Box::new(m));
         w.bury(100_000 + i, &e);
     }
 }
@@ -92,7 +92,7 @@ fn a_trade_event_of_a_villager_that_is_not_kept_at_all_is_ignored() {
 fn spawn_at(w: &mut World, kind: MobKind, id: u64, x: f64) {
     let mut m = w.new_animal(kind, x, 70.0, 1.5);
     m.base.id = id;
-    w.entity_map.insert(id, Entity::PathMob(m));
+    w.entity_map.insert(id, Entity::PathMob(Box::new(m)));
 }
 
 /// A witch at (1.5, 70, 1.5) throws at `target`: the potion it threw.

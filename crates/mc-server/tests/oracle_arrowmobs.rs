@@ -75,7 +75,7 @@ fn arrowmobs_match_oracle() {
                     };
                     let mut m = run.server.world.new_animal(mk, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 other => unreachable!("{other}"),
             }

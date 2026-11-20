@@ -356,7 +356,7 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
                     let (x, y, z, yaw) = (r.v(2).d(), r.v(3).d(), r.v(4).d(), r.v(5).f());
                     let mut m = run.server.world.new_animal(kind, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
             }
         }
@@ -440,14 +440,14 @@ pub fn run_stage_with(golden: &str, ticks_expected: usize, name: &str, setup: im
                 }
                 mc_core::world::World::mob_set_equipment(&mut m, r.v(o).i() as usize, Some(st));
             }
-            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(Box::new(m)), t));
         }
         // a pig the scenario adds before the tick (D194: `pig i:tick d:x d:y d:z f:yaw`, not initialized)
         for r in run.records.at_tick(t).filter(|r| r.op == "pig" && r.v(0).i() == t).cloned().collect::<Vec<_>>() {
             let (x, y, z, yaw) = (r.v(1).d(), r.v(2).d(), r.v(3).d(), r.v(4).f());
             let mut m = run.server.world.new_animal(mc_core::entity::MobKind::Pig, x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(Box::new(m)), t));
         }
         set_identities(&mut run, k);
         if t % 100 == 0 {

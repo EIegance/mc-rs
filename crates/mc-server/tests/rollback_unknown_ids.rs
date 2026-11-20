@@ -188,7 +188,7 @@ fn build_world(host: &mut Host) {
     vox.prof = mc_core::vox_ext::Prof::Armorer;
     vox.level = 3;
     vox.inventory = vec![ItemStack::new(297, 5, 0), ItemStack::new(391, 2, 0)];
-    let mut saved = mc_core::entity_nbt::write_entity(&Entity::PathMob(m)).expect("saved");
+    let mut saved = mc_core::entity_nbt::write_entity(&Entity::PathMob(Box::new(m))).expect("saved");
     saved.put("Vox", Nbt::Compound(mc_core::world::vox::nbt::vox_to_nbt(&vox)));
     let villager = w.read_entity(&saved).expect("loads");
     assert!(w.add_entity(villager));
@@ -486,7 +486,7 @@ fn a_world_of_the_new_build_survives_an_older_build_and_comes_back_whole() {
             w.schedule_tick(6, Y, 3, 8, 1, 0);
             let mut m = w.new_villager(0, 5.5, f64::from(Y), 3.5);
             World::set_position_and_angles(&mut m.base, &mut m.living, 5.5, f64::from(Y), 3.5, 0.0, 0.0);
-            assert!(w.add_entity(Entity::PathMob(m)));
+            assert!(w.add_entity(Entity::PathMob(Box::new(m))));
             w.explode(None, 6.5, f64::from(Y) + 1.0, 3.5, 4.0);
             let painting_is_foreign = w.foreign_entities.get(&(0, 0)).is_some_and(|f| f.iter().any(|c| c.get_string("id").is_some_and(|i| i.to_string() == "Painting")));
             assert!(painting_is_foreign, "the Custom Painting is an entity this build cannot make: kept raw");

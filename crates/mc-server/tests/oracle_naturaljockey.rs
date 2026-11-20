@@ -58,7 +58,7 @@ fn naturaljockey_matches_oracle() {
                 mc_core::world::World::slime_set_size(&mut m, size);
             }
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(mc_core::entity::Entity::PathMob(Box::new(m)), t));
         }
         if t == 2 {
             // the iron sword in the first slot, as the probe gives it

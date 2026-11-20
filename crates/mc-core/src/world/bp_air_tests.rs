@@ -103,7 +103,7 @@ fn a_mob_out_of_the_water_refills_as_well() {
         let (mut w, _p) = lake(b);
         let mut m = w.new_animal(MobKind::Pig, 8.5, 64.0, 8.5);
         World::set_position_and_angles(&mut m.base, &mut m.living, 8.5, 64.0, 8.5, 0.0, 0.0);
-        w.add_loaded_entity(Entity::PathMob(m));
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
         let id = w.next_entity_id;
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
             m.living.breath = 40;

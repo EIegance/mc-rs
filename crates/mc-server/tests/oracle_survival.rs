@@ -142,7 +142,7 @@ fn hazards_matches_oracle() {
                     for &(slot, item) in &equips {
                         mc_core::world::World::mob_set_equipment(&mut m, slot, Some(mc_core::item::ItemStack::new(item, 1, 0)));
                     }
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 "hequip" => {}
                 "hclear" => {

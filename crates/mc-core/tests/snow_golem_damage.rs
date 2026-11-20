@@ -16,9 +16,9 @@ fn zombie_damage(setting: i32, by_snow_golem: bool) -> f32 {
         }
     }
     let zombie = world.new_animal(MobKind::Zombie, 0.5, 200.0, 0.5);
-    let zombie_id = world.add_entity_id(Entity::PathMob(zombie)).expect("the zombie is added");
+    let zombie_id = world.add_entity_id(Entity::PathMob(Box::new(zombie))).expect("the zombie is added");
     let thrower = world.new_animal(MobKind::Zombie, 8.5, 200.0, 8.5);
-    let thrower_id = world.add_entity_id(Entity::PathMob(thrower)).expect("the thrower is added");
+    let thrower_id = world.add_entity_id(Entity::PathMob(Box::new(thrower))).expect("the thrower is added");
     // (above the zombie's box: a throw that starts inside it does not clip it)
     let mut t = ThrownEntity::new(ThrownKind::Snowball, 0.5, 203.0, 0.5, world.entity_randoms);
     t.base.velocity_y = -0.4;

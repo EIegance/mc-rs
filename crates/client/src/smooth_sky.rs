@@ -1,5 +1,5 @@
-//! SMOOTH-SKIES (not vanilla, Vulkan renderer only; setting `smooth_skies`, Video > Fog): the far edge of the world and the sky above it at high
-//! render distances, with or without the distant terrain.
+//! SMOOTH-SKIES (not vanilla, Vulkan renderer only, always on since user 2026-11-19; no setting): the far edge of the world and the sky above it at
+//! high render distances, with or without the distant terrain.
 //!
 //! Two things make the horizon "unsmooth" at a high render distance in vanilla:
 //! 1. The sky planes (the light disc 16 blocks above the eye, the dark one below the horizon) are built once, 384 blocks wide, but the sky's fog
@@ -10,7 +10,8 @@
 //!    ramp (vanilla's look) for the first part and eases it into full fog over its last part, a smooth end instead of a corner (the curve fog mode
 //!    of `render_vk::fog_curve` draws it, the terrain, the distant terrain, the particles and the emulator alike).
 //!
-//! With the setting off nothing here is called and the sky and the fog are vanilla's.
+//! `MC_SMOOTH_SKIES=0` (a debug switch for A/B pictures, not a player setting) turns it off: then nothing here is called and the sky and the fog
+//! are vanilla's.
 
 /// The share of the linear ramp (from the fog's start to its end) kept as it is; the ease starts there.
 pub const EASE_FROM: f32 = 0.65;
@@ -22,14 +23,10 @@ pub const SKY_PLANE_HALF: f32 = 384.0;
 /// The planes' edge lies this far past the sky fog's end (the fog is complete there with a little to spare).
 const SKY_EDGE_MARGIN: f32 = 1.05;
 
-/// Whether the setting is on now (the store's word, live; default on).
+/// Whether the path is on: always, in the Vulkan renderer. `MC_SMOOTH_SKIES=0` turns it off for an A/B picture (read once; undocumented).
 pub fn enabled() -> bool {
-    let Some(row) = mc_settings::setting("smooth_skies") else { return false };
-    let word = crate::settings_store::with(|s| s.effective("smooth_skies", &|name| std::env::var(name).ok())).filter(|w| row.accepts(w));
-    match word.as_deref().or_else(|| row.default_value(true, false)) {
-        Some(w) => w == "on",
-        None => false,
-    }
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| std::env::var("MC_SMOOTH_SKIES").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// The scale of the sky planes (their width over vanilla's 384 blocks) for a sky fog that ends at `sky_fog_end` blocks: 1 while vanilla's planes
@@ -204,9 +201,11 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_is_a_registry_row_that_works_without_lod() {
-        let row = mc_settings::setting("smooth_skies").expect("a registry row");
-        assert_eq!(row.default_value(true, false), Some("on"));
-        assert!(row.needs.is_none(), "smooth skies must not need `lod`");
+    fn it_is_always_on_and_has_no_setting() {
+        // user 2026-11-19: Smooth Skies is on by default and not a setting; the debug switch is the only way off
+        assert!(mc_settings::setting("smooth_skies").is_none());
+        if std::env::var("MC_SMOOTH_SKIES").map_or(true, |v| v.trim() != "0") {
+            assert!(enabled());
+        }
     }
 }

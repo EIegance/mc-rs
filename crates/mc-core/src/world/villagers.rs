@@ -49,7 +49,7 @@ impl World {
             let _ = &cfg;
             self.vox_jobless_spawn(&mut m);
         }
-        self.add_entity_id(Entity::PathMob(m))
+        self.add_entity_id(Entity::PathMob(Box::new(m)))
     }
 
     /// The entity ids of a class whose box meets `b`, in `getEntitiesOfType` order.
@@ -608,7 +608,7 @@ impl World {
         // (a mate whose object is no longer kept: nothing else sees the change)
         if let Some(Entity::PathMob(mut o)) = self.entity_or_ghost(mate).cloned() {
             {
-                let PathMob { base, living, age, kind, .. } = &mut o;
+                let PathMob { base, living, age, kind, .. } = &mut *o;
                 let k = *kind;
                 self.set_breeding_age(base, living, k, age, 6000);
             }
@@ -627,7 +627,7 @@ impl World {
             self.set_breeding_age(base, living, k, age, baby_age);
         }
         Self::set_position_and_angles(&mut child.base, &mut child.living, e.x, e.y, e.z, 0.0, 0.0);
-        if let Some(id) = self.add_entity_id(Entity::PathMob(child)) {
+        if let Some(id) = self.add_entity_id(Entity::PathMob(Box::new(child))) {
             let nid = self.entity_map[&id].base().network_id;
             self.entity_notify(EntityEvent::Status { entity: nid, status: 12 });
         }
@@ -834,7 +834,7 @@ impl World {
             if let Some((x, y, z)) = self.iron_golem_spawn_pos(v, floor_d(c.0 as f64), floor_d(c.1 as f64), floor_d(c.2 as f64), 2, 4, 2) {
                 // new IronGolemEntity(world), setPosition, addEntity
                 let g = self.new_iron_golem(x as f64, y as f64, z as f64);
-                self.add_entity(Entity::PathMob(g));
+                self.add_entity(Entity::PathMob(Box::new(g)));
                 self.villages.arena[v].golems += 1;
             }
         }

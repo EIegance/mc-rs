@@ -106,7 +106,7 @@ impl Mp {
                     if weapon > 0 {
                         mc_core::world::World::mob_set_equipment(&mut m, 0, Some(mc_core::item::ItemStack::new(weapon, 1, 0)));
                     }
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 "mpitem" => {
                     let it = mc_core::entity::ItemEntity::new(r.v(1).d(), r.v(2).d(), r.v(3).d(), mc_core::item::ItemStack::new(r.v(4).i(), r.v(5).i(), r.v(6).i()));

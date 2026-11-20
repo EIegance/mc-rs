@@ -111,7 +111,7 @@ fn place_mob(run: &mut Run, t: i32, kind: i32, x: f64, y: f64, z: f64, yaw: f32)
     let w = &mut run.server.world;
     let mut m = new_mob(w, kind, x, y, z);
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
     *run.server.world.entity_order.last().expect("the new entity")
 }
 
@@ -136,7 +136,7 @@ fn make_mob(run: &mut Run, t: i32, r: &mc_golden::Record) -> Option<u64> {
             run.server.world.initialize_mob(&mut m);
             pin(&mut m);
             if keep {
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 Some(*run.server.world.entity_order.last().expect("the new entity"))
             } else {
                 run.server.world.mob_constructed_unused();
@@ -144,7 +144,7 @@ fn make_mob(run: &mut Run, t: i32, r: &mc_golden::Record) -> Option<u64> {
             }
         }
         1 => {
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             let id = *run.server.world.entity_order.last().expect("the new entity");
             run.server.world_edit_at(t, |w| {
                 let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { unreachable!() };
@@ -155,7 +155,7 @@ fn make_mob(run: &mut Run, t: i32, r: &mc_golden::Record) -> Option<u64> {
             Some(id)
         }
         _ => {
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             Some(*run.server.world.entity_order.last().expect("the new entity"))
         }
     }
@@ -250,7 +250,7 @@ pub fn run(file: &str, opts: Opts) {
                     let w = &mut run.server.world;
                     let mut m = w.new_villager(prof, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                     villagers.push(*run.server.world.entity_order.last().expect("the villager"));
                 }
                 "vilbaby" => {
@@ -504,7 +504,7 @@ pub fn run(file: &str, opts: Opts) {
                         o += 1;
                         mc_core::world::World::mob_set_equipment(&mut m, slot, Some(st));
                     }
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 // a wolf tamed by another player (`wtame2 i:tick i:nid u:owner`): setTamed(true), setOwnerName, 20 health
                 "wtame2" => {

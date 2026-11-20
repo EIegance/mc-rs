@@ -112,7 +112,7 @@ impl World {
         let w = m.living.wither.as_mut().expect("a wither");
         w.invulnerability = 220;
         m.living.health = m.living.max_health / 3.0f32;
-        self.add_entity_id(Entity::PathMob(m))
+        self.add_entity_id(Entity::PathMob(Box::new(m)))
     }
 
     /// The world id of the entity with a network id (`World.getEntity(networkId)`).

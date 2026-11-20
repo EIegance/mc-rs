@@ -44,7 +44,7 @@ fn run_scenario(golden: &str, ticks_expected: usize, label: &str) {
                 let w = &mut run.server.world;
                 let mut m = w.new_animal(MobKind::Cow, x, y, z);
                 mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
         }
         // the stage the probe built at this tick (flags 2: no neighbour updates), in record order

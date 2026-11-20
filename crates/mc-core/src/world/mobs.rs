@@ -1349,6 +1349,8 @@ impl World {
         let g = 0.2f32 as f64;
         let pushable = section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART;
         let b = e.shape.grown(g, 0.0, g);
+        let e_id = e.id;
+        let (map_len, map_cap) = (self.entity_map.len(), self.entity_map.capacity());
         let (x0, x1, z0, z1, y0, y1) = Self::box_section_range(&b);
         for cx in x0..=x1 {
             for cz in z0..=z1 {
@@ -1360,12 +1362,34 @@ impl World {
                     if !s.has(cy, pushable) {
                         continue;
                     }
-                    for en in &s[cy] {
-                        let id = en.id;
-                        if en.class & pushable == 0 || id == e.id {
+                    // (the table lookups run 4 entries ahead of the visits, so their cache misses overlap: a mob sits behind a box
+                    // (`Entity::PathMob(Box<PathMob>)`) and a lookup done where the entry is used is a dependent chain of misses)
+                    let list = &s[cy];
+                    let mut ring: [(u64, *mut Entity); 8] = [(0, std::ptr::null_mut()); 8];
+                    for j in 0..list.len().min(4) {
+                        ring[j & 7] = Self::push_lookup(&mut self.entity_map, list[j], pushable, e_id);
+                    }
+                    for i in 0..list.len() {
+                        if i + 4 < list.len() {
+                            ring[(i + 4) & 7] = Self::push_lookup(&mut self.entity_map, list[i + 4], pushable, e_id);
+                        }
+                        let (id, ptr) = ring[i & 7];
+                        if ptr.is_null() {
                             continue;
                         }
-                        let Some(other) = self.entity_map.get_mut(&id) else { continue };
+                        // (checked builds: the slot is still where `get_mut` put it, and the table did not grow, shrink or move)
+                        debug_assert!(
+                            self.entity_map.len() == map_len && self.entity_map.capacity() == map_cap && self.entity_map.get(&id).is_some_and(|x| std::ptr::eq(x, ptr)),
+                            "the crowd push: the entity table changed between a lookup and its visit"
+                        );
+                        // SAFETY: `ptr` is the map's slot of `id` from `push_lookup`'s `get_mut`, at most 4 entries ago. (1) The table cannot move or
+                        // reallocate in between: the only code that runs is more lookups (`get_mut` probes, it never inserts or removes), the
+                        // visits (`push_apart` changes velocities in place, `is_monster_kind` is pure) and the pusher's Random; nothing here has
+                        // `&mut self.entity_map` but the lookup call itself. (2) No aliasing: no `&` / `&mut` into the table is live across
+                        // iterations (the lookups return the raw pointer only, and each visit makes its one `&mut` here and ends with it),
+                        // and the pusher's own entry is never looked up. A repeated id in a list would only revisit the same slot, one `&mut` at a
+                        // time. The `debug_assert` above checks the slot, the length and the capacity on every visit of a checked build.
+                        let other = unsafe { &mut *ptr };
                         // (the mob, by far the commonest entry: its box, `isPushable` and the push without the generic matches)
                         if let Entity::PathMob(o) = other {
                             if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) || o.vox_asleep() {
@@ -1402,6 +1426,25 @@ impl World {
             }
         }
         pushed
+    }
+
+    /// [`World::push_away_fused`]'s lookup of one list entry: the map's slot of an entry the push visits (a pushable class that is not the pusher and is in
+    /// the map), else null; the mob's box is prefetched. The slot is a raw pointer so that the lookup can run a few entries ahead of the visit (a `&mut` per
+    /// outstanding entry cannot be held); the caller visits it before anything changes the table (see the SAFETY note there).
+    #[inline(always)]
+    fn push_lookup(map: &mut crate::pos_hash::PosMap<u64, Entity>, en: super::entities::SectionEntry, pushable: u8, e_id: u64) -> (u64, *mut Entity) {
+        if en.class & pushable == 0 || en.id == e_id {
+            return (0, std::ptr::null_mut());
+        }
+        match map.get_mut(&en.id) {
+            Some(other) => {
+                if let Entity::PathMob(o) = &*other {
+                    prefetch_read(&o.base.shape);
+                }
+                (en.id, other as *mut Entity)
+            }
+            None => (0, std::ptr::null_mut()),
+        }
     }
 
     /// `Entity.updateVelocity(sideways, forwards, scale)`.
@@ -2760,7 +2803,7 @@ impl World {
         Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
         if kind == MobKind::Horse {
             // addEntity, then initialize (the group's data shared)
-            let id = self.add_entity_id(crate::entity::Entity::PathMob(m)).expect("the horse was added");
+            let id = self.add_entity_id(crate::entity::Entity::PathMob(Box::new(m))).expect("the horse was added");
             self.initialize_horse(id);
             return;
         }
@@ -2771,7 +2814,7 @@ impl World {
         let g = m.living.random.next_gaussian();
         let amount = g * 0.05;
         m.living.follow_mods.push(crate::entity::AttrMod { name: mc_jvm::JString::from("Random spawn bonus"), amount, operation: 1, id: (0, 0) });
-        self.add_entity(crate::entity::Entity::PathMob(m));
+        self.add_entity(crate::entity::Entity::PathMob(Box::new(m)));
     }
 
     /// `new ChickenEntity(world)` at a position.
@@ -2800,7 +2843,7 @@ impl World {
             }
             old.base.dimension = to;
             old.base.pending_dimension = None;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.push_transfer(Entity::PathMob(Box::new(old)), to);
             c.base.removed = true;
         }
     }
@@ -2884,7 +2927,7 @@ impl World {
             // rest of its tick would run in the destination (and be thrown away with the old object): it is not run.
             let mut old = c.clone();
             old.base.dimension = to;
-            self.push_transfer(Entity::PathMob(old), to);
+            self.push_transfer(Entity::PathMob(Box::new(old)), to);
             c.base.removed = true;
             return;
         }
@@ -2994,7 +3037,7 @@ impl World {
                     _ => None,
                 }).expect("a sheep eats grass");
             }
-            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: tame.clone(), vil: vil.clone(), witch_aggressive: *witch_aggressive, dmd: *dmd, hunter: false, hunt_cd: std::cell::Cell::new(mob.hunt_cd) };
+            let mut ax = AnimalCtx { kind, age: *age, in_love: *in_love, attack_target: None, safe_fall: 3, tame: std::mem::take(tame), vil: std::mem::take(vil), witch_aggressive: *witch_aggressive, dmd: if dmd.is_some() { dmd.take() } else { None }, hunter: false, hunt_cd: std::cell::Cell::new(mob.hunt_cd) };
             if kind == MobKind::Wither {
                 w.wither_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
             } else {
@@ -3010,7 +3053,9 @@ impl World {
             *in_love = ax.in_love;
             *tame = ax.tame;
             *vil = ax.vil;
-            *dmd = ax.dmd;
+            if ax.dmd.is_some() {
+                *dmd = ax.dmd;
+            }
           })();
             // the targets a zombie's `takeDamage` reads (a fall in the move that follows), as the AI left them
             l.view_attack_target = mob.attack_target;
@@ -4086,7 +4131,7 @@ impl World {
             // VOX (alpha 2, E3): a baby of a pair a villager set in love is a kept animal
             self.vox_pens_on_baby(&mut ax.vil, mate, &mut child);
         }
-        self.add_entity(Entity::PathMob(child));
+        self.add_entity(Entity::PathMob(Box::new(child)));
         for _ in 0..7 {
             l.random.next_gaussian();
             l.random.next_gaussian();
@@ -4213,10 +4258,11 @@ impl World {
                 if !self.entity_alive(t) {
                     return false;
                 }
-                let assignable = matches!(
-                    (*target_type, self.entity_map.get(&t)),
-                    (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))) | (Some(TargetKind::Villager), Some(Entity::PathMob(PathMob { kind: MobKind::Villager, .. })))
-                );
+                let assignable = match (*target_type, self.entity_map.get(&t)) {
+                    (None, _) | (Some(TargetKind::Player), Some(Entity::Player(_))) => true,
+                    (Some(TargetKind::Villager), Some(Entity::PathMob(v))) => v.kind == MobKind::Villager,
+                    _ => false,
+                };
                 if !assignable {
                     return false;
                 }
@@ -4627,4 +4673,16 @@ impl World {
             self.brightness_table(b) - 0.5f32
         }
     }
+}
+
+/// A cache hint for the read of `p` soon (x86-64 only; nothing elsewhere).
+#[inline(always)]
+fn prefetch_read<T>(p: &T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults and reads nothing the program can see.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(p as *const T as *const i8, std::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
 }

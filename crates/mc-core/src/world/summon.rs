@@ -152,7 +152,7 @@ impl World {
             Self::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
             m.living.head_yaw = m.base.yaw;
             m.living.body_yaw = m.base.yaw;
-            Entity::PathMob(m)
+            Entity::PathMob(Box::new(m))
         } else if save_id == "Bat" {
             let mut b = self.new_bat(0.0, 0.0, 0.0);
             let yaw = wrap_degrees_f(self.random.next_float() * 360.0f32);

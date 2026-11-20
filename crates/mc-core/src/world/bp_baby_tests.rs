@@ -31,7 +31,7 @@ fn mob(w: &mut World, kind: MobKind, loot: Loot, baby: bool, sword: bool) {
         m.living.equipment[0] = Some(ItemStack::new(267, 1, 0));
         m.living.drop_chances[0] = 2.0;
     }
-    w.entity_map.insert(MOB, Entity::PathMob(m));
+    w.entity_map.insert(MOB, Entity::PathMob(Box::new(m)));
 }
 
 /// A killing blow from a player that hit the mob (`player_hit_timer`), then the 20 ticks of `tickPostDeath` (the experience).

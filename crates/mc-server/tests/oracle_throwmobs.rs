@@ -93,7 +93,7 @@ fn throwmobs_match_oracle() {
                         k => {
                             let mut m = run.server.world.new_animal(mob_kind(k), x, y, z);
                             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                            Entity::PathMob(m)
+                            Entity::PathMob(Box::new(m))
                         }
                     };
                     assert!(run.server.add_entity_at(e, t));

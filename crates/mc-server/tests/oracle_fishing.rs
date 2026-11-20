@@ -68,7 +68,7 @@ fn fishing_matches_oracle() {
                     assert_eq!(kind, 92, "the scenario places a cow");
                     let mut m = run.server.world.new_animal(MobKind::Cow, x, y, z);
                     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-                    assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                    assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
                 }
                 "creative" => {
                     if let Some(Entity::Player(p)) = run.server.world.entity_map.get_mut(&eid) {

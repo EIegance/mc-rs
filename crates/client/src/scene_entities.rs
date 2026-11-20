@@ -114,7 +114,7 @@ pub fn build(lines: &[String]) -> Vec<Entity> {
 
 pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
     let (x, y, z) = s.pos;
-    let animal = |w: &mut World, k: MobKind| Entity::PathMob(w.new_animal(k, x, y, z));
+    let animal = |w: &mut World, k: MobKind| Entity::PathMob(Box::new(w.new_animal(k, x, y, z)));
     match s.kind.as_str() {
         "pig" => animal(w, MobKind::Pig),
         "cow" => animal(w, MobKind::Cow),
@@ -136,9 +136,9 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
         "enderman" => animal(w, MobKind::Enderman),
         "ghast" => animal(w, MobKind::Ghast),
         "blaze" => animal(w, MobKind::Blaze),
-        "villager" => Entity::PathMob(w.new_villager(s.i("profession", 0), x, y, z)),
-        "irongolem" => Entity::PathMob(w.new_iron_golem(x, y, z)),
-        "snowgolem" => Entity::PathMob(w.new_snow_golem(x, y, z)),
+        "villager" => Entity::PathMob(Box::new(w.new_villager(s.i("profession", 0), x, y, z))),
+        "irongolem" => Entity::PathMob(Box::new(w.new_iron_golem(x, y, z))),
+        "snowgolem" => Entity::PathMob(Box::new(w.new_snow_golem(x, y, z))),
         "squid" => animal(w, MobKind::Squid),
         "bat" => Entity::Bat(w.new_bat(x, y, z)),
         "horse" => animal(w, MobKind::Horse),
@@ -187,8 +187,8 @@ pub(crate) fn make(w: &mut World, s: &Spec) -> Entity {
             Entity::Hanging(h)
         }
         "eye" => Entity::EnderEye(mc_core::entity::EnderEyeEntity::new(x, y, z, 0)),
-        "dragon" => Entity::PathMob(w.new_animal(MobKind::EnderDragon, x, y, z)),
-        "wither" => Entity::PathMob(w.new_animal(MobKind::Wither, x, y, z)),
+        "dragon" => Entity::PathMob(Box::new(w.new_animal(MobKind::EnderDragon, x, y, z))),
+        "wither" => Entity::PathMob(Box::new(w.new_animal(MobKind::Wither, x, y, z))),
         "witherskull" => {
             let mut f = mc_core::entity::FireballEntity::new(false, 0);
             f.wither = true;

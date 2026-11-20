@@ -33,7 +33,7 @@ fn slimewater_matches_oracle() {
             let w = &mut run.server.world;
             let mut m = w.new_slime(x, y, z);
             mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, yaw, 0.0);
-            assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+            assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             let w = &run.server.world;
             let id = *w.entity_order.last().expect("the slime was added");
             if pool.len() < 4 {

@@ -19,7 +19,7 @@ fn make(run: &mut Run, kind: i32, x: f64, y: f64, z: f64) -> Entity {
         other => panic!("mob {other}"),
     };
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
-    Entity::PathMob(m)
+    Entity::PathMob(Box::new(m))
 }
 
 #[test]

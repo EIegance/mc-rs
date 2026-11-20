@@ -57,7 +57,7 @@ fn still_cow(server: &mut IntegratedServer) -> (u64, f64, f64) {
     let w = &mut server.host.server.world;
     let mut m = w.new_animal(MobKind::Cow, x, f64::from(py), z);
     mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, f64::from(py), z, 0.0, 0.0);
-    let id = w.add_entity_id(Entity::PathMob(m)).expect("the chunk is loaded");
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("the chunk is loaded");
     (id, x, z)
 }
 

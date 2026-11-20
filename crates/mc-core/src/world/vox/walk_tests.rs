@@ -46,7 +46,7 @@ pub(super) fn spawn(w: &mut World, x: f64, z: f64, v: VoxVillager) -> u64 {
     let mut m = w.new_villager(0, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     m.vil.vox = Some(share(v));
-    w.add_loaded_entity(Entity::PathMob(m));
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
     w.next_entity_id
 }
 
@@ -105,7 +105,7 @@ fn a_village_starts_two_path_searches_a_tick_and_serves_the_refused_first() {
         let id = spawn(&mut w, -10.5, 0.5 + f64::from(i), VoxVillager::fresh(0));
         let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!() };
         m.base.on_ground = true;
-        mobs.push(m);
+        mobs.push(*m);
     }
     w.time = 1000;
     assert_eq!(ask_walks(&mut w, &mut mobs, &[0, 1, 2, 3]), vec![0, 1], "two searches; 2 and 3 are refused");

@@ -55,7 +55,7 @@ fn pigmen_matches_oracle() {
                 if init {
                     w.initialize_mob(&mut m);
                 }
-                assert!(run.server.add_entity_at(Entity::PathMob(m), t));
+                assert!(run.server.add_entity_at(Entity::PathMob(Box::new(m)), t));
             }
         }
         // the probe's walls and box, set (flags 2) before the tick they are recorded at
