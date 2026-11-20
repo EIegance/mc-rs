@@ -272,6 +272,8 @@ mod tests {
         assert_eq!(delete_entry(&root, &aa).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(aa.path.join("d0").join("r.0.0.lod").is_file(), "nothing of it was deleted");
         assert!(prune_older_than(&root, days(1), SystemTime::now() + Duration::from_secs(30 * 86_400)).iter().all(|e| e.world != "client-built-aa"));
+        // (the prune took the free one with it: made again)
+        make(&root, "host_25565", "client-built-bb", 10, Some(2));
         assert_eq!(delete_all(&root).unwrap(), 1, "the other one goes");
         assert!(aa.path.is_dir());
         drop(held);
