@@ -729,6 +729,30 @@ mod tests {
         assert!(!st.contains(s.key), "and the bad record is dropped");
     }
 
+    /// V2-4: a store written by an older codec format (the records say format 5) reads as empty and takes new sections: the mips and seeds are made again (the lazy
+    /// regeneration of the client and the server).
+    #[test]
+    fn a_store_of_the_old_codec_format_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let k = SectionKey::new(0, 1, 0, 0, 0);
+        let s = sect(k, 1, 0, &t);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        st.put(&s).unwrap();
+        drop(st);
+        let path = dir.path().join(k.region().rel_path());
+        let mut data = fs::read(&path).unwrap();
+        // (magic 8, record header 12, then the section's format byte)
+        assert_eq!(data[8 + 12], codec::FORMAT);
+        data[8 + 12] = codec::FORMAT - 1;
+        fs::write(&path, &data).unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert!(!st.contains(k), "the record of the old format is not listed");
+        assert!(st.get(k).unwrap().is_none());
+        st.put(&s).unwrap();
+        assert!(st.get(k).unwrap().unwrap().same_content(&s), "the section is made again under the new format");
+    }
+
     #[test]
     fn foreign_file_is_replaced() {
         let dir = tempfile::tempdir().unwrap();

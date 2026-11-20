@@ -1762,3 +1762,44 @@ fn a_plant_card_faces_the_camera_from_every_side_is_not_mirrored_and_the_option_
     drop(r);
     e.finish();
 }
+
+/// V2-4: the vertex shader lowers the top of a column top that is half full (`mc_lod::surf`: word 0 bit 30 and the drop / lift byte). A level-1 slab (voxels of 2 blocks)
+/// whose top voxel row 2 is filled to 128/255 has its top at 5.0 blocks, a plain top voxel's is at 6.0. A camera at 5.5 looks along the ground at its front face: over the
+/// lowered slab the centre ray passes above the front face (sky), over the plain one it hits it.
+#[test]
+fn a_lowered_top_is_drawn_at_its_fill_height_by_the_vertex_shader() {
+    use mc_lod::surf::quad_surf;
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let key = SectionKey::new(0, 1, 0, 0, 0);
+    let t = table();
+    let stone = voxel::pack(STONE << 4, 1, 0xF0);
+    let mut vox = vec![voxel::pack(0, 1, 0xF0); mc_lod::SECTION_VOLUME];
+    let mut fill = vec![0u8; mc_lod::SECTION_VOLUME];
+    for z in 10..32 {
+        for x in 0..32 {
+            for y in 0..=2 {
+                vox[voxel::index(x, y, z)] = stone;
+                fill[voxel::index(x, y, z)] = if y == 2 { 128 } else { 255 };
+            }
+        }
+    }
+    let lowered = Section::from_voxels_fill(key, Source::Real, 1, vox.clone(), fill, &t);
+    let plain = Section::from_voxels(key, Source::Real, 1, vox, &t);
+    let ml = mesh(&lowered);
+    assert!(ml.solid.iter().any(|q| quad_surf(q) == Some((8, 0))), "the top voxel's faces carry their drop");
+    let p = params((32.0, 5.5, 0.0), [0.0, 0.0, 1.0], &lm);
+    let centre = |r: &mut LodReplay, m: &SectionMesh| {
+        assert!(r.lod.upload(key.raw(), key.origin(), 1, &m.solid, &m.water));
+        let (f, _) = r.render(SKY, &p).unwrap();
+        save("v24_front.png", &f);
+        px(&f, W / 2, H / 2)
+    };
+    let c_plain = centre(&mut r, &mesh(&plain));
+    assert!(!is_sky(c_plain), "a top at 6.0 is hit by the ray at 5.5: {c_plain:?}");
+    let c_lowered = centre(&mut r, &ml);
+    assert!(is_sky(c_lowered), "a top at 5.0 is passed over by the ray at 5.5: {c_lowered:?}");
+    drop(r);
+    e.finish();
+}
