@@ -480,3 +480,41 @@ fn voxlife_a_detour_round_a_fence_does_not_empty_the_field() {
     assert!(at <= 1500, "{at}");
     let _ = id;
 }
+
+// ---- VOX-LIFE-2 (playtest 0717 item 23): empty farmland is planted from the pocket or the station's store ----
+
+#[test]
+fn voxlife2_a_farmer_plants_all_the_empty_farmland_from_the_station_store() {
+    let (mut w, id) = rig(cfg0(), 1, vec![]);
+    w.players.push((0.0, 61.0, 0.0));
+    // a new field: 15 empty farmland cells, nothing in the pocket, 20 seeds that the player put into the station
+    w.vox.as_mut().unwrap().store_put(JOB, Prof::Farmer.id(), &ItemStack::new(295, 20, 0));
+    assert_eq!(stalks(&mut w), 0);
+    run(&mut w, 4000, 3500);
+    assert_eq!(stalks(&mut w), 15, "every empty cell is planted");
+    assert_eq!(count(&w, id, 295), 0, "the seeds came out of the store, not out of the air");
+    // (what the farmer composted at the end of its pass is gone from the store too: 5 were left over, at most)
+    let left = w.vox.as_ref().unwrap().store_count(JOB, 295, 0);
+    assert!(left <= 5, "{left} seeds left in the store");
+}
+
+#[test]
+fn voxlife2_the_store_gives_carrots_and_potatoes_too_and_the_pocket_goes_first() {
+    let (mut w, id) = rig(cfg0(), 1, vec![ItemStack::new(392, 2, 0)]);
+    w.players.push((0.0, 61.0, 0.0));
+    w.vox.as_mut().unwrap().store_put(JOB, Prof::Farmer.id(), &ItemStack::new(391, 30, 0));
+    run(&mut w, 4000, 3500);
+    // two potatoes from the pocket first (the best planting item of a pocket), then the carrots of the store: both crops stand
+    assert_eq!(crops(&mut w, 142), 2, "the pocket's potatoes");
+    assert_eq!(crops(&mut w, 141), 13, "the store's carrots do the rest");
+    assert_eq!(count(&w, id, 392), 0);
+}
+
+#[test]
+fn voxlife2_without_seeds_anywhere_the_empty_farmland_stays_empty() {
+    let (mut w, id) = rig(cfg0(), 1, vec![]);
+    w.players.push((0.0, 61.0, 0.0));
+    w.vox.as_mut().unwrap().store_put(JOB, Prof::Farmer.id(), &ItemStack::new(297, 5, 0));
+    run(&mut w, 4000, 1500);
+    assert_eq!((stalks(&mut w), count(&w, id, 295)), (0, 0), "bread is no seed");
+}
