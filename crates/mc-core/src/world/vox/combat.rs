@@ -50,6 +50,8 @@ pub const ALERT_SPREAD_COST: f64 = 12.0;
 /// node nearest the goal so far: the deep hunt's rule).
 pub const BUDGET_ABOVE: f64 = 32.0;
 pub const GUARD_PATH_BUDGET: u32 = 1500;
+/// The path searches one target pick of a guard makes at most (each unreachable candidate costs one).
+pub const MAX_PATH_CHECKS: u32 = 3;
 /// Door queue: the longest wait, how far ahead on the path a door is looked for, and when a passer has cleared it.
 pub const DOOR_WAIT_MAX: i64 = 80;
 pub const DOOR_LOOKAHEAD: usize = 3;
@@ -232,6 +234,7 @@ impl World {
     /// The attack cell guard `e` of village `vid` answers (`fallback`: the alert's latest cell): the one it chose while that is still alert, else a new choice.
     pub(in crate::world) fn vox_alert_cell_for(&mut self, e: &EntityBase, vid: i32, fallback: (i32, i32, i32)) -> (i32, i32, i32) {
         let now = self.time;
+        let em = &self.entity_map;
         let Some(vox) = self.vox.as_mut() else { return fallback };
         let rt = &mut vox.rt.combat;
         let cells: Vec<(i32, i32, i32)> = rt.alert_cells.get(&vid).map(|c| c.iter().filter(|c| c.0 > now).map(|c| c.1).collect()).unwrap_or_default();
@@ -246,7 +249,7 @@ impl World {
         if rt.alert_goers.len() > 256 {
             rt.alert_goers.retain(|_, g| now - g.2 < 1200);
         }
-        let goers: Vec<usize> = cells.iter().map(|c| rt.alert_goers.iter().filter(|(id, g)| **id != e.id && g.0 == vid && g.1 == *c).count()).collect();
+        let goers: Vec<usize> = cells.iter().map(|c| rt.alert_goers.iter().filter(|(id, g)| **id != e.id && g.0 == vid && g.1 == *c && matches!(em.get(id), Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0)).count()).collect();
         let i = pick_cell((e.x, e.z), &cells, &goers).unwrap_or(0);
         rt.alert_goers.insert(e.id, (vid, cells[i], now));
         cells[i]
@@ -268,13 +271,25 @@ impl World {
         let mut cands = self.vox_guard_cands(e, l)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
+        // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
+        let mut searches = 0;
         for c in cands {
             let far = c.dist > SENSE_THROUGH_WALLS;
             if far && !self.mob_can_see_cached(e, l, c.id) {
                 continue;
             }
-            if self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut *nav_flag, &mut *nav_cooldown))) {
+            let (mut flag, mut cooldown) = (0, 0);
+            let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
+            if ok {
+                (*nav_flag, *nav_cooldown) = (flag, cooldown);
                 return Some(c.id);
+            }
+            // (a fresh state that ends with a cooldown set means the candidate got as far as the path search)
+            if cooldown > 0 {
+                searches += 1;
+                if searches >= MAX_PATH_CHECKS {
+                    break;
+                }
             }
         }
         None
@@ -454,7 +469,9 @@ impl World {
             }
             // (its own claim: held while the door is ahead on its path or the guard is in the doorway)
             let dist2 = (f64::from(c.0) + 0.5 - x).powi(2) + (f64::from(c.2) + 0.5 - z).powi(2);
-            if Some(*c) == door || (dist2 <= DOOR_CLEAR * DOOR_CLEAR && (f64::from(c.1) - y).abs() <= 2.0) {
+            // (a guard standing at the door - posted, napping - with no walk ahead of it does not hold it)
+            let moving = nav.path.as_ref().is_some_and(|p| !p.is_done());
+            if Some(*c) == door || (moving && dist2 <= DOOR_CLEAR * DOOR_CLEAR && (f64::from(c.1) - y).abs() <= 2.0) {
                 *seen = now;
                 return true;
             }

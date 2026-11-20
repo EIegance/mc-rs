@@ -3,7 +3,9 @@
 
 use super::walk_tests::{at, bed, flat, put, spawn, vox_of};
 use super::*;
+use crate::entity::{EntityBase, LivingBase, MobBase};
 use crate::vox_ext::types::duty;
+use crate::world::ai::Navigation;
 
 /// `walk_tests::run`, with the no-player idle count held at 0 (vanilla stops ticking the entities 1200 ticks after the last player left; the siege runs longer).
 fn run(w: &mut World, from: i64, ticks: i64) {
@@ -401,4 +403,93 @@ fn voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear() {
     assert!(w.vox_gear_change_allowed(&e, &inside, true, false, false));
     assert!(!w.vox_gear_change_allowed(&e, &fighting, true, false, false), "no gear comes off in a fight");
     assert!(!w.vox_gear_change_allowed(&e, &inside, true, false, true), "nor under an alert");
+}
+
+/// A guard's live state for the single-rule tests: its body, living and mob parts, navigation and context.
+fn parts(w: &World, id: u64) -> (EntityBase, LivingBase, MobBase, Navigation, AnimalCtx) {
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("a mob") };
+    (m.base.clone(), m.living.clone(), m.mob.clone(), (*m.nav).clone(), ctx(m))
+}
+
+fn kill(w: &mut World, id: u64) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.living.health = 0.0;
+    }
+}
+
+/// Review 0.7.18 finding 2: the path verdict is per candidate. A zombie in a sealed stone room (the nearest, so the first choice) is unreachable; the one in the open
+/// behind it is picked in the same pick, not turned down by the first one's cached "cannot reach".
+#[test]
+fn voxcombat_an_unreachable_first_choice_does_not_turn_the_reachable_ones_down() {
+    let mut w = village_world();
+    // a sealed room, interior x 29..=33, z -2..=2, the walls one block thick
+    for x in 28..=34 {
+        for z in -3..=3 {
+            for y in 61..=64 {
+                if y == 64 || x == 28 || x == 34 || z == -3 || z == 3 {
+                    put(&mut w, x, y, z, 1, 0);
+                }
+            }
+        }
+    }
+    let g = guard_at(&mut w, [26, 61, 4], 26.5, 0.5, 3, None);
+    w.time = 14000;
+    let trapped = zombie_at(&mut w, 31.5, 0.5);
+    let (e, mut l, m, nav, ax) = parts(&w, g);
+    let (mut f, mut cd) = (0, 0);
+    assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), None, "the trapped zombie alone cannot be reached");
+    let free = zombie_at(&mut w, 26.5, -9.5);
+    let (e, mut l, m, nav, ax) = parts(&w, g);
+    let (mut f, mut cd) = (0, 0);
+    assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), Some(free), "the zombie in the open is picked at once (the trapped one is {trapped})");
+}
+
+/// Review 0.7.18 finding 3: a guard standing in a doorway with no walk ahead of it (posted, napping) does not keep the door claimed; one walking through it does.
+#[test]
+fn voxcombat_a_guard_standing_at_a_door_does_not_hold_its_claim() {
+    let mut w = village_world();
+    house(&mut w);
+    let g = guard_at(&mut w, [14, 61, 0], 19.5, 0.5, 3, None);
+    let (e, _, _, mut nav, ax) = parts(&w, g);
+    let door = (19, 61, 0);
+    let now = w.time;
+    w.vox.as_mut().unwrap().rt.combat.doors.insert(door, (g, now));
+    nav.path = None;
+    w.vox_door_queue(&e, &nav, &ax);
+    assert!(!w.vox.as_ref().unwrap().rt.combat.doors.contains_key(&door), "a guard that stands still lets the door go");
+    // walking: a path that goes on past the door keeps the claim
+    w.vox.as_mut().unwrap().rt.combat.doors.insert(door, (g, now));
+    nav.path = Some(crate::world::ai::Path { nodes: vec![(19, 61, 0), (20, 61, 0), (21, 61, 0), (22, 61, 0)], current: 1, length: 4 });
+    w.vox_door_queue(&e, &nav, &ax);
+    assert_eq!(w.vox.as_ref().unwrap().rt.combat.doors.get(&door).map(|d| d.0), Some(g), "a guard on its way through keeps it");
+    // a finished path: let go again
+    nav.path = Some(crate::world::ai::Path { nodes: vec![(19, 61, 0)], current: 1, length: 1 });
+    w.vox_door_queue(&e, &nav, &ax);
+    assert!(!w.vox.as_ref().unwrap().rt.combat.doors.contains_key(&door));
+}
+
+/// Review 0.7.18 finding 4: a guard that died going to an attack cell no longer counts as going there.
+#[test]
+fn voxcombat_dead_guards_do_not_count_on_an_attack_cell() {
+    let mut w = village_world();
+    let (east, west) = ((20, 61, 0), (-20, 61, 0));
+    w.time = 14000;
+    let until = w.time + 1000;
+    w.vox_alert_cell_add(1, until, east);
+    w.vox_alert_cell_add(1, until, west);
+    let goers: Vec<u64> = (0..3).map(|i| guard_at(&mut w, [6, 61, -6 + 4 * i], 6.5, -5.5 + 4.0 * f64::from(i), 3, None)).collect();
+    let picker = guard_at(&mut w, [2, 61, 8], 2.5, 0.5, 3, None);
+    let t = w.time;
+    for &g in &goers {
+        w.vox.as_mut().unwrap().rt.combat.alert_goers.insert(g, (1, east, t));
+    }
+    let (e, ..) = parts(&w, picker);
+    // three live guards already on the east: the picker takes the west
+    assert_eq!(w.vox_alert_cell_for(&e, 1, east), west);
+    w.vox.as_mut().unwrap().rt.combat.alert_goers.remove(&e.id);
+    // they die: the east is the nearer side again
+    for &g in &goers {
+        kill(&mut w, g);
+    }
+    assert_eq!(w.vox_alert_cell_for(&e, 1, east), east);
 }
