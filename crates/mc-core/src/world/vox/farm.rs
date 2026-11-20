@@ -96,6 +96,22 @@ pub fn best_planting(inv: &[ItemStack]) -> Option<i32> {
     best.map(|b| b.0)
 }
 
+/// The planting item a farmer takes for an empty cell (VOX-LIFE-2, playtest 0717 item 23): what its pocket holds most of, else what its station's store holds most of (the
+/// seeds, carrots and potatoes a player put into the station, or the harvest's spare seeds). The second is `true` for the store.
+fn planting_for(w: &World, job: [i32; 3], inv: &[ItemStack]) -> Option<(i32, bool)> {
+    if let Some(item) = best_planting(inv) {
+        return Some((item, false));
+    }
+    let mut best: Option<(i32, i32)> = None;
+    for (item, _) in CROPS {
+        let n = w.vox.as_ref().map_or(0, |v| v.store_count(job, item, 0));
+        if n > 0 && best.is_none_or(|b| n > b.1) {
+            best = Some((item, n));
+        }
+    }
+    best.map(|b| (b.0, true))
+}
+
 /// How many seeds a farmer puts into the composter (everything above `keep`).
 pub fn compost_excess(seeds: i32, keep: i32) -> i32 {
     (seeds - keep.max(0)).max(0)
@@ -279,7 +295,7 @@ impl World {
         }
         let (plant, level, stock) = {
             let v = ax.vil.vox.as_deref();
-            (v.and_then(|v| best_planting(&v.inventory)).is_some(), v.map_or(1, |v| v.level), self.vox.as_ref().map_or(0, |w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1)))
+            (v.and_then(|v| planting_for(self, job, &v.inventory)).is_some(), v.map_or(1, |v| v.level), self.vox.as_ref().map_or(0, |w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1)))
         };
         let bone = level >= 3 && stock > 0;
         // a new look at the whole list when the queue is empty (the pass is over when it finds nothing)
@@ -366,7 +382,7 @@ impl World {
     fn vox_farm_act(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx, job: [i32; 3], c: [i32; 3], _f: &mut Fields) {
         let (plant, level) = {
             let v = ax.vil.vox.as_deref();
-            (v.and_then(|v| best_planting(&v.inventory)), v.map_or(1, |v| v.level))
+            (v.and_then(|v| planting_for(self, job, &v.inventory)), v.map_or(1, |v| v.level))
         };
         let bone = level >= 3 && self.vox.as_ref().is_some_and(|w| w.store_count(job, BONE_MEAL.0, BONE_MEAL.1) > 0);
         let (x, y, z) = (c[0], c[1] + 1, c[2]);
@@ -378,7 +394,7 @@ impl World {
                 let wheat = id == 59;
                 self.vox_swing(e, l);
                 self.set_block_with_metadata(x, y, z, 0, 0, 3);
-                self.do_event(None, 2001, x, y, z, id | (meta << 12));
+                self.do_event(None, 2001, x, y, z, id | (meta << 12) | crate::villager_sound::BREAK_BY_VILLAGER);
                 // H1 (F5): wheat 1-2 and 0-2 spare seeds; a root 2-4 (1.6.4 drops 1-4). Two draws for every crop, as before.
                 let n = if wheat { 1 + l.random.next_int_bounded(2) } else { 2 + l.random.next_int_bounded(3) };
                 let extra = l.random.next_int_bounded(3);
@@ -407,9 +423,9 @@ impl World {
                 }
             }
             Work::Plant => {
-                let Some(item) = plant else { return };
+                let Some((item, from_store)) = plant else { return };
                 let Some(block) = crop_block(item) else { return };
-                let took = take_item(&mut vox_mut(ax).inventory, item, 1);
+                let took = if from_store { self.vox.as_mut().is_some_and(|w| w.store_take(job, item, 0, 1) == 1) } else { take_item(&mut vox_mut(ax).inventory, item, 1) };
                 if took {
                     self.vox_swing(e, l);
                     self.set_block_with_metadata(x, y, z, block, 0, 3);

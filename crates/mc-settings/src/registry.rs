@@ -50,6 +50,8 @@ pub static PAGES: &[Page] = &[
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
     page(VoiceChat, "Voice Chat", Some(Sounds), "Voice Chat..."),
+    // (a button of the hub, not a child of Music & Sounds: that page holds twelve controls and navs already; the game opens it from its "Villager Sounds..." button)
+    page(VillagerSounds, "Villager Sounds", None, "Villager Sounds..."),
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
     page(Zoom, "Camera", Some(QualityOfLife), "Camera..."),
     page(LightOverlay, "Light Overlay", Some(QualityOfLife), "Light Overlay..."),
@@ -764,6 +766,31 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Sounds, "Sound"),
     pct("sound_voice", Sounds, "Voice Chat").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
         .at(U::Sounds, "Sound"),
+    // ---- Music & Sounds > Villager Sounds (VOX-SND: client sound options, a share on top of Master Volume and the sound's own category) ----
+    slider("sound_villager_voices", VillagerSounds, "Villager Voices", 0, 100, 1, "%", "100", Live)
+        .store()
+        .hint("Idle, trade, hurt and death sounds of the villagers, on top of Friendly Creatures.")
+        .at(U::Sounds, "Villager Sounds"),
+    slider("sound_villager_doors", VillagerSounds, "Doors", 0, 100, 1, "%", "25", Live)
+        .store()
+        .hint("Doors and gates the villagers open and close; a player's doors keep their sound.")
+        .at(U::Sounds, "Villager Sounds"),
+    slider("sound_villager_bell", VillagerSounds, "Village Bell", 0, 100, 1, "%", "100", Live)
+        .store()
+        .hint("The village bell and the chimes that go with it, on top of Blocks.")
+        .at(U::Sounds, "Villager Sounds"),
+    slider("sound_villager_work", VillagerSounds, "Work Sounds", 0, 100, 1, "%", "100", Live)
+        .store()
+        .hint("The farmer's harvest, the fisher's rod, drop-offs in a store and the mason's scaffold.")
+        .at(U::Sounds, "Villager Sounds"),
+    slider("sound_villager_guards", VillagerSounds, "Guards", 0, 100, 1, "%", "100", Live)
+        .store()
+        .hint("A guard putting its armour on and off, and its bow.")
+        .at(U::Sounds, "Villager Sounds"),
+    slider("sound_villager_children", VillagerSounds, "Children", 0, 100, 1, "%", "100", Live)
+        .store()
+        .hint("The voices of the villager children and their play.")
+        .at(U::Sounds, "Villager Sounds"),
     tog("directional_music", Sounds, "Directional Music", "off", Live)
         .ext()
         .hint("Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's.")

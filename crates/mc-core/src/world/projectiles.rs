@@ -1157,7 +1157,8 @@ impl World {
         a.damage = damage;
         a.pickup = 0;
         let pitch = 1.0f32 / (l.random.next_float() * 0.4f32 + 0.8f32);
-        self.living_sound(e, "random.bow", 1.0f32, pitch);
+        // (VOX-SND: a guard's bow is the Guards slider's)
+        self.living_sound(e, crate::villager_sound::tagged(crate::villager_sound::Kind::Guards, "random.bow"), 1.0f32, pitch);
         self.add_entity(Entity::Arrow(a));
     }
 

@@ -64,7 +64,7 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
                 1020 => at(e, cf, "random.anvil_break", 1.0, door(rng)),
                 1021 => at(e, cf, "random.anvil_use", 1.0, door(rng)),
                 1022 => at(e, cf, "random.anvil_land", 0.3, door(rng)),
-                2001 => block_break(e, data & 4095, x, y, z),
+                2001 => block_break_by(e, data & 4095, x, y, z, data & mc_core::villager_sound::BREAK_BY_VILLAGER != 0),
                 2002 => at(e, c, "random.glass", 1.0, door(rng)),
                 _ => {}
             }
@@ -86,9 +86,19 @@ pub fn play_event(e: &mut SoundEngine, camera: (f64, f64, f64), ev: &EntityEvent
 
 /// World event 2001: `soundEngine.play(break sound, x + 0.5F, ..., (volume + 1) / 2, pitch * 0.8)` (no distance check).
 pub fn block_break(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32) {
+    block_break_by(e, id, x, y, z, false);
+}
+
+/// The same; `by_villager` (VOX-SND: the server marked the event, a farmer's harvest) plays the sound as a Work Sounds one.
+pub fn block_break_by(e: &mut SoundEngine, id: i32, x: i32, y: i32, z: i32, by_villager: bool) {
     if id > 0 && mc_core::block::by_id(id).is_some() {
         // (`bp_bed_wood`: the process's set, the one the server announced, as the mesher reads it)
         let s = mc_core::bp_ext::bed::sounds_of(mc_core::bp_ext::render::current(), id);
+        if by_villager {
+            let name = mc_core::villager_sound::tagged(mc_core::villager_sound::Kind::Work, s.break_sound);
+            e.play(name, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 2.0f32, s.pitch * 0.8f32);
+            return;
+        }
         e.play(s.break_sound, x as f32 + 0.5f32, y as f32 + 0.5f32, z as f32 + 0.5f32, (s.volume + 1.0f32) / 2.0f32, s.pitch * 0.8f32);
     }
 }
@@ -101,7 +111,7 @@ impl Game {
             self.particles.sounds.clear();
             return;
         }
-        sound::set_volumes(ctx.options.sound, ctx.options.music, crate::sound_category::Mix::from_levels(&crate::gfx_options::sound_levels()));
+        sound::set_volumes(ctx.options.sound, ctx.options.music, crate::sound_category::Mix::from_levels(&crate::gfx_options::sound_levels()).with_villagers(&crate::sound_category::villager_levels()));
         // (DIRECTIONAL-MUSIC: live, mid-song)
         let directional = crate::ext_options::directional_music();
         sound::with(|e| e.set_directional_music(directional));

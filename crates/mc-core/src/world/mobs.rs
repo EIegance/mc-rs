@@ -663,7 +663,7 @@ impl World {
                 let pitch = Self::living_sound_pitch(l);
                 if let (Some(name), true) = (horse_name.or(l.death_sound), l.sends_sounds) {
                     let v = l.sound_volume;
-                    w.living_sound(e, name, v, pitch);
+                    w.living_sound(e, crate::villager_sound::child_voice(name, l.baby && w.vox.is_some()), v, pitch);
                 }
             }
             if w.backports.is(mc_backports::Feature::PetDeath) {
@@ -675,7 +675,7 @@ impl World {
             let pitch = Self::living_sound_pitch(l);
             if let (Some(name), true) = (horse_name.or(l.hurt_sound), l.sends_sounds) {
                 let v = l.sound_volume;
-                w.living_sound(e, name, v, pitch);
+                w.living_sound(e, crate::villager_sound::child_voice(name, l.baby && w.vox.is_some()), v, pitch);
             }
         }
         true
@@ -2176,7 +2176,8 @@ impl World {
             // silent on a client (`playLivingSound` -> `World.playSound(entity, ...)`: its listener is empty); the draws above are made
             return;
         }
-        self.entity_notify(EntityEvent::Sound { name, x, y, z, volume, pitch, except: None });
+        // (VOX-SND: with the overhaul on, a baby villager's voice is the Children slider's; off, the name stays vanilla's for the oracle)
+        self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::child_voice(name, c.living.baby && self.vox.is_some()), x, y, z, volume, pitch, except: None });
     }
 
     /// `new <Kind>Entity(world)` at a position (`setPosition`): the living constructor's `Math.random()` (D73); the
@@ -3043,7 +3044,15 @@ impl World {
             } else {
                 // DEEP-HUNT: a hunter's searches in this tick reach further and stop at a budget
                 ax.hunter = w.hunt_begin(e, l, kind);
+                // VOX-COMBAT (item 20): a guard's long detection range is its path range too: its searches stop at a node budget
+                let guard_budget = !ax.hunter && kind == MobKind::Villager && w.vox.is_some() && l.follow_range() > super::vox::combat::BUDGET_ABOVE;
+                if guard_budget {
+                    w.path_budget = super::vox::combat::GUARD_PATH_BUDGET;
+                }
                 w.animal_server_tick_ai(e, l, mob, nav, mv, look, goals, targets, &mut ax);
+                if guard_budget {
+                    w.path_budget = 0;
+                }
                 if ax.hunter {
                     w.hunt_end();
                     mob.hunt_cd = ax.hunt_cd.get();
@@ -3581,7 +3590,9 @@ impl World {
             Some(st) => self.dmd_parkour_tick(e, l, nav, mv, st, m.attack_target),
             None => false,
         };
-        if !leaping {
+        // VOX-COMBAT (item 19): a guard whose path runs through a door another guard is passing waits behind it (single file)
+        let queued = !leaping && ax.kind == MobKind::Villager && self.vox.is_some() && self.vox_door_queue(e, nav, ax);
+        if !leaping && !queued {
             self.nav_tick(e, l, nav, mv);
         }
         if ax.kind == MobKind::Villager {

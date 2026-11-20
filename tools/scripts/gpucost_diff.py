@@ -50,7 +50,7 @@ def main():
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--switch", default="vigskip", help="the MC_CP3_OFF switch of side A (vigskip, twinskip, ...)")
     ap.add_argument("--noise", action="store_true", help="both pictures with the skip off: the run-to-run noise floor of the scene")
-    ap.add_argument("--out", default="D:/mc-offload/scratch/agent-af48934f113f30dd2/diff")
+    ap.add_argument("--out", default="D:/mc-offload/scratch/agent-ad17e4edccceef087/diff")
     a = ap.parse_args()
     size = tuple(int(v) for v in a.size.split("x"))
     out_dir = Path(a.out)

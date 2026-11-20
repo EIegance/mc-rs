@@ -155,7 +155,7 @@ impl World {
     }
 
     fn scaf_sound(&mut self, p: [i32; 3]) {
-        self.entity_notify(EntityEvent::Sound { name: "dig.gravel", x: f64::from(p[0]) + 0.5, y: f64::from(p[1]) + 0.5, z: f64::from(p[2]) + 0.5, volume: 1.0, pitch: 0.9, except: None });
+        self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::tagged(crate::villager_sound::Kind::Work, "dig.gravel"), x: f64::from(p[0]) + 0.5, y: f64::from(p[1]) + 0.5, z: f64::from(p[2]) + 0.5, volume: 1.0, pitch: 0.9, except: None });
     }
 
     /// Hook 4: a block was written at (x, y, z). A scaffold cell that no longer holds dirt is somebody else's now (the player broke it or built

@@ -1,0 +1,587 @@
+//! VOX guard combat (user playtest of 0.7.17, items 17 and 19-22; branch vox-guard-combat; `docs/extensions/villagers/GUARDS-DESIGN.md` section 10). Consts in code,
+//! no setting: everything here runs only for a guard of the villager overhaul (`vox-guards`); with the overhaul off `self.vox` is `None` and nothing is called.
+//!
+//! - **Gear commitment** (item 17): a guard that just put its gear on or took it off keeps that state [`GEAR_COMMIT`] ticks (an alert or the alarm may still arm it at
+//!   once), never takes it off while it has a target or its village is alert, and its duty is decided by its own village record (by its post and bell when the vanilla
+//!   village lookup lost it at the edge: the cause of the on/off loop).
+//! - **Detection** (item 20): [`detect_range`] by level, 24 blocks at Novice to 64 at Master, vertical a quarter of it; beyond [`SENSE_THROUGH_WALLS`] a monster must be
+//!   in sight to be picked or kept.
+//! - **Target spreading** (item 21): a guard counts the guards on each monster in range and takes one that has fewer than its share ([`caps`], by the monster's
+//!   threat: 2 melee + 1 archer per zombie), the ones near villagers (children most) first; over the share it hands over to a monster nobody has.
+//! - **Focus** (item 22): a guard hit by a second monster keeps the one it is striking ([`FOCUS_REACH`]); a target dropped by the patrol leash is not picked again at
+//!   once ([`SHUN_TICKS`]), so the leash no longer makes the target (and the look) flicker.
+//! - **Alert sides**: an alert keeps up to [`ALERT_CELLS`] attack cells of a village; each guard answers one (the nearest, weighed by the guards already going) and keeps it.
+//! - **Doors in single file** (item 19): a guard whose path runs through a door cell claims it; another guard waits behind until the first is through (the patrol's
+//!   leader goes first), at most [`DOOR_WAIT_MAX`] ticks.
+
+use super::super::ai::Navigation;
+use crate::entity::MobBase;
+use super::*;
+use std::collections::HashMap;
+
+/// Ticks a guard keeps its gear state after a change (item 17's hysteresis).
+pub const GEAR_COMMIT: i64 = 400;
+/// The detection range of a Novice (level 1) and of a Master (level 5) on duty (item 20, the user's answer); linear between.
+pub const DETECT_MIN: f64 = 24.0;
+pub const DETECT_MAX: f64 = 64.0;
+/// A monster this close is sensed through walls; further away it must be in sight.
+pub const SENSE_THROUGH_WALLS: f64 = 8.0;
+/// Ticks a guard keeps a target it cannot see (beyond `SENSE_THROUGH_WALLS`).
+pub const BLIND_KEEP: i32 = 60;
+/// A guard striking its target within this many blocks does not turn to a second attacker.
+pub const FOCUS_REACH: f64 = 3.0;
+/// The blocks a monster near a villager (a child) gains in a guard's choice; "near" is within `GUARD_RADIUS`.
+pub const NEAR_VILLAGER_BONUS: f64 = 8.0;
+pub const NEAR_CHILD_BONUS: f64 = 12.0;
+pub const GUARD_RADIUS: f64 = 6.0;
+/// The blocks a monster near a villager gains when no guard fights it yet.
+pub const UNGUARDED_BONUS: f64 = 32.0;
+/// The cost (blocks) of a monster that already has its share of guards.
+pub const FULL_COST: f64 = 1000.0;
+/// A guard on a monster over its share looks for a free one this often (ticks), unless it is striking it.
+pub const SPREAD_EVERY: i64 = 20;
+/// Ticks a target dropped by the patrol leash stays out of the guard's choice.
+pub const SHUN_TICKS: i64 = 100;
+/// Attack cells an alert keeps per village; two attacks closer than `ALERT_MERGE` blocks are one cell; a guard counts this many blocks per guard already going.
+pub const ALERT_CELLS: usize = 4;
+pub const ALERT_MERGE: i32 = 12;
+pub const ALERT_SPREAD_COST: f64 = 12.0;
+/// A guard whose follow range (its detection range) is above `BUDGET_ABOVE` blocks searches its paths with at most `GUARD_PATH_BUDGET` node expansions (then the
+/// node nearest the goal so far: the deep hunt's rule).
+pub const BUDGET_ABOVE: f64 = 32.0;
+pub const GUARD_PATH_BUDGET: u32 = 1500;
+/// Door queue: the longest wait, how far ahead on the path a door is looked for, and when a passer has cleared it.
+pub const DOOR_WAIT_MAX: i64 = 80;
+pub const DOOR_LOOKAHEAD: usize = 3;
+pub const DOOR_CLEAR: f64 = 1.6;
+/// A door claim not refreshed for this many ticks is free (the passer died or turned away).
+pub const DOOR_TTL: i64 = 10;
+
+/// The detection range (blocks) of a guard of `level` on duty.
+pub fn detect_range(level: i32) -> f64 {
+    (DETECT_MIN + (DETECT_MAX - DETECT_MIN) * f64::from((level - 1).clamp(0, 4)) / 4.0).clamp(DETECT_MIN, DETECT_MAX)
+}
+
+/// The vertical half-height of the detection box: proportional to the range (vanilla: 4 for 16).
+pub fn detect_vertical(range: f64) -> f64 {
+    (range / 4.0).max(4.0)
+}
+
+/// How many guards one monster is worth: 2 for a witch or a blaze, 1 for the common ones.
+pub fn threat_of(kind: MobKind) -> u32 {
+    match kind {
+        MobKind::Witch | MobKind::Blaze => 2,
+        _ => 1,
+    }
+}
+
+/// The share of one monster: (melee guards, archers).
+pub fn caps(kind: MobKind) -> (u32, u32) {
+    let t = threat_of(kind);
+    (2 * t, t)
+}
+
+/// An attack cell of an alert: (ends at, the cell).
+pub type AlertCell = (i64, (i32, i32, i32));
+/// A guard answering an alert: (village id, the cell, when it chose).
+pub type Goer = (i32, (i32, i32, i32), i64);
+
+/// The runtime of this file (`VoxRuntime.combat`; never saved).
+#[derive(Clone, Debug, Default)]
+pub struct CombatRt {
+    /// Guard -> the world time of its last gear change.
+    pub gear_changed: HashMap<u64, i64>,
+    /// Village id -> its alert's attack cells (ends at, cell).
+    pub alert_cells: HashMap<i32, Vec<AlertCell>>,
+    /// Guard -> (village id, the cell it answers, when it chose).
+    pub alert_goers: HashMap<u64, Goer>,
+    /// Door cell -> (the guard passing it, last refresh).
+    pub doors: HashMap<(i32, i32, i32), (u64, i64)>,
+    /// Guard -> (the door it waits at, since).
+    pub door_wait: HashMap<u64, ((i32, i32, i32), i64)>,
+    /// (guard, monster) -> until: a target the patrol leash dropped.
+    pub shun: HashMap<(u64, u64), i64>,
+    /// Hand-overs so far (a guard let its target go for another): the tests read it.
+    pub handovers: u64,
+    /// Spread checks so far (the tests read it).
+    pub checks: u64,
+}
+
+/// A monster in a guard's box: (id, position, kind, its own target).
+type Mon = (u64, (f64, f64, f64), MobKind, Option<u64>);
+
+/// One candidate of a guard's choice.
+#[derive(Clone, Copy, Debug)]
+pub struct Cand {
+    pub id: u64,
+    pub dist: f64,
+    pub melee: u32,
+    pub archers: u32,
+    pub caps: (u32, u32),
+    pub near_villager: bool,
+    pub near_child: bool,
+}
+
+/// The cost of a candidate for a guard (`archer`: it fights with the bow): the distance, less the villagers' bonus, plus `FULL_COST` when the monster has its share.
+pub fn cost(c: &Cand, archer: bool) -> f64 {
+    let full = if archer { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
+    let bonus = if c.near_child {
+        NEAR_CHILD_BONUS
+    } else if c.near_villager {
+        NEAR_VILLAGER_BONUS
+    } else {
+        0.0
+    };
+    // (a monster at the villagers that no guard fights yet comes first: the guards spread over the sides of the village)
+    let alone = if bonus > 0.0 && c.melee + c.archers == 0 { UNGUARDED_BONUS } else { 0.0 };
+    c.dist - bonus - alone + if full { FULL_COST } else { 0.0 }
+}
+
+/// The order a guard tries its candidates in: cheapest first, ties by id.
+pub fn order(cands: &mut [Cand], archer: bool) {
+    cands.sort_by(|a, b| cost(a, archer).total_cmp(&cost(b, archer)).then(a.id.cmp(&b.id)));
+}
+
+/// The attack cell a guard answers: the one with the least distance plus `ALERT_SPREAD_COST` per guard already going there (ties: the first cell).
+pub fn pick_cell(pos: (f64, f64), cells: &[(i32, i32, i32)], goers: &[usize]) -> Option<usize> {
+    (0..cells.len()).min_by(|&a, &b| {
+        let c = |i: usize| {
+            let (dx, dz) = (f64::from(cells[i].0) + 0.5 - pos.0, f64::from(cells[i].2) + 0.5 - pos.1);
+            (dx * dx + dz * dz).sqrt() + ALERT_SPREAD_COST * goers.get(i).copied().unwrap_or(0) as f64
+        };
+        c(a).total_cmp(&c(b)).then(a.cmp(&b))
+    })
+}
+
+/// Whether the guard `v` fights with the bow now (the hand shows it).
+fn is_archer(l: &LivingBase) -> bool {
+    l.equipment[0].as_ref().is_some_and(|s| s.id == super::fletcher::BOW)
+}
+
+/// A guard of the overhaul (not a bandit).
+pub(in crate::world) fn is_guard(ax: &AnimalCtx) -> bool {
+    ax.kind == MobKind::Villager && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit)
+}
+
+impl World {
+    /// The village record of a guard: the vanilla lookup's, else the record around its post or its bell (a guard at the edge of the village, or out on its
+    /// rounds, keeps its own village's watch and alert: item 17).
+    pub(in crate::world) fn vox_guard_rec(&self, ax: &AnimalCtx) -> Option<usize> {
+        if let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) {
+            return Some(ri);
+        }
+        let v = ax.vil.vox.as_deref().filter(|v| v.prof == Prof::Guard)?;
+        let p = v.job.or(v.bell)?;
+        let vox = self.vox.as_ref()?;
+        vox.villages.iter().position(|r| {
+            let (dx, dz) = (i64::from(p[0] - r.center.0), i64::from(p[2] - r.center.2));
+            let lim = i64::from(r.radius + 16);
+            dx * dx + dz * dz <= lim * lim
+        })
+    }
+
+    /// Item 17: whether a guard's gear change from `on` to `want` may start now: arming for an alert always may; otherwise not within `GEAR_COMMIT` ticks of the last
+    /// change, and taking the gear off waits while the guard has a target or its village is alert.
+    pub(in crate::world) fn vox_gear_change_allowed(&self, e: &EntityBase, ax: &AnimalCtx, on: bool, want: bool, alerted: bool) -> bool {
+        if on == want {
+            return true;
+        }
+        if want && alerted {
+            return true;
+        }
+        if !want && (ax.attack_target.is_some() || alerted) {
+            return false;
+        }
+        let last = self.vox.as_ref().and_then(|v| v.rt.combat.gear_changed.get(&e.id).copied());
+        last.is_none_or(|t| self.time - t >= GEAR_COMMIT || self.time < t)
+    }
+
+    /// The gear state just changed (`duty.rs`): the commitment starts.
+    pub(in crate::world) fn vox_gear_changed(&mut self, id: u64) {
+        let now = self.time;
+        if let Some(v) = self.vox.as_mut() {
+            let m = &mut v.rt.combat.gear_changed;
+            if m.len() > 512 {
+                m.retain(|_, t| now - *t < GEAR_COMMIT);
+            }
+            m.insert(id, now);
+        }
+    }
+
+    /// A new attack cell of village `vid`'s alert (`guards.rs` `vox_guard_alert`).
+    pub(in crate::world) fn vox_alert_cell_add(&mut self, vid: i32, until: i64, cell: (i32, i32, i32)) {
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return };
+        let cells = vox.rt.combat.alert_cells.entry(vid).or_default();
+        cells.retain(|c| c.0 > now);
+        let near = |c: &(i32, i32, i32)| (c.0 - cell.0).abs() <= ALERT_MERGE && (c.2 - cell.2).abs() <= ALERT_MERGE;
+        if let Some(c) = cells.iter_mut().find(|c| near(&c.1)) {
+            // (the same side: the alert there lasts; the cell stays where it was, so the guards going there keep their walk)
+            c.0 = until;
+            return;
+        }
+        if cells.len() >= ALERT_CELLS {
+            // (the oldest side gives way)
+            if let Some(i) = (0..cells.len()).min_by_key(|&i| cells[i].0) {
+                cells.remove(i);
+            }
+        }
+        cells.push((until, cell));
+    }
+
+    /// The attack cell guard `e` of village `vid` answers (`fallback`: the alert's latest cell): the one it chose while that is still alert, else a new choice.
+    pub(in crate::world) fn vox_alert_cell_for(&mut self, e: &EntityBase, vid: i32, fallback: (i32, i32, i32)) -> (i32, i32, i32) {
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return fallback };
+        let rt = &mut vox.rt.combat;
+        let cells: Vec<(i32, i32, i32)> = rt.alert_cells.get(&vid).map(|c| c.iter().filter(|c| c.0 > now).map(|c| c.1).collect()).unwrap_or_default();
+        if cells.len() <= 1 {
+            return cells.first().copied().unwrap_or(fallback);
+        }
+        if let Some(&(v, c, _)) = rt.alert_goers.get(&e.id) {
+            if v == vid && cells.contains(&c) {
+                return c;
+            }
+        }
+        if rt.alert_goers.len() > 256 {
+            rt.alert_goers.retain(|_, g| now - g.2 < 1200);
+        }
+        let goers: Vec<usize> = cells.iter().map(|c| rt.alert_goers.iter().filter(|(id, g)| **id != e.id && g.0 == vid && g.1 == *c).count()).collect();
+        let i = pick_cell((e.x, e.z), &cells, &goers).unwrap_or(0);
+        rt.alert_goers.insert(e.id, (vid, cells[i], now));
+        cells[i]
+    }
+
+    /// Item 20/21: the target of a guard's monster goal (`targets.rs`, `ActiveMonster.canStart` for a guard): the monsters in its detection box (in sight beyond
+    /// `SENSE_THROUGH_WALLS`, not shunned), in the order of [`cost`]; the first that passes the vanilla target checks (reach by path included).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::world) fn vox_guard_target_pick(
+        &mut self,
+        e: &EntityBase,
+        l: &mut LivingBase,
+        m: &MobBase,
+        nav: &Navigation,
+        ax: &AnimalCtx,
+        nav_flag: &mut i32,
+        nav_cooldown: &mut i32,
+    ) -> Option<u64> {
+        let mut cands = self.vox_guard_cands(e, l)?;
+        let archer = is_archer(l);
+        order(&mut cands, archer);
+        for c in cands {
+            let far = c.dist > SENSE_THROUGH_WALLS;
+            if far && !self.mob_can_see_cached(e, l, c.id) {
+                continue;
+            }
+            if self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut *nav_flag, &mut *nav_cooldown))) {
+                return Some(c.id);
+            }
+        }
+        None
+    }
+
+    /// The candidates of guard `e`: the monsters (not creepers, not endermen) in its detection box with the guards already on each and the villagers near each.
+    /// One entity query. `None`: no monster at all.
+    fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase) -> Option<Vec<Cand>> {
+        let range = l.follow_range();
+        let b = e.shape.grown(range, detect_vertical(range), range);
+        let ids = self.entities_in_box_of(None, &b, section_class::MOB);
+        let now = self.time;
+        let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
+        let mut mons: Vec<Mon> = Vec::new();
+        let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
+        let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
+        for id in ids {
+            if id == e.id {
+                continue;
+            }
+            let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
+            if o.base.removed || o.living.health <= 0.0 {
+                continue;
+            }
+            if super::super::targets::is_monster_kind(o.kind) {
+                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) {
+                    continue;
+                }
+                mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
+            } else if o.kind == MobKind::Villager {
+                match o.vil.vox.as_deref() {
+                    Some(v) if v.prof == Prof::Guard && !v.bandit => {
+                        if let Some(t) = o.mob.attack_target {
+                            let c = on.entry(t).or_default();
+                            if is_archer(&o.living) {
+                                c.1 += 1;
+                            } else {
+                                c.0 += 1;
+                            }
+                        }
+                    }
+                    Some(v) if v.bandit => {}
+                    _ => folk.push((id, (o.base.x, o.base.y, o.base.z), o.age < 0)),
+                }
+            }
+        }
+        if mons.is_empty() {
+            return None;
+        }
+        let r2 = GUARD_RADIUS * GUARD_RADIUS;
+        Some(
+            mons.into_iter()
+                .map(|(id, p, kind, hunts)| {
+                    let (dx, dy, dz) = (p.0 - e.x, p.1 - e.y, p.2 - e.z);
+                    // (near a villager, or after one: its target)
+                    let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
+                    let (melee, archers) = on.get(&id).copied().unwrap_or_default();
+                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false), near_child: near(true) }
+                })
+                .collect(),
+        )
+    }
+
+    /// Item 20-22: whether a guard keeps its monster target (`targets.rs`, `ActiveMonster.shouldContinue` for a guard; the vanilla checks ran before and passed):
+    /// beyond `SENSE_THROUGH_WALLS` a target out of sight is kept `BLIND_KEEP` ticks; every `SPREAD_EVERY` ticks a guard not striking its target, on a monster
+    /// over its share (and not striking it), lets it go when a monster with room is in range, and a guard that shares its target with another lets it go for a
+    /// monster at the villagers that nobody fights (the selector then picks that one in the same pass).
+    pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, blind: &mut i32) -> bool {
+        let Some(t) = m.attack_target else { return false };
+        let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
+        let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
+        if d > SENSE_THROUGH_WALLS {
+            if self.mob_can_see_cached(e, l, t) {
+                *blind = 0;
+            } else {
+                *blind += 1;
+                if *blind > BLIND_KEEP {
+                    return false;
+                }
+            }
+        } else {
+            *blind = 0;
+        }
+        if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
+            return true;
+        }
+        // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
+        if self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id)) {
+            return true;
+        }
+        let keep = self.vox_guard_spread_keep(e, l, t, d);
+        if !keep {
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.combat.handovers += 1;
+            }
+        }
+        keep
+    }
+
+    /// The spread part of [`Self::vox_guard_target_keep`]: `false` to hand the target `t` (at `d` blocks) over.
+    fn vox_guard_spread_keep(&mut self, e: &EntityBase, l: &LivingBase, t: u64, d: f64) -> bool {
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.combat.checks += 1;
+        }
+        let Some(cands) = self.vox_guard_cands(e, l) else { return true };
+        let archer = is_archer(l);
+        let Some(mine) = cands.iter().find(|c| c.id == t) else { return true };
+        // (the counts are the other guards': the guard itself is not in the query. Over the share: the others fill it already)
+        let over = if archer { mine.archers >= mine.caps.1 } else { mine.melee >= mine.caps.0 };
+        // a monster at the villagers that nobody fights, while another guard has this one: one guard peels off to it
+        let shared = mine.melee + mine.archers >= 1;
+        let seen = |w: &mut World, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
+        if shared {
+            for c in cands.iter().filter(|c| c.id != t && c.melee + c.archers == 0 && (c.near_villager || c.near_child)) {
+                if seen(self, c) {
+                    return false;
+                }
+            }
+        }
+        // (striking its own target, a guard does not hand it over for a free one elsewhere)
+        if !over || d <= FOCUS_REACH {
+            return true;
+        }
+        for c in cands.iter().filter(|c| c.id != t && (if archer { c.archers < c.caps.1 } else { c.melee < c.caps.0 })) {
+            if seen(self, c) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Item 22: a guard hit by `attacker` while it strikes another monster within `FOCUS_REACH` keeps that one (the revenge waits until it is dead).
+    pub(in crate::world) fn vox_guard_keeps_focus(&self, e: &EntityBase, m: &MobBase, attacker: Option<u64>) -> bool {
+        let Some(t) = m.attack_target.filter(|t| Some(*t) != attacker) else { return false };
+        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
+        if o.base.removed || o.living.health <= 0.0 {
+            return false;
+        }
+        (o.base.x - e.x).powi(2) + (o.base.z - e.z).powi(2) <= FOCUS_REACH * FOCUS_REACH && (o.base.y - e.y).abs() < 2.5
+    }
+
+    /// The patrol leash dropped guard `id`'s target `t` (`patrols.rs`): it is not picked again for `SHUN_TICKS`.
+    pub(in crate::world) fn vox_guard_shun(&mut self, id: u64, t: u64) {
+        let now = self.time;
+        if let Some(v) = self.vox.as_mut() {
+            let s = &mut v.rt.combat.shun;
+            if s.len() > 256 {
+                s.retain(|_, u| *u > now);
+            }
+            s.insert((id, t), now + SHUN_TICKS);
+        }
+    }
+
+    /// Item 19: the door queue of a guard, before its navigation tick (`mobs.rs`). `true`: it waits this tick (the navigation does not move it). A guard whose path
+    /// runs through a door cell within the next `DOOR_LOOKAHEAD` nodes claims the door; a door claimed by another guard that is not through yet makes it wait behind
+    /// (the patrol's leader may take the claim from a guard that has not reached the door). The claim is let go once the guard is `DOOR_CLEAR` past it.
+    pub(in crate::world) fn vox_door_queue(&mut self, e: &EntityBase, nav: &Navigation, ax: &AnimalCtx) -> bool {
+        if !is_guard(ax) {
+            return false;
+        }
+        let now = self.time;
+        let door = nav.path.as_ref().and_then(|p| {
+            let from = p.current;
+            let to = (from + DOOR_LOOKAHEAD).min(p.length.max(0) as usize);
+            p.nodes.get(from..to)?.iter().copied().find(|&(x, y, z)| self.vox_door_cell(x, y, z))
+        });
+        let Some(vox) = self.vox.as_mut() else { return false };
+        let rt = &mut vox.rt.combat;
+        if rt.doors.is_empty() && door.is_none() && rt.door_wait.is_empty() {
+            return false;
+        }
+        // (the claims of this guard on doors it is through, or that went stale, are let go)
+        let (x, y, z) = (e.x, e.y, e.z);
+        rt.doors.retain(|c, (owner, seen)| {
+            if *owner != e.id {
+                return now - *seen <= DOOR_TTL;
+            }
+            // (its own claim: held while the door is ahead on its path or the guard is in the doorway)
+            let dist2 = (f64::from(c.0) + 0.5 - x).powi(2) + (f64::from(c.2) + 0.5 - z).powi(2);
+            if Some(*c) == door || (dist2 <= DOOR_CLEAR * DOOR_CLEAR && (f64::from(c.1) - y).abs() <= 2.0) {
+                *seen = now;
+                return true;
+            }
+            false
+        });
+        if rt.door_wait.len() > 64 {
+            // (waits of guards that died or unloaded at a door)
+            rt.door_wait.retain(|_, (_, s)| now - *s < 4 * DOOR_WAIT_MAX);
+        }
+        let Some(d) = door else {
+            rt.door_wait.remove(&e.id);
+            return false;
+        };
+        let rank = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.rank);
+        match rt.doors.get(&d).copied() {
+            None => {
+                rt.doors.insert(d, (e.id, now));
+                rt.door_wait.remove(&e.id);
+                false
+            }
+            Some((owner, _)) if owner == e.id => {
+                rt.doors.insert(d, (e.id, now));
+                false
+            }
+            Some((owner, _)) => {
+                let since = match rt.door_wait.get(&e.id) {
+                    Some((c, s)) if *c == d => *s,
+                    _ => {
+                        rt.door_wait.insert(e.id, (d, now));
+                        now
+                    }
+                };
+                // (a wait too long: the guard goes anyway, as before)
+                if now - since >= DOOR_WAIT_MAX {
+                    return false;
+                }
+                // (the higher rank - the patrol's leader - goes first: it takes the claim of a guard that has not reached the door yet)
+                if rank > self.vox_guard_rank(owner) && !self.vox_door_reached(owner, d) {
+                    let rt = &mut self.vox.as_mut().expect("vox").rt.combat;
+                    rt.doors.insert(d, (e.id, now));
+                    rt.door_wait.remove(&e.id);
+                    return false;
+                }
+                true
+            }
+        }
+    }
+
+    /// A wooden door (or a gate) at the cell.
+    fn vox_door_cell(&self, x: i32, y: i32, z: i32) -> bool {
+        (0..256).contains(&y) && self.chunks.get(&(x >> 4, z >> 4)).is_some_and(|c| matches!(c.get_block(x & 15, y, z & 15), 64 | 107))
+    }
+
+    /// The rank of guard `id` (0 for none).
+    fn vox_guard_rank(&self, id: u64) -> u8 {
+        match self.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) => m.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.rank),
+            _ => 0,
+        }
+    }
+
+    /// Whether guard `id` is at (within a block of) the door cell `d`.
+    fn vox_door_reached(&self, id: u64, d: (i32, i32, i32)) -> bool {
+        match self.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) => (f64::from(d.0) + 0.5 - m.base.x).powi(2) + (f64::from(d.2) + 0.5 - m.base.z).powi(2) <= 1.0,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_runs_from_24_at_novice_to_64_at_master_with_a_proportional_height() {
+        assert_eq!([1, 2, 3, 4, 5].map(detect_range), [24.0, 34.0, 44.0, 54.0, 64.0]);
+        assert_eq!(detect_range(0), 24.0);
+        assert_eq!(detect_range(9), 64.0);
+        assert_eq!((detect_vertical(24.0), detect_vertical(64.0)), (6.0, 16.0));
+    }
+
+    fn cand(id: u64, dist: f64, melee: u32, archers: u32) -> Cand {
+        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false }
+    }
+
+    #[test]
+    fn a_guard_takes_a_monster_with_room_and_the_one_near_a_child_first() {
+        // zombie 1 is nearer but has its two swordsmen; zombie 2 has nobody
+        let mut c = vec![cand(1, 5.0, 2, 0), cand(2, 15.0, 0, 0)];
+        order(&mut c, false);
+        assert_eq!(c[0].id, 2);
+        // an archer still has room on zombie 1 (no archer yet)
+        let mut c = vec![cand(1, 5.0, 2, 0), cand(2, 15.0, 0, 0)];
+        order(&mut c, true);
+        assert_eq!(c[0].id, 1);
+        // a zombie by a child 14 blocks away before a lone one 5 blocks away
+        let mut kid = cand(3, 14.0, 0, 0);
+        kid.near_child = true;
+        kid.near_villager = true;
+        let mut c = vec![cand(1, 5.0, 0, 0), kid];
+        order(&mut c, false);
+        assert_eq!(c[0].id, 3);
+        // all full: the nearest
+        let mut c = vec![cand(1, 9.0, 2, 1), cand(2, 4.0, 3, 1)];
+        order(&mut c, false);
+        assert_eq!(c[0].id, 2);
+        // the other side: a zombie at the villagers 15 blocks away that nobody fights before one 3 blocks away that a guard already has
+        let mut far = cand(5, 15.0, 0, 0);
+        far.near_villager = true;
+        let mut near = cand(6, 3.0, 1, 0);
+        near.near_villager = true;
+        let mut c = vec![near, far];
+        order(&mut c, false);
+        assert_eq!(c[0].id, 5);
+        // a witch is worth two zombies
+        assert_eq!(caps(MobKind::Witch), (4, 2));
+    }
+
+    #[test]
+    fn the_guards_split_over_the_attack_cells() {
+        let cells = [(20, 61, 0), (-20, 61, 0)];
+        // nobody going yet: the nearest side
+        assert_eq!(pick_cell((5.0, 0.0), &cells, &[0, 0]), Some(0));
+        // three already going east: a guard in the middle takes the west
+        assert_eq!(pick_cell((2.0, 0.0), &cells, &[3, 0]), Some(1));
+        assert_eq!(pick_cell((2.0, 0.0), &cells, &[]), Some(0));
+        assert_eq!(pick_cell((2.0, 0.0), &[], &[]), None);
+    }
+}

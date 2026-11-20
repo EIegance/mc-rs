@@ -13,6 +13,7 @@ pub mod beats;
 pub mod bell;
 pub mod clerics;
 pub mod clothing;
+pub mod combat; // VOX-COMBAT
 pub mod day;
 pub mod detour;
 pub mod archers;
@@ -89,6 +90,8 @@ mod fletcher_tests;
 mod guard_fix_tests;
 #[cfg(test)]
 mod shift_tests;
+#[cfg(test)]
+mod combat_tests;
 #[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
