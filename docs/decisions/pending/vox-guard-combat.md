@@ -18,3 +18,6 @@ Code: `crates/mc-core/src/world/vox/combat.rs` (consts, no settings); tests `com
 5. **Alert sides**: up to 4 attack cells per village (12-block merge); each guard picks the nearest + 12 blocks per guard already going, and keeps it.
 6. **Doors**: single file only for guards; a door / gate cell within the next 3 path nodes is claimed; others stand still behind (max 80 ticks, then go as
    before). A higher rank takes the claim from a guard that has not reached the door (the patrol leader first).
+7. **The patrol answers the alert** (was: it went on with its round, playtest 0.7.16 item 6). The siege test showed the cause of "villages fall to a few
+   zombies": the night patrol out at the ring never came back. Under an alert the patrol leash and the leader's assignments are off.
+8. The siege test keeps the entities ticking with no player (`idle_timeout` held at 0): vanilla stops after 1200 player-less ticks.
