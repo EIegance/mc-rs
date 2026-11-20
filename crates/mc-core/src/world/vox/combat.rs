@@ -101,6 +101,10 @@ pub struct CombatRt {
     pub door_wait: HashMap<u64, ((i32, i32, i32), i64)>,
     /// (guard, monster) -> until: a target the patrol leash dropped.
     pub shun: HashMap<(u64, u64), i64>,
+    /// Hand-overs so far (a guard let its target go for another): the tests read it.
+    pub handovers: u64,
+    /// Spread checks so far (the tests read it).
+    pub checks: u64,
 }
 
 /// One candidate of a guard's choice.
@@ -357,6 +361,20 @@ impl World {
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
         if self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id)) {
             return true;
+        }
+        let keep = self.vox_guard_spread_keep(e, l, t, d);
+        if !keep {
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.combat.handovers += 1;
+            }
+        }
+        keep
+    }
+
+    /// The spread part of [`Self::vox_guard_target_keep`]: `false` to hand the target `t` (at `d` blocks) over.
+    fn vox_guard_spread_keep(&mut self, e: &EntityBase, l: &LivingBase, t: u64, d: f64) -> bool {
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.combat.checks += 1;
         }
         let Some(cands) = self.vox_guard_cands(e, l) else { return true };
         let archer = is_archer(l);

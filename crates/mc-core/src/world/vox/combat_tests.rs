@@ -160,19 +160,25 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64, start: i64) 
     for t in 0..limit {
         run(&mut w, start + t, 1);
         let zs = zombies(&w);
-        if t % 200 == 0 && t <= 2000 {
+        if t % 40 == 0 && t <= 400 {
             let gs: Vec<String> = gids
                 .iter()
                 .map(|&g| match w.entity_map.get(&g) {
                     Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => {
                         let ph = m.goals.active.iter().find_map(|&i| if let crate::entity::Goal::VoxSchedule { phase, .. } = &m.goals.goals[i].1 { Some(i32::from(*phase)) } else { None }).unwrap_or(-1);
-                        format!("d{}h{:.0}p{}t{}@{:.0},{:.0}", m.vil.vox.as_ref().map_or(9, |v| v.duty), m.living.health, ph, m.mob.attack_target.map_or(0, |x| x % 1000), m.base.x, m.base.z)
+                        let tg: String = m.targets.active.iter().map(|&i| match &m.targets.goals[i].1 {
+                            crate::entity::TargetGoal::Revenge { .. } => 'R',
+                            crate::entity::TargetGoal::ActiveMonster { .. } => 'M',
+                            _ => 'o',
+                        }).collect();
+                        format!("d{}h{:.0}p{}{tg}t{}@{:.0},{:.0}", m.vil.vox.as_ref().map_or(9, |v| v.duty), m.living.health, ph, m.mob.attack_target.map_or(0, |x| x % 1000), m.base.x, m.base.z)
                     }
                     _ => "dead".into(),
                 })
                 .collect();
             let alert = w.vox.as_ref().is_some_and(|v| v.rt.guard_alert.values().any(|a| a.0 > w.time));
-            s.timeline.push(format!("t{t} z{} alert{} {}", zs.len(), u8::from(alert), gs.join(" ")));
+            let c = &w.vox.as_ref().unwrap().rt.combat;
+            s.timeline.push(format!("t{t} z{} alert{} checks{} handovers{} {}", zs.len(), u8::from(alert), c.checks, c.handovers, gs.join(" ")));
         }
         let mut on: std::collections::HashMap<u64, u32> = Default::default();
         for &g in &gids {
