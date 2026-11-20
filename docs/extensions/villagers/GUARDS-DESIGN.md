@@ -138,9 +138,9 @@ Ledger tab. Take from C later only the patrol standard as an OPTIONAL route (a g
 
 | guards v zombies | villagers dead | guards dead | cleared (ticks) | look-aways / fighting guard-s | target switches / s |
 |---|---|---|---|---|---|
-| 6 v 6 | 0 -> 0 | 1 -> 0 | 1233 -> 495 | 0.277 -> 0.024 | 0.031 -> 0.047 |
-| 6 v 10 | 2 -> 0 | 6 -> 0 | never (1 left) -> 439 | 0.151 -> 0.042 | 0.007 -> 0.042 |
-| 4 v 8 | 3 -> 0 | 2 -> 2 | never (9 left) -> 822 | 0.574 -> 0.048 | 0 -> 0.012 |
-| 6 v 10, at the muster (after only) | 0 | 0 | 334 | 0.126 | 0.084 |
+| 6 v 6 | 0 -> 0 | 1 -> 0 | 1233 -> 481 | 0.277 -> 0.062 | 0.031 -> 0.062 |
+| 6 v 10 | 2 -> 0 | 6 -> 0 | never (1 left) -> 449 | 0.151 -> 0.043 | 0.007 -> 0.054 |
+| 4 v 8 | 3 -> 0 | 2 -> 2 | never (9 left) -> 1171 | 0.574 -> 0.026 | 0 -> 0 |
+| 6 v 10, at the muster (after only) | 0 | 0 | 354 | 0.094 | 0.056 |
 
-  Guards on one zombie (mean of the most): 0.85 / 0.58 / 0.20 -> 1.76 / 1.91 / 1.36; share of the zombies with a guard on them 0.14 / 0.16 / 0.03 -> 0.42 / 0.41 / 0.33. Gear changes during the sieges: 0 before and after (the loop needs the edge of the village; `voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear` covers it). Door test: 4 guards, 2 zombies in a one-door house: never two guards in the door cell, 276 guard-ticks queued, both dead in 163 ticks.
+  Guards on one zombie (mean of the most): 0.85 / 0.58 / 0.20 -> 1.56 / 1.74 / 0.69; share of the zombies with a guard on them 0.14 / 0.16 / 0.03 -> 0.55 / 0.50 / 0.24. The switches after are the hand-overs (a guard peels off to the other side), not flicker. Gear changes during the sieges: 0 before and after (the loop needs the edge of the village; `voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear` covers it). Door test: 4 guards, 2 zombies in a one-door house: never two guards in the door cell, 276 guard-ticks queued, both dead in 163 ticks.
