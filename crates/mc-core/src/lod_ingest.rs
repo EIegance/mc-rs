@@ -413,12 +413,25 @@ impl SeedSink {
     pub fn coverage(&self, level: u8, x: i32, z: i32, stamp: u32) -> Coverage {
         let key = SectionKey::new(0, level, x, 0, z);
         let Some(m) = self.0.store.meta(key) else { return Coverage::Missing };
+        // (LOD cache fix L5: a row above the bottom one that still holds seed terrain of another stamp makes the column stale whatever its bottom row is: the workers
+        // make it again, and `put_node` drops the rows the new sampler no longer makes)
+        let stale_row = |s: &Self| {
+            mc_lod::select::column_y_range(level).any(|y| s.0.store.meta(SectionKey::new(0, level, x, y, z)).is_some_and(|m| m.source == Source::Seed && m.stamp != stamp))
+        };
         if m.source == Source::Seed {
-            return if m.stamp == stamp { Coverage::Full } else { Coverage::Missing };
+            return if m.stamp != stamp {
+                Coverage::Missing
+            } else if stale_row(self) {
+                Coverage::Partial
+            } else {
+                Coverage::Full
+            };
         }
         match self.0.store.get(key) {
             Ok(Some(s)) => {
-                if (0..32).all(|z| (0..32).all(|x| !voxel::is_air(s.get(x, 0, z)))) {
+                if stale_row(self) {
+                    Coverage::Partial
+                } else if (0..32).all(|z| (0..32).all(|x| !voxel::is_air(s.get(x, 0, z)))) {
                     Coverage::Full
                 } else {
                     Coverage::Partial
@@ -429,7 +442,8 @@ impl SeedSink {
     }
 
     /// Puts the node's sections (by row) in the store and reports the node as answered (`take_remote_done`). With `prune` (the whole node was made) rows the
-    /// store holds as seed that the node no longer has are removed; real rows are never removed.
+    /// store holds as seed that the node no longer has are removed; without it only the seed rows of another stamp than `stamp` (a sampler the new one replaced:
+    /// LOD cache fix L5); real rows are never removed.
     pub fn put_node(&self, level: u8, x: i32, z: i32, stamp: u32, sections: std::collections::BTreeMap<i32, Section>, prune: bool) {
         let core = &self.0;
         let t0 = Instant::now();
@@ -466,9 +480,9 @@ impl SeedSink {
                 }
             }
         }
-        for y in mc_lod::select::column_y_range(level).filter(|_| prune) {
+        for y in mc_lod::select::column_y_range(level) {
             let key = SectionKey::new(0, level, x, y, z);
-            if !sections.contains_key(&y) && core.store.meta(key).is_some_and(|m| m.source == Source::Seed) {
+            if !sections.contains_key(&y) && core.store.meta(key).is_some_and(|m| m.source == Source::Seed && (prune || m.stamp != stamp)) {
                 match core.store.remove(key) {
                     Ok(true) => changed.push(key),
                     Ok(false) => {}
@@ -1704,6 +1718,51 @@ mod tests {
         assert!(ing.stats().imported_regions > first, "the regions are imported again");
         assert!(ing.take_changed().contains(&mixed));
         assert!(ing.store().get(real).unwrap().is_some());
+    }
+
+    /// LOD cache fix L5: a column whose bottom row is real (or mixed) but whose upper rows are old seed terrain is stale after a sampler bump: `coverage` says
+    /// `Partial` and the regeneration (without `prune`) removes the old seed rows the new sampler no longer makes, and only those.
+    #[test]
+    fn a_sampler_bump_replaces_old_seed_rows_above_a_real_bottom_row() {
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let sink = ing.seed_sink();
+        let t = lod_vox::class_table();
+        let (level, x, z) = (3u8, 4, 5);
+        let ys: Vec<i32> = mc_lod::select::column_y_range(level).collect();
+        assert!(ys.len() >= 2, "a column has more than one row");
+        let put = |y: i32, source: Source, stamp: u32| {
+            let key = SectionKey::new(0, level, x, y, z);
+            let mut sec = Section::empty(key, source, stamp);
+            sec.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+            sec.refresh(t);
+            ing.store().put(&sec).unwrap();
+            key
+        };
+        let bottom = put(ys[0], Source::Real, 7);
+        let old_row = put(ys[1], Source::Seed, 1);
+        assert_eq!(sink.coverage(level, x, z, 1), Coverage::Partial, "the real bottom row with air (one voxel): partial as before");
+        assert_eq!(sink.coverage(level, x, z, 2), Coverage::Partial);
+        // the new sampler makes no row at all here: the old seed row goes, the real bottom row stays
+        sink.put_node(level, x, z, 2, std::collections::BTreeMap::new(), false);
+        assert!(!ing.store().contains(old_row), "the old seed row is removed even without prune");
+        assert!(ing.store().contains(bottom), "the real row is never removed");
+        // a seed row of the current stamp stays without prune
+        let fresh = put(ys[1], Source::Seed, 2);
+        sink.put_node(level, x, z, 2, std::collections::BTreeMap::new(), false);
+        assert!(ing.store().contains(fresh));
+        // a pure seed column of the current stamp with a stale upper row is not Full
+        let seed_bottom_key = SectionKey::new(0, level, x + 1, ys[0], z);
+        let mut sb = Section::empty(seed_bottom_key, Source::Seed, 2);
+        sb.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        sb.refresh(t);
+        ing.store().put(&sb).unwrap();
+        assert_eq!(sink.coverage(level, x + 1, z, 2), Coverage::Full);
+        let mut su = Section::empty(SectionKey::new(0, level, x + 1, ys[1], z), Source::Seed, 1);
+        su.set(1, 1, 1, voxel::pack(16, 1, 0xF0));
+        su.refresh(t);
+        ing.store().put(&su).unwrap();
+        assert_eq!(sink.coverage(level, x + 1, z, 2), Coverage::Partial);
     }
 
     /// LOD keep-cache: a new sampler version (same world, another stamp) removes nothing: the old seed sections and the mixed ones stay readable, the
