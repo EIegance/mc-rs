@@ -69,7 +69,7 @@ fn chest_with_bread(w: &mut World, c: [i32; 3]) {
 
 /// A village of `n` adults on two rows south of the bell (the bell beside a bread chest), as the game's gather and meal run it at dusk. Every tenth tick from `from` to `to`
 /// it counts what the playtest saw in a big village: a goal that targets a cell within 4 blocks of the bell, a villager that looks at the bell, a villager that stands
-/// idle within 3 blocks of it (the chest walk of a hungry villager is the bell chest's, not the bell's). Returns the world, the ids and the counts.
+/// idle for 30 ticks within 3 blocks of it (the chest walk of a hungry villager is the bell chest's, not the bell's). Returns the world, the ids and the counts.
 pub(super) fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, std::collections::BTreeMap<String, u32>) {
     let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
     bell(&mut w);
@@ -77,7 +77,7 @@ pub(super) fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, std
     let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
     player(&mut w);
     let mut report = std::collections::BTreeMap::<String, u32>::new();
-    let mut prev = std::collections::HashMap::<u64, (f64, f64)>::new();
+    let mut prev = std::collections::HashMap::<u64, (f64, f64, u32)>::new();
     for t in from..to {
         run(&mut w, t, 1);
         if t % 10 != 0 {
@@ -96,11 +96,12 @@ pub(super) fn big_village(n: usize, from: i64, to: i64) -> (World, Vec<u64>, std
             if m.look.active && (m.look.x - 0.5).hypot(m.look.z - 0.5) < 2.5 && (m.look.y - 61.5).abs() < 2.5 {
                 tag("looks at the bell");
             }
-            // (idle: the same spot as ten ticks ago; a villager walking across the area past the bell is no crowd at it)
-            if let Some((qx, qz)) = prev.insert(*id, (px, pz)) {
-                if (px - 0.5).hypot(pz - 0.5) < 3.0 && (px - qx).hypot(pz - qz) < 0.2 && ph != PHASE_CHEST {
-                    tag("idles at the bell");
-                }
+            // (idle: on the same spot for 30 ticks; a villager that walks across the area past the bell, or waits a few ticks for another to pass, is no crowd at it)
+            let (qx, qz, streak) = prev.get(id).copied().unwrap_or((px, pz, 0));
+            let streak = if (px - qx).hypot(pz - qz) < 0.2 && (px - 0.5).hypot(pz - 0.5) < 3.0 { streak + 1 } else { 0 };
+            prev.insert(*id, (px, pz, streak));
+            if streak >= 3 && ph != PHASE_CHEST {
+                tag("idles at the bell");
             }
         }
     }
