@@ -3730,6 +3730,16 @@ impl Game {
                 render_world::draw_outline(b, cam);
             }
         }
+        // (the outline drawn after the water and the cracks, read once here: the depth-only twin of the sorted water is cut down to what they need)
+        let late_outline = outline_target.filter(|_| !submerged).and_then(|h| self.selection_box_at(h.x, h.y, h.z));
+        // `renderMiningProgress`: every player's crack (this player's from its own mining, the others' from packet 55), or a scene's
+        let cracks: Vec<((i32, i32, i32), i32)> = match self.remote.as_ref() {
+            Some(r) => r.inter.marks.visible(cam),
+            None => self.scene_crack.into_iter().filter(|(p, _)| {
+                let d = (p.0 as f64 - cam.0, p.1 as f64 - cam.1, p.2 as f64 - cam.2);
+                d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0
+            }).collect(),
+        };
         unsafe {
             gl::Disable(gl::BLEND);
             gl::Enable(gl::CULL_FACE);
@@ -3756,11 +3766,30 @@ impl Game {
             self.set_terrain_view();
             let drawn = self.terrain_pass(ctx, cam, 1);
             render_gl::LightMapTexture::disable();
+            // GPU-TWIN-SKIP (lossless, `MC_CP3_OFF=twinskip`): the twin only where a later draw tests depth against it (`twin_skip`)
+            let need = if drawn > 0 { self.water_depth_need(ctx, cam, env.rain, late_outline, &cracks) } else { crate::twin_skip::TwinNeed::Skip };
+            let kind = match need {
+                crate::twin_skip::TwinNeed::Skip => 0,
+                crate::twin_skip::TwinNeed::Boxes(_) => 1,
+                crate::twin_skip::TwinNeed::Full => 2,
+            };
+            crate::frame_log::count("#twin_need", kind);
             if drawn > 0 {
+                crate::twin_skip::ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if drawn > 0 && kind < 2 {
+                let n = if kind == 0 { &crate::twin_skip::SKIPPED } else { &crate::twin_skip::CUT };
+                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if need != crate::twin_skip::TwinNeed::Skip {
+                if let crate::twin_skip::TwinNeed::Boxes(b) = need {
+                    self.renderer.set_twin_boxes(Some(b));
+                }
                 unsafe { gl::ColorMask(gl::FALSE, gl::FALSE, gl::FALSE, gl::FALSE) };
                 self.renderer.set_depth_only(true);
                 self.terrain_pass(ctx, cam, 1);
                 self.renderer.set_depth_only(false);
+                self.renderer.set_twin_boxes(None);
                 unsafe { gl::ColorMask(gl::TRUE, gl::TRUE, gl::TRUE, gl::TRUE) };
             }
             unsafe { gl::ShadeModel(gl::FLAT) };
@@ -3795,11 +3824,9 @@ impl Game {
             gl::Disable(gl::BLEND);
         }
         crate::frame_log::lap("l_water");
-        if let Some(h) = outline_target.filter(|_| !submerged) {
+        if let Some(b) = late_outline {
             // `renderBlockOutline`: the box of `updateShape` + `getOutlineShape`, grown by 0.002, minus the camera
-            if let Some(b) = self.selection_box_at(h.x, h.y, h.z) {
-                render_world::draw_outline(b, cam);
-            }
+            render_world::draw_outline(b, cam);
         }
         // the light level overlay (EXT-LIGHTOV, not vanilla; off by default: one options read)
         self.render_light_overlay(cam);
@@ -3807,14 +3834,6 @@ impl Game {
         if self.chunk_borders && self.debug {
             self.render_chunk_borders(cam);
         }
-        // `renderMiningProgress`: every player's crack (this player's from its own mining, the others' from packet 55), or a scene's
-        let cracks: Vec<((i32, i32, i32), i32)> = match self.remote.as_ref() {
-            Some(r) => r.inter.marks.visible(cam),
-            None => self.scene_crack.into_iter().filter(|(p, _)| {
-                let d = (p.0 as f64 - cam.0, p.1 as f64 - cam.1, p.2 as f64 - cam.2);
-                d.0 * d.0 + d.1 * d.1 + d.2 * d.2 <= 1024.0
-            }).collect(),
-        };
         for (pos, stage) in cracks {
             self.render_mining_progress(cam, pos, stage);
         }
@@ -4467,6 +4486,27 @@ impl Game {
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl::Color4f(1.0, 1.0, 1.0, 1.0);
         }
+    }
+
+    /// GPU-TWIN-SKIP: how much of the sorted water's depth-only twin the frame needs: what `render_world` draws after the water with a depth test
+    /// (`twin_skip`'s list; each condition is the draw's own early-out or wider). `rain` is the sky's `env.rain`, `outline` the box drawn after the
+    /// water, `cracks` the cracks drawn.
+    fn water_depth_need(&self, ctx: &Ctx, cam: (f64, f64, f64), rain: f32, outline: Option<[f64; 6]>, cracks: &[((i32, i32, i32), i32)]) -> crate::twin_skip::TwinNeed {
+        let fancy = ctx.options.fancy_graphics;
+        let consumers = crate::twin_skip::Consumers {
+            // (TAAU reads every pixel's depth; the light overlay and the chunk borders are opt-in and not bounded here; the A/B switch)
+            everywhere: crate::cp3_switch::off("twinskip")
+                || crate::taau::active()
+                || crate::gfx_options::current().light_overlay.on
+                || (self.chunk_borders && self.debug),
+            outline,
+            cracks: cracks.iter().map(|&(p, _)| p).collect(),
+            rain: (crate::weather::rain_alpha(rain, crate::gfx_options::weather_opacity()) > 0.0)
+                .then(|| (self.pos, crate::weather::column_radius(fancy, crate::gfx_options::fast_rain()))),
+            // (`render_clouds`' own switches; its dimension test is left to it: a sky without clouds only widens the twin)
+            clouds: (cam.1 >= 128.0 && ctx.options.render_clouds && crate::gfx_options::clouds()).then(|| f64::from(crate::gfx_options::cloud_height())),
+        };
+        crate::twin_skip::plan(cam, self.camera_offset.get(), &consumers)
     }
 
     /// The box `renderBlockOutline` draws for the block at a cell (see `BlockRenderer::selection_box`); None for air.
