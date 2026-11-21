@@ -262,3 +262,58 @@ fn an_empty_terrain_and_a_terrain_dropped_with_uploads_pending_are_fine_in_place
     assert_eq!(t.pending_uploads(), 1);
     finish(r, t, "empty");
 }
+
+/// GP-6's A/B on a device whose memory is the CPU's (lavapipe on the VM: the GPU's copy is a CPU memcpy too, the stand-in for the shared bus of an
+/// iGPU): the median wall time of a frame that uploads about 10 MB of sections (24 of 4000 quads, replaced in turn over 96 keys), staged against in
+/// place, interleaved rounds, no validation. Prints the numbers (the job log); the assertions are only that both sides upload the same bytes and
+/// that the staged side wrote nothing in place.
+#[test]
+fn streaming_frames_staged_against_in_place_on_a_unified_memory_stand_in() {
+    fn run(in_place: bool) -> Option<(f64, u64, u64)> {
+        let options = RendererOptions { validation: false, gpu_timer: false, want: PresentWant::Vsync };
+        let mut r = match Renderer::new_offscreen(W, H, &options) {
+            Ok(r) => r,
+            Err(VkError::Load(_) | VkError::NoDevice | VkError::Unsupported(_)) => return None,
+            Err(e) => panic!("renderer: {e}"),
+        };
+        let t = Arc::new(Terrain::with_in_place(r.device().clone(), TerrainFilter::default(), Some(in_place)).expect("terrain"));
+        r.set_world_pass(t.clone());
+        t.set_atlas(32, 32, vec![255u8; 32 * 32 * 4]);
+        let mut rng = Rng(0x00BE_7C04);
+        let pool: Vec<Arc<CompactLayer>> = (0..8).map(|_| layer_of(0, &quads(&mut rng, 4000, 255)).expect("layer")).collect();
+        let mut handles: Vec<u32> = vec![0; 96];
+        let mut times = Vec::new();
+        for f in 0..48usize {
+            for k in 0..24usize {
+                let i = (f * 24 + k) % 96;
+                let key = (i as i32 % 12, i as i32 / 12 % 4, i as i32 / 48);
+                let h = t.upload_section(key, 0, [Some(pool[(f + k) % pool.len()].clone()), None]);
+                handles[i] = h[0];
+            }
+            let draw: Vec<u32> = handles.iter().copied().filter(|&h| h != 0).collect();
+            let t0 = std::time::Instant::now();
+            frame(&mut r, &t, &draw, &[]);
+            if f >= 8 {
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+        let s = t.stats();
+        Some((times[times.len() / 2], s.total_uploaded_bytes, s.total_direct_bytes))
+    }
+    let (mut staged, mut direct) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let Some(a) = run(false) else { return };
+        let Some(b) = run(true) else { return };
+        assert_eq!(a.1, b.1, "the same bytes are uploaded either way");
+        assert_eq!(a.2, 0);
+        staged.push(a.0);
+        direct.push(b.0);
+        eprintln!("[gp6-ab] round: staged {:.3} ms, in place {:.3} ms, {} MB uploaded, {} MB of it in place", a.0, b.0, b.1 >> 20, b.2 >> 20);
+    }
+    let med = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+        v[v.len() / 2]
+    };
+    eprintln!("[gp6-ab] median of the rounds: staged {:.3} ms, in place {:.3} ms", med(&mut staged), med(&mut direct));
+}
