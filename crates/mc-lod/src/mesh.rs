@@ -7,7 +7,8 @@
 //! ```text
 //! word 0: x 0..5 | y 5..10 | z 10..15 | w-1 15..20 | h-1 20..25 | face 25..28 | flags 28..30 (bit 28: [`FLAG_WATER_TOP`], bit 29: [`FLAG_CUT`]) | leaf depth - 1 30..32 (LK-3)
 //! word 1: state 0..16 | light 16..24 (sky << 4 | block) | biome 24..32 (the mesher's `tinted` callback decides: the client says no for every face since LK-4, so 0;
-//!         `0xFE` marks a skirt, `0xF1..=0xF3` a risen column top and `0xE0..=0xEF` a morph wall of the level morph, see [`crate::morph`])
+//!         `0xF8..=0xFF` marks a skirt (V2-4: the low three bits its drop), `0xF1..=0xF3` a risen column top and `0xE0..=0xEF` a morph wall of the level morph, see
+//!         [`crate::morph`]; with bit 30 of word 0 ([`crate::surf::FLAG_SURF`]) an opaque face's byte is `drop << 4 | lift` of the surface-true tops, see [`crate::surf`])
 //! ```
 //! `x y z` is the voxel that owns the face (0..31); the face of a positive direction lies on the voxel's far side. The rectangle runs `w` voxels
 //! along the face's first axis and `h` along its second ([`face_axes`]). Faces: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X (vanilla's order).
@@ -51,12 +52,12 @@ pub const CUT_MAX_LEVEL: u8 = 4;
 /// V2-1: a level skirt (see [`skirts`]): a wall face the mesher hid against the same-level neighbour, kept for the seam where the neighbour is not drawn at this
 /// level. Marked by the biome byte of word 1 ([`SKIRT_BIOME`]; word 0 has no free bit left: bit 29 is the cut wall). The shader draws it without ambient occlusion
 /// (its front is the neighbour's solid voxel) and without the cut wall's test.
-pub const SKIRT_BIOME: u8 = 0xFE;
+pub const SKIRT_BIOME: u8 = 0xF8;
 /// V2-1: the most skirt quads one side of a section keeps (8 bits in the renderer's table; the rest are dropped).
 pub const SKIRT_MAX: usize = 255;
-/// True for a skirt quad (see [`SKIRT_BIOME`]).
+/// True for a skirt quad (see [`SKIRT_BIOME`]: a marker byte of 0xF8 and up, the low three bits the drop of its top edge; not a surface quad, whose byte holds its two edges).
 pub fn is_skirt(q: &Quad) -> bool {
-    q[1] >> 24 == SKIRT_BIOME as u32
+    q[1] >> 24 >= SKIRT_BIOME as u32 && q[0] & crate::surf::FLAG_SURF == 0
 }
 /// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
@@ -311,7 +312,7 @@ pub fn unpack_quad(q: Quad) -> (u32, u32, u32, u32, u32, u8, u16, u8, u8) {
 }
 
 /// The light a face with nothing beside it (an absent neighbour section, or the world's edge) receives: full sky.
-const OPEN_LIGHT: u8 = 0xF0;
+pub(crate) const OPEN_LIGHT: u8 = 0xF0;
 
 #[inline]
 fn visible(a: Voxel, b: Voxel, table: &ClassTable) -> bool {
@@ -438,6 +439,35 @@ fn cut_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], f
     Some([nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light))
 }
 
+/// V2-4: the step wall of voxel `p` on the horizontal side `face`: the face of an opaque voxel against an opaque one that the plain mesher hides, when the tops of the
+/// two differ (a lowered top beside a full voxel or a lower top, [`crate::surf`]). The face of the *taller* one is drawn from the lower top (`lift`) to its own (`drop`
+/// below its voxel's top when it is a lowered top itself). The cell of the merge, or `None` when the two tops are level (nothing opens between them).
+fn step_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8) -> Option<u64> {
+    use crate::surf::{locate, surf_byte, top16};
+    let (.., an) = face_axes(face);
+    let (x, y, z) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    let mut b = [x, y, z];
+    b[an] += if face_positive(face) { 1 } else { -1 };
+    let (own, oi) = locate(s, n, x, y, z)?;
+    let (nb, ni) = locate(s, n, b[0], b[1], b[2])?;
+    if own.fill_at(oi, table) == 255 && nb.fill_at(ni, table) == 255 {
+        return None;
+    }
+    let (ta, tb) = (top16(s, n, table, x, y, z), top16(s, n, table, b[0], b[1], b[2]));
+    if ta <= tb {
+        return None;
+    }
+    // (the light of the open voxel over the lower top, else over the owner's)
+    let light = [locate(s, n, b[0], b[1] + 1, b[2]), locate(s, n, x, y + 1, z)]
+        .into_iter()
+        .flatten()
+        .map(|(sec, i)| sec.get_index(i))
+        .find(|&v| table.class(v) != Class::Opaque)
+        .map_or(OPEN_LIGHT, voxel::light);
+    let st = voxel::state(own.get_index(oi));
+    Some(1 << 32 | 1 << 38 | (surf_byte(16 - ta, tb) as u64) << 24 | (light as u64) << 16 | st as u64)
+}
+
 /// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count); `cut` adds the cut walls.
 #[allow(clippy::too_many_arguments)]
 fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool, morph: bool) -> SectionMesh {
@@ -445,9 +475,12 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     if s.is_all_air() {
         return out;
     }
+    // (V2-4: surface-true tops and step walls where a fill plane is in reach; such a section is not morphed, the morph aims at the mip's rounded-up top)
+    let surf = crate::surf::enabled(s, n);
     // (the level morph: the rise of every column top, None when it is off or nothing of the section rises)
-    let rises = if morph { crate::morph::rise_map(s, n, table) } else { None };
-    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt)
+    let rises = if morph && !surf { crate::morph::rise_map(s, n, table) } else { None };
+    // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt,
+    // bit 38 a surface quad: the biome byte is `drop << 4 | lift`)
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for face in 0..6u8 {
         let (au, av, an) = face_axes(face);
@@ -472,11 +505,27 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         None => (0, OPEN_LIGHT),
                     };
                     if !visible(a, b, table) {
+                        if surf && face >= FACE_NORTH && table.is_opaque(a) && table.is_opaque(b) {
+                            if let Some(c) = step_wall(s, n, table, p, face) {
+                                *cell = c;
+                                any = true;
+                                continue;
+                            }
+                        }
                         if cut {
                             if let Some(cl) = cut_wall(s, n, table, p, face, b) {
                                 let st = voxel::state(a);
-                                let biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
-                                *cell = 1 << 32 | 1 << 37 | (biome as u64) << 24 | (cl as u64) << 16 | st as u64;
+                                let mut biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
+                                // (V2-4: a cut wall of a lowered top stops at the ground too)
+                                let mut surf_bit = 0u64;
+                                if surf && biome == 0 && table.is_opaque(a) {
+                                    let h = crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32);
+                                    if h < 16 {
+                                        biome = crate::surf::surf_byte(16 - h, 0);
+                                        surf_bit = 1 << 38;
+                                    }
+                                }
+                                *cell = 1 << 32 | 1 << 37 | surf_bit | (biome as u64) << 24 | (cl as u64) << 16 | st as u64;
                                 any = true;
                             }
                         }
@@ -494,10 +543,19 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                             }
                         }
                     }
+                    // (V2-4: the top face of a lowered top and the top edge of its side faces)
+                    let mut surf_bit = 0u64;
+                    if surf && biome == 0 && face != FACE_DOWN && table.is_opaque(a) {
+                        let h = crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32);
+                        if h < 16 {
+                            biome = crate::surf::surf_byte(16 - h, 0);
+                            surf_bit = 1 << 38;
+                        }
+                    }
                     // (the voxel above, if it is in a section that is not there, counts as open)
                     let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
                     let depth = if leaf_depths && table.is_leaves(a) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
-                    *cell = 1 << 32 | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
+                    *cell = 1 << 32 | surf_bit | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
             }
@@ -514,7 +572,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     }
     cards(s, table, &mut out);
     out.surface = surface_of(s, n);
-    skirts(s, n, table, &mut out);
+    skirts(s, n, table, surf, &mut out);
     out
 }
 
@@ -569,7 +627,7 @@ fn morph_walls(s: &Section, n: &Neighbors<'_>, table: &ClassTable, rises: &crate
 /// whose ground is higher) that wall is what closes the slit between the two grounds. So the mesher keeps, per side, the hidden wall of every voxel that is
 /// one of the top two of its column on either side of the border (the exposed steps), light = the open voxel above the border; the renderer draws a side only
 /// where the neighbouring node is not drawn at this level. A side whose neighbour section is absent has its walls already (open sky).
-fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionMesh) {
+fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, surf: bool, out: &mut SectionMesh) {
     const LAST: usize = SECTION_DIM - 1;
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for (side, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
@@ -611,7 +669,9 @@ fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionM
                 }
                 let light = [nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light);
                 let st = voxel::state(a);
-                cells[v * SECTION_DIM + u] = 1 << 32 | (SKIRT_BIOME as u64) << 24 | (light as u64) << 16 | st as u64;
+                // (V2-4: a lowered top's skirt stops at the ground)
+                let marker = if surf { crate::surf::skirt_byte(crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32)) } else { SKIRT_BIOME };
+                cells[v * SECTION_DIM + u] = 1 << 32 | (marker as u64) << 24 | (light as u64) << 16 | st as u64;
                 any = true;
             }
         }
@@ -712,6 +772,9 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
             }
             if c >> 37 & 1 == 1 {
                 q[0] |= FLAG_CUT;
+            }
+            if c >> 38 & 1 == 1 {
+                q[0] |= crate::surf::FLAG_SURF;
             }
             q[0] |= ((c >> 35) as u32 & 3) << LEAF_DEPTH_SHIFT;
             if c >> 33 & 1 == 1 {

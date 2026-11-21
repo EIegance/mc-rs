@@ -7,7 +7,9 @@
 //! 3. Otherwise the highest [`Class`] present wins: opaque, then translucent.
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
-//! 5. Biome = the most frequent biome of the group (same tie order); light = max sky and max block light of the group.
+//! 5. Biome = the most frequent biome of the group (same tie order); light (V2-4, the LK-5 rule of f8153b77c) = the **mean** sky and block light of the group's
+//!    non-opaque children (air, plants, water, leaves; rounded half up), so a forest floor or an overhang's underside keeps its shade at distance instead of taking
+//!    the brightest child's light; a group of nothing but opaque voxels (the interior, never seen) takes the maximum.
 //! 6. (LK-1) A water group stores its fill height in its meta nibble ([`crate::mesh::water_fill`]: n/16 of the voxel, 0 = full), from the highest water
 //!    child (a level-0 child stands at 8/9 of its block, a coarser one at its own fill), so the mesher's surface voxels reach vanilla's 62.89 at every level.
 //!
@@ -19,6 +21,10 @@
 //! 9. (seam fix) Water takes the sky light of its bottom layer (the light that reaches the floor under it), not the brightest child's.
 //! 10. (seam fix, section level, [`seal_caves`]) From level 2 up an air voxel with no sky and no block light (a cave or the inside of an overhang) takes the state of the
 //!     rock beside it: far away it is rock, not a black hole.
+//!
+//! 11. (V2-4) The **fill plane** ([`reduce_fill`], `Section::fill`): the fraction of a voxel's volume that is opaque, in 255ths, is the mean of its eight children's
+//!     fills (a child without a stored plane stands for 255 when opaque, else 0). The mesher draws the top face of a column's topmost opaque voxel at that height, so
+//!     the coarse ground lies where the mean ground is, not up to a whole voxel above it.
 //!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
 
@@ -66,6 +72,12 @@ pub fn leaf_fill_code(fill: f32) -> u8 {
     }
 }
 
+/// V2-4: the fill of a parent voxel: the mean of its eight children's fills, rounded half up (255 stays 255, 0 stays 0).
+#[inline]
+pub fn reduce_fill(f: &[u8; 8]) -> u8 {
+    ((f.iter().map(|&x| x as u32).sum::<u32>() + 4) / 8) as u8
+}
+
 /// [`reduce_group`] for children of `child_level` (the water's meta means a fill above level 0).
 pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -> Voxel {
     let first = g[0];
@@ -79,7 +91,9 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     }
     let mut cls = [Class::Air; 8];
     let mut water = [false; 8];
-    let (mut sky, mut blk) = (0u8, 0u8);
+    // (V2-4: the light sums of the non-opaque children and their number, and the maxima of all eight for a group that has none)
+    let (mut sky_max, mut blk_max) = (0u8, 0u8);
+    let (mut sky_sum, mut blk_sum, mut open) = (0u32, 0u32, 0u32);
     for (i, &gv) in g.iter().enumerate() {
         let mut c = table.class(gv);
         if c == Class::Plant {
@@ -87,9 +101,15 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
         }
         cls[i] = c;
         water[i] = c != Class::Air && table.is_water(gv);
-        sky = sky.max(voxel::sky_light(gv));
-        blk = blk.max(voxel::block_light(gv));
+        sky_max = sky_max.max(voxel::sky_light(gv));
+        blk_max = blk_max.max(voxel::block_light(gv));
+        if c != Class::Opaque {
+            sky_sum += voxel::sky_light(gv) as u32;
+            blk_sum += voxel::block_light(gv) as u32;
+            open += 1;
+        }
     }
+    let (mut sky, blk) = if open == 0 { (sky_max, blk_max) } else { (((2 * sky_sum + open) / (2 * open)) as u8, ((2 * blk_sum + open) / (2 * open)) as u8) };
     let best = *cls.iter().max().unwrap();
     let mut st = 0u16;
     if best != Class::Air {
@@ -180,7 +200,9 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
     let child_level = parent.level().saturating_sub(1);
     // (an octant whose child is not stored is air under the open sky, not light 0: see `voxel::OPEN_AIR`)
     let mut out = vec![voxel::OPEN_AIR; SECTION_VOLUME];
+    let mut fill = vec![0u8; SECTION_VOLUME];
     let mut g = [0 as Voxel; 8];
+    let mut gf = [0u8; 8];
     for y in 0..32usize {
         for z in 0..32usize {
             for x in 0..32usize {
@@ -188,7 +210,9 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
                 if let Some(k) = kids[c] {
                     let (bx, by, bz) = ((x & 15) * 2, (y & 15) * 2, (z & 15) * 2);
                     for (i, slot) in g.iter_mut().enumerate() {
-                        *slot = k.get(bx + (i & 1), by + (i >> 2), bz + ((i >> 1) & 1));
+                        let ci = voxel::index(bx + (i & 1), by + (i >> 2), bz + ((i >> 1) & 1));
+                        *slot = k.get_index(ci);
+                        gf[i] = k.fill_at(ci, table);
                     }
                     // (the voxel under a child of the bottom layer: this child's row below, or at its bottom row the top row of the lower child of the same octant column)
                     let lower = if c >= 4 { kids[c - 4] } else { None };
@@ -202,12 +226,20 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
                         table,
                     );
                     out[voxel::index(x, y, z)] = reduce_group_level(&g, table, child_level);
+                    fill[voxel::index(x, y, z)] = reduce_fill(&gf);
                 }
             }
         }
     }
     if parent.level() >= SEAL_FROM_LEVEL {
+        let before = out.clone();
         seal_caves(&mut out, table);
+        // (a sealed voxel is rock: full)
+        for (i, o) in out.iter().enumerate() {
+            if *o != before[i] {
+                fill[i] = crate::section::FILL_FULL;
+            }
+        }
     }
     let mut source = source;
     if let Some(b) = base {
@@ -217,6 +249,7 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
                 let bv = b.get_index(i);
                 if voxel::block_id(bv) != 0 {
                     *o = bv;
+                    fill[i] = b.fill_at(i, table);
                     took = true;
                 }
             }
@@ -225,7 +258,7 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
             source = Source::combine(Some(source), Some(b.source)).unwrap_or(Source::Mixed);
         }
     }
-    Section::from_voxels(parent, source, stamp, out, table)
+    Section::from_voxels_fill(parent, source, stamp, out, fill, table)
 }
 
 /// The snow layer block.
@@ -537,11 +570,11 @@ mod tests {
         // no water in the bottom layer: the brightest water child
         let g = grp([AIR; 4], [dim, bright, dim, dim]);
         assert_eq!(voxel::sky_light(reduce_group_level(&g, &t, 0)), 12);
-        // block light is still the group's maximum
+        // block light is the mean of the open children (V2-4: 5 over eight children, rounded half up)
         let lit = pack(WATER << 4, 0, 0x65);
         let g = grp([lit, dim, dim, dim], [bright; 4]);
         let r = reduce_group_level(&g, &t, 0);
-        assert_eq!((voxel::sky_light(r), voxel::block_light(r)), (6, 5));
+        assert_eq!((voxel::sky_light(r), voxel::block_light(r)), (6, 1));
     }
 
     #[test]
@@ -698,8 +731,9 @@ mod tests {
         let g = grp([a, a, b, AIR], [a, pack(0, 7, 0x05), AIR, AIR]);
         let r = reduce_group(&g, &t);
         assert_eq!(voxel::biome(r), 3, "3 x a ties with 3 air voxels of biome 0; the upper layer (a) comes first");
-        assert_eq!(voxel::sky_light(r), 0xF);
-        assert_eq!(voxel::block_light(r), 0x5);
+        // (V2-4: the mean of the four air children: sky 0 everywhere, block light 5 over four rounded)
+        assert_eq!(voxel::sky_light(r), 0);
+        assert_eq!(voxel::block_light(r), 1);
         // an air group keeps light and biome
         let air = pack(0, 9, 0xF0);
         let r = reduce_group(&[air; 8], &t);
@@ -925,5 +959,97 @@ mod tests {
         let touched = update_pyramid(&st, &[a, b], &t, 5).unwrap();
         assert_eq!(touched.len(), 10, "five levels for each of the two columns");
         assert!(st.contains(SectionKey::new(0, 5, -1, -1, -1)));
+    }
+
+    #[test]
+    fn a_group_takes_the_mean_light_of_its_open_children_so_a_shaded_floor_stays_dark() {
+        let t = table();
+        let lit = pack(0, 0, 0xF0);
+        let dark = pack(0, 0, 0x00);
+        // a forest floor: the ground (stone, lit 0) below, above it two lit air voxels and two shaded ones under the canopy: the mean (7.5 -> 8), not the maximum 15
+        let g = grp([v(STONE); 4], [lit, lit, dark, dark]);
+        assert_eq!(voxel::sky_light(reduce_group(&g, &t)), 8, "half up");
+        // the opaque children do not drag it down: stone with sky light 0 is not counted
+        let g = grp([v(STONE); 4], [lit, lit, lit, dark]);
+        assert_eq!(voxel::sky_light(reduce_group(&g, &t)), 11, "11.25 rounds to 11");
+        // nothing open: the interior keeps the brightest
+        let g = grp([pack(STONE << 4, 0, 0x30), pack(STONE << 4, 0, 0x90), v(STONE), v(STONE)], [v(STONE); 4]);
+        assert_eq!(voxel::sky_light(reduce_group(&g, &t)), 9);
+        // block light is averaged the same way
+        let torch = pack(0, 0, 0x0F);
+        let g = grp([v(STONE); 4], [torch, torch, dark, dark]);
+        assert_eq!(voxel::block_light(reduce_group(&g, &t)), 8);
+    }
+
+    #[test]
+    fn the_fill_of_a_parent_is_the_mean_of_its_children() {
+        assert_eq!(reduce_fill(&[255; 8]), 255);
+        assert_eq!(reduce_fill(&[0; 8]), 0);
+        assert_eq!(reduce_fill(&[255, 255, 255, 255, 0, 0, 0, 0]), 128, "127.5 rounds half up");
+        assert_eq!(reduce_fill(&[255, 0, 0, 0, 0, 0, 0, 0]), 32);
+        assert_eq!(reduce_fill(&[10, 20, 30, 40, 50, 60, 70, 80]), 45);
+    }
+
+    /// Ground of `h` solid blocks at column `(x, z)` as a level-0 section's voxels (stone, light 15 above).
+    fn ground_section(key: SectionKey, h: impl Fn(usize, usize) -> usize, t: &ClassTable) -> Section {
+        filled(key, Source::Real, 1, |x, y, z| if y < h(x, z) { v(STONE) } else { pack(0, 1, 0xF0) }, t)
+    }
+
+    #[test]
+    fn the_top_voxel_of_a_slope_holds_the_mean_ground_in_its_fill() {
+        let t = table();
+        let p = SectionKey::new(0, 1, 0, 0, 0);
+        // a slope: the 2 x 2 columns of the group at (0, 0) are 10, 10, 12, 12 blocks high (x, z order of the group: dx | dz << 1)
+        let h = |_x: usize, z: usize| 10 + 2 * (z & 1);
+        let child = ground_section(p.child(0), h, &t);
+        let m = downsample(p, &[Some(&child), None, None, None, None, None, None, None], &t);
+        // the voxels (blocks 8..9, 10..11, 12..13) of the group at (0, 5, 0): full below, half in the top one, none above
+        let at = |y: usize| m.fill_at(crate::voxel::index(0, y, 0), &t);
+        assert_eq!(at(4), 255);
+        assert_eq!(at(5), 128, "half of the top voxel's volume is ground: 4 of its 8 child blocks");
+        assert_eq!(at(6), 0);
+        // the mean ground height in blocks: 2 * (5 + fill / 255) = 11 = (10 + 10 + 12 + 12) / 4
+        let height = 2.0 * (5.0 + at(5) as f32 / 255.0);
+        assert!((height - 11.0).abs() < 0.01, "{height}");
+        // the stored plane differs from the derived one here, so it is kept
+        assert!(m.fill().is_some());
+        // a flat group: the top voxel is full or empty, the plane is derived (not stored)
+        let flat = ground_section(p.child(0), |_, _| 10, &t);
+        let m = downsample(p, &[Some(&flat), None, None, None, None, None, None, None], &t);
+        assert_eq!(m.fill_at(crate::voxel::index(0, 4, 0), &t), 255);
+        assert_eq!(m.fill_at(crate::voxel::index(0, 5, 0), &t), 0);
+        assert!(m.fill().is_none(), "no partial voxel: nothing to store");
+    }
+
+    #[test]
+    fn the_fill_averages_again_at_every_level() {
+        let t = table();
+        // a level-1 child whose voxel row 2 is stone filled to 100/255 (the ground ends inside it) and whose rows below are full
+        let p2 = SectionKey::new(0, 2, 0, 0, 0);
+        let p1 = p2.child(0);
+        let vox: Vec<Voxel> = (0..crate::SECTION_VOLUME).map(|i| if (i >> 10) <= 2 { v(STONE) } else { pack(0, 1, 0xF0) }).collect();
+        let fill: Vec<u8> = (0..crate::SECTION_VOLUME).map(|i| match i >> 10 { 0 | 1 => 255, 2 => 100, _ => 0 }).collect();
+        let c = Section::from_voxels_fill(p1, Source::Real, 1, vox, fill, &t);
+        assert_eq!(c.fill_at(crate::voxel::index(5, 2, 5), &t), 100);
+        let m = downsample(p2, &[Some(&c), None, None, None, None, None, None, None], &t);
+        // level 2: the voxel row 1 covers the child rows 2 (100) and 3 (0): (4 * 100 + 4 * 0) / 8 = 50; row 0 (rows 0 and 1) is full
+        assert_eq!(m.fill_at(crate::voxel::index(2, 1, 2), &t), 50);
+        assert_eq!(m.fill_at(crate::voxel::index(2, 0, 2), &t), 255);
+        assert_eq!(m.fill_at(crate::voxel::index(2, 2, 2), &t), 0);
+        assert!(t.is_opaque(m.get(2, 1, 2)), "opaque wins: the voxel is solid, its fill says how high");
+    }
+
+    #[test]
+    fn a_sealed_cave_voxel_is_full() {
+        let t = table();
+        // a hollow of dark air (level-1 voxels 2..3 on every axis) inside stone: the level-2 voxel (1, 1, 1) is dark air, sealing makes it rock, and rock is full
+        let p1 = SectionKey::new(0, 1, 0, 0, 0);
+        let c = filled(p1.child(0), Source::Real, 1, |x, y, z| if (x / 4, y / 4, z / 4) == (1, 1, 1) { 0 } else { v(STONE) }, &t);
+        let m1 = downsample(p1, &[Some(&c), None, None, None, None, None, None, None], &t);
+        assert!(voxel::is_air(m1.get(2, 2, 2)));
+        let p2 = SectionKey::new(0, 2, 0, 0, 0);
+        let m2 = downsample(p2, &[Some(&m1), None, None, None, None, None, None, None], &t);
+        assert!(t.is_opaque(m2.get(1, 1, 1)), "the sealed voxel is rock");
+        assert_eq!(m2.fill_at(crate::voxel::index(1, 1, 1), &t), 255);
     }
 }

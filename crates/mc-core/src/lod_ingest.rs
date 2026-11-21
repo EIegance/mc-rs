@@ -455,18 +455,22 @@ impl SeedSink {
                 Some(m) if m.source == Source::Seed && m.stamp == stamp && m.version == s.version() => None,
                 Some(m) if m.source != Source::Seed => match core.store.get(key) {
                     Ok(Some(old)) => {
+                        let table = crate::lod_vox::class_table();
                         let mut dense = old.to_dense();
+                        // (V2-4: the fill plane follows the voxels it takes)
+                        let mut fill = old.fill_dense(table);
                         let mut took = false;
                         for (i, v) in dense.iter_mut().enumerate() {
                             if *v == voxel::OPEN_AIR {
                                 let sv = s.get_index(i);
                                 if voxel::block_id(sv) != 0 {
                                     *v = sv;
+                                    fill[i] = s.fill_at(i, table);
                                     took = true;
                                 }
                             }
                         }
-                        took.then(|| Section::from_voxels(key, Source::Mixed, old.stamp, dense, crate::lod_vox::class_table()))
+                        took.then(|| Section::from_voxels_fill(key, Source::Mixed, old.stamp, dense, fill, table))
                     }
                     _ => None,
                 },

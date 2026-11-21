@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 5, "the forest biome of a chunk (one per chunk, no Beta cut world-wide) changed the cached seed sections");
+    assert_eq!(SAMPLER_VERSION, 6, "V2-4: the far seed sections carry a fill plane (the ground's share of the voxel that holds its top)");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);

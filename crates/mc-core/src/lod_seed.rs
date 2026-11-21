@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 5;
+pub const SAMPLER_VERSION: u32 = 6;
 
 /// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
 /// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
@@ -744,11 +744,14 @@ impl Sampler {
         // (rows below y 0 are the Deep: not made)
         for sy in 0..=(max_s / row_span) as i32 {
             let mut dense = vec![voxel::OPEN_AIR; mc_lod::SECTION_VOLUME];
+            // (V2-4: the fill plane: the part of each voxel that is ground, `g` the highest stone block, so the coarse top stands where the ground is)
+            let mut fill = vec![0u8; mc_lod::SECTION_VOLUME];
             for vz in 0..32usize {
                 for vx in 0..32usize {
                     let c = &cols[vz * 32 + vx];
                     for vy in 0..32usize {
                         let lo = (sy as i64 * 32 + vy as i64) * size;
+                        fill[voxel::index(vx, vy, vz)] = ground_fill(c.g, lo, size);
                         let mut v = c.voxel(lo, size);
                         // (the leaves over the ground; at levels 4 and up where the canopy lies inside the ground voxel, they are the row that holds the ground's top)
                         let swap = canopy.as_ref().is_some_and(|cn| cn.ground[vz * 32 + vx]) && lo <= c.s as i64 && (c.s as i64) < lo + size;
@@ -764,7 +767,7 @@ impl Sampler {
                     }
                 }
             }
-            let s = Section::from_voxels(SectionKey::new(0, level, x, sy, z), Source::Seed, self.stamp, dense, table);
+            let s = Section::from_voxels_fill(SectionKey::new(0, level, x, sy, z), Source::Seed, self.stamp, dense, fill, table);
             if !s.is_all_air() {
                 out.insert(sy, s);
             }
@@ -784,6 +787,13 @@ impl Sampler {
         m.retain(|sy, _| rows.contains(sy));
         m
     }
+}
+
+/// V2-4: the fill byte of the voxel covering block rows `lo..lo + size` over a column whose highest stone block is `g`: the part of the voxel that lies at or below
+/// the ground (255 = all of it, 0 = none).
+fn ground_fill(g: i32, lo: i64, size: i64) -> u8 {
+    let part = (g as i64 + 1 - lo).clamp(0, size);
+    ((part * 255 + size / 2) / size) as u8
 }
 
 /// The world block a voxel column of a level-2-or-more node is sampled at.

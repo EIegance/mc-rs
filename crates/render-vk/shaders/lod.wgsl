@@ -338,11 +338,32 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
             }
         }
     }
-    // V2 level morph (mc-lod morph.rs): the quad's biome byte. 0xF0 | rise: a face of a column top, its top (the up face, the top edge of the side faces) moves up
-    // by rise * weight voxels, toward the parent level's top. 0xE0 | bottom << 2 | top: a morph wall, a side face above its owner voxel between two tops of the
-    // same height that rise differently (no height while the weight is 0). Never a card, a water surface, a cut wall or a skirt (0xFE).
     let mb = q.y >> 24u;
-    if (!is_card && (q.x & 0x30000000u) == 0u && mb >= 0xE0u && mb != 0xFEu) {
+    // V2-4 surface-true tops (mc-lod surf.rs): word 0 bit 30 on an opaque quad says the biome byte is `drop << 4 | lift` in 16ths of a voxel: the top edge (the up face,
+    // the top edge of the side faces) lies `drop` below the voxel's top, the bottom edge of a side face (a step wall between a lowered top and its taller neighbour)
+    // `lift` above its floor. A skirt (marker 0xF8 and up, no bit 30) keeps its top edge `mb & 7` eighths low.
+    var vy = cv * h;
+    if (!is_card && (q.x & 0x70000000u) == 0x40000000u) {
+        let drop = f32(mb >> 4u) / 16.0;
+        let lift = f32(mb & 15u) / 16.0;
+        if (face == 1u) {
+            p[1] = p[1] - drop;
+        } else if (face >= 2u) {
+            if (cv > 0.5) {
+                p[1] = p[1] - drop;
+            } else {
+                p[1] = p[1] + lift;
+            }
+            // (the texture is cropped to what is left of the face, not squashed into it: the far look stretches one texture per voxel face)
+            vy = p[1] - y;
+        }
+    } else if (!is_card && (q.x & 0x70000000u) == 0u && mb >= 0xF8u && face >= 2u && cv > 0.5) {
+        p[1] = p[1] - f32(mb & 7u) / 8.0;
+    }
+    // V2 level morph (mc-lod morph.rs; MC_LOD_MORPH=1 only since V2-4, which puts the coarse tops at the mean ground): the quad's biome byte. 0xF0 | rise: a face of a column top, its top (the up face, the top edge of the side faces) moves up
+    // by rise * weight voxels, toward the parent level's top. 0xE0 | bottom << 2 | top: a morph wall, a side face above its owner voxel between two tops of the
+    // same height that rise differently (no height while the weight is 0). Never a card, a water surface, a cut wall, a surface quad or a skirt (0xF8 and up).
+    if (!is_card && (q.x & 0x70000000u) == 0u && mb >= 0xE0u && mb < 0xF8u) {
         let mw = morph_weight(origin.xz + vec2<f32>(p[0], p[2]) * scale, scale);
         if ((mb & 0xFCu) == 0xF0u) {
             if (face == 1u || (face >= 2u && cv > 0.5)) {
@@ -358,7 +379,7 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
     var out: VsOut;
     // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2
     out.clip = vec4<f32>(cl.x, cl.y, reverse_z_depth(frame.proj, eye, cl), cl.w);
-    out.uvb = vec2<f32>(cu * w, cv * h) * scale;
+    out.uvb = vec2<f32>(cu * w, vy) * scale;
     out.word1 = q.y;
     out.face = face;
     out.qd = vec3<f32>(w * scale, h * scale, scale);
@@ -537,9 +558,11 @@ fn unit_axis(a: u32) -> vec3<i32> {
 // along the face's two axes (the same whichever way the corners are mirrored); the owner voxel is the quad's own plus that, and the layer in front of the face
 // is one step along the normal.
 fn ao_raw(in: VsOut) -> f32 {
-    // (a cut wall or a skirt is hidden inside the ground: its front voxel is solid, no occlusion; a skirt: the biome byte 0xFE, mc-lod `SKIRT_BIOME`; a morph wall
-    // (0xE0..0xEF) stands above its owner voxel: none either)
-    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u || (in.word1 >> 24u) == 0xFEu || ((in.word1 >> 24u) & 0xF0u) == 0xE0u) {
+    // (a cut wall or a skirt is hidden inside the ground: its front voxel is solid, no occlusion; a skirt: the biome byte 0xF8 and up, mc-lod `SKIRT_BIOME`; a morph wall
+    // (0xE0..0xEF) stands above its owner voxel: none either; nor does a step wall of the surface-true tops, a surface quad with a lift: its front is the lower top's voxel)
+    let surf_q = (in.qx & 0x70000000u) == 0x40000000u;
+    let skirt_q = (in.qx & 0x70000000u) == 0u && (in.word1 >> 24u) >= 0xF8u;
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 1u) == 0u || (in.qx & 0x20000000u) != 0u || skirt_q || (surf_q && (in.word1 & 0x0F000000u) != 0u) || (!surf_q && ((in.word1 >> 24u) & 0xF0u) == 0xE0u)) {
         return 1.0;
     }
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
@@ -678,7 +701,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let state = in.word1 & 65535u;
     let light = (in.word1 >> 16u) & 255u;
     // (a skirt's biome byte is its marker, not a biome; so are the level morph's bytes, 0xE0..0xF3)
-    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) >= 0xE0u);
+    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) >= 0xE0u || (in.qx & 0x40000000u) != 0u);
     let e = faces[state * 6u + in.face];
     let tile = tiles[e & 65535u];
     let kind = (e >> 16u) & 7u;
