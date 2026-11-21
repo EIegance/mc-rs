@@ -85,6 +85,15 @@ impl World {
 
     /// What the villager should be doing now and where: (phase, block).
     fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx, running: u8) -> (u8, (i32, i32, i32)) {
+        let r = self.vox_pick_inner(e, ax, running);
+        // VOX-GUARD-DEFEND-2 hook 3: nobody goes into a house with a monster in it or at its door
+        if self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty()) {
+            return self.vox_menace_house_filter(e, ax, r);
+        }
+        r
+    }
+
+    fn vox_pick_inner(&mut self, e: &EntityBase, ax: &AnimalCtx, running: u8) -> (u8, (i32, i32, i32)) {
         let none = (PHASE_NONE, (0, 0, 0));
         let Some(vox) = self.vox.as_ref() else { return none };
         let cfg = vox.cfg.clone();

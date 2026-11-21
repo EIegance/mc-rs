@@ -423,6 +423,10 @@ impl World {
     /// The pursuit hook of the melee and the ranged attack goal: `true` when a stance moved (or stopped) the guard this tick, so the goal's own chase is skipped.
     /// The goal still looks at the enemy, strikes within reach and shoots.
     pub(in crate::world) fn vox_tactics_move(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
+        // VOX-GUARD-DEFEND-2: within blast range of a creeper a guard backs off, whatever else it is fighting
+        if self.vox_menace_backoff(e, l, nav, ax) {
+            return true;
+        }
         let Some(t) = self.vox.as_ref().and_then(|v| v.rt.tactics.of.get(&e.id)).copied() else { return false };
         if !t.stance.pins() || ax.attack_target != Some(t.target) {
             return false;

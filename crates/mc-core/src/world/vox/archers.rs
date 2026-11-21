@@ -126,6 +126,10 @@ impl World {
             stalled
         };
         let sees = self.mob_can_see_cached(e, l, t);
+        // VOX-GUARD-DEFEND-2: a creeper is shot at any range, never fought with the sword
+        if matches!(self.entity_map.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper) && self.vox_menace_on() {
+            return sees && dist <= RANGE_MAX;
+        }
         use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, using })
     }
 

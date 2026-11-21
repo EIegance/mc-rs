@@ -35,6 +35,7 @@ pub mod kids;
 /// K3 (children): the play.
 pub mod kids_play;
 pub mod larder;
+pub mod menace; // VOX-GUARD-DEFEND-2
 pub mod moments;
 pub mod moving;
 pub mod nbt;
@@ -94,6 +95,10 @@ mod shift_tests;
 mod combat_tests;
 #[cfg(test)]
 mod defend_tests;
+#[cfg(test)]
+mod menace_tests;
+#[cfg(test)]
+mod menace_scene_tests;
 #[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]

@@ -112,7 +112,8 @@ impl World {
         }
         match self.entity_map.get(&t) {
             // MobEntity.canAttack(class): creepers and ghasts are never attacked
-            Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper => return false,
+            // (VOX-GUARD-DEFEND-2: an archer guard of the overhaul shoots them)
+            Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper && !(self.vox.is_some() && self.vox_menace_shoots_creepers(ax)) => return false,
             // IronGolemEntity.canAttack: a player-created golem never attacks players
             Some(Entity::Player(_)) if ax.kind == MobKind::IronGolem && l.golem_player_created => return false,
             _ => {}

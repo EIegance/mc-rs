@@ -121,12 +121,16 @@ impl World {
                 } else {
                     let b = e.shape.grown(*range as f64, 3.0, *range as f64);
                     let want = *class;
-                    let list: Vec<u64> = self.entities_in_box_of_by(None, &b, section_class::FLEE, |e| match (want, e) {
+                    let mut list: Vec<u64> = self.entities_in_box_of_by(None, &b, section_class::FLEE, |e| match (want, e) {
                         // getEntitiesOfType(ZombieEntity.class): a zombie pigman is a zombie too
                         (crate::entity::FleeClass::Zombie, Entity::PathMob(m)) => matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman),
                         (crate::entity::FleeClass::Ocelot, Entity::PathMob(m)) => m.kind == MobKind::Ocelot,
                         _ => false,
                     });
+                    // (VOX-GUARD-DEFEND-2: a villager of the overhaul also flees a hissing creeper, or one that hunts a villager)
+                    if want == crate::entity::FleeClass::Zombie && self.vox.is_some() {
+                        list.extend(self.vox_menace_flee_creepers(e, f64::from(*range)));
+                    }
                     // the entity filter: alive and seen (the visibility cache only holds this tick's answers)
                     let mut seen = Vec::new();
                     for id in list {
@@ -198,6 +202,10 @@ impl World {
                 }
                 let Some(v) = self.villages.nearest_village(fx, fy, fz, 14) else { return false };
                 *door = self.villages.nearest_ticking_door(v, fx, fy, fz);
+                // (VOX-GUARD-DEFEND-2: not into a house with a monster in it or at its door)
+                if self.vox.is_some() && door.is_some_and(|d| self.vox_menace_door_infested(d)) {
+                    return false;
+                }
                 door.is_some()
             }
             // AI-2: a VOX villager on an errand is not shut in
@@ -262,7 +270,8 @@ impl World {
                         let od = &self.villages.doors[o];
                         od.x == door.x && od.y == door.y && od.z == door.z
                     });
-                    if sq < best_d && !seen {
+                    // (VOX-GUARD-DEFEND-2: not to the door of a house with a monster in it)
+                    if sq < best_d && !seen && !(self.vox.is_some() && self.vox_menace_door_infested(d)) {
                         best = Some(d);
                         best_d = sq;
                     }

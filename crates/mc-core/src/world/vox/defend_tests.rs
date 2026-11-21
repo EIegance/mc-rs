@@ -30,6 +30,10 @@ pub(super) enum Scn {
     Complex,
     /// The real director's siege (`/village siege start`).
     Siege,
+    /// A zombie spawns in a house whose three villagers are on their way to bed there (the house is empty at that moment), two more zombies outside (VOX-GUARD-DEFEND-2).
+    House,
+    /// Three creepers that hunt the villagers from three sides, with zombies, beside two houses (VOX-GUARD-DEFEND-2).
+    Creeper,
 }
 
 #[derive(Debug, Default)]
@@ -49,16 +53,21 @@ pub(super) struct Out {
     /// Idle / stuck guard-ticks by cause (`idle <nearest monster>` / `stuck <goals> <target kind>`), and the deaths (who, where, the nearest monster and guard).
     pub causes: std::collections::BTreeMap<String, u64>,
     pub deaths: Vec<String>,
+    /// Blocks the creeper blasts recorded for the masons.
+    pub crater: u64,
+    /// Creepers that blew up / that were killed first.
+    pub exploded: usize,
+    pub shot: usize,
 }
 
-fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
+pub(super) fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
     let mut m = w.new_animal(kind, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     if kind == MobKind::Zombie {
         m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
     }
     // (a raider, as the siege makes it: it goes for the villagers; a creeper, a spider and a regular night's skeleton are vanilla: players only)
-    if kind == MobKind::Zombie || (raid_skeletons && kind == MobKind::Skeleton) {
+    if kind == MobKind::Zombie || (raid_skeletons && matches!(kind, MobKind::Skeleton | MobKind::Creeper)) {
         let has = m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
         if !has {
             m.targets.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Villager, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
@@ -68,7 +77,7 @@ fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons:
     w.next_entity_id
 }
 
-fn mob(w: &World, id: u64) -> Option<&PathMob> {
+pub(super) fn mob(w: &World, id: u64) -> Option<&PathMob> {
     match w.entity_map.get(&id) {
         Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => Some(m),
         _ => None,
@@ -149,10 +158,38 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if scn == Scn::Complex {
         complex_terrain(&mut w);
     }
+    if scn == Scn::Creeper {
+        creeper_terrain(&mut w);
+    }
+    if scn == Scn::House {
+        house(&mut w);
+    }
+    // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
+    if std::env::var("DEFEND_OFF").is_ok() {
+        w.vox.as_mut().unwrap().rt.menace.off = true;
+    }
     let (gids, vids) = populate(&mut w, if scn == Scn::Siege { 4 + (seed as usize) % 4 } else { 7 });
     w.ambient_darkness = 11;
     let start = if scn == Scn::Siege { 13990 } else { 13490 };
+    if scn == Scn::House {
+        // (three villagers sleep in the house: their beds are in it, and they are outside its door when the night begins)
+        for (k, &v) in vids.iter().take(3).enumerate() {
+            let z = -1 + 2 * k as i32;
+            put(&mut w, 22, 61, z, 26, 8);
+            put(&mut w, 22, 61, z - 1, 26, 0);
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&v) {
+                std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap()).bed = Some([22, 61, z]);
+            }
+        }
+    }
     run(&mut w, 11990, start - 11990);
+    if scn == Scn::House {
+        for (k, &v) in vids.iter().take(3).enumerate() {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&v) {
+                World::set_position_and_angles(&mut m.base, &mut m.living, 16.5, 61.0, -1.0 + k as f64, 0.0, 0.0);
+            }
+        }
+    }
     // (tick, kind, x, y, z)
     let mut spawns: Vec<(i64, MobKind, f64, f64, f64)> = vec![];
     match scn {
@@ -176,6 +213,22 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             spawns.push((100, MobKind::Spider, -30.0, 61.0, 4.0 + j(&mut rng)));
             spawns.push((200, MobKind::Creeper, 4.0 + j(&mut rng), 61.0, -30.0));
         }
+        Scn::House => {
+            let j = |r: &mut Lcg| r.range(-4.0, 4.0);
+            spawns.push((0, MobKind::Zombie, 23.5, 61.0, 0.5));
+            spawns.push((0, MobKind::Zombie, 33.0, 61.0, j(&mut rng)));
+            spawns.push((80, MobKind::Zombie, -33.0, 61.0, j(&mut rng)));
+        }
+        Scn::Creeper => {
+            let j = |r: &mut Lcg| r.range(-4.0, 4.0);
+            spawns.push((0, MobKind::Creeper, 30.0, 61.0, j(&mut rng)));
+            spawns.push((40, MobKind::Creeper, -28.0, 61.0, j(&mut rng)));
+            spawns.push((120, MobKind::Creeper, j(&mut rng), 61.0, -30.0));
+            spawns.push((0, MobKind::Zombie, 33.0, 61.0, j(&mut rng)));
+            spawns.push((60, MobKind::Zombie, -33.0, 61.0, j(&mut rng)));
+            spawns.push((200, MobKind::Zombie, j(&mut rng), 61.0, 33.0));
+            spawns.push((0, MobKind::Zombie, 23.5, 61.0, 0.5));
+        }
         Scn::Siege => {}
     }
     let last_spawn = spawns.iter().map(|s| s.0).max().unwrap_or(0);
@@ -187,6 +240,10 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut siege_started = false;
     let home_limit = f64::from(w.vox.as_ref().unwrap().villages[0].radius + 16);
     let mut last_pos: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
+    let mut trail: std::collections::HashMap<u64, Vec<String>> = Default::default();
+    let mut seen_mons: std::collections::HashSet<u64> = Default::default();
+    let mut prev_live: Vec<u64> = vec![];
+    let mut creeper_ids: std::collections::HashSet<u64> = Default::default();
     for t in 0..limit {
         if scn == Scn::Siege && !siege_started && t == 5 {
             siege_started = true;
@@ -196,14 +253,29 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
-            mons.push(monster(&mut w, s.1, s.2, s.3, s.4, scn != Scn::Night));
+            let id = monster(&mut w, s.1, s.2, s.3, s.4, scn != Scn::Night);
+            if s.1 == MobKind::Creeper {
+                creeper_ids.insert(id);
+            }
+            mons.push(id);
         }
         run(&mut w, start + t, 1);
         if scn == Scn::Siege {
             // (the director's mobs: every monster in the world)
             mons = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if is_monster(m))).map(|(i, _)| *i).collect();
         }
+        for &i in &prev_live {
+            if mob(&w, i).is_none() && seen_mons.insert(i) {
+                match w.entity_map.get(&i) {
+                    Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper && m.living.health <= 0.0 => out.shot += 1,
+                    Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => out.exploded += 1,
+                    None if creeper_ids.contains(&i) => out.exploded += 1,
+                    _ => {}
+                }
+            }
+        }
         let live: Vec<u64> = mons.iter().copied().filter(|&i| mob(&w, i).is_some()).collect();
+        prev_live.clone_from(&live);
         for &i in vids.iter().chain(gids.iter()) {
             match mob(&w, i) {
                 Some(m) => {
@@ -211,6 +283,13 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                         low.insert(i);
                     }
                     last_pos.insert(i, (m.base.x, m.base.y, m.base.z));
+                    if t % 20 == 0 {
+                        let tr = trail.entry(i).or_default();
+                        tr.push(format!("{:.0},{:.0}[{}]", m.base.x, m.base.z, goals_of(m)));
+                        if tr.len() > 5 {
+                            tr.remove(0);
+                        }
+                    }
                 }
                 None => {
                     if let Some(p) = last_pos.remove(&i) {
@@ -218,6 +297,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                         let near_m = live.iter().filter_map(|&k| mob(&w, k)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2), o)).min_by(|a, b| a.0.total_cmp(&b.0));
                         let near_g = gids.iter().filter(|&&g| g != i).filter_map(|&g| mob(&w, g)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2)).sqrt()).fold(f64::MAX, f64::min);
                         out.deaths.push(format!("t{t} {kind} died @{:.0},{:.0},{:.0}; nearest monster {:?}; nearest guard {:.0} away", p.0, p.1, p.2, near_m.map(|(d, o)| format!("{:?}@{:.0} away", o.kind, d.sqrt())), near_g));
+                        if let Some(d) = out.deaths.last_mut() {
+                            d.push_str(&format!(" trail {}", trail.get(&i).map_or(String::new(), |t| t.join(" "))));
+                        }
                     }
                 }
             }
@@ -293,6 +375,25 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             let act = w.vox.as_ref().map(|v| (v.villages[0].threat.act, v.villages[0].threat.points_left, v.rt.threat.live.contains_key(&1)));
             out.examples.push(format!("t{t} threat {act:?} day_time {}", w.day_time));
         }
+        if std::env::var("DEFEND_TRACE").is_ok() && t < 220 && t % 20 == 0 {
+            let gs: Vec<String> = gids
+                .iter()
+                .map(|&g| match mob(&w, g) {
+                    Some(m) => format!(
+                        "{}@{:.0},{:.0}->{}[{}]{}",
+                        g % 1000,
+                        m.base.x,
+                        m.base.z,
+                        m.mob.attack_target.and_then(|x| mob(&w, x)).map_or("-".to_string(), |o| format!("{:?}{:.0},{:.0}", o.kind, o.base.x, o.base.z).chars().take(14).collect()),
+                        goals_of(m),
+                        u8::from(m.living.equipment[0].is_some())
+                    ),
+                    None => "dead".into(),
+                })
+                .collect();
+            let vs: Vec<String> = vids.iter().filter_map(|&v| mob(&w, v)).filter(|m| m.base.x > 15.0).map(|m| format!("V@{:.0},{:.0}[{}]", m.base.x, m.base.z, goals_of(m))).collect();
+            out.timeline.push(format!("t{t} {} {}", gs.join(" "), vs.join(" ")));
+        }
         if t % 300 == 0 {
             let gs: Vec<String> = gids
                 .iter()
@@ -308,6 +409,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             break;
         }
     }
+    out.crater = w.vox.as_ref().map_or(0, |v| v.rt.menace.recorded);
     out.villagers_dead = vids.iter().filter(|&&v| !alive(&w, v)).count();
     out.guards_dead = gids.iter().filter(|&&g| !alive(&w, g)).count();
     out.near_dead = low.len();
@@ -318,7 +420,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} | {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
@@ -326,6 +428,9 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
         o.left.len(),
         o.idle_no_target,
         o.stuck_target,
+        o.crater,
+        o.exploded,
+        o.shot,
         o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }
@@ -346,20 +451,24 @@ fn report(name: &str, scn: Scn, limit: i64) {
         idle += o.idle_no_target;
         stuck += o.stuck_target;
         lines.push(line(name, seed, &o));
-        if rep == "2" && seed == want {
+        if (rep == "2" || rep == "3") && seed == want {
             let mut cs: Vec<_> = o.causes.iter().collect();
             cs.sort_by(|a, b| b.1.cmp(a.1));
             extra.extend(cs.iter().take(8).map(|(k, v)| format!("  cause {v} {k}")));
             extra.extend(o.deaths.iter().take(6).map(|e| format!("  {e}")));
             extra.extend(o.examples.iter().take(4).map(|e| format!("  {e}")));
             extra.extend(o.left.iter().map(|e| format!("  left {e}")));
-            extra.extend(o.timeline.iter().step_by(2).map(|e| format!("  {e}")));
+            if rep == "3" {
+                extra.extend(o.timeline.iter().map(|e| format!("  {e}")));
+            } else {
+                extra.extend(o.timeline.iter().step_by(2).map(|e| format!("  {e}")));
+            }
         }
     }
     lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd} idle {idle} stuck {stuck}"));
-    extra.truncate(30);
+    extra.truncate(if rep == "3" { 48 } else { 30 });
     lines.extend(extra);
-    let text: Vec<String> = lines.iter().map(|l| l.chars().take(330).collect()).collect();
+    let text: Vec<String> = lines.iter().map(|l| l.chars().take(if rep == "3" { 420 } else { 330 }).collect()).collect();
     panic!("REPORT\n{}", text.join("\n"));
 }
 
@@ -378,10 +487,53 @@ fn voxdefend_report_siege() {
     report("siege", Scn::Siege, 5000);
 }
 
+#[test]
+fn voxdefend_report_house() {
+    report("house", Scn::House, 3000);
+}
+
+#[test]
+fn voxdefend_report_creeper() {
+    report("creeper", Scn::Creeper, 4500);
+}
+
+/// The creeper scenario's terrain: the plank house (interior x 20..26) and a second one west of the village, both with a registered door (the structures a blast is recorded for).
+fn creeper_terrain(w: &mut World) {
+    house(w);
+    for x in -27..=-19 {
+        for z in -4..=4 {
+            for y in 61..=64 {
+                if y == 64 || x == -19 || x == -27 || z == -4 || z == 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, -19, 61, 0, 64, 0);
+    put(w, -19, 62, 0, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(-19, 61, 0, -1, 0, 0));
+    w.villages.village_add_door(a, d);
+    // a hut beside the villagers' beds (x 8..12, z 8..12), its door on the north side
+    for x in 8..=12 {
+        for z in 8..=12 {
+            for y in 61..=64 {
+                if y == 64 || x == 8 || x == 12 || z == 8 || z == 12 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, 10, 61, 8, 64, 0);
+    put(w, 10, 62, 8, 64, 8);
+    let d = w.villages.new_door(crate::village::VillageDoor::new(10, 61, 8, 0, 1, 0));
+    w.villages.village_add_door(a, d);
+}
+
 // ---- the rules ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// An armed guard of level 3 on duty at `(x, z)` (the village around the origin, alerted by nothing).
-fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
+pub(super) fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
     let g = guard_at(w, [6, 61, -6], x, z, 3, None);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
         let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
@@ -394,7 +546,7 @@ fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
 }
 
 /// Holds a monster in place (no move, no health change).
-fn hold(w: &mut World, id: u64, x: f64, z: f64) {
+pub(super) fn hold(w: &mut World, id: u64, x: f64, z: f64) {
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
         (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z) = (0.0, 0.0, 0.0);
@@ -408,7 +560,7 @@ fn blow(w: &mut World, g: u64, by: u64) {
     m.living.last_attacked_time = m.base.ticks + 1;
 }
 
-fn target_of(w: &World, g: u64) -> Option<u64> {
+pub(super) fn target_of(w: &World, g: u64) -> Option<u64> {
     mob(w, g).and_then(|m| m.mob.attack_target)
 }
 

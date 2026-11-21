@@ -227,6 +227,8 @@ pub struct VoxRuntime {
     pub stand: crate::world::vox::stand::StandRt,
     /// VOX-COMBAT (playtest 0.7.17): the gear commitment, the alert's sides, the door queue, the leash's shunned targets (`world/vox/combat.rs`; never saved).
     pub combat: crate::world::vox::combat::CombatRt,
+    /// VOX-GUARD-DEFEND-2: the creepers and the infested houses of the villages, the retreats and the blast being recorded (`world/vox/menace.rs`; never saved).
+    pub menace: crate::world::vox::menace::MenaceRt,
 }
 
 impl VoxRuntime {
