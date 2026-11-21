@@ -338,12 +338,15 @@ struct Atlas {
     strips: Vec<Option<StripUv>>,
 }
 
+/// A picture: width, height, RGBA pixels.
+pub type Rgba = (u32, u32, Vec<u8>);
+
 /// The tallest content atlas (the strips are 8 to 32 px high, a pack holds at most 1 MiB of them).
 const ATLAS_MAX_H: usize = 8192;
 
 /// The strips of the set's emitters stacked into one picture (each at the left edge of its own rows): the picture and each emitter's place in it. An
 /// emitter whose strip does not decode, or does not fit, has none (its particles are left out).
-pub fn build_atlas(set: &AtmosSet) -> (Option<(u32, u32, Vec<u8>)>, Vec<Option<StripUv>>) {
+pub fn build_atlas(set: &AtmosSet) -> (Option<Rgba>, Vec<Option<StripUv>>) {
     let mut decoded: Vec<Option<(usize, usize, Vec<u8>)>> = Vec::new();
     for e in &set.emitters {
         decoded.push(e.texture.as_ref().and_then(|png| crate::atlas3d::decode(png)));
@@ -381,7 +384,7 @@ pub fn build_atlas(set: &AtmosSet) -> (Option<(u32, u32, Vec<u8>)>, Vec<Option<S
 }
 
 /// A 256 x 256 stand-in for `particles.png` when the user's jar is not there: a soft white disc in every 16 px cell.
-fn fallback_sheet() -> (u32, u32, Vec<u8>) {
+fn fallback_sheet() -> Rgba {
     let mut rgba = vec![255u8; 256 * 256 * 4];
     for y in 0..256usize {
         for x in 0..256usize {
@@ -394,8 +397,8 @@ fn fallback_sheet() -> (u32, u32, Vec<u8>) {
 }
 
 /// The game's `particles.png` from the user's jar (or the stand-in), read once.
-fn sheet() -> (u32, u32, Vec<u8>) {
-    static SHEET: std::sync::OnceLock<(u32, u32, Vec<u8>)> = std::sync::OnceLock::new();
+fn sheet() -> Rgba {
+    static SHEET: std::sync::OnceLock<Rgba> = std::sync::OnceLock::new();
     SHEET
         .get_or_init(|| {
             let from_jar = crate::atlas3d::find_jar().and_then(|jar| crate::atlas3d::jar_png(&jar, "textures/particle/particles.png").or_else(|| crate::atlas3d::jar_png(&jar, "particles.png")));
