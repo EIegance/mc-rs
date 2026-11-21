@@ -13,5 +13,9 @@
   a definition for carries the cell's id (`lod_vox::ChunkSnapshot`, `lod_seed::column_with` with the config's bands), and the clipmap feed takes the cell of the top block (`lod_vox::tint_biomes`). A world
   without band biomes is untouched (no cells: same bytes). Seed stamp of a world with bands +2 (rebuilds its seed sections). NOT verified on a real content pack (the bench world has no bands): this is
   the cause I could find by comparing the two code paths; a pack whose custom surface biome colours still differ needs the pack to look at.
-- **L-e well.** Not reproduced: the bench world has no village and the cobblestone / fence / slab block -> tile table checked (fence 85 = planks_oak, no id/meta mixup). See the report for the
-  diagnostic test `a_village_well_has_no_dark_or_foreign_faces_at_any_level`.
+- **L-e well.** NOT reproduced; no code change. The bench world has no village (seed 4242, 512 blocks), so no picture. Checked in code: fence 85 = `planks_oak` (no id / meta mixup), the face
+  table is built per (id, meta, face) from the block render table, a coarse face takes the light of the voxel in front of it (not the mean light of the group), the roof top is bright at every level.
+  Test `a_village_well_has_no_dark_or_foreign_faces_at_any_level` (the well through voxelizer, mips and mesher at levels 0..3): only cobblestone, fence, gravel, water; roof tops bright. The 'soul-sand
+  dark corners' may be the posts' faces under the roof (dark in the real world too) or a resource-pack texture: needs the user's world / pack to look at (world + camera of the well).
+- **L-a evidence.** The rig (static and 20 blocks/s flight over the bench world's river valleys, RD 12) shows no holes before or after on this machine (chunks mesh too fast to catch the half-meshed
+  column); the fix is by the code path above, with a unit test (`a_column_is_compiled_to_a_row_only_when_every_section_up_to_it_is`).
