@@ -45,6 +45,9 @@ pub const HOUSE_DY: f64 = 3.0;
 /// Ticks between two alerts for one infested house.
 pub const HOUSE_ALERT_EVERY: i64 = 100;
 
+/// An infested house's alert: (the vanilla village, its door, the cell of the monster).
+type Alert = (usize, [i32; 3], (i32, i32, i32));
+
 /// A creeper in a village.
 #[derive(Clone, Copy, Debug)]
 pub struct Creeper {
@@ -123,7 +126,7 @@ impl World {
         let mut creepers: Vec<Creeper> = Vec::new();
         let mut houses: Vec<House> = Vec::new();
         let mut mobs: HashSet<u64> = HashSet::new();
-        let mut alerts: Vec<(usize, [i32; 3], (i32, i32, i32))> = Vec::new();
+        let mut alerts: Vec<Alert> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
