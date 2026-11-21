@@ -1106,8 +1106,11 @@ mod tests {
     #[test]
     fn translucent_blocks_hide_faces_to_their_own_kind_only() {
         // leaves in a 2x1x1 row: the shared faces go, the others stay
-        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
+        let s = section_at(3, |x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
         assert_eq!(mesh(&s).solid.len(), 6);
+        // (a level-0 pair shows the shared faces too: a ray through a hole of one leaf reaches the other, L-g)
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
+        assert_eq!(mesh(&s).solid.len(), 8);
         // glass against stone: the glass face towards the stone is hidden, the stone face towards the glass is drawn
         let s = section(|x, y, z| match (x, y, z) {
             (0, 0, 0) => v(GLASS),
