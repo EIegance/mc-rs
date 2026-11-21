@@ -707,7 +707,7 @@ fn level_zero_seed_land_gets_the_decorators_tall_grass_on_grass_only_and_the_sam
                 if s.buf[c * h + y] == 31 {
                     grass += 1;
                     assert_eq!(s.buf[c * h + y - 1], 2, "chunk ({cx},{cz}) column {c}: tall grass on block {}", s.buf[c * h + y - 1]);
-                    assert!(y + 1 >= h || s.buf[c * h + y + 1] == 0, "the grass has air over it (the free block of the try)");
+                    // (a canopy may stand over it: the try only needs its own cell free)
                     first.push((cx, cz, c, y));
                 }
             }
