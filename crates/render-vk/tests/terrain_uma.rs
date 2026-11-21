@@ -281,16 +281,15 @@ fn streaming_frames_staged_against_in_place_on_a_unified_memory_stand_in() {
         t.set_atlas(32, 32, vec![255u8; 32 * 32 * 4]);
         let mut rng = Rng(0x00BE_7C04);
         let pool: Vec<Arc<CompactLayer>> = (0..8).map(|_| layer_of(0, &quads(&mut rng, 4000, 255)).expect("layer")).collect();
-        let mut handles: Vec<u32> = vec![0; 96];
         let mut times = Vec::new();
         for f in 0..48usize {
             for k in 0..24usize {
                 let i = (f * 24 + k) % 96;
                 let key = (i as i32 % 12, i as i32 / 12 % 4, i as i32 / 48);
-                let h = t.upload_section(key, 0, [Some(pool[(f + k) % pool.len()].clone()), None]);
-                handles[i] = h[0];
+                t.upload_section(key, 0, [Some(pool[(f + k) % pool.len()].clone()), None]);
             }
-            let draw: Vec<u32> = handles.iter().copied().filter(|&h| h != 0).collect();
+            // (nothing is drawn: the frame is the transfers, the lavapipe rasteriser would swamp them)
+            let draw: Vec<u32> = Vec::new();
             let t0 = std::time::Instant::now();
             frame(&mut r, &t, &draw, &[]);
             if f >= 8 {
@@ -302,7 +301,7 @@ fn streaming_frames_staged_against_in_place_on_a_unified_memory_stand_in() {
         Some((times[times.len() / 2], s.total_uploaded_bytes, s.total_direct_bytes))
     }
     let (mut staged, mut direct) = (Vec::new(), Vec::new());
-    for _ in 0..4 {
+    for _ in 0..6 {
         let Some(a) = run(false) else { return };
         let Some(b) = run(true) else { return };
         assert_eq!(a.1, b.1, "the same bytes are uploaded either way");
