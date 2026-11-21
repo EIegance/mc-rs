@@ -509,11 +509,32 @@ impl AtmosPage {
         (!c.set.profiles.is_empty()).then(|| Feed { set: c.set.clone(), rev: c.rev, settings: self.controls.settings })
     }
 
-    /// The biomes of the selected profile (what the test bed can force), as ids with their names.
+    /// The biomes the test bed can force, as ids with their names: those of the selected profile, of the profiles that run the selected emitter, or
+    /// (nothing selected, or no profile runs the emitter) of every profile.
     fn preview_biomes(&self, info: &WorldInfo) -> Vec<(i32, String)> {
-        let Sel::Profile(i) = self.sel else { return Vec::new() };
-        let Some(p) = self.profiles.get(i) else { return Vec::new() };
-        p.def.biomes.iter().filter_map(|b| info.id_of(b).map(|id| (id, b.clone()))).collect()
+        let relevant: Vec<&ProfileItem> = match self.sel {
+            Sel::Profile(i) => self.profiles.get(i).into_iter().collect(),
+            Sel::Emitter(i) => {
+                let users: Vec<&ProfileItem> = self.emitters.get(i).map(|e| self.profiles.iter().filter(|p| p.def.emitters.contains(&e.name)).collect()).unwrap_or_default();
+                if users.is_empty() {
+                    self.profiles.iter().collect()
+                } else {
+                    users
+                }
+            }
+            Sel::None => self.profiles.iter().collect(),
+        };
+        let mut out: Vec<(i32, String)> = Vec::new();
+        for p in relevant {
+            for b in &p.def.biomes {
+                if let Some(id) = info.id_of(b) {
+                    if !out.iter().any(|(i, _)| *i == id) {
+                        out.push((id, b.clone()));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The 3D preview (the Atmosphere tab of the viewport).
@@ -865,7 +886,7 @@ impl AtmosPage {
             }
             let d = EmitterDef::default();
             let e = &mut item.def;
-            ui.collapsing("Look", |ui| {
+            egui::CollapsingHeader::new("Look").default_open(true).show(ui, |ui| {
                 egui::Grid::new(("atmos-look", ei)).num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                     ui.label("Title").on_hover_text("The name shown in the Studio");
                     ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(200.0).char_limit(48));
@@ -880,7 +901,7 @@ impl AtmosPage {
                 ui.label("Size over life").on_hover_text("A multiplier of the size at points of the life (0 to 4); no point = 1");
                 curve_editor(ui, &mut e.size_over_life);
             });
-            ui.collapsing("Sprite", |ui| {
+            egui::CollapsingHeader::new("Sprite").default_open(true).show(ui, |ui| {
                 let mut vanilla = matches!(e.sprite_ref(), Ok(SpriteRef::Vanilla(_)));
                 ui.horizontal(|ui| {
                     if ui.radio_value(&mut vanilla, true, "Frame of the game's particles.png").on_hover_text("The sprites vanilla particles use (a 16 x 16 sheet of 16 px cells)").clicked() && !matches!(e.sprite_ref(), Ok(SpriteRef::Vanilla(_))) {
@@ -1521,6 +1542,30 @@ mod tests {
         p.add_biomes(0, &["Atlantis".to_string()], None);
         let f = p.feed(&i).unwrap();
         assert!(f.set.problems.iter().any(|m| m.contains("Atlantis")), "{:?}", f.set.problems);
+    }
+
+    #[test]
+    fn the_bed_offers_the_biomes_of_what_is_selected() {
+        let mut p = page();
+        let i = info();
+        let names = |v: Vec<(i32, String)>| v.into_iter().map(|(id, n)| format!("{id}:{n}")).collect::<Vec<_>>();
+        p.sel = Sel::Profile(0);
+        assert_eq!(names(p.preview_biomes(&i)), ["6:Swampland", "4:Forest"]);
+        // an emitter of the profile, an emitter no profile runs, nothing selected: the same biomes
+        for sel in [Sel::Emitter(0), Sel::Emitter(2), Sel::None] {
+            p.sel = sel;
+            assert_eq!(names(p.preview_biomes(&i)), ["6:Swampland", "4:Forest"]);
+        }
+        let other = p.add_profile("Other");
+        p.add_biomes(other, &["Desert".to_string(), "Forest".to_string()], None);
+        p.profiles[other].def.emitters = vec!["motes".into()];
+        p.sel = Sel::Profile(other);
+        assert_eq!(names(p.preview_biomes(&i)), ["2:Desert", "4:Forest"]);
+        p.sel = Sel::None;
+        assert_eq!(names(p.preview_biomes(&i)), ["6:Swampland", "4:Forest", "2:Desert"]);
+        // an emitter of two profiles offers both profiles' biomes
+        p.sel = Sel::Emitter(1);
+        assert_eq!(names(p.preview_biomes(&i)), ["6:Swampland", "4:Forest", "2:Desert"]);
     }
 
     #[test]
