@@ -18,4 +18,9 @@ locator test `mc-core/tests/lodpt18b_locate_village.rs`: seed 3 has a plains vil
   that a ray through a hole can reach (<= N-1 leaves in front, open air behind, not against a solid) are drawn; the last layer carries the leaf depth behind it, the layers in front carry 0 (shader: levels 0..2 keep their
   holes, `LEAF_OPEN_SCALE` 4 blocks; the 2026-11-18 opaque far leaves now start at level 3). Decision: N counts voxel layers of the level (level 1 = 3 voxels = 6 blocks). Cost: see the numbers below.
 
-NUMBERS (RD 32, 1080p, bench world seed 4242, gpu_gate, 2 rounds interleaved): see report.
+- **Cost and the budget.** Inner canopy faces are the whole cost: no inner DOWN faces (an underside is hardly seen at LOD range; -1/6 of the extra quads). The first build hit the 32 Mi-quad solid arena cap
+  in a near forest scene (view 2, 256 blocks: 28.1 M quads before, 32.7 M+ after, uploads dropped and retried, holes): `LAYER_QUADS[0]` is now 48 Mi (384 MiB worst case, dense forests on discrete GPUs only; an
+  iGPU's short LOD distance does not get near it). Smoothing alone is +1.4 % quads; layers the rest.
+- **NUMBERS** (RTX 4060 Ti, 1080p, RD 32, bench world, `gpu_gate` 3 rounds interleaved, medians): resident quads 12.60 M -> 16.23 M (+29 %), LOD pass 0.59 -> 0.71 ms, frame 1.23 -> 1.34 ms, terrain 0.49 -> 0.49, CPU main 0.38 -> 0.40 ms.
+  The near scene (GP1, view 2): 28.1 M -> 35.0 M quads. Pairs: `lod-pt0718b-shots/` (`*-truth`, `*-before`, `*-after`; WN/WM well + hill, WT trees, GP1/GP2 grass on seed land).
+- Not done / open: V2-5 shading bricks (per-vertex smooth light, interpolated); rails of fences; stairs/slabs as shaped blocks. Server-built LOD (opt-in) takes the new seed grass through SAMPLER_VERSION 7, no COMPAT bump (no format change).
