@@ -87,6 +87,12 @@ pub fn jar_png(jar: &Path, name: &str) -> Option<(usize, usize, Vec<u8>)> {
     decode(&read_entry(&mut z, name)?)
 }
 
+/// The game's `particles.png` (a 256 x 256 sheet of 16 px cells) from the user's jar, if the jar is there.
+pub fn particle_sheet() -> Option<(usize, usize, Vec<u8>)> {
+    let jar = find_jar()?;
+    ["assets/minecraft/textures/particle/particles.png", "textures/particle/particles.png", "particles.png"].iter().find_map(|n| jar_png(&jar, n))
+}
+
 fn put_tile(rgba: &mut [u8], tile: usize, px: &[u8; TILE * TILE * 4]) {
     let (tx, ty) = ((tile % GRID) * TILE, (tile / GRID) * TILE);
     for y in 0..TILE {

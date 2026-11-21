@@ -401,8 +401,7 @@ fn sheet() -> Rgba {
     static SHEET: std::sync::OnceLock<Rgba> = std::sync::OnceLock::new();
     SHEET
         .get_or_init(|| {
-            let from_jar = crate::atlas3d::find_jar().and_then(|jar| crate::atlas3d::jar_png(&jar, "textures/particle/particles.png").or_else(|| crate::atlas3d::jar_png(&jar, "particles.png")));
-            match from_jar {
+            match crate::atlas3d::particle_sheet() {
                 Some((w, h, rgba)) => (w as u32, h as u32, rgba),
                 None => fallback_sheet(),
             }

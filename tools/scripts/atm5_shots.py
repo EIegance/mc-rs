@@ -10,6 +10,7 @@ MC_STUDIO_ATMOS spec (see `AtmosPage::apply_spec`): a preset is added, attached 
   ash-desert          the ash wasteland preset (grey flakes and a brown haze) on the desert
   swamp-mist          the swamp mist preset: the Simple haze in the preview
   biome-picker        a preset that has no biome yet: the picker of biomes (and regions) open next to the profile
+  dusk-spore          the spore forest at dusk (13200): the picture follows the Time slider, the motes are drawn by the game's particle pass
   snow-border         the snow flurry on the ice plains, the fly camera two blocks before the border (the blend of the two biomes)
 """
 import argparse
@@ -28,6 +29,7 @@ SCENES = {
     "ash-desert": "preset=ash_wasteland;biome=Desert;time=6000;select=ash_wasteland",
     "swamp-mist": "preset=swamp_mist;biome=Swampland;time=6000;select=swamp_mist",
     "biome-picker": "preset=falling_leaves;select=falling_leaves;time=6000",
+    "dusk-spore": "preset=spore_forest;biome=Plains;time=13200;select=spore_forest",
     "snow-border": "preset=snow_flurry;biome=Ice Plains;time=6000;weather=snow;select=snow_flurry;border=2",
 }
 

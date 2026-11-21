@@ -162,8 +162,7 @@ impl Pics {
 
     fn sheet(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, [usize; 2])> {
         let entry = self.sheet.get_or_insert_with(|| {
-            let jar = crate::atlas3d::find_jar()?;
-            let (w, h, rgba) = crate::atlas3d::jar_png(&jar, "textures/particle/particles.png").or_else(|| crate::atlas3d::jar_png(&jar, "particles.png"))?;
+            let (w, h, rgba) = crate::atlas3d::particle_sheet()?;
             Some((ctx.load_texture("atmos-ui-sheet", egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::NEAREST), [w, h]))
         });
         entry.as_ref().map(|(t, s)| (t.id(), *s))
