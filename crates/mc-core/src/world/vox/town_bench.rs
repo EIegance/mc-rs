@@ -331,7 +331,7 @@ fn the_claim_view_answers_like_the_box_scan() {
     }
     let mut asked = 0;
     for me in [0u64, ids[0], ids[5]] {
-        let mut view = ClaimView { at: (0, 61, 0), rh: 48, rv: 16, rows: None };
+        let mut view = ClaimView::new((0, 61, 0), 48, 16);
         for p in &probes {
             for job in [false, true] {
                 assert_eq!(w.vox_claimed(&mut view, job, *p, me), w.vox_claimed_by_other(job, *p, me), "job {job} at {p:?} asked by {me}");

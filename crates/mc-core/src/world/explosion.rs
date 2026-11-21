@@ -1642,6 +1642,24 @@ mod query_tests {
         })
     }
 
+    /// SRV-PERF-4: the monster bit is on exactly the hostile kinds (`is_monster_kind`), next to `MOB`, and `FLEE` is as before.
+    #[test]
+    fn the_monster_class_bit_is_the_hostile_kinds_only() {
+        use crate::entity::MobKind;
+        let mut w = World::new(true);
+        for k in [
+            MobKind::Chicken, MobKind::Pig, MobKind::Cow, MobKind::Sheep, MobKind::Zombie, MobKind::Skeleton, MobKind::Creeper, MobKind::Spider, MobKind::Squid, MobKind::Slime,
+            MobKind::MagmaCube, MobKind::Enderman, MobKind::MushroomCow, MobKind::Wolf, MobKind::Horse, MobKind::Villager, MobKind::IronGolem, MobKind::SnowGolem, MobKind::ZombiePigman,
+            MobKind::Ghast, MobKind::Blaze, MobKind::EnderDragon, MobKind::Witch, MobKind::Ocelot, MobKind::Silverfish, MobKind::CaveSpider, MobKind::Wither,
+        ] {
+            let c = section_class::of(&Entity::PathMob(Box::new(w.new_animal(k, 0.5, 64.0, 0.5))));
+            assert_eq!(c & section_class::MONSTER != 0, crate::world::targets::is_monster_kind(k), "{k:?}");
+            assert_eq!(c & section_class::FLEE != 0, matches!(k, MobKind::Zombie | MobKind::ZombiePigman | MobKind::Ocelot), "{k:?}");
+            assert_eq!(c & section_class::MOB, section_class::MOB, "{k:?}");
+            assert_eq!(c & !(section_class::MOB | section_class::FLEE | section_class::MONSTER), 0, "{k:?}");
+        }
+    }
+
     #[test]
     fn the_class_grouped_box_queries_equal_a_scan_of_the_section_lists_in_order() {
         let mut w = World::new(true);
@@ -1701,7 +1719,7 @@ mod query_tests {
                 asked += all.len();
                 let items: Vec<u64> = reference(&w, None, &b).into_iter().filter(|id| matches!(w.entity_map.get(id), Some(Entity::Item(_)))).collect();
                 assert_eq!(w.items_in_box(&b), items, "round {round} items box {b:?}");
-                for mask in [section_class::PLAYER, section_class::MOB, section_class::BOAT, section_class::MINECART, section_class::ITEM, section_class::MOB | section_class::BOAT, section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART, section_class::OTHER] {
+                for mask in [section_class::PLAYER, section_class::MOB, section_class::BOAT, section_class::MINECART, section_class::ITEM, section_class::MONSTER, section_class::FLEE | section_class::MONSTER, section_class::MOB | section_class::BOAT, section_class::PLAYER | section_class::MOB | section_class::BOAT | section_class::MINECART, section_class::OTHER] {
                     let want: Vec<u64> = all.iter().copied().filter(|id| w.entity_map.get(id).is_some_and(|e| section_class::of(e) & mask != 0)).collect();
                     assert_eq!(w.entities_in_box_of(except, &b, mask), want, "round {round} mask {mask} box {b:?}");
                 }

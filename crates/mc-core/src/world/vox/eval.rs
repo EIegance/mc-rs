@@ -28,6 +28,57 @@ struct ClaimView {
     rh: i32,
     rv: i32,
     rows: Option<Vec<ClaimRow>>,
+    /// The questions asked of the rows so far; the `INDEX_AFTER`th builds `index` (SRV-PERF-4: a pass of a town asks about every station in reach, each a scan of the rows).
+    asked: u32,
+    index: Option<ClaimIndex>,
+}
+
+impl ClaimView {
+    fn new(at: (i32, i32, i32), rh: i32, rv: i32) -> Self {
+        Self { at, rh, rv, rows: None, asked: 0, index: None }
+    }
+}
+
+/// The rows by the job station and by the bed they hold: a map from the position to the first row holding it, and a chain through the others (`END` ends it).
+struct ClaimIndex {
+    job: crate::pos_hash::PosMap<(i32, i32, i32), u32>,
+    bed: crate::pos_hash::PosMap<(i32, i32, i32), u32>,
+    next_job: Vec<u32>,
+    next_bed: Vec<u32>,
+}
+
+/// The question that builds the index of a view (earlier ones scan: building costs about as much as eight scans).
+const INDEX_AFTER: u32 = 8;
+const END: u32 = u32::MAX;
+
+impl ClaimIndex {
+    fn build(rows: &[ClaimRow]) -> Self {
+        let mut ix = Self { job: Default::default(), bed: Default::default(), next_job: vec![END; rows.len()], next_bed: vec![END; rows.len()] };
+        // (the chains run through the rows in list order, the first row at the head: any order would do, the answer is an `any`)
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(p) = r.job {
+                ix.next_job[i] = ix.job.insert((p[0], p[1], p[2]), i as u32).unwrap_or(END);
+            }
+            if let Some(p) = r.bed {
+                ix.next_bed[i] = ix.bed.insert((p[0], p[1], p[2]), i as u32).unwrap_or(END);
+            }
+        }
+        ix
+    }
+
+    /// The rows that hold `pos` as their job (`job`) or bed.
+    fn holders<'a>(&'a self, job: bool, pos: [i32; 3]) -> impl Iterator<Item = usize> + 'a {
+        let (map, next) = if job { (&self.job, &self.next_job) } else { (&self.bed, &self.next_bed) };
+        let mut at = map.get(&(pos[0], pos[1], pos[2])).copied().unwrap_or(END);
+        std::iter::from_fn(move || {
+            if at == END {
+                return None;
+            }
+            let i = at as usize;
+            at = next[i];
+            Some(i)
+        })
+    }
 }
 
 struct ClaimRow {
@@ -247,6 +298,13 @@ impl World {
         });
         let (x, y, z) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
         let b = Aabb::new(x - 64.0, y - 24.0, z - 64.0, x + 64.0, y + 24.0, z + 64.0);
+        view.asked += 1;
+        if view.asked == INDEX_AFTER {
+            view.index = Some(ClaimIndex::build(rows));
+        }
+        if let Some(ix) = &view.index {
+            return ix.holders(job, pos).any(|i| rows[i].id != me && rows[i].shape.intersects(&b));
+        }
         rows.iter().any(|r| (if job { r.job } else { r.bed }) == Some(pos) && r.id != me && r.shape.intersects(&b))
     }
 
@@ -256,7 +314,7 @@ impl World {
         let (ex, ey, ez) = Self::vox_cell_of(e);
         let me = e.id;
         let now = self.time;
-        let mut view = ClaimView { at: (ex, ey, ez), rh: cfg.beds_search_radius.max(cfg.jobs_search_radius), rv: cfg.jobs_search_vertical.max(16), rows: None };
+        let mut view = ClaimView::new((ex, ey, ez), cfg.beds_search_radius.max(cfg.jobs_search_radius), cfg.jobs_search_vertical.max(16));
         v.bell = self.vox_nearest_bell(ex, ey, ez, 48).or(v.bell.filter(|b| self.vox_block(b[0], b[1], b[2]) < 0));
         // the bed
         if let Some(b) = v.bed {
