@@ -926,10 +926,10 @@ mod tests {
         p.darkness = 1.0;
         let night = build_globals(&p, [100, 50]);
         assert_eq!(night.misc[2], 1.0);
-        for i in 0..3 {
-            assert!((night.sky_top[i] - day.sky_top[i] * NIGHT[i]).abs() < 1e-6);
-            assert!((night.sky_horizon[i] - day.sky_horizon[i] * NIGHT[i]).abs() < 1e-6);
-            assert!((night.fog_color[i] - day.fog_color[i] * NIGHT[i]).abs() < 1e-6);
+        for (i, n) in NIGHT.into_iter().enumerate() {
+            assert!((night.sky_top[i] - day.sky_top[i] * n).abs() < 1e-6);
+            assert!((night.sky_horizon[i] - day.sky_horizon[i] * n).abs() < 1e-6);
+            assert!((night.fog_color[i] - day.fog_color[i] * n).abs() < 1e-6);
         }
         p.darkness = 0.0;
         let again = build_globals(&p, [100, 50]);
