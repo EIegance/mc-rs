@@ -302,8 +302,13 @@ impl Renderer {
         self.queue.stats()
     }
 
-    /// The egui paint callback for `rect`: the host draws the view there.
-    /// (ATM-5: with the previewed biome atmosphere's particles, drawn over the scene by the game's particle pass; none = a plain view.)
+    /// The egui paint callback for `rect`: the host draws the view there (a plain view, no particles).
+    #[cfg(test)]
+    pub fn callback(&self, rect: egui::Rect, params: FrameParams) -> egui::PaintCallback {
+        self.callback_with(rect, params, None)
+    }
+
+    /// [`Renderer::callback`] with the previewed biome atmosphere's particles (ATM-5), drawn over the scene by the game's particle pass.
     pub fn callback_with(&self, rect: egui::Rect, params: FrameParams, particles: Option<Arc<render_vk::studio::StudioParticles>>) -> egui::PaintCallback {
         let mut scene = params.scene();
         scene.particles = particles;
