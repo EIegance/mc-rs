@@ -1864,7 +1864,7 @@ impl MeshQueue {
     /// on the 64-block row boundary) has a mesh as soon as one of them is compiled, and the other's half of the ground was a hole (the LOD hidden, the real mesh not there yet).
     pub fn column_compiled_to(&self, x: i32, z: i32, top_sy: i32) -> bool {
         let Some(st) = self.state.get(&(x, z)) else { return false };
-        let n = (top_sy - self.sy_min + 1).clamp(0, self.sy_count as i32) as usize;
+        let n = (top_sy - self.sy_min + 1).clamp(0, self.sy_count) as usize;
         st.iter().take(n).all(|s| s.compiled)
     }
 
