@@ -144,3 +144,14 @@ Ledger tab. Take from C later only the patrol standard as an OPTIONAL route (a g
 | 6 v 10, at the muster (after only) | 0 | 0 | 354 | 0.094 | 0.056 |
 
   Guards on one zombie (mean of the most): 0.85 / 0.58 / 0.20 -> 1.56 / 1.74 / 0.69; share of the zombies with a guard on them 0.14 / 0.16 / 0.03 -> 0.55 / 0.50 / 0.24. The switches after are the hand-overs (a guard peels off to the other side), not flicker. Gear changes during the sieges: 0 before and after (the loop needs the edge of the village; `voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear` covers it). Door test: 4 guards, 2 zombies in a one-door house: never two guards in the door cell, 276 guard-ticks queued, both dead in 163 ticks.
+
+## 11. Creepers, craters and infested houses (user 2026-11-21, branch vox-guard-defend-2; code in world/vox/menace.rs, no settings, overhaul on only)
+- **USER DECISION 2026-11-21 (creepers).** Archer guards shoot creepers at range (a creeper is a target only for a guard with a bow kit; the arrows fly at any distance up to 20, never the sword). Melee guards never run up to one:
+  they keep out of its blast range (6.5 blocks; 9 once its fuse burns) and step back, also while they fight something else, and a guard with no target steps out of the range before it does anything else. Villagers and
+  children flee a hissing creeper, or one that hunts a villager (the vanilla zombie flee goal, range 8). The vanilla iron-golem rule (a golem never attacks a creeper) is unchanged; with the overhaul off nothing differs.
+- **USER DECISION 2026-11-21 ("Masons should be able to rebuild a guard-caused explosion").** A creeper that blows inside a village with one of its guards within 24 blocks records the blocks it destroys in the village's damage
+  ledger (the sapper's machinery: block + meta, no item drop, repairs cost the masons' time only, 16 blocks per mason per day, cap 48 per event and 192 per village, saved with the village, forgotten after 16 days). Only
+  blocks of village structures count: within 9 blocks (horizontal) and 10 (vertical) of a door of the village; a player's build elsewhere is vanilla (destroyed, never rebuilt); protected blocks (bedrock, obsidian, beds,
+  the bell, workstations) are never recorded. At a full ledger the rest of the blast is vanilla.
+- **Hostile in a house.** A door-registered house with a monster inside (4.5 blocks of the point 2.5 inside its door) or at its door (2.5) is infested: villagers' picks that lead into it go to the bell instead, the vanilla
+  stay-indoors goal skips its door, the guards are alerted to the cell of the monster (every 100 ticks) and the monsters of the house come first in their choice.
