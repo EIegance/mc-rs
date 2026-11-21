@@ -743,4 +743,79 @@ mod tests {
         assert_eq!(biome_at(&col, 1, 37, 1), 1);
         assert_eq!(tint_biomes(&c), c.biomes);
     }
+
+    /// LOD-PT0718-A (L-e): the plains village well (cobblestone box with water, fence posts, cobblestone roof, gravel ring) through the voxelizer, the mips and the mesher:
+    /// no face above the ground may come out dark (light under 8) at any level, and a coarse face of the posts is planks or cobblestone, never another block.
+    #[test]
+    fn a_village_well_has_no_dark_or_foreign_faces_at_any_level() {
+        use mc_lod::mesh::{mesh_section, unpack_quad, Neighbors};
+        let (_d, st) = store();
+        let mut c = floor_chunk(0, 0, 62);
+        // (the sky light above the ground is full; the roof shades the 2 x 2 under it)
+        let (x0, y0, z0) = (4, 52, 4);
+        let mut put = |x: i32, y: i32, z: i32, id: i32| {
+            c.set_block(x0 + x, y0 + y, z0 + z, id, 0, true);
+        };
+        for x in 1..=4 {
+            for z in 1..=4 {
+                for y in 0..=12 {
+                    let edge = x == 1 || x == 4 || z == 1 || z == 4;
+                    put(x, y, z, if edge { 4 } else { WATER });
+                }
+            }
+        }
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            put(x, 12, z, 0);
+        }
+        for (x, y, z) in [(1, 13, 1), (1, 14, 1), (4, 13, 1), (4, 14, 1), (1, 13, 4), (1, 14, 4), (4, 13, 4), (4, 14, 4)] {
+            put(x, y, z, 85);
+        }
+        for x in 1..=4 {
+            for z in 1..=4 {
+                put(x, 15, z, 4);
+            }
+        }
+        for z in 0..=5 {
+            for x in 0..=5 {
+                if x == 0 || x == 5 || z == 0 || z == 5 {
+                    put(x, 11, z, 13);
+                    put(x, 12, z, 0);
+                }
+            }
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 64..96 {
+                    let under_roof = (5..=8).contains(&x) && (5..=8).contains(&z) && y <= y0 + 15 + 8;
+                    if let Some(s) = c.section_at_mut(y) {
+                        s.set_sky_light(x, y & 15, z, if under_roof && y <= y0 + 15 { 0 } else { 15 });
+                    }
+                }
+            }
+        }
+        commit_columns(&st, &[voxelize_chunk(&mut c, 0, true, 1)], DEFAULT_TOP_LEVEL).unwrap();
+        let table = class_table();
+        let mut dark = Vec::new();
+        let mut states = std::collections::BTreeSet::new();
+        for level in 0..=3u8 {
+            for sy in 1..3 {
+                let Some(sec) = st.get(SectionKey::new(0, level, 0, sy, 0)).unwrap() else { continue };
+                let m = mesh_section(&sec, &Neighbors::default(), table, &|_, _| false);
+                for q in &m.solid {
+                    let (x, y, z, w, h, face, state, light, _) = unpack_quad(*q);
+                    let _ = (x, z, w, h);
+                    let wy = (sy as i64 * 32 + y as i64) << level;
+                    if wy < 63 {
+                        continue;
+                    }
+                    states.insert((level, state >> 4));
+                    if (light >> 4) < 8 && face != mc_lod::mesh::FACE_DOWN {
+                        dark.push((level, face, wy, state >> 4, light));
+                    }
+                }
+            }
+        }
+        assert!(dark.is_empty(), "dark faces above the ground: {dark:?} (blocks seen: {states:?})");
+        assert!(states.iter().all(|&(_, b)| matches!(b, 4 | 85 | 13 | 9 | 2 | 1 | 3)), "foreign blocks: {states:?}");
+    }
 }

@@ -1568,6 +1568,7 @@ impl Game {
             {
                 let p = crate::lod_cfg::params();
                 let renderer = &self.renderer;
+                let mesh = &self.mesh;
                 l.draw_tick(crate::lod_draw::DrawArgs {
                     now,
                     dim: dimension as i8,
@@ -1578,7 +1579,7 @@ impl Game {
                     served_radius: self.served_radius,
                     window: renderer.window_chunks(),
                     ring_chunks: ring_n,
-                    meshed: &|cx, cz| renderer.column_meshed(cx, cz),
+                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
                     mesh_epoch: renderer.mesh_epoch(),
                     chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(mc_core::lod_vox::tint_biomes),
