@@ -342,6 +342,8 @@ mod tests {
             out.extend_from_slice(b"IHDR");
             out.extend_from_slice(&ihdr);
             out.extend_from_slice(&(!c).to_be_bytes());
+            // a one-byte-ish IDAT: the decoder reads the header chunks up to the first image data
+            out.extend_from_slice(&[0, 0, 0, 2, b'I', b'D', b'A', b'T', 0x78, 0x01, 0xec, 0x1a, 0x7e, 0xd2]);
             out
         };
         zip(&dir.join("huge.zip"), &[("pack.mcmeta", GOOD), ("pack.png", &huge)]);

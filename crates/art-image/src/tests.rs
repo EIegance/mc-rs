@@ -392,7 +392,7 @@ fn the_view_decides_what_the_painting_shows() {
     assert_eq!(at(View { zoom: 2.0, pan_x: 0.0, pan_y: 0.5 }), [255, 0, 0, 255], "window 0..0.5");
 }
 
-/// A PNG file with an IHDR of `w` x `h` (8-bit RGBA) and no image data.
+/// A PNG file with an IHDR of `w` x `h` (8-bit RGBA) and one tiny IDAT.
 fn header_only_png(w: u32, h: u32) -> Vec<u8> {
     let mut c = 0xFFFF_FFFFu32;
     let mut ihdr = Vec::new();
@@ -410,6 +410,8 @@ fn header_only_png(w: u32, h: u32) -> Vec<u8> {
     out.extend_from_slice(b"IHDR");
     out.extend_from_slice(&ihdr);
     out.extend_from_slice(&(!c).to_be_bytes());
+    // a one-byte-ish IDAT: the decoder reads the header chunks up to the first image data
+    out.extend_from_slice(&[0, 0, 0, 2, b'I', b'D', b'A', b'T', 0x78, 0x01, 0xec, 0x1a, 0x7e, 0xd2]);
     out
 }
 
