@@ -346,6 +346,25 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             let act = w.vox.as_ref().map(|v| (v.villages[0].threat.act, v.villages[0].threat.points_left, v.rt.threat.live.contains_key(&1)));
             out.examples.push(format!("t{t} threat {act:?} day_time {}", w.day_time));
         }
+        if std::env::var("DEFEND_TRACE").is_ok() && t < 220 && t % 20 == 0 {
+            let gs: Vec<String> = gids
+                .iter()
+                .map(|&g| match mob(&w, g) {
+                    Some(m) => format!(
+                        "{}@{:.0},{:.0}->{}[{}]{}",
+                        g % 1000,
+                        m.base.x,
+                        m.base.z,
+                        m.mob.attack_target.and_then(|x| mob(&w, x)).map_or("-".to_string(), |o| format!("{:?}{:.0},{:.0}", o.kind, o.base.x, o.base.z).chars().take(14).collect()),
+                        goals_of(m),
+                        u8::from(m.living.equipment[0].is_some())
+                    ),
+                    None => "dead".into(),
+                })
+                .collect();
+            let vs: Vec<String> = vids.iter().filter_map(|&v| mob(&w, v)).filter(|m| m.base.x > 15.0).map(|m| format!("V@{:.0},{:.0}[{}]", m.base.x, m.base.z, goals_of(m))).collect();
+            out.timeline.push(format!("t{t} {} {}", gs.join(" "), vs.join(" ")));
+        }
         if t % 300 == 0 {
             let gs: Vec<String> = gids
                 .iter()
@@ -410,13 +429,17 @@ fn report(name: &str, scn: Scn, limit: i64) {
             extra.extend(o.deaths.iter().take(6).map(|e| format!("  {e}")));
             extra.extend(o.examples.iter().take(4).map(|e| format!("  {e}")));
             extra.extend(o.left.iter().map(|e| format!("  left {e}")));
-            extra.extend(o.timeline.iter().step_by(2).map(|e| format!("  {e}")));
+            if rep == "3" {
+                extra.extend(o.timeline.iter().map(|e| format!("  {e}")));
+            } else {
+                extra.extend(o.timeline.iter().step_by(2).map(|e| format!("  {e}")));
+            }
         }
     }
     lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd} idle {idle} stuck {stuck}"));
-    extra.truncate(30);
+    extra.truncate(if rep == "3" { 48 } else { 30 });
     lines.extend(extra);
-    let text: Vec<String> = lines.iter().map(|l| l.chars().take(330).collect()).collect();
+    let text: Vec<String> = lines.iter().map(|l| l.chars().take(if rep == "3" { 420 } else { 330 }).collect()).collect();
     panic!("REPORT\n{}", text.join("\n"));
 }
 
