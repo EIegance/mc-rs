@@ -91,7 +91,7 @@ fn build_the_scene() {
                 for x in 20..230 {
                     let a = w.get_biome(x, z).name;
                     let b = w.get_biome(x + 1, z).name;
-                    if a == b {
+                    if a == b || b == tunnel_biome {
                         continue;
                     }
                     let clean = (1..=10).all(|i| w.get_biome(x - i + 1, z).name == a && w.get_biome(x + i, z).name == b)
