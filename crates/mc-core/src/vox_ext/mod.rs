@@ -229,6 +229,8 @@ pub struct VoxRuntime {
     pub combat: crate::world::vox::combat::CombatRt,
     /// VOX-GUARD-DEFEND-2: the creepers and the infested houses of the villages, the retreats and the blast being recorded (`world/vox/menace.rs`; never saved).
     pub menace: crate::world::vox::menace::MenaceRt,
+    /// VOX-GUARD-TACTICS: the archers' walks to a line of sight, the swordsmen's cover (`world/vox/vantage.rs`; never saved).
+    pub vantage: crate::world::vox::vantage::VantageRt,
 }
 
 impl VoxRuntime {

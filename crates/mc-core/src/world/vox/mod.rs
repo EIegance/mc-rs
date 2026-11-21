@@ -36,6 +36,7 @@ pub mod kids;
 pub mod kids_play;
 pub mod larder;
 pub mod menace; // VOX-GUARD-DEFEND-2
+pub mod vantage; // VOX-GUARD-TACTICS
 pub mod moments;
 pub mod moving;
 pub mod nbt;
@@ -97,6 +98,8 @@ mod combat_tests;
 mod defend_tests;
 #[cfg(test)]
 mod menace_tests;
+#[cfg(test)]
+mod vantage_tests;
 #[cfg(test)]
 mod menace_scene_tests;
 #[cfg(test)]

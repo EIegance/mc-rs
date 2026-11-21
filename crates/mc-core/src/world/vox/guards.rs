@@ -201,6 +201,10 @@ impl World {
         if let Some(c) = self.vox_menace_guard_cell(e) {
             return Some((super::schedule::PHASE_POST, c));
         }
+        // VOX-GUARD-TACTICS: a swordsman with a skeleton it cannot walk to stands where the skeleton cannot see it
+        if let Some(c) = self.vox_cover_cell(e, ax) {
+            return Some((super::schedule::PHASE_POST, c));
+        }
         // VOX-TACTICS hook: a guard that just held its wall or its ground watches from there a few seconds
         // (D2: a guard standing its watch answers an alert at once: the watch is for a quiet village)
         if let Some(c) = self.vox_tactics_watch_cell(e.id).filter(|_| self.vox_guard_alerted(ax).is_none()) {

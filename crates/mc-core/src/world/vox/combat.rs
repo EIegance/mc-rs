@@ -305,7 +305,8 @@ impl World {
         nav_flag: &mut i32,
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
-        let mut cands = self.vox_guard_cands(e, l, self.vox_menace_shoots_creepers(ax))?;
+        let kit = self.vox_menace_shoots_creepers(ax);
+        let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
@@ -314,12 +315,21 @@ impl World {
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
             let far = c.dist > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
-                continue;
+                // (VOX-GUARD-TACTICS: an archer takes a creeper it cannot see from here when a cell with a line of sight exists)
+                if !(kit && self.vox_vantage_pickable(e, ax, c.id, c.dist)) {
+                    continue;
+                }
             }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
+                return Some(c.id);
+            }
+            // (VOX-GUARD-TACTICS: no guard can walk to it, an archer shoots it: a skeleton on a hill or across water; every other check of the pick passes)
+            if flag == 2 && kit && c.dist <= super::archers::RANGE_MAX + 2.0 && self.vox_menace_on() && self.mob_can_see_cached(e, l, c.id) && self.track_can_target(e, l, m, nav, ax, Some(c.id), false, None) {
+                self.vox_vantage_mark(e.id, c.id);
+                (*nav_flag, *nav_cooldown) = (1, cooldown);
                 return Some(c.id);
             }
             // (a fresh state that ends with a cooldown set means the candidate got as far as the path search)
@@ -453,7 +463,7 @@ impl World {
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
         if d > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(t) {
-            if self.mob_can_see_cached(e, l, t) {
+            if self.mob_can_see_cached(e, l, t) || self.vox_vantage_walking(e.id, t) {
                 *blind = 0;
             } else {
                 *blind += 1;

@@ -1,0 +1,172 @@
+//! VOX-GUARD-TACTICS (`vantage.rs`): an archer walks to a line of sight on a creeper, an archer shoots what no swordsman can reach, a swordsman takes cover from it. The numbers of
+//! the scenarios (creeper, complex, night, siege, house) are in `defend_tests.rs` (`voxdefend_report_*`).
+
+use super::combat_tests::{run, village_world};
+use super::defend_tests::{armed_guard, mob, monster, target_of};
+use super::fletcher::{ARROW, BOW};
+use super::walk_tests::put;
+use super::*;
+
+/// Puts a monster at an exact spot and holds it there.
+fn hold_at(w: &mut World, id: u64, x: f64, y: f64, z: f64) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
+        (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z) = (0.0, 0.0, 0.0);
+    }
+}
+
+/// An armed guard of level 3 with a bow kit in its post store.
+fn archer(w: &mut World, x: f64, z: f64) -> u64 {
+    let g = armed_guard(w, x, z);
+    let v = w.vox.as_mut().unwrap();
+    v.store_put([6, 61, -6], Prof::Guard.id(), &ItemStack::new(BOW, 1, 0));
+    v.store_put([6, 61, -6], Prof::Guard.id(), &ItemStack::new(ARROW, 64, 0));
+    g
+}
+
+fn sees(w: &mut World, from: u64, to: u64) -> bool {
+    let (a, b) = (mob(w, from).unwrap(), mob(w, to).unwrap());
+    let (f, t) = ((a.base.x, a.base.y + 1.62, a.base.z), (b.base.x, b.base.y + 1.62, b.base.z));
+    w.vec3_pool.create_n(2);
+    w.ray_trace(f, t).is_none()
+}
+
+fn health(w: &World, id: u64) -> f32 {
+    mob(w, id).map_or(0.0, |m| m.living.health)
+}
+
+fn dist(w: &World, a: u64, b: u64) -> f64 {
+    let (a, b) = (mob(w, a).unwrap(), mob(w, b).unwrap());
+    (a.base.x - b.base.x).hypot(a.base.z - b.base.z)
+}
+
+/// A wall across x -3..3 at z = 7, 4 high (the creeper stands behind it, the archer in front).
+fn wall(w: &mut World) {
+    for x in -3..=3 {
+        for y in 61..=64 {
+            put(w, x, y, 7, 1, 0);
+        }
+    }
+}
+
+/// A one-block pillar 4 high at (0, -14) with a skeleton on it: no way up for a swordsman.
+fn pillar(w: &mut World) {
+    for y in 61..=64 {
+        put(w, 0, y, -14, 1, 0);
+    }
+}
+
+#[test]
+fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoots_it_out_of_the_blast_range() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    wall(&mut w);
+    let g = archer(&mut w, 0.5, 0.5);
+    // (the creeper behind the wall, 12 blocks away: no sight from the guard's cell)
+    let c = monster(&mut w, MobKind::Creeper, 0.5, 61.0, 12.5, true);
+    let mut min_d: f64 = 99.0;
+    let (mut targeted, mut line) = (false, false);
+    for t in 0..700 {
+        hold_at(&mut w, c, 0.5, 61.0, 12.5);
+        run(&mut w, 13000 + t, 1);
+        if mob(&w, g).is_none() || mob(&w, c).is_none() {
+            break;
+        }
+        min_d = min_d.min(dist(&w, g, c));
+        targeted |= target_of(&w, g) == Some(c);
+        line |= sees(&mut w, g, c);
+    }
+    assert!(targeted, "the archer took the creeper it could not see");
+    assert!(line, "it walked to a cell with a line of sight");
+    assert!(min_d >= super::menace::KEEP - 0.5, "it kept out of the blast range: {min_d:.1}");
+    assert!(health(&w, c) < 20.0, "it shot the creeper: {}", health(&w, c));
+    assert!(w.vox.as_ref().unwrap().rt.vantage.vantage_found >= 1);
+}
+
+#[test]
+fn voxtact_an_archer_takes_the_skeleton_no_swordsman_can_walk_to_and_shoots_it() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    pillar(&mut w);
+    let g = archer(&mut w, 0.5, -3.5);
+    let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, false);
+    let mut took = false;
+    for t in 0..700 {
+        hold_at(&mut w, s, 0.5, 65.0, -13.5);
+        run(&mut w, 13000 + t, 1);
+        took |= target_of(&w, g) == Some(s);
+        if mob(&w, s).is_none() {
+            break;
+        }
+    }
+    assert!(took, "the archer took the skeleton on the pillar");
+    assert!(mob(&w, s).is_none_or(|m| m.living.health < 20.0), "it shot it: {}", health(&w, s));
+}
+
+#[test]
+fn voxtact_a_swordsman_takes_cover_from_the_skeleton_it_cannot_reach() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    pillar(&mut w);
+    // (a wall between the pillar and the guard's side of the yard)
+    for x in -4..=4 {
+        for y in 61..=70 {
+            put(&mut w, x, y, -6, 1, 0);
+        }
+    }
+    let g = armed_guard(&mut w, 10.5, -3.5);
+    let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, false);
+    assert!(sees(&mut w, g, s), "in the open at the start");
+    for t in 0..400 {
+        hold_at(&mut w, s, 0.5, 65.0, -13.5);
+        run(&mut w, 13000 + t, 1);
+    }
+    assert_ne!(target_of(&w, g), Some(s), "no swordsman chases what it cannot reach");
+    assert!(!sees(&mut w, g, s), "the guard stands where the skeleton cannot see it");
+    assert!(w.vox.as_ref().unwrap().rt.vantage.cover_taken >= 1);
+}
+
+#[test]
+fn voxtact_the_cover_is_let_go_when_the_skeleton_is_dead() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    pillar(&mut w);
+    let g = armed_guard(&mut w, 10.5, -3.5);
+    let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, false);
+    for t in 0..200 {
+        hold_at(&mut w, s, 0.5, 65.0, -13.5);
+        run(&mut w, 13000 + t, 1);
+    }
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&s) {
+        m.living.health = 0.0;
+        m.base.removed = true;
+    }
+    run(&mut w, 13200, 400);
+    let expired = w.vox.as_ref().unwrap().rt.vantage.cover.get(&g).is_none_or(|c| c.1 <= w.time);
+    assert!(expired, "the cover expired with the skeleton");
+}
+
+#[test]
+fn voxtact_with_the_rules_off_the_archer_leaves_the_unreachable_skeleton_alone() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    w.vox.as_mut().unwrap().rt.menace.off = true;
+    pillar(&mut w);
+    let g = archer(&mut w, 0.5, -3.5);
+    let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, false);
+    for t in 0..300 {
+        hold_at(&mut w, s, 0.5, 65.0, -13.5);
+        run(&mut w, 13000 + t, 1);
+        assert_ne!(target_of(&w, g), Some(s));
+    }
+    let rt = &w.vox.as_ref().unwrap().rt.vantage;
+    assert_eq!(rt.vantage_found + rt.cover_taken, 0);
+}
+
+#[test]
+fn voxtact_a_world_without_the_overhaul_runs_none_of_it() {
+    let w = World::new(true);
+    assert!(w.vox.is_none());
+    assert!(!w.vox_vantage_marked(1, 2));
+    assert!(!w.vox_vantage_walking(1, 2));
+}

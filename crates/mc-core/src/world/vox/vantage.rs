@@ -1,0 +1,318 @@
+//! VOX-GUARD-TACTICS (user 2026-11-21; audit `vox-gap-audit-1121.md` W4, slices 4 and 5): the fights that never ended. Overhaul only (`self.vox` is `None` otherwise and nothing
+//! here is reached); no setting, the numbers are the constants below.
+//!
+//! - **A line of sight for the archer.** An archer guard (a bow kit) on a creeper, or on a target no guard can walk to (a skeleton on a hill, across water: the archer takes
+//!   it without the path check, `combat.rs`), that it cannot see walks to a cell that has the line: a bounded search of the cells around it, at least [`KEEP_AWAY`] from
+//!   every creeper (out of the blast range) and at most [`SHOOT_FROM`] from the target. With the line and the range it stands and shoots, it does not chase.
+//! - **Cover for the swordsman.** A guard without a bow that found a skeleton it cannot walk to ([`super::combat`]'s path verdict) and that sees it takes a cell the skeleton
+//!   cannot see (the search of the archer, turned round), else it stands by the nearest villager; it holds the cell while the skeleton lives ([`COVER_KEEP`] after the last look).
+//!
+//! Cost: one bounded search (at most [`MAX_TRACES`] ray traces) per guard and target, then none for [`RETRY`] ticks; the cover is looked for only by a guard with an unreachable
+//! skeleton on record. No Random draw anywhere.
+
+use super::super::ai::Navigation;
+use super::*;
+use crate::vox_ext::types::flag;
+use std::collections::{HashMap, HashSet};
+
+/// The cells of the search lie within this many blocks of the guard (the other bound: the target's range).
+pub const SEARCH_RADIUS: i32 = 10;
+/// A vantage cell is at most this far (horizontal) from the target (the bow's reach less a margin), and at least this far from every creeper.
+pub const SHOOT_FROM: f64 = 18.0;
+pub const KEEP_AWAY: f64 = super::menace::KEEP + 1.5;
+/// Ray traces one search makes at most.
+pub const MAX_TRACES: u32 = 24;
+/// A vantage cell is kept this many ticks; a search that found none is not repeated for `RETRY` ticks.
+pub const GO_KEEP: i64 = 80;
+pub const RETRY: i64 = 40;
+/// A guard this close (horizontal) to its cell is there.
+pub const ARRIVE: f64 = 1.2;
+/// A guard farther than this from a target it cannot see walks towards it first (the centre of the search moves to a point this far from the target).
+pub const APPROACH: f64 = 26.0;
+/// The cover cell is held this many ticks after the skeleton was last on record; skeletons farther than `COVER_RANGE` are not looked at.
+pub const COVER_KEEP: i64 = 60;
+pub const COVER_RANGE: f64 = 28.0;
+pub const COVER_SEARCH: i32 = 12;
+/// A villager within this many blocks is the guard's company when no cover cell is found.
+pub const COMPANY_RANGE: f64 = 16.0;
+/// The eye height of a villager.
+const EYE: f64 = 1.62;
+
+/// One archer's walk to a cell with a line of sight: `(target, cell, until)`; `cell == None`: the search found none (do not search again before `until`).
+pub type Go = (u64, Option<[i32; 3]>, i64);
+
+/// `VoxRuntime.vantage` (never saved).
+#[derive(Clone, Debug, Default)]
+pub struct VantageRt {
+    /// Archer -> its walk.
+    pub go: HashMap<u64, Go>,
+    /// (archer, target): the archer took the target although no guard can walk to it: it shoots it from where it has a line.
+    pub shoot_only: HashSet<(u64, u64)>,
+    /// Swordsman -> (its cover cell, until).
+    pub cover: HashMap<u64, ([i32; 3], i64)>,
+    /// What the tests read: vantage walks found, cover cells taken.
+    pub vantage_found: u64,
+    pub cover_taken: u64,
+}
+
+fn horiz(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// The offsets of the search in the order of their distance (squared, then x, then z), within `r` blocks: the nearest cell that qualifies wins.
+fn offsets(r: i32) -> Vec<(i32, i32)> {
+    let mut v: Vec<(i32, i32)> = (-r..=r).flat_map(|x| (-r..=r).map(move |z| (x, z))).filter(|(x, z)| x * x + z * z <= r * r).collect();
+    v.sort_by_key(|(x, z)| (x * x + z * z, *x, *z));
+    v
+}
+
+impl World {
+    /// Whether the guard `ax` is a guard of the overhaul with a bow kit.
+    fn vox_vantage_archer(ax: &AnimalCtx) -> bool {
+        ax.kind == MobKind::Villager && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.flags & flag::ARCHER != 0)
+    }
+
+    /// An unobstructed line between two points (the eyes).
+    fn vox_vantage_line(&mut self, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+        self.vec3_pool.create_n(2);
+        self.ray_trace(from, to).is_none()
+    }
+
+    /// The archer `a` took `t` without the path check: it shoots it from where it has a line (`vox_bow_now`, the pursuit hook).
+    pub(in crate::world) fn vox_vantage_marked(&self, a: u64, t: u64) -> bool {
+        self.vox.as_ref().is_some_and(|v| !v.rt.vantage.shoot_only.is_empty() && v.rt.vantage.shoot_only.contains(&(a, t)))
+    }
+
+    /// A target an archer takes although no guard can walk to it (a path verdict of 2, in the bow's reach): the pick of `combat.rs`; the archer shoots it from where it has a line.
+    pub(in crate::world) fn vox_vantage_mark(&mut self, a: u64, t: u64) {
+        let Some(v) = self.vox.as_mut() else { return };
+        let s = &mut v.rt.vantage.shoot_only;
+        if s.len() > 64 {
+            s.clear();
+        }
+        s.insert((a, t));
+    }
+
+    /// Whether the archer `a` has a walk to a line of sight on `t` running (the target is not let go of while it walks, `vox_guard_target_keep`).
+    pub(in crate::world) fn vox_vantage_walking(&self, a: u64, t: u64) -> bool {
+        let now = self.time;
+        self.vox.as_ref().and_then(|v| v.rt.vantage.go.get(&a)).is_some_and(|g| g.0 == t && g.1.is_some() && g.2 > now)
+    }
+
+    /// The search for archer `e`: a standable cell near it (or near the point of the approach) with a line to the target and the bow's range, out of every creeper's blast range.
+    /// `None`: no such cell within the bounds.
+    fn vox_vantage_search(&mut self, e: &EntityBase, t: u64, from_creeper: bool) -> Option<[i32; 3]> {
+        let (tx, ty, tz, eye, min_y, _) = self.target_body(t)?;
+        let target_eye = (tx, ty + f64::from(eye), tz);
+        let d = horiz((e.x, e.z), (tx, tz));
+        // (far away: the search runs round the point `APPROACH` blocks from the target on the way to it)
+        let (cx, cz) = if d > APPROACH { (tx + (e.x - tx) * (APPROACH - 4.0) / d, tz + (e.z - tz) * (APPROACH - 4.0) / d) } else { (e.x, e.z) };
+        let (cx, cz) = (floor_d(cx), floor_d(cz));
+        let fy = floor_d(e.y);
+        let creepers: Vec<[f64; 3]> = self.vox.as_ref().map_or_else(Vec::new, |v| v.rt.menace.creepers.iter().map(|c| c.pos).collect());
+        let min_d = if from_creeper { KEEP_AWAY } else { 4.0 };
+        let mut traces = 0;
+        for (ox, oz) in offsets(SEARCH_RADIUS) {
+            let (x, z) = (cx + ox, cz + oz);
+            let (px, pz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+            let dt = horiz((px, pz), (tx, tz));
+            if dt < min_d || dt > SHOOT_FROM || (ty - min_y).abs() > 64.0 {
+                continue;
+            }
+            if creepers.iter().any(|c| horiz((px, pz), (c[0], c[2])) < super::menace::KEEP + 1.0) {
+                continue;
+            }
+            for dy in [0, -1, 1, -2, 2] {
+                if !self.vox_step_cell_ok(x, fy + dy, z) {
+                    continue;
+                }
+                traces += 1;
+                if self.vox_vantage_line((px, f64::from(fy + dy) + EYE, pz), target_eye) {
+                    return Some([x, fy + dy, z]);
+                }
+                break;
+            }
+            if traces >= MAX_TRACES {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The vantage walk of archer `e` on `t` (`None`: none to be had). One search per `RETRY` ticks.
+    fn vox_vantage_cell(&mut self, e: &EntityBase, t: u64, from_creeper: bool) -> Option<[i32; 3]> {
+        let now = self.time;
+        if let Some(&(gt, cell, until)) = self.vox.as_ref().and_then(|v| v.rt.vantage.go.get(&e.id)) {
+            if gt == t && until > now {
+                return cell;
+            }
+        }
+        let cell = self.vox_vantage_search(e, t, from_creeper);
+        let Some(vox) = self.vox.as_mut() else { return cell };
+        let rt = &mut vox.rt.vantage;
+        if rt.go.len() > 128 {
+            rt.go.retain(|_, g| g.2 > now);
+        }
+        rt.go.insert(e.id, (t, cell, now + if cell.is_some() { GO_KEEP } else { RETRY }));
+        if cell.is_some() {
+            rt.vantage_found += 1;
+        }
+        cell
+    }
+
+    /// The pick of an archer (`combat.rs`): a creeper it cannot see from here is its target when a cell with a line exists (the walk is started by the pursuit hook).
+    pub(in crate::world) fn vox_vantage_pickable(&mut self, e: &EntityBase, ax: &AnimalCtx, t: u64, dist: f64) -> bool {
+        if !self.vox_menace_on() || !Self::vox_vantage_archer(ax) || dist > super::archers::RANGE_MAX + 6.0 {
+            return false;
+        }
+        if !matches!(self.entity_map.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper) {
+            return false;
+        }
+        self.vox_vantage_cell(e, t, true).is_some()
+    }
+
+    /// The pursuit hook of the attack goals (`tactics.rs` `vox_tactics_move`, after the creeper back-off): an archer on a creeper or on a target only it can shoot. With the line and
+    /// the range it stands (the goal shoots); without, it walks to a cell that has the line. `true` when it moved or stands (the goal's own chase is skipped).
+    pub(in crate::world) fn vox_vantage_move(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
+        if !self.vox_menace_on() || !Self::vox_vantage_archer(ax) {
+            return false;
+        }
+        let Some(t) = ax.attack_target else { return false };
+        let creeper = match self.entity_map.get(&t) {
+            Some(Entity::PathMob(o)) => o.kind == MobKind::Creeper,
+            _ => return false,
+        };
+        if !creeper && !self.vox_vantage_marked(e.id, t) {
+            return false;
+        }
+        let Some((tx, _, tz, _, min_y, _)) = self.target_body(t) else { return false };
+        let sees = self.mob_can_see_cached(e, l, t);
+        let dist = ((e.x - tx).powi(2) + (e.y - min_y).powi(2) + (e.z - tz).powi(2)).sqrt();
+        if sees && dist <= super::archers::RANGE_MAX - 1.0 && dist > super::archers::MELEE_RANGE {
+            // (the line and the range: it stands and shoots)
+            nav.path = None;
+            return true;
+        }
+        let Some(cell) = self.vox_vantage_cell(e, t, creeper) else { return false };
+        let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
+        if horiz((e.x, e.z), (to.0, to.2)) <= ARRIVE && (e.y - to.1).abs() < 1.5 {
+            // (there and still no line: it looks again after the retry pause)
+            nav.path = None;
+            let now = self.time;
+            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.vantage.go.get_mut(&e.id)) {
+                g.1 = None;
+                g.2 = now + RETRY;
+            }
+            return true;
+        }
+        if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+            let now = self.time;
+            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.vantage.go.get_mut(&e.id)) {
+                g.1 = None;
+                g.2 = now + RETRY;
+            }
+            return false;
+        }
+        true
+    }
+
+    // ---------------------------------------------------------------- cover
+
+    /// The skeletons guard `e` found no way to (its path verdicts of the last `UNREACH_TICKS`): their eye points.
+    fn vox_cover_threats(&self, e: &EntityBase) -> Vec<(f64, f64, f64)> {
+        let now = self.time;
+        let Some(v) = self.vox.as_ref() else { return Vec::new() };
+        let mut out = Vec::new();
+        for ((g, m), u) in &v.rt.combat.unreach {
+            if *g != e.id || u.0 <= now {
+                continue;
+            }
+            let Some(Entity::PathMob(o)) = self.entity_map.get(m) else { continue };
+            if o.kind != MobKind::Skeleton || o.base.removed || o.living.health <= 0.0 {
+                continue;
+            }
+            if horiz((e.x, e.z), (o.base.x, o.base.z)) > COVER_RANGE {
+                continue;
+            }
+            out.push((o.base.x, o.base.y + f64::from(o.living.eye_height(&o.base)), o.base.z));
+        }
+        out
+    }
+
+    /// The pick of a guard without a target (`guards.rs`): a swordsman with an unreachable skeleton on record stands where the skeleton cannot see it. `None`: nothing to take cover from.
+    pub(in crate::world) fn vox_cover_cell(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
+        if !self.vox_menace_on() || ax.kind != MobKind::Villager {
+            return None;
+        }
+        let rt = self.vox.as_ref().map(|v| &v.rt.vantage)?;
+        let held = rt.cover.get(&e.id).copied();
+        let on = ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.flags & flag::ARCHER == 0);
+        if !on || (held.is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.unreach.is_empty())) {
+            return None;
+        }
+        let now = self.time;
+        let threats = self.vox_cover_threats(e);
+        if threats.is_empty() {
+            return held.filter(|h| h.1 > now).map(|h| (h.0[0], h.0[1], h.0[2]));
+        }
+        let eye = |c: [i32; 3]| (f64::from(c[0]) + 0.5, f64::from(c[1]) + EYE, f64::from(c[2]) + 0.5);
+        let mut hidden = |w: &mut World, c: [i32; 3]| threats.iter().all(|t| !w.vox_vantage_line(*t, eye(c)));
+        let own = [floor_d(e.x), floor_d(e.y), floor_d(e.z)];
+        // (a cell kept while the skeleton is on record and hides the guard still; the cell it stands in when that hides it)
+        let cell = if let Some(h) = held.filter(|h| h.1 > now && hidden(self, h.0)) {
+            Some(h.0)
+        } else if hidden(self, own) {
+            Some(own)
+        } else {
+            let mut found = None;
+            let fy = own[1];
+            let mut traces = 0;
+            'search: for (ox, oz) in offsets(COVER_SEARCH) {
+                let (x, z) = (own[0] + ox, own[2] + oz);
+                for dy in [0, -1, 1, -2, 2] {
+                    if !self.vox_step_cell_ok(x, fy + dy, z) {
+                        continue;
+                    }
+                    traces += 1;
+                    if hidden(self, [x, fy + dy, z]) {
+                        found = Some([x, fy + dy, z]);
+                        break 'search;
+                    }
+                    break;
+                }
+                if traces >= MAX_TRACES * 2 {
+                    break;
+                }
+            }
+            found.or_else(|| self.vox_cover_company(e))
+        };
+        let cell = cell?;
+        let Some(vox) = self.vox.as_mut() else { return None };
+        let rt = &mut vox.rt.vantage;
+        if rt.cover.len() > 128 {
+            rt.cover.retain(|_, c| c.1 > now);
+        }
+        if held.is_none_or(|h| h.0 != cell || h.1 <= now) {
+            rt.cover_taken += 1;
+        }
+        rt.cover.insert(e.id, (cell, now + COVER_KEEP));
+        Some((cell[0], cell[1], cell[2]))
+    }
+
+    /// No cover to be had: the cell of the nearest villager (not a guard) within `COMPANY_RANGE`; the guard stands with it.
+    fn vox_cover_company(&self, e: &EntityBase) -> Option<[i32; 3]> {
+        let b = e.shape.grown(COMPANY_RANGE, 4.0, COMPANY_RANGE);
+        let mut best: Option<(f64, [i32; 3])> = None;
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
+            let Entity::PathMob(o) = en else { return };
+            if id == e.id || o.base.removed || o.living.health <= 0.0 || o.kind != MobKind::Villager || o.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard || v.bandit) {
+                return;
+            }
+            let d = (o.base.x - e.x).powi(2) + (o.base.z - e.z).powi(2);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, [floor_d(o.base.x), floor_d(o.base.y), floor_d(o.base.z)]));
+            }
+        });
+        best.map(|b| b.1)
+    }
+}
