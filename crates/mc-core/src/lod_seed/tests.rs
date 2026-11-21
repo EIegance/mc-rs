@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 6, "V2-4: the far seed sections carry a fill plane (the ground's share of the voxel that holds its top)");
+    assert_eq!(SAMPLER_VERSION, 7, "L-d: the near seed land carries the decorator's tall grass (V2-4 before: the far sections carry a fill plane)");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);
@@ -627,7 +627,8 @@ fn only_trees_differ(on: &BTreeMap<i32, Section>, off: &BTreeMap<i32, Section>, 
         for i in 0..mc_lod::SECTION_VOLUME {
             let (va, vb) = (a.get_index(i), off.get(sy).map_or(voxel::OPEN_AIR, |b| b.get_index(i)));
             if voxel::state(va) != voxel::state(vb) {
-                let tree = is_block(va, forest::LEAVES) || is_block(va, forest::LOG);
+                // (L-d: and the tall grass of level 0, in what was air)
+                let tree = is_block(va, forest::LEAVES) || is_block(va, forest::LOG) || (is_block(va, 31) && voxel::is_air(vb));
                 assert!(tree, "row {sy} voxel {i}: {va:x?} over {vb:x?} is not a tree");
                 // (levels 4 and up: a canopy that lies inside its ground voxel is that voxel's own top)
                 assert!(swap_ok || voxel::is_air(vb), "row {sy} voxel {i}: a tree replaced {vb:x?}");
@@ -686,6 +687,52 @@ fn forests_off_is_the_bare_land_and_on_adds_only_trees() {
             assert!((0..mc_lod::SECTION_VOLUME).all(|k| s.get_index(k) == b[sy].get_index(k)), "level {level} row {sy} is not deterministic");
         }
     }
+}
+
+#[test]
+fn level_zero_seed_land_gets_the_decorators_tall_grass_on_grass_only_and_the_same_every_time() {
+    // L-d (user 2026-11-21, playtest 0.7.18): the near LOD had bare grass where the real chunks have tufts
+    let i = vanilla(4242);
+    let (x, z) = a_forest_node(&i, 0);
+    let mut s = forested(&i);
+    s.freeze = false;
+    let (mut grass, mut again) = (0, 0);
+    let mut first = Vec::new();
+    for (qx, qz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let (cx, cz) = (x * 2 + qx, z * 2 + qz);
+        let _ = s.column(cx, cz);
+        let h = s.height;
+        for c in 0..256usize {
+            for y in 1..h {
+                if s.buf[c * h + y] == 31 {
+                    grass += 1;
+                    assert_eq!(s.buf[c * h + y - 1], 2, "chunk ({cx},{cz}) column {c}: tall grass on block {}", s.buf[c * h + y - 1]);
+                    assert!(y + 1 >= h || s.buf[c * h + y + 1] == 0, "the grass has air over it (the free block of the try)");
+                    first.push((cx, cz, c, y));
+                }
+            }
+        }
+    }
+    assert!(grass > 20, "a forest node's chunks hold some tall grass: {grass}");
+    // (a fresh sampler, other chunks first: the same plants)
+    let mut s2 = forested(&i);
+    s2.freeze = false;
+    let _ = s2.column(x * 2 + 5, z * 2 + 3);
+    let mut second = Vec::new();
+    for (qx, qz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let (cx, cz) = (x * 2 + qx, z * 2 + qz);
+        let _ = s2.column(cx, cz);
+        let h = s2.height;
+        for c in 0..256usize {
+            for y in 1..h {
+                if s2.buf[c * h + y] == 31 {
+                    again += 1;
+                    second.push((cx, cz, c, y));
+                }
+            }
+        }
+    }
+    assert_eq!((grass, &first), (again, &second));
 }
 
 #[test]
