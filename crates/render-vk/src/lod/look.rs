@@ -1176,7 +1176,7 @@ mod far_tests {
         assert!((far_leaf_shade(0.6, 0.0, 0) - 0.8).abs() < 1e-6);
         // the far leaf path cuts nothing: it sets alpha to 1 and never reaches the hashed threshold
         let s = shader();
-        let a = s.find("if (foliage && far) {").expect("far leaf branch");
+        let a = s.find("if (foliage && far && !open_leaf) {").expect("far leaf branch");
         let b = s.find("} else if (foliage) {").expect("level 0 branch");
         assert!(a < b && !s[a..b].contains("discard") && !s[a..b].contains("hashed_threshold"));
     }

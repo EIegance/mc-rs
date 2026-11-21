@@ -35,7 +35,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 6;
+pub const SAMPLER_VERSION: u32 = 7;
 
 /// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
 /// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
@@ -345,6 +345,8 @@ impl Sampler {
         if self.forests {
             // (before the freeze, as the population does: the snow falls on the canopies)
             self.plant_trees(cx, cz, &mut meta);
+            // (LOD-PT0718-B, L-d: the tall grass of the decorator, on the grass the trees left)
+            self.plant_grass(cx, cz, &biomes, &mut meta);
         }
         if freeze {
             self.freeze(&biomes, &mut meta);
@@ -427,6 +429,53 @@ impl Sampler {
         }
         self.forest_biomes.insert((cx, cz), b);
         b
+    }
+
+    /// LOD-PT0718-B (L-d): the tall grass (and ferns) of `BiomeDecorator`'s grass attempts on the grass of a level-0 chunk, the cards the near LOD draws (the seed land had no plants:
+    /// bare grass beside the real chunks' tufts). Each attempt scatters up to 128 tries round a random column (`WorldGenTallGrass`: +-8 in x and z, +-3 in y round the first free block
+    /// of the start column; a try lands where that cell is the free block over a grass block), a cold biome (the snow's) and a biome without attempts none. Ferns where the biome has
+    /// them (taiga 4 in 5, jungle 1 in 4). The tries are a hash of the seed and the chunk (every level and every run agree), the ones that would leave the chunk come back in on the
+    /// other side (the neighbours' own spill makes up for it). Not the exact plants of the real world, whose Random is the population's: the same density and clumping.
+    fn plant_grass(&mut self, cx: i32, cz: i32, biomes: &[u8; 256], meta: &mut Option<Box<[u8]>>) {
+        let h = self.height;
+        let centre = biomes[8 << 4 | 8] as i32;
+        let attempts = crate::decorator_table::DECORATORS.iter().find(|d| d.biome == centre).map_or(10, |d| d.grass_attempts.max(0));
+        if attempts == 0 || self.gen.biome_source.biome(centre).temperature <= FREEZE_TEMPERATURE {
+            return;
+        }
+        // (ferns: `rng.below(den) < num`)
+        let (fern_den, fern_num) = match centre {
+            5 | 19 => (5, 4),
+            21 | 22 => (4, 1),
+            _ => (0, 0),
+        };
+        // (the highest block that is not air or a tree, per column: the ground the first try of an attempt reads)
+        let ground: Vec<Option<usize>> = (0..256usize)
+            .map(|c| {
+                let col = c * h;
+                (0..h).rev().find(|&y| !matches!(self.buf[col + y], 0 | forest::LOG | forest::LEAVES))
+            })
+            .collect();
+        let mut rng = SplitMix(self.info.seed as u64 ^ (cx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ 0x7A11_6A55);
+        for _ in 0..attempts {
+            let (ax, az) = (rng.below(16), rng.below(16));
+            let Some(g0) = ground[(ax * 16 + az) as usize] else { continue };
+            for _ in 0..128 {
+                let dx = rng.below(8) - rng.below(8);
+                let dz = rng.below(8) - rng.below(8);
+                let dy = rng.below(4) - rng.below(4);
+                let (x, z) = ((ax + dx).rem_euclid(16), (az + dz).rem_euclid(16));
+                let c = (x * 16 + z) as usize;
+                let Some(g) = ground[c] else { continue };
+                // (the try's cell is the free block over the ground: air over grass)
+                if g as i32 != g0 as i32 + dy || g + 1 >= h || self.buf[c * h + g] != 2 || self.buf[c * h + g + 1] != 0 {
+                    continue;
+                }
+                let i = c * h + g + 1;
+                self.buf[i] = 31;
+                set_meta(meta, i, if fern_den > 0 && rng.below(fern_den) < fern_num { 2 } else { 1 }, 256 * h);
+            }
+        }
     }
 
     /// The trees that reach chunk `(cx, cz)` ([`forest::trees_near`]; `own` is the chunk's own forest biome) as logs and leaves in the raw chunk: each on the
@@ -823,6 +872,24 @@ fn stops_precipitation(id: u8) -> bool {
 fn snow_stays_on(below: u8) -> bool {
     let Some(b) = block::by_id(below as i32) else { return false };
     (below == 18 || b.is_solid_render_fn) && b.material.props().blocks_movement
+}
+
+/// SplitMix64: the chunk-local random of [`Sampler::plant_grass`].
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// 0..n.
+    fn below(&mut self, n: i32) -> i32 {
+        ((self.next() >> 33) % n as u64) as i32
+    }
 }
 
 fn clear_meta(meta: &mut Option<Box<[u8]>>, idx: usize) {

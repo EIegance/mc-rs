@@ -63,6 +63,17 @@ pub fn is_skirt(q: &Quad) -> bool {
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
 pub const LEAF_DEPTH_SHIFT: u32 = 30;
 pub const LEAF_DEPTH_MAX: u32 = 4;
+/// LOD-PT0718-B (L-g, user 2026-11-21): how many voxel layers of a canopy a section draws as real faces (fancy-leaves style: the faces between leaf voxels that a ray through
+/// a hole of the outer leaves can reach), by the section's level: 4 at level 0, then 3, 2 and 1 (the plain shell) from level 3 on. The faces on the last layer carry the leaf depth
+/// behind them ([`leaf_depth`]); the faces in front of it carry 0 (the shader counts them as one layer: the geometry behind the hole is there).
+pub const fn leaf_layers(level: u8) -> u32 {
+    match level {
+        0 => 4,
+        1 => 3,
+        2 => 2,
+        _ => 1,
+    }
+}
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
 
@@ -378,6 +389,73 @@ fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &C
     depth
 }
 
+/// LOD-PT0718-B (L-f): the highest level whose faces take the light vanilla's smooth lighting gives the face's middle (see [`smooth_light`]); the coarser levels' voxels carry a mean already.
+pub const SMOOTH_LIGHT_MAX_LEVEL: u8 = 1;
+
+/// LOD-PT0718-B (L-f): the light of the middle of a face of the voxel at `p` as the real chunks' smooth lighting has it. Vanilla (`RenderBlocks.renderStandardBlockWithAmbientOcclusion`) lights each
+/// corner of a face with the mean of four cells of the layer in front of it (the cell in front, the two beside the corner and the one diagonal to it; a cell that blocks light counts as the cell in
+/// front, `getAoBrightness`; so does the diagonal one when both of its neighbours block) and the middle of the face is the mean of its corners' values: the 3 x 3 cells in front of the face
+/// weighted 1 2 1 / 2 4 2 / 1 2 1 over 16, sky and block light apart. A face used to take the light of the one cell in front: the shadow under a canopy or at a cave mouth, smooth in the real
+/// chunks, was a patchwork of one-block squares in the LOD. A cell that is not in a section at hand (a diagonal section, an absent one) counts as the cell in front.
+fn smooth_light(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8, front: u8) -> u8 {
+    let (au, av, an) = face_axes(face);
+    let step = if face_positive(face) { 1 } else { -1 };
+    let at = |du: i32, dv: i32| -> Option<Voxel> {
+        let mut q = [p[0] as i32, p[1] as i32, p[2] as i32];
+        q[an] += step;
+        q[au] += du;
+        q[av] += dv;
+        crate::morph::get_ext(s, n, q[0], q[1], q[2])
+    };
+    // (the light of a cell: the cell in front where it blocks light or is not there)
+    let open = |v: Option<Voxel>| v.filter(|&v| !table.is_opaque(v)).map(voxel::light);
+    let (mut sky, mut blk) = (0u32, 0u32);
+    for dv in -1..=1i32 {
+        for du in -1..=1i32 {
+            let w = ((2 - du.abs()) * (2 - dv.abs())) as u32;
+            let l = if du == 0 && dv == 0 {
+                front
+            } else if du != 0 && dv != 0 && at(du, 0).is_none_or(|v| table.is_opaque(v)) && at(0, dv).is_none_or(|v| table.is_opaque(v)) {
+                // (both cells beside the corner block, or are unknown: the corner takes the front cell's, as vanilla's does)
+                front
+            } else {
+                open(at(du, dv)).unwrap_or(front)
+            };
+            sky += w * u32::from(l >> 4);
+            blk += w * u32::from(l & 15);
+        }
+    }
+    (((sky + 8) / 16) << 4 | ((blk + 8) / 16)) as u8
+}
+
+/// LOD-PT0718-B (L-g): from the voxel in front of a face of the leaf voxel at `p` outward: `(run, open)` = the leaf voxels in a row (counted up to `limit`) and whether the row
+/// ends in something a ray can pass (air, water, glass, a section that is not there) rather than a solid block. A face between two leaf voxels is drawn when `run < limit` and `open`.
+fn leaf_run_ahead(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8, limit: u32) -> (u32, bool) {
+    let (.., an) = face_axes(face);
+    let step = if face_positive(face) { 1i32 } else { -1 };
+    let mut cur = Some(s);
+    let mut c = p[an] as i32;
+    let mut run = 0;
+    loop {
+        c += step;
+        if !(0..SECTION_DIM as i32).contains(&c) {
+            cur = n.sides[face as usize];
+            c = c.rem_euclid(SECTION_DIM as i32);
+        }
+        let Some(sec) = cur else { return (run, true) };
+        let mut q = p;
+        q[an] = c as usize;
+        let v = sec.get(q[0], q[1], q[2]);
+        if !table.is_leaves(v) {
+            return (run, !table.is_opaque(v));
+        }
+        if run >= limit {
+            return (run, false);
+        }
+        run += 1;
+    }
+}
+
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
@@ -477,6 +555,9 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     }
     // (V2-4: surface-true tops and step walls where a fill plane is in reach; such a section is not morphed, the morph aims at the mip's rounded-up top)
     let surf = crate::surf::enabled(s, n);
+    // (L-g: the real layers of a canopy at this level; 1 = the plain shell, also without leaf depths in the quads (the quad-count test))
+    let leaf_layers = if leaf_depths { leaf_layers(s.key.level()) } else { 1 };
+    let smooth = s.key.level() <= SMOOTH_LIGHT_MAX_LEVEL;
     // (the level morph: the rise of every column top, None when it is off or nothing of the section rises)
     let rises = if morph && !surf { crate::morph::rise_map(s, n, table) } else { None };
     // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt,
@@ -504,7 +585,16 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         None if face != FACE_UP && table.is_water(a) => continue,
                         None => (0, OPEN_LIGHT),
                     };
-                    if !visible(a, b, table) {
+                    // (L-g: a face between two leaf voxels of the same block that a ray through the outer leaves reaches: within `leaf_layers` of the canopy's surface, open behind)
+                    let mut leaf_run = 0;
+                    let mut inner = false;
+                    if leaf_layers > 1 && table.is_leaves(a) {
+                        let (run, open) = leaf_run_ahead(s, n, table, p, face, leaf_layers);
+                        leaf_run = run;
+                        // (no inner faces facing down: a canopy's underside is hardly seen from the ground at LOD range, and a sixth of the quads)
+                        inner = open && run < leaf_layers && face != FACE_DOWN && table.is_leaves(b) && voxel::block_id(a) == voxel::block_id(b);
+                    }
+                    if !inner && !visible(a, b, table) {
                         if surf && face >= FACE_NORTH && table.is_opaque(a) && table.is_opaque(b) {
                             if let Some(c) = step_wall(s, n, table, p, face) {
                                 *cell = c;
@@ -554,7 +644,10 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                     }
                     // (the voxel above, if it is in a section that is not there, counts as open)
                     let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
-                    let depth = if leaf_depths && table.is_leaves(a) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
+                    // (L-f: the smooth lighting of the real chunks, near; water has its own brightness there)
+                    let light = if smooth && !water { smooth_light(s, n, table, p, face, light) } else { light };
+                    // (L-g: with `leaf_layers` > 1 only the last real layer stands for the leaves behind it; the layers in front of it have the geometry behind their holes)
+                    let depth = if leaf_depths && table.is_leaves(a) && !(leaf_layers > 1 && leaf_run + 1 < leaf_layers) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
                     *cell = 1 << 32 | surf_bit | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
@@ -1021,8 +1114,8 @@ mod tests {
 
     #[test]
     fn a_different_light_or_state_stops_the_merge() {
-        // the face takes the light of the voxel in front of it
-        let s = section(|x, y, z| match (x, y, z) {
+        // the face takes the light of the voxel in front of it (level 3: the near levels smooth it, L-f)
+        let s = section_at(3, |x, y, z| match (x, y, z) {
             (0..=3, 0, 0) => v(STONE),
             (2, 1, 0) => voxel::pack(0, 1, 0x30),
             (0..=3, 1, 0) => voxel::pack(0, 1, 0xF0),
@@ -1056,8 +1149,11 @@ mod tests {
     #[test]
     fn translucent_blocks_hide_faces_to_their_own_kind_only() {
         // leaves in a 2x1x1 row: the shared faces go, the others stay
-        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
+        let s = section_at(3, |x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
         assert_eq!(mesh(&s).solid.len(), 6);
+        // (a level-0 pair shows the shared faces too: a ray through a hole of one leaf reaches the other, L-g)
+        let s = section(|x, y, z| if y == 0 && z == 0 && x < 2 { v(LEAVES) } else { 0 });
+        assert_eq!(mesh(&s).solid.len(), 8);
         // glass against stone: the glass face towards the stone is hidden, the stone face towards the glass is drawn
         let s = section(|x, y, z| match (x, y, z) {
             (0, 0, 0) => v(GLASS),
@@ -1135,7 +1231,7 @@ mod tests {
     #[test]
     fn a_leaf_face_stores_the_leaves_behind_it_up_to_four_and_other_faces_none() {
         // a 3-deep canopy slab over stone: the top sees 3, a side sees the width (capped at 4), the underside 3 as well
-        let s = section(|x, y, z| match (x, y, z) {
+        let s = section_at(3, |x, y, z| match (x, y, z) {
             (_, 0, _) => v(STONE),
             (4..=9, 1..=3, 4..=5) => v(LEAVES),
             _ => 0,
@@ -1153,14 +1249,16 @@ mod tests {
         // stone and every other face carry no depth, the other flag bits stay clear
         assert!(m.solid.iter().filter(|q| (q[1] as u16 >> 4) == STONE).all(|q| q[0] >> 28 == 0));
         // a single leaf: depth 1
-        let one = mesh(&section(|x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        let one = mesh(&section_at(3, |x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        let one0 = mesh(&section(|x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        assert!(one0.solid.iter().all(|&q| depth_of(q) == 1), "level 0: a lone leaf has nothing behind it either");
         assert!(one.solid.iter().all(|&q| depth_of(q) == 1));
     }
 
     #[test]
     fn the_leaf_depth_runs_on_into_the_neighbour_section_and_stops_at_an_absent_one() {
         // leaves in the two west-most columns of a section: the east face of x = 1 sees x = 1 and 0 inside, and then the neighbour behind the section
-        let a = section(|x, _, _| if x <= 1 { v(LEAVES) } else { 0 });
+        let a = section_at(3, |x, _, _| if x <= 1 { v(LEAVES) } else { 0 });
         let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).map(|&q| depth_of(q)).collect::<Vec<_>>();
         assert_eq!(east(&mesh(&a)), vec![2], "no section behind: the run ends at the edge");
         let c = section(|x, _, _| if x >= 28 { v(LEAVES) } else { 0 });
@@ -1185,10 +1283,207 @@ mod tests {
                 dx * dx + dy * dy + dz * dz <= r * r
             })
         };
-        let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
+        let s = section_at(3, |x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
         let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
+    }
+
+    /// The quads of leaves (state id LEAVES) of one face of a mesh: (voxel y or x of the plane along the face's axis, depth field + 1).
+    fn leaf_planes(m: &SectionMesh, face: u8) -> Vec<(u32, u32)> {
+        let mut v: Vec<_> = m.solid.iter().filter(|&&q| (q[1] as u16 >> 4) == LEAVES && unpack_quad(q).5 == face).map(|&q| {
+            let (x, y, z, ..) = unpack_quad(q);
+            (match face { FACE_UP | FACE_DOWN => y, FACE_NORTH | FACE_SOUTH => z, _ => x }, depth_of(q))
+        }).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_canopy_draws_four_three_two_one_layers_of_real_faces_by_level() {
+        // L-g (user 2026-11-21): an 8 x 8 x 8 block of leaves in the open (stone floor far below): the faces between leaf voxels that a hole of the outer leaves shows
+        let canopy = |x: usize, y: usize, z: usize| if (8..16).contains(&x) && (8..16).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 };
+        for (level, layers) in [(0u8, 4usize), (1, 3), (2, 2), (3, 1), (5, 1)] {
+            let m = mesh(&section_at(level, canopy));
+            let up = leaf_planes(&m, FACE_UP);
+            assert_eq!(up.len(), layers, "level {level}: the top faces {up:?}");
+            // (the outer layer first: y = 15, 14, ...; only the last drawn layer carries the leaves behind it: capped at 4 here, 1 where the shell is plain)
+            let ys: Vec<u32> = up.iter().map(|p| p.0).collect();
+            assert_eq!(ys, (16 - layers as u32..16).collect::<Vec<_>>(), "level {level}");
+            for &(y, d) in &up {
+                let last = y == 16 - layers as u32;
+                let expect = if layers == 1 || last { 4 } else { 1 };
+                assert_eq!(d, expect, "level {level}, plane {y}: depth + 1");
+            }
+            for face in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST] {
+                assert_eq!(leaf_planes(&m, face).len(), layers, "level {level}, face {face}");
+            }
+            assert_eq!(leaf_planes(&m, FACE_DOWN).len(), 1, "level {level}: the underside is the outer face only");
+        }
+    }
+
+    #[test]
+    fn a_thin_canopy_and_one_against_the_ground_draw_only_what_a_ray_can_reach() {
+        // a 2-thick slab in the air: both layers show their top (level 0), the bottom only the lower one, the depth field is 0 on both (neither is the last of four layers)
+        let slab = section(|x, y, z| if (8..16).contains(&x) && (4..6).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        let m = mesh(&slab);
+        assert_eq!(leaf_planes(&m, FACE_UP), vec![(4, 1), (5, 1)]);
+        assert_eq!(leaf_planes(&m, FACE_DOWN), vec![(4, 1)], "the underside: the outer face only");
+        // 3 thick on the stone floor: no down faces (the stone hides the lowest, and a ray cannot reach the ones above it)
+        let low = section(|x, y, z| if (8..16).contains(&x) && (1..4).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        let m = mesh(&low);
+        assert!(leaf_planes(&m, FACE_DOWN).is_empty(), "{:?}", leaf_planes(&m, FACE_DOWN));
+        assert_eq!(leaf_planes(&m, FACE_UP).len(), 3);
+        // a leaf row two blocks wide against a wall of stone: the face toward the wall is hidden all the way
+        let wall = section(|x, y, z| if x == 12 && y >= 1 { v(STONE) } else if (10..12).contains(&x) && (1..5).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        assert!(leaf_planes(&mesh(&wall), FACE_EAST).is_empty());
+    }
+
+    #[test]
+    fn the_real_layers_read_into_the_neighbour_section_and_treat_an_absent_one_as_open() {
+        // leaves fill x = 28..31 and the east neighbour holds more leaves in x = 0..1: the east faces of x = 28..30 are inside, they show (layers 4 at level 0) up to the run's end
+        let a = section(|x, y, z| if x >= 28 && (8..12).contains(&y) && (8..12).contains(&z) { v(LEAVES) } else { 0 });
+        let east_of = section(|x, y, z| if x <= 1 && (8..12).contains(&y) && (8..12).contains(&z) { v(LEAVES) } else { 0 });
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&east_of);
+        let m = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
+        let east = leaf_planes(&m, FACE_EAST);
+        // (x = 31 sees the 2 leaves of the neighbour then air: drawn; x = 30 has 3 ahead: drawn; x = 29 has 4: too deep; the outer face, x = 1, is the neighbour's)
+        assert_eq!(east.iter().map(|p| p.0).collect::<Vec<_>>(), vec![30, 31]);
+        // the neighbour is not there: the run ends in the open
+        let m = mesh(&a);
+        assert_eq!(leaf_planes(&m, FACE_EAST).iter().map(|p| p.0).collect::<Vec<_>>(), vec![28, 29, 30, 31]);
+    }
+
+    /// The real chunks' smooth lighting of the middle of one face, written out corner by corner with explicit axes (`renderStandardBlockWithAmbientOcclusion` and
+    /// `getAoBrightness`): the mirror [`smooth_light`] is checked against.
+    fn vanilla_face_light(s: &Section, face: u8, p: [i32; 3]) -> u8 {
+        let (n, u, w): ([i32; 3], [i32; 3], [i32; 3]) = match face {
+            FACE_DOWN => ([0, -1, 0], [1, 0, 0], [0, 0, 1]),
+            FACE_UP => ([0, 1, 0], [1, 0, 0], [0, 0, 1]),
+            FACE_NORTH => ([0, 0, -1], [1, 0, 0], [0, 1, 0]),
+            FACE_SOUTH => ([0, 0, 1], [1, 0, 0], [0, 1, 0]),
+            FACE_WEST => ([-1, 0, 0], [0, 0, 1], [0, 1, 0]),
+            _ => ([1, 0, 0], [0, 0, 1], [0, 1, 0]),
+        };
+        let t = table();
+        let cell = |a: i32, b: i32| {
+            let q: Vec<usize> = (0..3).map(|i| (p[i] + n[i] + u[i] * a + w[i] * b) as usize).collect();
+            s.get(q[0], q[1], q[2])
+        };
+        let front = cell(0, 0);
+        let (mut sky, mut blk) = (0u32, 0u32);
+        for (a, b) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (side1, side2) = (cell(a, 0), cell(0, b));
+            // (a corner whose two sides both block light is the side's own cell: zero, so the front cell's)
+            let corner = if t.is_opaque(side1) && t.is_opaque(side2) { side1 } else { cell(a, b) };
+            for c in [front, side1, side2, corner] {
+                let l = voxel::light(if t.is_opaque(c) { front } else { c });
+                sky += u32::from(l >> 4);
+                blk += u32::from(l & 15);
+            }
+        }
+        // (each corner is the mean of its four cells, the middle of the face the mean of the corners)
+        (((sky + 8) / 16) << 4 | ((blk + 8) / 16)) as u8
+    }
+
+    fn hash3(x: usize, y: usize, z: usize, k: u64) -> u64 {
+        let mut h = ((x as u64) * 0x9E37_79B9) ^ ((y as u64) * 0x85EB_CA6B) ^ ((z as u64) * 0xC2B2_AE35) ^ k.wrapping_mul(0x27D4_EB2F);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^ (h >> 13)
+    }
+
+    #[test]
+    fn a_face_takes_the_light_vanillas_smooth_lighting_gives_its_middle() {
+        // L-f: random blocks that block light in a random light field: every face of every exposed voxel, the CPU mirror of the real chunks' corner rule
+        let blocks = |x: usize, y: usize, z: usize| hash3(x, y, z, 1).is_multiple_of(5);
+        let s = section(|x, y, z| {
+            let l = (hash3(x, y, z, 2) % 16) as u8;
+            let b = (hash3(x, y, z, 3) % 16) as u8;
+            if blocks(x, y, z) { v(STONE) } else { voxel::pack(0, 0, l << 4 | b) }
+        });
+        let t = table();
+        let mut checked = 0;
+        let mut differs = 0;
+        for x in 2..30usize {
+            for y in 2..30usize {
+                for z in 2..30usize {
+                    if !blocks(x, y, z) {
+                        continue;
+                    }
+                    for face in 0..6u8 {
+                        let (au, av, an) = face_axes(face);
+                        let _ = (au, av);
+                        let mut q = [x, y, z];
+                        q[an] = (q[an] as i32 + if face_positive(face) { 1 } else { -1 }) as usize;
+                        let front = s.get(q[0], q[1], q[2]);
+                        if t.is_opaque(front) {
+                            continue;
+                        }
+                        let want = vanilla_face_light(&s, face, [x as i32, y as i32, z as i32]);
+                        let got = smooth_light(&s, &Neighbors::default(), &t, [x, y, z], face, voxel::light(front));
+                        assert_eq!(got, want, "face {face} of ({x},{y},{z}): sky {} / block {} against vanilla's {} / {}", got >> 4, got & 15, want >> 4, want & 15);
+                        checked += 1;
+                        differs += usize::from(got != voxel::light(front));
+                    }
+                }
+            }
+        }
+        assert!(checked > 5000, "{checked} faces");
+        assert!(differs > checked / 2, "the smoothing changes most faces of a random field: {differs} of {checked}");
+    }
+
+    #[test]
+    fn smooth_light_leaves_a_uniform_field_alone_and_only_the_two_nearest_levels_take_it() {
+        let uniform = |x: usize, y: usize, z: usize| {
+            if y < 8 || (hash3(x, y, z, 9).is_multiple_of(9) && y < 14) { v(STONE) } else { voxel::pack(0, 0, 0xA7) }
+        };
+        let m = mesh(&section(uniform));
+        assert!(m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == FACE_UP).all(|q| q.7 == 0xA7), "a uniform light field has nothing to smooth");
+        // a step in the sky light across x = 16 over flat ground: the face at x = 15 (sky 4) takes a share of the 15 beside it at level 0 and 1, not at level 2
+        let step = |x: usize, y: usize, _z: usize| if y < 8 { v(STONE) } else { voxel::pack(0, 0, (if x >= 16 { 15 } else { 4 }) << 4) };
+        // (the top face of the column x: sky of the quad that holds (x, 10); the rows at the section's border have unknown cells beside them: not looked at)
+        let sky_of = |level: u8, x: u32| {
+            let m = mesh_section(&section_at(level, step), &Neighbors::default(), &table(), &|_, _| false);
+            let q: Vec<_> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|&(qx, qy, qz, w, h, f, ..)| f == FACE_UP && qy == 7 && (qx..qx + w).contains(&x) && (qz..qz + h).contains(&10)).collect();
+            assert_eq!(q.len(), 1);
+            q[0].7 >> 4
+        };
+        // (x = 14: 4 4 4; x = 15: (1 * 4 + 2 * 4 + 1 * 15) / 4 = 6.75; x = 16: (4 + 2 * 15 + 15) / 4 = 12.25; x = 17: 15)
+        assert_eq!([sky_of(0, 14), sky_of(0, 15), sky_of(0, 16), sky_of(0, 17)], [4, 7, 12, 15]);
+        assert_eq!([sky_of(1, 14), sky_of(1, 15), sky_of(1, 16), sky_of(1, 17)], [4, 7, 12, 15], "level 1 as well");
+        assert_eq!([sky_of(2, 14), sky_of(2, 15), sky_of(2, 16), sky_of(2, 17)], [4, 4, 15, 15], "level 2 keeps the one cell in front");
+    }
+
+    #[test]
+    fn random_sections_with_random_neighbours_mesh_at_every_level_without_a_panic() {
+        // L-f / L-g reach into the neighbours (the light's 3 x 3, the canopy's four layers): every level, every mix of present and absent sides
+        let palette = [0, STONE, LEAVES, LEAVES, WATER, GLASS, GRASS, TALLGRASS];
+        let make = |level: u8, k: u64| {
+            section_at(level, |x, y, z| {
+                let h = hash3(x, y, z, k);
+                let id = palette[(h % 8) as usize];
+                let l = ((h >> 8) % 256) as u8;
+                if id == 0 { voxel::pack(0, 0, l) } else { (v(id) & 0x00FF_FFFF) | u32::from(l) << 24 }
+            })
+        };
+        for level in 0..5u8 {
+            for round in 0..3u64 {
+                let a = make(level, 100 + round);
+                let sides_owned: Vec<Section> = (0..6).map(|i| make(level, 200 + i)).collect();
+                let mut sides = [None; 6];
+                for (i, s) in sides_owned.iter().enumerate() {
+                    if !(round + i as u64).is_multiple_of(3) {
+                        sides[i] = Some(s);
+                    }
+                }
+                let n = Neighbors { sides };
+                for m in [mesh_section(&a, &n, &table(), &|_, _| false), mesh_section_cut(&a, &n, &table(), &|_, _| false), mesh_section_morph(&a, &n, &table(), &|_, _| false)] {
+                    assert!(!m.solid.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

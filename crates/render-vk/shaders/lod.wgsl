@@ -95,6 +95,10 @@ struct Pc {
 
 // far-look slice: a voxel of more than FAR_SCALE blocks (level >= 1) draws its tile once over the face; its variation fades in between VAR_PX0 and VAR_PX1 pixels a voxel
 const FAR_SCALE: f32 = 1.5;
+// LOD-PT0718-B (L-g, user 2026-11-21): the leaves of the voxel sizes up to this (levels 0 .. 2: 1, 2, 4 blocks) have real inner faces behind their holes (mc-lod `leaf_layers`: 4, 3, 2 layers),
+// so they keep their holes (the filtered coverage, hashed) instead of the opaque far-leaf look, and their quads' depth field counts only the leaves behind the LAST drawn layer
+// (0 in front of it: one layer); from the next size on the shell is plain (opaque far leaves, the depth field = depth - 1).
+const LEAF_OPEN_SCALE: f32 = 4.0;
 const VAR_PX0: f32 = 1.0;
 const VAR_PX1: f32 = 4.0;
 // far leaves: the darkening a fill quartile of a coarse leaf voxel adds (opaque: the sparser the foliage, the darker the shade it shows)
@@ -814,10 +818,11 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let dims = textureDimensions(tile_tex);
         let lg = firstLeadingBit(dims.x);
         var blk = vec3<i32>(0);
-        if (foliage && !far) {
+        let open_leaf = foliage && in.qd.z <= LEAF_OPEN_SCALE;
+        if (foliage && (!far || open_leaf)) {
             blk = world_block(in);
         }
-        if (foliage && far) {
+        if (foliage && far && !open_leaf) {
             // far leaves (user 2026-11-18): opaque, the filtered colour shaded by what the holes show (frame.cam.w) and by the voxel's fill quartile; no hashed holes
             let fq = f32((in.word1 >> 2u) & 3u);
             col = vec4<f32>(col.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
@@ -828,7 +833,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             if (sc > 1.5) {
                 fill = 1.0 - f32((in.word1 >> 2u) & 3u) * 0.25;
             }
-            let layers = select(min(1.0 + frame.camf.w * f32(in.leaf + 1u) * sc * fill, LEAF_LAYERS_MAX), 1.0, is_card);
+            // (levels 0 .. 2: the field counts the leaves behind the last drawn layer, 0 = none; the plain shell: depth - 1)
+            let behind = select(f32(in.leaf + 1u), f32(in.leaf), open_leaf);
+            let layers = select(min(1.0 + frame.camf.w * behind * sc * fill, LEAF_LAYERS_MAX), 1.0, is_card);
             let tp = (vec2<f32>(in.anchor) + in.uvb) * edge_texels;
             let plane = plane_of(blk, in.face);
             if (tier_a) {
