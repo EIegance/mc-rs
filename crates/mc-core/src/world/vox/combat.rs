@@ -96,6 +96,9 @@ pub type AlertCell = (i64, (i32, i32, i32));
 /// A guard answering an alert: (village id, the cell, when it chose).
 pub type Goer = (i32, (i32, i32, i32), i64);
 
+/// A path verdict of a guard on a monster: (until, the monster's position, the guard's position).
+pub type Unreach = (i64, [f64; 3], [f64; 3]);
+
 /// The runtime of this file (`VoxRuntime.combat`; never saved).
 #[derive(Clone, Debug, Default)]
 pub struct CombatRt {
@@ -112,7 +115,7 @@ pub struct CombatRt {
     /// (guard, monster) -> until: a target the patrol leash dropped.
     pub shun: HashMap<(u64, u64), i64>,
     /// (guard, monster) -> (until, the monster's position, the guard's position): the monster had no path to it at the last search (M1); valid while neither has moved on.
-    pub unreach: HashMap<(u64, u64), (i64, [f64; 3], [f64; 3])>,
+    pub unreach: HashMap<(u64, u64), Unreach>,
     /// Path searches of the guards' picks and spread checks so far (the tests read it).
     pub searches: u64,
     /// Hand-overs so far (a guard let its target go for another): the tests read it.
