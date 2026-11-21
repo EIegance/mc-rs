@@ -311,30 +311,46 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
     )
 }
 
-/// The numbers for the report (`DEFEND_REPORT=1` prints them as the failure; `DEFEND_REPORT=2` adds the examples and the timelines).
-#[test]
-fn voxdefend_report_deaths_per_scenario_and_seed() {
+/// The numbers of one scenario for the report: five seeds, one line each and the total; `DEFEND_REPORT=2` adds the examples and the timeline of seed `DEFEND_SEED`
+/// (default 1), cut to what the test summary keeps. Prints as the failure, like `voxcombat_siege_...` (a passing test's output is hidden).
+fn report(name: &str, scn: Scn, limit: i64) {
     let Ok(rep) = std::env::var("DEFEND_REPORT") else { return };
-    let only = std::env::var("DEFEND_ONLY").ok();
+    let want: u64 = std::env::var("DEFEND_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mut lines = vec![];
-    for (name, scn, limit) in [("night", Scn::Night, 4500), ("complex", Scn::Complex, 4500), ("siege", Scn::Siege, 5000)] {
-        if only.as_deref().is_some_and(|o| o != name) {
-            continue;
+    let mut extra = vec![];
+    let (mut vd, mut gd, mut nd, mut idle, mut stuck) = (0, 0, 0, 0, 0);
+    for seed in 1..=5u64 {
+        let o = scenario(scn, seed, limit);
+        vd += o.villagers_dead;
+        gd += o.guards_dead;
+        nd += o.near_dead;
+        idle += o.idle_no_target;
+        stuck += o.stuck_target;
+        lines.push(line(name, seed, &o));
+        if rep == "2" && seed == want {
+            extra.extend(o.examples.iter().map(|e| format!("  {e}")));
+            extra.extend(o.left.iter().map(|e| format!("  left {e}")));
+            extra.extend(o.timeline.iter().map(|e| format!("  {e}")));
         }
-        let (mut vd, mut gd, mut nd) = (0, 0, 0);
-        for seed in 1..=5u64 {
-            let o = scenario(scn, seed, limit);
-            vd += o.villagers_dead;
-            gd += o.guards_dead;
-            nd += o.near_dead;
-            lines.push(line(name, seed, &o));
-            if rep == "2" {
-                lines.extend(o.examples.iter().map(|e| format!("    {e}")));
-                lines.extend(o.left.iter().map(|e| format!("    left {e}")));
-                lines.extend(o.timeline.iter().map(|e| format!("    {e}")));
-            }
-        }
-        lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd}"));
     }
-    panic!("REPORT\n{}", lines.join("\n"));
+    lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd} idle {idle} stuck {stuck}"));
+    extra.truncate(26);
+    lines.extend(extra);
+    let text: Vec<String> = lines.iter().map(|l| l.chars().take(260).collect()).collect();
+    panic!("REPORT\n{}", text.join("\n"));
+}
+
+#[test]
+fn voxdefend_report_night() {
+    report("night", Scn::Night, 4500);
+}
+
+#[test]
+fn voxdefend_report_complex() {
+    report("complex", Scn::Complex, 4500);
+}
+
+#[test]
+fn voxdefend_report_siege() {
+    report("siege", Scn::Siege, 5000);
 }
