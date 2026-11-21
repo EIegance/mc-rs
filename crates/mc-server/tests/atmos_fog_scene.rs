@@ -46,8 +46,8 @@ fn build_the_scene() {
             };
             let mut host = Host::open(cfg, |_, _| {}).expect("opens");
             let w = &mut host.server.world;
-            for cx in -2..=14 {
-                for cz in -2..=12 {
+            for cx in -2..=21 {
+                for cz in -2..=21 {
                     w.load_chunk(cx, cz);
                 }
             }
@@ -78,7 +78,7 @@ fn build_the_scene() {
                 }
             }
             let tunnel_biome = w.get_biome(-6, z0).name;
-            // the border: a column x where the 10 columns to the left are one biome A and the 10 to the right one other biome B, both dry land of about
+            // the border: a column x where the 16 columns to the left are one biome A and the 10 to the right one other biome B, both dry land of about
             // the same height, along a stretch of 9 rows of z; away from the tunnel (z >= 40)
             let dry_top = |w: &mut mc_core::world::World, x: i32, z: i32| -> Option<i32> {
                 let c = w.chunk(x >> 4, z >> 4)?;
@@ -87,21 +87,21 @@ fn build_the_scene() {
                 (top >= 64 && b != 8 && b != 9).then_some(top)
             };
             let mut found: Option<(i32, i32, &'static str, &'static str)> = None;
-            'scan: for z in (40..180).step_by(4) {
-                for x in 20..230 {
+            'scan: for z in (40..330).step_by(4) {
+                for x in 20..340 {
                     let a = w.get_biome(x, z).name;
                     let b = w.get_biome(x + 1, z).name;
                     if a == b || b == tunnel_biome {
                         continue;
                     }
-                    let clean = (1..=10).all(|i| w.get_biome(x - i + 1, z).name == a && w.get_biome(x + i, z).name == b)
-                        && (-4..=4).all(|dz| w.get_biome(x, z + dz).name == a && w.get_biome(x + 1, z + dz).name == b);
+                    let clean = (1..=16).all(|i| w.get_biome(x - i + 1, z).name == a && w.get_biome(x + i, z).name == b)
+                        && (-3..=3).all(|dz| w.get_biome(x, z + dz).name == a && w.get_biome(x + 1, z + dz).name == b);
                     if !clean {
                         continue;
                     }
-                    let (ta, tb) = (dry_top(w, x - 26, z), dry_top(w, x + 20, z));
+                    let (ta, tb) = (dry_top(w, x - 14, z), dry_top(w, x + 14, z));
                     if let (Some(ta), Some(tb)) = (ta, tb) {
-                        if (ta - tb).abs() <= 6 && dry_top(w, x, z).is_some() {
+                        if (ta - tb).abs() <= 8 && dry_top(w, x, z).is_some() {
                             found = Some((x, z, a, b));
                             break 'scan;
                         }
@@ -110,16 +110,16 @@ fn build_the_scene() {
             }
             let (bx, bz, a_name, b_name) = found.expect("a clean dry border in the loaded chunks");
             let top = |w: &mut mc_core::world::World, x: i32, z: i32| dry_top(w, x, z).unwrap_or(70);
-            let (ya, yb, yc) = (top(w, bx - 26, bz), top(w, bx, bz), top(w, bx + 20, bz));
+            let (ya, yb, yc) = (top(w, bx - 14, bz), top(w, bx, bz), top(w, bx + 14, bz));
             let eyes = format!(
                 "a {} {} {}\nborder {} {} {}\nb {} {} {}\ndeep -6.5 -97 8.5\n",
-                bx - 26,
+                bx - 14,
                 ya + 2,
                 bz,
                 bx,
                 yb + 2,
                 bz,
-                bx + 20,
+                bx + 14,
                 yc + 2,
                 bz
             );
