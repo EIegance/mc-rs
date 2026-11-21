@@ -1311,7 +1311,7 @@ mod tests {
             assert_eq!(ys, (16 - layers as u32..16).collect::<Vec<_>>(), "level {level}");
             for &(y, d) in &up {
                 let last = y == 16 - layers as u32;
-                let expect = if layers == 1 { 4 } else if last { 4 } else { 1 };
+                let expect = if layers == 1 || last { 4 } else { 1 };
                 assert_eq!(d, expect, "level {level}, plane {y}: depth + 1");
             }
             for face in [FACE_DOWN, FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST] {
@@ -1386,7 +1386,7 @@ mod tests {
     }
 
     fn hash3(x: usize, y: usize, z: usize, k: u64) -> u64 {
-        let mut h = (x as u64) * 0x9E37_79B9 ^ (y as u64) * 0x85EB_CA6B ^ (z as u64) * 0xC2B2_AE35 ^ k.wrapping_mul(0x27D4_EB2F);
+        let mut h = ((x as u64) * 0x9E37_79B9) ^ ((y as u64) * 0x85EB_CA6B) ^ ((z as u64) * 0xC2B2_AE35) ^ k.wrapping_mul(0x27D4_EB2F);
         h ^= h >> 15;
         h = h.wrapping_mul(0x2C1B_3C6D);
         h ^ (h >> 13)
@@ -1395,7 +1395,7 @@ mod tests {
     #[test]
     fn a_face_takes_the_light_vanillas_smooth_lighting_gives_its_middle() {
         // L-f: random blocks that block light in a random light field: every face of every exposed voxel, the CPU mirror of the real chunks' corner rule
-        let blocks = |x: usize, y: usize, z: usize| hash3(x, y, z, 1) % 5 == 0;
+        let blocks = |x: usize, y: usize, z: usize| hash3(x, y, z, 1).is_multiple_of(5);
         let s = section(|x, y, z| {
             let l = (hash3(x, y, z, 2) % 16) as u8;
             let b = (hash3(x, y, z, 3) % 16) as u8;
@@ -1435,7 +1435,7 @@ mod tests {
     #[test]
     fn smooth_light_leaves_a_uniform_field_alone_and_only_the_two_nearest_levels_take_it() {
         let uniform = |x: usize, y: usize, z: usize| {
-            if y < 8 || hash3(x, y, z, 9) % 9 == 0 && y < 14 { v(STONE) } else { voxel::pack(0, 0, 0xA7) }
+            if y < 8 || (hash3(x, y, z, 9).is_multiple_of(9) && y < 14) { v(STONE) } else { voxel::pack(0, 0, 0xA7) }
         };
         let m = mesh(&section(uniform));
         assert!(m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == FACE_UP).all(|q| q.7 == 0xA7), "a uniform light field has nothing to smooth");
