@@ -57,7 +57,7 @@ fn two_archers_and_two_swordsmen_against_a_hunting_creeper() {
     let c = monster(&mut w, MobKind::Creeper, 28.5, 61.0, 0.5, true);
     let mut ids = vec![a1, a2, s1, s2, c];
     ids.extend(&folk);
-    let mut printed = 0;
+    let (mut printed, mut last, mut targeted, mut end) = (0, -100, false, 0);
     let mut closest_sword = f64::MAX;
     for t in 0..900 {
         run(&mut w, NIGHT + t, 1);
@@ -67,12 +67,16 @@ fn two_archers_and_two_swordsmen_against_a_hunting_creeper() {
         for s in [s1, s2] {
             closest_sword = closest_sword.min(flat_dist(&w, s, c));
         }
+        targeted |= [a1, a2].iter().any(|&a| target_of(&w, a) == Some(c));
         let shooting = [a1, a2].iter().any(|&a| target_of(&w, a) == Some(c) && mob(&w, a).is_some_and(|m| m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW)));
-        if shooting && printed < 2 && t % 25 == 0 {
+        if shooting && printed < 2 && t - last >= 20 {
             eprintln!("SCENE t{t} {}", scene_dump(&w, &ids));
             printed += 1;
+            last = t;
         }
+        end = t;
     }
+    assert!(targeted, "an archer took the creeper as its target (alive at {end}: {})", alive(&w, c));
     assert!(printed >= 1, "an archer shot at the creeper");
     assert!(folk.iter().chain([&a1, &a2, &s1, &s2]).all(|&v| alive(&w, v)), "nobody died");
     assert!(closest_sword >= 4.0, "the swordsmen never ran up to it: {closest_sword:.1}");
