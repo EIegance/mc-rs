@@ -8,7 +8,7 @@ use super::threat::debug::Variant;
 use super::walk_tests::{at, put};
 use super::*;
 use crate::entity::{Goal, PathMob, TargetGoal, TargetKind};
-use crate::vox_ext::threat::{self as th, Entry, Kind};
+use crate::vox_ext::threat::Kind;
 use crate::vox_ext::types::{duty, flag};
 
 struct Lcg(u64);
@@ -149,7 +149,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if scn == Scn::Complex {
         complex_terrain(&mut w);
     }
-    let (gids, vids) = populate(&mut w, 7);
+    let (gids, vids) = populate(&mut w, if scn == Scn::Siege { 4 + (seed as usize) % 4 } else { 7 });
     w.ambient_darkness = 11;
     let start = if scn == Scn::Siege { 13990 } else { 13490 };
     run(&mut w, 11990, start - 11990);
@@ -185,6 +185,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut low: std::collections::HashSet<u64> = Default::default();
     let mut ex_seen: std::collections::HashSet<(u64, u8)> = Default::default();
     let mut siege_started = false;
+    let home_limit = f64::from(w.vox.as_ref().unwrap().villages[0].radius + 16);
     let mut last_pos: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
     for t in 0..limit {
         if scn == Scn::Siege && !siege_started && t == 5 {
@@ -192,15 +193,6 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             match w.vox_debug_start(0, Kind::Siege, Variant::Auto) {
                 Err(e) => out.examples.push(format!("siege start refused: {e}")),
                 Ok(m) => out.examples.push(m),
-            }
-            // (a horde the village's size would not send on day 0: a bigger and mixed one, differing per seed)
-            let k = seed as i32;
-            if let Some(v) = w.vox.as_mut() {
-                let t = &mut v.villages[0].threat;
-                let a = th::Assault { zombies: 6 + k, skeletons: 2 + k % 3, spiders: k % 2 + 1, creepers: i32::from(k % 2 == 0), witches: i32::from(k >= 4), live: 16, entry: Entry::Open, ..t.assault };
-                t.assault = a;
-                t.points = a.points();
-                t.points_left = a.points();
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
@@ -250,7 +242,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             if v.is_some_and(|v| v.flags & flag::SLEEPING_NOW != 0) {
                 continue;
             }
-            let near = live.iter().filter_map(|&i| mob(&w, i).map(|o| (i, o))).filter(|(_, o)| ((o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2)).sqrt() <= 20.0 && (o.base.y - m.base.y).abs() < 8.0).min_by(|a, b| {
+            let near = live.iter().filter_map(|&i| mob(&w, i).map(|o| (i, o))).filter(|(_, o)| ((o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2)).sqrt() <= 16.0 && (o.base.y - m.base.y).abs() < 8.0 && o.base.x.hypot(o.base.z) <= home_limit).min_by(|a, b| {
                 let d = |o: &PathMob| (o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2);
                 d(a.1).total_cmp(&d(b.1))
             });
@@ -326,14 +318,15 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
         o.cleared_at,
         o.left.len(),
         o.idle_no_target,
-        o.stuck_target
+        o.stuck_target,
+        o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }
 
@@ -366,7 +359,7 @@ fn report(name: &str, scn: Scn, limit: i64) {
     lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd} idle {idle} stuck {stuck}"));
     extra.truncate(30);
     lines.extend(extra);
-    let text: Vec<String> = lines.iter().map(|l| l.chars().take(260).collect()).collect();
+    let text: Vec<String> = lines.iter().map(|l| l.chars().take(330).collect()).collect();
     panic!("REPORT\n{}", text.join("\n"));
 }
 
