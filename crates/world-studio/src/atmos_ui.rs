@@ -228,7 +228,9 @@ pub fn stem_of(title: &str) -> String {
     for c in title.trim().chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
-        } else if matches!(c, ' ' | '-' | '_') && !out.ends_with('-') && !out.is_empty() {
+        } else if c == '_' {
+            out.push('_');
+        } else if matches!(c, ' ' | '-') && !out.ends_with('-') && !out.is_empty() {
             out.push('-');
         }
     }
@@ -563,7 +565,7 @@ impl AtmosPage {
                 "time" => self.controls.settings.time = v.parse().unwrap_or(6000),
                 "weather" => {
                     self.controls.settings.weather = match v {
-                        "rain" => Weather::Rain,
+                        "rain" | "snow" => Weather::Rain,
                         "thunder" => Weather::Thunder,
                         _ => Weather::Clear,
                     }
