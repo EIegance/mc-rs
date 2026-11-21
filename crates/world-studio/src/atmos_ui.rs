@@ -580,6 +580,12 @@ impl AtmosPage {
                     }
                 }
                 "bed" => self.controls.bed_spec = Some(v.replace(',', ";")),
+                // "border=3" starts the fly camera 3 blocks before the border, "border=20,walk" 20 blocks before it and walking on
+                "border" => {
+                    let mut it = v.split(',');
+                    let before = it.next().and_then(|n| n.trim().parse().ok()).unwrap_or(20);
+                    self.controls.start_border = Some((before, it.next().is_some_and(|w| w.trim() == "walk")));
+                }
                 _ => {}
             }
         }

@@ -516,11 +516,13 @@ pub struct Controls {
     pub walking: f32,
     /// MC_STUDIO_ATMOS `bed=`: a 3D view spec, applied once.
     pub bed_spec: Option<String>,
+    /// Start on the border instead of the middle: (blocks before it, whether the camera walks on). Used once the ground is made.
+    pub start_border: Option<(i32, bool)>,
 }
 
 impl Default for Controls {
     fn default() -> Self {
-        Controls { settings: Settings::default(), biome: None, radius_chunks: 3, walking: 0.0, bed_spec: None }
+        Controls { settings: Settings::default(), biome: None, radius_chunks: 3, walking: 0.0, bed_spec: None, start_border: None }
     }
 }
 
@@ -557,6 +559,7 @@ impl AtmosBed {
     pub fn new() -> Self {
         let mut v3 = crate::view3d::View3d::new();
         v3.set_area(BED_N, 7, 17);
+        v3.set_compact_options(true);
         AtmosBed { v3, last_force: None, stand_pending: true, own_world: false }
     }
 
@@ -633,7 +636,7 @@ impl AtmosBed {
             }
             if ui.button("Cross the border").on_hover_text("The fly camera 20 blocks before the edge of the forced biome, then it walks across (6 blocks a second)").clicked() {
                 if let Some(b) = ctl.biome {
-                    if self.v3.atmos_border(b) {
+                    if self.v3.atmos_border(b, 20) {
                         ctl.walking = 9.0;
                         self.stand_pending = false;
                     }
@@ -662,6 +665,18 @@ impl AtmosBed {
         if self.v3.atmos_bands != inp.bands {
             self.v3.atmos_bands = inp.bands.to_vec();
         }
+        if self.stand_pending {
+            let done = match (ctl.start_border, ctl.biome) {
+                (Some((before, _)), Some(b)) => self.v3.atmos_border(b, before),
+                _ => self.v3.atmos_stand(),
+            };
+            if done {
+                self.stand_pending = false;
+                if let Some((_, walk)) = ctl.start_border.take() {
+                    ctl.walking = if walk { 9.0 } else { 0.0 };
+                }
+            }
+        }
         if ctl.walking > 0.0 && self.v3.is_fly() {
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             self.v3.atmos_walk(dt);
@@ -670,15 +685,12 @@ impl AtmosBed {
         } else {
             ctl.walking = 0.0;
         }
-        if self.stand_pending && self.v3.atmos_stand() {
-            self.stand_pending = false;
-        }
-        let vin = crate::view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed: inp.map_seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None, gizmo: None };
-        self.v3.show(ui, &vin, None);
         let readout = self.v3.atmos.readout();
         if !readout.is_empty() {
             ui.label(readout);
         }
+        let vin = crate::view3d::Input { gen: inp.gen, hash: inp.hash, valid: inp.valid, seed: inp.map_seed, pick: None, map_centre: (0, 0), ore_focus: None, cfg: inp.cfg, real: None, gizmo: None };
+        self.v3.show(ui, &vin, None);
         if self.v3.progress().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
