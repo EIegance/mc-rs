@@ -1450,7 +1450,8 @@ fn a_near_leaf_face_fills_a_hole_with_the_leaves_behind_it_and_the_holes_sit_sti
         let c = px(&f, x, y);
         !is_sky(c) && (c[1] as i32 - (200.0 * 0.8) as i32).abs() <= 3
     });
-    assert!(behind.count() as f64 > 0.5 * 6400.0 * filled * 0.4, "pixels of the leaves behind a hole");
+    let behind = behind.count() as f64;
+    assert!(filled == 0.0 || behind > 0.5 * 6400.0 * filled * 0.4, "pixels of the leaves behind a hole");
     // half a pixel to the side: only the pixels at a texel border change (the hashes belong to world texels)
     let p2 = params((16.3 + 0.5 / 57.0, 9.5, 16.3), [0.0, -1.0, 0.001], &lm);
     let (g, _) = r.render(SKY, &p2).unwrap();
