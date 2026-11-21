@@ -10,20 +10,20 @@ use super::*;
 use crate::vox_ext::threat::damage;
 use crate::vox_ext::types::flag;
 
-const NIGHT: i64 = 13_490;
-const MORNING: i64 = 24_000 * 20 + 3_000;
+pub(super) const NIGHT: i64 = 13_490;
+pub(super) const MORNING: i64 = 24_000 * 20 + 3_000;
 
-fn rt(w: &World) -> &MenaceRt {
+pub(super) fn rt(w: &World) -> &MenaceRt {
     &w.vox.as_ref().unwrap().rt.menace
 }
 
-fn give_kit(w: &mut World, post: [i32; 3]) {
+pub(super) fn give_kit(w: &mut World, post: [i32; 3]) {
     let v = w.vox.as_mut().unwrap();
     v.store_put(post, Prof::Guard.id(), &ItemStack::new(BOW, 1, 0));
     v.store_put(post, Prof::Guard.id(), &ItemStack::new(ARROW, 64, 0));
 }
 
-fn flat_dist(w: &World, a: u64, b: u64) -> f64 {
+pub(super) fn flat_dist(w: &World, a: u64, b: u64) -> f64 {
     let (p, q) = (at(w, a), at(w, b));
     ((p.0 - q.0).powi(2) + (p.2 - q.2).powi(2)).sqrt()
 }
@@ -129,7 +129,7 @@ fn a_villager_flees_a_hissing_creeper_and_stays_put_without_the_rules() {
 }
 
 /// The creeper's blast of the crater test: the house of `house()` (planks, roof at y 64, a door at x 19), a guard of the village and two masons.
-fn crater_world() -> (World, Vec<u64>) {
+pub(super) fn crater_world() -> (World, Vec<u64>) {
     let mut w = village_world();
     house(&mut w);
     guard_at(&mut w, [6, 61, -6], 12.5, -3.5, 3, None);
@@ -150,7 +150,7 @@ fn crater_world() -> (World, Vec<u64>) {
     (w, masons)
 }
 
-fn creeper_blows_at(w: &mut World, x: f64, z: f64) {
+pub(super) fn creeper_blows_at(w: &mut World, x: f64, z: f64) {
     let mut m = w.new_animal(MobKind::Creeper, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     m.living.creeper_fuse = Some(m.creeper_fuse_time - 1);
@@ -171,7 +171,7 @@ fn snapshot(w: &mut World) -> Vec<((i32, i32, i32), i32, i32)> {
     v
 }
 
-fn ledger(w: &World) -> Vec<damage::Entry> {
+pub(super) fn ledger(w: &World) -> Vec<damage::Entry> {
     w.vox.as_ref().unwrap().villages[0].threat.ledger.entries.clone()
 }
 

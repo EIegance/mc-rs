@@ -98,6 +98,8 @@ mod defend_tests;
 #[cfg(test)]
 mod menace_tests;
 #[cfg(test)]
+mod menace_scene_tests;
+#[cfg(test)]
 mod fisher_tests;
 #[cfg(test)]
 mod doors_tests;
