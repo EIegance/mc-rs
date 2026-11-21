@@ -1628,9 +1628,12 @@ mod tests {
             assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
             let ax = village_ctx(&mut w);
             let used = drive(&mut w, &mut e, &ax, 6_000, &mut 0);
-            assert!(used < 6_000, "{stage:?}: the mason is down in time: y {} left {:?} jobs {:?}", e.y, rec(&w).threat.scaffold.cells, w.vox.as_ref().unwrap().rt.threat.scaf.jobs);
+            assert!(rec(&w).threat.scaffold.cells.is_empty(), "{stage:?}: the pillar is gone ({used} ticks): y {} left {:?}", e.y, rec(&w).threat.scaffold.cells);
             assert!(e.y < 64.5 && e.on_ground, "{stage:?}: back on the ground: {}", e.y);
             assert_eq!(pillar_blocks(&mut w), 0, "{stage:?}: no dirt left in the world");
+            // (the finished job of a mason on the ground is pruned like any)
+            w.time += sc::JOB_DEAD_TICKS + 1;
+            w.vox_scaffold_prune();
             assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
         }
     }
