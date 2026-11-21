@@ -1859,6 +1859,16 @@ impl MeshQueue {
         self.state.get(&(key.0, key.2)).is_some_and(|c| self.in_span(key.1) && c[self.iy(key.1)].is_empty())
     }
 
+    /// LOD-PT0718-A (L-a): whether every section of the column from the lowest one up to section row `top_sy` (a section index, `y >> 4`) has been compiled. The distant terrain's cover
+    /// mask hides its fragments over a column once the exact renderer has a mesh there; a column whose ground spans two section rows (a shore at sea level, a river bank, a dune
+    /// on the 64-block row boundary) has a mesh as soon as one of them is compiled, and the other's half of the ground was a hole (the LOD hidden, the real mesh not there yet).
+    #[cfg(any(feature = "vulkan", test))]
+    pub fn column_compiled_to(&self, x: i32, z: i32, top_sy: i32) -> bool {
+        let Some(st) = self.state.get(&(x, z)) else { return false };
+        let n = (top_sy - self.sy_min + 1).clamp(0, self.sy_count) as usize;
+        st.iter().take(n).all(|s| s.compiled)
+    }
+
     /// `MC_MESH_ORDER_LOG`: the bits (per section y) of a column: dirty, held by the gate, compiled, compiled with both layers empty.
     pub fn column_flags(&self, x: i32, z: i32) -> [u64; 4] {
         let dirty = self.col_index.get(&(x, z)).map_or(0, |&i| self.cols[i as usize].mask);
@@ -2285,6 +2295,23 @@ mod tests {
         assert!(!m.is_visible((5, 3, 5)) && m.is_visible((1, 3, 1)) && m.is_visible((9, 3, 9)));
         m.prune_columns(|x, _| x == 5);
         assert!(m.is_visible((5, 3, 5)));
+    }
+
+    /// LOD-PT0718-A (L-a): a column is compiled up to a row only when every section of it up to that row is.
+    #[test]
+    fn a_column_is_compiled_to_a_row_only_when_every_section_up_to_it_is() {
+        let mut m = q();
+        assert!(!m.column_compiled_to(3, 5, 4), "a column nothing was compiled in");
+        m.compiled((3, 3, 5), false);
+        let lo = m.sy_min;
+        assert!(!m.column_compiled_to(3, 5, 4), "rows {lo}..=2 and 4 are not");
+        for y in lo..=4 {
+            m.compiled((3, y, 5), y == 4);
+        }
+        assert!(m.column_compiled_to(3, 5, 4), "all of them, an empty section too");
+        assert!(!m.column_compiled_to(3, 5, 5), "row 5 is not");
+        assert!(m.column_compiled_to(3, 5, lo - 3), "nothing is asked below the lowest row");
+        assert!(!m.column_compiled_to(4, 5, 4), "another column");
     }
 
     #[test]

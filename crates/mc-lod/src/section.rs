@@ -87,6 +87,21 @@ pub fn derived_fill(v: Voxel, table: &ClassTable) -> u8 {
     }
 }
 
+/// The snow layer block (`Block.snow`): 1 to 8 eighths of a block, by the low three bits of its metadata.
+pub const SNOW_LAYER: u16 = 78;
+
+/// LOD-PT0718-A (L-d): the fill of a level-0 voxel when the section holds no plane: [`derived_fill`], except a snow layer, which is as full as its height (`(meta & 7) + 1`
+/// eighths): the real block is 1/8 of a block tall, not a cube. (A level-0 plane is never stored, so this is the only place a level-0 fill comes from; the mips above take
+/// the mean of it, so a coarse voxel of ground under snow is as high as the real surface.)
+#[inline]
+pub fn derived_fill_l0(v: Voxel, table: &ClassTable) -> u8 {
+    if voxel::block_id(v) == SNOW_LAYER && table.is_opaque(v) {
+        ((((voxel::meta(v) & 7) as u32 + 1) * FILL_FULL as u32 + 4) / 8) as u8
+    } else {
+        derived_fill(v, table)
+    }
+}
+
 /// Stable 32-bit hash of the voxels (FNV-1a over the words, folded). The same content gives the same value on every platform and build.
 pub fn content_hash(v: &Voxels) -> u32 {
     const PRIME: u64 = 0x0000_0100_0000_01B3;
@@ -176,7 +191,16 @@ impl Section {
     pub fn fill_at(&self, i: usize, table: &ClassTable) -> u8 {
         match &self.fill {
             Some(f) => f[i],
+            None if self.key.level() == 0 => derived_fill_l0(self.get_index(i), table),
             None => derived_fill(self.get_index(i), table),
+        }
+    }
+
+    /// LOD-PT0718-A: whether the section holds a block with this id (a quick scan; one compare for a uniform section).
+    pub fn has_block(&self, id: u16) -> bool {
+        match &self.voxels {
+            Voxels::Uniform(v) => !voxel::is_air(*v) && voxel::block_id(*v) == id,
+            Voxels::Dense(d) => d.iter().any(|&v| !voxel::is_air(v) && voxel::block_id(v) == id),
         }
     }
 
@@ -184,6 +208,7 @@ impl Section {
     pub fn fill_dense(&self, table: &ClassTable) -> Vec<u8> {
         match &self.fill {
             Some(f) => f.to_vec(),
+            None if self.key.level() == 0 => (0..SECTION_VOLUME).map(|i| derived_fill_l0(self.get_index(i), table)).collect(),
             None => (0..SECTION_VOLUME).map(|i| derived_fill(self.get_index(i), table)).collect(),
         }
     }

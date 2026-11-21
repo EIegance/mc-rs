@@ -66,6 +66,28 @@ pub fn class_table() -> &'static ClassTable {
     })
 }
 
+/// LOD-PT0718-A (L-b, L-c): the biome of each column (`z << 4 | x`) of a real chunk as the tint of its top block reads it: the band cell holding the top block (the block under the
+/// height map) when the chunk has cells there and the client has the id's definition (`block_renderer::biome_tint_at`), else the column's biome. The distant terrain's tint clipmap
+/// is fed with this, so its colours at the seam are the real chunks' own. Without cells (every vanilla world) this is `chunk.biomes`.
+pub fn tint_biomes(chunk: &Chunk) -> Vec<u8> {
+    let Some(cells) = chunk.biome3d.as_ref().filter(|c| !c.is_empty() && crate::client_bands::count() > 0) else { return chunk.biomes.clone() };
+    let mut out = chunk.biomes.clone();
+    if out.len() < 256 {
+        return out;
+    }
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let y = chunk.get_height(x, z) - 1;
+            if let Some(id) = cells.get(x, y, z) {
+                if crate::client_bands::get(id).is_some() {
+                    out[(z << 4 | x) as usize] = id;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// One chunk, voxelized: the slabs of every section row of its bounds (`None`: no block in that row).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkColumn {
@@ -103,6 +125,8 @@ pub struct ChunkSnapshot {
     pub z: i32,
     bounds: WorldBounds,
     biomes: [u8; 256],
+    /// LOD-PT0718-A: the 3D biome cells (band biomes) of the chunk, kept only when the client has a definition for some id in them (the voxels' biome is then the cell's).
+    cells: Option<Box<crate::band_cells::BiomeCells>>,
     /// Non-empty sections by their index (`y >> 4`).
     sections: BTreeMap<i32, ChunkSection>,
 }
@@ -126,7 +150,33 @@ impl ChunkSnapshot {
             // (255: not computed yet; plains)
             *slot = chunk.biomes.get(i).copied().filter(|&b| b != 255).unwrap_or(1);
         }
-        ChunkSnapshot { x: chunk.x, z: chunk.z, bounds: b, biomes, sections }
+        // (the real renderer tints a block by the cell it stands in, where the chunk has cells and the client has the id's definition; a world without band biomes has neither)
+        let cells = chunk.biome3d.as_ref().filter(|c| !c.is_empty() && crate::client_bands::count() > 0).cloned();
+        ChunkSnapshot { x: chunk.x, z: chunk.z, bounds: b, biomes, cells, sections }
+    }
+
+    /// LOD-PT0718-A (L-b, L-c): for the 16-block section `sy16`, the biome of each of its 64 cells (index [`crate::band_cells::cell_index`]) that has a band id the client
+    /// has a definition for: those voxels carry the cell's id (the tint colours of the real chunks' blocks, `block_renderer::biome_tint_at`), the others the column's biome.
+    /// `None` when no cell of the section is usable.
+    fn usable_cells(&self, sy16: i32) -> Option<[u8; 64]> {
+        let cells = self.cells.as_ref()?;
+        if !cells.has_section(sy16) {
+            return None;
+        }
+        let (mut out, mut any) = ([crate::band_cells::NO_CELL; 64], false);
+        let mut known: [Option<bool>; 256] = [None; 256];
+        for cy in 0..4 {
+            for cz in 0..4 {
+                for cx in 0..4 {
+                    let Some(id) = cells.get(cx * 4, sy16 * 16 + cy * 4, cz * 4) else { continue };
+                    if *known[id as usize].get_or_insert_with(|| crate::client_bands::get(id).is_some()) {
+                        out[crate::band_cells::cell_index(cx * 4, cy * 4, cz * 4)] = id;
+                        any = true;
+                    }
+                }
+            }
+        }
+        any.then_some(out)
     }
 
     /// Sections kept (those with a block).
@@ -143,6 +193,7 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
         // (the half section without blocks, that is not in the snapshot, is air under the open sky: `voxel::OPEN_AIR`, with the column's biome)
         let slab = out.get_or_insert_with(|| (0..SLAB_VOLUME).map(|i| voxel::pack(0, snap.biomes[i & 255], 0xF0)).collect());
         let base = half * 4096;
+        let cell_ids = snap.usable_cells(sy * 2 + half as i32);
         let (data, blk_light): (&[u8], &[u8]) = (&sec.data, &sec.block_light);
         let sky_arr = sec.sky_light.as_deref();
         for i in 0..4096usize {
@@ -154,7 +205,14 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
                 None => 0,
             };
             let light = sky << 4 | nib(blk_light, i);
-            slab[base + i] = voxel::pack(state, snap.biomes[i & 255], light);
+            let biome = match &cell_ids {
+                Some(c) => match c[crate::band_cells::cell_index(i as i32 & 15, (i >> 8) as i32, (i as i32 >> 4) & 15)] {
+                    crate::band_cells::NO_CELL => snap.biomes[i & 255],
+                    id => id,
+                },
+                None => snap.biomes[i & 255],
+            };
+            slab[base + i] = voxel::pack(state, biome, light);
         }
     }
     out.map(Vec::into_boxed_slice)
@@ -648,5 +706,118 @@ mod tests {
         assert_eq!(s.get(3, 3, 3), voxel::KNOWN_AIR);
         assert_ne!(s.get(3, 3, 3), voxel::OPEN_AIR);
         assert_eq!(s.get(20, 3, 20), voxel::OPEN_AIR, "the quarter no chunk wrote stays no data");
+    }
+
+    /// LOD-PT0718-A (L-b, L-c): a voxel in a band cell the client has a definition for carries the cell's id, so the tint clipmap reads the band's colours; a cell without a
+    /// definition, a chunk without cells and a world without definitions keep the column biome.
+    #[test]
+    fn a_voxel_in_a_defined_band_cell_carries_the_cells_biome() {
+        let _g = crate::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = floor_chunk(0, 0, 39);
+        c.biomes = vec![1; 256];
+        let mut cells = crate::band_cells::BiomeCells::new();
+        // the cell x 0..3, z 0..3, y 36..39 (section 2, cell row 1) is band 200 (defined); the cell x 4..7 of the same row is band 201 (no definition)
+        cells.set(0, 36, 0, 200);
+        cells.set(4, 36, 0, 201);
+        c.biome3d = Some(Box::new(cells));
+        let band = crate::client_bands::ClientBand { biome: crate::biome::Biome::by_id(1).unwrap(), grass: 0x11_2233, foliage: 0x44_5566, water: 0x77_8899, sky: 0, fog: 0 };
+        let biome_at = |col: &ChunkColumn, x: usize, y: usize, z: usize| {
+            let slab = col.slabs[(y as i32 / 32 - col.min_sy) as usize].as_ref().unwrap();
+            voxel::biome(slab[((y % 32) << 8) | (z << 4) | x])
+        };
+        crate::client_bands::set(vec![(200, band)]);
+        let col = voxelize(&ChunkSnapshot::take(&c), 0, true, 1);
+        assert_eq!(biome_at(&col, 1, 37, 1), 200, "the cell's id");
+        assert_eq!(biome_at(&col, 5, 37, 1), 1, "no definition for 201: the column's biome");
+        assert_eq!(biome_at(&col, 1, 40, 1), 1, "another cell row of the same columns");
+        assert_eq!(biome_at(&col, 9, 37, 9), 1);
+        // the clipmap's feed: the top block (the grass at y 39, the last row of cell row 1) stands in the defined cell; the next column's cell has no definition
+        c.populate_height_map(true);
+        assert_eq!(c.get_height(0, 0), 40);
+        assert_eq!(tint_biomes(&c)[0], 200, "the grass top block stands in a defined cell");
+        assert_eq!(tint_biomes(&c)[5], 1, "band 201 has no definition");
+        assert_eq!(tint_biomes(&c)[8 << 4 | 8], 1);
+        // no definitions at all: the cells are not read
+        crate::client_bands::clear();
+        let col = voxelize(&ChunkSnapshot::take(&c), 0, true, 1);
+        assert_eq!(biome_at(&col, 1, 37, 1), 1);
+        assert_eq!(tint_biomes(&c), c.biomes);
+    }
+
+    /// LOD-PT0718-A (L-e): the plains village well (cobblestone box with water, fence posts, cobblestone roof, gravel ring) through the voxelizer, the mips and the mesher:
+    /// the roof's top face is never dark (sky light under 8) at any level (the mean light of a coarse group takes no part in a face's light: the face takes the voxel in front of it), and
+    /// the blocks seen are the well's own (cobblestone, fence, gravel, water, the grass), never another block.
+    #[test]
+    fn a_village_well_has_no_dark_or_foreign_faces_at_any_level() {
+        use mc_lod::mesh::{mesh_section, unpack_quad, Neighbors};
+        let (_d, st) = store();
+        let mut c = floor_chunk(0, 0, 62);
+        // (the sky light above the ground is full; the roof shades the 2 x 2 under it)
+        let (x0, y0, z0) = (4, 52, 4);
+        let mut put = |x: i32, y: i32, z: i32, id: i32| {
+            c.set_block(x0 + x, y0 + y, z0 + z, id, 0, true);
+        };
+        for x in 1..=4 {
+            for z in 1..=4 {
+                for y in 0..=12 {
+                    let edge = x == 1 || x == 4 || z == 1 || z == 4;
+                    put(x, y, z, if edge { 4 } else { WATER });
+                }
+            }
+        }
+        for (x, z) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            put(x, 12, z, 0);
+        }
+        for (x, y, z) in [(1, 13, 1), (1, 14, 1), (4, 13, 1), (4, 14, 1), (1, 13, 4), (1, 14, 4), (4, 13, 4), (4, 14, 4)] {
+            put(x, y, z, 85);
+        }
+        for x in 1..=4 {
+            for z in 1..=4 {
+                put(x, 15, z, 4);
+            }
+        }
+        for z in 0..=5 {
+            for x in 0..=5 {
+                if x == 0 || x == 5 || z == 0 || z == 5 {
+                    put(x, 11, z, 13);
+                    put(x, 12, z, 0);
+                }
+            }
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 64..96 {
+                    let under_roof = (5..=8).contains(&x) && (5..=8).contains(&z) && y <= y0 + 15 + 8;
+                    if let Some(s) = c.section_at_mut(y) {
+                        s.set_sky_light(x, y & 15, z, if under_roof && y <= y0 + 15 { 0 } else { 15 });
+                    }
+                }
+            }
+        }
+        commit_columns(&st, &[voxelize_chunk(&mut c, 0, true, 1)], DEFAULT_TOP_LEVEL).unwrap();
+        let table = class_table();
+        let mut dark = Vec::new();
+        let mut states = std::collections::BTreeSet::new();
+        for level in 0..=3u8 {
+            for sy in 1..3 {
+                let Some(sec) = st.get(SectionKey::new(0, level, 0, sy, 0)).unwrap() else { continue };
+                let m = mesh_section(&sec, &Neighbors::default(), table, &|_, _| false);
+                for q in &m.solid {
+                    let (x, y, z, w, h, face, state, light, _) = unpack_quad(*q);
+                    let _ = (x, z, w, h);
+                    let wy = (sy as i64 * 32 + y as i64) << level;
+                    if wy < 63 {
+                        continue;
+                    }
+                    states.insert((level, state >> 4));
+                    // (the faces under the roof are dark in the real world too; the roof's own top face, the posts' tops, the ring and the pool are in the open)
+                    if (light >> 4) < 8 && face == mc_lod::mesh::FACE_UP && wy >= 66 {
+                        dark.push((level, face, wy, state >> 4, light));
+                    }
+                }
+            }
+        }
+        assert!(dark.is_empty(), "dark top faces of the roof: {dark:?} (blocks seen: {states:?})");
+        assert!(states.iter().all(|&(_, b)| matches!(b, 4 | 85 | 13 | 9 | 2 | 1 | 3)), "foreign blocks: {states:?}");
     }
 }
