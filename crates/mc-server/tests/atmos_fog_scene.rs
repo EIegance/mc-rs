@@ -3,8 +3,9 @@
 //! * a biome border on the surface: a stretch of biome A next to biome B (both dry land, a straight edge along z), found by scanning the loaded chunks, and
 //! * the Deep tunnel of `deep_view_scene.rs` (floor y -104, roof y -91, along +x from x -8).
 //!
-//! `$WG_AF_SCENE_DIR/world` has no pack; `world_pack` is the same world with a content pack whose one fog-only profile is on biome A, `world_deep` the
-//! same with the profile on the biome of the column at the tunnel's start (so the Deep tunnel has the haze). `scene.txt`: one `name x y z` line per eye (`a`, `border`, `b`, `deep`).
+//! `$WG_AF_SCENE_DIR/world` has no pack and its spawn at the border; `world_pack` is the same with a content pack whose one fog-only profile is on biome A.
+//! `world_deep0` is the world with its spawn over the tunnel's start (no pack) and `world_deep` has the profile on the biome of the column there, so the
+//! Deep tunnel has the haze. (The bench path moves the player only where the server has chunks loaded: round the spawn.) `scene.txt`: one `name x y z` line per eye (`a`, `border`, `b`, `deep`).
 //! Settings of the haze: `WG_AF_COLOR` (`r,g,b`, default `0.45,0.75,0.35`), `WG_AF_DENSITY` (default 0.03), `WG_AF_START` (blocks of clear air, default 6).
 //! `WG_AF_SCENE_DIR=<dir> cargo test -p mc-server --release --test atmos_fog_scene -- --nocapture`
 
@@ -107,26 +108,48 @@ fn build_the_scene() {
             let (n, bx, bz, a_name, b_name) = best.expect("a clean dry border in the loaded chunks");
             let top = |w: &mut mc_core::world::World, x: i32, z: i32| dry_top(w, x, z).unwrap_or(70);
             let (ya, yb, yc) = (top(w, bx - D, bz), top(w, bx, bz), top(w, bx + D + 1, bz));
+            // (one height for all three eyes, well over the lakes and the trees: the bench path pins the eye, a lake's surface at the eye flickers in and out)
+            let eye_y = ya.max(yb).max(yc).max(66) + 6;
             let eyes = format!(
                 "a {} {} {}\nborder {} {} {}\nb {} {} {}\ndeep -6.5 -97 8.5\n",
                 bx - D,
-                ya + 2,
+                eye_y,
                 bz,
                 bx,
-                yb + 2,
+                eye_y,
                 bz,
                 bx + D + 1,
-                yc + 2,
+                eye_y,
                 bz
             );
             let line = format!("border at x {bx} z {bz}: {a_name} | {b_name} ({n} columns clean); tunnel biome {tunnel_biome}");
             println!("[scene] {line}");
             std::fs::write(dir.join("scene.txt"), format!("{eyes}{line}\n")).expect("writes the coordinates");
+            // the bench path teleports the player to its eye through the server, which takes it only where chunks are loaded (around the spawn): the
+            // surface worlds spawn at the border's eye, the Deep ones at the tunnel's start
+            w.spawn_point = (bx - D, eye_y, bz);
             for _ in 0..200 {
                 host.tick(|_| {});
             }
             host.save(true);
             drop(host);
+            copy_dir(&dir.join("world"), &dir.join("world_deep0"));
+            {
+                let cfg = HostConfig {
+                    seed: 7,
+                    generate_structures: false,
+                    worldgen: Some("vanilla".into()),
+                    worldgen_bounds: Some(WorldBounds::TALL),
+                    content_packs: true,
+                    ..HostConfig::integrated(dir.join("world_deep0"), "afscene", 1, 0, dir.clone())
+                };
+                let mut host = Host::open(cfg, |_, _| {}).expect("opens again");
+                host.server.world.spawn_point = (-6, 70, 8);
+                for _ in 0..20 {
+                    host.tick(|_| {});
+                }
+                host.save(true);
+            }
             // the pack: one fog-only profile on A and on the tunnel's biome
             let color: Vec<f32> = std::env::var("WG_AF_COLOR").unwrap_or_else(|_| "0.45,0.75,0.35".into()).split(',').filter_map(|v| v.trim().parse().ok()).collect();
             let fog = FogDef {
@@ -140,10 +163,10 @@ fn build_the_scene() {
             };
             let profile = |biome: &str| ProfileDef { name: "Haze".into(), biomes: vec![biome.to_string()], fog: Some(fog.clone()), ..ProfileDef::default() };
             let meta = Meta { id: "afscene".into(), name: "Fog scene".into(), author: "ATM-3".into(), version: "1".into(), ..Meta::default() };
-            for (folder, biome) in [("world_pack", a_name), ("world_deep", tunnel_biome)] {
+            for (folder, from, biome) in [("world_pack", "world", a_name), ("world_deep", "world_deep0", tunnel_biome)] {
                 let extra = mc_content::atmos::pack_entries("haze", &profile(biome), &[], &[]).expect("its entries");
                 let pack = ContentPack::build(&meta, "atmos_fog_scene 1", None, extra).expect("the pack builds");
-                copy_dir(&dir.join("world"), &dir.join(folder));
+                copy_dir(&dir.join(from), &dir.join(folder));
                 mc_content::world::add_pack(&dir.join(folder), &pack.to_bytes().expect("bytes")).expect("the pack is added to the world");
             }
         })
