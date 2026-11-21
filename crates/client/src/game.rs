@@ -493,6 +493,11 @@ pub struct Game {
     fog_state: Cell<crate::terrain_sink::FogState>,
     /// The end of the sky's own fog this frame (`setupFog(-1)`, 0.8 of the render distance); None when `renderSky` is not called (LOWEND-FOG's exact culling).
     sky_fog_end: Cell<Option<f32>>,
+    /// ATM-3 (not vanilla): the render-distance fog end of the last frame before the atmosphere's shortening (the Simple tier's colour share is
+    /// measured against it; `sky_env` runs before `setup_fog`).
+    atmos_base_far: Cell<Option<f32>>,
+    /// ATM-3: the partial tick of the frame's `sky_env` (the fog tier is interpolated between two client ticks).
+    atmos_partial: Cell<f32>,
     /// DEEP-FOG-EDGE: the share of the render-distance fog's distance the void clamp of a Deep world leaves, as the last frame eased it, and when.
     void_fog_ease: Cell<Option<(f32, std::time::Instant)>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
@@ -928,6 +933,8 @@ impl Game {
             sky_renderer: crate::sky_render::SkyRenderer::new(),
             fog: [0.0; 3],
             sky_fog_end: Cell::new(None),
+            atmos_base_far: Cell::new(None),
+            atmos_partial: Cell::new(1.0),
             void_fog_ease: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
@@ -4257,6 +4264,12 @@ impl Game {
             var10 = crate::depth_fog::fog_far(normal_far, var10, crate::gfx_options::depth_fog());
             // `fog_scale` (VK-D, not vanilla): the render-distance fog starts and ends at a multiple of its distance (1.0 changes nothing)
             var10 = crate::gfx_options::scaled_fog(var10, crate::gfx_options::fog_scale());
+            // ATM-3 (not vanilla): a biome profile's haze brings the fog end closer, never beyond what the game's own fog (the Deep's void clamp
+            // included) allows; with no profile at the camera (or the setting off) `var10` is untouched
+            self.atmos_base_far.set(Some(var10));
+            if let Some(s) = self.atmos.simple_fog(self.atmos_partial.get(), cam.1, var10) {
+                var10 = s.far.min(var10);
+            }
             // `Dimension.isFogThick`: the Nether and the End
             let thick = self.world.as_ref().is_some_and(|w| w.dimension != 0) || (self.world.is_none() && self.sky.dimension != 0);
             // `fog_mode` (VK-FOG, not vanilla): a preset start (OptiFine's "Fog Start"), no fog, or the custom curve (Vulkan only) for the overworld's
@@ -5106,6 +5119,7 @@ impl Game {
                 // (DEEP-HOLE-VIEW: only a world with a Deep; the radius is the sky fog's reach of the last frame)
                 deep_void: crate::depth_fog::hole_view(self.bounds().min_y, crate::gfx_options::deep_view()).then(|| self.sky_fog_end.get().map_or(160.0, |e| e / 0.8)),
                 sky_far: None,
+                atmos: None,
             },
             None => self.sky,
         };
@@ -5117,6 +5131,9 @@ impl Game {
         if crate::vk_backend::fog_curve_active() && crate::smooth_sky::enabled() {
             env.sky_far = self.sky_fog_end.get();
         }
+        // (ATM-3, not vanilla: the biome profile's haze tints the fog and the sky; None without one)
+        self.atmos_partial.set(partial);
+        env.atmos = self.atmos.simple_fog(partial, self.camera(partial).1, self.atmos_base_far.get().unwrap_or(128.0)).map(|s| crate::sky::AtmosSky { color: s.color, fog_mix: s.mix, sky_tint: s.sky_tint });
         env
     }
 

@@ -56,6 +56,8 @@ pub enum PageId {
     DistantTerrain,
     /// Shine (SHINE, `docs/extensions/shine/PLAN.md`): the emissive glow, the coloured block light and the masked bloom.
     Shine,
+    /// Atmosphere (ATM, `docs/extensions/studio/BIOME-ATMOSPHERE-PLAN.md`): the master switch, the particles and the fog of a world's biome profiles (Particles holds twelve).
+    Atmosphere,
     Performance,
     FrameRate,
     Vulkan,

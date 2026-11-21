@@ -66,6 +66,18 @@ pub const UNREACH_MIN_DIST: f64 = 4.0;
 pub const HOME_MARGIN: i32 = 16;
 /// A door claim not refreshed for this many ticks is free (the passer died or turned away).
 pub const DOOR_TTL: i64 = 10;
+/// D1 (vox-guard-defend): after a guard turned on an attacker it keeps that target at least this many ticks against a second blow (no ping-pong between two attackers).
+pub const SWITCH_COMMIT: i64 = 30;
+/// D1: a target with at most this many of the guard's blows of health left, within `DYING_REACH`, is finished first.
+pub const DYING_HITS: f64 = 1.5;
+pub const DYING_REACH: f64 = 4.0;
+/// D1: a target that is striking a villager (a child) within this many blocks of it is kept while the guard is within `PROTECT_REACH` of it.
+pub const PROTECT_NEAR: f64 = 4.0;
+pub const PROTECT_REACH: f64 = 8.0;
+/// D1: a hit guard's attacker stays its target against the spread hand-over for this many ticks.
+pub const HIT_STICKY: i64 = 100;
+/// D1: a monster that hit a villager counts as "at the villagers" for the guards' choice this many ticks (the nearest free guards take it).
+pub const PULL_TICKS: i64 = 100;
 
 /// The detection range (blocks) of a guard of `level` on duty.
 pub fn detect_range(level: i32) -> f64 {
@@ -116,6 +128,12 @@ pub struct CombatRt {
     pub shun: HashMap<(u64, u64), i64>,
     /// (guard, monster) -> (until, the monster's position, the guard's position): the monster had no path to it at the last search (M1); valid while neither has moved on.
     pub unreach: HashMap<(u64, u64), Unreach>,
+    /// Guard -> the world time it last turned on an attacker (the commitment window of D1).
+    pub switched: HashMap<u64, i64>,
+    /// Monster -> until: it hit a villager (the guards' choice counts it as at the villagers).
+    pub hit_villager: HashMap<u64, i64>,
+    /// Retargets on a hit so far (the tests read it).
+    pub retargets: u64,
     /// Path searches of the guards' picks and spread checks so far (the tests read it).
     pub searches: u64,
     /// Hand-overs so far (a guard let its target go for another): the tests read it.
@@ -350,6 +368,7 @@ impl World {
         let b = e.shape.grown(range, detect_vertical(range), range);
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
+        let pulled = self.vox.as_ref().map(|v| &v.rt.combat.hit_villager);
         let unreach = self.vox.as_ref().map(|v| &v.rt.combat.unreach);
         let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
         let mut mons: Vec<Mon> = Vec::new();
@@ -397,7 +416,7 @@ impl World {
                     // (near a villager, or after one: its target)
                     let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
                     let (melee, archers) = on.get(&id).copied().unwrap_or_default();
-                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false), near_child: near(true) }
+                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)), near_child: near(true) }
                 })
                 .collect(),
         )
@@ -425,6 +444,10 @@ impl World {
             *blind = 0;
         }
         if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
+            return true;
+        }
+        // (D1: what has just hit the guard is not handed over)
+        if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
             return true;
         }
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
@@ -486,14 +509,77 @@ impl World {
         true
     }
 
-    /// Item 22: a guard hit by `attacker` while it strikes another monster within `FOCUS_REACH` keeps that one (the revenge waits until it is dead).
-    pub(in crate::world) fn vox_guard_keeps_focus(&self, e: &EntityBase, m: &MobBase, attacker: Option<u64>) -> bool {
-        let Some(t) = m.attack_target.filter(|t| Some(*t) != attacker) else { return false };
-        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
+    /// D1 (vox-guard-defend, playtest 0.7.18: "villagers need to be able to change targets based on if they were just hit"): whether a guard hit by `attacker` keeps its
+    /// current target instead of turning on the attacker. It turns, unless: it turned on a blow less than `SWITCH_COMMIT` ticks ago (no ping-pong); its target is
+    /// nearly dead and at its feet (it finishes it: item 22); its target is striking a villager next to it, with the guard close; or the attacker cannot be reached
+    /// by a guard that has no bow (the path verdict of the pick: it would stand under a skeleton on a hill while the zombie at its back hits it).
+    pub(in crate::world) fn vox_guard_keeps_focus(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, attacker: Option<u64>) -> bool {
+        let Some(cur) = m.attack_target.filter(|t| Some(*t) != attacker) else { return false };
+        let Some(Entity::PathMob(o)) = self.entity_map.get(&cur) else { return false };
         if o.base.removed || o.living.health <= 0.0 {
             return false;
         }
-        (o.base.x - e.x).powi(2) + (o.base.z - e.z).powi(2) <= FOCUS_REACH * FOCUS_REACH && (o.base.y - e.y).abs() < 2.5
+        let now = self.time;
+        if self.vox.as_ref().is_some_and(|v| v.rt.combat.switched.get(&e.id).is_some_and(|t| now - *t < SWITCH_COMMIT)) {
+            return true;
+        }
+        let d = ((o.base.x - e.x).powi(2) + (o.base.z - e.z).powi(2)).sqrt();
+        let level = (o.base.y - e.y).abs() < 2.5;
+        let blow = l.attack_damage.unwrap_or(2.0).max(1.0);
+        if d <= DYING_REACH && level && f64::from(o.living.health) <= blow * DYING_HITS {
+            return true;
+        }
+        // (the target is on a villager, or a child, next to it)
+        if d <= PROTECT_REACH {
+            if let Some(Entity::PathMob(v)) = o.mob.attack_target.filter(|v| *v != e.id).and_then(|v| self.entity_map.get(&v)) {
+                if v.kind == MobKind::Villager && v.living.health > 0.0 && ((v.base.x - o.base.x).powi(2) + (v.base.z - o.base.z).powi(2)).sqrt() <= PROTECT_NEAR {
+                    return true;
+                }
+            }
+        }
+        // (an attacker that cannot be reached, and that the guard cannot shoot: not worth turning for)
+        if let Some(a) = attacker {
+            if !is_archer(l) && self.vox_attacker_unreachable(e, l, m, nav, ax, a) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.
+    fn vox_attacker_unreachable(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, a: u64) -> bool {
+        let Some((tx, ty, tz, ..)) = self.target_body(a) else { return false };
+        if (tx - e.x).abs() < 4.0 && (tz - e.z).abs() < 4.0 && (ty - e.y).abs() < 3.0 {
+            return false;
+        }
+        let (mut flag, mut cooldown) = (0, 0);
+        let ok = self.track_can_target(e, l, m, nav, ax, Some(a), false, Some((&mut flag, &mut cooldown)));
+        !ok && flag == 2
+    }
+
+    /// D1: a guard turned on `attacker` (from `prev`): the commitment window starts.
+    pub(in crate::world) fn vox_guard_retargeted(&mut self, id: u64, prev: Option<u64>, attacker: Option<u64>) {
+        let now = self.time;
+        let Some(v) = self.vox.as_mut() else { return };
+        let c = &mut v.rt.combat;
+        if c.switched.len() > 256 {
+            c.switched.retain(|_, t| now - *t < SWITCH_COMMIT);
+        }
+        c.switched.insert(id, now);
+        if prev.is_some() && prev != attacker {
+            c.retargets += 1;
+        }
+    }
+
+    /// D1: a monster hit a villager: the guards' choice counts it as at the villagers for `PULL_TICKS` (the nearest free guards take it first).
+    pub(in crate::world) fn vox_monster_hit_villager(&mut self, monster: u64) {
+        let now = self.time;
+        let Some(v) = self.vox.as_mut() else { return };
+        let h = &mut v.rt.combat.hit_villager;
+        if h.len() > 256 {
+            h.retain(|_, u| *u > now);
+        }
+        h.insert(monster, now + PULL_TICKS);
     }
 
     /// The patrol leash dropped guard `id`'s target `t` (`patrols.rs`): it is not picked again for `SHUN_TICKS`.

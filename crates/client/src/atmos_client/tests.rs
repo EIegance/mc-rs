@@ -87,21 +87,26 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 fn the_atmosphere_is_off_by_default_and_reads_its_two_keys() {
     let none = |_: &str| None;
     let mut w = Vec::new();
-    assert_eq!(resolve(&none, &mut w), AtmosOptions { on: false, particles: ParticleSetting::Auto });
+    assert_eq!(resolve(&none, &mut w), AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto });
     assert!(w.is_empty());
     let file = |k: &str| match k {
         "biome_atmosphere" => Some("on".to_string()),
         "atmos_particles" => Some("High".to_string()),
+        "atmos_fog" => Some("Simple".to_string()),
         _ => None,
     };
-    assert_eq!(resolve(&file, &mut w), AtmosOptions { on: true, particles: ParticleSetting::High });
+    assert_eq!(resolve(&file, &mut w), AtmosOptions { on: true, particles: ParticleSetting::High, fog: FogSetting::Simple });
     // a bad value warns and keeps the default
     let bad = |k: &str| (k == "atmos_particles").then(|| "lots".to_string());
     assert_eq!(resolve(&bad, &mut w).particles, ParticleSetting::Auto);
     assert_eq!(w.len(), 1);
-    let e = entries(&AtmosOptions { on: true, particles: ParticleSetting::Low });
+    let bad = |k: &str| (k == "atmos_fog").then(|| "thick".to_string());
+    assert_eq!(resolve(&bad, &mut w).fog, FogSetting::Auto);
+    assert_eq!(w.len(), 2);
+    let e = entries(&AtmosOptions { on: true, particles: ParticleSetting::Low, fog: FogSetting::Off });
     assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), KEYS);
-    assert_eq!(e[1].1, "low");
+    assert_eq!((e[1].1.as_str(), e[2].1.as_str()), ("low", "off"));
+    assert!(FogSetting::Auto.simple() && FogSetting::Simple.simple() && !FogSetting::Off.simple());
 }
 
 #[test]
@@ -254,7 +259,7 @@ fn a_pack_in_the_cameras_biome_spawns_and_draws_alpha_before_additive() {
     assert!(at.idle() && !at.active());
     let i = input(&w, &lit);
     for _ in 0..80 {
-        at.tick_with(Quality::High, Some(loaded.clone()), &i);
+        at.tick_with(Quality::High, false, Some(loaded.clone()), &i);
     }
     assert!(at.active() && !at.idle());
     let s = at.stats();
@@ -273,7 +278,7 @@ fn a_pack_in_the_cameras_biome_spawns_and_draws_alpha_before_additive() {
         assert_eq!(p.sheet, if p.additive { Sheet::Vanilla } else { Sheet::Content });
         assert_eq!(p.light, if p.additive { 0x00F0_00F0 } else { lit(0, 0, 0) }, "emissive is full bright, the rest takes the cell's light");
     }
-    let line = at.f3_text(&at.set.clone().unwrap());
+    let line = at.f3_text(&at.set.clone().unwrap(), true);
     assert!(line.starts_with("Atmos: ") && line.contains(&format!("/{}", Quality::High.budget().alive)), "{line}");
 }
 
@@ -284,21 +289,21 @@ fn nothing_spawns_outside_the_profiles_biome_and_nothing_runs_when_off() {
     let plains = world(1);
     let mut at = AtmosClient::default();
     for _ in 0..60 {
-        at.tick_with(Quality::High, Some(loaded.clone()), &input(&plains, &lit));
+        at.tick_with(Quality::High, false, Some(loaded.clone()), &input(&plains, &lit));
     }
     assert_eq!(at.stats().alive, 0, "plains has no profile");
     assert!(at.draw_list(0.0, (8.5, 70.5, 8.5), &plains, &colors(), &lit, None).is_empty());
     // the master off / quality Off: the state is dropped, the draw list is empty, a later tick is a no-op
     let desert = world(2);
     for _ in 0..40 {
-        at.tick_with(Quality::Medium, Some(loaded.clone()), &input(&desert, &lit));
+        at.tick_with(Quality::Medium, false, Some(loaded.clone()), &input(&desert, &lit));
     }
     assert!(at.stats().alive > 0);
-    at.tick_with(Quality::Off, Some(loaded.clone()), &input(&desert, &lit));
+    at.tick_with(Quality::Off, false, Some(loaded.clone()), &input(&desert, &lit));
     assert!(at.idle() && !at.active());
     assert!(at.draw_list(0.5, (8.5, 70.5, 8.5), &desert, &colors(), &lit, None).is_empty());
     // no packs at all (a disconnect): idle too
-    at.tick_with(Quality::High, None, &input(&desert, &lit));
+    at.tick_with(Quality::High, false, None, &input(&desert, &lit));
     assert!(at.idle());
 }
 
@@ -309,26 +314,26 @@ fn a_rebuilt_set_clears_the_simulation_and_the_quality_caps_it() {
     let mut at = AtmosClient::default();
     let first = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     for _ in 0..60 {
-        at.tick_with(Quality::High, Some(first.clone()), &input(&w, &lit));
+        at.tick_with(Quality::High, false, Some(first.clone()), &input(&w, &lit));
     }
     assert!(at.sim.particles.iter().any(|p| p.age > 10), "particles that have lived a while");
     // a new set (a new join sync): its emitter indices are not the old set's, so nothing of the old simulation may be kept
     let second = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
     assert_ne!(first.generation, second.generation);
-    at.tick_with(Quality::High, Some(second.clone()), &input(&w, &lit));
+    at.tick_with(Quality::High, false, Some(second.clone()), &input(&w, &lit));
     assert!(at.sim.particles.iter().all(|p| p.age <= 1), "only what the first tick after the rebuild spawned");
     // the band list changing (a `MCRS|Biomes` message) rebuilds the set as well
     for _ in 0..30 {
-        at.tick_with(Quality::High, Some(second.clone()), &input(&w, &lit));
+        at.tick_with(Quality::High, false, Some(second.clone()), &input(&w, &lit));
     }
     assert!(at.sim.particles.iter().any(|p| p.age > 10));
     mc_core::client_bands::clear();
-    at.tick_with(Quality::High, Some(second), &input(&w, &lit));
+    at.tick_with(Quality::High, false, Some(second), &input(&w, &lit));
     assert!(at.sim.particles.iter().all(|p| p.age <= 1));
     // quality Low caps the alive particles at 512 (an additive one counts double)
     let mut low = AtmosClient::default();
     for _ in 0..400 {
-        low.tick_with(Quality::Low, Some(first.clone()), &input(&w, &lit));
+        low.tick_with(Quality::Low, false, Some(first.clone()), &input(&w, &lit));
     }
     assert!(low.stats().alive_cost <= Quality::Low.budget().alive, "{:?}", low.stats());
 }
@@ -340,12 +345,12 @@ fn a_teleport_snaps_the_blend_and_drops_the_particles() {
     let w = world(2);
     let mut at = AtmosClient::default();
     for _ in 0..60 {
-        at.tick_with(Quality::High, Some(loaded.clone()), &input(&w, &lit));
+        at.tick_with(Quality::High, false, Some(loaded.clone()), &input(&w, &lit));
     }
     let before = at.stats().alive;
     assert!(before > 0);
     let far = TickInput { world: &w, cam: [8.5 + 40.0, 70.5, 8.5], light: &lit, entity_id: 7 };
-    at.tick_with(Quality::High, Some(loaded), &far);
+    at.tick_with(Quality::High, false, Some(loaded), &far);
     assert!(at.sim.particles.iter().all(|p| p.age <= 1), "a move of more than 32 blocks in a tick clears the simulation");
 }
 
@@ -398,7 +403,7 @@ fn the_atmosphere_leaves_the_vanilla_particles_and_their_random_streams_alone() 
             // (the player's cell: the 1000 random display cells, below y 0 the void dust)
             crate::particles::client_tick(&mut pm, &mut w, &colors(), (8.5, -10.0, 8.5), None);
             if with_atmosphere {
-                at.tick_with(Quality::High, Some(loaded.clone()), &TickInput { world: &w, cam: [8.5, -10.0, 8.5], light: &lit, entity_id: 1 });
+                at.tick_with(Quality::High, false, Some(loaded.clone()), &TickInput { world: &w, cam: [8.5, -10.0, 8.5], light: &lit, entity_id: 1 });
             }
         }
         (pm.counts(), pm.math.next_double().to_bits())
@@ -407,4 +412,102 @@ fn the_atmosphere_leaves_the_vanilla_particles_and_their_random_streams_alone() 
     let with = run(true);
     assert_eq!(without, with);
     assert!(without.0[0] > 0, "the void dust is there in both runs: {:?}", without.0);
+}
+
+// ---------------------------------------------------------------------------------------------------------- ATM-3: the Simple fog
+
+/// A pack with one fog-only profile on `biomes`.
+fn fog_pack(biomes: &[&str], fog: atmos::def::FogDef) -> ContentPack {
+    let profile = ProfileDef { name: "Haze".into(), biomes: biomes.iter().map(|s| s.to_string()).collect(), fog: Some(fog), ..ProfileDef::default() };
+    let extra = atmos::pack_entries("haze", &profile, &[], &[]).unwrap();
+    ContentPack::build(&Meta { name: "Fog Test".into(), author: "t".into(), version: "1".into(), ..Meta::default() }, "test 1", None, extra).unwrap()
+}
+
+fn haze() -> atmos::def::FogDef {
+    atmos::def::FogDef { color: atmos::def::FogColor::Rgb([0.2, 0.6, 0.3]), density: 0.04, start: 10.0, sky_tint: 0.5, fade: 0.0, ..atmos::def::FogDef::default() }
+}
+
+#[test]
+fn fog_without_a_profile_or_with_the_setting_off_asks_for_nothing() {
+    let _g = lock();
+    let loaded = load_packs([&fog_pack(&["desert"], haze())]).unwrap();
+    let (plains, desert) = (world(1), world(2));
+    let mut at = AtmosClient::default();
+    // fog on, but the camera's biome has no profile: no fog values at all
+    for _ in 0..30 {
+        at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&plains, &lit));
+    }
+    assert!(at.simple_fog(0.5, 70.0, 160.0).is_none());
+    // fog off, in the profile's biome: nothing either, and nothing is kept
+    let mut off = AtmosClient::default();
+    for _ in 0..30 {
+        off.tick_with(Quality::Off, false, Some(loaded.clone()), &input(&desert, &lit));
+    }
+    assert!(off.simple_fog(0.5, 70.0, 160.0).is_none() && off.idle());
+    // a fresh client has none
+    assert!(AtmosClient::default().simple_fog(0.0, 70.0, 160.0).is_none());
+}
+
+#[test]
+fn fog_runs_without_particles_and_leaves_the_dust_alone() {
+    let _g = lock();
+    let loaded = load_packs([&fog_pack(&["desert"], haze())]).unwrap();
+    let desert = world(2);
+    let mut at = AtmosClient::default();
+    at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
+    // (the first tick snaps to the biome's weights)
+    let s = at.simple_fog(1.0, 70.0, 160.0).expect("fog in the desert");
+    assert!(s.far < 160.0 && s.mix > 0.0 && s.sky_tint == 0.5 && s.color == [0.2, 0.6, 0.3], "{s:?}");
+    // no particles run: the simulation is off, the draw list is empty, and the dust replacement was not published
+    assert!(!at.active());
+    assert!(at.draw_list(0.5, (8.5, 70.5, 8.5), &desert, &colors(), &lit, None).is_empty());
+    assert_eq!(at.stats().alive, 0);
+    assert!(!at.dust_published);
+    assert!(at.f3_text(&at.set.clone().unwrap(), false).contains("fog"));
+}
+
+#[test]
+fn the_fog_eases_in_when_the_camera_enters_the_profiles_biome() {
+    let _g = lock();
+    let loaded = load_packs([&fog_pack(&["desert"], haze())]).unwrap();
+    let (plains, desert) = (world(1), world(2));
+    let mut at = AtmosClient::default();
+    at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&plains, &lit));
+    assert!(at.simple_fog(1.0, 70.0, 160.0).is_none());
+    let mut last_end = 160.0f32;
+    let mut ends = Vec::new();
+    for _ in 0..24 {
+        at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
+        let end = at.simple_fog(1.0, 70.0, 160.0).map_or(160.0, |s| s.far);
+        assert!(end <= last_end + 1e-3, "the fog end only comes closer: {end} after {last_end}");
+        last_end = end;
+        ends.push(end);
+    }
+    // a second to cross (20 ticks), no jump: the first tick moves a twentieth
+    assert!(ends[0] > 120.0, "{ends:?}");
+    assert!(*ends.last().unwrap() < 80.0, "{ends:?}");
+    // between two ticks the value moves smoothly: the half step lies between the ends
+    let mid = at.simple_fog(0.5, 70.0, 160.0).map_or(160.0, |s| s.far);
+    assert!(mid >= *ends.last().unwrap() - 1e-3 && mid <= 160.0);
+    // and leaving again lets it go
+    for _ in 0..30 {
+        at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&plains, &lit));
+    }
+    assert!(at.simple_fog(1.0, 70.0, 160.0).is_none());
+}
+
+#[test]
+fn the_fog_end_stays_under_the_games_own_whatever_the_height() {
+    let _g = lock();
+    let loaded = load_packs([&fog_pack(&["desert"], haze())]).unwrap();
+    let desert = world(2);
+    let mut at = AtmosClient::default();
+    at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
+    // `far` is the game's fog end after the Deep's void clamp: the profile may only bring it closer
+    for far in [5.0f32, 12.0, 48.0, 100.0, 512.0] {
+        for y in [-60.0f64, -1.0, 0.0, 30.0, 70.0, 200.0] {
+            let s = at.simple_fog(1.0, y, far).unwrap();
+            assert!(s.far <= far && s.mix >= 0.0 && s.mix <= 0.9 + 1e-6, "y {y} far {far}: {s:?}");
+        }
+    }
 }

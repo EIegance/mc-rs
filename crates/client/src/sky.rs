@@ -19,6 +19,8 @@ pub struct SkyEnv {
     /// SMOOTH-SKIES (not vanilla): the end of the sky's fog in blocks, set while the setting is on and the Vulkan renderer runs: the sky planes are
     /// widened to reach it (`smooth_sky::sky_scale`). None: vanilla's planes.
     pub sky_far: Option<f32>,
+    /// ATM-3 (not vanilla): the biome atmosphere's Simple fog tier at the camera: the haze colour the fog and the sky take. None: vanilla's colours.
+    pub atmos: Option<AtmosSky>,
     pub day_time: i64,
     pub rain: f32,
     pub thunder: f32,
@@ -36,6 +38,16 @@ pub struct BandSky {
     /// WG-F4: the fog's base colour of the biome (its own, or the sky's when the config has none).
     pub fog: [f32; 3],
     pub weight: f32,
+}
+
+/// The Simple fog tier's tint of the sky and fog colours (before the time of day, the weather and the depth dim them, as a band biome's colours are).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtmosSky {
+    pub color: [f32; 3],
+    /// How far the fog colour moves to `color`.
+    pub fog_mix: f32,
+    /// How far the sky's colour moves to `color`.
+    pub sky_tint: f32,
 }
 
 /// The sky and fog colour a biome gives the camera (0..1 channels).
@@ -93,7 +105,7 @@ pub fn target_at(c: &mc_core::chunk::Chunk, lx: i32, y: i32, lz: i32) -> Option<
 
 impl Default for SkyEnv {
     fn default() -> Self {
-        Self { band: None, deep_void: None, sky_far: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
+        Self { band: None, deep_void: None, sky_far: None, atmos: None, day_time: 6000, rain: 0.0, thunder: 0.0, lightning_cooldown: 0, ambient_darkness: 0, dimension: 0, flat: false, temperature: 0.8 }
     }
 }
 
@@ -218,6 +230,9 @@ impl SkyEnv {
         if let Some(band) = self.band.filter(|_| self.dimension == 0) {
             [var10, var11, var12] = band.mix([var10, var11, var12]);
         }
+        if let Some(a) = self.atmos.filter(|_| self.dimension == 0) {
+            [var10, var11, var12] = BandSky::toward([var10, var11, var12], a.color, a.sky_tint);
+        }
         let mut r = var10 * var4;
         let mut g = var11 * var4;
         let mut b = var12 * var4;
@@ -253,7 +268,7 @@ impl SkyEnv {
     /// `World.getFogColor(tickDelta)` -> `Dimension.getFogColor(timeOfDay, tickDelta)` (the Nether: constant).
     pub fn fog_color(&self, tick_delta: f32) -> [f32; 3] {
         if self.dimension == -1 {
-            return [0.2, 0.03, 0.03];
+            return self.atmos.map_or([0.2, 0.03, 0.03], |a| BandSky::toward([0.2, 0.03, 0.03], a.color, a.fog_mix));
         }
         if self.dimension == 1 {
             // TheEndDimension.getFogColor: a constant tint
@@ -263,7 +278,7 @@ impl SkyEnv {
             r *= var3 * 0.0 + 0.15;
             g *= var3 * 0.0 + 0.15;
             b *= var3 * 0.0 + 0.15;
-            return [r, g, b];
+            return self.atmos.map_or([r, g, b], |a| BandSky::toward([r, g, b], a.color, a.fog_mix));
         }
         let mut var3 = math_helper::cos(self.time_of_day(tick_delta) * std::f32::consts::PI * 2.0) * 2.0 + 0.5;
         if var3 < 0.0 {
@@ -276,6 +291,9 @@ impl SkyEnv {
         if let Some(band) = self.band {
             // (WG-E2: the fog of a camera in a band biome is the band's sky colour, before the time of day dims it)
             [r, g, b] = band.mix_fog([r, g, b]);
+        }
+        if let Some(a) = self.atmos {
+            [r, g, b] = BandSky::toward([r, g, b], a.color, a.fog_mix);
         }
         r *= var3 * 0.94 + 0.06;
         g *= var3 * 0.94 + 0.06;
@@ -489,6 +507,27 @@ mod tests {
         assert!(s.is_some_and(|b| b.weight > 0.0 && b.weight < 0.1));
         assert_eq!(BandSky::step(BandSky::step(s, None), None), None);
         assert_eq!(BandSky::step(None, None), None);
+    }
+
+    /// ATM-3: the Simple fog tier's tint moves the fog and sky colour towards the haze, dimmed by the time of day like the rest; no tint = vanilla.
+    #[test]
+    fn the_atmosphere_tint_follows_the_day_and_leaves_vanilla_alone() {
+        let day = SkyEnv { day_time: 6000, ..Default::default() };
+        let night = SkyEnv { day_time: 18000, ..Default::default() };
+        let haze = [0.2, 0.8, 0.2];
+        let tint = |e: SkyEnv, fog_mix: f32, sky_tint: f32| SkyEnv { atmos: Some(AtmosSky { color: haze, fog_mix, sky_tint }), ..e };
+        // nothing asked: the very same colours
+        assert_eq!(tint(day, 0.0, 0.0).sky_color(0.0), day.sky_color(0.0));
+        assert_eq!(tint(day, 0.0, 0.0).fog_color(0.0), day.fog_color(0.0));
+        // a full tint: the fog is the haze, dimmed by the daylight; at night it is dark, not a bright haze
+        let f = tint(day, 1.0, 0.0).fog_color(0.0);
+        assert!(f[1] > f[0] * 3.0 && f[1] > 0.7, "{f:?}");
+        assert_eq!(tint(day, 0.0, 1.0).fog_color(0.0), day.fog_color(0.0), "the sky tint is the sky's");
+        let n = tint(night, 1.0, 1.0);
+        assert!(n.fog_color(0.0)[1] < 0.2 && n.sky_color(0.0)[1] < 0.2, "{:?} {:?}", n.fog_color(0.0), n.sky_color(0.0));
+        // half way is between
+        let (v, h, t) = (day.sky_color(0.0)[0], tint(day, 0.0, 0.5).sky_color(0.0)[0], tint(day, 0.0, 1.0).sky_color(0.0)[0]);
+        assert!(t < h && h < v, "{t} {h} {v}");
     }
 
     /// WG-F4: a biome's fog colour is its own, apart from the sky's.

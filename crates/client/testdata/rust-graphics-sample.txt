@@ -123,3 +123,4 @@ light_overlay_source=both
 light_overlay_hide_safe=on
 biome_atmosphere=on
 atmos_particles=high
+atmos_fog=simple
