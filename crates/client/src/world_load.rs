@@ -369,6 +369,7 @@ fn load(dir: &Path, tx: &mpsc::Sender<Progress>, scene: &crate::worlds::SceneSpe
             band: None,
             deep_void: None,
             sky_far: None,
+            atmos: None,
         },
     })
 }
