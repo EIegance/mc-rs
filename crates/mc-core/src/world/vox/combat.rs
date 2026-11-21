@@ -56,8 +56,12 @@ pub const MAX_PATH_CHECKS: u32 = 3;
 pub const DOOR_WAIT_MAX: i64 = 80;
 pub const DOOR_LOOKAHEAD: usize = 3;
 pub const DOOR_CLEAR: f64 = 1.6;
-/// Ticks a guard remembers that a monster has no path to it (M1: no new search meanwhile).
+/// Ticks a guard remembers that a monster has no path to it (M1: no new search meanwhile), while the monster has moved less than `UNREACH_MON_MOVE` and the guard less
+/// than `UNREACH_GUARD_MOVE` blocks; a monster closer than `UNREACH_MIN_DIST` (in melee reach: its path changes with every step) is searched again at each pick.
 pub const UNREACH_TICKS: i64 = 40;
+pub const UNREACH_MON_MOVE: f64 = 2.0;
+pub const UNREACH_GUARD_MOVE: f64 = 3.0;
+pub const UNREACH_MIN_DIST: f64 = 4.0;
 /// A guard of the overhaul takes monsters up to this many blocks (horizontal) beyond its village record's radius (H1; vanilla: 0.6 x the village radius).
 pub const HOME_MARGIN: i32 = 16;
 /// A door claim not refreshed for this many ticks is free (the passer died or turned away).
@@ -107,8 +111,8 @@ pub struct CombatRt {
     pub door_wait: HashMap<u64, ((i32, i32, i32), i64)>,
     /// (guard, monster) -> until: a target the patrol leash dropped.
     pub shun: HashMap<(u64, u64), i64>,
-    /// (guard, monster) -> until: the monster had no path to it at the last search (M1).
-    pub unreach: HashMap<(u64, u64), i64>,
+    /// (guard, monster) -> (until, the monster's position, the guard's position): the monster had no path to it at the last search (M1); valid while neither has moved on.
+    pub unreach: HashMap<(u64, u64), (i64, [f64; 3], [f64; 3])>,
     /// Path searches of the guards' picks and spread checks so far (the tests read it).
     pub searches: u64,
     /// Hand-overs so far (a guard let its target go for another): the tests read it.
@@ -294,7 +298,7 @@ impl World {
             }
             // (a fresh state that ends with a cooldown set means the candidate got as far as the path search)
             if cooldown > 0 {
-                self.vox_unreach_note(e.id, c.id, flag);
+                self.vox_unreach_note(e, c.id, c.dist, flag);
                 searches += 1;
                 if searches >= MAX_PATH_CHECKS {
                     break;
@@ -319,16 +323,20 @@ impl World {
     }
 
     /// M1: the path verdict of a search for guard `g` on monster `t` (`flag` 2: no path): remembered `UNREACH_TICKS`.
-    fn vox_unreach_note(&mut self, g: u64, t: u64, flag: i32) {
+    fn vox_unreach_note(&mut self, e: &EntityBase, t: u64, dist: f64, flag: i32) {
         let now = self.time;
+        let mon = match self.entity_map.get(&t) {
+            Some(Entity::PathMob(o)) => [o.base.x, o.base.y, o.base.z],
+            _ => return,
+        };
         let Some(v) = self.vox.as_mut() else { return };
         v.rt.combat.searches += 1;
-        if flag == 2 {
+        if flag == 2 && dist >= UNREACH_MIN_DIST {
             let u = &mut v.rt.combat.unreach;
             if u.len() > 256 {
-                u.retain(|_, t| *t > now);
+                u.retain(|_, c| c.0 > now);
             }
-            u.insert((g, t), now + UNREACH_TICKS);
+            u.insert((e.id, t), (now + UNREACH_TICKS, mon, [e.x, e.y, e.z]));
         }
     }
 
@@ -340,6 +348,7 @@ impl World {
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
         let unreach = self.vox.as_ref().map(|v| &v.rt.combat.unreach);
+        let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
         let mut mons: Vec<Mon> = Vec::new();
         let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
         let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
@@ -353,7 +362,7 @@ impl World {
                 return;
             }
             if super::super::targets::is_monster_kind(o.kind) {
-                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) {
+                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
                     return;
                 }
                 mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
@@ -454,7 +463,7 @@ impl World {
                     return false;
                 }
                 if cooldown > 0 {
-                    self.vox_unreach_note(e.id, c.id, flag);
+                    self.vox_unreach_note(e, c.id, c.dist, flag);
                     searches += 1;
                     if searches >= MAX_PATH_CHECKS {
                         break;
