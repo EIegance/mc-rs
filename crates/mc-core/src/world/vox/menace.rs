@@ -365,11 +365,16 @@ impl World {
         self.vox.as_ref().is_some_and(|v| v.rt.menace.house_mobs.contains(&id))
     }
 
-    /// `vox_pick`'s filter: a villager (no guard, no bandit) whose pick leads into an infested house goes to the bell instead (nobody if there is none).
+    /// `vox_pick`'s filter: a villager (no guard, no bandit) whose pick leads into an infested house, or that stands in one, goes to the bell instead (nobody if there is none).
     pub(in crate::world) fn vox_menace_house_filter(&mut self, e: &EntityBase, ax: &AnimalCtx, r: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let Some(v) = ax.vil.vox.as_deref() else { return r };
-        if matches!(v.prof, Prof::Guard | Prof::Bandit) || !self.vox_menace_house_blocked(r.1) {
+        if matches!(v.prof, Prof::Guard | Prof::Bandit) {
+            return r;
+        }
+        // (the pick leads in, or the villager is in already: it comes out)
+        let here = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+        if !(self.vox_menace_house_blocked(here) || (r.0 != super::schedule::PHASE_NONE && self.vox_menace_house_blocked(r.1))) {
             return r;
         }
         let Some(cfg) = self.vox.as_ref().map(|w| w.cfg.clone()) else { return r };

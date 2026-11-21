@@ -87,7 +87,7 @@ impl World {
     fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx, running: u8) -> (u8, (i32, i32, i32)) {
         let r = self.vox_pick_inner(e, ax, running);
         // VOX-GUARD-DEFEND-2 hook 3: nobody goes into a house with a monster in it or at its door
-        if r.0 != PHASE_NONE && self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty()) {
+        if self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty()) {
             return self.vox_menace_house_filter(e, ax, r);
         }
         r
