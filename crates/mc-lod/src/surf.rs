@@ -62,9 +62,13 @@ pub fn skirt_drop(byte: u8) -> f32 {
     (byte & 7) as f32 / 8.0
 }
 
-/// Whether sections of this mesh get surface-true tops and step walls: level >= 1 and the section or one of its neighbours holds a fill plane.
+/// Whether sections of this mesh get surface-true tops and step walls: level >= 1 and the section or one of its neighbours holds a fill plane, or level 0 and it or a neighbour holds a snow layer.
 pub fn enabled(s: &Section, n: &Neighbors<'_>) -> bool {
-    s.key.level() >= 1 && (s.fill().is_some() || n.sides.iter().flatten().any(|o| o.fill().is_some()))
+    if s.key.level() == 0 {
+        // (LOD-PT0718-A: a level-0 section has no plane; a snow layer in it or beside it is a thin top, 1 to 8 eighths of its block: [`crate::section::derived_fill_l0`])
+        return s.has_block(crate::section::SNOW_LAYER) || n.sides.iter().flatten().any(|o| o.key.level() == 0 && o.has_block(crate::section::SNOW_LAYER));
+    }
+    s.fill().is_some() || n.sides.iter().flatten().any(|o| o.fill().is_some())
 }
 
 /// The section and index of the voxel at section-local `(x, y, z)`; one coordinate may leave the section by up to a section (the neighbour on that side). `None`: that
@@ -443,5 +447,70 @@ mod tests {
         println!("{report}");
         assert!(ratios[1].0 < ratios[0].0 * 0.5, "L0|L1: {report}");
         assert!(ratios[1].1 < ratios[0].1 * 0.5, "L1|L2: {report}");
+    }
+
+    /// LOD-PT0718-A (L-d): a level-0 section of ground with snow layers on it (and on leaves): the snow is its real thickness, not a cube.
+    fn snow_ground(snow_meta: impl Fn(usize, usize) -> u16, over_leaves: bool) -> Section {
+        let t = {
+            let mut t = table();
+            t.set(78, crate::voxel::Class::Opaque, false);
+            t
+        };
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                vox[index(x, 0, z)] = v(STONE);
+                vox[index(x, 1, z)] = if over_leaves { v(crate::testutil::LEAVES) } else { v(STONE) };
+                vox[index(x, 2, z)] = pack(78 << 4 | snow_meta(x, z), 1, 0xF0);
+            }
+        }
+        Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vox, &t)
+    }
+
+    fn snow_mesh(s: &Section, n: &Neighbors<'_>) -> SectionMesh {
+        let mut t = table();
+        t.set(78, crate::voxel::Class::Opaque, false);
+        mesh_section_cut(s, n, &t, &|_, _| false)
+    }
+
+    #[test]
+    fn a_snow_layer_at_level_0_is_drawn_at_its_height_on_ground_and_on_leaves() {
+        for over_leaves in [false, true] {
+            // meta 0: one eighth (2 sixteenths); meta 3: four eighths; meta 7: a full block
+            let s = snow_ground(|x, _| [0, 3, 7, 7][x / 8], over_leaves);
+            let t = {
+                let mut t = table();
+                t.set(78, crate::voxel::Class::Opaque, false);
+                t
+            };
+            assert_eq!(s.fill_at(index(0, 2, 0), &t), 32);
+            assert_eq!(s.fill_at(index(9, 2, 0), &t), 128);
+            assert_eq!(s.fill_at(index(20, 2, 0), &t), 255);
+            assert_eq!(s.fill_at(index(0, 0, 0), &t), 255, "stone is full");
+            assert!(enabled(&s, &Neighbors::default()));
+            let m = snow_mesh(&s, &Neighbors::default());
+            assert_eq!(drawn_top(&m, 3, 4), Some(2.0 + 2.0 / 16.0), "over_leaves {over_leaves}: one eighth");
+            assert_eq!(drawn_top(&m, 12, 4), Some(2.0 + 8.0 / 16.0));
+            assert_eq!(drawn_top(&m, 20, 4), Some(3.0), "a full layer is a block");
+        }
+    }
+
+    #[test]
+    fn a_section_without_snow_is_the_old_mesh_and_a_neighbours_snow_turns_the_step_walls_on() {
+        let t = table();
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                vox[index(x, 0, z)] = v(STONE);
+            }
+        }
+        let plain = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vox, &t);
+        assert!(!enabled(&plain, &Neighbors::default()));
+        let snowy = snow_ground(|_, _| 0, false);
+        let mut n = Neighbors::default();
+        n.sides[crate::mesh::FACE_EAST as usize] = Some(&snowy);
+        assert!(enabled(&plain, &n), "a snow layer next door");
+        // (a section of a coarser level never counts its neighbour's level-0 snow)
+        assert!(!enabled(&Section::empty(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1), &n));
     }
 }

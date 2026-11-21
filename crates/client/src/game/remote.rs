@@ -1581,7 +1581,7 @@ impl Game {
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz),
                     meshed_gen: renderer.meshed_generation(),
                     mesh_epoch: renderer.mesh_epoch(),
-                    chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(|c| c.biomes.clone()),
+                    chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(mc_core::lod_vox::tint_biomes),
                     atlas: &self.atlas,
                     colors: &self.colors,
                     fancy: self.fancy,

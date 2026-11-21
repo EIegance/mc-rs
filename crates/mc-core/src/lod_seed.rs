@@ -208,8 +208,9 @@ impl SeedInfo {
         // COMPAT audit 1116 (2): the config goes in as the save file's hash text (default-stripped, canonical), not as its Debug text: a new config field
         // that holds its default changes the Debug text of every world, and every client's seed LOD would be purged and rebuilt for nothing.
         let config = WorldgenConfig::new("", BaseKind::VanillaDefault, (*self.config).clone()).hash_input();
-        // (LOD load-in: from sampler 5 on, a world with band biomes freezes by the cell's climate: its seed sections are another version; a vanilla world's are unchanged)
-        let sampler = stamp_sampler_version() + u32::from(!self.config.bands.is_empty());
+        // (LOD load-in: from sampler 5 on, a world with band biomes freezes by the cell's climate: its seed sections are another version; a vanilla world's are unchanged;
+        // LOD-PT0718-A: +2 since its voxels carry the cell's band id, the tint of the real chunks)
+        let sampler = stamp_sampler_version() + if self.config.bands.is_empty() { 0 } else { 2 };
         let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{sampler}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
         let h = fnv64(&text);
         (h ^ (h >> 32)) as u32
@@ -365,6 +366,10 @@ impl Sampler {
         }
         // (opacity per id, looked up when first met: the table panics for ids no block has)
         let mut opacity: [Option<u8>; 256] = [None; 256];
+        // (LOD-PT0718-A L-b / L-c: a voxel carries the band cell's id where the chunk has a cell there and the world's config defines the id: the tint colours the real chunks'
+        // blocks have; `band_known` is the config's answer per id, asked once)
+        let mut band_known: [Option<bool>; 256] = [None; 256];
+        let cells = self.cells.as_deref();
         for x in 0..16usize {
             for z in 0..16usize {
                 let col = (x * 16 + z) * h;
@@ -394,7 +399,11 @@ impl Sampler {
                         };
                         (id as u16) << 4 | m as u16
                     };
-                    slab[(((y as i32) & 31) as usize) << 8 | z << 4 | x] = voxel::pack(state, biome, sky << 4);
+                    let voxel_biome = match cells.and_then(|c| c.get(x as i32, y as i32, z as i32)) {
+                        Some(id) if *band_known[id as usize].get_or_insert_with(|| self.info.config.band_biome(i32::from(id)).is_some()) => id,
+                        _ => biome,
+                    };
+                    slab[(((y as i32) & 31) as usize) << 8 | z << 4 | x] = voxel::pack(state, voxel_biome, sky << 4);
                 }
             }
         }

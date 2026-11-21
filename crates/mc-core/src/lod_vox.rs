@@ -66,6 +66,28 @@ pub fn class_table() -> &'static ClassTable {
     })
 }
 
+/// LOD-PT0718-A (L-b, L-c): the biome of each column (`z << 4 | x`) of a real chunk as the tint of its top block reads it: the band cell holding the top block (the block under the
+/// height map) when the chunk has cells there and the client has the id's definition (`block_renderer::biome_tint_at`), else the column's biome. The distant terrain's tint clipmap
+/// is fed with this, so its colours at the seam are the real chunks' own. Without cells (every vanilla world) this is `chunk.biomes`.
+pub fn tint_biomes(chunk: &Chunk) -> Vec<u8> {
+    let Some(cells) = chunk.biome3d.as_ref().filter(|c| !c.is_empty() && crate::client_bands::count() > 0) else { return chunk.biomes.clone() };
+    let mut out = chunk.biomes.clone();
+    if out.len() < 256 {
+        return out;
+    }
+    for z in 0..16i32 {
+        for x in 0..16i32 {
+            let y = chunk.get_height(x, z) - 1;
+            if let Some(id) = cells.get(x, y, z) {
+                if crate::client_bands::get(id).is_some() {
+                    out[(z << 4 | x) as usize] = id;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// One chunk, voxelized: the slabs of every section row of its bounds (`None`: no block in that row).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkColumn {
@@ -103,6 +125,8 @@ pub struct ChunkSnapshot {
     pub z: i32,
     bounds: WorldBounds,
     biomes: [u8; 256],
+    /// LOD-PT0718-A: the 3D biome cells (band biomes) of the chunk, kept only when the client has a definition for some id in them (the voxels' biome is then the cell's).
+    cells: Option<Box<crate::band_cells::BiomeCells>>,
     /// Non-empty sections by their index (`y >> 4`).
     sections: BTreeMap<i32, ChunkSection>,
 }
@@ -126,7 +150,33 @@ impl ChunkSnapshot {
             // (255: not computed yet; plains)
             *slot = chunk.biomes.get(i).copied().filter(|&b| b != 255).unwrap_or(1);
         }
-        ChunkSnapshot { x: chunk.x, z: chunk.z, bounds: b, biomes, sections }
+        // (the real renderer tints a block by the cell it stands in, where the chunk has cells and the client has the id's definition; a world without band biomes has neither)
+        let cells = chunk.biome3d.as_ref().filter(|c| !c.is_empty() && crate::client_bands::count() > 0).cloned();
+        ChunkSnapshot { x: chunk.x, z: chunk.z, bounds: b, biomes, cells, sections }
+    }
+
+    /// LOD-PT0718-A (L-b, L-c): for the 16-block section `sy16`, the biome of each of its 64 cells (index [`crate::band_cells::cell_index`]) that has a band id the client
+    /// has a definition for: those voxels carry the cell's id (the tint colours of the real chunks' blocks, `block_renderer::biome_tint_at`), the others the column's biome.
+    /// `None` when no cell of the section is usable.
+    fn usable_cells(&self, sy16: i32) -> Option<[u8; 64]> {
+        let cells = self.cells.as_ref()?;
+        if !cells.has_section(sy16) {
+            return None;
+        }
+        let (mut out, mut any) = ([crate::band_cells::NO_CELL; 64], false);
+        let mut known: [Option<bool>; 256] = [None; 256];
+        for cy in 0..4 {
+            for cz in 0..4 {
+                for cx in 0..4 {
+                    let Some(id) = cells.get(cx * 4, sy16 * 16 + cy * 4, cz * 4) else { continue };
+                    if *known[id as usize].get_or_insert_with(|| crate::client_bands::get(id).is_some()) {
+                        out[crate::band_cells::cell_index(cx * 4, cy * 4, cz * 4)] = id;
+                        any = true;
+                    }
+                }
+            }
+        }
+        any.then_some(out)
     }
 
     /// Sections kept (those with a block).
@@ -143,6 +193,7 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
         // (the half section without blocks, that is not in the snapshot, is air under the open sky: `voxel::OPEN_AIR`, with the column's biome)
         let slab = out.get_or_insert_with(|| (0..SLAB_VOLUME).map(|i| voxel::pack(0, snap.biomes[i & 255], 0xF0)).collect());
         let base = half * 4096;
+        let cell_ids = snap.usable_cells(sy * 2 + half as i32);
         let (data, blk_light): (&[u8], &[u8]) = (&sec.data, &sec.block_light);
         let sky_arr = sec.sky_light.as_deref();
         for i in 0..4096usize {
@@ -154,7 +205,14 @@ fn voxelize_slab(snap: &ChunkSnapshot, sy: i32, has_sky: bool) -> Option<Box<[Vo
                 None => 0,
             };
             let light = sky << 4 | nib(blk_light, i);
-            slab[base + i] = voxel::pack(state, snap.biomes[i & 255], light);
+            let biome = match &cell_ids {
+                Some(c) => match c[crate::band_cells::cell_index(i as i32 & 15, (i >> 8) as i32, (i as i32 >> 4) & 15)] {
+                    crate::band_cells::NO_CELL => snap.biomes[i & 255],
+                    id => id,
+                },
+                None => snap.biomes[i & 255],
+            };
+            slab[base + i] = voxel::pack(state, biome, light);
         }
     }
     out.map(Vec::into_boxed_slice)
@@ -648,5 +706,41 @@ mod tests {
         assert_eq!(s.get(3, 3, 3), voxel::KNOWN_AIR);
         assert_ne!(s.get(3, 3, 3), voxel::OPEN_AIR);
         assert_eq!(s.get(20, 3, 20), voxel::OPEN_AIR, "the quarter no chunk wrote stays no data");
+    }
+
+    /// LOD-PT0718-A (L-b, L-c): a voxel in a band cell the client has a definition for carries the cell's id, so the tint clipmap reads the band's colours; a cell without a
+    /// definition, a chunk without cells and a world without definitions keep the column biome.
+    #[test]
+    fn a_voxel_in_a_defined_band_cell_carries_the_cells_biome() {
+        let _g = crate::client_bands::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = floor_chunk(0, 0, 39);
+        c.biomes = vec![1; 256];
+        let mut cells = crate::band_cells::BiomeCells::new();
+        // the cell x 0..3, z 0..3, y 36..39 (section 2, cell row 1) is band 200 (defined); the cell x 4..7 of the same row is band 201 (no definition)
+        cells.set(0, 36, 0, 200);
+        cells.set(4, 36, 0, 201);
+        c.biome3d = Some(Box::new(cells));
+        let band = crate::client_bands::ClientBand { biome: crate::biome::Biome::by_id(1).unwrap(), grass: 0x11_2233, foliage: 0x44_5566, water: 0x77_8899, sky: 0, fog: 0 };
+        let biome_at = |col: &ChunkColumn, x: usize, y: usize, z: usize| {
+            let slab = col.slabs[(y as i32 / 32 - col.min_sy) as usize].as_ref().unwrap();
+            voxel::biome(slab[((y % 32) << 8) | (z << 4) | x])
+        };
+        crate::client_bands::set(vec![(200, band)]);
+        let col = voxelize(&ChunkSnapshot::take(&c), 0, true, 1);
+        assert_eq!(biome_at(&col, 1, 37, 1), 200, "the cell's id");
+        assert_eq!(biome_at(&col, 5, 37, 1), 1, "no definition for 201: the column's biome");
+        assert_eq!(biome_at(&col, 1, 40, 1), 1, "another cell row of the same columns");
+        assert_eq!(biome_at(&col, 9, 37, 9), 1);
+        // the clipmap's feed: the top block (the grass at y 39, the last row of cell row 1) stands in the defined cell; the next column's cell has no definition
+        c.populate_height_map(true);
+        assert_eq!(c.get_height(0, 0), 40);
+        assert_eq!(tint_biomes(&c)[0], 200, "the grass top block stands in a defined cell");
+        assert_eq!(tint_biomes(&c)[5], 1, "band 201 has no definition");
+        assert_eq!(tint_biomes(&c)[8 << 4 | 8], 1);
+        // no definitions at all: the cells are not read
+        crate::client_bands::clear();
+        let col = voxelize(&ChunkSnapshot::take(&c), 0, true, 1);
+        assert_eq!(biome_at(&col, 1, 37, 1), 1);
+        assert_eq!(tint_biomes(&c), c.biomes);
     }
 }
