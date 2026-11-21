@@ -44,6 +44,34 @@ pub const FLAG_ANIMATED: u32 = 2;
 /// LK-3: a sprite of a leaves block (the foliage path of the shader: hashed alpha by the layers behind a face, the leaves behind a hole).
 pub const FLAG_LEAVES: u32 = 4;
 
+/// LOD-PT0718-B (L-e): the blocks of the LOD that are a thin post in the real world (fences, walls) are drawn as a cube, so a well's corner posts were fat planks blocks (dark under
+/// the roof: the "soul sand" corners of the user's shot). Their tiles carry a mask instead: a post of `lo..hi` sixteenths in the middle of every face (a strip on the sides, a square on
+/// the top and bottom), the rest a hole; the cut-out path of the shader does the rest. (Rails between posts are not drawn: a fence line shows its posts.)
+fn thin_post(id: i32) -> Option<(usize, usize)> {
+    match mc_core::block::by_id(id)?.render_type {
+        // fences (also the nether brick fence and the backports' wooden ones): a post 4 / 16 wide
+        11 => Some((6, 10)),
+        // walls: a post 8 / 16 wide
+        32 => Some((4, 12)),
+        _ => None,
+    }
+}
+
+/// `frame` (a square ARGB sprite frame) with everything outside the post `lo..hi` (sixteenths) cleared: the column on every side face (`square` false), the middle square on a top or bottom.
+fn post_frame(frame: &[u32], lo: usize, hi: usize, square: bool) -> Vec<u32> {
+    let Some(e) = frame_edge(frame) else { return frame.to_vec() };
+    let (a, b) = (lo * e / 16, (hi * e / 16).max(lo * e / 16 + 1));
+    frame
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let (x, y) = (i % e, i / e);
+            let keep = (a..b).contains(&x) && (!square || (a..b).contains(&y));
+            if keep { p } else { 0 }
+        })
+        .collect()
+}
+
 /// The edge of a sprite frame (None when it is not square).
 fn frame_edge(frame: &[u32]) -> Option<usize> {
     let e = (frame.len() as f64).sqrt().round() as usize;
@@ -273,7 +301,10 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
     let mut faces = vec![0u32; 65536 * 6];
     // tile 0: nothing (an unknown face draws nothing)
     let mut tiles: Vec<[u32; 4]> = vec![[0, 0, 0, 0]];
-    let mut slot_of: HashMap<(i32, i32), u32> = HashMap::new();
+    // (sprite position and the post mask of the face: 0 = none, else `1 + square | lo << 4 | hi << 12`)
+    let mut slot_of: HashMap<(i32, i32, u32), u32> = HashMap::new();
+    // (the thin posts' own frames, by tile)
+    let mut tile_frame: HashMap<usize, Vec<u32>> = HashMap::new();
     // (atlas position -> index of the sprite, for the animated tiles and the images)
     let sprite_at: HashMap<(i32, i32), usize> = atlas.sprites.iter().enumerate().map(|(i, s)| ((s.x, s.y), i)).collect();
     let mut tile_sprite: Vec<Option<usize>> = vec![None];
@@ -294,11 +325,17 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
                     (18, false) => atlas.try_sprite(["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"][(meta & 3) as usize]).unwrap_or_else(|| atlas.table_sprite(idx)),
                     _ => atlas.table_sprite(idx),
                 };
-                let slot = *slot_of.entry((spr.x, spr.y)).or_insert_with(|| {
+                let post = thin_post(id);
+                let mask = post.map_or(0, |(lo, hi)| 1 + u32::from(face < 2) | (lo as u32) << 4 | (hi as u32) << 12);
+                let slot = *slot_of.entry((spr.x, spr.y, mask)).or_insert_with(|| {
                     if tiles.len() >= max_tiles {
                         return 0;
                     }
-                    let (avg, holes) = spr.frames.first().map_or((0xFF80_8080, false), |f| average(f));
+                    let own = post.and_then(|(lo, hi)| spr.frames.first().map(|f| post_frame(f, lo, hi, face < 2)));
+                    if let Some(f) = &own {
+                        tile_frame.insert(tiles.len(), f.clone());
+                    }
+                    let (avg, holes) = own.as_ref().or(spr.frames.first()).map_or((0xFF80_8080, false), |f| average(f));
                     let animated = spr.frames.len() > 1 && spr.anim.is_some();
                     let edge = spr.frames.first().and_then(|f| frame_edge(f)).unwrap_or(0) as u32;
                     // [layer (the tile's own index), edge, mean, flags]
@@ -334,7 +371,7 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
     let mut images: Vec<Vec<Vec<u8>>> = vec![Vec::new()];
     let mut animated = Vec::new();
     for i in 1..tiles.len() {
-        let chain = tile_sprite[i].and_then(|si| atlas.sprites[si].frames.first()).map_or_else(Vec::new, |f| mip_chain(f, tile_edge));
+        let chain = tile_frame.get(&i).or_else(|| tile_sprite[i].and_then(|si| atlas.sprites[si].frames.first())).map_or_else(Vec::new, |f| mip_chain(f, tile_edge));
         if chain.is_empty() {
             tiles[i][1] = 0;
         }
@@ -515,6 +552,38 @@ mod tests {
         for meta in 0..16usize {
             assert_ne!(fancy.faces[((18 << 4) | meta) * 6 + 1] & 0xFFFF, 0, "leaf meta {meta}");
         }
+    }
+
+    #[test]
+    fn a_fence_is_a_post_with_a_mask_on_every_face_and_the_rest_of_the_blocks_keep_their_sprite() {
+        // the post of a 16 x 16 frame: columns 6..10 of every side face, the middle 4 x 4 of the top; the rest cleared
+        let frame = vec![0xFF80_4020u32; 256];
+        let side = post_frame(&frame, 6, 10, false);
+        assert_eq!(side.iter().filter(|&&p| p != 0).count(), 4 * 16);
+        assert!((0..16).all(|y| side[y * 16 + 6] != 0 && side[y * 16 + 9] != 0 && side[y * 16 + 5] == 0 && side[y * 16 + 10] == 0));
+        let top = post_frame(&frame, 6, 10, true);
+        assert_eq!(top.iter().filter(|&&p| p != 0).count(), 16);
+        assert_ne!(top[8 * 16 + 8], 0);
+        assert_eq!(top[8 * 16 + 4], 0);
+        // a 32 x 32 sprite of a resource pack: the same sixteenths
+        assert_eq!(post_frame(&vec![1u32; 1024], 4, 12, false).iter().filter(|&&p| p != 0).count(), 16 * 32);
+        // (a non-square frame is left as it is)
+        assert_eq!(post_frame(&[1, 2, 3], 6, 10, false), vec![1, 2, 3]);
+        // the tables: fences (85) and walls (139) are thin posts, stone is not
+        assert_eq!(thin_post(85), Some((6, 10)));
+        assert_eq!(thin_post(139), Some((4, 12)));
+        assert_eq!(thin_post(113), Some((6, 10)));
+        assert_eq!(thin_post(1), None);
+        let mut sprites = vec![Sprite::test_sprite("stone", 32, 16, 16)];
+        sprites.push(Sprite::test_sprite("missingno", 0, 0, 16));
+        let atlas = Atlas::test_atlas(64, 64, sprites);
+        let t = build(&atlas, &colors(), 4096, true);
+        let tile = |id: usize, face: usize| t.faces[(id << 4) * 6 + face] & 0xFFFF;
+        assert_ne!(tile(85, 1), 0);
+        assert_eq!(t.tiles[tile(85, 1) as usize][3] & FLAG_HOLES, FLAG_HOLES, "the post's mask makes it a cut-out tile");
+        assert_ne!(tile(85, 1), tile(85, 2), "the top and the sides have their own masks");
+        assert_eq!(tile(85, 2), tile(85, 3));
+        assert_eq!(t.tiles[tile(1, 2) as usize][3] & FLAG_HOLES, 0, "stone has no holes");
     }
 
     fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
