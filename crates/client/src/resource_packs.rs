@@ -325,12 +325,33 @@ mod tests {
         zip(&dir.join("with.zip"), &[("pack.mcmeta", GOOD), ("pack.png", &png(200))]);
         zip(&dir.join("without.zip"), &[("pack.mcmeta", GOOD)]);
         zip(&dir.join("broken.zip"), &[("pack.mcmeta", GOOD), ("pack.png", b"not a png")]);
+        // a header that claims a 100000 x 100000 picture: refused before anything is allocated, the pack is listed with the default icon
+        let huge = {
+            let mut ihdr = Vec::new();
+            ihdr.extend_from_slice(&100_000u32.to_be_bytes());
+            ihdr.extend_from_slice(&100_000u32.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            let mut c = 0xFFFF_FFFFu32;
+            for b in b"IHDR".iter().chain(ihdr.iter()) {
+                c ^= *b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+            out.extend_from_slice(b"IHDR");
+            out.extend_from_slice(&ihdr);
+            out.extend_from_slice(&(!c).to_be_bytes());
+            out
+        };
+        zip(&dir.join("huge.zip"), &[("pack.mcmeta", GOOD), ("pack.png", &huge)]);
         let default = Image::decode_png(&png(9)).unwrap();
         let r = ResourcePacks::new(&dir, Some(default), None, "Default");
         let px = |n: &str| r.available().iter().find(|p| p.name() == n).unwrap().icon.as_ref().unwrap().rgba[0];
         assert_eq!(px("with.zip"), 200);
         assert_eq!(px("without.zip"), 9);
         assert_eq!(px("broken.zip"), 9);
+        assert_eq!(px("huge.zip"), 9);
     }
 }
 
