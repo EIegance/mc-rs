@@ -2101,7 +2101,8 @@ impl Inner {
     /// waits for their reads (see the barrier in `record_transfers_of`), a host write would not. Every other range is one the book handed out after the
     /// frames that read it were done (`release_upto`), so no frame in flight reads it.
     fn direct_flags(&self, p: &Pending) -> (bool, bool) {
-        if p.resort {
+        // (the path is off: a `GpuOnly` buffer can be mapped too, on a device with one memory type, but the staged path is the one that is asked for)
+        if p.resort || !matches!(self.arena_loc, MemoryLocation::CpuToGpu) {
             return (false, false);
         }
         let vertices = self
