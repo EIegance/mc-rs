@@ -56,6 +56,14 @@ pub const MAX_PATH_CHECKS: u32 = 3;
 pub const DOOR_WAIT_MAX: i64 = 80;
 pub const DOOR_LOOKAHEAD: usize = 3;
 pub const DOOR_CLEAR: f64 = 1.6;
+/// Ticks a guard remembers that a monster has no path to it (M1: no new search meanwhile), while the monster has moved less than `UNREACH_MON_MOVE` and the guard less
+/// than `UNREACH_GUARD_MOVE` blocks; a monster closer than `UNREACH_MIN_DIST` (in melee reach: its path changes with every step) is searched again at each pick.
+pub const UNREACH_TICKS: i64 = 40;
+pub const UNREACH_MON_MOVE: f64 = 2.0;
+pub const UNREACH_GUARD_MOVE: f64 = 3.0;
+pub const UNREACH_MIN_DIST: f64 = 4.0;
+/// A guard of the overhaul takes monsters up to this many blocks (horizontal) beyond its village record's radius (H1; vanilla: 0.6 x the village radius).
+pub const HOME_MARGIN: i32 = 16;
 /// A door claim not refreshed for this many ticks is free (the passer died or turned away).
 pub const DOOR_TTL: i64 = 10;
 
@@ -88,6 +96,9 @@ pub type AlertCell = (i64, (i32, i32, i32));
 /// A guard answering an alert: (village id, the cell, when it chose).
 pub type Goer = (i32, (i32, i32, i32), i64);
 
+/// A path verdict of a guard on a monster: (until, the monster's position, the guard's position).
+pub type Unreach = (i64, [f64; 3], [f64; 3]);
+
 /// The runtime of this file (`VoxRuntime.combat`; never saved).
 #[derive(Clone, Debug, Default)]
 pub struct CombatRt {
@@ -103,6 +114,10 @@ pub struct CombatRt {
     pub door_wait: HashMap<u64, ((i32, i32, i32), i64)>,
     /// (guard, monster) -> until: a target the patrol leash dropped.
     pub shun: HashMap<(u64, u64), i64>,
+    /// (guard, monster) -> (until, the monster's position, the guard's position): the monster had no path to it at the last search (M1); valid while neither has moved on.
+    pub unreach: HashMap<(u64, u64), Unreach>,
+    /// Path searches of the guards' picks and spread checks so far (the tests read it).
+    pub searches: u64,
     /// Hand-overs so far (a guard let its target go for another): the tests read it.
     pub handovers: u64,
     /// Spread checks so far (the tests read it).
@@ -286,6 +301,7 @@ impl World {
             }
             // (a fresh state that ends with a cooldown set means the candidate got as far as the path search)
             if cooldown > 0 {
+                self.vox_unreach_note(e, c.id, c.dist, flag);
                 searches += 1;
                 if searches >= MAX_PATH_CHECKS {
                     break;
@@ -295,6 +311,38 @@ impl World {
         None
     }
 
+    /// H1: `PathFinderMobEntity.isValidGoalTarget` for a guard of the overhaul: the vanilla home (0.6 x the village radius around the centre, 3D) is a
+    /// leash that kept guards from monsters at the edge; a guard takes what is within its village record's radius + `HOME_MARGIN` (horizontal). Anyone else, or a guard
+    /// without a record: the vanilla check.
+    pub(in crate::world) fn vox_goal_target_ok(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32) -> bool {
+        if self.vox.is_some() && is_guard(ax) {
+            if let Some(r) = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().and_then(|v| v.villages.get(ri))) {
+                let (dx, dz) = (i64::from(x - r.center.0), i64::from(z - r.center.2));
+                let lim = i64::from(r.radius + HOME_MARGIN);
+                return dx * dx + dz * dz <= lim * lim;
+            }
+        }
+        ax.vil.is_valid_goal_target(x, y, z)
+    }
+
+    /// M1: the path verdict of a search for guard `g` on monster `t` (`flag` 2: no path): remembered `UNREACH_TICKS`.
+    fn vox_unreach_note(&mut self, e: &EntityBase, t: u64, dist: f64, flag: i32) {
+        let now = self.time;
+        let mon = match self.entity_map.get(&t) {
+            Some(Entity::PathMob(o)) => [o.base.x, o.base.y, o.base.z],
+            _ => return,
+        };
+        let Some(v) = self.vox.as_mut() else { return };
+        v.rt.combat.searches += 1;
+        if flag == 2 && dist >= UNREACH_MIN_DIST {
+            let u = &mut v.rt.combat.unreach;
+            if u.len() > 256 {
+                u.retain(|_, c| c.0 > now);
+            }
+            u.insert((e.id, t), (now + UNREACH_TICKS, mon, [e.x, e.y, e.z]));
+        }
+    }
+
     /// The candidates of guard `e`: the monsters (not creepers, not endermen) in its detection box with the guards already on each and the villagers near each.
     /// One entity query. `None`: no monster at all.
     fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase) -> Option<Vec<Cand>> {
@@ -302,6 +350,8 @@ impl World {
         let b = e.shape.grown(range, detect_vertical(range), range);
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
+        let unreach = self.vox.as_ref().map(|v| &v.rt.combat.unreach);
+        let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
         let mut mons: Vec<Mon> = Vec::new();
         let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
         let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
@@ -315,7 +365,7 @@ impl World {
                 return;
             }
             if super::super::targets::is_monster_kind(o.kind) {
-                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) {
+                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
                     return;
                 }
                 mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
@@ -357,7 +407,8 @@ impl World {
     /// beyond `SENSE_THROUGH_WALLS` a target out of sight is kept `BLIND_KEEP` ticks; every `SPREAD_EVERY` ticks a guard not striking its target, on a monster
     /// over its share (and not striking it), lets it go when a monster with room is in range, and a guard that shares its target with another lets it go for a
     /// monster at the villagers that nobody fights (the selector then picks that one in the same pass).
-    pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, blind: &mut i32) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, blind: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
@@ -380,7 +431,7 @@ impl World {
         if self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id)) {
             return true;
         }
-        let keep = self.vox_guard_spread_keep(e, l, t, d);
+        let keep = self.vox_guard_spread_keep(e, l, m, nav, ax, t, d);
         if !keep {
             if let Some(v) = self.vox.as_mut() {
                 v.rt.combat.handovers += 1;
@@ -390,7 +441,8 @@ impl World {
     }
 
     /// The spread part of [`Self::vox_guard_target_keep`]: `false` to hand the target `t` (at `d` blocks) over.
-    fn vox_guard_spread_keep(&mut self, e: &EntityBase, l: &LivingBase, t: u64, d: f64) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn vox_guard_spread_keep(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, t: u64, d: f64) -> bool {
         if let Some(v) = self.vox.as_mut() {
             v.rt.combat.checks += 1;
         }
@@ -401,11 +453,24 @@ impl World {
         let over = if archer { mine.archers >= mine.caps.1 } else { mine.melee >= mine.caps.0 };
         // a monster at the villagers that nobody fights, while another guard has this one: one guard peels off to it
         let shared = mine.melee + mine.archers >= 1;
-        let seen = |w: &mut World, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
+        let seen = |w: &mut World, l: &mut LivingBase, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
         if shared {
+            // (L1: only a monster that the pick would take counts: the same checks - sight, home, path - and at most MAX_PATH_CHECKS searches)
+            let mut searches = 0;
             for c in cands.iter().filter(|c| c.id != t && c.melee + c.archers == 0 && (c.near_villager || c.near_child)) {
-                if seen(self, c) {
+                if !seen(self, l, c) {
+                    continue;
+                }
+                let (mut flag, mut cooldown) = (0, 0);
+                if self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown))) {
                     return false;
+                }
+                if cooldown > 0 {
+                    self.vox_unreach_note(e, c.id, c.dist, flag);
+                    searches += 1;
+                    if searches >= MAX_PATH_CHECKS {
+                        break;
+                    }
                 }
             }
         }
@@ -414,7 +479,7 @@ impl World {
             return true;
         }
         for c in cands.iter().filter(|c| c.id != t && (if archer { c.archers < c.caps.1 } else { c.melee < c.caps.0 })) {
-            if seen(self, c) {
+            if seen(self, l, c) {
                 return false;
             }
         }

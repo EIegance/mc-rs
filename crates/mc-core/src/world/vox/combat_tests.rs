@@ -130,6 +130,11 @@ pub(super) struct Siege {
 /// The siege: `guards` guards (levels 1-3) round the bell of a flat village, 8 adults and 3 children in their beds near the heart, `zombies` zombies coming
 /// from the east and the west at night (half each side). Runs until the last zombie dies or `limit` ticks.
 pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64, start: i64) -> Siege {
+    siege_from(guards, zombie_count, limit, start, 27.5)
+}
+
+/// [`siege`] with the zombies starting `dist` blocks east and west of the heart (H1: at the village edge, beyond the vanilla home of 0.6 x the radius).
+pub(super) fn siege_from(guards: usize, zombie_count: usize, limit: i64, start: i64, dist: f64) -> Siege {
     let mut w = village_world();
     let mut gids = vec![];
     for i in 0..guards {
@@ -149,7 +154,7 @@ pub(super) fn siege(guards: usize, zombie_count: usize, limit: i64, start: i64) 
     run(&mut w, 11990, start - 11990);
     for k in 0..zombie_count {
         let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-        zombie_at(&mut w, side * 27.5, -6.5 + (k / 2) as f64 * 4.0);
+        zombie_at(&mut w, side * dist, -6.5 + (k / 2) as f64 * 4.0);
     }
     let mut s = Siege::default();
     let mut last_target: std::collections::HashMap<u64, Option<u64>> = Default::default();
@@ -496,4 +501,135 @@ fn voxcombat_dead_guards_do_not_count_on_an_attack_cell() {
         kill(&mut w, g);
     }
     assert_eq!(w.vox_alert_cell_for(&e, 1, east), east);
+}
+
+/// Audit H1: the vanilla home of a villager is 0.6 x the village radius (19 blocks of 32): a guard turned down every monster beyond it. At the village edge
+/// (34 blocks out, still inside radius + 16) the guards defend: no villager dies, the zombies are cleared.
+#[test]
+fn voxaudit_a_siege_at_the_village_edge_costs_no_villager() {
+    for (g, z, start) in [(6, 6, 13490), (6, 10, 12290)] {
+        let s = siege_from(g, z, 3600, start, 34.5);
+        let l = format!("guards {g} zombies {z} at {start}: villagers dead {} guards dead {} cleared {:?} left {}", s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left);
+        assert_eq!(s.villagers_dead, 0, "no villager dies: {l}");
+        assert!(s.cleared_at.is_some(), "the guards clear the zombies: {l}");
+    }
+}
+
+/// Audit H1: a zombie hits a farmer in a field 25 blocks from the centre at night (the vanilla home reaches 19): the guards walk out, take it and kill it; the
+/// farmer lives. The target check accepts it where the vanilla one does not.
+#[test]
+fn voxaudit_guards_defend_a_farmer_25_blocks_out() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    let gids: Vec<u64> = (0..4)
+        .map(|i| {
+            let a = f64::from(i) * std::f64::consts::TAU / 4.0;
+            let (px, pz) = ((a.cos() * 9.0).round() as i32, (a.sin() * 9.0).round() as i32);
+            guard_at(&mut w, [px, 61, pz], f64::from(px) + 1.5, f64::from(pz) + 0.5, 1 + (i % 3), Some([px + 2, 61, pz + 3]))
+        })
+        .collect();
+    let farmer = villager_at(&mut w, 25.5, 0.5, false, [24, 61, 4]);
+    run(&mut w, 11990, 12290 - 11990);
+    let zid = zombie_at(&mut w, 25.5, 2.5);
+    let mut checked = false;
+    for t in 0..1200 {
+        run(&mut w, 12290 + t, 1);
+        if !checked && t == 30 {
+            // (a live guard's own context: the vanilla check says no for the zombie's place, the guard's check says yes)
+            let (e, mut l, m, nav, ax) = parts(&w, gids[0]);
+            let (x, y, z) = at(&w, zid);
+            assert!(!ax.vil.is_valid_goal_target(floor_d(x), floor_d(y), floor_d(z)), "the zombie stands beyond the vanilla home ({:?} {})", ax.vil.home, ax.vil.home_radius);
+            assert!(w.vox_goal_target_ok(&ax, floor_d(x), floor_d(y), floor_d(z)));
+            assert!(w.track_can_target(&e, &mut l, &m, &nav, &ax, Some(zid), false, None), "a guard may take it as its target (a hit guard hits back)");
+            checked = true;
+        }
+        if !alive(&w, zid) {
+            break;
+        }
+    }
+    assert!(!alive(&w, zid), "the guards killed the zombie");
+    assert!(alive(&w, farmer), "the farmer lives");
+}
+
+/// Audit H1: beyond the village record's radius + 16 a guard still takes no monster (the leash is the record's, not gone).
+#[test]
+fn voxaudit_a_guard_takes_no_monster_far_beyond_the_village() {
+    let mut w = village_world();
+    let g = guard_at(&mut w, [9, 61, 0], 10.5, 0.5, 3, None);
+    run(&mut w, 11990, 40);
+    let (_, _, _, _, ax) = parts(&w, g);
+    assert!(w.vox_goal_target_ok(&ax, 47, 61, 0), "inside radius + 16");
+    assert!(!w.vox_goal_target_ok(&ax, 49, 61, 0), "outside it");
+    assert!(w.vox_goal_target_ok(&ax, 0, 90, 20), "(horizontal: the height does not count)");
+}
+
+/// The sealed room of the unreachable-monster tests: interior x 29..=33, z -2..=2.
+fn sealed_room(w: &mut World) {
+    for x in 28..=34 {
+        for z in -3..=3 {
+            for y in 61..=64 {
+                if y == 64 || x == 28 || x == 34 || z == -3 || z == 3 {
+                    put(w, x, y, z, 1, 0);
+                }
+            }
+        }
+    }
+}
+
+/// Audit M1: a guard with an unreachable monster close by (sensed through the walls) searches a path once, then not again for `UNREACH_TICKS`; the picks every
+/// 3 ticks stay cheap.
+#[test]
+fn voxaudit_an_unreachable_monster_costs_one_path_search_per_40_ticks() {
+    let mut w = village_world();
+    sealed_room(&mut w);
+    let g = guard_at(&mut w, [26, 61, 4], 26.5, 0.5, 3, None);
+    w.time = 14000;
+    let trapped = zombie_at(&mut w, 31.5, 0.5);
+    for i in 0..40 {
+        w.time += 3;
+        let (e, mut l, m, nav, ax) = parts(&w, g);
+        let (mut f, mut cd) = (0, 0);
+        assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), None, "pick {i}: the trapped zombie ({trapped}) is no target");
+    }
+    let searches = w.vox.as_ref().unwrap().rt.combat.searches;
+    assert!((1..=4).contains(&searches), "120 ticks of picks: {searches} searches (40 before the cache)");
+    // when the monster is let out the guard takes it at once (the verdict expires; here: the cache is cleared with the wall gone)
+    w.vox.as_mut().unwrap().rt.combat.unreach.clear();
+    for y in 61..=63 {
+        put(&mut w, 28, y, 0, 0, 0);
+    }
+    let (e, mut l, m, nav, ax) = parts(&w, g);
+    let (mut f, mut cd) = (0, 0);
+    assert_eq!(w.vox_guard_target_pick(&e, &mut l, &m, &nav, &ax, &mut f, &mut cd), Some(trapped));
+}
+
+/// Audit L1: two guards share a zombie; another zombie sits at a villager inside a sealed room (sensed through the walls, no path). The guard's spread check
+/// does not hand its target over to it, 200 ticks long.
+#[test]
+fn voxaudit_the_spread_check_does_not_hand_over_to_an_unreachable_monster() {
+    let mut w = village_world();
+    sealed_room(&mut w);
+    let a = guard_at(&mut w, [26, 61, 4], 26.5, 0.5, 3, None);
+    let b = guard_at(&mut w, [24, 61, 4], 24.5, 0.5, 3, None);
+    w.time = 14000;
+    let free = zombie_at(&mut w, 26.5, -6.5);
+    let trapped = zombie_at(&mut w, 31.5, 0.5);
+    let villager = villager_at(&mut w, 32.5, 1.5, false, [32, 61, 2]);
+    assert!(alive(&w, villager) && alive(&w, trapped));
+    for g in [a, b] {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+            m.mob.attack_target = Some(free);
+        }
+    }
+    let mut blind = 0;
+    for _ in 0..200 {
+        w.time += 1;
+        w.mob_visibility.clear();
+        let (e, mut l, m, nav, ax) = parts(&w, a);
+        assert!(w.vox_guard_target_keep(&e, &mut l, &m, &nav, &ax, &mut blind), "the guard keeps its zombie");
+    }
+    let c = &w.vox.as_ref().unwrap().rt.combat;
+    assert_eq!(c.handovers, 0, "no hand-over to the trapped zombie ({} checks, {} searches)", c.checks, c.searches);
+    assert!(c.checks >= 9, "the spread check ran ({})", c.checks);
+    assert!(c.searches <= 6, "and cost few searches ({})", c.searches);
 }

@@ -140,7 +140,7 @@ impl World {
             return false;
         }
         // isValidGoalTarget: the village restriction
-        if !ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz)) {
+        if !self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
             return false;
         }
         // Dynamic Mob Difficulty (`tracking.hear-range`): a player of a tracking level close by is noticed without line of sight
@@ -225,11 +225,11 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &LivingBase, m: &MobBase, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool, guard: bool) -> bool {
+    fn target_goal_should_continue(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, goal: &mut TargetGoal, dmd: Option<DmdMobState>, hunter: bool, guard: bool) -> bool {
         if guard {
             // VOX-COMBAT (items 20-22): a guard's monster and revenge goals keep a target out of sight only close by, and hands over a monster that has too many guards
             if let TargetGoal::ActiveMonster { time_without_visibility, .. } | TargetGoal::Revenge { time_without_visibility, .. } = goal {
-                return self.track_should_continue(e, l, m, false, &mut 0, dmd, hunter) && self.vox_guard_target_keep(e, l, m, time_without_visibility);
+                return self.track_should_continue(e, l, m, false, &mut 0, dmd, hunter) && self.vox_guard_target_keep(e, l, m, nav, ax, time_without_visibility);
             }
         }
         match goal {
@@ -519,7 +519,7 @@ impl World {
         if t % 3 == 0 {
             for i in 0..ts.goals.len() {
                 if let Some(pos) = ts.active.iter().position(|&a| a == i) {
-                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
+                    if Self::target_can_use(ts, i) && self.target_goal_should_continue(e, l, m, nav, ax, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
                         continue;
                     }
                     // TrackTargetGoal.stop
@@ -537,7 +537,7 @@ impl World {
             let mut k = 0;
             while k < ts.active.len() {
                 let i = ts.active[k];
-                if !self.target_goal_should_continue(e, l, m, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
+                if !self.target_goal_should_continue(e, l, m, nav, ax, &mut ts.goals[i].1, ax.dmd, ax.hunter, guard) {
                     Self::wolf_set_attack_target(m, &mut ax.tame, kind == MobKind::Wolf, None);
                     ts.active.remove(k);
                 } else {

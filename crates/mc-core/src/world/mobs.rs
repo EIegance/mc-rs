@@ -4374,7 +4374,7 @@ impl World {
                 }
                 if *pause_when_idle {
                     let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
-                    ax.vil.is_valid_goal_target(floor_d(tx), floor_d(ty), floor_d(tz))
+                    self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz))
                 } else {
                     // (DMD-AI: a mob waiting at the approach point goes on while it has the target)
                     !nav.is_done() || (!ax.hunter && self.dmd_ai_cfg(ax.dmd.as_ref()).is_some())
