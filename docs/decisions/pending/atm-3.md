@@ -21,5 +21,9 @@ Spec: `docs/extensions/studio/BIOME-ATMOSPHERE-PLAN.md` ATM-3 + `ATM-IMPL.md` se
 6. Nether / End: the dimension's fixed fog colour takes the tint too (the author chose the haze colour); only the overworld sky dome is tinted.
 7. No `COMPAT` bump (no packet, block or format change).
 
+8. Shots (`U:/mcwt/reports/atm3-shots/`, `tools/scripts/atm3_scene.py` + `atm3_shots.py`): a / border / b = full haze, half, none across a Desert | Forest
+   border; deep-plain / deep-pack = the Deep tunnel; ident-branch == ident-main (no pack, master on) byte for byte. In the Deep the haze is nearly
+   invisible by design: the depth darkening and the void clamp are applied on top of it, and the dust is untouched.
+
 Open for the user: whether Auto should show as "Auto (Simple)"; a density cap above which Simple looks flat (a dense haze with `max_opacity` 0.9 ends the
 view at `start + 2.3 / density` blocks).
