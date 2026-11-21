@@ -4,12 +4,14 @@ use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::structure::StartKind;
 
 #[test]
-#[ignore]
 fn locate_plains_village_near_spawn() {
+    let mut all = String::new();
     for seed in [4242i64, 1, 2, 3, 5, 7, 11, 13, 21, 42] {
         let mut w = mc_core::server::start_with(seed, WorldGeneratorType::Default, true);
         let (sx, sz) = (w.spawn.0, w.spawn.2);
         let hit = w.world.locate_structure(StartKind::Village, &[1], sx, sz, 40);
-        eprintln!("LODPT18B seed {seed}: spawn ({sx}, {sz}) plains village {hit:?}");
+        all += &format!("LODPT18B seed {seed}: spawn ({sx}, {sz}) plains village {hit:?}
+");
     }
+    panic!("{all}");
 }
