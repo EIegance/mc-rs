@@ -950,7 +950,8 @@ impl Renderer {
         if self.rebuild_fail.since.is_some() && !self.rebuild_fail.due(now) {
             return Ok(false);
         }
-        match rebuild_outcome(&mut self.rebuild_fail, self.rebuild(), now) {
+        let result = self.rebuild();
+        match rebuild_outcome(&mut self.rebuild_fail, result, now) {
             Err(e) if e.is_surface_lost() => {
                 self.drop_surface();
                 Ok(false)
