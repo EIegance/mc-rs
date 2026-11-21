@@ -123,7 +123,7 @@ impl World {
         let mut creepers: Vec<Creeper> = Vec::new();
         let mut houses: Vec<House> = Vec::new();
         let mut mobs: HashSet<u64> = HashSet::new();
-        let mut alerts: Vec<(usize, (i32, i32, i32))> = Vec::new();
+        let mut alerts: Vec<(usize, [i32; 3], (i32, i32, i32))> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
@@ -152,7 +152,7 @@ impl World {
                     if near_inside || at_door {
                         if !houses.iter().any(|h| h.door == *door) {
                             houses.push(House { door: *door, inside: *inside });
-                            alerts.push((a, (floor_d(p[0]), floor_d(p[1]), floor_d(p[2]))));
+                            alerts.push((a, *door, (floor_d(p[0]), floor_d(p[1]), floor_d(p[2]))));
                         }
                         mobs.insert(id);
                     }
@@ -161,24 +161,27 @@ impl World {
         }
         creepers.sort_by_key(|c| c.id);
         creepers.dedup_by_key(|c| c.id);
-        let Some(vox) = self.vox.as_mut() else { return };
-        let m = &mut vox.rt.menace;
-        m.creepers = creepers;
-        m.houses = houses;
-        m.house_mobs = mobs;
-        if m.back.len() > 64 {
-            m.back.retain(|_, (_, until)| *until > now);
+        let mut due: Vec<(usize, (i32, i32, i32))> = Vec::new();
+        {
+            let Some(vox) = self.vox.as_mut() else { return };
+            let m = &mut vox.rt.menace;
+            m.creepers = creepers;
+            m.houses = houses;
+            m.house_mobs = mobs;
+            if m.back.len() > 64 {
+                m.back.retain(|_, (_, until)| *until > now);
+            }
+            let open: Vec<[i32; 3]> = m.houses.iter().map(|h| h.door).collect();
+            m.alerted.retain(|d, _| open.contains(d));
+            for (a, door, cell) in alerts {
+                if m.alerted.get(&door).is_none_or(|t| now - *t >= HOUSE_ALERT_EVERY) {
+                    m.alerted.insert(door, now);
+                    due.push((a, cell));
+                }
+            }
         }
-        m.alerted.retain(|d, _| m.houses.iter().any(|h| h.door == *d));
-        for (a, cell) in alerts {
-            let door = m.houses.iter().find(|h| (f64::from(cell.0) - h.inside[0]).abs() <= 8.0 && (f64::from(cell.2) - h.inside[2]).abs() <= 8.0).map(|h| h.door);
-            let due = door.is_none_or(|d| m.alerted.get(&d).is_none_or(|t| now - *t >= HOUSE_ALERT_EVERY));
-            if let (Some(d), true) = (door, due) {
-                m.alerted.insert(d, now);
-            }
-            if due {
-                self.vox_guard_alert(a, cell);
-            }
+        for (a, cell) in due {
+            self.vox_guard_alert(a, cell);
         }
     }
 
