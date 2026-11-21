@@ -51,14 +51,14 @@ pub(super) struct Out {
     pub deaths: Vec<String>,
 }
 
-fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64) -> u64 {
+fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
     let mut m = w.new_animal(kind, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     if kind == MobKind::Zombie {
         m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
     }
-    // (a raider, as the siege makes it: it goes for the villagers)
-    if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
+    // (a raider, as the siege makes it: it goes for the villagers; a creeper, a spider and a regular night's skeleton are vanilla: players only)
+    if kind == MobKind::Zombie || (raid_skeletons && kind == MobKind::Skeleton) {
         let has = m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
         if !has {
             m.targets.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Villager, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
@@ -196,7 +196,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
-            mons.push(monster(&mut w, s.1, s.2, s.3, s.4));
+            mons.push(monster(&mut w, s.1, s.2, s.3, s.4, scn != Scn::Night));
         }
         run(&mut w, start + t, 1);
         if scn == Scn::Siege {
