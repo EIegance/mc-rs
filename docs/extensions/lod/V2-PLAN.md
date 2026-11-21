@@ -157,3 +157,6 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 - Plants past the seam: real plants in the first ~96 blocks of LOD, grass tint beyond.
 - Far caves: sealed from level 2 (no black holes far away; mouths appear up close).
 - Last real chunk: may ramp to LOD light/water shading over its last 16 blocks (seam invisible).
+
+## User answers, round 5 (2026-11-21, playtest 0.7.18 note L-g)
+- **Leaf depth by distance.** Near LOD trees show see-through leaves (fancy-leaves style: gaps with real leaves behind them) N layers deep instead of the solid one-voxel leaf shell: **N = 4 at the nearest LOD level (level 0), then 3, 2 and 1 farther out** (levels 1, 2, 3 and up; level 3 and up stay the plain shell). Built in LOD-PT0718-B (`mc_lod::mesh::leaf_layers`, `lod.wgsl` `LEAF_OPEN_SCALE`).
