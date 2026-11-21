@@ -13,6 +13,13 @@
 //!    `schedule.rs` `vox_pick`, and the vanilla `StayIndoors` skips its door), the village's guards are alerted to it and its monsters come first in a guard's choice
 //!    (`combat.rs`, a child's bonus).
 //!
+//! 4. **House safety** (VOX-HOUSE-SAFETY, `docs/decisions/pending/vox-house-safety.md`). A villager in (or bound for) an infested house goes to the nearest *safe* house of its
+//!    village ([`World::vox_menace_refuge`]: a door whose room has no monster in it or at its door, none within [`REFUGE_MONSTER`] of its inside point), never to the bell while the
+//!    alarm rings, and still out of the house when the bell is blocked. A zombie breaking a village door alerts the guards at once ([`World::vox_menace_door_break`], hook in
+//!    `zombies.rs` `break_door_tick`). A villager cornered by a house monster ([`World::vox_menace_cornered_tick`]): an adult strikes it with the item in its hand (1 damage,
+//!    knockback, one swing per [`SWING_EVERY`] ticks), a child goes to the far side / upstairs ([`World::vox_menace_far_cell`]), and the two nearest free guards answer the house
+//!    first, whatever other side the alert is split over ([`World::vox_menace_dispatch`]).
+//!
 //! Cost: one box query per loaded village every [`SCAN_EVERY`] ticks (monsters only, found by the section lists); nothing else runs while no creeper is in a village and no
 //! house is infested (a map lookup and an emptiness check). No Random draw anywhere.
 
@@ -47,6 +54,27 @@ pub const HOUSE_SIDE: f64 = 0.3;
 pub const HOUSE_DOORWAY: f64 = -0.3;
 /// Ticks between two alerts for one infested house.
 pub const HOUSE_ALERT_EVERY: i64 = 100;
+
+/// A refuge house has no monster within this many blocks of its inside point (or [`REFUGE_DOOR`] of its door).
+pub const REFUGE_MONSTER: f64 = 7.0;
+pub const REFUGE_DOOR: f64 = 4.0;
+/// How far from the villager a refuge door may be, and the ticks a chosen refuge (or far-side cell) is kept.
+pub const REFUGE_RANGE: f64 = 56.0;
+pub const REFUGE_KEEP: i64 = 100;
+pub const FAR_KEEP: i64 = 40;
+/// A monster this close (horizontal) to a villager is within its reach; it must have been so for `CORNER_TICKS` ticks (a villager with a way out is far away by then) before it
+/// strikes, and strikes once in `SWING_EVERY` ticks for `SWING_DAMAGE`.
+pub const CORNER_REACH: f64 = 1.9;
+pub const CORNER_TICKS: i64 = 8;
+pub const SWING_EVERY: i64 = 30;
+pub const SWING_DAMAGE: f32 = 1.0;
+/// The item of a swing stays in the hand this many ticks after it.
+pub const SWING_HELD: i64 = 14;
+/// A child answers a monster within this many blocks by going to the far side (when the monster stands between it and the door).
+pub const CHILD_FEAR: f64 = 7.0;
+/// Free guards sent first to a house alert, and how long such an answer holds (renewed by the next alert).
+pub const ANSWERERS: usize = 2;
+pub const ANSWER_KEEP: i64 = HOUSE_ALERT_EVERY * 2;
 
 /// A village door: (its block, the interior point, the indoors offset).
 type DoorPoint = ([i32; 3], [f64; 3], (f64, f64));
@@ -98,6 +126,18 @@ pub struct MenaceRt {
     pub recorded: u64,
     pub backoffs: u64,
     pub diverted: u64,
+    /// VOX-HOUSE-SAFETY: villager -> (its refuge cell, until); child -> (its far-side cell, until); door -> world time of its last door-break alert; guard -> (the house cell it
+    /// answers, until); villager -> first tick a house monster was within reach; villager -> its last swing; and the counters the tests read.
+    pub refuge: HashMap<u64, ([i32; 3], i64)>,
+    pub far: HashMap<u64, ([i32; 3], i64)>,
+    pub door_alerted: HashMap<[i32; 3], i64>,
+    pub answer: HashMap<u64, ((i32, i32, i32), i64)>,
+    pub reach: HashMap<u64, i64>,
+    pub swung: HashMap<u64, i64>,
+    pub refuged: u64,
+    pub door_breaks: u64,
+    pub swings: u64,
+    pub fled_far: u64,
 }
 
 fn horiz(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -193,6 +233,7 @@ impl World {
         }
         for (a, cell) in due {
             self.vox_guard_alert(a, cell);
+            self.vox_menace_dispatch(a, cell);
         }
     }
 
@@ -395,7 +436,8 @@ impl World {
         self.vox.as_ref().is_some_and(|v| v.rt.menace.house_mobs.contains(&id))
     }
 
-    /// `vox_pick`'s filter: a villager (no guard, no bandit) whose pick leads into an infested house, or that stands in one, goes to the bell instead (nobody if there is none).
+    /// `vox_pick`'s filter: a villager (no guard, no bandit) whose pick leads into an infested house, or that stands in one, goes to the nearest safe house instead (VOX-HOUSE-SAFETY);
+    /// a child that a monster has cornered goes to the far side; with no safe house the bell, by a quiet day only (never while the alarm rings), and nobody if there is none.
     pub(in crate::world) fn vox_menace_house_filter(&mut self, e: &EntityBase, ax: &AnimalCtx, r: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
         let none = (super::schedule::PHASE_NONE, (0, 0, 0));
         let Some(v) = ax.vil.vox.as_deref() else { return r };
@@ -404,17 +446,309 @@ impl World {
         }
         // (the pick leads in, or the villager is in already: it comes out)
         let here = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
-        if !(self.vox_menace_house_blocked(here) || (r.0 != super::schedule::PHASE_NONE && self.vox_menace_house_blocked(r.1))) {
+        let inside = self.vox_menace_house_blocked(here);
+        if !(inside || (r.0 != super::schedule::PHASE_NONE && self.vox_menace_house_blocked(r.1))) {
             return r;
         }
         let Some(cfg) = self.vox.as_ref().map(|w| w.cfg.clone()) else { return r };
         if let Some(w) = self.vox.as_mut() {
             w.rt.menace.diverted += 1;
         }
+        // a child with a monster between it and the door: the far side of the house, upstairs if there is one
+        if inside && ax.age < 0 {
+            if let Some(c) = self.vox_menace_far_cell(e) {
+                return (super::schedule::PHASE_EVENT, c);
+            }
+        }
+        let alarm = self.vox_alarm_here(ax);
+        // a villager inside, or the alarm: the nearest safe house first
+        if inside || alarm {
+            if let Some(c) = self.vox_menace_refuge(e, ax) {
+                return (super::schedule::PHASE_EVENT, c);
+            }
+        }
         let heart = v.bell.map(|b| (b[0], b[1], b[2])).or_else(|| (ax.vil.home_radius >= 0.0).then_some(ax.vil.home));
         match heart {
-            Some(h) if !self.vox_menace_house_blocked(h) => self.vox_meet_pick(&cfg, e, v, super::schedule::PHASE_GATHER, h, 0, none),
+            Some(h) if !alarm && !self.vox_menace_house_blocked(h) => self.vox_meet_pick(&cfg, e, v, super::schedule::PHASE_GATHER, h, 0, none),
             _ => none,
         }
+    }
+
+    // ---------------------------------------------------------------- 4. house safety
+
+    /// The positions of the monsters within `r` blocks of `p` (a box query).
+    fn vox_menace_monsters_near(&self, p: [f64; 3], r: f64) -> Vec<[f64; 3]> {
+        let b = Aabb::new(p[0] - r, p[1] - 12.0, p[2] - r, p[0] + r, p[1] + 12.0, p[2] + r);
+        let mut out = Vec::new();
+        self.for_each_in_box_of(&b, section_class::MONSTER, |_, en| {
+            if let Entity::PathMob(m) = en {
+                if !m.base.removed && m.living.health > 0.0 && super::super::targets::is_monster_kind(m.kind) && m.kind != MobKind::Enderman {
+                    out.push([m.base.x, m.base.y, m.base.z]);
+                }
+            }
+        });
+        out
+    }
+
+    /// The cell inside the nearest safe house of the villager's village (the one chosen is kept [`REFUGE_KEEP`] ticks): a registered door whose house is not infested, with no monster
+    /// within [`REFUGE_MONSTER`] of its inside point or [`REFUGE_DOOR`] of the door itself. `None`: there is none in reach.
+    pub(in crate::world) fn vox_menace_refuge(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
+        let now = self.time;
+        if let Some(&(c, until)) = self.vox.as_ref()?.rt.menace.refuge.get(&e.id) {
+            let cell = (c[0], c[1], c[2]);
+            if until > now && !self.vox_menace_house_blocked(cell) {
+                return Some(cell);
+            }
+        }
+        let a = ax.vil.village?;
+        let mons = self.vox_menace_monsters_near([e.x, e.y, e.z], REFUGE_RANGE);
+        let p = [e.x, e.y, e.z];
+        let mut cands: Vec<(f64, [i32; 3], [f64; 3])> = Vec::new();
+        {
+            let m = &self.vox.as_ref()?.rt.menace;
+            for &d in &self.villages.arena.get(a)?.doors {
+                let Some(dr) = self.villages.doors.get(d) else { continue };
+                let key = [dr.x, dr.y, dr.z];
+                let inside = inside_of(dr.x, dr.y, dr.z, dr.indoors_offset_x, dr.indoors_offset_z);
+                let dc = [f64::from(dr.x) + 0.5, f64::from(dr.y), f64::from(dr.z) + 0.5];
+                let dist = horiz(p, inside);
+                if dist > REFUGE_RANGE || (inside[1] - p[1]).abs() > 12.0 || m.houses.iter().any(|h| h.door == key) {
+                    continue;
+                }
+                let near = |q: &[f64; 3]| ((q[1] - inside[1]).abs() <= HOUSE_DY + 1.0) && (horiz(*q, inside) < REFUGE_MONSTER || horiz(*q, dc) < REFUGE_DOOR);
+                if mons.iter().any(near) {
+                    continue;
+                }
+                cands.push((dist, key, inside));
+            }
+        }
+        cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        for (_, key, inside) in cands {
+            let (x, z) = (floor_d(inside[0]), floor_d(inside[2]));
+            if self.vox_menace_house_blocked((x, key[1], z)) {
+                continue;
+            }
+            for dy in [0, -1, 1] {
+                if self.vox_step_cell_ok(x, key[1] + dy, z) {
+                    if let Some(v) = self.vox.as_mut() {
+                        v.rt.menace.refuge.insert(e.id, ([x, key[1] + dy, z], now + REFUGE_KEEP));
+                        v.rt.menace.refuged += 1;
+                        if v.rt.menace.refuge.len() > 256 {
+                            v.rt.menace.refuge.retain(|_, (_, u)| *u > now);
+                        }
+                    }
+                    return Some((x, key[1] + dy, z));
+                }
+            }
+        }
+        None
+    }
+
+    /// The nearest monster of an infested house to `p` (horizontal distance), if one is within `r`.
+    fn vox_menace_house_mob_near(&self, p: [f64; 3], r: f64) -> Option<(u64, [f64; 3], f64)> {
+        let m = &self.vox.as_ref()?.rt.menace;
+        m.house_mobs
+            .iter()
+            .filter_map(|id| match self.entity_map.get(id) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 => Some((*id, [o.base.x, o.base.y, o.base.z])),
+                _ => None,
+            })
+            .map(|(id, q)| (id, q, horiz(p, q)))
+            .filter(|(_, q, d)| *d <= r && (q[1] - p[1]).abs() <= HOUSE_DY)
+            .min_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)))
+    }
+
+    /// The far-side cell of a child in an infested house with the monster between it and the door: a standable cell of the house's zone (upstairs counts extra) as far as
+    /// possible from the monster, kept [`FAR_KEEP`] ticks. `None`: no monster near, the way out is free (the refuge), or no cell.
+    pub(in crate::world) fn vox_menace_far_cell(&mut self, e: &EntityBase) -> Option<(i32, i32, i32)> {
+        let now = self.time;
+        let p = [e.x, e.y, e.z];
+        let (_, mp, md) = self.vox_menace_house_mob_near(p, CHILD_FEAR)?;
+        let h = self.vox.as_ref()?.rt.menace.houses.iter().filter(|h| horiz(h.inside, p) <= HOUSE_ZONE && (h.inside[1] - p[1]).abs() <= HOUSE_DY).min_by(|a, b| horiz(a.inside, p).total_cmp(&horiz(b.inside, p))).copied()?;
+        let dc = [f64::from(h.door[0]) + 0.5, f64::from(h.door[1]), f64::from(h.door[2]) + 0.5];
+        // (the way out is free when the child is nearer the door than the monster is)
+        if horiz(p, dc) <= horiz(mp, dc) {
+            return None;
+        }
+        if let Some(&(c, until)) = self.vox.as_ref()?.rt.menace.far.get(&e.id) {
+            if until > now {
+                return Some((c[0], c[1], c[2]));
+            }
+        }
+        let (fx, fy, fz) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+        let mut cands: Vec<(f64, i32, i32, i32)> = Vec::new();
+        for dx in -6..=6 {
+            for dz in -6..=6 {
+                for dy in [-1, 0, 1, 2, 3] {
+                    let (x, y, z) = (fx + dx, fy + dy, fz + dz);
+                    let q = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
+                    if horiz(h.inside, q) > HOUSE_ZONE || (q[1] - h.inside[1]).abs() > HOUSE_DY {
+                        continue;
+                    }
+                    let d = horiz(mp, q);
+                    if d < md + 1.0 {
+                        continue;
+                    }
+                    cands.push((d + 1.5 * (q[1] - mp[1]).max(0.0), x, y, z));
+                }
+            }
+        }
+        cands.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3))));
+        for (_, x, y, z) in cands.into_iter().take(24) {
+            if self.vox_step_cell_ok(x, y, z) {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.menace.far.insert(e.id, ([x, y, z], now + FAR_KEEP));
+                    v.rt.menace.fled_far += 1;
+                    if v.rt.menace.far.len() > 256 {
+                        v.rt.menace.far.retain(|_, (_, u)| *u > now);
+                    }
+                }
+                return Some((x, y, z));
+            }
+        }
+        None
+    }
+
+    /// The per-tick look of a villager at a monster of an infested house (`eval.rs` `vox_villager_tick`): an adult that has had one within reach for [`CORNER_TICKS`] ticks without
+    /// getting away is cornered and strikes it with the item in its hand (its trade's tool; a stick without one): the arm swing, [`SWING_DAMAGE`] and the knockback, once in
+    /// [`SWING_EVERY`] ticks. A child, a guard and a bandit never do. Nothing runs without an infested house.
+    pub(in crate::world) fn vox_menace_cornered_tick(&mut self, e: &EntityBase, l: &mut LivingBase, ax: &AnimalCtx) {
+        if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.house_mobs.is_empty() || !v.rt.menace.swung.is_empty() || !v.rt.menace.reach.is_empty()) || !self.vox_menace_on() {
+            return;
+        }
+        let now = self.time;
+        let Some(v) = ax.vil.vox.as_deref() else { return };
+        if ax.age < 0 || matches!(v.prof, Prof::Guard | Prof::Bandit) {
+            return;
+        }
+        let prof = v.prof;
+        let tool = || ItemStack::new(super::show::held_item(prof).unwrap_or(280), 1, 0);
+        // (the item of a swing stays in the hand a moment: the show of the work puts it away every 10 ticks)
+        let last = self.vox.as_ref().and_then(|w| w.rt.menace.swung.get(&e.id).copied());
+        if last.is_some_and(|t| now - t < SWING_HELD) && l.equipment[0].is_none() {
+            l.equipment[0] = Some(tool());
+            l.drop_chances[0] = 0.0;
+        }
+        let Some((target, _, _)) = self.vox_menace_house_mob_near([e.x, e.y, e.z], CORNER_REACH) else {
+            if let Some(w) = self.vox.as_mut() {
+                w.rt.menace.reach.remove(&e.id);
+                if last.is_some_and(|t| now - t >= SWING_EVERY * 4) {
+                    w.rt.menace.swung.remove(&e.id);
+                }
+            }
+            return;
+        };
+        let Some(w) = self.vox.as_mut() else { return };
+        let since = *w.rt.menace.reach.entry(e.id).or_insert(now);
+        if now - since < CORNER_TICKS || last.is_some_and(|t| now - t < SWING_EVERY) {
+            return;
+        }
+        if l.equipment[0].is_none() {
+            l.equipment[0] = Some(tool());
+            l.drop_chances[0] = 0.0;
+        }
+        if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
+            l.arm_swinging_ticks = -1;
+            l.arm_swinging = true;
+            self.entity_notify(EntityEvent::Animation { entity: e.network_id, action: 1 });
+        }
+        let attacker = super::super::mobs::Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
+        self.mob_deal_damage(attacker, target, SWING_DAMAGE);
+        if let Some(w) = self.vox.as_mut() {
+            let m = &mut w.rt.menace;
+            if m.swung.len() > 256 {
+                m.swung.retain(|_, t| now - *t < SWING_EVERY * 4);
+            }
+            if m.reach.len() > 256 {
+                m.reach.retain(|_, t| now - *t < 600);
+            }
+            m.swung.insert(e.id, now);
+            m.swings += 1;
+        }
+    }
+
+    /// The two nearest free guards (an adult guard of the village on duty, with no target) answer the house at `cell` first, whatever other side of the village the alert is split
+    /// over (`guards.rs` `vox_guard_pick`: the answer comes before the alert's own cell). Called with each house alert and each door-break alert.
+    pub(in crate::world) fn vox_menace_dispatch(&mut self, arena: usize, cell: (i32, i32, i32)) {
+        let now = self.time;
+        let Some(vox) = self.vox.as_ref() else { return };
+        let cfg = &vox.cfg;
+        let Some(vil) = self.villages.arena.get(arena) else { return };
+        let (c, r) = (vil.center, f64::from(vil.radius.max(16)) + 24.0);
+        let b = Aabb::new(f64::from(c.0) - r, f64::from(c.1) - 24.0, f64::from(c.2) - r, f64::from(c.0) + r, f64::from(c.1) + 24.0, f64::from(c.2) + r);
+        let target = [f64::from(cell.0) + 0.5, f64::from(cell.1), f64::from(cell.2) + 0.5];
+        let mut free: Vec<(f64, u64)> = Vec::new();
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
+            let Entity::PathMob(m) = en else { return };
+            if m.kind != MobKind::Villager || m.base.removed || m.living.health <= 0.0 || m.age < 0 || m.vil.village != Some(arena) || m.mob.attack_target.is_some() {
+                return;
+            }
+            let Some(v) = m.vil.vox.as_deref() else { return };
+            if v.prof != Prof::Guard || v.bandit {
+                return;
+            }
+            // (armed: on duty, or no duty system)
+            if super::duty::duty_applies(cfg, v) && v.duty != crate::vox_ext::types::duty::ON {
+                return;
+            }
+            free.push((horiz([m.base.x, m.base.y, m.base.z], target), id));
+        });
+        free.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let Some(vox) = self.vox.as_mut() else { return };
+        let m = &mut vox.rt.menace;
+        if m.answer.len() > 64 {
+            m.answer.retain(|_, (_, u)| *u > now);
+        }
+        // (the guards that answer already keep it; the nearest fill up to ANSWERERS)
+        let have: Vec<u64> = m.answer.iter().filter(|(_, (_, u))| *u > now).map(|(id, _)| *id).collect();
+        let mut n = 0;
+        for (_, id) in free.iter().filter(|(_, id)| have.contains(id)) {
+            m.answer.insert(*id, (cell, now + ANSWER_KEEP));
+            n += 1;
+        }
+        for (_, id) in &free {
+            if n >= ANSWERERS {
+                break;
+            }
+            if !have.contains(id) {
+                m.answer.insert(*id, (cell, now + ANSWER_KEEP));
+                n += 1;
+            }
+        }
+    }
+
+    /// The house cell guard `id` answers now (`vox_guard_pick`, before the alert's own cell).
+    pub(in crate::world) fn vox_menace_answer_cell(&self, id: u64) -> Option<(i32, i32, i32)> {
+        let m = &self.vox.as_ref()?.rt.menace;
+        if m.answer.is_empty() || m.off {
+            return None;
+        }
+        m.answer.get(&id).filter(|(_, until)| *until > self.time).map(|(c, _)| *c)
+    }
+
+    /// A monster is breaking the door at `door` (`zombies.rs` `break_door_tick`, every 20th tick of its hammering): a village door alerts the guards of its village at the mob's cell
+    /// (once in [`HOUSE_ALERT_EVERY`] ticks per door) and the two nearest free guards answer it first.
+    pub(in crate::world) fn vox_menace_door_break(&mut self, mob: [f64; 3], door: (i32, i32, i32)) {
+        if !self.vox_menace_on() {
+            return;
+        }
+        let Some(d) = self.villages.find_door(door.0, door.1, door.2) else { return };
+        let Some(a) = self.villages.list.iter().copied().find(|&v| self.villages.arena[v].doors.contains(&d)) else { return };
+        let dr = &self.villages.doors[d];
+        let key = [dr.x, dr.y, dr.z];
+        let now = self.time;
+        let Some(vox) = self.vox.as_mut() else { return };
+        let m = &mut vox.rt.menace;
+        if m.door_alerted.get(&key).is_some_and(|t| now >= *t && now - *t < HOUSE_ALERT_EVERY) {
+            return;
+        }
+        if m.door_alerted.len() > 64 {
+            m.door_alerted.retain(|_, t| now - *t < HOUSE_ALERT_EVERY);
+        }
+        m.door_alerted.insert(key, now);
+        m.door_breaks += 1;
+        let cell = (floor_d(mob[0]), floor_d(mob[1]), floor_d(mob[2]));
+        self.vox_guard_alert(a, cell);
+        self.vox_menace_dispatch(a, cell);
     }
 }

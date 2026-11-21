@@ -146,6 +146,24 @@ fn complex_terrain(w: &mut World) {
     house(w);
 }
 
+/// A second plank house (interior x -26..-20, z -3..3) with a registered door at (-19, 61, 0) that opens east, to the village (VOX-HOUSE-SAFETY, `DEFEND_HOUSE2=1`).
+fn house_west(w: &mut World) {
+    for x in -27..=-19 {
+        for z in -4..=4 {
+            for y in 61..=64 {
+                if y == 64 || x == -19 || x == -27 || z == -4 || z == 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, -19, 61, 0, 64, 0);
+    put(w, -19, 62, 0, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(-19, 61, 0, -1, 0, 0));
+    w.villages.village_add_door(a, d);
+}
+
 pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
     let mut w = village_world();
@@ -163,6 +181,10 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     }
     if scn == Scn::House {
         house(&mut w);
+    }
+    // (`DEFEND_HOUSE2=1`: VOX-HOUSE-SAFETY, a second plank house west of the village with a registered door: the refuge of the villagers of the east house)
+    if std::env::var("DEFEND_HOUSE2").is_ok() {
+        house_west(&mut w);
     }
     // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
     if std::env::var("DEFEND_OFF").is_ok() {

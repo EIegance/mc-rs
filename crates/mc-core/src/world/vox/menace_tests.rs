@@ -436,3 +436,244 @@ fn a_blast_over_a_cell_waiting_for_repair_keeps_the_entry_and_the_players_block_
     assert_eq!(l.iter().filter(|e| e.pos == [21, 61, 1]).count(), 1);
     assert_eq!(l.iter().find(|e| e.pos == [21, 61, 1]).unwrap().id, 5, "the original entry is kept");
 }
+
+// ---------------------------------------------------------------- VOX-HOUSE-SAFETY
+
+/// A second plank house like [`house`], its room z `zc-3..zc+3`, door (19, 61, zc) opening to the west (a registered village door).
+fn house_at(w: &mut World, zc: i32) {
+    for x in 19..=27 {
+        for z in zc - 4..=zc + 4 {
+            for y in 61..=64 {
+                if y == 64 || x == 19 || x == 27 || z == zc - 4 || z == zc + 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, 19, 61, zc, 64, 0);
+    put(w, 19, 62, zc, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(19, 61, zc, 1, 0, 0));
+    w.villages.village_add_door(a, d);
+}
+
+fn set_bell(w: &mut World, id: u64) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap()).bell = Some([0, 61, 0]);
+    }
+}
+
+fn pin(w: &mut World, id: u64, x: f64, z: f64) {
+    hold(w, id, x, z);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.living.health = 20.0;
+    }
+}
+
+/// W1: a villager in the infested house goes to the nearest safe house, not the bell; by day and with the alarm ringing.
+#[test]
+fn a_villager_in_an_infested_house_goes_to_the_nearest_safe_house_and_never_to_the_bell() {
+    for alarm in [false, true] {
+        let mut w = village_world();
+        house(&mut w);
+        house_at(&mut w, 14);
+        w.ambient_darkness = 11;
+        let v = villager_at(&mut w, 21.5, 2.5, false, [22, 61, 2]);
+        set_bell(&mut w, v);
+        if alarm {
+            w.vox.as_mut().unwrap().rt.alarm.insert(1, (NIGHT + 5_000, 0));
+        }
+        let z = monster(&mut w, MobKind::Zombie, 24.5, 61.0, -1.5, false);
+        let (mut near_bell, mut safe) = (f64::MAX, false);
+        for t in 0..700 {
+            pin(&mut w, z, 24.5, -1.5);
+            run(&mut w, NIGHT + t, 1);
+            let p = at(&w, v);
+            near_bell = near_bell.min((p.0 * p.0 + p.2 * p.2).sqrt());
+            safe |= p.0 > 20.0 && p.2 > 10.0 && p.2 < 18.0;
+        }
+        assert!(alive(&w, v));
+        assert!(rt(&w).refuged > 0, "alarm {alarm}: a refuge was chosen");
+        assert!(safe, "alarm {alarm}: it reached the second house");
+        assert!(near_bell > 12.0, "alarm {alarm}: it never went to the bell: {near_bell:.1}");
+    }
+}
+
+/// W1: a safe house with a monster at its door is no refuge; the alarm never sends a villager to the bell.
+#[test]
+fn a_house_with_a_monster_at_its_door_is_no_refuge_and_the_alarm_never_sends_a_villager_to_the_bell() {
+    for alarm in [false, true] {
+        let mut w = village_world();
+        house(&mut w);
+        house_at(&mut w, 14);
+        w.ambient_darkness = 11;
+        let v = villager_at(&mut w, 21.5, 2.5, false, [22, 61, 2]);
+        set_bell(&mut w, v);
+        if alarm {
+            w.vox.as_mut().unwrap().rt.alarm.insert(1, (NIGHT + 5_000, 0));
+        }
+        let z = monster(&mut w, MobKind::Zombie, 24.5, 61.0, -1.5, false);
+        let z2 = monster(&mut w, MobKind::Zombie, 17.5, 61.0, 14.5, false);
+        let mut near_bell = f64::MAX;
+        for t in 0..300 {
+            pin(&mut w, z, 24.5, -1.5);
+            pin(&mut w, z2, 17.5, 14.5);
+            run(&mut w, NIGHT + t, 1);
+            let p = at(&w, v);
+            near_bell = near_bell.min((p.0 * p.0 + p.2 * p.2).sqrt());
+        }
+        assert_eq!(rt(&w).refuged, 0, "alarm {alarm}: the only other house has a zombie at its door");
+        if alarm {
+            assert!(near_bell > 12.0, "the alarm never sends it to the bell: {near_bell:.1}");
+        }
+    }
+}
+
+/// W3: a monster hammering a village door alerts the guards at once (once per `HOUSE_ALERT_EVERY` ticks per door), and the two nearest free guards answer first.
+#[test]
+fn a_monster_breaking_a_village_door_alerts_the_guards_and_the_two_nearest_answer_first() {
+    let mut w = village_world();
+    house(&mut w);
+    w.ambient_darkness = 11;
+    let gs: Vec<u64> = [(10.5, 0.5), (-8.5, 0.5), (4.5, 12.5)].iter().map(|&(x, z)| armed_guard(&mut w, x, z)).collect();
+    run(&mut w, NIGHT, 5);
+    assert!(!w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1));
+    w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
+    assert!(w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1), "the guards are alert");
+    assert_eq!(rt(&w).door_breaks, 1);
+    let who: Vec<bool> = gs.iter().map(|&g| w.vox_menace_answer_cell(g).is_some()).collect();
+    assert_eq!(who, vec![true, false, true], "the two nearest to the door, not the far west one");
+    // (rate limit: the same door within the window is no new alert; a later hammering is)
+    w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
+    assert_eq!(rt(&w).door_breaks, 1);
+    w.time += menace::HOUSE_ALERT_EVERY;
+    w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
+    assert_eq!(rt(&w).door_breaks, 2);
+    // (a door of no village, and the rules off: nothing)
+    w.time += 1000;
+    w.vox_menace_door_break([40.5, 61.0, 0.5], (41, 61, 30));
+    assert_eq!(rt(&w).door_breaks, 2);
+    w.vox.as_mut().unwrap().rt.menace.off = true;
+    w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
+    assert_eq!(rt(&w).door_breaks, 2);
+}
+
+/// W3, through the real goal: a Hard zombie that hammers the door of a house with a villager inside alerts the guards within a second of starting.
+#[test]
+fn a_zombie_hammering_a_door_on_hard_alerts_the_guards_within_a_second() {
+    let mut w = village_world();
+    house(&mut w);
+    w.difficulty = 3;
+    w.ambient_darkness = 11;
+    armed_guard(&mut w, 6.5, 6.5);
+    let v = villager_at(&mut w, 23.5, 0.5, false, [22, 61, 2]);
+    let z = monster(&mut w, MobKind::Zombie, 17.5, 61.0, 0.5, false);
+    let mut first = None;
+    for t in 0..400 {
+        hold(&mut w, v, 23.5, 0.5);
+        run(&mut w, NIGHT + t, 1);
+        if first.is_none() && w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1) {
+            first = Some(t);
+        }
+    }
+    assert!(mob(&w, z).is_some());
+    assert!(rt(&w).door_breaks >= 1, "the hammering was seen (door breaks {})", rt(&w).door_breaks);
+    assert!(first.is_some_and(|t| t <= 100), "alerted within 100 ticks: {first:?}");
+}
+
+/// W2: an adult that a monster of its house has held within reach swings the item in its hand (1 damage, one swing per cooldown); a villager with room to get away, and a child, do not.
+#[test]
+fn a_cornered_adult_strikes_the_monster_with_its_tool_and_one_with_a_way_out_does_not() {
+    for (case, vx, child) in [("cornered", 24.0, false), ("a way out: the monster is far", 21.0, false), ("a child", 24.0, true)] {
+        let mut w = village_world();
+        house(&mut w);
+        w.ambient_darkness = 11;
+        let v = villager_at(&mut w, vx, 0.5, child, [22, 61, 2]);
+        let z = monster(&mut w, MobKind::Zombie, 25.0, 61.0, 0.5, false);
+        let mut held = false;
+        for t in 0..120 {
+            hold(&mut w, z, 25.0, 0.5);
+            // (the cornered villager cannot move: the closet; the other is as free as it is)
+            if case == "cornered" || child {
+                hold(&mut w, v, vx, 0.5);
+            }
+            run(&mut w, NIGHT + t, 1);
+            if let Some(Entity::PathMob(m)) = w.entity_map.get(&v) {
+                held |= m.living.equipment[0].is_some();
+            }
+        }
+        let hp = mob(&w, z).map_or(0.0, |m| m.living.health);
+        match case {
+            "cornered" => {
+                assert!(rt(&w).swings >= 2, "{case}: it struck (swings {})", rt(&w).swings);
+                assert!(hp <= 18.5 && hp > 10.0, "{case}: small damage: {hp}");
+                assert!(held, "{case}: its tool was in its hand");
+            }
+            _ => assert_eq!(rt(&w).swings, 0, "{case}: no swing"),
+        }
+        assert!(alive(&w, v), "{case}");
+    }
+}
+
+/// W2: the rules off: a held villager next to the zombie of its house never strikes.
+#[test]
+fn a_cornered_villager_does_not_strike_with_the_rules_off() {
+    let mut w = village_world();
+    house(&mut w);
+    w.ambient_darkness = 11;
+    w.vox.as_mut().unwrap().rt.menace.off = true;
+    let v = villager_at(&mut w, 24.0, 0.5, false, [22, 61, 2]);
+    let z = monster(&mut w, MobKind::Zombie, 25.0, 61.0, 0.5, false);
+    for t in 0..120 {
+        hold(&mut w, z, 25.0, 0.5);
+        hold(&mut w, v, 24.0, 0.5);
+        run(&mut w, NIGHT + t, 1);
+    }
+    assert_eq!(rt(&w).swings, 0);
+    assert!(mob(&w, z).is_some_and(|m| m.living.health > 19.0));
+}
+
+/// W2: a child with the monster between it and the door goes to the far side of the room and does not strike.
+#[test]
+fn a_child_with_the_monster_between_it_and_the_door_goes_to_the_far_side() {
+    let mut w = village_world();
+    house(&mut w);
+    w.ambient_darkness = 11;
+    // (the door is on the west: the zombie at x 22 is nearer it than the child at x 24)
+    let c = villager_at(&mut w, 24.5, 0.5, true, [22, 61, 2]);
+    let z = monster(&mut w, MobKind::Zombie, 22.0, 61.0, 0.5, false);
+    let start = at(&w, c);
+    let mut min_gap = f64::MAX;
+    for t in 0..200 {
+        hold(&mut w, z, 22.0, 0.5);
+        run(&mut w, NIGHT + t, 1);
+        min_gap = min_gap.min((at(&w, c).0 - 22.0).abs());
+    }
+    assert!(rt(&w).fled_far > 0, "a far-side cell was chosen");
+    assert_eq!(rt(&w).swings, 0, "a child never strikes");
+    let end = at(&w, c);
+    assert!(end.0 >= start.0 - 0.5, "it did not run past the monster toward the door: {end:?}");
+    assert!(min_gap > 1.0, "it kept away from the zombie: {min_gap:.1}");
+    assert!(alive(&w, c));
+}
+
+/// An empty village, no guards, no doors and a zombie that goes away: the new paths do nothing and do not panic.
+#[test]
+fn the_house_safety_paths_survive_no_guards_no_doors_and_a_removed_zombie() {
+    let mut w = village_world();
+    w.vox_menace_dispatch(0, (1, 61, 1));
+    w.vox_menace_door_break([0.0, 61.0, 0.0], (0, 61, 0));
+    assert_eq!(w.vox_menace_answer_cell(1), None);
+    house(&mut w);
+    let v = villager_at(&mut w, 24.0, 0.5, false, [22, 61, 2]);
+    let z = monster(&mut w, MobKind::Zombie, 25.0, 61.0, 0.5, false);
+    for t in 0..40 {
+        hold(&mut w, z, 25.0, 0.5);
+        run(&mut w, NIGHT + t, 1);
+    }
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&z) {
+        m.base.removed = true;
+    }
+    run(&mut w, NIGHT + 40, 60);
+    assert!(alive(&w, v));
+}
