@@ -108,6 +108,7 @@ impl World {
         // VOX-GUARD (playtest 0.7.16 item 6): a monster that hurts a villager puts the village's guards on alert (they wake, arm quickly and go there)
         if !a.player && self.vox.is_some() && matches!(self.entity_or_ghost(a.id), Some(Entity::PathMob(o)) if is_monster_kind(o.kind)) {
             self.vox_guard_alert(v, (crate::math_helper::floor_d(e.x), crate::math_helper::floor_d(e.y), crate::math_helper::floor_d(e.z)));
+            self.vox_monster_hit_villager(a.id);
         }
         if a.player && self.vox.is_some() {
             // VOX H3: the guards' aggressor list (a stranger that hit a villager is a target until it dies)

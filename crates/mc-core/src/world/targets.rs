@@ -254,10 +254,15 @@ impl World {
             TargetGoal::Revenge { last_attacked_time, .. } => {
                 let attacker = l.attacker;
                 // VOX-COMBAT (item 22): a guard striking one monster is not turned round by a second one's blow (it answers it when the first is dead)
-                if l.last_attacked_time != *last_attacked_time && self.vox.is_some() && super::vox::combat::is_guard(ax) && self.vox_guard_keeps_focus(e, m, attacker) {
+                let guard = self.vox.is_some() && super::vox::combat::is_guard(ax);
+                if l.last_attacked_time != *last_attacked_time && guard && self.vox_guard_keeps_focus(e, l, m, nav, ax, attacker) {
                     return false;
                 }
-                l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, m, nav, ax, attacker, false, None)
+                let ok = l.last_attacked_time != *last_attacked_time && self.track_can_target(e, l, m, nav, ax, attacker, false, None);
+                if ok && guard {
+                    self.vox_guard_retargeted(e.id, m.attack_target, attacker);
+                }
+                ok
             }
             TargetGoal::TrackIronGolem { target, nav_flag, nav_cooldown, .. } => {
                 // the golem's village (the field, whatever the collection says now)

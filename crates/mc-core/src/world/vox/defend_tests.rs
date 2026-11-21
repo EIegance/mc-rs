@@ -377,3 +377,135 @@ fn voxdefend_report_complex() {
 fn voxdefend_report_siege() {
     report("siege", Scn::Siege, 5000);
 }
+
+// ---- the rules ---------------------------------------------------------------------------------------------------------------------------------------
+
+/// An armed guard of level 3 on duty at `(x, z)` (the village around the origin, alerted by nothing).
+fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
+    let g = guard_at(w, [6, 61, -6], x, z, 3, None);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+        let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
+        v.duty = duty::ON;
+        v.guard.as_mut().unwrap().weapon_tier = 1;
+        m.living.equipment = [Some(ItemStack::new(272, 1, 0)), Some(ItemStack::new(301, 1, 0)), Some(ItemStack::new(300, 1, 0)), Some(ItemStack::new(299, 1, 0)), Some(ItemStack::new(298, 1, 0))];
+        m.living.attack_damage = None;
+    }
+    g
+}
+
+/// Holds a monster in place (no move, no health change).
+fn hold(w: &mut World, id: u64, x: f64, z: f64) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
+        (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z) = (0.0, 0.0, 0.0);
+    }
+}
+
+/// `by` hits the guard `g` (the attacker and the time of the blow, as `living_attacked` sets them).
+fn blow(w: &mut World, g: u64, by: u64) {
+    let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) else { panic!() };
+    m.living.attacker = Some(by);
+    m.living.last_attacked_time = m.base.ticks + 1;
+}
+
+fn target_of(w: &World, g: u64) -> Option<u64> {
+    mob(w, g).and_then(|m| m.mob.attack_target)
+}
+
+fn hurt(w: &mut World, id: u64, hp: f32) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.living.health = hp;
+    }
+}
+
+fn duel() -> (World, u64, u64, u64) {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    let g = armed_guard(&mut w, 0.5, 0.5);
+    let a = monster(&mut w, MobKind::Zombie, 3.5, 61.0, 0.5, true);
+    let b = monster(&mut w, MobKind::Zombie, -3.5, 61.0, 0.5, true);
+    // (the guard has a on its mind: it is the one at its feet)
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+        m.mob.attack_target = Some(a);
+    }
+    (w, g, a, b)
+}
+
+fn settle(w: &mut World, a: u64, b: u64, from: i64, ticks: i64) {
+    for t in from..from + ticks {
+        hold(w, a, 3.5, 0.5);
+        hold(w, b, -3.5, 0.5);
+        run(w, t, 1);
+    }
+}
+
+#[test]
+fn voxdefend_a_guard_hit_by_a_second_zombie_turns_on_it() {
+    let (mut w, g, a, b) = duel();
+    blow(&mut w, g, b);
+    settle(&mut w, a, b, 13000, 8);
+    assert_eq!(target_of(&w, g), Some(b), "the guard answers the blow");
+    assert_eq!(w.vox.as_ref().unwrap().rt.combat.retargets, 1);
+}
+
+#[test]
+fn voxdefend_a_nearly_dead_target_is_finished_first_and_a_blow_inside_the_commitment_does_not_turn_it_again() {
+    let (mut w, g, a, b) = duel();
+    hurt(&mut w, a, 3.0);
+    blow(&mut w, g, b);
+    settle(&mut w, a, b, 13000, 8);
+    assert_eq!(target_of(&w, g), Some(a), "a is nearly dead and within reach: finished first");
+    // the committed turn: a healthy a is dropped for b, and a's own blow within the window does not turn the guard back
+    let (mut w, g, a, b) = duel();
+    blow(&mut w, g, b);
+    settle(&mut w, a, b, 13000, 8);
+    assert_eq!(target_of(&w, g), Some(b));
+    blow(&mut w, g, a);
+    settle(&mut w, a, b, 13008, 12);
+    assert_eq!(target_of(&w, g), Some(b), "no ping-pong inside the window");
+    settle(&mut w, a, b, 13020, 60);
+    blow(&mut w, g, a);
+    settle(&mut w, a, b, 13080, 8);
+    assert_eq!(target_of(&w, g), Some(a), "after the window the next blow turns it");
+}
+
+#[test]
+fn voxdefend_a_target_that_strikes_a_villager_beside_the_guard_is_kept() {
+    let (mut w, g, a, b) = duel();
+    let v = villager_at(&mut w, 4.5, 1.5, true, [12, 61, 12]);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&a) {
+        m.mob.attack_target = Some(v);
+    }
+    blow(&mut w, g, b);
+    settle(&mut w, a, b, 13000, 8);
+    assert_eq!(target_of(&w, g), Some(a), "a is on the child: the guard does not turn");
+}
+
+#[test]
+fn voxdefend_a_target_the_guard_cannot_get_closer_to_is_dropped_and_shunned() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    let g = armed_guard(&mut w, 0.5, 0.5);
+    let z = monster(&mut w, MobKind::Zombie, 12.5, 61.0, 0.5, false);
+    // the zombie stands in the open: the guard picks it, then a ring of walls, 3 blocks out, closes round it
+    let mut walled = false;
+    for t in 0..400i64 {
+        hold(&mut w, z, 12.5, 0.5);
+        run(&mut w, 13000 + t, 1);
+        if !walled && target_of(&w, g) == Some(z) {
+            for x in 9..=16 {
+                for zz in -3..=4 {
+                    if x == 9 || x == 16 || zz == -3 || zz == 4 {
+                        for y in 61..=63 {
+                            put(&mut w, x, y, zz, 1, 0);
+                        }
+                    }
+                }
+            }
+            walled = true;
+        }
+    }
+    assert!(walled, "the guard picked the zombie");
+    let c = &w.vox.as_ref().unwrap().rt.combat;
+    assert!(c.stall_drops >= 1 || c.unreach.contains_key(&(g, z)), "the guard gives the walled zombie up (drops {}, unreach {})", c.stall_drops, c.unreach.len());
+}
