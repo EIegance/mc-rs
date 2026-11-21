@@ -209,7 +209,11 @@ impl World {
     /// its target is done and another recorded cell is in reach from up here, it goes on with that one.
     pub(in crate::world) fn vox_scaffold_override(&mut self, e: &EntityBase) -> Option<(u8, (i32, i32, i32))> {
         let now = self.time;
-        let j = *self.vox.as_ref()?.rt.threat.scaf.jobs.get(&e.id)?;
+        let j = match self.vox.as_ref()?.rt.threat.scaf.jobs.get(&e.id) {
+            Some(j) => *j,
+            // (L2: a mason with no job - the job is not saved, or was pruned - standing on a listed scaffold block comes down: the descent job)
+            None => return self.scaf_resume_descent(e),
+        };
         if j.exit.is_some() || j.placed == 0 || !matches!(j.phase, Phase::Build | Phase::Work | Phase::Down) {
             return None;
         }
@@ -233,6 +237,29 @@ impl World {
             }
         }
         Some((PHASE_REPAIR, (t[0], t[1], t[2])))
+    }
+
+    /// L2: the descent of a mason that stands on a listed scaffold block with no job (after a reload or a chunk unload): a `Down` job on the column under it.
+    fn scaf_resume_descent(&mut self, e: &EntityBase) -> Option<(u8, (i32, i32, i32))> {
+        if !e.on_ground {
+            return None;
+        }
+        let now = self.time;
+        let under = [floor_d(e.x), floor_d(e.y + 1e-3) - 1, floor_d(e.z)];
+        let vox = self.vox.as_ref()?;
+        let rec = vox.villages.iter().find(|r| r.threat.scaffold.has(under))?;
+        if !sc::is_scaffold_block(self.vox_block(under[0], under[1], under[2])) {
+            return None;
+        }
+        // (the column: the listed cells down to the lowest, the ground feet cell of the pillar)
+        let mut low = under[1];
+        while rec.threat.scaffold.has([under[0], low - 1, under[2]]) {
+            low -= 1;
+        }
+        let height = under[1] - low + 1;
+        let job = Job { target: under, col: [under[0], low, under[2]], want: height, placed: height, phase: Phase::Down, last_hop: now, hopped: false, since: now, touched: now, exit: None };
+        self.vox.as_deref_mut()?.rt.threat.scaf.jobs.insert(e.id, job);
+        Some((PHASE_REPAIR, (under[0], under[1], under[2])))
     }
 
     fn scaf_target_valid(&mut self, ri: usize, t: [i32; 3]) -> bool {
@@ -1583,5 +1610,36 @@ mod tests {
         assert_eq!(r, Some(beside), "the old pillar's block in reach is the next work");
         let (r, old, _) = override_with_another_block(true);
         assert_eq!(r, Some(old), "no new target with a monster near: it comes down");
+    }
+
+    /// Audit L2: the world is saved and loaded while a mason stands on top of its pillar (the job is runtime only): it comes down by itself, taking the blocks away.
+    #[test]
+    fn a_mason_left_on_a_pillar_top_by_a_reload_comes_down() {
+        for stage in [Stage::Building, Stage::Working] {
+            let mut w = world();
+            let mut e = build_until(&mut w, stage);
+            let listed = rec(&w).threat.scaffold.cells.len();
+            assert!(listed >= 2 && e.y > 65.0, "{stage:?}: up on a pillar of {listed}: {}", e.y);
+            let saved = rec(&w).threat.encode();
+            w.vox.as_mut().unwrap().villages[0].threat = crate::vox_ext::threat::ThreatState::decode(&saved);
+            w.vox.as_mut().unwrap().rt.threat.scaf = ScafRt::default();
+            assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
+            let ax = village_ctx(&mut w);
+            let used = drive(&mut w, &mut e, &ax, 6_000, &mut 0);
+            assert!(used < 6_000, "{stage:?}: the mason is down in time: y {} left {:?}", e.y, rec(&w).threat.scaffold.cells);
+            assert!(e.y < 64.5 && e.on_ground, "{stage:?}: back on the ground: {}", e.y);
+            assert_eq!(pillar_blocks(&mut w), 0, "{stage:?}: no dirt left in the world");
+            assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
+        }
+    }
+
+    /// The same mason on the ground, or on a block that is not on the village's list: no job is made for it.
+    #[test]
+    fn a_mason_on_the_ground_gets_no_descent_job() {
+        let mut w = world();
+        tall_wall(&mut w);
+        let e = mason(&mut w, 5.5, 3.5);
+        assert!(w.vox_scaffold_override(&e).is_none());
+        assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
     }
 }
