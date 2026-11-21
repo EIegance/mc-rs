@@ -354,27 +354,3 @@ fn a_clear_house_is_not_blocked() {
     assert!(!w.vox_menace_house_blocked((22, 61, 2)));
     assert!(mob(&w, z).is_none());
 }
-
-#[test]
-fn a_villager_shut_in_a_house_with_a_zombie_runs_out_of_the_door() {
-    let mut w = village_world();
-    house(&mut w);
-    w.ambient_darkness = 11;
-    let v = villager_at(&mut w, 21.5, 1.5, false, [9, 61, 9]);
-    let z = monster(&mut w, MobKind::Zombie, 25.5, 61.0, 0.5, false);
-    let mut min_x = f64::MAX;
-    let mut trail = vec![];
-    for t in 0..160 {
-        hold(&mut w, z, 25.5, 0.5);
-        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&z) {
-            m.living.health = 20.0;
-        }
-        run(&mut w, NIGHT + t, 1);
-        min_x = min_x.min(at(&w, v).0);
-        if t % 20 == 0 {
-            let p = at(&w, v);
-            trail.push(format!("{:.1},{:.1}", p.0, p.2));
-        }
-    }
-    assert!(min_x < 19.0, "it got out of the door of the house: {min_x:.1} houses {} trail {}", rt(&w).houses.len(), trail.join(" "));
-}

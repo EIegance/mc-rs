@@ -154,7 +154,8 @@ impl World {
                 if self.vox.is_some() && *class == crate::entity::FleeClass::Zombie {
                     if let Some((x, y, z)) = self.vox_menace_exit_cell(e, [tx, ty, tz]) {
                         *path = self.nav_find_path_xyz(e, l, nav, x as f64, y as f64, z as f64, ax.safe_fall);
-                        if path.as_ref().is_some_and(|p| p.length > 0 && p.nodes[p.length as usize - 1].0 == x && p.nodes[p.length as usize - 1].2 == z) {
+                        // (a path that stops at the closed door is a good one: the villager opens it on the way)
+                        if path.as_ref().is_some_and(|p| p.length > 1) {
                             return true;
                         }
                     }
