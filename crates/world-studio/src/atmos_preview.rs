@@ -16,7 +16,7 @@ use egui::{Color32, Pos2, Rect};
 use mc_content::atmos::blend::{target_weights, BlendState};
 use mc_content::atmos::def::{SpriteRef, Tint, Weather};
 use mc_content::atmos::fog::{lerp_params, simple_tier, FogBlender, FogParams};
-use mc_content::atmos::sim::{shared_wind, AtmosSim, AtmosWorld, Cell, Env, Instance, Quality, Stats};
+use mc_content::atmos::sim::{shared_wind, AtmosSim, AtmosWorld, Cell, Env, Instance, Quality};
 use mc_content::atmos::AtmosSet;
 use mc_core::atmos_world::{cell_of_block, cold_temperature};
 use render_vk::studio::AtmosFog;
@@ -259,6 +259,7 @@ impl Run {
         (self.acc / TICK).clamp(0.0, 1.0)
     }
 
+    /// The particles to draw this frame (empty without a set).
     pub fn instances(&self) -> Vec<Instance> {
         match &self.set {
             Some(set) => self.sim.instances(set, self.partial()),
@@ -266,15 +267,8 @@ impl Run {
         }
     }
 
-    pub fn stats(&self) -> Stats {
-        self.sim.stats
-    }
-
-    pub fn quality(&self) -> Quality {
-        self.sim.quality()
-    }
-
     /// (profile index, weight) around the camera.
+    #[cfg(test)]
     pub fn weights(&self) -> &[(usize, f32)] {
         self.blend.weights()
     }
@@ -418,7 +412,7 @@ impl Run {
         let (eye, _, _) = cam.view();
         let px_per_block_at_1 = if cam.mode == CamMode::Iso { 0.0 } else { rect.height() * 0.5 / (30.0f32).to_radians().tan() };
         let mut quads: Vec<Quad> = Vec::new();
-        for inst in self.sim.instances(&set, self.partial()) {
+        for inst in self.instances() {
             let p = [(inst.pos[0] - f64::from(anchor.0)) as f32, (inst.pos[1] + f64::from(bias)) as f32, (inst.pos[2] - f64::from(anchor.1)) as f32];
             let c = camera::project(mvp, p);
             if c[3] < 0.3 {

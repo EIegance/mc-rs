@@ -814,6 +814,31 @@ mod tests {
     }
 
     #[test]
+    fn a_previewed_haze_replaces_the_studio_haze_and_tints_the_horizon() {
+        let plain = build_globals(&params(), [100, 50]);
+        let mut p = params();
+        p.atmos_fog = Some(crate::studio::AtmosFog { color: [0.5, 0.4, 0.3], start: 10.0, end: 90.0, strength: 0.6, sky_tint: 0.5 });
+        let g = build_globals(&p, [100, 50]);
+        assert_eq!(g.fog, [10.0, 90.0, 0.6, 1.0]);
+        assert_eq!(g.fog_color[..3], [0.5, 0.4, 0.3]);
+        // the horizon is half way from the Studio's to the haze colour; the zenith is untouched
+        for i in 0..3 {
+            assert!((g.sky_horizon[i] - (plain.sky_horizon[i] + (p.atmos_fog.unwrap().color[i] - plain.sky_horizon[i]) * 0.5)).abs() < 1e-6);
+        }
+        assert_eq!(g.sky_top, plain.sky_top);
+        // the look's fog switch off, or a camera with no haze range (isometric): the Studio's own values, whatever the profile says
+        p.look.fog = false;
+        assert_eq!(build_globals(&p, [100, 50]).fog[3], 0.0);
+        p.look.fog = true;
+        p.fog = None;
+        let g = build_globals(&p, [100, 50]);
+        assert_eq!(g.fog, [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(g.sky_horizon, plain.sky_horizon);
+        // no previewed haze: bit-identical to the Studio's
+        assert_eq!(build_globals(&params(), [100, 50]).fog, [100.0, 300.0, 0.8, 1.0]);
+    }
+
+    #[test]
     fn the_ghost_cue_and_sun_are_flags_and_the_sky_is_flat_without_the_gradient() {
         let mut p = params();
         let g = build_globals(&p, [640, 480]);
