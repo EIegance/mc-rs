@@ -1581,6 +1581,8 @@ impl Game {
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
+                    complete: &|cx, cz| w.chunk(cx, cz).is_some_and(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
+                    compile_gen: mesh.compile_generation(),
                     mesh_epoch: renderer.mesh_epoch(),
                     chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(mc_core::lod_vox::tint_biomes),
                     atlas: &self.atlas,

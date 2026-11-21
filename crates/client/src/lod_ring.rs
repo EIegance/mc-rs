@@ -103,6 +103,43 @@ pub fn plan_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), serv
     (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
 }
 
+/// LOD-SEAM-HOLD (ring off): the columns the plan of the distant terrain treats as covered by the real chunks. The plan drops every node wholly inside its cover, so
+/// the cover may only hold columns whose real mesh is **complete** (`complete`: the chunk is there and every section up to its terrain's top is compiled): the
+/// distant terrain stays drawn under every other column until the real one has replaced it (the per-column cover mask hides it only where a mesh is there). The cover is the
+/// square round the player that reaches up to the first incomplete column of the window (cut to what the server sends), so it is the window of before whenever the window
+/// is whole, and it only closes up behind a window that moved faster than the chunks arrived (walking, flying, a teleport, a respawn). Blocks, end exclusive.
+pub fn hold_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32, complete: &dyn Fn(i32, i32) -> bool) -> Option<(i64, i64, i64, i64)> {
+    let (x0, x1, z0, z1) = window?;
+    if served <= 0 {
+        return None;
+    }
+    let (x0, x1) = (x0.max(player.0 - served), x1.min(player.0 + served));
+    let (z0, z1) = (z0.max(player.1 - served), z1.min(player.1 + served));
+    if x0 > x1 || z0 > z1 {
+        return None;
+    }
+    // (the Chebyshev distance of the nearest incomplete column; the square stops one short of it)
+    let mut reach = i32::MAX;
+    for cz in z0..=z1 {
+        for cx in x0..=x1 {
+            let d = (cx - player.0).abs().max((cz - player.1).abs());
+            if d < reach && !complete(cx, cz) {
+                reach = d;
+            }
+        }
+    }
+    if reach == 0 {
+        return None;
+    }
+    let (x0, x1, z0, z1) = if reach == i32::MAX {
+        (x0, x1, z0, z1)
+    } else {
+        let r = reach - 1;
+        (x0.max(player.0 - r), x1.min(player.0 + r), z0.max(player.1 - r), z1.min(player.1 + r))
+    };
+    (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
+}
+
 /// Which columns of the window the distant terrain's cover mask hides: those the real terrain draws a mesh for. `meshed` says which columns have a real
 /// mesh; `mark` is called once per hidden column.
 pub fn cover_columns(ring: Option<&Ring>, window: (i32, i32, i32, i32), meshed: &dyn Fn(i32, i32) -> bool, mut mark: impl FnMut(i32, i32)) {
@@ -192,6 +229,83 @@ mod tests {
         assert_eq!(plan_cover(w, (0, 0), 0, 8), None);
         assert_eq!(plan_cover(None, (0, 0), 10, 8), None);
         assert_eq!(plan_cover(Some((50, 60, 50, 60)), (0, 0), 10, 8), None);
+    }
+
+    #[test]
+    fn the_hold_cover_stops_one_short_of_the_first_incomplete_column() {
+        let w = Some((-10, 10, -10, 10));
+        let all = |_: i32, _: i32| true;
+        assert_eq!(hold_cover(w, (0, 0), 10, &all), cover_like(w, (0, 0), 10), "a whole window: the window cut to the server, as before");
+        // the leading edge (x = 10) is not compiled yet: the square closes up to 9
+        let edge = |x: i32, _: i32| x < 10;
+        assert_eq!(hold_cover(w, (0, 0), 10, &edge), Some((-144, -144, 160, 160)));
+        // one column at distance 3 is missing: the square reaches 2 chunks only
+        let hole = |x: i32, z: i32| !(x == 3 && z == -1);
+        assert_eq!(hold_cover(w, (0, 0), 10, &hole), Some((-32, -32, 48, 48)));
+        // a teleport or a respawn: nothing is compiled, the player's own column included: no cover, the distant terrain is drawn everywhere
+        assert_eq!(hold_cover(w, (0, 0), 10, &|_, _| false), None);
+        assert_eq!(hold_cover(w, (0, 0), 10, &|x, z| x == 0 && z == 0), Some((0, 0, 16, 16)), "only the player's own column");
+        assert_eq!(hold_cover(w, (0, 0), 10, &|x, z| x.abs() <= 1 && z.abs() <= 1), Some((-16, -16, 32, 32)));
+        // the server sends 3: columns past it are not asked
+        assert_eq!(hold_cover(w, (0, 0), 3, &|x, z| x.abs() <= 3 && z.abs() <= 3), Some((-48, -48, 64, 64)));
+        // no window, nothing sent, a window the player is not near
+        assert_eq!(hold_cover(None, (0, 0), 10, &all), None);
+        assert_eq!(hold_cover(w, (0, 0), 0, &all), None);
+        assert_eq!(hold_cover(Some((50, 60, 50, 60)), (0, 0), 10, &all), None);
+        // a window moved by one chunk: the new leading column is the only one missing; the cover is the old one shifted, minus that ring
+        let moved = Some((-9, 11, -10, 10));
+        assert_eq!(hold_cover(moved, (1, 0), 10, &|x, _| x < 11), Some((-128, -144, 176, 160)));
+    }
+
+    /// LOD-SEAM-HOLD: through a random walk of the window (steps of 1-3 chunks, a teleport now and then) while columns compile a few at a time, the cover never holds a column
+    /// that is not complete, and a column of the window is in it whenever it and every column nearer to the player are complete.
+    #[test]
+    fn the_hold_cover_never_holds_an_incomplete_column_through_a_random_walk() {
+        let mut rng = Lcg(77);
+        let (rd, served) = (8i32, 8i32);
+        let mut player = (0i32, 0i32);
+        let mut done: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+        for step in 0..400 {
+            if step % 97 == 96 {
+                player = (rng.below(400) as i32 - 200, rng.below(400) as i32 - 200);
+            } else {
+                player = (player.0 + rng.below(7) as i32 - 3, player.1 + rng.below(7) as i32 - 3);
+            }
+            let window = Some((player.0 - rd, player.0 + rd, player.1 - rd, player.1 + rd));
+            // (columns that left the window are dropped; a few of the ones inside compile each step)
+            done.retain(|&(x, z)| (x - player.0).abs() <= rd && (z - player.1).abs() <= rd);
+            let mut todo: Vec<(i32, i32)> = Vec::new();
+            for z in player.1 - rd..=player.1 + rd {
+                for x in player.0 - rd..=player.0 + rd {
+                    if !done.contains(&(x, z)) {
+                        todo.push((x, z));
+                    }
+                }
+            }
+            todo.sort_by_key(|&(x, z)| (x - player.0).abs().max((z - player.1).abs()));
+            let c = hold_cover(window, player, served, &|x, z| done.contains(&(x, z)));
+            if let Some((x0, z0, x1, z1)) = c {
+                for z in (z0 / 16)..(z1 / 16) {
+                    for x in (x0 / 16)..(x1 / 16) {
+                        assert!(done.contains(&(x, z)), "step {step}: column ({x}, {z}) is in the cover but not complete");
+                    }
+                }
+            } else {
+                assert!(!done.contains(&player), "step {step}: no cover only when the player's own column is incomplete");
+            }
+            let take = (rng.below(40) + 5) as usize;
+            for &k in todo.iter().take(take) {
+                done.insert(k);
+            }
+        }
+    }
+
+    /// The `cover_rect` of `lod_draw` (the window cut to what the server sends).
+    fn cover_like(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32) -> Option<(i64, i64, i64, i64)> {
+        let (x0, x1, z0, z1) = window?;
+        let (x0, x1) = (x0.max(player.0 - served), x1.min(player.0 + served));
+        let (z0, z1) = (z0.max(player.1 - served), z1.min(player.1 + served));
+        Some((x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
     }
 
     #[test]
