@@ -592,6 +592,13 @@ impl AtmosPage {
                     }
                 }
                 "wind" => self.controls.settings.wind = v.parse().unwrap_or(1.0),
+                // a screenshot helper: every emitter's size times this (the presets' sprites are small specks; at 3 they read in a still picture)
+                "scale" => {
+                    let k: f32 = v.parse().unwrap_or(1.0);
+                    for e in &mut self.emitters {
+                        e.def.size = [(e.def.size[0] * k).clamp(0.01, 1.0), (e.def.size[1] * k).clamp(0.01, 1.0)];
+                    }
+                }
                 "radius" => self.controls.radius_chunks = v.parse().unwrap_or(3),
                 "select" => {
                     if let Some(i) = self.profiles.iter().position(|p| p.name == v) {

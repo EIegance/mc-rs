@@ -3,7 +3,8 @@
     python -I tools/scripts/atm5_shots.py --exe MC_WORLD_STUDIO_EXE --out DIR [--only SUBSTR] [--delay SECONDS]
 
 Every picture is one Studio run (the window in the background through bgproc: no focus) with MC_STUDIO_SHOT, MC_STUDIO_PAGE=atmosphere and a
-MC_STUDIO_ATMOS spec (see `AtmosPage::apply_spec`): a preset is added, attached to a biome, and the preview starts in the test bed.
+MC_STUDIO_ATMOS spec (see `AtmosPage::apply_spec`): a preset is added, attached to a biome, and the preview starts in the test bed. `scale=N` makes every emitter N times
+bigger (the presets' sprites are small specks of the game's particles.png; at 3 to 5 they read in a still picture).
 
   profile-spore       the profile editor (biomes, emitters, fog) with the preview of the spore forest at night
   emitter-spore       the emitter editor (look, sprite, colour over life) with the same preview
@@ -24,13 +25,13 @@ import bgproc  # noqa: E402
 
 # the 3D view's spec: a fly camera on the ground (the page's "Stand in the biome" does the same after the bed is made)
 SCENES = {
-    "profile-spore": "preset=spore_forest;biome=Plains;time=18000;select=spore_forest",
-    "emitter-spore": "preset=spore_forest;biome=Plains;time=18000;select=spore_forest_spores",
-    "ash-desert": "preset=ash_wasteland;biome=Desert;time=6000;select=ash_wasteland",
-    "swamp-mist": "preset=swamp_mist;biome=Swampland;time=6000;select=swamp_mist",
+    "profile-spore": "preset=spore_forest;biome=Plains;time=18000;select=spore_forest;scale=3",
+    "emitter-spore": "preset=spore_forest;biome=Plains;time=18000;select=spore_forest_spores;scale=3",
+    "ash-desert": "preset=ash_wasteland;biome=Desert;time=6000;select=ash_wasteland;scale=5",
+    "swamp-mist": "preset=swamp_mist;biome=Swampland;time=6000;select=swamp_mist;scale=4",
     "biome-picker": "preset=falling_leaves;select=falling_leaves;time=6000",
-    "dusk-spore": "preset=spore_forest;biome=Plains;time=13200;select=spore_forest",
-    "snow-border": "preset=snow_flurry;biome=Ice Plains;time=6000;weather=snow;select=snow_flurry;border=2",
+    "dusk-spore": "preset=spore_forest;biome=Plains;time=13200;select=spore_forest;scale=3",
+    "snow-border": "preset=snow_flurry;biome=Ice Plains;time=6000;weather=snow;select=snow_flurry;border=2;scale=5",
 }
 
 
