@@ -311,7 +311,8 @@ impl World {
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
         let mut searches = 0;
         for c in cands {
-            let far = c.dist > SENSE_THROUGH_WALLS;
+            // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
+            let far = c.dist > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
                 continue;
             }
@@ -435,7 +436,7 @@ impl World {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
-        if d > SENSE_THROUGH_WALLS {
+        if d > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(t) {
             if self.mob_can_see_cached(e, l, t) {
                 *blind = 0;
             } else {
@@ -480,7 +481,7 @@ impl World {
         let over = if archer { mine.archers >= mine.caps.1 } else { mine.melee >= mine.caps.0 };
         // a monster at the villagers that nobody fights, while another guard has this one: one guard peels off to it
         let shared = mine.melee + mine.archers >= 1;
-        let seen = |w: &mut World, l: &mut LivingBase, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.mob_can_see_cached(e, l, c.id);
+        let seen = |w: &mut World, l: &mut LivingBase, c: &Cand| c.dist <= SENSE_THROUGH_WALLS || w.vox_menace_house_mob(c.id) || w.mob_can_see_cached(e, l, c.id);
         if shared {
             // (L1: only a monster that the pick would take counts: the same checks - sight, home, path - and at most MAX_PATH_CHECKS searches)
             let mut searches = 0;
