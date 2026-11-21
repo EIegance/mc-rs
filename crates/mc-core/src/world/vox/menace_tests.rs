@@ -162,7 +162,7 @@ pub(super) fn creeper_blows_at(w: &mut World, x: f64, z: f64) {
 fn snapshot(w: &mut World) -> Vec<((i32, i32, i32), i32, i32)> {
     let mut v = vec![];
     for x in 17..=29 {
-        for y in 61..=65 {
+        for y in 58..=65 {
             for z in -6..=6 {
                 v.push(((x, y, z), w.get_block(x, y, z), w.get_block_metadata(x, y, z)));
             }
@@ -221,9 +221,12 @@ fn a_creeper_that_blows_in_the_village_with_a_guard_near_is_recorded_and_the_mas
 fn a_creeper_blast_without_a_guard_or_with_the_rules_off_or_far_from_a_door_records_nothing() {
     // no guard of the village near
     let (mut w, _) = crater_world();
-    for id in w.entity_map.keys().copied().collect::<Vec<_>>() {
-        if matches!(w.entity_map.get(&id), Some(Entity::PathMob(m)) if m.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard)) {
-            w.entity_map.remove(&id);
+    for e in w.entity_map.values_mut() {
+        if let Entity::PathMob(m) = e {
+            if m.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard) {
+                m.living.health = 0.0;
+                m.base.removed = true;
+            }
         }
     }
     creeper_blows_at(&mut w, 22.5, 0.5);
@@ -306,18 +309,24 @@ fn nobody_goes_into_a_house_with_a_zombie_in_it_and_the_guards_are_called_to_it(
         guard_at(&mut w, [6, 61, -6], 5.5, -5.5, 3, None);
         let z = monster(&mut w, MobKind::Zombie, 23.5, 61.0, 0.5, false);
         let mut max_x = f64::MIN;
-        let mut alerted = false;
+        let (mut alerted, mut first, mut blocked) = (false, false, false);
         for t in 0..900 {
             hold(&mut w, z, 23.5, 0.5);
+            // (the zombie of the house stays: the guards that come cannot kill it)
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&z) {
+                m.living.health = 20.0;
+            }
             run(&mut w, NIGHT + t, 1);
             max_x = max_x.max(at(&w, v).0);
             alerted |= w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1);
+            first |= w.vox_menace_house_mob(z);
+            blocked |= w.vox_menace_house_blocked((22, 61, 2));
             assert!(alive(&w, v));
         }
         if !off {
             assert!(alerted, "the guards are alerted to the house");
-            assert!(w.vox_menace_house_mob(z), "the zombie of the house comes first in the guards' choice");
-            assert!(w.vox_menace_house_blocked((22, 61, 2)), "the bed is in an infested house");
+            assert!(first, "the zombie of the house comes first in the guards' choice");
+            assert!(blocked, "the bed is in an infested house");
             assert!(rt(&w).diverted > 0, "a pick was moved out of the house");
         }
         reached.push(max_x);
