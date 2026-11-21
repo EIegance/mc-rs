@@ -457,7 +457,7 @@ impl World {
             return false;
         }
         // (D1: what has just hit the guard is not handed over)
-        if l.attacker == Some(t) && e.ticks - l.last_attacked_time < HIT_STICKY {
+        if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
             return true;
         }
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
