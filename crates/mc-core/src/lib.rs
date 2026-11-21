@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_methods)] // switched on per worldgen module (clippy.toml: platform libm is banned there)
 
 
+pub mod atmos_world;
 pub mod band_cells;
 pub mod beta;
 pub mod client_bands;

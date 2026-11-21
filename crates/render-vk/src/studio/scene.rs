@@ -78,10 +78,20 @@ pub fn sky_colors(dark: bool, gradient: bool, flat: [f32; 3]) -> ([f32; 3], [f32
 /// The frame's uniform block for `p` on a `size` view.
 pub fn build_globals(p: &SceneParams, size: [u32; 2]) -> Globals {
     let vk = proj::gl_to_vk(&p.mvp);
-    let (top, horizon) = sky_colors(p.dark, p.look.sky, p.flat_sky);
-    let fog = match p.fog.filter(|_| p.look.fog) {
-        Some((s, e)) => [s, e, if p.dark { 0.55 } else { 0.8 }, 1.0],
-        None => [0.0, 1.0, 0.0, 0.0],
+    let (top, mut horizon) = sky_colors(p.dark, p.look.sky, p.flat_sky);
+    // ATM-5: a previewed atmosphere's haze takes the place of the Studio's (and tints the horizon); none = exactly the old values
+    let atmos = p.atmos_fog.filter(|_| p.look.fog && p.fog.is_some());
+    let mut fog_rgb = horizon;
+    let fog = match (atmos, p.fog.filter(|_| p.look.fog)) {
+        (Some(a), _) => {
+            fog_rgb = a.color;
+            for (h, c) in horizon.iter_mut().zip(a.color) {
+                *h += (c - *h) * a.sky_tint.clamp(0.0, 1.0);
+            }
+            [a.start, a.end, a.strength.clamp(0.0, 1.0), 1.0]
+        }
+        (None, Some((s, e))) => [s, e, if p.dark { 0.55 } else { 0.8 }, 1.0],
+        (None, None) => [0.0, 1.0, 0.0, 0.0],
     };
     let ghost = p.ore_view && p.look.ore_ghost;
     Globals {
@@ -90,7 +100,7 @@ pub fn build_globals(p: &SceneParams, size: [u32; 2]) -> Globals {
         planes: proj::frustum_planes(&vk),
         eye: [p.eye[0], p.eye[1], p.eye[2], 0.0],
         fog,
-        fog_color: [horizon[0], horizon[1], horizon[2], 1.0],
+        fog_color: [fog_rgb[0], fog_rgb[1], fog_rgb[2], 1.0],
         sky_top: [top[0], top[1], top[2], 1.0],
         sky_horizon: [horizon[0], horizon[1], horizon[2], 1.0],
         misc: [p.look.sun as u32 as f32, ghost as u32 as f32, 0.0, 0.0],
@@ -779,6 +789,7 @@ mod tests {
             flat_sky: [0.5, 0.6, 0.8],
             far: None,
             xray: None,
+            atmos_fog: None,
         }
     }
 

@@ -45,6 +45,8 @@ mod schema;
 mod shell;
 mod survey;
 mod entities_ui;
+mod atmos_preview;
+mod atmos_ui;
 mod loot_ui;
 mod sculpt;
 mod stamps_ui;
@@ -256,6 +258,8 @@ struct App {
     ents: entities_ui::EntityContent,
     /// ST-6: the loot tables of the pack (the Loot page).
     loot: loot_ui::LootPage,
+    /// ATM-5: the particles and atmosphere profiles of the pack (the Atmosphere page) and its preview tab.
+    atmos: atmos_ui::AtmosPage,
     stamps: stamps_ui::StampsPage,
     /// Parts (`.mcpart`): the export / import windows and the last import.
     parts: parts_ui::PartsUi,
@@ -318,6 +322,8 @@ enum PreviewTab {
     Builder,
     /// ST-4: a village with the selected house forced in, or the selected structure, placed by the server's own code.
     Structures,
+    /// ATM-5: the test bed with the biome atmosphere previewed live.
+    Atmosphere,
 }
 
 /// The custom biomes (name, id) the source world's (or server's) `worldgen/biome_ids.json` has given out; none for a pack or a preset.
@@ -387,6 +393,7 @@ impl App {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            atmos: atmos_ui::AtmosPage::default(),
             stamps: stamps_ui::StampsPage::default(),
             parts: parts_ui::PartsUi::default(),
             export_to: None,
@@ -573,7 +580,15 @@ impl App {
         if let Some(name) = var("MC_STUDIO_PAGE") {
             if let Some(p) = shell::page_by_name(&name) {
                 self.page = p;
+            } else if name.eq_ignore_ascii_case("atmosphere") {
+                self.goto(Dest::Coming(shell::ATMOSPHERE_ENTRY));
+                self.tab = PreviewTab::Atmosphere;
             }
+        }
+        // ATM-5 (screenshots): MC_STUDIO_ATMOS="preset=spore_forest;biome=Forest;time=18000;weather=rain;radius=3;bed=cam=fly,yaw=90" (see `AtmosPage::apply_spec`)
+        if let Some(spec) = var("MC_STUDIO_ATMOS") {
+            let info = atmos_ui::WorldInfo::of(self.editor.cfg());
+            self.atmos.apply_spec(&spec, &info);
         }
         // ST-1 (screenshots): the search text, the changed-only filter, the help and history windows, the big preview
         if let Some(q) = var("MC_STUDIO_SEARCH") {
@@ -789,6 +804,7 @@ impl App {
             let mut structures = this.structs.pack_entries()?;
             structures.extend(this.ents.pack_entries()?);
             structures.extend(this.loot.pack_entries()?);
+            structures.extend(this.atmos.pack_entries()?);
             content_ui::build_pack(&this.pack_page, this.editor.cfg(), preview, structures, worldgen)
         };
         let pick_pack = || rfd::FileDialog::new().set_title("Pick a content pack").add_filter("Content pack", &["mcsp", "mcwg"]).pick_file();
@@ -865,6 +881,7 @@ impl App {
             self.pack_page.mark_saved();
             self.ents.mark_saved();
             self.loot.mark_saved();
+            self.atmos.mark_saved();
             self.structs.mark_saved();
         }
         self.message = Some(match result {
@@ -889,6 +906,9 @@ impl App {
         if self.loot.from_pack {
             v.push(Section::Loot);
         }
+        if self.atmos.from_pack {
+            v.extend(atmos_ui::AtmosPage::sections());
+        }
         if self.structs.from_pack {
             v.push(Section::Structures);
         }
@@ -907,6 +927,9 @@ impl App {
         }
         if self.loot.dirty() {
             v.push("loot tables");
+        }
+        if self.atmos.dirty() {
+            v.push("the atmosphere");
         }
         if self.structs.dirty() {
             v.push("structures");
@@ -937,6 +960,7 @@ impl App {
             self.pack_page.mark_saved();
             self.ents.mark_saved();
             self.loot.mark_saved();
+            self.atmos.mark_saved();
             self.structs.mark_saved();
         }
         self.message = Some(match result {
@@ -1176,7 +1200,7 @@ impl App {
             Dest::Page(p) => {
                 self.page = p;
                 self.shell.coming = None;
-                if self.tab == PreviewTab::Structures && self.follow_page {
+                if matches!(self.tab, PreviewTab::Structures | PreviewTab::Atmosphere) && self.follow_page {
                     self.tab = PreviewTab::Map;
                 }
             }
@@ -1184,6 +1208,9 @@ impl App {
                 self.shell.coming = Some(i);
                 if i == shell::STRUCTURES_ENTRY && self.follow_page {
                     self.tab = PreviewTab::Structures;
+                }
+                if i == shell::ATMOSPHERE_ENTRY && self.follow_page {
+                    self.tab = PreviewTab::Atmosphere;
                 }
             }
         }
@@ -1195,7 +1222,8 @@ impl App {
             PreviewTab::View3d => PreviewTab::Side,
             PreviewTab::Side => PreviewTab::Builder,
             PreviewTab::Builder => PreviewTab::Structures,
-            PreviewTab::Structures => PreviewTab::Map,
+            PreviewTab::Structures => PreviewTab::Atmosphere,
+            PreviewTab::Atmosphere => PreviewTab::Map,
         };
     }
 
@@ -1341,6 +1369,7 @@ impl App {
             PreviewTab::Map => self.map.settled(),
             PreviewTab::Builder => self.builder.settled(),
             PreviewTab::Structures => self.structs.bed.settled(),
+            PreviewTab::Atmosphere => self.atmos.bed_mut().is_none_or(|b| b.settled()),
         }) && self.live.as_ref().is_none_or(|l| l.settled());
         let Some((path, asked)) = self.shot.as_mut() else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1485,12 +1514,13 @@ impl vkhost::StudioApp for App {
 }
 
 /// The tools strip (ST-SHELL): the viewport each tool opens, its short label and its tip.
-const TOOLS: [(PreviewTab, &str, &str); 5] = [
+const TOOLS: [(PreviewTab, &str, &str); 6] = [
     (PreviewTab::Map, "Map", "Seed map (M)"),
     (PreviewTab::View3d, "3D", "3D view (V)"),
     (PreviewTab::Side, "Cut", "Side view: a vertical cut coloured by biome (X)"),
     (PreviewTab::Builder, "Biome", "Biome builder: test bed and isometric slice (B)"),
     (PreviewTab::Structures, "Struct", "Structures placed in the world (T)"),
+    (PreviewTab::Atmosphere, "Atmos", "Atmosphere: particles and haze in a test bed (the Atmosphere page)"),
 ];
 
 /// The strip on the left edge: one button per viewport, then the find and history shortcuts.
@@ -1539,7 +1569,7 @@ impl App {
             let id = egui::Id::new("studio-pages-dirty");
             let (at, last): (f64, bool) = ctx.data(|d| d.get_temp(id)).unwrap_or((-10.0, false));
             if now - at > 2.0 {
-                let v = self.ents.dirty() || self.loot.dirty() || self.structs.dirty();
+                let v = self.ents.dirty() || self.loot.dirty() || self.structs.dirty() || self.atmos.dirty();
                 ctx.data_mut(|d| d.insert_temp(id, (now, v)));
                 v
             } else {
@@ -1747,6 +1777,24 @@ impl App {
                     let stamps = &mut self.stamps;
                     let more = egui::ScrollArea::vertical().id_salt("stamps-page").auto_shrink([false, false]).show(ui, |ui| stamps.show(ui, &env)).inner;
                     ops.extend(more);
+                } else if i == shell::ATMOSPHERE_ENTRY {
+                    let info = atmos_ui::WorldInfo::of(self.editor.cfg());
+                    let env = atmos_ui::Env {
+                        read_only,
+                        world: match &self.source {
+                            Source::World(w) => Some(w.folder.as_path()),
+                            _ => None,
+                        },
+                        connected: self.live.is_some(),
+                        pack_id: self.pack_page.effective_id(),
+                        info: &info,
+                    };
+                    let atmos = &mut self.atmos;
+                    if let Some(a) = egui::ScrollArea::vertical().id_salt("atmosphere-page").auto_shrink([false, false]).show(ui, |ui| atmos.show(ui, &env)).inner {
+                        match a {
+                            atmos_ui::Action::Publish => pack_actions.push(content_ui::PackAction::PublishContent),
+                        }
+                    }
                 } else if i == shell::LOOT_ENTRY {
                     let env = loot_ui::Env {
                         read_only,
@@ -1867,7 +1915,7 @@ impl App {
         // (ST-REGEN: the passes View > Preview detail leaves on)
         self.view3d.set_detail(self.shell.dock.layout.detail);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.bg).inner_margin(egui::Margin::same(4))).show(ui, |ui| {
-            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.tools, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, self.page, ui, &cx, ops);
+            Self::preview(&mut self.map, &mut self.view3d, &mut self.side, &mut self.builder, &mut self.structs, &mut self.atmos, &mut self.tools, &mut self.tab, &mut self.follow_page, &mut self.shell.dock.hidden, ore_focus, self.gizmo_carver, &self.source, &self.editor, self.page, ui, &cx, ops);
         });
         framelog::lap("viewport");
 
@@ -1906,6 +1954,7 @@ impl App {
             PreviewTab::Side => self.side.progress(),
             PreviewTab::Builder => self.builder.progress(),
             PreviewTab::Structures => self.structs.bed.progress(),
+            PreviewTab::Atmosphere => self.atmos.bed_mut().and_then(|b| b.progress()),
         }
     }
 
@@ -2217,7 +2266,7 @@ impl App {
                 ui.checkbox(&mut self.shell.show_stats, "Preview statistics in the status bar");
                 ui.menu_button("3D look", |ui| self.view3d.look_menu(ui));
                 ui.separator();
-                for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder"), (PreviewTab::Structures, "Structures")] {
+                for (tab, label) in [(PreviewTab::Map, "Seed map"), (PreviewTab::View3d, "3D view"), (PreviewTab::Side, "Side view"), (PreviewTab::Builder, "Biome builder"), (PreviewTab::Structures, "Structures"), (PreviewTab::Atmosphere, "Atmosphere")] {
                     if ui.radio(self.tab == tab, label).clicked() {
                         self.tab = tab;
                     }
@@ -2378,7 +2427,7 @@ impl App {
     /// The preview pane: the 2D seed map (WG-B2) or the 3D view (WG-B3), and a summary of the changes.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, tools: &mut tools::Tools, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, page: Page, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
+    fn preview(map: &mut map_ui::MapView, v3: &mut view3d::View3d, side: &mut side_ui::SideView, builder: &mut builder::BuilderView, structs: &mut structures_ui::StructuresPage, atmos: &mut atmos_ui::AtmosPage, tools: &mut tools::Tools, tab: &mut PreviewTab, follow: &mut bool, big: &mut bool, ore_focus: Option<u8>, gizmo_carver: Option<(bool, usize)>, source: &Source, editor: &Editor, page: Page, ui: &mut egui::Ui, cx: &Cx, ops: &mut Vec<Op>) {
         // the tab strip stays put; the tab's content scrolls under it
         let p = theme::palette(ui.visuals().dark_mode);
         // (studio UX audit 1) a problem anywhere in the draft pauses every preview: say so above them, with the problem and a way to it
@@ -2406,6 +2455,7 @@ impl App {
                 (PreviewTab::Side, "Side view", "A vertical cut through the terrain coloured by biome: the vertical biomes (bands) show as layers (X)"),
                 (PreviewTab::Structures, "Structures", "The selected structure of the Structures page placed in the world: a village with the house forced in, or the structure at the middle of the area (T)"),
                 (PreviewTab::Builder, "Biome builder", "Test bed: your biome forced at the middle of a small area with the seed's own biomes around it. Isometric slice: the biome alone, cut away. Both follow every edit (B)"),
+                (PreviewTab::Atmosphere, "Atmosphere", "Test bed with the particles and haze of the Atmosphere page running live: time, weather, and a biome border to cross"),
             ] {
                 if theme::tab(ui, p, label, *tab == t).on_hover_text(tip).clicked() {
                     *tab = t;
@@ -2467,6 +2517,11 @@ impl App {
                     let spec = structs.spec();
                     structs.bed.sync_look(&v3.look);
                     structs.bed.show(ui, spec, &structures_ui::BedInput { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed() });
+                }
+                PreviewTab::Atmosphere => {
+                    map.follow(&input, ui.ctx());
+                    let info = atmos_ui::WorldInfo::of(editor.cfg());
+                    atmos.show_preview(ui, &atmos_ui::BedInputs { gen: input.gen, hash: input.hash, valid: input.valid, cfg: editor.cfg(), map_seed: map.seed() }, &info, &v3.look);
                 }
                 PreviewTab::View3d => {
                     map.follow(&input, ui.ctx());
@@ -2937,6 +2992,7 @@ mod tests {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            atmos: atmos_ui::AtmosPage::default(),
             stamps: stamps_ui::StampsPage::default(),
             parts: parts_ui::PartsUi::default(),
             export_to: None,
@@ -3006,6 +3062,7 @@ mod tests {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            atmos: atmos_ui::AtmosPage::default(),
             stamps: stamps_ui::StampsPage::default(),
             parts: parts_ui::PartsUi::default(),
             export_to: None,
@@ -3177,6 +3234,7 @@ mod tests {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            atmos: atmos_ui::AtmosPage::default(),
             stamps: stamps_ui::StampsPage::default(),
             parts: parts_ui::PartsUi::default(),
             export_to: None,

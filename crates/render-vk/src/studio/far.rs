@@ -155,7 +155,7 @@ impl FarField {
             let (ax, az) = (params.anchor.0 as f32, params.anchor.1 as f32);
             u.levels[p.level as usize] = [p.origin[0] as f32 - ax, p.origin[1] as f32 - az, p.spacing as f32, p.size as f32, hole[0] as f32 - ax, hole[1] as f32 - az, hole[2] as f32 - ax, hole[3] as f32 - az];
         }
-        u.fog = [far.fog.0, far.fog.1, if params.dark { 0.55 } else { 0.85 }, 0.0];
+        u.fog = [far.fog.0, far.fog.1, params.atmos_fog.map_or(if params.dark { 0.55 } else { 0.85 }, |a| a.strength.clamp(0.0, 1.0)), 0.0];
         let buf = self.ubo.get_mut(slot).ok_or(VkError::Missing("a far-field uniform buffer for the frame slot"))?;
         // (the slot's buffer is not read by a pending frame: the renderer waited for the slot's fence)
         // SAFETY: `FarU` is plain f32 data without padding

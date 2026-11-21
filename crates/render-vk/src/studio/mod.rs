@@ -264,6 +264,19 @@ impl Default for Look {
     }
 }
 
+/// ATM-5: the biome atmosphere's Simple haze as the preview shows it. While it is set it replaces the Studio's smoothstep haze and tints the sky's
+/// horizon (`sky_tint` of the way to `color`), as the game's Simple tier tints its fog and sky dome.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtmosFog {
+    pub color: [f32; 3],
+    /// Distances from the eye in blocks.
+    pub start: f32,
+    pub end: f32,
+    /// How much of the colour the haze reaches at `end` (0 to 1).
+    pub strength: f32,
+    pub sky_tint: f32,
+}
+
 /// The far field of a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FarParams {
@@ -309,6 +322,8 @@ pub struct SceneParams {
     pub flat_sky: [f32; 3],
     pub far: Option<FarParams>,
     pub xray: Option<XrayParams>,
+    /// ATM-5: the previewed biome atmosphere's haze (none = the Studio's own).
+    pub atmos_fog: Option<AtmosFog>,
 }
 
 /// One 3D view to draw this frame: `key` is the UI texture the egui pass shows its image as.

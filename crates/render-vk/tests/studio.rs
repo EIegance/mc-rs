@@ -119,6 +119,7 @@ fn params(look: Look) -> SceneParams {
         flat_sky: [0.5, 0.6, 0.8],
         far: None,
         xray: None,
+        atmos_fog: None,
     }
 }
 

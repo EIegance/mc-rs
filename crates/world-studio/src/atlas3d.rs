@@ -59,7 +59,7 @@ pub fn find_jar() -> Option<PathBuf> {
 }
 
 /// Decodes a PNG to RGBA8: (width, height, pixels).
-fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA);
     let mut reader = dec.read_info().ok()?;

@@ -355,7 +355,7 @@ mod tests {
     use crate::studio::{Look, SceneParams};
 
     fn params(look: Look) -> SceneParams {
-        SceneParams { mvp: [0.0; 16], anchor: (0, 0), eye: [0.0; 3], ortho: true, near_far: (200.0, 4000.0), fog: None, look, ore_view: false, dark: false, flat_sky: [0.0; 3], far: None, xray: None }
+        SceneParams { mvp: [0.0; 16], anchor: (0, 0), eye: [0.0; 3], ortho: true, near_far: (200.0, 4000.0), fog: None, look, ore_view: false, dark: false, flat_sky: [0.0; 3], far: None, xray: None, atmos_fog: None }
     }
 
     #[test]

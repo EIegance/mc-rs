@@ -195,6 +195,8 @@ pub struct FrameParams {
     pub dark: bool,
     /// The far field of the frame (the view fills it in when `look.far` asks for it).
     pub far: Option<FarParams>,
+    /// ATM-5: the previewed biome atmosphere's haze (the Atmosphere page's view fills it in).
+    pub atmos_fog: Option<render_vk::studio::AtmosFog>,
 }
 
 impl FrameParams {
@@ -208,7 +210,7 @@ impl FrameParams {
             (n, f.max(far_min))
         };
         let (eye, _, _) = cam.view();
-        Self { mvp: cam.mvp_far(aspect, far_min), anchor, eye, look, ortho, near_far, fog: cam.fog_range(), ore_view, dark, far: None }
+        Self { mvp: cam.mvp_far(aspect, far_min), anchor, eye, look, ortho, near_far, fog: cam.fog_range(), ore_view, dark, far: None, atmos_fog: None }
     }
 
     /// The host's plain parameters.
@@ -227,6 +229,7 @@ impl FrameParams {
             flat_sky,
             far: self.far,
             xray: self.look.xray.then(XrayParams::default),
+            atmos_fog: self.atmos_fog,
         }
     }
 }
