@@ -58,7 +58,7 @@ pub const QUAD_BYTES: usize = 8;
 /// Quads in the first arena buffer of a layer (8 MiB); the next ones are twice and four times as big (the later ones stay at 32 MiB).
 pub const ARENA_QUADS: u32 = 1 << 20;
 /// The most quads the arenas of a layer may hold: 256 MiB of solid quads (the plan's budget), 64 MiB of water.
-pub const LAYER_QUADS: [u64; 2] = [32 << 20, 8 << 20];
+pub const LAYER_QUADS: [u64; 2] = [64 << 20, 8 << 20];
 /// The cover window is this many chunks on a side (127 chunks each way from the camera's chunk).
 pub const MASK_EDGE: usize = 256;
 const MASK_WORDS: usize = MASK_EDGE * MASK_EDGE / 32;

@@ -592,7 +592,8 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                     if leaf_layers > 1 && table.is_leaves(a) {
                         let (run, open) = leaf_run_ahead(s, n, table, p, face, leaf_layers);
                         leaf_run = run;
-                        inner = open && run < leaf_layers && table.is_leaves(b) && voxel::block_id(a) == voxel::block_id(b);
+                        // (no inner faces facing down: a canopy's underside is hardly seen from the ground at LOD range, and a sixth of the quads)
+                        inner = open && run < leaf_layers && face != FACE_DOWN && table.is_leaves(b) && voxel::block_id(a) == voxel::block_id(b);
                     }
                     if !inner && !visible(a, b, table) {
                         if surf && face >= FACE_NORTH && table.is_opaque(a) && table.is_opaque(b) {
@@ -1315,19 +1316,20 @@ mod tests {
                 let expect = if layers == 1 || last { 4 } else { 1 };
                 assert_eq!(d, expect, "level {level}, plane {y}: depth + 1");
             }
-            for face in [FACE_DOWN, FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST] {
+            for face in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST] {
                 assert_eq!(leaf_planes(&m, face).len(), layers, "level {level}, face {face}");
             }
+            assert_eq!(leaf_planes(&m, FACE_DOWN).len(), 1, "level {level}: the underside is the outer face only");
         }
     }
 
     #[test]
     fn a_thin_canopy_and_one_against_the_ground_draw_only_what_a_ray_can_reach() {
-        // a 2-thick slab in the air: both layers show their top and bottom (level 0), the depth field is 0 on both (neither is the last of four layers)
+        // a 2-thick slab in the air: both layers show their top (level 0), the bottom only the lower one, the depth field is 0 on both (neither is the last of four layers)
         let slab = section(|x, y, z| if (8..16).contains(&x) && (4..6).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
         let m = mesh(&slab);
         assert_eq!(leaf_planes(&m, FACE_UP), vec![(4, 1), (5, 1)]);
-        assert_eq!(leaf_planes(&m, FACE_DOWN), vec![(4, 1), (5, 1)]);
+        assert_eq!(leaf_planes(&m, FACE_DOWN), vec![(4, 1)], "the underside: the outer face only");
         // 3 thick on the stone floor: no down faces (the stone hides the lowest, and a ray cannot reach the ones above it)
         let low = section(|x, y, z| if (8..16).contains(&x) && (1..4).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
         let m = mesh(&low);
