@@ -264,6 +264,42 @@ impl Default for Look {
     }
 }
 
+/// ATM-5: the biome atmosphere's Simple haze as the preview shows it. While it is set it replaces the Studio's smoothstep haze and tints the sky's
+/// horizon (`sky_tint` of the way to `color`), as the game's Simple tier tints its fog and sky dome.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AtmosFog {
+    pub color: [f32; 3],
+    /// Distances from the eye in blocks.
+    pub start: f32,
+    pub end: f32,
+    /// How much of the colour the haze reaches at `end` (0 to 1).
+    pub strength: f32,
+    pub sky_tint: f32,
+}
+
+/// ATM-5: the biome atmosphere's particle textures (shipped with the frame while they are new; the scene uploads them when `rev` changes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParticleTextures {
+    pub rev: u64,
+    /// The game's `particles.png` (or a stand-in), RGBA: width, height, pixels. Slot `Sheet`.
+    pub sheet: Option<(u32, u32, Vec<u8>)>,
+    /// The pack strips shelf-packed into one picture. Slot `Content`.
+    pub content: Option<(u32, u32, Vec<u8>)>,
+}
+
+/// ATM-5: the previewed biome atmosphere's particles of one frame, drawn by the game's particle pass (`ParticlePass::new_forward`) over the scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioParticles {
+    /// The instances in draw order (positions in the scene's render space) and their runs.
+    pub batch: crate::particles::Batch,
+    /// The camera's view and projection in the OpenGL convention (column major): the particle shader's modelview and projection.
+    pub view: [f32; 16],
+    pub proj: [f32; 16],
+    /// The camera's billboard vectors (`ActiveRenderInfo`'s: left and up of the screen).
+    pub billboard: crate::particles::View,
+    pub textures: Option<std::sync::Arc<ParticleTextures>>,
+}
+
 /// The far field of a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FarParams {
@@ -309,6 +345,12 @@ pub struct SceneParams {
     pub flat_sky: [f32; 3],
     pub far: Option<FarParams>,
     pub xray: Option<XrayParams>,
+    /// ATM-5: the previewed biome atmosphere's haze (none = the Studio's own).
+    pub atmos_fog: Option<AtmosFog>,
+    /// ATM-5: how dark the picture is, 0 (day, exactly the old picture) to 1 (night): the terrain, far field, sky and haze take the game's night colour.
+    pub darkness: f32,
+    /// ATM-5: the previewed particles.
+    pub particles: Option<std::sync::Arc<StudioParticles>>,
 }
 
 /// One 3D view to draw this frame: `key` is the UI texture the egui pass shows its image as.

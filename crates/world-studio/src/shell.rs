@@ -40,12 +40,15 @@ pub const TEXTURES_ENTRY: usize = 4;
 /// The sidebar entry that is the Stamps page (WG-T3).
 pub const STAMPS_ENTRY: usize = 6;
 
+/// The sidebar entry that is the Atmosphere page (ATM-5).
+pub const ATMOSPHERE_ENTRY: usize = 7;
+
 /// Whether the placeholder entry `i` is a real page now.
 pub fn is_page(i: usize) -> bool {
-    matches!(i, PACK_ENTRY | STRUCTURES_ENTRY | ENTITIES_ENTRY | SPAWNS_ENTRY | TEXTURES_ENTRY | LOOT_ENTRY | STAMPS_ENTRY)
+    matches!(i, PACK_ENTRY | STRUCTURES_ENTRY | ENTITIES_ENTRY | SPAWNS_ENTRY | TEXTURES_ENTRY | LOOT_ENTRY | STAMPS_ENTRY | ATMOSPHERE_ENTRY)
 }
 
-pub const COMING: [Coming; 7] = [
+pub const COMING: [Coming; 8] = [
     Coming { title: "Entities", slice: "ST-5", blurb: "Variants of the existing mobs: a texture, a size, attributes, drops and sounds, based on a vanilla mob and kept in a pack." },
     Coming { title: "Spawns", slice: "ST-5", blurb: "Where and how often each variant spawns, per biome, light, height and time of day, next to the biome mob modifiers." },
     Coming { title: "Structures", slice: "ST-4", blurb: "Your own village pieces and structures from schematic files, with a test bed and a village preview." },
@@ -53,6 +56,7 @@ pub const COMING: [Coming; 7] = [
     Coming { title: "Textures", slice: "ST-5", blurb: "The texture sheets of the pack's entity variants: import, replace and remove." },
     Coming { title: "Pack", slice: "ST-3", blurb: "The content pack of this world: what it holds, export, apply to a world, publish to a server." },
     Coming { title: "Stamps", slice: "WG-T3", blurb: "Landforms and cave rooms you sculpt once and the generator scatters: craters, volcanoes, mesas, halls and tunnels. Sculpt in 3D or import a height map." },
+    Coming { title: "Atmosphere", slice: "ATM-5", blurb: "Particles and haze for the biomes of the world: emitters with your own sprites, profiles that attach them to biomes or regions, presets, and a live preview with time, weather and a biome border to cross." },
 ];
 
 pub struct Group {
@@ -78,7 +82,7 @@ pub const GROUPS: [Group; 4] = [
         ],
     },
     Group { title: "Biome builder", entries: &[Dest::Page(Page::Surface), Dest::Coming(6)] },
-    Group { title: "Content", entries: &[Dest::Coming(0), Dest::Coming(1), Dest::Coming(2), Dest::Coming(3), Dest::Coming(4)] },
+    Group { title: "Content", entries: &[Dest::Coming(0), Dest::Coming(1), Dest::Coming(2), Dest::Coming(3), Dest::Coming(4), Dest::Coming(7)] },
     Group { title: "Pack", entries: &[Dest::Coming(5)] },
 ];
 

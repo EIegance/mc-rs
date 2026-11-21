@@ -3,6 +3,7 @@
 
 use super::*;
 use mc_content::atmos::def::{Blend, EmitterDef, ProfileDef};
+use mc_content::atmos::sim::Cell;
 use mc_content::atmos;
 use mc_content::{ContentPack, Meta};
 use mc_core::chunk::Chunk;

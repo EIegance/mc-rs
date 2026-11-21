@@ -46,6 +46,7 @@ fn bare_app() -> App {
             structs: structures_ui::StructuresPage::default(),
             ents: entities_ui::EntityContent::default(),
             loot: loot_ui::LootPage::default(),
+            atmos: atmos_ui::AtmosPage::default(),
             stamps: stamps_ui::StampsPage::default(),
         parts: crate::parts_ui::PartsUi::default(),
             export_to: None,

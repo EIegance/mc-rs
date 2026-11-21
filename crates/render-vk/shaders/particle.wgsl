@@ -119,8 +119,12 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
         light = inst.light;
     }
     var out: VsOut;
-    // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2
-    out.clip = vec4<f32>(c.x, c.y, reverse_z_depth(frame.projection, eye, c), c.w);
+    // OpenGL clip space -> reverse-Z: depth = (1 - ndc_z) / 2. ATM-5: the World Studio's buffer is forward-Z (flag misc.z): depth = (1 + ndc_z) / 2
+    var cz = reverse_z_depth(frame.projection, eye, c);
+    if (frame.misc.z != 0u) {
+        cz = (c.z + c.w) * 0.5;
+    }
+    out.clip = vec4<f32>(c.x, c.y, cz, c.w);
     out.uv = uv;
     out.color = vec4<f32>(inst.color.rgb * lightmap_color(light), inst.color.a);
     out.additive = (inst.flags >> 3u) & 1u;

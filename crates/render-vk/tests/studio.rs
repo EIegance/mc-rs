@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
+use render_vk::particles::{Batch, Instance, Shape, TextureSlot, View};
 use render_vk::studio::proj::CLIP_SIZE;
 use render_vk::studio::xray::BRICK_BYTES;
 use render_vk::studio::{
-    AtlasUpload, FarParams, FarUpload, FrameWork, Look, QueueItem, SceneParams, SceneQueue, StudioGpu, TexSet, UiDraw, UiFrame, UiVertex, ViewportReq, VolumeChunk, VolumeSetup, XrayParams,
+    AtlasUpload, FarParams, FarUpload, FrameWork, Look, ParticleTextures, QueueItem, SceneParams, SceneQueue, StudioGpu, StudioParticles, TexSet, UiDraw, UiFrame, UiVertex, ViewportReq, VolumeChunk, VolumeSetup, XrayParams,
     VIEW_KEY_BASE,
 };
 use render_vk::{Frame, PresentWant, Renderer, RendererOptions, VkError};
@@ -119,6 +120,9 @@ fn params(look: Look) -> SceneParams {
         flat_sky: [0.5, 0.6, 0.8],
         far: None,
         xray: None,
+        atmos_fog: None,
+        darkness: 0.0,
+        particles: None,
     }
 }
 
@@ -356,5 +360,60 @@ fn many_chunks_upload_across_frames_within_the_budget_and_draw() {
     }
     assert_eq!(q.pending(), 0);
     assert_eq!(q.stats().resident, 400);
+    rig.clean();
+}
+
+#[test]
+fn particles_are_drawn_over_the_terrain_in_forward_depth_and_the_night_darkens_the_picture() {
+    let Some(mut rig) = Rig::new() else { return };
+    let q = SceneQueue::new();
+    q.set_atlas(atlas());
+    q.push(QueueItem::Chunk { cx: 0, cz: 0, opaque: quad(0, 0, 16, 0, 255), trans: Vec::new(), y_range: (0.0, 1.0) });
+    // the camera of `params`: (8, 20, 20) looking at (8, 0, 8)
+    let (eye, target, up) = ([8.0f32, 20.0, 20.0], [8.0f32, 0.0, 8.0], [0.0f32, 1.0, 0.0]);
+    let view = look_at(eye, target, up);
+    let proj = perspective(60f32.to_radians(), 1.0, 0.3, 300.0);
+    let norm = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let f = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+    let (s, u) = (norm(cross(f, up)), cross(norm(cross(f, up)), f));
+    // the vectors the Studio hands the pass: the screen's left, and its up
+    let billboard = View { dx: -s[0], dy: u[1], dz: -s[2], forwards: u[0], sideways: u[2] };
+    // a point on the line of sight between the eye and the target (k = 0.3: in front of the terrain) or beyond the target (k = -0.3: under it)
+    let on_ray = |k: f32| [target[0] + (eye[0] - target[0]) * k, target[1] + (eye[1] - target[1]) * k, target[2] + (eye[2] - target[2]) * k];
+    let textures = Arc::new(ParticleTextures { rev: 1, sheet: Some((2, 2, vec![255; 16])), content: None });
+    let particles = |k: f32| {
+        let mut batch = Batch::default();
+        batch.push(TextureSlot::Sheet, Instance::new(on_ray(k), 3.0, [0.0, 1.0, 0.0, 1.0], [255, 0, 0, 255], None, Shape::Billboard));
+        Some(Arc::new(StudioParticles { batch, view, proj, billboard, textures: Some(textures.clone()) }))
+    };
+    // in front of the terrain: a red square over the green
+    let mut p = params(plain_look());
+    p.particles = particles(0.3);
+    let frame = rig.frame(work(&q, p));
+    assert!(near(frame.pixel(48, 48), [255, 0, 0], 8), "the particle over the terrain: {:?}", frame.pixel(48, 48));
+    assert!(near(frame.pixel(2, 2), SKY, 2), "outside it the sky: {:?}", frame.pixel(2, 2));
+    // beyond the terrain: the terrain's depth hides it
+    let mut p = params(plain_look());
+    p.particles = particles(-0.3);
+    let frame = rig.frame(work(&q, p));
+    assert!(near(frame.pixel(48, 48), [0, 255, 0], 2), "the particle under the terrain stays hidden: {:?}", frame.pixel(48, 48));
+    // no particles: exactly the terrain
+    let frame = rig.frame(work(&q, params(plain_look())));
+    assert!(near(frame.pixel(48, 48), [0, 255, 0], 2));
+    // the night: terrain and sky take the game's dark blue, a particle gets no sky light
+    let mut p = params(plain_look());
+    p.darkness = 1.0;
+    let frame = rig.frame(work(&q, p));
+    assert!(near(frame.pixel(48, 48), [0, 56, 0], 4), "night terrain: {:?}", frame.pixel(48, 48));
+    assert!(near(frame.pixel(2, 2), [26, 34, 69], 4), "night sky: {:?}", frame.pixel(2, 2));
+    let mut p = params(plain_look());
+    p.darkness = 1.0;
+    p.particles = particles(0.3);
+    let frame = rig.frame(work(&q, p));
+    assert!(near(frame.pixel(48, 48), [0, 0, 0], 4), "a particle in the night is dark: {:?}", frame.pixel(48, 48));
     rig.clean();
 }

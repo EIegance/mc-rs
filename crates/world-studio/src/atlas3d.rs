@@ -59,7 +59,7 @@ pub fn find_jar() -> Option<PathBuf> {
 }
 
 /// Decodes a PNG to RGBA8: (width, height, pixels).
-fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA);
     let mut reader = dec.read_info().ok()?;
@@ -85,6 +85,12 @@ fn read_entry(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<
 pub fn jar_png(jar: &Path, name: &str) -> Option<(usize, usize, Vec<u8>)> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(jar).ok()?).ok()?;
     decode(&read_entry(&mut z, name)?)
+}
+
+/// The game's `particles.png` (a 256 x 256 sheet of 16 px cells) from the user's jar, if the jar is there.
+pub fn particle_sheet() -> Option<(usize, usize, Vec<u8>)> {
+    let jar = find_jar()?;
+    ["assets/minecraft/textures/particle/particles.png", "textures/particle/particles.png", "particles.png"].iter().find_map(|n| jar_png(&jar, n))
 }
 
 fn put_tile(rgba: &mut [u8], tile: usize, px: &[u8; TILE * TILE * 4]) {

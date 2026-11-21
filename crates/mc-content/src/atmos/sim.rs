@@ -42,6 +42,18 @@ pub trait AtmosWorld {
     fn cold(&self, x: i32, y: i32, z: i32) -> bool;
 }
 
+/// The shared wind in blocks per tick (x, z): a slow drift that is a pure function of the clock (no random), stronger in rain and a storm. The game
+/// client and the World Studio's preview both read it, so a preview at a given time blows as the game does.
+pub fn shared_wind(time: i64, weather: Weather) -> [f32; 2] {
+    let t = time.rem_euclid(1 << 24) as f32;
+    let k = match weather {
+        Weather::Clear => 1.0,
+        Weather::Rain => 2.0,
+        Weather::Thunder => 3.0,
+    };
+    [0.02 * k * (t / 2400.0).cos(), 0.02 * k * (t / 3100.0).sin()]
+}
+
 /// The world's state for a tick (the same for every emitter).
 #[derive(Clone, Copy, Debug)]
 pub struct Env {

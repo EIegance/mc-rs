@@ -172,3 +172,7 @@ Order: ATM-1 -> ATM-2 -> ATM-3 -> ATM-5 (the user can build atmospheres now) -> 
     **Done 2026-11-10: `VOLUMETRICS-RESEARCH.md`** (survey, iGPU costs, sources + licences in its section 7). It refines ATM-4 (analytic +
     sun lobe + dither, `auto` quality tier) and replaces ATM-7 / ATM-8 with ATM-8a..d (small froxel grid lit by the game's own sky / block
     light, voxel sun rays); its section 8 holds the new user decisions.
+12. (User 2026-11-21, answers to ATM-5's questions) **The Studio test-bed lighting follows the Time slider** (darker at dusk and night, like the game's sky: the
+    terrain, far field, sky and haze take the game's night blue). **The preview's particles are drawn by a GPU pass now** (the game's `ParticlePass` in a forward-depth mode
+    over the Studio's scene), not painted by egui. **"Add from preset" stays empty**: a preset is copied in with no biomes attached (decision 5 stands). Done in ATM-5
+    (`docs/decisions/pending/atm-5.md`).

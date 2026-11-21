@@ -183,6 +183,12 @@ pub struct View3d {
     request_started: Option<Instant>,
     status_faces: usize,
     mesh_ms: Option<u128>,
+    /// ATM-5: the biome atmosphere previewed over this view (the Atmosphere page's bed sets it; inactive everywhere else).
+    pub atmos: crate::atmos_preview::Run,
+    /// (id, temperature) of the config's custom biomes, for the preview's snow / rain test.
+    pub atmos_bands: Vec<(u32, f32)>,
+    /// ATM-5: the view options start folded (the Atmosphere tab has its own toolbar and wants the room).
+    compact_options: bool,
 }
 
 impl View3d {
@@ -263,7 +269,15 @@ impl View3d {
             request_started: None,
             status_faces: 0,
             mesh_ms: None,
+            atmos: crate::atmos_preview::Run::default(),
+            atmos_bands: Vec::new(),
+            compact_options: false,
         }
+    }
+
+    /// ATM-5: fold the view options by default (and keep their open / closed state apart from the other tabs').
+    pub fn set_compact_options(&mut self, on: bool) {
+        self.compact_options = on;
     }
 
     /// For the screenshot hook: `MC_STUDIO_3D="n=16;mode=caves;cam=iso;yaw=40;pitch=-35;dist=300;ycut=90;xcut=128;zcut=128;overlay=1;at=0,0"`.
@@ -851,7 +865,11 @@ impl View3d {
         self.schedule_mesh(&ctx);
         self.drain_mesh();
 
-        egui::CollapsingHeader::new("View options").default_open(true).show(ui, |ui| self.controls(ui));
+        let mut options = egui::CollapsingHeader::new("View options").default_open(!self.compact_options);
+        if self.compact_options {
+            options = options.id_salt("view-options-compact");
+        }
+        options.show(ui, |ui| self.controls(ui));
         self.gz_focus = input.gizmo.as_ref().map_or(gizmo::Focus::None, |g| g.focus);
         self.feed_far(input, &ctx, (self.region.cx0 * 16, self.region.cz0 * 16));
         self.viewport(ui, &ctx, pick, input.gizmo.as_ref());
@@ -1067,6 +1085,50 @@ impl View3d {
         gizmo::Env { centre: [rx as f32, ground, rz as f32], half: self.n as f32 * 8.0, bias: self.bias(), disc, sea, top }
     }
 
+    /// ATM-5: the fly camera on the ground at the middle of the area (where the test bed's forced disc is), looking east. False while the ground is
+    /// not generated yet.
+    pub fn atmos_stand(&mut self) -> bool {
+        let (bx, bz) = self.bed_centre();
+        let (rx, rz) = (bx - self.region.cx0 * 16, bz - self.region.cz0 * 16);
+        let Some(top) = self.column_top(rx, rz) else { return false };
+        self.cam.set_mode(CamMode::Fly);
+        self.cam.eye = [rx as f32 + 0.5, top as f32 + 2.62, rz as f32 + 0.5];
+        self.cam.yaw = 90f32.to_radians();
+        self.cam.pitch = (-4f32).to_radians();
+        self.cam_fit = false;
+        true
+    }
+
+    /// ATM-5: the fly camera `before` blocks before the first column east of the middle whose biome is not `inside`, looking east across it. False when
+    /// there is no such border in the area (or the ground is not generated yet).
+    pub fn atmos_border(&mut self, inside: i32, before: i32) -> bool {
+        let (bx, bz) = self.bed_centre();
+        let (rx, rz) = (bx - self.region.cx0 * 16, bz - self.region.cz0 * 16);
+        let width = self.region.width();
+        let biome_at = |x: i32| self.region.chunk(self.region.cx0 + (x >> 4), self.region.cz0 + (rz >> 4)).map(|c| i32::from(c.biomes[(((rz & 15) << 4) | (x & 15)) as usize]));
+        let Some(border) = (rx..width).find(|&x| biome_at(x).is_some_and(|b| b != inside)) else { return false };
+        let x = (border - before).max(2);
+        let Some(top) = self.column_top(x, rz) else { return false };
+        self.cam.set_mode(CamMode::Fly);
+        self.cam.eye = [x as f32 + 0.5, top as f32 + 2.62, rz as f32 + 0.5];
+        self.cam.yaw = 90f32.to_radians();
+        self.cam.pitch = (-4f32).to_radians();
+        self.cam_fit = false;
+        true
+    }
+
+    /// ATM-5: the fly camera walks `dt` seconds ahead at 6 blocks a second (level, so the eye keeps its height).
+    pub fn atmos_walk(&mut self, dt: f32) {
+        let y = self.cam.yaw;
+        self.cam.eye[0] += y.sin() * 6.0 * dt;
+        self.cam.eye[2] -= y.cos() * 6.0 * dt;
+    }
+
+    /// ATM-5: whether the camera is the fly camera (the walk only moves that one).
+    pub fn is_fly(&self) -> bool {
+        self.cam.mode == CamMode::Fly
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, mut pick: Option<&mut RegionPick>, gz: Option<&GizmoIn>) {
         let width = ui.available_width().floor().max(160.0);
         // as tall as the window leaves room for, with two status lines under it
@@ -1181,7 +1243,23 @@ impl View3d {
             let n = self.region.width();
             params.far = Some(render_vk::studio::FarParams { fog: (reach * 0.55, reach * 0.98), near: [anchor.0, anchor.1, anchor.0 + n, anchor.1 + n] });
         }
-        painter.add(self.renderer.callback(rect, params));
+        // ATM-5: the previewed biome atmosphere steps with the frame; its haze replaces the Studio's
+        let atmos_on = self.atmos.active();
+        let mut particles = None;
+        if atmos_on {
+            let bias = self.bias();
+            let world = crate::atmos_preview::StudioAtmosWorld { region: &self.region, bands: &self.atmos_bands };
+            let at = crate::atmos_preview::sim_point(&self.cam, anchor, bias);
+            self.atmos.advance(dt, &world, at);
+            params.atmos_fog = self.atmos.fog_for(&self.cam, bias);
+            if let (Some(f), Some(far)) = (params.atmos_fog, params.far.as_mut()) {
+                far.fog = (f.start, f.end);
+            }
+            params.darkness = self.atmos.darkness();
+            particles = self.atmos.particles(&self.cam, aspect, reach * 1.5, anchor, bias);
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        painter.add(self.renderer.callback_with(rect, params, particles));
         gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
         for m in &self.tool_marks {
             let Some(y) = m.y else { continue };

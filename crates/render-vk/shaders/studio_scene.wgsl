@@ -158,6 +158,8 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let fr = 1.0 - abs(dot(n, normalize(-in.view)));
         alpha = clamp(in.alpha * (1.3 + 3.0 * fr * fr), 0.0, 0.75);
     }
+    // ATM-5: the time of day (misc.z = 0 is the day: the multiplier is exactly 1)
+    rgb = rgb * mix(vec3<f32>(1.0), vec3<f32>(0.2, 0.22, 0.34), g.misc.z);
     rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     if (g.fog.w > 0.5) {
         let f = smoothstep(g.fog.x, g.fog.y, length(in.view)) * g.fog.z;

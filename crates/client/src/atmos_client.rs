@@ -20,7 +20,7 @@ use std::time::Instant;
 use mc_content::atmos::blend::{target_weights, BlendState};
 use mc_content::atmos::def::{normalize_biome_name, SpriteRef, Tint, Weather};
 use mc_content::atmos::fog::{FogBlender, FogParams};
-use mc_content::atmos::sim::{AtmosSim, AtmosWorld, Cell, CpuGuard, Env, Quality};
+use mc_content::atmos::sim::{AtmosSim, AtmosWorld, CpuGuard, Env, Quality};
 use mc_content::atmos::AtmosSet;
 use mc_content::ContentPack;
 use mc_core::world::World;
@@ -371,13 +371,7 @@ fn set_f3(line: String) {
     *F3_LINE.lock().unwrap_or_else(|e| e.into_inner()) = line;
 }
 
-/// The biome id of a cell as the atmosphere reads it: the band cell first, then the column's byte; `u32::MAX` where the chunk is not loaded.
-fn biome_at(w: &World, x: i32, y: i32, z: i32) -> u32 {
-    if let Some(id) = w.band_id_at(x, y, z) {
-        return u32::from(id);
-    }
-    w.chunk(x >> 4, z >> 4).map_or(u32::MAX, |c| u32::from(c.biomes[((z & 15) << 4 | (x & 15)) as usize]))
-}
+use mc_core::atmos_world::biome_at;
 
 /// Whether the Deep's vanilla void dust (`depthsuspend`) is switched off at the cell: false at once unless the master is on, the atmosphere's
 /// particles are drawn and a profile with `replaces_void_dust` covers the cell's biome (decision 6).
@@ -409,57 +403,12 @@ fn dust_ids(set: &AtmosSet) -> Vec<u32> {
 
 // --------------------------------------------------------------------------------------------------------------------------- the adapter
 
-/// The client's chunks as the simulation sees them.
-pub struct ClientAtmosWorld<'a> {
-    pub w: &'a World,
-    /// `skyLight << 20 | blockLight << 4` of a cell (the game's `light_color`: the relit overlay and the section light).
-    pub light: &'a dyn Fn(i32, i32, i32) -> i32,
-}
-
-impl AtmosWorld for ClientAtmosWorld<'_> {
-    fn cell(&self, x: i32, y: i32, z: i32) -> Option<Cell> {
-        let c = self.w.chunk(x >> 4, z >> 4)?;
-        let b = c.bounds();
-        if y < b.min_y || y >= b.max_y {
-            return None;
-        }
-        Some(match c.get_block(x & 15, y, z & 15) {
-            0 => Cell::Air,
-            8 | 9 => Cell::Water,
-            18 => Cell::Leaves,
-            id if mc_core::block::is_solid_render(id) => Cell::Solid,
-            _ => Cell::Other,
-        })
-    }
-
-    fn biome(&self, x: i32, y: i32, z: i32) -> u32 {
-        biome_at(self.w, x, y, z)
-    }
-
-    fn light(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
-        let c = (self.light)(x, y, z);
-        (((c >> 20) & 15) as u8, ((c >> 4) & 15) as u8)
-    }
-
-    fn height(&self, x: i32, z: i32) -> Option<i32> {
-        self.w.chunk(x >> 4, z >> 4).map(|c| c.get_height(x & 15, z & 15))
-    }
-
-    fn cold(&self, x: i32, y: i32, z: i32) -> bool {
-        let id = biome_at(self.w, x, y, z);
-        id != u32::MAX && self.w.biome_for_id(id as i32).temperature < 0.15
-    }
-}
+/// The client's chunks as the simulation sees them (the adapter the World Studio's preview shares).
+pub use mc_core::atmos_world::WorldAtmos as ClientAtmosWorld;
 
 /// The shared wind in blocks per tick (x, z): a slow drift that is a pure function of the clock (no random), stronger in rain and a storm.
 pub fn wind(time: i64, weather: Weather) -> [f32; 2] {
-    let t = time.rem_euclid(1 << 24) as f32;
-    let k = match weather {
-        Weather::Clear => 1.0,
-        Weather::Rain => 2.0,
-        Weather::Thunder => 3.0,
-    };
-    [0.02 * k * (t / 2400.0).cos(), 0.02 * k * (t / 3100.0).sin()]
+    mc_content::atmos::sim::shared_wind(time, weather)
 }
 
 fn weather_of(w: &World) -> Weather {

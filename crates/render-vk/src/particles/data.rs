@@ -327,6 +327,9 @@ impl FrameState {
 /// The size of the uniform block: 2 matrices, the fog colour, the fog parameters, two view vectors, the flags, 256 lightmap texels and the fog
 /// curve's 16 points (VK-FOG; zero unless the fog mode is the curve).
 pub const UNIFORM_SIZE: usize = UNIFORM_OFF_CURVE + crate::fog_curve::PACKED_BYTES;
+/// The byte offset of `misc.z` in the uniform block: nonzero makes the vertex shader write forward depth (the World Studio's buffer: near 0, far 1,
+/// tested `LESS_OR_EQUAL`) instead of the game's reverse-Z.
+pub const UNIFORM_OFF_FORWARD: usize = 64 * 2 + 16 * 4 + 8;
 /// Where the fog curve's points start in the block.
 pub const UNIFORM_OFF_CURVE: usize = 64 * 2 + 16 * 4 + 16 + 256 * 4;
 

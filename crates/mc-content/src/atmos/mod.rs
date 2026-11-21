@@ -228,6 +228,11 @@ impl AtmosSet {
         set
     }
 
+    /// The set of one pack's entries by path (the Studio's preview builds it from the page's own export, so it reads what the game would).
+    pub fn from_entries(pack_id: &str, entries: &BTreeMap<String, Vec<u8>>) -> AtmosSet {
+        AtmosSet::from_reads([(pack_id.to_string(), read_entries(entries))])
+    }
+
     /// The set of a world's active packs.
     pub fn from_content(c: &crate::world::WorldContent) -> AtmosSet {
         AtmosSet::from_packs(c.active().map(|lp| &lp.pack))
