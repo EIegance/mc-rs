@@ -1,0 +1,329 @@
+//! VOX-GUARD-DEFEND (playtest 0.7.18: "guards just die or stand still in a complex scenario"): scripted nights with mixed monsters from several sides, a per-tick log of
+//! every guard, and the idle / stuck detector that found the causes (see docs/decisions/pending/vox-guard-defend.md). The report test prints the deaths per scenario
+//! and seed (`DEFEND_REPORT=1`, run as a failing test like `voxcombat_siege_...`).
+
+use super::combat_tests::{alive, guard_at, house, run, village_world, villager_at};
+use super::fletcher::{ARROW, BOW};
+use super::threat::debug::Variant;
+use super::walk_tests::{at, put};
+use super::*;
+use crate::entity::{Goal, PathMob, TargetGoal, TargetKind};
+use crate::vox_ext::threat::Kind;
+use crate::vox_ext::types::{duty, flag};
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as f64) / f64::from(1u32 << 31)
+    }
+    fn range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.next()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scn {
+    /// A regular night: a mixed trickle of monsters from every side.
+    Night,
+    /// Zombies and skeletons from several sides at once: skeletons on a hill and across water, a zombie in a house, a spider, a creeper.
+    Complex,
+    /// The real director's siege (`/village siege start`).
+    Siege,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Out {
+    pub villagers_dead: usize,
+    pub guards_dead: usize,
+    /// Villagers or guards that were down to 1 HP or less at any time (a siege's loss caps leave them at 1 HP).
+    pub near_dead: usize,
+    pub left: Vec<String>,
+    pub cleared_at: Option<i64>,
+    /// Guard-ticks with a monster within 20 blocks, no target, and not moved for 40 ticks (idle).
+    pub idle_no_target: u64,
+    /// Guard-ticks with a target out of reach, not moved for 40 ticks (stuck).
+    pub stuck_target: u64,
+    pub examples: Vec<String>,
+    pub timeline: Vec<String>,
+}
+
+fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64) -> u64 {
+    let mut m = w.new_animal(kind, x, y, z);
+    World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
+    if kind == MobKind::Zombie {
+        m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
+    }
+    // (a raider, as the siege makes it: it goes for the villagers)
+    if matches!(kind, MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider) {
+        let has = m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
+        if !has {
+            m.targets.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Villager, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
+        }
+    }
+    w.add_loaded_entity(Entity::PathMob(Box::new(m)));
+    w.next_entity_id
+}
+
+fn mob(w: &World, id: u64) -> Option<&PathMob> {
+    match w.entity_map.get(&id) {
+        Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => Some(m),
+        _ => None,
+    }
+}
+
+fn is_monster(m: &PathMob) -> bool {
+    super::super::targets::is_monster_kind(m.kind)
+}
+
+fn goals_of(m: &PathMob) -> String {
+    m.goals
+        .active
+        .iter()
+        .map(|&i| match &m.goals.goals[i].1 {
+            Goal::VoxSchedule { phase, .. } => format!("S{phase}"),
+            Goal::MeleeAttack { .. } => "M".to_string(),
+            Goal::ProjectileAttack { .. } => "P".to_string(),
+            _ => "o".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 7 guards (levels 1-4, two with a bow kit) round the bell on posts, 8 adults and 3 children in beds near the heart.
+fn populate(w: &mut World, guards: usize) -> (Vec<u64>, Vec<u64>) {
+    let mut gids = vec![];
+    for i in 0..guards {
+        let a = i as f64 * std::f64::consts::TAU / guards as f64;
+        let (px, pz) = ((a.cos() * 9.0).round() as i32, (a.sin() * 9.0).round() as i32);
+        let bed_at = [px + 2, 61, pz + 3];
+        let post = [px, 61, pz];
+        let g = guard_at(w, post, f64::from(px) + 1.5, f64::from(pz) + 0.5, 1 + (i as i32 % 4), Some(bed_at));
+        if i % 3 == 2 {
+            let v = w.vox.as_mut().unwrap();
+            v.store_put(post, Prof::Guard.id(), &ItemStack::new(BOW, 1, 0));
+            v.store_put(post, Prof::Guard.id(), &ItemStack::new(ARROW, 64, 0));
+        }
+        gids.push(g);
+    }
+    let mut vids = vec![];
+    for i in 0..11 {
+        let a = i as f64 * std::f64::consts::TAU / 11.0 + 0.3;
+        let (bx, bz) = ((a.cos() * 5.0).round() as i32, (a.sin() * 5.0).round() as i32);
+        vids.push(villager_at(w, f64::from(bx) + 0.5, f64::from(bz) - 1.5, i >= 8, [bx, 61, bz]));
+    }
+    (gids, vids)
+}
+
+/// Terrain of the complex scenario: a 4-high hill at z -23..-17, a water moat at z 17..19 (x -60..60), the plank house (interior x 20..26).
+fn complex_terrain(w: &mut World) {
+    for x in -3..=3 {
+        for z in -23..=-17 {
+            for y in 61..=64 {
+                put(w, x, y, z, 1, 0);
+            }
+        }
+    }
+    for x in -60..=60 {
+        for z in 17..=19 {
+            for y in 59..=60 {
+                put(w, x, y, z, 9, 0);
+            }
+        }
+    }
+    house(w);
+}
+
+pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
+    let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
+    let mut w = village_world();
+    if scn == Scn::Complex {
+        complex_terrain(&mut w);
+    }
+    let (gids, vids) = populate(&mut w, 7);
+    w.ambient_darkness = 11;
+    let start = if scn == Scn::Siege { 13990 } else { 13490 };
+    run(&mut w, 11990, start - 11990);
+    // (tick, kind, x, y, z)
+    let mut spawns: Vec<(i64, MobKind, f64, f64, f64)> = vec![];
+    match scn {
+        Scn::Night => {
+            let kinds = [MobKind::Zombie, MobKind::Zombie, MobKind::Zombie, MobKind::Zombie, MobKind::Zombie, MobKind::Skeleton, MobKind::Skeleton, MobKind::Spider, MobKind::Creeper];
+            for k in kinds {
+                let (a, r) = (rng.range(0.0, std::f64::consts::TAU), rng.range(30.0, 44.0));
+                spawns.push((rng.range(0.0, 1500.0) as i64, k, a.cos() * r, 61.0, a.sin() * r));
+            }
+        }
+        Scn::Complex => {
+            let j = |r: &mut Lcg| r.range(-4.0, 4.0);
+            // zombies from east and west, one inside the house, skeleton on the hill, skeleton across the moat, a spider and a creeper
+            for (i, side) in [1.0, -1.0, 1.0, -1.0, 1.0].iter().enumerate() {
+                spawns.push((i as i64 * 40, MobKind::Zombie, side * 33.0, 61.0, j(&mut rng)));
+            }
+            spawns.push((0, MobKind::Zombie, 23.5, 61.0, 0.5));
+            spawns.push((0, MobKind::Skeleton, 0.5 + j(&mut rng) / 4.0, 65.0, -20.5));
+            spawns.push((0, MobKind::Skeleton, 3.5 + j(&mut rng), 61.0, 25.0));
+            spawns.push((60, MobKind::Skeleton, -12.0 + j(&mut rng), 61.0, 25.0));
+            spawns.push((100, MobKind::Spider, -30.0, 61.0, 4.0 + j(&mut rng)));
+            spawns.push((200, MobKind::Creeper, 4.0 + j(&mut rng), 61.0, -30.0));
+        }
+        Scn::Siege => {}
+    }
+    let last_spawn = spawns.iter().map(|s| s.0).max().unwrap_or(0);
+    let mut out = Out::default();
+    let mut mons: Vec<u64> = vec![];
+    let mut hist: std::collections::HashMap<u64, std::collections::VecDeque<(f64, f64)>> = Default::default();
+    let mut low: std::collections::HashSet<u64> = Default::default();
+    let mut ex_seen: std::collections::HashSet<(u64, u8)> = Default::default();
+    let mut siege_started = false;
+    for t in 0..limit {
+        if scn == Scn::Siege && !siege_started && t == 5 {
+            siege_started = true;
+            if let Err(e) = w.vox_debug_start(0, Kind::Siege, Variant::Auto) {
+                out.examples.push(format!("siege start refused: {e}"));
+            }
+        }
+        for s in spawns.iter().filter(|s| s.0 == t) {
+            mons.push(monster(&mut w, s.1, s.2, s.3, s.4));
+        }
+        run(&mut w, start + t, 1);
+        if scn == Scn::Siege {
+            // (the director's mobs: every monster in the world)
+            mons = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if is_monster(m))).map(|(i, _)| *i).collect();
+        }
+        let live: Vec<u64> = mons.iter().copied().filter(|&i| mob(&w, i).is_some()).collect();
+        for &i in vids.iter().chain(gids.iter()) {
+            if let Some(m) = mob(&w, i) {
+                if m.living.health <= 1.0 {
+                    low.insert(i);
+                }
+            }
+        }
+        for &g in &gids {
+            let Some(m) = mob(&w, g) else { continue };
+            let pos = (m.base.x, m.base.z);
+            let h = hist.entry(g).or_default();
+            h.push_back(pos);
+            if h.len() > 41 {
+                h.pop_front();
+            }
+            if h.len() < 41 {
+                continue;
+            }
+            let old = h[0];
+            let moved = ((pos.0 - old.0).powi(2) + (pos.1 - old.1).powi(2)).sqrt();
+            if moved > 0.5 {
+                continue;
+            }
+            let v = m.vil.vox.as_deref();
+            if v.is_some_and(|v| v.flags & flag::SLEEPING_NOW != 0) {
+                continue;
+            }
+            let near = live.iter().filter_map(|&i| mob(&w, i).map(|o| (i, o))).filter(|(_, o)| ((o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2)).sqrt() <= 20.0 && (o.base.y - m.base.y).abs() < 8.0).min_by(|a, b| {
+                let d = |o: &PathMob| (o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2);
+                d(a.1).total_cmp(&d(b.1))
+            });
+            let desc = |tag: &str| {
+                let tg = m.mob.attack_target.and_then(|x| mob(&w, x).map(|o| format!("{:?}@{:.0},{:.0},{:.0} hp{:.0}", o.kind, o.base.x, o.base.y, o.base.z, o.living.health)));
+                let nm = near.map(|(_, o)| format!("{:?}@{:.0},{:.0},{:.0}", o.kind, o.base.x, o.base.y, o.base.z));
+                format!(
+                    "t{t} {tag} guard{} L{} duty{} @{:.0},{:.0},{:.0} hp{:.0} goals[{}] arch{} target {:?} nearest {:?} nav_done {}",
+                    g % 1000,
+                    v.map_or(0, |v| v.level),
+                    v.map_or(9, |v| v.duty),
+                    m.base.x,
+                    m.base.y,
+                    m.base.z,
+                    m.living.health,
+                    goals_of(m),
+                    u8::from(v.is_some_and(|v| v.flags & flag::ARCHER != 0)),
+                    tg,
+                    nm,
+                    u8::from(m.nav.is_done())
+                )
+            };
+            match (m.mob.attack_target, near) {
+                (None, Some(_)) => {
+                    out.idle_no_target += 1;
+                    if ex_seen.insert((g, 0)) {
+                        out.examples.push(desc("IDLE"));
+                    }
+                }
+                (Some(tg), _) => {
+                    if let Some(o) = mob(&w, tg) {
+                        let d = ((o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2)).sqrt();
+                        let archer = v.is_some_and(|v| v.flags & flag::ARCHER != 0);
+                        if d > 3.5 && !(archer && d <= 20.0) {
+                            out.stuck_target += 1;
+                            if ex_seen.insert((g, 1)) {
+                                out.examples.push(desc("STUCK"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if t % 300 == 0 {
+            let gs: Vec<String> = gids
+                .iter()
+                .map(|&g| match mob(&w, g) {
+                    Some(m) => format!("h{:.0}@{:.0},{:.0}t{}", m.living.health, m.base.x, m.base.z, m.mob.attack_target.and_then(|x| mob(&w, x)).map_or("-".to_string(), |o| format!("{:?}", o.kind).chars().take(2).collect())),
+                    None => "dead".into(),
+                })
+                .collect();
+            out.timeline.push(format!("t{t} mobs{} {}", live.len(), gs.join(" ")));
+        }
+        if t > last_spawn + 5 && live.is_empty() && (scn != Scn::Siege || t > 400) {
+            out.cleared_at = Some(t);
+            break;
+        }
+    }
+    out.villagers_dead = vids.iter().filter(|&&v| !alive(&w, v)).count();
+    out.guards_dead = gids.iter().filter(|&&g| !alive(&w, g)).count();
+    out.near_dead = low.len();
+    out.left = mons.iter().filter_map(|&i| mob(&w, i).map(|o| format!("{:?}@{:.0},{:.0},{:.0}", o.kind, o.base.x, o.base.y, o.base.z))).collect();
+    let _ = (at, duty::ON);
+    out
+}
+
+fn line(name: &str, seed: u64, o: &Out) -> String {
+    format!(
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {}",
+        o.villagers_dead,
+        o.guards_dead,
+        o.near_dead,
+        o.cleared_at,
+        o.left.len(),
+        o.idle_no_target,
+        o.stuck_target
+    )
+}
+
+/// The numbers for the report (`DEFEND_REPORT=1` prints them as the failure; `DEFEND_REPORT=2` adds the examples and the timelines).
+#[test]
+fn voxdefend_report_deaths_per_scenario_and_seed() {
+    let Ok(rep) = std::env::var("DEFEND_REPORT") else { return };
+    let only = std::env::var("DEFEND_ONLY").ok();
+    let mut lines = vec![];
+    for (name, scn, limit) in [("night", Scn::Night, 4500), ("complex", Scn::Complex, 4500), ("siege", Scn::Siege, 5000)] {
+        if only.as_deref().is_some_and(|o| o != name) {
+            continue;
+        }
+        let (mut vd, mut gd, mut nd) = (0, 0, 0);
+        for seed in 1..=5u64 {
+            let o = scenario(scn, seed, limit);
+            vd += o.villagers_dead;
+            gd += o.guards_dead;
+            nd += o.near_dead;
+            lines.push(line(name, seed, &o));
+            if rep == "2" {
+                lines.extend(o.examples.iter().map(|e| format!("    {e}")));
+                lines.extend(o.left.iter().map(|e| format!("    left {e}")));
+                lines.extend(o.timeline.iter().map(|e| format!("    {e}")));
+            }
+        }
+        lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd}"));
+    }
+    panic!("REPORT\n{}", lines.join("\n"));
+}

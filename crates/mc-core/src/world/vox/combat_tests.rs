@@ -8,7 +8,7 @@ use crate::vox_ext::types::duty;
 use crate::world::ai::Navigation;
 
 /// `walk_tests::run`, with the no-player idle count held at 0 (vanilla stops ticking the entities 1200 ticks after the last player left; the siege runs longer).
-fn run(w: &mut World, from: i64, ticks: i64) {
+pub(super) fn run(w: &mut World, from: i64, ticks: i64) {
     for t in from..from + ticks {
         w.idle_timeout = 0;
         super::walk_tests::run(w, t, 1);
@@ -16,14 +16,14 @@ fn run(w: &mut World, from: i64, ticks: i64) {
 }
 
 /// A vanilla village record around the origin (the villagers' `village` is found from it), beside the VOX one.
-fn arena_village(w: &mut World) {
+pub(super) fn arena_village(w: &mut World) {
     let a = w.villages.new_village();
     w.villages.list.push(a);
     w.villages.arena[a].center = (0, 61, 0);
     w.villages.arena[a].radius = 32;
 }
 
-fn village_world() -> World {
+pub(super) fn village_world() -> World {
     let mut w = flat(VoxConfig::default());
     // (air chunks around the stone: the long detection ranges reach their path searches further than the flat test world)
     for cx in -14..=14 {
@@ -38,7 +38,7 @@ fn village_world() -> World {
     w
 }
 
-fn guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, level: i32, bed_at: Option<[i32; 3]>) -> u64 {
+pub(super) fn guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, level: i32, bed_at: Option<[i32; 3]>) -> u64 {
     let cfg = w.vox.as_ref().unwrap().cfg.clone();
     put(w, post[0], post[1], post[2], crate::bp_ext::vox_blocks::GUARD_POST, 0);
     let mut v = VoxVillager::fresh(0);
@@ -55,7 +55,7 @@ fn guard_at(w: &mut World, post: [i32; 3], x: f64, z: f64, level: i32, bed_at: O
     spawn(w, x, z, v)
 }
 
-fn villager_at(w: &mut World, x: f64, z: f64, child: bool, bed_at: [i32; 3]) -> u64 {
+pub(super) fn villager_at(w: &mut World, x: f64, z: f64, child: bool, bed_at: [i32; 3]) -> u64 {
     let mut v = VoxVillager::fresh(0);
     v.prof = Prof::Farmer;
     bed(w, bed_at[0], bed_at[2]);
@@ -69,7 +69,7 @@ fn villager_at(w: &mut World, x: f64, z: f64, child: bool, bed_at: [i32; 3]) -> 
     id
 }
 
-fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
+pub(super) fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Zombie, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     // (a helmet: the test world's sky would not burn them anyway, the night is the scenario)
@@ -78,11 +78,11 @@ fn zombie_at(w: &mut World, x: f64, z: f64) -> u64 {
     w.next_entity_id
 }
 
-fn alive(w: &World, id: u64) -> bool {
+pub(super) fn alive(w: &World, id: u64) -> bool {
     matches!(w.entity_map.get(&id), Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0)
 }
 
-fn zombies(w: &World) -> Vec<u64> {
+pub(super) fn zombies(w: &World) -> Vec<u64> {
     let mut v: Vec<u64> = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Zombie && !m.base.removed && m.living.health > 0.0)).map(|(id, _)| *id).collect();
     v.sort_unstable();
     v
@@ -293,7 +293,7 @@ fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
 }
 
 /// A closed plank house, interior x 20..=26, z -3..=3, with one door in its west wall at (19, 61..=62, 0).
-fn house(w: &mut World) {
+pub(super) fn house(w: &mut World) {
     for x in 19..=27 {
         for z in -4..=4 {
             for y in 61..=64 {
