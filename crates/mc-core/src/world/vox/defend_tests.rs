@@ -422,7 +422,7 @@ fn report(name: &str, scn: Scn, limit: i64) {
         idle += o.idle_no_target;
         stuck += o.stuck_target;
         lines.push(line(name, seed, &o));
-        if rep == "2" && seed == want {
+        if (rep == "2" || rep == "3") && seed == want {
             let mut cs: Vec<_> = o.causes.iter().collect();
             cs.sort_by(|a, b| b.1.cmp(a.1));
             extra.extend(cs.iter().take(8).map(|(k, v)| format!("  cause {v} {k}")));

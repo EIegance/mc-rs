@@ -54,7 +54,7 @@ fn two_archers_and_two_swordsmen_against_a_hunting_creeper() {
     let s2 = armed_at(&mut w, [-6, 61, 6], -4.5, 3.5);
     let folk: Vec<u64> = (0..4).map(|i| villager_at(&mut w, f64::from(i) * 2.0 - 3.0, 1.5, i == 3, [-3 + i * 2, 61, 8])).collect();
     run(&mut w, NIGHT - 600, 600);
-    let c = monster(&mut w, MobKind::Creeper, 28.5, 61.0, 0.5, true);
+    let c = monster(&mut w, MobKind::Creeper, 17.5, 61.0, 0.5, true);
     let mut ids = vec![a1, a2, s1, s2, c];
     ids.extend(&folk);
     let (mut printed, mut last, mut targeted, mut end) = (0, -100, false, 0);
