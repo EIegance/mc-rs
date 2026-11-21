@@ -48,6 +48,9 @@ pub const HOUSE_DOORWAY: f64 = -0.3;
 /// Ticks between two alerts for one infested house.
 pub const HOUSE_ALERT_EVERY: i64 = 100;
 
+/// A village door: (its block, the interior point, the indoors offset).
+type DoorPoint = ([i32; 3], [f64; 3], (f64, f64));
+
 /// An infested house's alert: (the vanilla village, its door, the cell of the monster).
 type Alert = (usize, [i32; 3], (i32, i32, i32));
 
@@ -137,7 +140,7 @@ impl World {
                 continue;
             }
             let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + 24.0);
-            let doors: Vec<([i32; 3], [f64; 3], (f64, f64))> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
+            let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
             self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
