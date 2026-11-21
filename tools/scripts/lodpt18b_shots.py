@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--gfx", action="append", default=[])
     ap.add_argument("--quality", default="balanced")
+    ap.add_argument("--ring", type=int, default=0, help="N > 0: render distance = --tview (the truth's fog) and the real chunks only out to N chunks (lod_ring), the distant terrain from there")
     ap.add_argument("--daytime", type=int, default=6000)
     a = ap.parse_args()
     a.size = tuple(int(v) for v in a.size.split("x"))
@@ -47,12 +48,15 @@ def main():
     lk.pose = lambda _a, scene: (*poses[scene], {"daytime": a.daytime, "clear": 1}, {})
     lk.gfx_text = lambda view, lod, n, plants=None: "\n".join(
         ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
-        + (["lod=on", f"lod_distance=256", f"lod_quality={a.quality}", "lod_plants=on"] if lod else []) + a.gfx) + "\n"
+        + (["lod=on", "lod_distance=256", f"lod_quality={a.quality}", "lod_plants=on"] if lod else [])
+        + (["lod_ring=on", f"lod_ring_chunks={a.ring}"] if lod and a.ring else []) + a.gfx) + "\n"
     if a.truth:
         a.view = a.tview
         for sc in poses:
             lk.take(a, "truth", "T", sc, out / f"{sc}-truth.png", False, a.n)
         return
+    if a.ring:
+        a.view = a.tview
     g = lk.ss.WORK / f"game-look-{a.tag}-{a.view}"
     if not (g / "lodcache").exists() and not a.no_prime:
         print("priming the cache (one long run)...", flush=True)
