@@ -182,7 +182,8 @@ pub struct AtmosPage {
     msg: Option<(bool, String)>,
     new_name: String,
     preset_pick: usize,
-    region_pick: usize,
+    /// The filter of the biome picker.
+    biome_filter: String,
     base_fp: u64,
     pics: Pics,
     cache: Option<Cache>,
@@ -202,7 +203,7 @@ impl Default for AtmosPage {
             msg: None,
             new_name: String::new(),
             preset_pick: 0,
-            region_pick: 0,
+            biome_filter: String::new(),
             base_fp: 0,
             pics: Pics::default(),
             cache: None,
@@ -739,7 +740,6 @@ impl AtmosPage {
         let mut jump = None;
         let mut add_names: Vec<String> = Vec::new();
         let mut add_region: Option<(String, Vec<String>)> = None;
-        let mut region_pick = self.region_pick;
         {
             let p = &mut self.profiles[pi];
             crate::theme::heading(ui, &format!("Profile: {}", p.name));
@@ -773,26 +773,35 @@ impl AtmosPage {
             if p.def.biomes.is_empty() {
                 ui.colored_label(crate::theme::warn(ui), "No biome yet: this profile applies nowhere and is not written to the pack.");
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Add biome");
-                egui::ComboBox::from_id_salt(("atmos-add-biome", pi)).selected_text("pick a biome").width(170.0).show_ui(ui, |ui| {
+            let draft = p.def.biomes.is_empty();
+            let filter = &mut self.biome_filter;
+            egui::CollapsingHeader::new("Add biomes").id_salt(("atmos-add-biomes", pi)).default_open(draft).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Filter");
+                    ui.add(egui::TextEdit::singleline(&mut *filter).desired_width(170.0).hint_text("part of a name"));
+                });
+                let f = filter.trim().to_lowercase();
+                ui.horizontal_wrapped(|ui| {
                     for (_, name) in &info.biomes {
-                        if !p.def.biomes.iter().any(|b| normalize_biome_name(b) == normalize_biome_name(name)) && ui.selectable_label(false, name).clicked() {
+                        let listed = p.def.biomes.iter().any(|b| normalize_biome_name(b) == normalize_biome_name(name));
+                        if listed || (!f.is_empty() && !name.to_lowercase().contains(&f)) {
+                            continue;
+                        }
+                        if ui.button(name).on_hover_text("Add this biome to the profile").clicked() {
                             add_names.push(name.clone());
                         }
                     }
                 });
                 if !info.regions.is_empty() {
-                    ui.label("Add region");
-                    region_pick = region_pick.min(info.regions.len() - 1);
-                    egui::ComboBox::from_id_salt(("atmos-add-region", pi)).selected_text(info.regions[region_pick].0.as_str()).width(170.0).show_ui(ui, |ui| {
-                        for (i, (name, _)) in info.regions.iter().enumerate() {
-                            ui.selectable_value(&mut region_pick, i, name.as_str());
+                    ui.label("Regions").on_hover_text("A region of the world gen config: its biomes (inside and the edge ring) are added, and the profile then applies in those biomes everywhere");
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, biomes) in &info.regions {
+                            let label = format!("{name} ({} biome{})", biomes.len(), plural(biomes.len()));
+                            if ui.button(label).on_hover_text(biomes.join(", ")).clicked() {
+                                add_region = Some((name.clone(), biomes.clone()));
+                            }
                         }
                     });
-                    if ui.button("Add its biomes").on_hover_text("Adds every biome inside the region (the profile then applies there, and in the same biomes outside it)").clicked() {
-                        add_region = Some(info.regions[region_pick].clone());
-                    }
                 }
             });
             // emitters
@@ -842,7 +851,6 @@ impl AtmosPage {
                 remove = true;
             }
         }
-        self.region_pick = region_pick;
         if !add_names.is_empty() {
             self.add_biomes(pi, &add_names, None);
         }
