@@ -53,6 +53,9 @@ pub(super) struct Out {
     pub deaths: Vec<String>,
     /// Blocks the creeper blasts recorded for the masons.
     pub crater: u64,
+    /// Creepers that blew up / that were killed first.
+    pub exploded: usize,
+    pub shot: usize,
 }
 
 pub(super) fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
@@ -208,6 +211,10 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut siege_started = false;
     let home_limit = f64::from(w.vox.as_ref().unwrap().villages[0].radius + 16);
     let mut last_pos: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
+    let mut trail: std::collections::HashMap<u64, Vec<String>> = Default::default();
+    let mut seen_mons: std::collections::HashSet<u64> = Default::default();
+    let mut prev_live: Vec<u64> = vec![];
+    let mut creeper_ids: std::collections::HashSet<u64> = Default::default();
     for t in 0..limit {
         if scn == Scn::Siege && !siege_started && t == 5 {
             siege_started = true;
@@ -217,14 +224,29 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
-            mons.push(monster(&mut w, s.1, s.2, s.3, s.4, scn != Scn::Night));
+            let id = monster(&mut w, s.1, s.2, s.3, s.4, scn != Scn::Night);
+            if s.1 == MobKind::Creeper {
+                creeper_ids.insert(id);
+            }
+            mons.push(id);
         }
         run(&mut w, start + t, 1);
         if scn == Scn::Siege {
             // (the director's mobs: every monster in the world)
             mons = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if is_monster(m))).map(|(i, _)| *i).collect();
         }
+        for &i in &prev_live {
+            if mob(&w, i).is_none() && seen_mons.insert(i) {
+                match w.entity_map.get(&i) {
+                    Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper && m.living.health <= 0.0 => out.shot += 1,
+                    Some(Entity::PathMob(m)) if m.kind == MobKind::Creeper => out.exploded += 1,
+                    None if creeper_ids.contains(&i) => out.exploded += 1,
+                    _ => {}
+                }
+            }
+        }
         let live: Vec<u64> = mons.iter().copied().filter(|&i| mob(&w, i).is_some()).collect();
+        prev_live.clone_from(&live);
         for &i in vids.iter().chain(gids.iter()) {
             match mob(&w, i) {
                 Some(m) => {
@@ -232,6 +254,13 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                         low.insert(i);
                     }
                     last_pos.insert(i, (m.base.x, m.base.y, m.base.z));
+                    if t % 20 == 0 {
+                        let tr = trail.entry(i).or_default();
+                        tr.push(format!("{:.0},{:.0}[{}]", m.base.x, m.base.z, goals_of(m)));
+                        if tr.len() > 5 {
+                            tr.remove(0);
+                        }
+                    }
                 }
                 None => {
                     if let Some(p) = last_pos.remove(&i) {
@@ -239,6 +268,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                         let near_m = live.iter().filter_map(|&k| mob(&w, k)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2), o)).min_by(|a, b| a.0.total_cmp(&b.0));
                         let near_g = gids.iter().filter(|&&g| g != i).filter_map(|&g| mob(&w, g)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2)).sqrt()).fold(f64::MAX, f64::min);
                         out.deaths.push(format!("t{t} {kind} died @{:.0},{:.0},{:.0}; nearest monster {:?}; nearest guard {:.0} away", p.0, p.1, p.2, near_m.map(|(d, o)| format!("{:?}@{:.0} away", o.kind, d.sqrt())), near_g));
+                        if let Some(d) = out.deaths.last_mut() {
+                            d.push_str(&format!(" trail {}", trail.get(&i).map_or(String::new(), |t| t.join(" "))));
+                        }
                     }
                 }
             }
@@ -340,7 +372,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} | {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
@@ -349,6 +381,8 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
         o.idle_no_target,
         o.stuck_target,
         o.crater,
+        o.exploded,
+        o.shot,
         o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }
@@ -422,6 +456,20 @@ fn creeper_terrain(w: &mut World) {
     put(w, -19, 62, 0, 64, 8);
     let a = w.villages.list[0];
     let d = w.villages.new_door(crate::village::VillageDoor::new(-19, 61, 0, -1, 0, 0));
+    w.villages.village_add_door(a, d);
+    // a hut beside the villagers' beds (x 8..12, z 8..12), its door on the north side
+    for x in 8..=12 {
+        for z in 8..=12 {
+            for y in 61..=64 {
+                if y == 64 || x == 8 || x == 12 || z == 8 || z == 12 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, 10, 61, 8, 64, 0);
+    put(w, 10, 62, 8, 64, 8);
+    let d = w.villages.new_door(crate::village::VillageDoor::new(10, 61, 8, 0, 1, 0));
     w.villages.village_add_door(a, d);
 }
 
