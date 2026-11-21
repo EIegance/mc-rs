@@ -282,7 +282,7 @@ fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
             assert_eq!(s.villagers_dead, 0, "no villager dies: {l}");
             assert!(s.cleared_at.is_some(), "the guards clear the village: {l}");
             assert!(s.gear_toggles_max <= 2, "no gear loop: {l}");
-            assert!(s.switches_per_s < 0.1 && s.look_aways_per_s < 0.15, "the guards keep their focus: {l}");
+            assert!(s.switches_per_s < 0.1 && s.look_aways_per_s < 0.25, "the guards keep their focus (vox-guard-defend: a hit guard turns on its attacker, so the look-aways rose from 0.15 to 0.25 at most): {l}");
         }
     }
     // (the numbers of the report: `--env VOXCOMBAT_REPORT=1` prints them as the failure, the test harness hides a passing test's output; 2 adds a timeline)
