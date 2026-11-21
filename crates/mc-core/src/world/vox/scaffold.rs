@@ -1620,13 +1620,15 @@ mod tests {
             let mut e = build_until(&mut w, stage);
             let listed = rec(&w).threat.scaffold.cells.len();
             assert!(listed >= 2 && e.y > 65.0, "{stage:?}: up on a pillar of {listed}: {}", e.y);
+            // (landed on the top block: a saved game has the mason standing)
+            phys(&mut w, &mut e);
             let saved = rec(&w).threat.encode();
             w.vox.as_mut().unwrap().villages[0].threat = crate::vox_ext::threat::ThreatState::decode(&saved);
             w.vox.as_mut().unwrap().rt.threat.scaf = ScafRt::default();
             assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
             let ax = village_ctx(&mut w);
             let used = drive(&mut w, &mut e, &ax, 6_000, &mut 0);
-            assert!(used < 6_000, "{stage:?}: the mason is down in time: y {} left {:?}", e.y, rec(&w).threat.scaffold.cells);
+            assert!(used < 6_000, "{stage:?}: the mason is down in time: y {} left {:?} jobs {:?}", e.y, rec(&w).threat.scaffold.cells, w.vox.as_ref().unwrap().rt.threat.scaf.jobs);
             assert!(e.y < 64.5 && e.on_ground, "{stage:?}: back on the ground: {}", e.y);
             assert_eq!(pillar_blocks(&mut w), 0, "{stage:?}: no dirt left in the world");
             assert!(w.vox.as_ref().unwrap().rt.threat.scaf.jobs.is_empty());
