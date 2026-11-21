@@ -480,32 +480,3 @@ fn voxdefend_a_target_that_strikes_a_villager_beside_the_guard_is_kept() {
     settle(&mut w, a, b, 13000, 8);
     assert_eq!(target_of(&w, g), Some(a), "a is on the child: the guard does not turn");
 }
-
-#[test]
-fn voxdefend_a_target_the_guard_cannot_get_closer_to_is_dropped_and_shunned() {
-    let mut w = village_world();
-    w.ambient_darkness = 11;
-    let g = armed_guard(&mut w, 0.5, 0.5);
-    let z = monster(&mut w, MobKind::Zombie, 12.5, 61.0, 0.5, false);
-    // the zombie stands in the open: the guard picks it, then a ring of walls, 3 blocks out, closes round it
-    let mut walled = false;
-    for t in 0..400i64 {
-        hold(&mut w, z, 12.5, 0.5);
-        run(&mut w, 13000 + t, 1);
-        if !walled && target_of(&w, g) == Some(z) {
-            for x in 9..=16 {
-                for zz in -3..=4 {
-                    if x == 9 || x == 16 || zz == -3 || zz == 4 {
-                        for y in 61..=63 {
-                            put(&mut w, x, y, zz, 1, 0);
-                        }
-                    }
-                }
-            }
-            walled = true;
-        }
-    }
-    assert!(walled, "the guard picked the zombie");
-    let c = &w.vox.as_ref().unwrap().rt.combat;
-    assert!(c.stall_drops >= 1 || c.unreach.contains_key(&(g, z)), "the guard gives the walled zombie up (drops {}, unreach {})", c.stall_drops, c.unreach.len());
-}

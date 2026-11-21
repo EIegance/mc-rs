@@ -78,9 +78,6 @@ pub const PROTECT_REACH: f64 = 8.0;
 pub const HIT_STICKY: i64 = 100;
 /// D1: a monster that hit a villager counts as "at the villagers" for the guards' choice this many ticks (the nearest free guards take it).
 pub const PULL_TICKS: i64 = 100;
-/// D2: a guard that has not got half a block closer to its target for this many ticks (and is not within reach, not shooting, not held by a stance) lets it go: a
-/// target across water, behind a wall, a kiting skeleton, a pit (the pick's path verdict said yes once; the walk cannot follow). It is not picked again for `SHUN_TICKS`.
-pub const STALL_DROP: i64 = 100;
 
 /// The detection range (blocks) of a guard of `level` on duty.
 pub fn detect_range(level: i32) -> f64 {
@@ -135,10 +132,6 @@ pub struct CombatRt {
     pub switched: HashMap<u64, i64>,
     /// Monster -> until: it hit a villager (the guards' choice counts it as at the villagers).
     pub hit_villager: HashMap<u64, i64>,
-    /// Guard -> (target, the closest it got, since when): the stall watchdog of D2.
-    pub stall: HashMap<u64, (u64, f64, i64)>,
-    /// Targets dropped by the watchdog so far (the tests read it).
-    pub stall_drops: u64,
     /// Retargets on a hit so far (the tests read it).
     pub retargets: u64,
     /// Path searches of the guards' picks and spread checks so far (the tests read it).
@@ -453,9 +446,6 @@ impl World {
         if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
             return true;
         }
-        if self.vox_guard_stalled(e, ax, t, d) {
-            return false;
-        }
         // (D1: what has just hit the guard is not handed over)
         if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
             return true;
@@ -541,7 +531,7 @@ impl World {
         }
         // (the target is on a villager, or a child, next to it)
         if d <= PROTECT_REACH {
-            if let Some(Entity::PathMob(v)) = o.mob.attack_target.and_then(|v| self.entity_map.get(&v)) {
+            if let Some(Entity::PathMob(v)) = o.mob.attack_target.filter(|v| *v != e.id).and_then(|v| self.entity_map.get(&v)) {
                 if v.kind == MobKind::Villager && v.living.health > 0.0 && ((v.base.x - o.base.x).powi(2) + (v.base.z - o.base.z).powi(2)).sqrt() <= PROTECT_NEAR {
                     return true;
                 }
@@ -579,36 +569,6 @@ impl World {
         if prev.is_some() && prev != attacker {
             c.retargets += 1;
         }
-    }
-
-    /// D2: the stall watchdog (every tick of a guard with a monster target; one map entry per fighting guard). `true`: the guard has not got closer to `t` (at `d`) for
-    /// `STALL_DROP` ticks and nothing explains it: the target is dropped and shunned.
-    fn vox_guard_stalled(&mut self, e: &EntityBase, ax: &AnimalCtx, t: u64, d: f64) -> bool {
-        let now = self.time;
-        let archer = ax.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::ARCHER != 0);
-        let pinned = self.vox.as_ref().and_then(|v| v.rt.tactics.of.get(&e.id)).is_some_and(|c| c.stance.pins() || c.stance == super::tactics::Stance::Watch);
-        let Some(vox) = self.vox.as_mut() else { return false };
-        let c = &mut vox.rt.combat;
-        // (within reach, a bow in range, a stance holding the guard, a door to wait at: nothing to watch)
-        if d <= FOCUS_REACH + 0.5 || (archer && d <= super::archers::RANGE_MAX) || pinned || c.door_wait.contains_key(&e.id) {
-            c.stall.remove(&e.id);
-            return false;
-        }
-        if c.stall.len() > 256 {
-            c.stall.retain(|_, r| now - r.2 < 4 * STALL_DROP);
-        }
-        let (rec, stalled) = super::archers::stall_step(c.stall.get(&e.id).copied(), t, d, now, STALL_DROP);
-        c.stall.insert(e.id, rec);
-        if stalled {
-            c.stall.remove(&e.id);
-            c.stall_drops += 1;
-            let s = &mut c.shun;
-            if s.len() > 256 {
-                s.retain(|_, u| *u > now);
-            }
-            s.insert((e.id, t), now + SHUN_TICKS);
-        }
-        stalled
     }
 
     /// D1: a monster hit a villager: the guards' choice counts it as at the villagers for `PULL_TICKS` (the nearest free guards take it first).
