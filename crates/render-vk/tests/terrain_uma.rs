@@ -164,7 +164,7 @@ fn handles(live: &Live) -> (Vec<u32>, Vec<u32>) {
 
 fn run_churn(in_place: bool, palette: bool, tag: &str) {
     let Some((mut r, t)) = setup(in_place, palette) else { return };
-    let mut rng = Rng(0x6B6_0F_5EED);
+    let mut rng = Rng(0x06B6_0F5E_ED00);
     let mut live: Live = Vec::new();
     for _ in 0..240 {
         churn(&mut rng, &t, &mut live);
@@ -227,7 +227,7 @@ fn an_arena_that_grows_with_in_place_uploads_keeps_the_sections_of_that_frame_an
 #[test]
 fn a_layer_sorted_again_in_its_place_is_staged_and_the_arena_holds_the_new_order() {
     let Some((mut r, t)) = setup(true, false) else { return };
-    let mut rng = Rng(0x50_47ED);
+    let mut rng = Rng(0x0050_47ED);
     let words = quads(&mut rng, 40, 140);
     // the first section of an empty terrain takes table slot 0: its draw handle is 1
     let id = t.new_id();
