@@ -256,7 +256,7 @@ impl World {
             return held.filter(|h| h.1 > now).map(|h| (h.0[0], h.0[1], h.0[2]));
         }
         let eye = |c: [i32; 3]| (f64::from(c[0]) + 0.5, f64::from(c[1]) + EYE, f64::from(c[2]) + 0.5);
-        let mut hidden = |w: &mut World, c: [i32; 3]| threats.iter().all(|t| !w.vox_vantage_line(*t, eye(c)));
+        let hidden = |w: &mut World, c: [i32; 3]| threats.iter().all(|t| !w.vox_vantage_line(*t, eye(c)));
         let own = [floor_d(e.x), floor_d(e.y), floor_d(e.z)];
         // (a cell kept while the skeleton is on record and hides the guard still; the cell it stands in when that hides it)
         let cell = if let Some(h) = held.filter(|h| h.1 > now && hidden(self, h.0)) {
@@ -287,7 +287,7 @@ impl World {
             found.or_else(|| self.vox_cover_company(e))
         };
         let cell = cell?;
-        let Some(vox) = self.vox.as_mut() else { return None };
+        let vox = self.vox.as_mut()?;
         let rt = &mut vox.rt.vantage;
         if rt.cover.len() > 128 {
             rt.cover.retain(|_, c| c.1 > now);
