@@ -1113,8 +1113,8 @@ mod tests {
 
     #[test]
     fn a_different_light_or_state_stops_the_merge() {
-        // the face takes the light of the voxel in front of it
-        let s = section(|x, y, z| match (x, y, z) {
+        // the face takes the light of the voxel in front of it (level 3: the near levels smooth it, L-f)
+        let s = section_at(3, |x, y, z| match (x, y, z) {
             (0..=3, 0, 0) => v(STONE),
             (2, 1, 0) => voxel::pack(0, 1, 0x30),
             (0..=3, 1, 0) => voxel::pack(0, 1, 0xF0),
@@ -1438,7 +1438,7 @@ mod tests {
             if y < 8 || hash3(x, y, z, 9) % 9 == 0 && y < 14 { v(STONE) } else { voxel::pack(0, 0, 0xA7) }
         };
         let m = mesh(&section(uniform));
-        assert!(m.solid.iter().all(|&q| unpack_quad(q).7 == 0xA7), "a uniform light field has nothing to smooth");
+        assert!(m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == FACE_UP).all(|q| q.7 == 0xA7), "a uniform light field has nothing to smooth");
         // a step in the sky light across x = 16 over flat ground: the face at x = 15 (sky 4) takes a share of the 15 beside it at level 0 and 1, not at level 2
         let step = |x: usize, y: usize, _z: usize| if y < 8 { v(STONE) } else { voxel::pack(0, 0, (if x >= 16 { 15 } else { 4 }) << 4) };
         let light_at = |level: u8| {
