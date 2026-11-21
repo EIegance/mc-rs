@@ -3,8 +3,8 @@
 //! * a biome border on the surface: a stretch of biome A next to biome B (both dry land, a straight edge along z), found by scanning the loaded chunks, and
 //! * the Deep tunnel of `deep_view_scene.rs` (floor y -104, roof y -91, along +x from x -8).
 //!
-//! `$WG_AF_SCENE_DIR/world` has no pack; `world_pack` is the same world with a content pack whose one fog-only profile is on biome A and on the biome of
-//! the column at the tunnel's start (so the Deep tunnel has the haze too). `scene.txt`: one `name x y z` line per eye (`a`, `border`, `b`, `deep`).
+//! `$WG_AF_SCENE_DIR/world` has no pack; `world_pack` is the same world with a content pack whose one fog-only profile is on biome A, `world_deep` the
+//! same with the profile on the biome of the column at the tunnel's start (so the Deep tunnel has the haze). `scene.txt`: one `name x y z` line per eye (`a`, `border`, `b`, `deep`).
 //! Settings of the haze: `WG_AF_COLOR` (`r,g,b`, default `0.45,0.75,0.35`), `WG_AF_DENSITY` (default 0.03), `WG_AF_START` (blocks of clear air, default 6).
 //! `WG_AF_SCENE_DIR=<dir> cargo test -p mc-server --release --test atmos_fog_scene -- --nocapture`
 
@@ -78,52 +78,48 @@ fn build_the_scene() {
                 }
             }
             let tunnel_biome = w.get_biome(-6, z0).name;
-            // the border: a column x where the 16 columns to the left are one biome A and the 10 to the right one other biome B, both dry land of about
-            // the same height, along a stretch of 9 rows of z; away from the tunnel (z >= 40)
+            // the border: a column x where the columns to its left are one biome A and the columns to its right one other biome B (as many as `n`, at most
+            // 24, along 7 rows of z), both sides dry land; the widest such border in the loaded area wins
             let dry_top = |w: &mut mc_core::world::World, x: i32, z: i32| -> Option<i32> {
                 let c = w.chunk(x >> 4, z >> 4)?;
                 let top = c.get_height(x & 15, z & 15);
                 let b = c.get_block(x & 15, top - 1, z & 15);
                 (top >= 64 && b != 8 && b != 9).then_some(top)
             };
-            let mut found: Option<(i32, i32, &'static str, &'static str)> = None;
-            'scan: for z in (40..330).step_by(4) {
+            const D: i32 = 12;
+            let mut best: Option<(i32, i32, i32, &'static str, &'static str)> = None;
+            for z in (40..330).step_by(4) {
                 for x in 20..340 {
                     let a = w.get_biome(x, z).name;
                     let b = w.get_biome(x + 1, z).name;
-                    if a == b || b == tunnel_biome {
+                    if a == b {
                         continue;
                     }
-                    let clean = (1..=16).all(|i| w.get_biome(x - i + 1, z).name == a && w.get_biome(x + i, z).name == b)
-                        && (-3..=3).all(|dz| w.get_biome(x, z + dz).name == a && w.get_biome(x + 1, z + dz).name == b);
-                    if !clean {
-                        continue;
+                    let mut n = 0;
+                    while n < 24 && w.get_biome(x - n, z).name == a && w.get_biome(x + 1 + n, z).name == b && (-3..=3).all(|dz| w.get_biome(x - n, z + dz).name == a && w.get_biome(x + 1 + n, z + dz).name == b) {
+                        n += 1;
                     }
-                    let (ta, tb) = (dry_top(w, x - 14, z), dry_top(w, x + 14, z));
-                    if let (Some(ta), Some(tb)) = (ta, tb) {
-                        if (ta - tb).abs() <= 8 && dry_top(w, x, z).is_some() {
-                            found = Some((x, z, a, b));
-                            break 'scan;
-                        }
+                    if n >= D + 2 && best.is_none_or(|c| n > c.0) && dry_top(w, x - D, z).is_some() && dry_top(w, x + D + 1, z).is_some() && dry_top(w, x, z).is_some() {
+                        best = Some((n, x, z, a, b));
                     }
                 }
             }
-            let (bx, bz, a_name, b_name) = found.expect("a clean dry border in the loaded chunks");
+            let (n, bx, bz, a_name, b_name) = best.expect("a clean dry border in the loaded chunks");
             let top = |w: &mut mc_core::world::World, x: i32, z: i32| dry_top(w, x, z).unwrap_or(70);
-            let (ya, yb, yc) = (top(w, bx - 14, bz), top(w, bx, bz), top(w, bx + 14, bz));
+            let (ya, yb, yc) = (top(w, bx - D, bz), top(w, bx, bz), top(w, bx + D + 1, bz));
             let eyes = format!(
                 "a {} {} {}\nborder {} {} {}\nb {} {} {}\ndeep -6.5 -97 8.5\n",
-                bx - 14,
+                bx - D,
                 ya + 2,
                 bz,
                 bx,
                 yb + 2,
                 bz,
-                bx + 14,
+                bx + D + 1,
                 yc + 2,
                 bz
             );
-            let line = format!("border at x {bx} z {bz}: {a_name} | {b_name}; tunnel biome {tunnel_biome}");
+            let line = format!("border at x {bx} z {bz}: {a_name} | {b_name} ({n} columns clean); tunnel biome {tunnel_biome}");
             println!("[scene] {line}");
             std::fs::write(dir.join("scene.txt"), format!("{eyes}{line}\n")).expect("writes the coordinates");
             for _ in 0..200 {
@@ -142,16 +138,14 @@ fn build_the_scene() {
                 max_opacity: 0.9,
                 ..FogDef::default()
             };
-            let mut biomes = vec![a_name.to_string()];
-            if tunnel_biome != a_name {
-                biomes.push(tunnel_biome.to_string());
-            }
-            let profile = ProfileDef { name: "Haze".into(), biomes, fog: Some(fog), ..ProfileDef::default() };
-            let extra = mc_content::atmos::pack_entries("haze", &profile, &[], &[]).expect("its entries");
+            let profile = |biome: &str| ProfileDef { name: "Haze".into(), biomes: vec![biome.to_string()], fog: Some(fog.clone()), ..ProfileDef::default() };
             let meta = Meta { id: "afscene".into(), name: "Fog scene".into(), author: "ATM-3".into(), version: "1".into(), ..Meta::default() };
-            let pack = ContentPack::build(&meta, "atmos_fog_scene 1", None, extra).expect("the pack builds");
-            copy_dir(&dir.join("world"), &dir.join("world_pack"));
-            mc_content::world::add_pack(&dir.join("world_pack"), &pack.to_bytes().expect("bytes")).expect("the pack is added to the world");
+            for (folder, biome) in [("world_pack", a_name), ("world_deep", tunnel_biome)] {
+                let extra = mc_content::atmos::pack_entries("haze", &profile(biome), &[], &[]).expect("its entries");
+                let pack = ContentPack::build(&meta, "atmos_fog_scene 1", None, extra).expect("the pack builds");
+                copy_dir(&dir.join("world"), &dir.join(folder));
+                mc_content::world::add_pack(&dir.join(folder), &pack.to_bytes().expect("bytes")).expect("the pack is added to the world");
+            }
         })
         .unwrap()
         .join()

@@ -3,7 +3,7 @@
     python -I tools/scripts/atm3_shots.py --exe EXE --scene SCENE_DIR --out DIR [--main-exe MAIN_EXE] [--only SUBSTR]
 
 SCENE_DIR is what `crates/mc-server/tests/atmos_fog_scene.rs` wrote (`WG_AF_SCENE_DIR`): `world` (no pack), `world_pack` (a fog-only profile on the
-border's biome A and on the Deep tunnel's biome) and `scene.txt` (the eyes). Every picture is one client run through the bench path (the eye pinned) on
+border's biome A), `world_deep` (the profile on the Deep tunnel's biome) and `scene.txt` (the eyes). Every picture is one client run through the bench path (the eye pinned) on
 the PC's GPU in the background (bgproc: no focus), the master `biome_atmosphere` on, the atmosphere's particles off, the fog tier at its default:
   a-off / a / border / b      in A with the setting `atmos_fog=off` (the game's own fog), then in A, on the border and in B with the haze, all looking at B
   deep-plain / deep-pack      the Deep tunnel at y -97 without and with the profile
@@ -51,7 +51,7 @@ def main():
     for name in ("a", "border", "b"):
         jobs.append((name, ns("world_pack", a.exe), dict(BASE), eyes[name], -90.0, 2.0))
     jobs.append(("deep-plain", ns("world", a.exe), dict(BASE), eyes["deep"], -90.0, 0.0))
-    jobs.append(("deep-pack", ns("world_pack", a.exe), dict(BASE), eyes["deep"], -90.0, 0.0))
+    jobs.append(("deep-pack", ns("world_deep", a.exe), dict(BASE), eyes["deep"], -90.0, 0.0))
     jobs.append(("ident-branch", ns("world", a.exe), dict(BASE), eyes["a"], -90.0, 2.0))
     if a.main_exe:
         jobs.append(("ident-main", ns("world", a.main_exe), dict(BASE), eyes["a"], -90.0, 2.0))
