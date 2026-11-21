@@ -1474,7 +1474,7 @@ mod tests {
                 let sides_owned: Vec<Section> = (0..6).map(|i| make(level, 200 + i)).collect();
                 let mut sides = [None; 6];
                 for (i, s) in sides_owned.iter().enumerate() {
-                    if (round + i as u64) % 3 != 0 {
+                    if !(round + i as u64).is_multiple_of(3) {
                         sides[i] = Some(s);
                     }
                 }
