@@ -30,6 +30,8 @@ pub(super) enum Scn {
     Complex,
     /// The real director's siege (`/village siege start`).
     Siege,
+    /// A zombie spawns in a house whose three villagers are on their way to bed there (the house is empty at that moment), two more zombies outside (VOX-GUARD-DEFEND-2).
+    House,
     /// Three creepers that hunt the villagers from three sides, with zombies, beside two houses (VOX-GUARD-DEFEND-2).
     Creeper,
 }
@@ -159,6 +161,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if scn == Scn::Creeper {
         creeper_terrain(&mut w);
     }
+    if scn == Scn::House {
+        house(&mut w);
+    }
     // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
     if std::env::var("DEFEND_OFF").is_ok() {
         w.vox.as_mut().unwrap().rt.menace.off = true;
@@ -166,7 +171,25 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let (gids, vids) = populate(&mut w, if scn == Scn::Siege { 4 + (seed as usize) % 4 } else { 7 });
     w.ambient_darkness = 11;
     let start = if scn == Scn::Siege { 13990 } else { 13490 };
+    if scn == Scn::House {
+        // (three villagers sleep in the house: their beds are in it, and they are outside its door when the night begins)
+        for (k, &v) in vids.iter().take(3).enumerate() {
+            let z = -1 + 2 * k as i32;
+            put(&mut w, 22, 61, z, 26, 8);
+            put(&mut w, 22, 61, z - 1, 26, 0);
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&v) {
+                std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap()).bed = Some([22, 61, z]);
+            }
+        }
+    }
     run(&mut w, 11990, start - 11990);
+    if scn == Scn::House {
+        for (k, &v) in vids.iter().take(3).enumerate() {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&v) {
+                World::set_position_and_angles(&mut m.base, &mut m.living, 16.5, 61.0, -1.0 + k as f64, 0.0, 0.0);
+            }
+        }
+    }
     // (tick, kind, x, y, z)
     let mut spawns: Vec<(i64, MobKind, f64, f64, f64)> = vec![];
     match scn {
@@ -189,6 +212,12 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             spawns.push((60, MobKind::Skeleton, -12.0 + j(&mut rng), 61.0, 25.0));
             spawns.push((100, MobKind::Spider, -30.0, 61.0, 4.0 + j(&mut rng)));
             spawns.push((200, MobKind::Creeper, 4.0 + j(&mut rng), 61.0, -30.0));
+        }
+        Scn::House => {
+            let j = |r: &mut Lcg| r.range(-4.0, 4.0);
+            spawns.push((0, MobKind::Zombie, 23.5, 61.0, 0.5));
+            spawns.push((0, MobKind::Zombie, 33.0, 61.0, j(&mut rng)));
+            spawns.push((80, MobKind::Zombie, -33.0, 61.0, j(&mut rng)));
         }
         Scn::Creeper => {
             let j = |r: &mut Lcg| r.range(-4.0, 4.0);
@@ -456,6 +485,11 @@ fn voxdefend_report_complex() {
 #[test]
 fn voxdefend_report_siege() {
     report("siege", Scn::Siege, 5000);
+}
+
+#[test]
+fn voxdefend_report_house() {
+    report("house", Scn::House, 3000);
 }
 
 #[test]
